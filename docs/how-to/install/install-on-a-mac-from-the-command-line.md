@@ -50,7 +50,7 @@ If `create` stops because the Keychain already holds a different key, rename the
 istota-stack release-key
 ```
 
-The fingerprint must be `SHA256:BPosfrLKE7yrPzeoXFauxldJI2RaPWHYM174UzOBPng`, unless you installed a fork with `--signing-key`. [Release signing](../../deployment/security.md#release-signing) says what the key protects.
+The fingerprint must be `SHA256:BPosfrLKE7yrPzeoXFauxldJI2RaPWHYM174UzOBPng`, unless you installed a fork with `--signing-key`. [Release signing](../../reference/release-signing.md) says what the key protects.
 
 ## Check that it worked
 

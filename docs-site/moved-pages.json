@@ -34,7 +34,7 @@
       "backups-and-recovery": "/how-to/operate/back-up-and-restore-a-mac-install",
       "moving-a-command-line-install": "/how-to/install/move-a-command-line-install-into-the-mac-app",
       "removing-it": "/how-to/operate/manage-the-mac-vm#remove-it",
-      "security": "/deployment/security#the-mac-app",
+      "security": "/explanation/security#the-mac-app",
       "choosing-between-the-app-and-the-command-line": "/explanation/deployment#the-mac-app-or-the-command-line"
     }
   },
@@ -152,6 +152,30 @@
     "to": "/development/setup",
     "anchors": {
       "documentation": "/development/writing-documentation"
+    }
+  },
+  {
+    "from": "/deployment/security",
+    "to": "/explanation/security",
+    "anchors": {
+      "supported-deployment": "/explanation/security#what-istota-relies-on",
+      "release-signing": "/reference/release-signing#the-release-key",
+      "release-key-rotation": "/reference/release-signing#rotation-records",
+      "clean-environment": "/reference/sandbox#the-environment",
+      "filesystem-sandbox-bubblewrap": "/reference/sandbox#what-a-task-sees",
+      "credential-proxy": "/reference/sandbox#credentials",
+      "admin-gated-job-types": "/reference/sandbox#checks-only-admins-may-schedule",
+      "network-isolation": "/reference/sandbox#network-access",
+      "credential-broker": "/configuration/credentials#credential-broker",
+      "deferred-db-operations": "/reference/sandbox#deferred-files",
+      "configuration": "/reference/sandbox#settings-and-checks"
+    }
+  },
+  {
+    "from": "/reference/encryption",
+    "to": "/reference/encryption",
+    "anchors": {
+      "decisions": "/explanation/security#choices-about-encryption"
     }
   }
 ]

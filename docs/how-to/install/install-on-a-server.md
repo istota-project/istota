@@ -61,7 +61,7 @@ It must be `SHA256:BPosfrLKE7yrPzeoXFauxldJI2RaPWHYM174UzOBPng`. To compute it f
 awk '{print $3, $4}' /srv/app/istota/allowed_signers | ssh-keygen -lf -
 ```
 
-[Release signing](../../deployment/security.md#release-signing) says what the key protects.
+[Release signing](../../reference/release-signing.md) says what the key protects.
 
 ## Install another way
 

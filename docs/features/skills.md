@@ -28,7 +28,7 @@ Selection emits an INFO log per task with each selected skill annotated by the r
 pass1_selection count=5: files(always_include), markets(source_type=briefing), calendar(source_type=briefing), …
 ```
 
-The executor also logs `skills: eager=N menu=M` (see [On-demand menu](#on-demand-menu)). These logs make it easy to count selection misses against runtime credential-proxy rejections (see [security](../deployment/security.md#credential-proxy)).
+The executor also logs `skills: eager=N menu=M` (see [On-demand menu](#on-demand-menu)). These logs make it easy to count selection misses against runtime credential-proxy rejections (see [the task sandbox](../reference/sandbox.md#refusals)).
 
 ### Pre-transcription
 

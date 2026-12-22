@@ -26,7 +26,7 @@ That boundary has a direction. It protects the Mac from the VM: the workspace fo
 
 Inside the VM, tasks are kept to their own user's folder by the sandbox, as on a server. The folder's own permissions do not do it, since every process in the VM can write anywhere in the folder.
 
-One consequence is easy to miss. macOS checks programs you download with a browser, but files the bot writes arrive without the mark that triggers the check. Open a program from the folder only if you would run it without that check. [The local VM](../deployment/security.md#the-local-vm) states the full trust model.
+One consequence is easy to miss. macOS checks programs you download with a browser, but files the bot writes arrive without the mark that triggers the check. Open a program from the folder only if you would run it without that check. [The local VM](security.md#the-local-vm) states the full trust model.
 
 ## What the VM takes from the Mac
 
@@ -54,4 +54,4 @@ The Nextcloud is always one you run yourself. Earlier releases ran one inside th
 
 - [How to install Istota on a server](../how-to/install/install-on-a-server.md)
 - [How to install the Mac app](../how-to/install/install-the-mac-app.md)
-- [Security](../deployment/security.md)
+- [About Istota's security](security.md)

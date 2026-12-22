@@ -16,7 +16,7 @@ Istota runs on your own server or in a VM on your Mac. It combines chat, persist
 
 Istota has been in active development since February 2026. The application, task history, and personal records live on infrastructure you control, and the installer brings up a working system.
 
-[Documentation](https://istota.cynium.com/docs/) · [Security model](docs/deployment/security.md) · [Changelog](CHANGELOG.md) · [EUPL-1.2](LICENSE)
+[Documentation](https://istota.cynium.com/docs/) · [Security model](docs/explanation/security.md) · [Changelog](CHANGELOG.md) · [EUPL-1.2](LICENSE)
 
 ## Install
 
@@ -107,7 +107,7 @@ These controls limit the damage a mistaken or manipulated model can cause. They 
 
 On a Mac, these controls run inside the Lima VM. Running the development server (`uv run istota serve`) directly on macOS does not provide the same isolation.
 
-Read the [security model](docs/deployment/security.md) and [credential broker documentation](docs/configuration/credentials.md#credential-broker) for the boundaries and exceptions.
+Read the [security model](docs/explanation/security.md) and [credential broker documentation](docs/configuration/credentials.md#credential-broker) for the boundaries and exceptions.
 
 ## Emissaries
 

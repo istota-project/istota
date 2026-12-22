@@ -1,0 +1,322 @@
+# The task sandbox
+
+Every task's tools run in a [bubblewrap](https://github.com/containers/bubblewrap) sandbox of their own. This page lists what the sandbox shows, what it hides, what a task may ask for from outside it, and where it may connect. [About Istota's security](../explanation/security.md) says why, and what stays open.
+
+It applies on Linux with `[security] sandbox_enabled = true`, the default.
+
+## What runs in it
+
+There is one tool server for each attempt at a task, and it is in the sandbox. It runs every Read, Write, Edit, Grep, Glob, Bash, BashOutput and KillShell call, on either brain. The `claude` program itself runs outside, with its own tools that act on the machine denied, and reaches the tool server through one MCP server. Each run of it gets a fresh configuration directory, so your own `~/.claude/settings.json` does not apply to tasks. WebFetch and WebSearch are not in the sandbox.
+
+`command:` jobs in `CRON.md`, a job's `precheck` and `shell-command` checks in `HEARTBEAT.md` run in the same kind of sandbox, with the same split of the environment and the same proxies.
+
+The sandbox has its own mount and PID namespaces, and its own network namespace when `[security.network] enabled = true`. Nested user namespaces are off where bubblewrap supports that (0.8 or later). A task's processes are also in a cgroup, where [the task limits](../configuration/reference.md#per-task-cgroups) on memory, processes and CPU apply.
+
+| Limit | Value |
+|---|---|
+| A foreground Bash call that names no `timeout` | Stopped after 120 seconds |
+| A foreground Bash call that names one | At most the task's own, `[scheduler] task_timeout_minutes` |
+| A background job | No timeout unless the call names one. It ends with the attempt |
+| Background jobs running at once | 8 |
+| Grep | Checks a 120-second deadline between files, and returns what it found so far |
+
+A command blocked in a read on a FUSE mount survives its kill until the read returns. The call still comes back as timed out.
+
+## What a task sees
+
+| Path | Access | When |
+|---|---|---|
+| `/usr`, with `/bin`, `/lib`, `/lib64` and `/sbin` | Read-only | Always |
+| In `/etc`: `ssl`, `ca-certificates`, `alternatives`, `resolv.conf`, `hosts`, `nsswitch.conf`, `ld.so.cache`, `localtime`, `passwd`, `group` | Read-only | Always |
+| `/proc`, `/dev`, `/tmp` | Its own | Always |
+| Istota's Python environment and source | Read-only | Always |
+| The task's temporary directory | Read-write | Always |
+| `.developer` and `.istota` in it, which hold the credential helpers and the `gh` and `glab` policy | Read-only | When they exist |
+| The task's control directory: the prompt files and copies of its attachments | Read-only | Always |
+| Its own two proxy sockets | Read-only | When that proxy is on |
+| The user's workspace, `Users/<id>/` | Read-write | Unless files are withheld |
+| The room's folder, `Channels/<token>/` | Read-write | Unless the room's notes are withheld, as for a public job |
+| `Groups/<id>/`, for each group the task may use | Read-write | Not for a guest, someone else's mail or a text message |
+| Linked resources (`istota resource`) | As the resource says | Unless files are withheld |
+| The user's repositories, `<repos_dir>/<id>/`, with the package cache in them | Read-write | An admin's task, with the developer skill on and not withheld |
+| A package cache under `sandbox_cache_dir` | Read-write | When that is set and the row above does not apply |
+| The Hugging Face model cache | Read-only | When it exists |
+| The directory of the user's devbox socket | Read-write | When a devbox is configured, the developer skill is authorized and devbox is not withheld |
+| Each path in `[security] sandbox_ro_paths` | Read-only | None by default |
+
+A linked resource is opened without following a symbolic link in any part of its path, and mounted from what was opened. One that is not a directory or a regular file reached that way is left out. With a bubblewrap that cannot mount from an open file, every linked resource is left out, and `istota doctor` warns under `security.linked_resource_binds`.
+
+## What is hidden
+
+| Path | How |
+|---|---|
+| The directory of the framework database, `/data/db` on the stack. It also holds session transcripts and the credential broker's certificate authority | Covered by an empty, read-only tmpfs, mounted last |
+| The root of the users' module databases (health, money, location, feeds and briefings) | The same |
+| `/run/istota-rclone`, the control socket of the Nextcloud mount, in full Nextcloud integration | The same |
+| `/data/config`, with `config.toml`, the guidelines and the admins file | Not mounted |
+| `/data/.secret_key` and the credential files in `/run/secrets` | Not mounted |
+| Other users' workspaces, repositories and temporary directories | Not mounted |
+| Other rooms' folders, and the bot's `Talk/` folder of attachments | Not mounted |
+| Another task's control directory, the same user's included | Not mounted |
+| The Docker socket | Not mounted, and no `DOCKER_HOST` is set. A `docker` program that is in `/usr` fails to connect |
+| The credential sockets of the devboxes | Not mounted |
+
+Admins are no exception. An admin's task sees one more thing than another user's, that admin's own repositories, and not another admin's.
+
+A mask covers a path and does not revoke it. Paths in `sandbox_ro_paths` are mounted before the masks, so a broad entry is covered where a mask applies and exposes everything else below it. Istota warns when it loads an entry that overlaps the control directories. A database directory that contains the workspace or the source tree is not masked, and the log says so.
+
+The database snapshots are in the workspace's `Backups/`, outside every user's own folder, and the Chrome profiles are in the browser container's own volume. No task sees either.
+
+## The environment
+
+Every task starts from a minimal environment:
+
+- `PATH`, `HOME`, `PYTHONUNBUFFERED`, `USER`, `LOGNAME`
+- the names in `[security] passthrough_env_vars`: `LANG`, `LC_ALL`, `LC_CTYPE` and `TZ` by default. An entry that names a shell-startup variable, such as `BASH_ENV`, or a model credential is ignored with a warning
+- `ISTOTA_CLI_AUTH` (the sign-in mode, not a credential), `ISTOTA_ADMINS_FILE`, `ISTOTA_CONFIG_PATH` and `SHELLOPTS=pipefail`
+
+Values that belong to the task are added to that, less the credentials below. No task environment holds the `claude` program's credential or a model provider's key.
+
+## Credentials
+
+With `[security] skill_proxy_enabled = true`, the default, secret variables are taken out of the task's environment. The skill proxy, outside the sandbox, gives each skill command the ones that skill declares and no others.
+
+Every variable that a skill's manifest marks `sensitive` is taken out:
+
+- `CALDAV_PASSWORD`, `CARDDAV_PASSWORD`, `NC_PASS`, `ISTOTA_NEXTCLOUD_APP_PASSWORD`, `SMTP_PASSWORD`, `IMAP_PASSWORD`
+- `KARAKEEP_API_KEY`, `TUMBLR_API_KEY`, `NTFY_TOKEN`, `NTFY_PASSWORD`
+- `GITLAB_TOKEN`, `GITHUB_TOKEN`, `GOOGLE_WORKSPACE_CLI_TOKEN`, `GOOGLE_CONTACTS_TOKEN`, `GOOGLE_CONTACTS_SCOPES`, `MONARCH_SESSION_ID`, `MONARCH_CSRFTOKEN`
+- the sensitive variables of an installed [skill plugin](../plugins/security.md)
+
+A skill may use a credential when that credential exists for this user, whether or not the skill was picked for the prompt. A fallback value that only the daemon's environment holds does not authorize a skill for every user.
+
+### Asking for a value by name
+
+`istota-credential env <VAR>` asks the proxy for one value. While the credential broker enforces reveal, which is the default, every such request is refused. The reason is `credential_brokered` for a value the task could otherwise have, and `not_authorized_credential` or `credential_not_present` for the others.
+
+With `[security.credential_broker] enforce_reveal = false`, a task can ask by name for the Karakeep, Tumblr, ntfy, Monarch and Google values above when they exist for its user, and an admin's task for the forge tokens. These are refused either way:
+
+- the bot's own mailbox, calendar, contacts and Nextcloud passwords
+- `ISTOTA_SECRET_KEY`, the master key, which no skill command's environment holds either
+- model credentials, and the outbound proxy settings given to the one skill that calls a model
+- the servarr API keys and the browser API token
+- any variable of a skill plugin
+
+[Credential broker](../configuration/credentials.md#credential-broker) has the rules for the credentials that users store.
+
+### Who may use the socket
+
+A proxy socket has mode 0600, and only the task's own is mounted in its sandbox. The two are named `istota-proxy-<pid>-<task>.sock` and `istota-net-<pid>-<task>.sock`, with the process ID of the program that made them. The proxy also asks the kernel which process connected, and serves it only when it descends from a process the task registered. Each registered process is tied to its start time. A background process whose parent has exited is refused. The network proxy does the same.
+
+Without the sandbox, one task can still change a file that another task runs, and so act inside it. Where the kernel lets one process of a user attach to another (`kernel.yama.ptrace_scope = 0`), it can read that task's memory too. `istota doctor` warns about that shape under `security.proxy_peer_check`. It fails on a platform where the connecting process cannot be read, since the proxy then refuses every connection.
+
+### Host paths
+
+A skill command runs outside the sandbox, so its path arguments are checked first. A read must be in the user's workspace, the room's folder, the task's temporary directory or the task's attachments. A write, or a file that leaves the machine, has a narrower set. The path is then opened without following a link. A refusal has `reason: host_path_refused`. The `google_workspace` skill's arguments go to another program and are scanned rather than declared, which is a weaker check. [A skill plugin](../plugins/security.md) has to make these checks itself.
+
+### Limits
+
+| Limit | Default | Setting in `[security]` |
+|---|---|---|
+| Open connections of one task | 64 | `skill_proxy_max_connections` |
+| Skill commands running at once | 8 | `skill_proxy_max_concurrent` |
+| Output of one command | 16 MB | `skill_proxy_max_output_mb` |
+| Run time of one command | 300 seconds | `skill_proxy_timeout` |
+| Size of one request, and the time it may take to arrive | 4 MiB, 30 seconds | Fixed |
+
+Skill commands run in the task's cgroup, so its memory, process and CPU limits cover them. A task that uses a heavy skill may need a higher memory limit. When a task ends, the proxy closes its connections and kills any command still running.
+
+### Refusals
+
+A refusal's `reason` goes back to the task. The common ones:
+
+| `reason` | Means |
+|---|---|
+| `peer_not_in_task` | The process that connected is not the task's |
+| `unknown_skill` | No such skill, or not one this task may run. The answer lists `authorized_skills` |
+| `egress_not_approved` | The skill sends data out, and the owner of this unattended task has not approved it |
+| `not_authorized_credential` | The credential is not in this task's allowed set |
+| `credential_not_present` | It is allowed, and has no value |
+| `credential_brokered` | Tasks may not read its value |
+| `vault_credential_not_present` | No stored credential of that name |
+| `vault_credential_limit` | More than `vault_fetch_limit_per_task` stored credentials read |
+| `vault_write_limit` | More than `vault_writes_per_task` requests to create a credential |
+| `proxy_busy` | Too many connections or commands at once |
+| `request_too_large` | The request is over its size limit |
+
+The first five are logged as warnings with the task's id. `proxy_busy` and `request_too_large` are not logged.
+
+```
+proxy_rejected task_id=42 type=skill skill=evil_skill reason=unknown_skill
+proxy_rejected task_id=42 type=credential name=NC_PASS reason=not_authorized
+```
+
+In the log the first five are `peer`, `unknown_skill`, `egress_not_approved`, `not_authorized` and `not_present`. With the [skill selection log lines](../features/skills.md#selection-observability), they show whether a skill's keywords need work.
+
+## Network access
+
+With `[security.network] enabled = true`, the default, the sandbox has no network of its own. Programs in it reach the outside through a proxy that allows a list of `host:port` pairs, matched exactly, with no wildcards.
+
+| Hosts, port 443 unless it says otherwise | When |
+|---|---|
+| `pypi.org`, `files.pythonhosted.org` | `allow_pypi = true`, the default |
+| Each entry of `extra_hosts`, at the port it names | In every task |
+| The hosts of `[developer] gitlab_url` and `github_url` | The developer skill is on and authorized |
+| `api.github.com`, `results-receiver.actions.githubusercontent.com` | The same, with `github_url` on github.com. The second serves job logs |
+| `registry.npmjs.org`, `index.crates.io`, `static.crates.io` | The developer skill is on and authorized |
+| The host of `[nextcloud] url` | The nextcloud skill is authorized |
+| `www`, `oauth2`, `sheets`, `docs`, `drive`, `calendar-json`, `chat`, `gmail`, `people` and `admin`, each `.googleapis.com` | The google_workspace skill is authorized |
+
+The developer skill is authorized as soon as a forge token resolves for the user, not only in tasks about code.
+
+No Anthropic host is on the list. A task that calls Anthropic's API from Bash needs `api.anthropic.com:443` in `extra_hosts`.
+
+### Unattended tasks
+
+| Task | Its list |
+|---|---|
+| A limited one: a scheduled job or an assignment's wake that has no wider access, and every `TASKS.md` line | `extra_hosts`, the Nextcloud host, and the hosts its owner granted it. A `TASKS.md` line cannot be granted any |
+| A job on full access | The table above, and the hosts granted to it |
+| A public job, or one on full access that answers a stranger's mail | The table above alone |
+
+A job that asks for public access gets it with no approval, under the default `[security] scheduled_job_max_unapproved = "public"`. A public job holds nothing private. [Where a task may send bytes](../architecture/egress.md) has the full rule, and covers WebFetch and the browser too.
+
+### What the proxy checks
+
+- **The address.** The proxy resolves an allowed name once and connects to the address it checked. A built-in host is refused if any of its addresses is private, loopback, link-local or otherwise not public. A host you wrote yourself may be on your own network: an `extra_hosts` entry, or the host of `gitlab_url`, `github_url` or `[nextcloud] url`.
+- **The server name.** A tunnel must open with TLS for the host it was opened to. Plain bytes, another name or no name end it. A tunnel to an IP address may send no name. A client that uses Encrypted Client Hello is refused.
+- **Plain HTTP** passes only through the credential broker.
+
+TLS stays end to end, except on a connection to a host that is bound to a credential the task was granted. There the [credential broker](../configuration/credentials.md#credential-broker) ends it. Inside any other tunnel, the proxy cannot see the HTTP `Host` header.
+
+| Limit | Value |
+|---|---|
+| Open connections of one task | 128, `network_proxy_max_connections`. One more gets a 503 |
+| Size of a request's head, and the time it may take | 64 KiB, 30 seconds |
+| Time a tunnel may stay open | No limit while the task runs |
+
+A refused host gets a 403 with the reason in `X-Istota-Refused`: `host_not_allowed`, `address_not_public` or `plain_http_not_brokered`, or one of the broker's own. A host refused to a limited job or assignment is recorded, so that its owner can approve it.
+
+### What is not on the list
+
+These fail in a task until you add their host to `extra_hosts`. A build may ask for more than the vendor documents, so look at what it was refused.
+
+| Tool | Needs |
+|---|---|
+| `node-gyp`, compiling a native package | `nodejs.org` |
+| Playwright, fetching browsers | Its own CDN |
+| A GitHub release asset, which `uv python install` uses too | `objects.githubusercontent.com` |
+| Publishing to or searching crates.io | `crates.io` |
+| Composer, Maven, NuGet, RubyGems, the Go module proxy | Their registries |
+| A private registry or a company mirror | Its host |
+
+`extra_hosts` applies to every task, not only to coding ones. There is no list per skill.
+
+`gh run download` is left out on purpose. Its files come from `productionresultssa<N>.blob.core.windows.net`, where the number varies, and only `*.blob.core.windows.net` would cover that, which is all of Azure's storage service and a way out for any data. `gh run view --log-failed` works.
+
+`gh` runs with `GH_TELEMETRY=0` and `DO_NOT_TRACK=1`, so it asks for no telemetry host. GitHub Enterprise Server needs no extra entry, since its API is on the same host.
+
+## Tasks with less
+
+Some tasks run with part of the user's things withheld:
+
+| Task | Runs with |
+|---|---|
+| A guest's turn in a shared room, and a task nobody asked for in one | No workspace, linked resources, repositories or stored credentials, and a temporary directory of its own that no other task can replace |
+| Mail that somebody else wrote | The same, and the skills on [its own list](../features/email.md#what-someone-elses-mail-can-reach) |
+| A text message | The same, and the skills on [its own list](../features/sms.md#what-a-text-can-reach) |
+| A public job | The same, and nothing from its room's folder |
+
+[What a task can reach](../features/shared-rooms.md#what-a-task-can-reach) has the rule for shared rooms. Skill commands apply the same limits to their path arguments, and the Nextcloud skill refuses to post into another Talk conversation that other people read.
+
+## Model calls that are not tasks
+
+Health's text recognition, the code reviewer and `istota doctor`'s model probe give a model tools with no task behind them. They run in the same kind of sandbox, but with no network proxy, and they share the daemon's network.
+
+| Call | Tools |
+|---|---|
+| Text recognition | Read |
+| The code reviewer | Read, Grep, Glob |
+| Doctor's model probe, with a fixed prompt | Bash, which can reach what the daemon can |
+
+The code reviewer's own git commands, the worktree cleanup and the repositories migration run outside a task, over directories a task can write. Each git command that reads a repository runs in a namespace that holds one user's repositories and no network. For the reviewer they are read-only. Where bubblewrap is not available, these run without it.
+
+## Deferred files
+
+A task cannot reach a database, so some changes are written as JSON files in the task's temporary directory. The scheduler reads them after the task succeeds. The user and the room always come from the task's own record, not from the file. The model writes these files and can plant one for a later task of the same user, so the scheduler checks each operation, and opens the files without following a link.
+
+| File, `task_<id>_…` | Holds |
+|---|---|
+| `subtasks.json` | New subtasks. Admins only |
+| `sent_emails.json` | A record of mail that was sent |
+| `email_output.json` | Mail to send after the task |
+| `mail_grants.json` | Changes to which outside addresses a mail thread may write to |
+| `kv_ops.json` | Changes to the key-value store |
+| `kg_ops.json` | Changes to the knowledge graph. Each operation is committed on its own |
+| `health_ops.json` | Health records |
+| `garmin_import.json` | A request for a Garmin sync |
+| `user_alerts.json` | Notices, graded `security`, `action_needed` or `note`. The first two are pushed to the user, a `note` is only shown in the panel |
+| `sender_flags.json` | A flag that the mail being answered looks like an injection attempt. Only a reason from a fixed set is read, the sender comes from the mail record, and it counts only on [somebody else's mail that passed strict DMARC](../features/email.md#flagged-senders) |
+| `istota_events.json` | Events on Istota's own calendar. An event that another user owns is refused, and `[sharing] events_per_task` caps the number |
+| `confirmation_ask.json` | A question for the user to confirm. It is read as soon as the attempt ends |
+
+The scheduler writes one file of this kind itself, `task_<id>_health_op_failures.json`, when a health operation fails part way, so that the rows can be recovered. It is not deleted on a retry.
+
+A task that answers somebody else's mail, a text message or a stranger's page has most of these dropped. A public job keeps only `subtasks`. [Deferred DB operations](../architecture/scheduler.md#deferred-db-operations) covers retries.
+
+## Checks only admins may schedule
+
+A user's own `CRON.md` and `HEARTBEAT.md` can hold these only when the user is an admin:
+
+| Entry | For anyone else |
+|---|---|
+| `command:` in `CRON.md` | Dropped when the file is read, and refused at run time |
+| A `precheck` that is not an `istota-skill` command | Refused |
+| `type: shell-command` in `HEARTBEAT.md` | Refused |
+| `type: url-health` in `HEARTBEAT.md` | Refused, since the request goes out from the daemon and not from the sandbox. An admin's check reaches only a host that `[private_hosts]` grants to `heartbeat`, a public one included, and so does every redirect |
+
+A `command:` of the form `istota-skill <name> [arguments]`, with no shell characters, runs as a skill and is open to everyone.
+
+## The devbox
+
+Where devboxes are on, a task reaches the user's [devbox](stack.md#devboxes) through a socket. They are on where `[developer] enabled`, `[developer] repos_dir` and `[devbox] enabled` are all set.
+
+| Inside the devbox | Rule |
+|---|---|
+| A file path in a copy | Must resolve to the user's repositories, `/home/dev` or the staging directory |
+| The working directory of a command | Must resolve to the user's repositories |
+| `/run/istota-cred` and `/run/istota-exec` | Refused by name. A deployment that moves them keeps only the first rule for the new paths |
+| Output and run time of a command | No limit of its own |
+| Memory, processes and CPU | The container's limits, for all of the user's tasks together. A build that runs out of memory exits with 137 |
+
+The server in the container decides all of these when a path is used. Everything in the devbox runs as `dev`, who may use `sudo` without a password.
+
+## Without the sandbox
+
+| Where | What happens |
+|---|---|
+| Linux, where the sandbox cannot be built | The daemon refuses to start |
+| Linux, with `sandbox_enabled = false` | Tasks run with no isolation, and the log says so. With more than one user it says `SECURITY UNSUPPORTED CONFIGURATION` |
+| macOS, `istota serve` from a checkout | The same. This is for development |
+
+With more than one user and no working sandbox, stored credentials are withheld: no import, no export, no use in tasks, no writes. `[security] allow_unsandboxed_multi_user_vaults = true` and a restart change that, and `istota doctor` still warns, since every task runs as one system user.
+
+## Settings and checks
+
+The settings are in [`[security]`](../configuration/reference.md#security).
+
+`skill_proxy_enabled = false` with the sandbox on leaves every configured credential in the task's environment, where the model can read it, and leaves skill commands with nothing to read. The daemon warns about it when it starts. With both switches off, `istota doctor` reports that check as skipped.
+
+| `istota doctor --only` | Reports |
+|---|---|
+| `security.sandbox_effective` | Whether the sandbox can be built here |
+| `security.sandbox_credentials` | The sandbox and skill proxy settings together, and whether the sandbox is in force |
+| `security.room_scope_confinement` | A shape where a guest's turn can still reach the host's files |
+| `security.task_cgroups` | Whether each task gets its own cgroup |
+| `runtime.task_control_dir` | A mount that overlaps the control directories |
+| `security.egress_open_jobs` | Jobs that run with full access |
+
+## Used by
+
+- [How to run devboxes](../how-to/operate/run-devboxes.md)
+- [How to run the browser container](../how-to/operate/run-the-browser-container.md)

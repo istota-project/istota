@@ -3042,6 +3042,25 @@ class TestTheProjectReleaseKey:
                                 capture_output=True, text=True, check=True)
         assert result.stdout.split()[1] == RELEASE_KEY_FINGERPRINT
 
+    @pytest.mark.parametrize("page", [
+        "reference/release-signing.md",
+        "how-to/install/install-on-a-server.md",
+        "how-to/install/install-on-a-mac-from-the-command-line.md",
+    ])
+    def test_each_page_publishes_that_fingerprint(self, page):
+        assert f"`{RELEASE_KEY_FINGERPRINT}`" in (REPO / "docs" / page).read_text()
+
+    def test_the_former_keys_are_the_ones_the_records_rotated_away_from(self):
+        page = (REPO / "docs/reference/release-signing.md").read_text()
+        section = page.split("## Former keys\n", 1)[1].split("\n## ", 1)[0]
+        records = sorted((HOST / "release-keys").glob("*.rotation"))
+        rotated = {
+            line.split()[1] for record in records
+            for line in record.read_text().splitlines() if line.startswith("from ")
+        }
+        assert rotated
+        assert set(re.findall(r"`(SHA256:[^`]+)`", section)) == rotated
+
     @pytest.mark.parametrize("script", [REPO / "install.sh", MAC_STACK])
     def test_the_installers_default_to_it(self, script):
         assert _default_key_in(script) == _release_key()
@@ -3073,7 +3092,7 @@ class TestTheProjectReleaseKey:
 
     def test_the_records_directory_says_what_it_holds(self):
         readme = (HOST / "release-keys" / "README.md").read_text()
-        assert "docs/deployment/security.md" in readme
+        assert "docs/reference/release-signing.md" in readme
         assert "scripts/rotate-release-key.sh" in readme
 
     @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")

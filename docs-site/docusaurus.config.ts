@@ -14,7 +14,7 @@ const config: Config = {
   baseUrl: '/docs/',
 
   // Directory URLs, as mkdocs emitted them, so every existing link keeps
-  // working — the README's are all `/docs/deployment/security/` with the
+  // working — the README's are all `/docs/explanation/security/` with the
   // slash. It also matches how the site is served: the ingress strips the
   // `/docs/` prefix and the container serves the build at its root, where
   // nginx would otherwise 301 each slashless path onto its directory.

@@ -157,7 +157,7 @@ The stack runs in a Lima VM that the Mac's own `istota-stack` creates and contro
 |---|---|---|
 | `STORAGE` | `host-folder` | The workspace is the Mac folder at `/srv/mount/host-folder`. `istota-stack.service` requires that mount, and `provision.sh` never creates, chmods or chowns the folder |
 | `INGRESS` | `local` | nginx listens on the VM's loopback, which Lima forwards to the Mac's `localhost:<port>` |
-| `HOST_LOOPBACK_BLOCK`, `HOST_GATEWAY_ADDR`, `HOST_LOOPBACK_ALLOW` | `1`, `192.168.5.2`, empty | Containers cannot reach the Mac's loopback except DNS and the ports listed, and a devbox or the browser not even those ([The local VM](../deployment/security.md#the-local-vm)) |
+| `HOST_LOOPBACK_BLOCK`, `HOST_GATEWAY_ADDR`, `HOST_LOOPBACK_ALLOW` | `1`, `192.168.5.2`, empty | Containers cannot reach the Mac's loopback except DNS and the ports listed, and a devbox or the browser not even those ([The local VM](../explanation/security.md#the-local-vm)) |
 | `LOCAL_FORWARD_PORT` | the Mac's `--port`, `8080` by default | The port Lima forwards. Setup refuses a `local` hostname on another port and publishes nginx and its own page on this one |
 
 Setup writes `[scheduler] cron_max_staleness_minutes = 720` for `local` ingress, so a job missed while the Mac slept runs once when it wakes, up to 12 hours late.
@@ -215,7 +215,7 @@ The container starts in a short root phase. It delegates the container's cgroup 
 
 Chrome runs one process per active user, each with its own profile under `/data/browser-profile/users/`. Logins and site storage survive task completion, session closure and container restarts, and are never shared between users. Later tasks of the same user have that user's signed-in access. Profiles are not deleted automatically. `istota user remove` moves the removed user's profile to `removed/<user>-<date>/profile` on the browser's volume and prints that path. If the browser does not answer, it says so and exits 2, and asks again on the next run.
 
-The image is built for the machine's own architecture, x86-64 or arm64, with Google's current stable Chrome on every `istota-stack update`. `BROWSER_PLATFORM=linux/amd64` in `.env` forces an x86-64 image. `istota doctor`'s `browser.chrome_version` warns when the running Chrome trails a stable release that has been out for more than a week.
+The image is built for the machine's own architecture, x86-64 or arm64, with Google's current stable Chrome on every `istota-stack update`. When Google cannot be asked which version that is, the build takes the Chrome it can get or a cached one, and says so. `BROWSER_PLATFORM=linux/amd64` in `.env` forces an x86-64 image. `istota doctor`'s `browser.chrome_version` warns when the running Chrome trails a stable release that has been out for more than a week.
 
 These settings go in `.env`:
 

@@ -50,7 +50,7 @@ Location, health, financial, calendar, email, and conversation records form an u
 
 Self-hosting does not make connected services disappear. A hosted model provider receives the prompts and tool results sent to it, and every service you connect receives the traffic needed to use it. Istota also supports a local OpenAI-compatible model endpoint. Those connections are operator choices rather than requirements of an Istota account or control plane.
 
-Every task is confined by bubblewrap, credential isolation, scoped files, an outbound network proxy, and optional confirmation gates. Read the [security model](deployment/security.md) before exposing an instance or giving it sensitive resources.
+Every task is confined by bubblewrap, credential isolation, scoped files, an outbound network proxy, and optional confirmation gates. Read the [security model](explanation/security.md) before exposing an instance or giving it sensitive resources.
 
 ## Nextcloud is optional
 

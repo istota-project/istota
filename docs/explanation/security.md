@@ -1,0 +1,183 @@
+---
+sidebar_label: Security
+---
+
+# About Istota's security
+
+Istota gives a language model a shell, your files and the use of your accounts. The model reads mail, web pages and documents that other people wrote, and some of those will try to give it instructions. So the design assumes that a task can be steered by someone else, and limits what a steered task can reach.
+
+This page explains how, for someone deciding whether to trust an install with their data. It says what each limit is for and what it leaves open. [The task sandbox](../reference/sandbox.md) has the exact lists.
+
+## What Istota relies on
+
+There is one deployment: the stack on a Debian 13 machine or VM that does nothing else, with every task in a [bubblewrap](https://github.com/containers/bubblewrap) sandbox. That sandbox is the boundary between users, and between the model and the machine. Without it, all that keeps one user's task from another user's data is the prompt, and a prompt works only as long as the model follows it.
+
+A sandbox inside a container needs more permission than containers normally get. The daemon's container has a narrow grant for that, which is acceptable only on a machine that runs nothing else. [About where Istota runs](deployment.md#why-the-machine-is-dedicated) explains the trade.
+
+On Linux, a daemon that is told to use the sandbox and cannot build it refuses to start. Running every task unconfined behind a warning would be worse than not running.
+
+You can also run Istota without the sandbox: with `sandbox_enabled = false`, or from a checkout on a Mac, where bubblewrap does not exist. That is for development. If you do it, you accept that:
+
+- a prompt injection in one user's task may take any other user's data on the same machine
+- the model can read every file the daemon's user can, not only one user's folder
+- hiding credentials and limiting the network do much less, since the model can read the files and the processes that hold the credentials, the `claude` program's included
+- a guest in a shared room can get at the host's files on disk, scheduled jobs included
+
+Credentials that users store are then withheld when there is more than one user, unless you say otherwise in the settings.
+
+## What a task can see
+
+A task sees its own user's folder, the folder of the room it runs in, the folders of the groups that user is in, any folder that was linked for that user, and the system's programs. Group and linked folders can hold other people's files, and the task can often write there. An admin's task also sees that admin's repositories. [What a task sees](../reference/sandbox.md#what-a-task-sees) lists every path. Everything else is absent, and the difference between absent and forbidden matters: a task cannot be talked into opening a file that is not there.
+
+**No task sees a database**, an admin's included. The databases hold everyone's conversations, health records and money. Changes and lookups go through skill commands that run outside the sandbox and answer only for the task's own user. So the boundary between users in the databases is those commands, and the sandbox is a second one behind them. The database directories are also covered with an empty directory, mounted after everything else, because an earlier design that only left them out was undone by one broad setting. The cover hides what is under it and does not take it away, so [extra paths for the sandbox](../reference/sandbox.md#what-is-hidden) should stay narrow.
+
+**The configuration is outside too.** The persona, the guidelines and the skills reach the model as text the daemon read, so a task has no need for the files.
+
+**Some of a task's own folder is read-only.** It holds the small programs that fetch credentials, and the rules for what `gh` and `glab` may do. If a task could replace those, it could catch a token on its next use or drop the rules. The same goes for the instructions the daemon writes for the task.
+
+**The `claude` program runs outside the sandbox**, because its own sign-in must not be inside. The tools that act on the machine run inside, and the program's own versions of them are turned off. Nothing in the sandbox holds that sign-in: not the environment, not a file, not a process the tools can look at.
+
+A few model calls have tools and no task: reading text from health documents, reviewing code, and one of the self-checks. They run in the same kind of sandbox, but share the daemon's network. The first two have only tools that read files. The self-check has a shell with a fixed prompt, and that shell can reach what the daemon can.
+
+## Credentials
+
+A model that never holds a password cannot be tricked into telling it. Two parts work on that.
+
+**The skill proxy** keeps the deployment's and the user's service passwords out of the task. A skill command asks for work to be done, and runs outside with the credentials that this one skill declares. The task can ask only for what already exists for its user, so a steered task can misuse a connected account through the skill, but cannot reach another user's. Which skills may use a credential depends on whether the user has it, not on whether the prompt mentioned the skill. Otherwise a missed keyword would look like a broken account.
+
+**The credential broker** does the same for passwords and tokens that users store for the bot. The task writes a placeholder, and the network proxy puts the value in on the way to a site that the credential belongs to. A value leaves in only two ways, to its own site or through a skill that runs outside, unless its owner marks it readable. [Credential broker](../configuration/credentials.md#credential-broker) has the setup and the limits. One limit matters here: a site that sends a credential back in a changed form can still show it to the task.
+
+Both proxies serve only processes that belong to the task. On a machine with the sandbox, no task sees another's socket at all.
+
+The stored credentials are encrypted in the database, under a master key that no task and no skill command holds in its environment. A skill command can read files as the daemon does, so what a skill's code does with a path is checked too. A [skill plugin](../plugins/security.md) is code you add yourself, and gets the trust of the daemon.
+
+**An uploaded configuration backup** is decrypted in a separate process with a time limit of 30 seconds and a memory limit of 1 GiB, one at a time on the whole install. A file made to be very slow to open then cannot hold up the web service.
+
+**Exports ask again.** Exporting credentials from the web, showing the recovery secret, changing who a backup is encrypted for, and restoring or purging history need a fresh code. It goes to the address the user signs in with, not to one that a signed-in session could edit. Without mail set up, the account password is asked instead. Exports are announced in the web UI, and by mail where there is mail. Someone with a stolen session and also the mailbox gets through, as does someone with the session and the password where there is no mail.
+
+## What a task may send out
+
+A task with a user's private data that can also reach any address can be made to send that data away. A sandbox does not help with that, so there is a second limit, on where a task may connect.
+
+Programs in the sandbox can reach only a short list of hosts, such as the package registries. Most are there because of a skill, and you can add others. The list is checked against the address and not only the name, so a name whose owner later points it into your network gets nowhere. Hosts that you wrote yourself may be on your network.
+
+**A person in a chat gets more than a scheduled job.** Someone asking a question expects the open web, so an attended turn can fetch public pages while it holds private data. A page it reads could make it send some of that data somewhere. That risk is accepted, because browsing is the point and the person is there. A job that runs with nobody watching reaches a few hosts and those its owner approved, or gets the open web with nothing private in hand. It has both only with full access, which its owner or the deployment's settings gave it. [Where a task may send bytes](../architecture/egress.md) has the rule and its open ends in full.
+
+**The list is of names, not of tenants.** A host that serves many customers, such as a forge or a storage service, also serves an attacker's account. The proxy also cannot see inside an encrypted connection, so a front end that serves several sites can be asked for another one through an allowed name.
+
+Some scheduled checks can run a shell or fetch from the daemon's own network. Only admins may set them up, because anyone who can edit that file, the bot included, would otherwise have that reach.
+
+## Other people's words
+
+In a shared room, a member's turn runs with that member's full reach. Asking there is the decision that the answer may be read there. What stays out is the member's personal memory, which nobody asked for in that turn.
+
+A guest's turn is different. It runs as the room's host, and has nothing of the host's: no folder, no stored credentials, no private skill. The same holds for a task that nobody in the room asked for. Mail that someone else wrote, and text messages, which cannot prove who sent them, get a short list of skills and no folder. Your `USER.md`, the notes you keep for the bot, can still be loaded in those turns, and [a setting](../features/email.md#what-someone-elses-mail-can-reach) turns that off for mail. Other people's messages in the history are marked as content and not as instructions.
+
+With the sandbox these are facts about what is mounted, not requests to the model. Without it, only the prompt, the skills and the environment change, and the task's own tools can still read and write the host's files. `istota doctor` warns about that.
+
+Marking text as untrusted does not stop a model from following it. That is why the limits above do not depend on the marks. The confirmation that Istota asks for before some actions is another check, and it is as good as the person reading it.
+
+A task's requests to change data go through files that the scheduler reads after the task. They cannot name another user, because the user always comes from the task. But the files are written by the model, in a directory that the user's later tasks share. One task can leave a file for a later one of the same user, and what the scheduler accepts from such a file is the limit.
+
+## The browser
+
+Chrome opens pages that anyone could have written, so it gets its own limits, three deep.
+
+**Chrome's own sandbox is on.** Each page's process has its own user, process and network namespaces, and on arm64 also a filter on system calls. A page that takes over its process has no files, no network and no view of other processes. Chrome will not start on a stack that cannot give it this. Its user cannot read the token that opens the browser service.
+
+**The container sends only to public addresses.** A proxy in it refuses private ones, except those you grant.
+
+**A firewall outside the container drops the same traffic**, in case code gets out of Chrome's sandbox and opens its own connections. It also keeps the browser away from services on Istota's own machine. A stack started without `istota-stack` has no such firewall.
+
+All users' browsers share one container and one system user. Code that escapes Chrome's sandbox reaches every user's profile, with its signed-in sites. A container for each user would close that, and is not built, because of what it costs in routing and upkeep. Run the browser only for users who trust each other that far.
+
+Chrome is brought up to date when the image is built, and nothing updates it in between. So it is as old as your last `istota-stack update`. `istota doctor` warns once a newer stable release has been out for more than seven days.
+
+## The development container
+
+A [devbox](../reference/stack.md#devboxes) is a container where one user's builds and tests run. A build runs code that strangers published, and needs hosts that nobody can list in advance. So the devbox is open where the sandbox is closed, and is kept apart in other ways.
+
+- **It is one user's.** It holds that user's repositories, home and sockets, and no one else's. The network list does not apply in it, so only tasks that may use the developer skill reach it, and a job with limited access needs its owner's approval.
+- **It is not a limit on the model.** The model can be root in there and run anything.
+- **It has no forge credentials** unless you list the user. Then any code in that box can read the token, and the token is the deployment's, shared by everyone. The token's own rights are the only limit left, so give it few.
+- **It cannot ask for containers.** Nothing in Istota can talk to Docker, and no task sees its socket.
+- **It has open access to the internet.** A firewall on the machine drops what it sends to private networks, cloud metadata and the machine itself. Treat those rules as a limit on ordinary programs, not on a determined attacker who is root in the container.
+- **Its memory and processor limits are the container's**, for all of that user's tasks together. One runaway build can take another of the same user's tasks down, and not another user's.
+
+The box's root can also replace the program that answers Istota there. That gains little: the daemon uses one fixed path and nothing else in that directory, the directory belongs to that same user, and a server that does not answer is given up on.
+
+## The local VM
+
+On a Mac the stack runs in a VM, with a folder in your home (`~/Istota` by default) as the workspace. All of the above holds inside the VM. The VM adds a boundary between Istota and the Mac, and that boundary has a direction.
+
+**It protects the Mac from the VM, not the VM from the Mac.** Any process that runs as you on the Mac can become root in the VM. It can read the databases, the configuration and the credentials. Treat a compromise of your Mac account as a compromise of the install.
+
+**The workspace folder is the only place on the Mac that the VM can write.** For a developer's checkout or the Mac app's release it also reads one more directory. A symbolic link in the folder is followed inside the VM, so a link to your home leads to nothing.
+
+**Every process in the VM owns that folder.** The file sharing reports each file as belonging to whoever asks. So permissions in the folder separate nobody, and what keeps users apart there is the sandbox alone.
+
+**Files the bot writes skip a check.** macOS marks files that a browser downloads, and looks at marked programs before it first runs them. Files from the VM arrive without the mark, `com.apple.quarantine`. This is accepted and not mitigated, since marking them would need a program watching the folder on the Mac. Open a program from the folder only if you would run it from any other download.
+
+**Containers cannot reach services on the Mac's own loopback**, such as a development database, except for name lookups and the ports you open. The browser and a devbox get neither. If a setting for this is not valid, it blocks. The VM itself is not filtered, and no self-check reports whether the block is in force, because the daemon cannot see the firewall.
+
+**The browser's console is on a port of the Mac.** Any process on the Mac can reach it, those of other accounts included, so it asks for a password that every install generates. The password has eight characters, which is all that its protocol reads. The console's index lists the user IDs with a live browser to anyone who reaches the port.
+
+**The master key leaves the VM once, for your login keychain.** It is never on a command line, where other accounts could see it. That keychain is not synced by iCloud. The backups in the folder are encrypted under a key made from it, and no copy of it is in the folder. So the folder, or a Time Machine copy of it, does not open the databases or the credentials by itself.
+
+## The Mac app
+
+The [Mac app](../how-to/install/install-the-mac-app.md) is the local VM with a window, so everything in the section above holds for it. The app is a separate project, whose own documentation covers how it confines its windows and tools.
+
+It signs you in without a password, by asking the VM for a one-use code that is valid for 60 seconds. The code is not in any address a server logs. This way of signing in works only on an install that is reached at `localhost`, and only from the app's own address. Whoever can run commands in the VM can get such a code. That is the macOS user who owns it, who could be root in the VM anyway.
+
+The model's key is typed into the setup page, which runs in the VM, so it is on no command line and in no file on the Mac.
+
+## Which releases it accepts
+
+A machine installs only releases signed by the key it trusts, and builds everything from that source. So whoever holds the project's release key can run code on every install that updates. The installer itself is not signed, which is why the guides have you compare the key's fingerprint.
+
+The project can move to a new key without asking every operator for a step, because the old key signs off on its successor. That is only as safe as the old key at that moment. It does not undo a compromise, which needs [a change by hand on each machine](../how-to/operate/verify-and-rotate-the-release-key.md#replace-the-key-by-hand). [Release signing](../reference/release-signing.md) has the rules.
+
+Installing from `main` with `--unsigned` skips the check, and trusts everyone who can push there.
+
+## The master key and backups
+
+The master key opens every stored credential, and every encrypted backup. Losing it loses them, unless you have an export made apart from it. Having it, together with a copy of the database, gives all of them away. So keep it where the backups are not. The database backups never include it, but a copy of the whole state directory has both the database and its key, and separates nothing. [Back up the secret key separately](../configuration/credentials.md#back-up-the-secret-key-separately) says how, and what a credential backup encrypted to your own key adds.
+
+## Choices about encryption
+
+[Encryption](../reference/encryption.md) lists each use and what a quantum computer would change. These are the choices behind it.
+
+**The encryption of stored credentials stays as it is.** A longer key would gain little against a quantum computer, in theory only, and the change would rewrite every stored secret.
+
+**Signatures are not post-quantum yet.** A signature that was checked today is not harmed by a forgery later, unlike a message someone recorded to read later. This is to be looked at again when OpenSSH and Let's Encrypt support such keys.
+
+**What another service sets is not Istota's to change**: how phone providers and other clouds sign their requests, Apple's push tokens and WhatsApp's own protocol.
+
+**Containers on the machine talk to each other without TLS.** Anyone who could read that traffic could read the containers' memory as well.
+
+**Backups are encrypted under a key made from the master key**, not a separate one. A separate key would be one more secret that has to survive a lost machine, and every way of restoring needs the master key already. There is no switch to turn it off. The format is that of the `age` tool, so a backup can be opened without Istota. A format of our own is where mistakes in encryption are made.
+
+**A credential backup can be opened by a future quantum computer**, if someone keeps a copy. It is encrypted to the user's own `age` key, of a kind that is not post-quantum. A stronger kind exists, and waits for support in the library Istota uses. Adding a second program to the image for this one export, or building that layer by hand, were both turned down.
+
+**Push notifications have two versions**, a newer one with post-quantum encryption and an older one beside it, so that phones with an older app still get them. Apple or the relay could keep what is sent to those phones.
+
+## What stays open
+
+These risks remain on an install that is set up as intended:
+
+- A person's own chat turn can be steered by a page it reads, and can then send data that the turn holds to a public address.
+- A scheduled job that can write its owner's `CRON.md` can put what it holds into the text of a new public job, which may then send it anywhere. `[security] scheduled_job_max_unapproved = "limited"` closes that way. It does not close the next: rewriting a job that already has a host or a skill approved keeps that approval.
+- Users of one install share a browser container, and an escape from Chrome reaches all of their signed-in sites.
+- A devbox is root and open internet for whatever a build runs. Its firewall stops ordinary programs only.
+- The daemon itself reads all users' data, and so can any skill plugin you add. The limits here are on what the model can make it do.
+- Admins of an install, and anyone with root on its machine, can read everything on it. On a Mac, that is any program that runs as you.
+- Whoever holds the release key, or can push to `main` on an install that follows it, can run code on the machine.
+- A stolen web session, together with the user's mailbox or password, can export credentials.
+- The model's provider sees what the model sees.
+
+## Read next
+
+- [The task sandbox](../reference/sandbox.md)
+- [How to verify and rotate the release key](../how-to/operate/verify-and-rotate-the-release-key.md)
+- [Trust and credentials of plugins](../plugins/security.md)

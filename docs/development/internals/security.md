@@ -1,0 +1,61 @@
+# Security internals
+
+Where the security behaviour that the published pages describe is written, and which tests hold it. The pages are [About Istota's security](../../explanation/security.md), [The task sandbox](../../reference/sandbox.md), [Release signing](../../reference/release-signing.md) and [Encryption](../../reference/encryption.md). They carry no source paths, so a change to the code below has to be carried to them by hand.
+
+## What a claim rests on
+
+| Claim | Code | Witness |
+|---|---|---|
+| What a task sees, and the database masks | `src/istota/sandbox/plan.py` | `tests/smoke/test_sandbox_in_stack.py` |
+| A guest's turn has nothing of the host's | `src/istota/rooms/scopes.py`, `src/istota/sandbox/plan.py` | `tests/smoke/test_sandbox_shared_room.py` |
+| A linked resource is mounted from an open file, never by name | `src/istota/sandbox/bind_launcher.py` | `tests/linux/test_resource_bind_identity.py` |
+| The `claude` program's credential is nowhere in the sandbox, for the model calls with no task too | `src/istota/brain/_tool_harness.py` | `tests/smoke/test_cli_credential_unreachable.py`, control `scripts/test-image-negative-control.sh cli-witness` |
+| Daemon-side git sees one user's repositories | `src/istota/sandbox/git_namespace.py` | `tests/linux/test_git_dir_routes.py` |
+| An attended turn can still be made to send data out | `src/istota/rooms/scopes.py` | `tests/test_egress_closure.py`, which keeps the accepted risk as a tested statement |
+| A browser or devbox reaches no private address and no listener on the VM | `host/istota-devbox-egress.sh` | `tests/vm/test_browser.py`, `tests/vm/test_devbox.py` |
+| Chrome's own sandbox is on, and its user cannot get the API's token | `docker/browser/` | `tests/image/test_browser_image.py`, control `browser-uid` |
+| Containers cannot reach the Mac's loopback, and what the folder lets through | `host/istota-devbox-egress.sh`, `host/lima/istota.yaml` | `tests/vm/test_host_folder.py` |
+| An uploaded backup is decrypted in a bounded child, one at a time | `src/istota/credentials/kdbx_worker.py` | `tests/test_kdbx_worker.py` |
+| Release tags, rotation records, retired keys | `host/istota-stack`, `scripts/rotate-release-key.sh` | `tests/test_release_signing.py`, `tests/test_host_units.py` |
+
+The sensitive variables are not a list anyone maintains. They are every `env:` entry marked `sensitive: true` in a skill's manifest, collected when a task starts, so marking a new credential is the only step. `.claude/rules/executor.md` and `.claude/rules/sandbox.md` have the derivations. The list printed in the sandbox reference is a copy: update it when a manifest adds one.
+
+## How the network list was measured
+
+The hosts for npm, cargo and GitHub's job logs were read off a logging CONNECT proxy, not taken from the vendors' pages.
+
+- A full `npm ci` of this repository's frontend made 15 CONNECTs, all to `registry.npmjs.org`.
+- `cargo fetch` used the sparse index and the download host. `crates.io` itself is the publish and search API, and a build never contacted it.
+- `gh run view --log-failed` fetched from one stable name, `results-receiver.actions.githubusercontent.com`, across independent runs without a cache. So an exact entry covers it, and the proxy needs no wildcards.
+
+Measure a new default the same way before you add it. There is no `allow_npm` switch: the registries come with the developer skill, through the same gate as the forge's own hosts.
+
+## Where each use of cryptography is
+
+[Encryption](../../reference/encryption.md) is the standing checklist. A change that adds a use of cryptography, or changes one, updates its row there and here.
+
+| What | Code | Held by |
+|---|---|---|
+| Stored credentials, Google OAuth tokens | `src/istota/credentials/store.py`, `db.upsert_google_token` | `tests/test_doctor_crypto_posture.py` for the posture checks |
+| Web OAuth tokens | `src/istota/webui/tokens.py` | |
+| Credential backup archive | `src/istota/credentials/backup_export.py` | |
+| KeePass export and installation backup | `src/istota/credentials/kdbx_export.py`, `src/istota/config_editor/backup.py` | `tests/test_kdbx_export.py` |
+| Database snapshots and config copies | `src/istota/maintenance/db_backup.py` | |
+| `rclone.conf` | `src/istota/lib/rclone_conf.py` | |
+| Tokens and links, web passwords | `src/istota/lib/tokens.py`, `src/istota/webui/auth.py` | |
+| Browser to nginx | `docker/nginx/tls.conf` | `tests/image/test_nginx_ingress.py` asks the running nginx for `X25519MLKEM768` alone. Its control, `scripts/test-image-negative-control.sh tls-groups`, is the same test against `X25519` only |
+| Daemon outbound TLS | `src/istota/mail/connect.py`, the httpx clients | `tests/image/test_istota_image.py` requires OpenSSL 3.5 or later in the image. Python 3.12 has no way to set the groups, so the library default is what there is |
+| Push notification content | `src/istota/push/envelope.py` | `tests/test_push_envelope_v2.py`, against the HPKE working group's X-Wing vectors |
+| Credential broker certificates | `src/istota/credentials/broker/ca.py` | `tests/test_credential_broker_ca.py` |
+| Browser console VNC | `docker/browser/entrypoint.sh`, `docker/browser/pool.py`, `src/istota/webui/admin_browser_console.py` | `tests/image/test_browser_image.py`: the key type, a new key at each start, the argv, the authentication offered |
+| Public certificates | `host/istota-certbot`, `host/provision.sh` | |
+| APNs provider token | `src/istota/push/apns.py` | |
+| Release tags and the image manifest | `host/istota-stack`, `scripts/sign-images-manifest.sh` | `tests/test_release_signing.py` |
+| Open Cloud Mesh requests | `src/istota/sharing/ocm.py` | |
+| TOTP | `src/istota/lib/totp.py` | |
+
+The session cookie is signed by Starlette's `SessionMiddleware`, through itsdangerous' `TimestampSigner`. HMAC-SHA1 is not broken, and changing it means replacing that middleware and signing every user out. Look at it again if the middleware is replaced for another reason. Moving git to SHA-256 object names would likewise be a separate change.
+
+Security values come from `secrets` or `os.urandom`. Python's `random` is used only for retry and poll jitter, the order of briefing reminders and the wording of progress messages.
+
+Two handshakes are taken from the library's documentation and not from a capture: rclone 1.75.2 to Nextcloud, and the Baileys sidecar to WhatsApp. A server that accepts only `X25519MLKEM768` would settle each.
