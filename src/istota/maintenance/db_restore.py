@@ -289,11 +289,25 @@ def restore_all(
     if framework["status"] == "restored":
         config = load()
     results = [framework]
+    problem = users_unread(config) if framework["status"] == "restored" else None
+    if problem:
+        results.append({"label": "users", "status": "error", "error": problem})
     for user_id in config.users:
         for module in MODULES:
             results.append(_restore_module(
                 config, user_id, module, date=date, dry_run=dry_run, force=force, key=key))
     return results
+
+
+def users_unread(config) -> str | None:
+    """Why the restored framework database's users are not in ``config``, or
+    None. The loader only logs a ``user_profiles`` table it cannot read (one
+    from a much older release), and a restore that went on would leave every
+    module database behind and still read as complete."""
+    if config._user_registry_complete:
+        return None
+    return ("the users in the restored framework database could not be read, so their module "
+            "databases were not restored; restore each with db_restore --user and --module")
 
 
 def _cli_key() -> str | None:
@@ -364,6 +378,8 @@ def main() -> int:
         line = f"{r['label']}: {status}"
         if "date" in r:
             line += f" (date={r['date']}, rows={r.get('rows')})"
+        if r.get("error"):
+            line += f": {r['error']}"
         if status in ("error", "refused_empty", "no_destination", "daemon_running"):
             failed += 1
             print(line, file=sys.stderr)

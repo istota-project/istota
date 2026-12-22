@@ -375,6 +375,25 @@ class TestRestoreAllOnANewMachine:
         assert "location:alice: refused_empty" in capsys.readouterr().err
         assert _place_count(loc) == 1
 
+    def test_users_that_cannot_be_read_fail_the_run(self, tmp_path, monkeypatch, capsys):
+        """A snapshot from before a column the profile reader needs."""
+        cfg, loc = self._lost(tmp_path, monkeypatch)
+        db.init_db(cfg.db_path)
+        from istota import user_profiles
+
+        user_profiles.ensure_profile(cfg.db_path, "alice")
+        conn = sqlite3.connect(cfg.db_path)
+        conn.execute("ALTER TABLE user_profiles DROP COLUMN quiet_email_senders")
+        conn.commit()
+        conn.close()
+        db_backup.backup_databases(cfg, today="2026-07-13")
+        db_backup.record_accepted_creation_id(cfg, db_backup._creation_id(cfg.db_path))
+        db_backup.backup_databases(cfg, today="2026-07-13")
+        cfg.db_path.unlink()
+        assert self._main(monkeypatch, "--date", "2026-07-13") == 1
+        assert "users: error: " in capsys.readouterr().err
+        assert not loc.exists()
+
     def test_a_dry_run_says_the_modules_are_not_listed(self, tmp_path, monkeypatch, capsys):
         cfg, _ = self._lost(tmp_path, monkeypatch)
         assert self._main(monkeypatch, "--dry-run") == 0
