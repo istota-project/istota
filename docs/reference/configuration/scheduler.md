@@ -146,7 +146,7 @@ Only an admin's task can create subtasks.
 | `host_pressure_shmem_unaccounted_alert_mb` | `1024` | Take a snapshot when more shared memory than this belongs to no file system. It never holds back tasks. `0` turns it off |
 | `host_pressure_docker_socket` | `"/var/run/docker.sock"` | Used during a snapshot to ask Docker for a container's process id. Empty turns that off |
 
-Without a usable measurement, tasks start as usual. [Host memory breadcrumb](../../architecture/scheduler.md#host-memory-breadcrumb) explains the log line's fields.
+Without a usable measurement, tasks start as usual. [Host memory breadcrumb](../../development/internals/scheduler.md#host-memory-breadcrumb) explains the log line's fields.
 
 ### Per-task cgroups
 

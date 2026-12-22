@@ -808,7 +808,7 @@
       "commands": "/reference/assignments#commands-and-refusals",
       "configuration": "/reference/configuration/scheduler#assignments",
       "limits": "/reference/assignments#what-a-wake-can-reach",
-      "upgrading": "/architecture/database#assignments"
+      "upgrading": "/development/internals/database#assignments"
     }
   },
   {
@@ -1009,14 +1009,14 @@
       "the-layers": "/reference/memory#what-is-kept",
       "layer-6-learned-playbooks-procedural-memory": "/reference/memory#what-is-kept",
       "sleep-cycle": "/reference/memory#the-nightly-pass",
-      "op-based-usermd-curation": "/architecture/memory#usermd-curation",
+      "op-based-usermd-curation": "/development/internals/memory#usermd-curation",
       "pinned-sections": "/reference/memory#usermd",
       "unified-retention": "/reference/memory#after-something-is-deleted",
       "memory-size-cap": "/reference/memory#what-a-task-gets",
       "prompt-order": "/reference/memory#what-a-task-gets",
       "configuration": "/reference/configuration/memory-and-skills",
-      "schema": "/architecture/memory#storage-layout",
-      "cli-surface": "/architecture/memory#cli-surface",
+      "schema": "/development/internals/memory#storage-layout",
+      "cli-surface": "/development/internals/memory#cli-surface",
       "group-memory-groupmd": "/reference/groups#the-notebook"
     }
   },
@@ -1121,5 +1121,72 @@
   {
     "from": "/messaging",
     "to": "/how-to/connect"
+  },
+  {
+    "from": "/architecture/overview",
+    "to": "/explanation/architecture",
+    "anchors": {
+      "core-data-flow": "/explanation/architecture#the-way-of-a-message",
+      "from-schedule-to-agent-the-subtask-handoff": "/development/internals/tasks#from-a-schedule-to-the-model",
+      "module-map": "/development/internals/overview#module-map",
+      "browser-container": "/development/internals/overview#browser-container",
+      "deployment": "/explanation/architecture#what-runs-where",
+      "design-decisions": "/development/internals/overview#design-decisions"
+    }
+  },
+  {
+    "from": "/architecture/task-lifecycle",
+    "to": "/explanation/architecture",
+    "anchors": {
+      "status-flow": "/reference/tasks#statuses",
+      "creation": "/development/internals/tasks#creating-a-task",
+      "claiming-and-locking": "/development/internals/tasks#claiming-a-task",
+      "execution": "/development/internals/tasks#running-a-task",
+      "result-processing": "/development/internals/tasks#handling-the-result",
+      "post-completion": "/development/internals/tasks#after-the-transaction",
+      "log-channel-messages": "/development/internals/tasks#log-channel-messages",
+      "data-flow-gotchas": "/development/internals/tasks#adding-a-column-to-tasks"
+    }
+  },
+  {
+    "from": "/architecture/scheduler",
+    "to": "/development/internals/scheduler",
+    "anchors": {
+      "task-claiming": "/development/internals/tasks#claiming-a-task",
+      "task-dispatch": "/development/internals/tasks#running-a-task",
+      "task-processing": "/development/internals/tasks#handling-the-result",
+      "the-precheck-phase": "/development/internals/tasks#a-precheck",
+      "retry-logic": "/development/internals/tasks#failure",
+      "poller-intervals": "/development/internals/scheduler#main-loop"
+    }
+  },
+  {
+    "from": "/architecture/executor",
+    "to": "/development/internals/executor",
+    "anchors": {
+      "api-retry-logic": "/development/internals/brain#api-error-helpers"
+    }
+  },
+  {
+    "from": "/architecture/brain",
+    "to": "/development/internals/brain"
+  },
+  {
+    "from": "/architecture/context",
+    "to": "/development/internals/context",
+    "anchors": {
+      "configuration": "/reference/configuration/messaging#conversation"
+    }
+  },
+  {
+    "from": "/architecture/memory",
+    "to": "/development/internals/memory",
+    "anchors": {
+      "related-pages": "/reference/memory"
+    }
+  },
+  {
+    "from": "/architecture/database",
+    "to": "/development/internals/database"
   }
 ]

@@ -149,7 +149,7 @@ uv sync --extra test
 npm --prefix web ci
 ```
 
-Start with the [development setup](docs/development/setup.md), [architecture overview](docs/architecture/overview.md), and [testing guide](docs/development/testing.md). Linux sandbox and deployment changes have dedicated test tiers; the ordinary unit suite does not exercise those boundaries.
+Start with the [development setup](docs/development/setup.md), [overview of the code](docs/development/internals/overview.md), and [testing guide](docs/development/testing.md). Linux sandbox and deployment changes have dedicated test tiers; the ordinary unit suite does not exercise those boundaries.
 
 ## License
 

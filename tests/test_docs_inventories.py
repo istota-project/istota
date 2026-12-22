@@ -23,6 +23,7 @@ a commit is what catches that direction.
 from __future__ import annotations
 
 import argparse
+import ast
 import dataclasses
 import re
 import sys
@@ -33,7 +34,7 @@ from unittest import mock
 import click
 import pytest
 
-from istota import cli, cli_briefings, commands, cron_loader, doctor, heartbeat
+from istota import cli, cli_briefings, commands, cron_loader, doctor, heartbeat, scheduler
 from istota import config as config_module
 from istota.assignments import charter as assignment_charter
 from istota.assignments import lifecycle as assignment_lifecycle
@@ -73,8 +74,10 @@ from istota.money.core import vat as money_vat
 from istota.money.core.importers import standard_csv as money_standard_csv
 from istota.nextcloud import capabilities as nextcloud_capabilities
 from istota.skills import assignment as assignment_skill
+from istota.rooms import surfaces as room_surfaces
 from istota.skills._loader import load_skill_index
 from istota.skills import servarr as servarr_skill
+from istota.skills import tasks as tasks_skill
 from istota.skills.servarr import access as servarr_access
 from istota.skills import wordpress as wordpress_skill
 from istota.transport import registry as registry_module
@@ -163,12 +166,12 @@ def secret_overrides() -> list[tuple[str, str, str]]:
 class TestTheTransportInventory:
     def test_the_overview_names_every_transport_and_counts_them(self):
         pairs = registered_transports()
-        overview = (ROOT / "docs" / "architecture" / "overview.md").read_text()
+        overview = (ROOT / "docs" / "development" / "internals" / "overview.md").read_text()
 
         line = next(
             (ln for ln in overview.splitlines() if "transports ship" in ln), None,
         )
-        assert line, "docs/architecture/overview.md has no 'N transports ship' sentence"
+        assert line, "docs/development/internals/overview.md has no 'N transports ship' sentence"
 
         # Scoped to the sentence, never the file: "Web" appears all over this
         # page, so a file-wide substring test passes vacuously.
@@ -1865,6 +1868,217 @@ class TestTheFeedsPage:
         ]:
             assert doc.count(old) == 1, old
             assert self.problems(doc.replace(old, new), wanted) == [problem]
+
+
+def table_names(text: str, header: str) -> list[str]:
+    """The code spans in the first column of the table under ``header``."""
+    names: list[str] = []
+    lines = iter(text.splitlines())
+    if not any(line.startswith(header) for line in lines):
+        return []
+    next(lines, None)  # the rule below the header
+    for line in lines:
+        if not line.startswith("|"):
+            break
+        names += re.findall(r"`([\w-]+)`", line.split("|")[1])
+    return names
+
+
+class TestTheTasksPage:
+    PAGE = ROOT / "docs" / "reference" / "tasks.md"
+    INTERNALS = ROOT / "docs" / "development" / "internals" / "tasks.md"
+    #: The calls that put a row in `tasks`, or hand one to a call that does.
+    CREATORS = frozenset({"create_task", "record_inbound", "IncomingMessage"})
+
+    @classmethod
+    def source_types(cls) -> set[str]:
+        """Literal source types at those calls, plus the room surfaces: a phone
+        turn's type is its surface's name, which reaches the call as a variable."""
+        found = {
+            name for name, spec in room_surfaces.SURFACES.items()
+            if spec.room_role is not None
+        }
+        assert found, "no room surface"
+        literals = 0
+        for path in sorted((ROOT / "src" / "istota").rglob("*.py")):
+            tree = ast.parse(path.read_text())
+            constants = {
+                target.id: node.value.value
+                for node in tree.body
+                if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+                for target in node.targets if isinstance(target, ast.Name)
+            }
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+                if name not in cls.CREATORS:
+                    continue
+                for keyword in node.keywords:
+                    if keyword.arg != "source_type":
+                        continue
+                    value = (
+                        keyword.value.value if isinstance(keyword.value, ast.Constant)
+                        else constants.get(getattr(keyword.value, "id", ""))
+                    )
+                    if value is not None:
+                        found.add(value)
+                        literals += 1
+        assert literals > 10, "the scan no longer sees the calls that create tasks"
+        return found
+
+    @staticmethod
+    def statuses() -> set[str]:
+        """From the skill's list, which has to agree with the schema's comment."""
+        comment = re.search(
+            r"^\s*status TEXT DEFAULT 'pending',?\s*--\s*(.+)$",
+            (ROOT / "schema.sql").read_text(), re.M,
+        )
+        assert comment, "schema.sql no longer lists the statuses beside tasks.status"
+        listed = set(re.findall(r"[a-z_]+", comment.group(1)))
+        assert listed == set(tasks_skill.TASK_STATUSES)
+        return listed
+
+    @staticmethod
+    def problems(doc: str, header: str, wanted: set[str]) -> list[str]:
+        named = table_names(doc, header)
+        return sorted([
+            *(f"missing: {name}" for name in wanted - set(named)),
+            *(f"not in the code: {name}" for name in set(named) - wanted),
+            *(f"twice: {name}" for name in set(named) if named.count(name) > 1),
+        ])
+
+    def test_the_statuses_are_the_codes(self):
+        doc, wanted = self.PAGE.read_text(), self.statuses()
+        assert self.problems(doc, "| Status |", wanted) == []
+        assert self.problems("", "| Status |", wanted) == [f"missing: {s}" for s in sorted(wanted)]
+        assert self.problems(
+            doc.replace("| `locked` |", "| `claimed` |"), "| Status |", wanted,
+        ) == ["missing: locked", "not in the code: claimed"]
+
+    def test_the_source_types_are_the_ones_the_code_creates(self):
+        doc, wanted = self.PAGE.read_text(), self.source_types()
+        assert self.problems(doc, "| Source type |", wanted) == []
+        assert self.problems(
+            doc.replace("| `signup` |", "| `mailbox` |"), "| Source type |", wanted,
+        ) == ["missing: signup", "not in the code: mailbox"]
+
+    def test_the_contributor_page_names_the_same_source_types(self):
+        doc = self.INTERNALS.read_text()
+        section = doc.split("\n## Creating a task\n")[1].split("\n## ")[0]
+        rows = [line for line in section.splitlines() if line.startswith("|")][2:]
+        assert rows
+        named = {n for row in rows for n in re.findall(r"`(\w+)`", row.split("|")[3])}
+        assert named == self.source_types()
+
+    def test_the_numbers_are_the_defaults(self):
+        doc, s = self.PAGE.read_text(), Config().scheduler
+        wanted = [
+            f"within {s.stale_pending_fail_hours} hours of its creation",
+            f"stopped after {s.task_timeout_minutes} minutes",
+            f"{s.confirmation_timeout_minutes // 60} hours without an answer",
+            f"are deleted after {s.task_retention_days} days",
+        ]
+        assert [w for w in wanted if not states(doc, w)] == []
+        assert s.max_retry_age_minutes == 60 and "over an hour old" in doc
+
+
+class TestTheDatabasePage:
+    PAGE = ROOT / "docs" / "development" / "internals" / "database.md"
+    #: Module -> the heading of its section on the page.
+    MODULES = {
+        "feeds": "### Feeds", "location": "### Location", "health": "### Health",
+        "briefings": "### Briefings", "money": "### Money",
+    }
+    #: Made on demand by `memory/search.py` where sqlite-vec loads.
+    ON_DEMAND = {"memory_chunks_vec"}
+    TABLE = re.compile(r"CREATE (?:VIRTUAL )?TABLE IF NOT EXISTS (\w+)\s*(?:\(|USING)")
+
+    @classmethod
+    def tables(cls, *paths: Path) -> set[str]:
+        found = {name for path in paths for name in cls.TABLE.findall(path.read_text())}
+        assert found, f"no tables in {[p.name for p in paths]}"
+        return found
+
+    @staticmethod
+    def named(section: str) -> set[str]:
+        return {
+            name for line in section.splitlines() if line.startswith("| `")
+            for name in re.findall(r"`(\w+)`", line.split("|")[1])
+        }
+
+    def section(self, doc: str, start: str, end: str) -> str:
+        assert doc.count(f"\n{start}") == 1, start
+        return doc.split(f"\n{start}")[1].split(f"\n{end}")[0]
+
+    def test_the_framework_tables_are_the_schemas(self):
+        doc = self.PAGE.read_text()
+        framework = self.section(doc, "## Tables", "## ")
+        wanted = self.tables(ROOT / "schema.sql") | self.ON_DEMAND
+        assert self.named(framework) == wanted
+        assert wanted - self.named(framework.replace("| `signup_tags` |", "| x |")) == {"signup_tags"}
+
+    @pytest.mark.parametrize("module", sorted(MODULES))
+    def test_a_modules_tables_are_its_schemas(self, module):
+        doc = self.PAGE.read_text()
+        named = self.named(self.section(doc, self.MODULES[module], "##"))
+        paths = sorted((ROOT / "src" / "istota" / module).glob("*.py"))
+        assert named == self.tables(*paths)
+
+
+class TestTheSchedulerPage:
+    PAGE = ROOT / "docs" / "development" / "internals" / "scheduler.md"
+
+    @staticmethod
+    def rows(doc: str) -> list[tuple[str, str, str]]:
+        """`(gate, interval, thread)` for each name in the gate table, in order."""
+        section = doc.split("\n## Main loop\n")[1].split("\n### ")[0]
+        found = []
+        for line in section.splitlines():
+            if not line.startswith("| `"):
+                continue
+            names, interval, thread = (cell.strip() for cell in line.strip("|").split("|"))
+            # A parenthesis after the names says what the gate does.
+            for name in re.findall(r"`([\w-]+)`", re.sub(r"\(.*?\)", "", names)):
+                found.append((name, interval, thread))
+        return found
+
+    @staticmethod
+    def problems(rows: list[tuple[str, str, str]]) -> list[str]:
+        gates = scheduler.build_interval_gates(Config())
+        assert len(gates) > 30
+        wanted = {gate.name: gate for gate in gates}
+        out = [f"missing: {name}" for name in wanted if name not in {r[0] for r in rows}]
+        for name, interval, thread in rows:
+            gate = wanted.get(name)
+            if gate is None:
+                out.append(f"no such gate: {name}")
+                continue
+            if thread.startswith("background") != gate.background:
+                out.append(f"{name}: wrong thread")
+            if gate.field and gate.field not in interval:
+                out.append(f"{name}: {gate.field}")
+            if gate.field is None:
+                value = f"{gate.fixed_interval:g}s" if gate.fixed_interval else "every tick"
+                if not states(interval, value):
+                    out.append(f"{name}: {value}")
+        return out
+
+    def test_the_gates_are_the_codes(self):
+        doc = self.PAGE.read_text()
+        assert self.problems(self.rows(doc)) == []
+        assert self.problems(self.rows(doc.replace("| 900s; `[location]", "| 90s; `[location]"))) == [
+            "travel-timezone: 900s"]
+        assert self.problems(self.rows(doc.replace("`tree-watch`", "`tree-look`"))) == [
+            "missing: tree-watch", "no such gate: tree-look"]
+
+
+class TestTheModuleMap:
+    def test_every_package_is_on_the_map(self):
+        overview = (ROOT / "docs" / "development" / "internals" / "overview.md").read_text()
+        packages = {p.parent.name for p in (ROOT / "src" / "istota").glob("*/__init__.py")}
+        assert len(packages) > 30
+        assert {p for p in packages if f"`{p}/" not in overview} == set()
 
 
 class TestTheLocationPage:
