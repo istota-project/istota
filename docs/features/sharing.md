@@ -105,7 +105,7 @@ max_discovery_fetches_per_minute = 30
 
 ### Private hosts
 
-Every address Istota fetches for this feature, a calendar or a sharing server, must resolve to a public address and be reached over https. A `sharing` grant in [`[private_hosts]`](../configuration/reference.md#private_hosts), as `"cal.example.internal" = ["sharing"]`, lets that exact host name resolve to a private address and be reached over plain http, for a calendar server or a Nextcloud on your own network. Names only, with no wildcards or ports. If the host is already in the table for another consumer, add `"sharing"` to its existing list: a second line for the same host is a TOML error. A redirect may reach a private address only when it stays on the same listed host, so a public calendar cannot send Istota onto your network.
+Every address Istota fetches for this feature, a calendar or a sharing server, must resolve to a public address and be reached over https. A `sharing` grant in [`[private_hosts]`](../reference/configuration/core.md#private_hosts), as `"cal.example.internal" = ["sharing"]`, lets that exact host name resolve to a private address and be reached over plain http, for a calendar server or a Nextcloud on your own network. Names only, with no wildcards or ports. If the host is already in the table for another consumer, add `"sharing"` to its existing list: a second line for the same host is a TOML error. A redirect may reach a private address only when it stays on the same listed host, so a public calendar cannot send Istota onto your network.
 
 ### Invitations
 

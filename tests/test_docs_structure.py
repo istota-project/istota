@@ -121,6 +121,8 @@ PAGES_BEFORE_THE_RESTRUCTURE_DIGEST = (
 
 #: The ones a stage has sorted, whether they moved or kept their path.
 SORTED = frozenset({
+    "configuration/overview",
+    "configuration/reference",
     "deployment/ansible",
     "deployment/migrating-from-bare-metal",
     "deployment/migrating-group-briefings",

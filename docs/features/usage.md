@@ -115,7 +115,7 @@ Nothing here raises. Every entry point returns a snapshot, and a failure is a sn
 
 ### Configuration
 
-All six live in `[brain.claude_code]`. See the [configuration reference](../configuration/reference.md#brainclaude_code).
+All six live in `[brain.claude_code]`. See the [configuration reference](../reference/configuration/models-and-brain.md#brainclaude_code).
 
 ## Retention
 
@@ -125,7 +125,7 @@ Six months rather than a year because `db_backup` snapshots the framework DB int
 
 ## Related
 
-- [Configuration reference](../configuration/reference.md#scheduler) — `usage_retention_days`
+- [Configuration reference](../reference/configuration/scheduler.md#scheduler) — `usage_retention_days`
 - [Database](../architecture/database.md#usage) — the table definitions
 - [Native brain](../configuration/native-brain.md) — how each brain reports its figures
 - [CLI reference](../reference/cli.md#usage-and-cost)

@@ -380,6 +380,12 @@
     "build-and-check-the-site",
     "record-new-addresses"
   ],
+  "/explanation/configuration/": [
+    "why-there-are-two",
+    "which-one-wins",
+    "when-a-value-is-wrong",
+    "read-next"
+  ],
   "/explanation/deployment/": [
     "why-the-machine-is-dedicated",
     "why-images-are-built-on-the-machine",
@@ -1098,6 +1104,90 @@
     "flagged-senders",
     "drafts",
     "search"
+  ],
+  "/reference/configuration/": [
+    "where-the-file-is",
+    "how-it-is-read",
+    "credentials",
+    "the-admins-file",
+    "tables",
+    "used-by"
+  ],
+  "/reference/configuration/core/": [
+    "top-level-settings",
+    "logging",
+    "site",
+    "web",
+    "i18n",
+    "private_hosts",
+    "browser",
+    "caldav",
+    "experimental",
+    "used-by"
+  ],
+  "/reference/configuration/integrations/": [
+    "nextcloud",
+    "google_workspace",
+    "sharing",
+    "wordpress",
+    "servarr",
+    "developer",
+    "devbox",
+    "used-by"
+  ],
+  "/reference/configuration/memory-and-skills/": [
+    "skills",
+    "sleep_cycle",
+    "channel_sleep_cycle",
+    "memory_search",
+    "playbooks",
+    "used-by"
+  ],
+  "/reference/configuration/messaging/": [
+    "talk",
+    "email",
+    "mail_accounts",
+    "sms",
+    "whatsapp",
+    "conversation",
+    "speech_gate",
+    "push",
+    "secret_links",
+    "ntfy-push-notifications",
+    "used-by"
+  ],
+  "/reference/configuration/models-and-brain/": [
+    "brain",
+    "brainclaude_code",
+    "brainnative",
+    "models",
+    "modelsaliases",
+    "modelsoverrides",
+    "providersid",
+    "used-by"
+  ],
+  "/reference/configuration/modules-and-users/": [
+    "location",
+    "health",
+    "feeds",
+    "money",
+    "usersid",
+    "used-by"
+  ],
+  "/reference/configuration/scheduler/": [
+    "scheduler",
+    "assignments",
+    "briefings",
+    "briefingsshared_blocks",
+    "default_briefings",
+    "used-by"
+  ],
+  "/reference/configuration/security/": [
+    "security",
+    "securityskill_proxy_timeouts",
+    "securitynetwork",
+    "securitycredential_broker",
+    "used-by"
   ],
   "/reference/doctor-checks/": [
     "runtime",

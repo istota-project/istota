@@ -109,4 +109,4 @@ After too many restarts in half an hour, the watchdog gives up and alerts. Find 
 ## Related
 
 - [The browser container](../../reference/stack.md#the-browser-container)
-- [`[private_hosts]`](../../configuration/reference.md#private_hosts)
+- [`[private_hosts]`](../../reference/configuration/core.md#private_hosts)

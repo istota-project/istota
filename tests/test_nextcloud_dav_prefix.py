@@ -594,7 +594,7 @@ def test_the_provisioning_enables_sharing_on_both_mounts():
 
 def test_the_dav_prefix_is_documented_where_an_operator_looks():
     example = (REPO / "config" / "config.example.toml").read_text()
-    reference = (REPO / "docs" / "configuration" / "reference.md").read_text()
+    reference = (REPO / "docs" / "reference" / "configuration" / "integrations.md").read_text()
 
     assert "dav_prefix" in example
     assert "auto_share_bot_dir" in example

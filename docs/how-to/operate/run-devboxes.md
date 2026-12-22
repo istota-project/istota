@@ -9,7 +9,7 @@ This guide shows you how to give a user a devbox, a Linux container of their own
 ## Before you start
 
 - Turn on the developer skill, in `config.toml` or in the terminal setup (`istota-stack setup --force`). Setup also writes the directories the devboxes need, but it resets every setting it does not ask about, and it only writes files. [Go through setup again](manage-the-stack.md#go-through-setup-again) says what that resets and how to finish.
-- Decide who gets one. Each devbox may use up to 4 GB of memory and two CPUs, unless [`[devbox]`](../../configuration/reference.md#devbox) says otherwise.
+- Decide who gets one. Each devbox may use up to 4 GB of memory and two CPUs, unless [`[devbox]`](../../reference/configuration/integrations.md#devbox) says otherwise.
 
 ## Give a user a devbox
 
@@ -66,5 +66,5 @@ Remove the user from `users` and run the same `update`. The container goes and t
 ## Related
 
 - [Devboxes](../../reference/stack.md#devboxes)
-- [`[devbox]` settings](../../configuration/reference.md#devbox)
+- [`[devbox]` settings](../../reference/configuration/integrations.md#devbox)
 - [The development container](../../explanation/security.md#the-development-container)

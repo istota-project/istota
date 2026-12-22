@@ -759,7 +759,7 @@ output = "console"
 # backup_count = 5
 
 [scheduler]
-credential_backup_interval = 86400 # 0 disables scheduled credential backups
+credential_backup_interval = 86400 # seconds between scheduled credential backups; must be above 0
 # Seconds between checking for new tasks in the queue
 poll_interval = 5
 # Seconds between pending-task scans within one poll tick, so a new task is
@@ -1189,7 +1189,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 #                          the held mail reply classifier; bind it to
 #                          move all of them)
 #   opus / sonnet / haiku   (shortcuts → the newest current model of each)
-# docs/configuration/reference.md describes both forms below in full.
+# docs/reference/configuration/models-and-brain.md describes both forms below in full.
 
 # Rebind a model alias, or add one for `!model <name>`. A target may carry
 # effort as a modifier ("opus:high"). The flat form applies to every brain.
@@ -1350,7 +1350,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # ----------------------------------------------------------------------------
 # There is no key for this. Builds run in the user's devbox when [devbox]
 # enabled, [developer] enabled and repos_dir are all set, and otherwise on the
-# host inside the task's sandbox. docs/configuration/reference.md has the rest.
+# host inside the task's sandbox. docs/reference/configuration/integrations.md has the rest.
 
 # The devbox credential proxy: one socket per user under this directory. It
 # hands the forge tokens only to the users in [devbox] forge_users.
@@ -1489,7 +1489,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 #                                 #   put it behind the reverse proxy, not on 0.0.0.0.
 
 # ============================================================================
-# Private hosts (docs/configuration/reference.md)
+# Private hosts (docs/reference/configuration/core.md)
 # ============================================================================
 # Hosts a part of Istota may reach on a private, loopback or reserved address;
 # every other address must be public. Each host lists the consumers it is for,

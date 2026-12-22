@@ -12,7 +12,7 @@ Fast rooms (with new messages) are processed immediately without waiting for slo
 
 Where the deployment runs Nextcloud's standalone signaling server (the high-performance backend), `[talk.signaling] enabled = true` takes inbound messages over a WebSocket instead. The poll loop is then not started at all — one driver, never two — and `room_sync_interval` (default 300s) is what bounds a gap if the event stream drops, by comparing each room's latest message id against the stored cursor and fetching only the rooms that are behind.
 
-It is off by default, needs the `signaling` extra, and refuses to boot rather than falling back to the poller when the HPB is unregistered or the `websockets` library is missing. See [`[talk.signaling]`](../configuration/reference.md#talksignaling) for the fields and for why there is no credential to set.
+It is off by default, needs the `signaling` extra, and refuses to boot rather than falling back to the poller when the HPB is unregistered or the `websockets` library is missing. See [`[talk.signaling]`](../reference/configuration/messaging.md#talksignaling) for the fields and for why there is no credential to set.
 
 ## Multi-user rooms
 

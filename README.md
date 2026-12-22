@@ -130,7 +130,7 @@ Two main model paths are supported:
 
 Changing the backend leaves your application data and task system in place. A hosted provider receives the prompts and tool results sent to it. A local model keeps those inference requests local; connected services still receive the traffic needed to use them.
 
-See [native brain configuration](docs/configuration/native-brain.md) and the [`[brain]` reference](docs/configuration/reference.md#brain). A model server on the Mac itself also needs the local VM's explicit [host-port allowance](docs/how-to/operate/manage-the-mac-vm.md#reach-a-service-on-the-mac).
+See [native brain configuration](docs/configuration/native-brain.md) and the [`[brain]` reference](docs/reference/configuration/models-and-brain.md#brain). A model server on the Mac itself also needs the local VM's explicit [host-port allowance](docs/how-to/operate/manage-the-mac-vm.md#reach-a-service-on-the-mac).
 
 ## One install for several people
 

@@ -180,7 +180,7 @@ room_stream_max_bytes = 2000000
 room_stream_room_check_seconds = 10
 ```
 
-See the [configuration reference](../configuration/reference.md#webchat) for the full table.
+See the [configuration reference](../reference/configuration/core.md#webchat) for the full table.
 
 ## Related
 

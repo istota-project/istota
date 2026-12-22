@@ -479,7 +479,7 @@ PRIVATE_HOST_PATTERN = (
 # Who a `[private_hosts]` grant can name. Each is both the consumer's name in the
 # table and the `Config` attribute holding its field. What a grant lets each one
 # do differs, which is why the table names them: see the consumer table in
-# `docs/configuration/reference.md`.
+# `docs/reference/configuration/core.md`.
 PRIVATE_HOST_CONSUMERS: tuple[str, ...] = (
     "browser", "wordpress", "mail_accounts", "sharing", "servarr", "feeds", "heartbeat",
     "egress",

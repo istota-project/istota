@@ -218,7 +218,7 @@ language = "en_US"
 
 `enabled = true` with a malformed provider, id, number, timezone, policy or limit fails the config load, and only the active adapter's settings are checked — a Baileys deployment is not asked for a WABA id. The three Cloud credentials never fail the load: they are reported by `istota doctor` and refused at send time, because a config may leave them empty on purpose and supply them through the environment.
 
-The full setting table is in the [configuration reference](../configuration/reference.md#whatsapp).
+The full setting table is in the [configuration reference](../reference/configuration/messaging.md#whatsapp).
 
 ## Identity and enrollment
 

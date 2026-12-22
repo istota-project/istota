@@ -81,5 +81,5 @@ Run `sudo istota doctor --only talk.signaling`, which has no `FAIL` line when th
 
 ## Related
 
-- [`[talk.signaling]` settings](../../configuration/reference.md#talksignaling)
+- [`[talk.signaling]` settings](../../reference/configuration/messaging.md#talksignaling)
 - [Nextcloud Talk](../../features/talk.md)
