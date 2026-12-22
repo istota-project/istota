@@ -181,8 +181,8 @@ class TestAnEditNoSyncHasRead:
             assert not egress.once_job_waiting(conn, USER, NAME, ceiling="limited")
 
     def test_an_edit_that_does_not_load_stays_in_the_file_and_cannot_repeat(self, config):
-        """The row goes: as the file's only job a sync would hold it unchanged, and
-        a recurring schedule would then fire the finished text at every slot."""
+        """The row stays, suspended: a recurring schedule must not fire the finished
+        text at its next slot, nor after the entry loads again unchanged."""
         _write(config, cron="*/5 * * * *")
         _sync(config)
         _queue(config)
@@ -197,7 +197,13 @@ class TestAnEditNoSyncHasRead:
         _run(config, typo)
 
         assert NEW in path.read_text()
-        assert _row(config) is None
+        assert _row(config).auto_disabled_at
+        _write(config, cron="*/5 * * * *")
+        _sync(config)
+        assert _row(config).auto_disabled_at
+        _write(config, prompt=NEW, cron="*/5 * * * *")
+        _sync(config)
+        assert _row(config).auto_disabled_at is None
 
     def test_a_file_that_will_not_parse_keeps_the_edit(self, config):
         _write(config)
@@ -209,7 +215,7 @@ class TestAnEditNoSyncHasRead:
         _run(config, lambda: path.write_text(broken))
 
         assert path.read_text() == broken
-        assert _row(config) is None
+        assert _row(config).auto_disabled_at
 
     def test_turning_once_off_keeps_the_job(self, config):
         _write(config)
@@ -228,7 +234,7 @@ class TestAnEditNoSyncHasRead:
         assert _file_prompts(config) == [OLD]
         assert _row(config).id == job_id
         _sync(config)
-        assert _row(config).once == 0
+        assert _row(config).once == 0 and _row(config).auto_disabled_at is None
 
 
 class TestWhatStillGoes:

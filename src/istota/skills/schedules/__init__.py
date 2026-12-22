@@ -20,7 +20,7 @@ from istota.skills._cli import error_envelope, parse_and_resolve, run_skill_cli
 def cmd_check(args):
     import os
 
-    from istota import cron_loader, storage
+    from istota import cron_loader, db, storage
     from istota.config import load_config
     from istota.sandbox.host_paths import withheld_from_env
 
@@ -56,10 +56,16 @@ def cmd_check(args):
             "jobs it rewrites the file from them"
         ]
     skills = cron_loader._approvable_skills(config, user_id)
+    warnings = []
+    if doc is not None and getattr(config, "db_path", None):
+        with db.get_db(config.db_path) as conn:
+            warnings = cron_loader.once_jobs_a_year_away(conn, config, user_id, doc.jobs)
     result = {
         "exists": bool(content),
         "jobs": [job.name for job in doc.jobs] if doc is not None else [],
         "problems": problems,
+        # Loads as written, and is perhaps not what was meant.
+        "warnings": warnings,
         # What a `skill:` entry in `egress` may name; None when it cannot be read now.
         "egress_skills": sorted(skills) if skills is not None else None,
     }

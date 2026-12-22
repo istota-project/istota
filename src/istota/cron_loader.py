@@ -934,8 +934,13 @@ def owner_problems(conn, config, user_id: str, doc: "CronDocument") -> list[str]
         f"{why}. The job does not run until this is corrected, and keeps its approvals"
         for why in doc.held.values()
     ]
-    rooms = _room_problem_sentences(_room_refusals(conn, config, user_id, doc.jobs))
-    return list(dict.fromkeys([*held, *doc.owner_errors, *rooms]))
+    refused = _room_refusals(conn, config, user_id, doc.jobs)
+    far = once_jobs_a_year_away(
+        conn, config, user_id, [job for job in doc.jobs if job.name not in refused],
+    )
+    return list(dict.fromkeys(
+        [*held, *doc.owner_errors, *_room_problem_sentences(refused), *far],
+    ))
 
 
 def _room_problem_sentences(refused: dict[str, str]) -> list[str]:
@@ -2013,6 +2018,15 @@ def sync_cron_jobs_to_db(
             conn, user_id, fj, existing, file_values, ceiling, file_digest=file_digest,
         ):
             refused_subjects.append(egress.cron_subject(fj.name))
+        missed = None
+        if fj.once and file_values["enabled"] and (
+            existing is None
+            or fj.cron != existing.cron_expression
+            or file_values["timezone"] != existing.timezone
+        ):
+            missed = _missed_once_slot(conn, config, user_id, fj, file_values)
+        # What the row counts from: the minute before a slot that is still to run.
+        backdated = _utc_text(missed - timedelta(minutes=1)) if missed else None
         if existing:
             # Update definition fields, preserve state
             updates = {col: file_values[col] for col in file_columns}
@@ -2071,6 +2085,9 @@ def sync_cron_jobs_to_db(
                 col for col in _SUSPENSION_CLEARING_COLUMNS
                 if file_values[col] != getattr(existing, col)
             ]
+            # A finished `once` job is suspended until it is out of the file, and one
+            # that no longer says `once` is a job to run again.
+            lifted = bool(changed_dispatch) or bool(existing.once and not fj.once)
             if changed_dispatch and existing.auto_disabled_at:
                 logger.info(
                     "Lifting suspension on job '%s' (user %s): %s changed in "
@@ -2093,7 +2110,11 @@ def sync_cron_jobs_to_db(
             set_parts = [f"{k} = ?" for k in updates]
             set_parts.append("file_error = NULL")
             values = list(updates.values())
-            if schedule_changed:
+            if backdated:
+                set_parts.append("last_run_at = NULL")
+                set_parts.append("created_at = ?")
+                values.append(backdated)
+            elif schedule_changed:
                 set_parts.append("last_run_at = datetime('now')")
             elif fj.once and existing.once and egress.task_text_digest(
                 file_values,
@@ -2112,12 +2133,12 @@ def sync_cron_jobs_to_db(
                 # Unconditional because clearing an already-NULL column is a
                 # no-op, which is cheaper than reading the row to find out.
                 set_parts.append("disabled_at = NULL")
-            if changed_dispatch:
+            if lifted:
                 set_parts.append("auto_disabled_at = NULL")
                 set_parts.append("consecutive_failures = 0")
                 set_parts.append("last_error = NULL")
             if (file_values["enabled"] and not existing.enabled) or (
-                changed_dispatch and existing.auto_disabled_at
+                lifted and existing.auto_disabled_at
             ):
                 # Back on after a stop: from now, not from the backlog.
                 from istota.mail import watch
@@ -2137,11 +2158,15 @@ def sync_cron_jobs_to_db(
             # Insert new job: identity, then every file-owned column. The
             # daemon-owned columns take their schema defaults.
             columns = ["user_id", "name", *file_columns]
+            values = [user_id, fj.name, *(file_values[col] for col in file_columns)]
+            if backdated:
+                columns.append("created_at")
+                values.append(backdated)
             placeholders = ", ".join("?" for _ in columns)
             conn.execute(
                 f"""INSERT INTO scheduled_jobs ({", ".join(columns)})
                     VALUES ({placeholders})""",
-                [user_id, fj.name, *(file_values[col] for col in file_columns)],
+                values,
             )
 
     for db_job in db_jobs:
@@ -2166,6 +2191,113 @@ def sync_cron_jobs_to_db(
 
     conn.commit()
     return refused_subjects
+
+
+#: The next time of a dated cron (`30 14 17 2 *`) read after its minute, or of one that
+#: has run, is a year away less at most this margin.
+ONCE_FAR_AHEAD = timedelta(days=330)
+
+
+def once_grace(config) -> timedelta:
+    """How long after its minute a `once` job the file has only just stated still runs.
+
+    An hour (`tree_watch.HEAL_SECONDS`), the longest a save can go unread, or the
+    operator's own limit on late runs where that is shorter.
+    """
+    from .nextcloud.tree_watch import HEAL_SECONDS  # noqa: PLC0415 - import cycle
+
+    grace = timedelta(seconds=HEAL_SECONDS)
+    limit = config.scheduler.cron_max_staleness_minutes
+    return min(grace, timedelta(minutes=limit)) if limit > 0 else grace
+
+
+def _utc_text(at: datetime) -> str:
+    return at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _job_zone(conn, config, user_id: str, stored: str | None) -> ZoneInfo:
+    name = job_timezone_name(stored, config.resolve_user_timezone(user_id, conn=conn))
+    return ZoneInfo(name if is_valid_timezone(name) else "UTC")
+
+
+def comes_round_in_a_year(cron: str, now: datetime, zone: ZoneInfo) -> datetime | None:
+    """The cron's next time when that is `ONCE_FAR_AHEAD` or more away, else None. Also
+    None for a cron that never comes due."""
+    try:
+        due = next_fire_after(cron, now, zone)
+    except Exception:  # noqa: BLE001
+        return None
+    return due if due - now >= ONCE_FAR_AHEAD else None
+
+
+def _missed_once_slot(conn, config, user_id: str, fj: CronJob, file_values: dict) -> datetime | None:
+    """The slot of a dated `once` job that passed shortly before this read, if it is
+    still to run (#1388): no occurrence of the same text was queued at or after it,
+    which is what a finished job read again looks like."""
+    if config is None:
+        return None
+    now = datetime.now(timezone.utc)
+    zone = _job_zone(conn, config, user_id, file_values["timezone"])
+    if comes_round_in_a_year(fj.cron, now, zone) is None:
+        return None
+    slot = last_fire_at_or_before(fj.cron, now, zone)
+    if slot is None or now - slot > once_grace(config):
+        return None
+    texts = {egress.task_text_digest(file_values)}
+    if fj.precheck:
+        texts.add(egress.task_text_digest(
+            {"prompt": "", "command": fj.precheck, "skill": None, "skill_args": None},
+        ))
+    rows = conn.execute(
+        "SELECT prompt, command, skill, skill_args FROM tasks "
+        "WHERE user_id = ? AND source_type = 'scheduled' AND created_at >= ?",
+        (user_id, _utc_text(slot)),
+    )
+    if any(egress.task_text_digest(row) in texts for row in rows):
+        return None
+    logger.info(
+        "One-time job '%s' (user %s) was read %d min after its time; it runs now",
+        fj.name, user_id, (now - slot).total_seconds() // 60,
+    )
+    return slot
+
+
+def once_jobs_a_year_away(conn, config, user_id: str, jobs: list[CronJob]) -> list[str]:
+    """A sentence per `once` job whose next time is about a year off: a time that had
+    passed when it was read, or a date meant that far ahead. The job keeps waiting.
+    Asked of the table too, so one that is due now, under way or finished is not named.
+    """
+    now = datetime.now(timezone.utc)
+    found = []
+    for job in jobs:
+        if not job.once or not job.enabled:
+            continue
+        stored = stored_timezone(job)
+        zone = _job_zone(conn, config, user_id, stored)
+        due = comes_round_in_a_year(job.cron, now, zone)
+        if due is None:
+            continue
+        row = db.get_scheduled_job_by_name(conn, user_id, job.name)
+        if row is None or (row.cron_expression, row.timezone) != (job.cron, stored):
+            slot = last_fire_at_or_before(job.cron, now, zone)
+            if slot is not None and now - slot <= once_grace(config):
+                continue
+        else:
+            base = datetime.fromisoformat(row.last_run_at or row.created_at).replace(
+                tzinfo=timezone.utc,
+            )
+            if (
+                row.auto_disabled_at
+                or next_fire_after(job.cron, base, zone) <= now
+                or db.count_inflight_tasks_for_scheduled_job(conn, row.id)
+            ):
+                continue
+        found.append(
+            f"One-time job '{job.name}' next comes due on "
+            f"{due.astimezone(zone):%Y-%m-%d at %H:%M}, about a year from now. If its "
+            "time has just passed, give it a new one"
+        )
+    return found
 
 
 def slot_instants(wall: datetime, zone: ZoneInfo) -> list[datetime]:
@@ -2733,6 +2865,7 @@ def _document_names_job(doc: "CronDocument", job_name: str) -> bool:
 ONCE_REMOVED = "removed"
 ONCE_EDITED = "edited"
 ONCE_NOT_REMOVED = "not_removed"
+ONCE_ABSENT = "absent"
 
 
 def remove_finished_once_job(config, user_id: str, job_name: str, ran_text: str) -> str:
@@ -2746,25 +2879,30 @@ def remove_finished_once_job(config, user_id: str, job_name: str, ran_text: str)
     takes the lock cannot land between this and the write.
 
     An entry that names the job and did not load is left in the file and answers
-    ``ONCE_NOT_REMOVED``, because it may be an edit nobody can read yet. The row still
-    goes: the sync would hold it unchanged where the entry is the file's only job, and
-    it would fire the text that just ran at every slot until the file is fixed.
+    ``ONCE_NOT_REMOVED``, because it may be an edit nobody can read yet. So does a file
+    that could not be read or written.
 
-    ``ONCE_REMOVED``, or ``ONCE_NOT_REMOVED`` wherever ``remove_job_from_cron_md`` says
-    False, and it holds the same never-raises contract.
+    ``ONCE_ABSENT`` where the file, or its lack, shows the job is not listed. Never
+    raises, as ``remove_job_from_cron_md`` does not.
     """
+    from .storage import user_config_file_lexists  # noqa: PLC0415 - import cycle
+
     if not config.has_workspace:
-        return ONCE_NOT_REMOVED
+        return ONCE_ABSENT
     outcome = ONCE_NOT_REMOVED
 
     def locked() -> bool:
         nonlocal outcome
         doc = load_cron_document(config, user_id)
         if doc is None:
+            if user_config_file_lexists(config, user_id, "CRON.md") is False:
+                outcome = ONCE_ABSENT
             return False
         job = next((j for j in doc.jobs if j.name == job_name), None)
         if job is None:
-            if job_name not in doc.unread_names and _document_names_job(doc, job_name):
+            if job_name not in doc.unread_names:
+                if not _document_names_job(doc, job_name):
+                    outcome = ONCE_ABSENT
                 return False
         else:
             cmd_val, skill_val, skill_args_val = _resolve_job_dispatch(job)
