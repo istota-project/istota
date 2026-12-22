@@ -559,7 +559,7 @@ class TestTheFrontStageReaders:
             _turn(conn, token, "bob", "welcome max", "Hello Max.")
             turns = speech_gate.load_window(
                 conn, token, bot_name="Istota", window_messages=8,
-                max_message_chars=400,
+                max_message_chars=400, recent_message_chars=400,
             )
         texts = " ".join(t.text for t in turns)
         assert "welcome max" in texts

@@ -686,9 +686,12 @@ disposition = "friendly"
 ack_reaction = "👍"
 # Classifier model. A role alias ("classifier"), resolved per brain namespace.
 model = "classifier"
-# Transcript turns the classifier sees, and the per-turn character cap
+# Transcript turns the classifier sees, and the per-turn character cap on the
+# older ones
 window_messages = 8
 max_message_chars = 400
+# The cap on the newest turn, the one before it and the bot's last message
+recent_message_chars = 8000
 # Seconds the classifier may take. A timeout means no reply, and on the
 # claude_code brain each call starts the CLI from scratch.
 timeout_seconds = 20.0

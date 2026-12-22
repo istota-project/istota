@@ -207,6 +207,25 @@ class TestNothingIsAskedWhenTheRungIsUnreachable:
 
 
 class TestTheBatchWindow:
+    def test_a_remark_on_the_middle_of_a_long_report(self, config):
+        """The item the remark names is in the prompt twice: once in the
+        remark, once in the report it came from."""
+        link = "https://listings.example.com/flat-42"
+        with db.get_db(config.db_path) as conn:
+            db.register_room(conn, "grp", "alice", origin="talk", name="Flats")
+            db.add_message(conn, "grp", role="assistant",
+                           body="one flat. " * 200 + link + " another. " * 200,
+                           origin_surface="talk")
+        scripted = _Scripted(config.db_path, '{"speak": true}')
+        with patch("istota.executor.build_speech_gate_completer",
+                   return_value=scripted):
+            classify_ahead(
+                config, surface="talk", surface_ref="grp", user_id="alice",
+                text=f"we don't need to see this one again: {link}",
+                is_group_chat=True, addressed_to_bot=False,
+            )
+        assert scripted.prompts[0].count(link) == 2
+
     def test_earlier_unstored_turns_take_the_newest_places(self, config):
         _seed_room(config)
         config.speech_gate.window_messages = 3

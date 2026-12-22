@@ -231,7 +231,8 @@ Whether the bot replies to a turn nobody addressed to it, in a room more than on
 | `ack_reactions` | `thanks = ["👍", "🐙"]`, `agreement = ["👌"]`, `funny = ["😄", "🐙"]`, `celebration = ["🎉"]` | A sub-table, `[speech_gate.ack_reactions]`: a list of emoji for each kind of ack the classifier names (`thanks`, `agreement`, `funny`, `celebration`) plus `default`. One is picked per message by its id, so a message always gets the same one. A kind that is missing, empty or holds no valid emoji uses `default`; with no `default`, `ack_reaction` is used, which is why the shipped table has none. The table wins over `ack_reaction`. A table in the config file replaces the shipped lists whole; an empty one leaves only `ack_reaction`. |
 | `model` | `"classifier"` | Role alias or model for the classifier, resolved per brain namespace |
 | `window_messages` | `8` | Transcript turns the classifier sees |
-| `max_message_chars` | `400` | Per-turn character cap inside the window |
+| `max_message_chars` | `400` | Character cap on each older turn in the window |
+| `recent_message_chars` | `8000` | Character cap on the newest turn, the one before it and the bot's last message |
 | `timeout_seconds` | `20.0` | Classifier call timeout. A timeout means no reply. On the `claude_code` brain each call starts the CLI from scratch, which takes 4 to 8 seconds |
 | `decision_retention_days` | `30` | Days to keep `speech_gate_decisions` rows (`0` keeps them) |
 
