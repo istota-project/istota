@@ -4312,12 +4312,11 @@ class TestEgressLifecycle:
         sync_cron_jobs_to_db(conn, "alice", [self._job()])
         assert self._refused(conn) == {}
 
-    def test_a_public_request_leaves_an_approved_open_alone(self, conn):
+    def test_a_public_request_takes_an_approved_open_away(self, conn):
         sync_cron_jobs_to_db(conn, "alice", [self._job()])
         self._approve(conn, "open")
-        before = self._entries(conn)
         sync_cron_jobs_to_db(conn, "alice", [self._job(reach="public")])
-        assert self._entries(conn) == before
+        assert self._entries(conn) == set()
         assert set(self._refused(conn)) == {"public"}
 
     def test_an_edit_drops_open_and_asks_again(self, conn):

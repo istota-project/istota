@@ -544,6 +544,13 @@ class CronJob:
     # `skill:` entries the owner cannot approve today. Asks for nothing, and the file
     # keeps them, as it keeps a refused `model`.
     egress_kept: tuple[str, ...] = field(default=(), compare=False)
+    # Why `reach` or the `egress` list could not be read whole. The job runs with what
+    # did read, and the sync takes no approval off it for a typo (#1386).
+    reach_problem: str = field(default="", compare=False)
+    egress_problem: str = field(default="", compare=False)
+    # A `reach` that is not one of the values, as written, so a rewrite of the file
+    # for another field keeps the typo rather than turning it into `limited`.
+    reach_written: str = field(default="", compare=False)
     # Set at parse when the owner may not pick ``model`` (a non-admin naming a
     # model outside `[models] enabled`). The file keeps the field, so a rewrite
     # never deletes what the user wrote; the sync stores no model for it.
@@ -690,14 +697,22 @@ def _str_field(
     return ""
 
 
-def _validate_reach(name: str, user_id: str, value, errors: list[str] | None = None) -> str:
+def _validate_reach(
+    name: str, user_id: str, value, errors: list[str] | None = None,
+    unread: list[str] | None = None,
+) -> str:
     """What a job's `reach` says, empty where it says nothing. `private` is the earlier
     spelling of `limited`. Anything else is limited with a warning: a typo must not
-    read as a request for more."""
+    read as a request for more. ``unread`` collects that sentence."""
+    if errors is None:
+        errors = []
+    if unread is None:
+        unread = []
     if value is None:
         return ""
     if not isinstance(value, str):
         _str_field(name, user_id, "reach", value, errors)
+        unread.append(errors[-1])
         return "limited"
     if value in ("", "limited", "public", "full"):
         return value
@@ -706,8 +721,8 @@ def _validate_reach(name: str, user_id: str, value, errors: list[str] | None = N
     shown = repr(value[:80])
     logger.warning("Job '%s' (user %s): reach %s is not limited, public or full; using limited",
                    name, user_id, shown)
-    if errors is not None:
-        errors.append(f"Job '{name}': reach must be \"limited\", \"public\" or \"full\", got {shown}")
+    errors.append(f"Job '{name}': reach must be \"limited\", \"public\" or \"full\", got {shown}")
+    unread.append(errors[-1])
     return "limited"
 
 
@@ -755,6 +770,7 @@ def _validate_mail_posture(
 
 def _validate_egress(
     name: str, config, user_id: str, value, errors: list[str] | None = None,
+    unread: list[str] | None = None,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The requests a job's `egress` may hold, normal form, duplicates gone, and the
     skills refused for now, which the file keeps.
@@ -763,13 +779,17 @@ def _validate_egress(
     model-writable. `open:` and `public:` are refused because they name a job's
     text, which has its own request. A skill its owner could not approve, or an
     endpoint the deployment does not allow, is dropped, or a `once` job would wait
-    on a button that refuses.
+    on a button that refuses. ``unread`` collects a sentence for each entry that could
+    not be read, which is no request and also not an entry the owner took out.
     """
     if errors is None:
         errors = []
+    if unread is None:
+        unread = []
     if not isinstance(value, list):
         logger.warning("Job '%s' (user %s): egress is not a list; ignoring it", name, user_id)
         errors.append(f"Job '{name}': egress must be a list of hosts and skill:<name> entries")
+        unread.append(errors[-1])
         return (), ()
     entries: dict[str, None] = {}
     kept: list[str] = []
@@ -781,6 +801,7 @@ def _validate_egress(
         except egress.EntryRefused as exc:
             logger.warning("Job '%s' (user %s): egress entry %d refused", name, user_id, position)
             errors.append(f"Job '{name}': egress entry {position}: {exc}")
+            unread.append(errors[-1])
             continue
         if parsed.kind not in (*egress.HOST_KINDS, "skill"):
             logger.warning("Job '%s' (user %s): egress entry %d refused", name, user_id, position)
@@ -788,6 +809,7 @@ def _validate_egress(
                 f"Job '{name}': egress entry {position} must be a host or skill:<name>; "
                 'use reach = "public" to ask for public access'
             )
+            unread.append(errors[-1])
             continue
         if parsed.kind == "skill":
             if skills is None:
@@ -821,6 +843,7 @@ def _validate_egress(
             f"Job '{name}': egress lists more than {egress.MAX_DECLARED} entries; "
             "the rest are ignored"
         )
+        unread.append(errors[-1])
     return tuple(entries)[:egress.MAX_DECLARED], tuple(kept)
 
 
@@ -1190,8 +1213,11 @@ def _parse_jobs(
         if target:
             _validate_target(name, user_id, target, config)
             _validate_room_pairing(name, user_id, target, room)
+        reach_unread: list[str] = []
+        reach = _validate_reach(name, user_id, j.get("reach"), errors, reach_unread)
+        egress_unread: list[str] = []
         declared, egress_kept = _validate_egress(
-            name, config, user_id, j.get("egress", []), errors,
+            name, config, user_id, j.get("egress", []), errors, egress_unread,
         )
         job = CronJob(
             name=name,
@@ -1226,13 +1252,18 @@ def _parse_jobs(
             publish_shared_kv_trusted=_coerce_bool(
                 name, user_id, "publish_shared_kv_trusted",
                 j.get("publish_shared_kv_trusted", False), False, errors),
-            reach=_validate_reach(name, user_id, j.get("reach"), errors),
+            reach=reach,
             egress=declared,
             send_mail=_validate_send_mail(name, user_id, j.get("send_mail"), errors),
             precheck=precheck,
             mail_posture=_validate_mail_posture(
                 name, user_id, j.get("mail_posture"), precheck, errors),
             egress_kept=egress_kept,
+            reach_problem=" ".join(reach_unread),
+            egress_problem=" ".join(egress_unread),
+            reach_written=(
+                j["reach"] if reach_unread and isinstance(j["reach"], str) else ""
+            ),
             model_refused=model_refused,
             model_split=model_split,
         )
@@ -1402,7 +1433,7 @@ def render_jobs_block(jobs: list[CronJob]) -> str:
         if job.publish_shared_kv_trusted:
             lines.append("publish_shared_kv_trusted = true")
         if job.reach:
-            lines.append(_toml_string("reach", job.reach))
+            lines.append(_toml_string("reach", job.reach_written or job.reach))
         if job.egress or job.egress_kept:
             # `parse_entry`'s normal form holds nothing a basic string has to escape.
             quoted = ", ".join(f'"{entry}"' for entry in (*job.egress, *job.egress_kept))
@@ -1908,6 +1939,8 @@ def sync_cron_jobs_to_db(
         if publisher_retired(conn, user_id, fj.name):
             file_values["enabled"] = 0
         existing = db_by_name.get(fj.name)
+        if existing:
+            file_values["egress_request"] = _declared_with_unread(conn, user_id, fj, existing)
         if _sync_job_approvals(
             conn, user_id, fj, existing, file_values, ceiling, file_digest=file_digest,
         ):
@@ -2177,6 +2210,21 @@ def job_next_run(
     return next_fire(cron_expression, job_timezone_name(stored_timezone, user_timezone))
 
 
+def _declared_with_unread(conn, user_id: str, fj: "CronJob", existing) -> str | None:
+    """The requests the row stores: what the file declares, plus each approved entry the
+    row already held that the file may still name, because its list did not read whole or
+    the entry is refused for now. Without them that entry's removal, once the list
+    reads, would not be seen and its approval would outlive it."""
+    grants = egress.grants_for(conn, user_id, egress.cron_subject(fj.name))
+    held = [
+        entry for entry in egress.declared_entries(existing.egress_request)
+        if entry not in fj.egress and entry in grants
+        and (fj.egress_problem or entry in fj.egress_kept)
+    ]
+    entries = [*fj.egress, *held]
+    return json.dumps(entries) if entries else None
+
+
 def _sync_job_approvals(
     conn, user_id: str, fj: "CronJob", existing, file_values: dict[str, object],
     ceiling: str = "limited", *, file_digest: str | None = None,
@@ -2192,6 +2240,11 @@ def _sync_job_approvals(
 
     An edit whose new text already holds its grant asks nothing: the owner kept the
     approval when saving on the page, which may land on either side of this tick.
+
+    An approval wider than the file's `reach` goes, whatever the text did (#1386), so
+    restoring the old `reach` asks again. A `reach` that could not be read runs the job
+    limited and takes nothing off it: `egress.reach_permits` holds the approval back
+    while the row says `limited`, and it counts again once the typo is corrected.
     """
     from istota.notifications.resolvers import egress_refused
 
@@ -2216,7 +2269,17 @@ def _sync_job_approvals(
             egress.note_text_changed(conn, user_id, subject)
     request = egress.REACH_REQUESTS.get(fj.reach)
     runs_as = egress.unapproved_reach(fj.reach, ceiling)
-    if old_request and old_request != request and old_request not in dropped:
+    closed: tuple[str, ...] = ()
+    if existing is not None and file_values["reach"] != existing.reach:
+        egress.narrow_queued(conn, existing.id, runs_as)
+    if existing is not None and not fj.reach_problem:
+        closed = egress.drop_unasked_access(
+            conn, user_id, subject, file_values["reach"], existing.reach,
+        )
+    if (
+        old_request and old_request != request
+        and (old_request in closed or old_request not in dropped)
+    ):
         egress.clear_refused(conn, user_id, subject, old_request)
     # The deployment covers it: nothing is left to ask, whatever an edit or an earlier
     # tick did.
@@ -2225,6 +2288,7 @@ def _sync_job_approvals(
     ask = [
         entry for entry in dropped
         if entry != covered and f"{entry}:{digest}" not in grants
+        and entry not in closed and egress.reach_permits(fj.reach, entry)
     ]
     if covered:
         egress.clear_refused(conn, user_id, subject, covered)
@@ -2478,6 +2542,7 @@ def _update_job_reach_locked(config, user_id: str, job_name: str, reach: str) ->
     for job in doc.jobs:
         if job.name == job_name:
             job.reach = reach
+            job.reach_written = ""
             return _write_cron_md(config, user_id, doc.jobs, doc)
     return False
 
@@ -2791,7 +2856,7 @@ def pending_decisions(conn, user_id: str, job: CronJob, *, ceiling: str, is_admi
     approved = None
     if job.reach == egress.POSTURE_PUBLIC and f"public:{digest}" in grants:
         approved = egress.POSTURE_PUBLIC
-    elif f"open:{digest}" in grants:
+    elif f"open:{digest}" in grants and egress.reach_permits(job.reach, "open"):
         approved = egress.REACH_FULL
     runs_as = approved or by_default
     asks: list[tuple[str, str]] = []
@@ -3119,10 +3184,11 @@ def validate_job_input(config, user_id: str, payload, stored: CronJob | None) ->
 
 
 def _candidate_errors(config, user_id: str, job: CronJob, stored: CronJob | None) -> list[str]:
-    """What the sync's own parser says of this job alone. Three things the file may hold
+    """What the sync's own parser says of this job alone. Four things the file may hold
     and the parser reports are left out when unchanged from ``stored``: a model its owner
-    may no longer pick, a kept `egress` entry, and a room they have since left, all of
-    which a save keeps as they are. The sync and dispatch still refuse that room."""
+    may no longer pick, a kept `egress` entry, a mistyped `reach`, which the Access
+    control sets, and a room they have since left, all of which a save keeps as they are.
+    The sync and dispatch still refuse that room."""
     probe = dataclasses.replace(job)
     if stored is not None:
         if job.model == stored.model:
@@ -3131,6 +3197,8 @@ def _candidate_errors(config, user_id: str, job: CronJob, stored: CronJob | None
             probe.room = ""
             probe.target = ""
         probe.egress_kept = tuple(e for e in job.egress_kept if e not in stored.egress_kept)
+        if job.reach_written == stored.reach_written:
+            probe.reach_written = ""
     content = f"```toml\n{render_jobs_block([probe])}```\n"
     return cron_document_errors(content, config, user_id)
 
