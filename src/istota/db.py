@@ -5204,6 +5204,7 @@ def _keep_switch(conn: sqlite3.Connection, token: str) -> str | None:
     else:
         vetoers = {row[0] for row in conn.execute(
             "SELECT person FROM room_vetoes WHERE room_token = ?", (token,))}
+        taken = {ref for ref, _ in people}
         people = {
             (ref, user_id) for ref, user_id in people
             if (f"u:{user_id}" if user_id else f"{surface}:{ref}") in vetoers
@@ -5220,8 +5221,9 @@ def _keep_switch(conn: sqlite3.Connection, token: str) -> str | None:
                 ).fetchone()
                 ref = last[0] if last else None
                 # Their number may be somebody else's by now.
-                if ref is None or ref in {taken for taken, _ in people}:
+                if ref is None or ref in taken:
                     ref = f"u:{user_id}"
+                taken.add(ref)
                 people.add((ref, user_id))
         for person in vetoers:
             if person.startswith(f"{surface}:"):

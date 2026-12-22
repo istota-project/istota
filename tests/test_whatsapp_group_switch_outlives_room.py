@@ -242,6 +242,24 @@ def test_a_number_two_vetoers_had_does_not_stop_the_delete(config):  # noqa: F81
     assert len(_rows(config, "SELECT 1 FROM room_participants")) == 2
 
 
+def test_a_number_that_went_to_another_user_leaves_the_hold_with_the_first(config):  # noqa: F811
+    from istota.config import UserConfig
+
+    unnamed = _roster([ALICE_JID, BOB_JID], complete=False)
+    _apply(config, _roster(EVERYONE, added_by=ALICE_JID))
+    _say(config, "!istota off", sender=BOB_JID)
+    _apply(config, _roster([ALICE_JID], complete=False))
+    config.users["carol"] = UserConfig(display_name="Carol")
+    with db.get_db(config.db_path) as conn:
+        db.clear_whatsapp_binding(conn, "bob")
+        db.set_whatsapp_binding(conn, "carol", bootstrap_phone_number="+15557654321")
+        db.latch_whatsapp_jid(conn, "carol", jid=BOB_JID)
+    _apply(config, unnamed)
+    _delete(config)
+    _apply(config, unnamed)
+    assert "stays off" in _say(config, "!istota on", sender=ALICE_JID).response_text
+
+
 def test_nothing_but_the_switchs_own_answer_reaches_the_group(off, sent):  # noqa: F811
     from istota.transport.whatsapp.outbound import deliver_whatsapp
 

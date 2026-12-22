@@ -2298,7 +2298,7 @@ class TestGroupFrames:
 
         async def record(kind, jid):
             asked.append(jid)
-            return True
+            return len(asked) > 1
 
         bridge._write_group_frame = record
         bind_user(config)
@@ -2322,6 +2322,8 @@ class TestGroupFrames:
                 token = db.resolve_room_token(conn, "whatsapp", self.GROUP)
                 db._delete_room_rows(conn, token, keep_switch=db._keep_switch(conn, token))
 
+        # The first request was not written, so it does not count.
+        assert await message() == 1
         assert await message() == 1
         assert await message() == 0
         # Nothing came back: asked again soon.
