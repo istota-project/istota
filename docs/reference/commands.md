@@ -52,7 +52,7 @@ In the [`istota repl`](cli/istota.md#interactive-repl) session only `!stop` and 
 | `!relay list`, `!relay show ID` | Lists your questions, or shows one |
 | `!relay cancel ID` | Closes an open question, yours or one that was put to you |
 | `!relay block USER`, `!relay unblock USER`, `!relay blocked` | Stop questions from a user, allow them again, or list whom you blocked. Blocking closes their open questions |
-| `!arr search film\|show\|album TITLE` | Looks a title up in the [media services](../features/servarr.md#requesting-from-a-command) |
+| `!arr search film\|show\|album TITLE` | Looks a title up in the [media services](servarr.md#the-arr-command) |
 | `!arr add film\|show\|album ID [MONITOR]` | Requests one, by its TMDB, TVDB or MusicBrainz id, or by its number in your last search in the room |
 
 `!<bot name> off` and `!<bot name> on`, such as `!istota off`, [switch the bot off and on](../how-to/chat/switch-istota-off-in-a-room.md) in a shared room. The name is in small letters without spaces, and the message holds nothing else. Anyone in the room can send it, guests too.

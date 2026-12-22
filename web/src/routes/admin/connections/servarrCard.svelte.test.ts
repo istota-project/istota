@@ -204,7 +204,11 @@ describe('the servarr card', () => {
     );
     expect(q.queryByRole('button', { name: 'Check now' })).toBeNull();
     expect(q.getByRole('link', { name: 'Configure' })).toBeTruthy();
-    expect(q.getByRole('link', { name: 'Setup guide' }).getAttribute('target')).toBe('_blank');
+    const guide = q.getByRole('link', { name: 'Setup guide' });
+    expect(guide.getAttribute('target')).toBe('_blank');
+    expect(guide.getAttribute('href')).toBe(
+      'https://istota.cynium.com/docs/how-to/connect/connect-servarr/',
+    );
   });
 });
 

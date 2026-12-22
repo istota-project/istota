@@ -346,6 +346,14 @@
     "the-preview-endpoint",
     "older-shapes"
   ],
+  "/development/internals/connections/": [
+    "the-nextcloud-client",
+    "google",
+    "open-sharing",
+    "wordpress",
+    "the-arr-apps",
+    "wallet"
+  ],
   "/development/internals/egress/": [
     "the-finding-behind-it",
     "where-the-code-is",
@@ -1142,6 +1150,13 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/chat/request-films-shows-and-music/": [
+    "ask-for-something",
+    "use-a-command-instead",
+    "follow-it",
+    "if-it-does-not-work",
+    "related"
+  ],
   "/how-to/chat/search/": [
     "find-more",
     "if-something-is-missing",
@@ -1242,6 +1257,22 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/connect/connect-contacts/": [
+    "share-an-address-book-from-nextcloud",
+    "use-google-contacts",
+    "check-that-it-works",
+    "before-you-give-it-write-access",
+    "take-it-back",
+    "related"
+  ],
+  "/how-to/connect/connect-google-workspace/": [
+    "set-the-limit",
+    "make-the-oauth-client-at-google",
+    "enter-it-in-istota",
+    "check-that-it-works",
+    "change-it-later",
+    "related"
+  ],
   "/how-to/connect/connect-nextcloud-talk/": [
     "before-you-start",
     "make-an-account-for-the-bot",
@@ -1249,6 +1280,23 @@
     "match-the-user-names",
     "talk-to-the-bot",
     "if-it-does-not-answer",
+    "related"
+  ],
+  "/how-to/connect/connect-nextcloud/": [
+    "decide-where-the-files-are",
+    "make-an-account-for-the-bot",
+    "know-what-the-bot-can-reach",
+    "connect-it",
+    "check-it",
+    "let-people-use-it",
+    "disconnect-it",
+    "related"
+  ],
+  "/how-to/connect/connect-servarr/": [
+    "connect-the-apps",
+    "set-the-defaults-for-requests",
+    "check-it",
+    "take-it-back",
     "related"
   ],
   "/how-to/connect/connect-sms/": [
@@ -1287,6 +1335,25 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/connect/connect-wordpress/": [
+    "choose-the-login",
+    "make-an-application-password",
+    "store-it-in-istota",
+    "check-that-it-works",
+    "know-what-asks-first",
+    "add-options-pages-and-field-editing",
+    "take-it-back",
+    "for-the-operator-a-site-in-your-own-network",
+    "related"
+  ],
+  "/how-to/connect/connect-your-google-account/": [
+    "choose-what-the-bot-may-do",
+    "connect",
+    "check-that-it-works",
+    "give-it-less",
+    "take-it-all-back",
+    "related"
+  ],
   "/how-to/connect/connect-your-own-mail-account/": [
     "decide-what-the-bot-may-do",
     "connect-gmail",
@@ -1316,6 +1383,18 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/connect/let-istota-buy-things/": [
+    "choose-a-card",
+    "add-the-card",
+    "leave-every-purchase-to-your-approval",
+    "let-small-purchases-through",
+    "buy-something",
+    "answer-the-question",
+    "check-what-was-bought",
+    "stop-a-purchase",
+    "remove-the-card",
+    "related"
+  ],
   "/how-to/connect/run-the-talk-signaling-server/": [
     "before-you-start",
     "set-it-up",
@@ -1331,6 +1410,23 @@
     "give-each-user-their-addresses",
     "check-that-it-works",
     "decide-what-goes-out-without-approval",
+    "related"
+  ],
+  "/how-to/connect/share-a-calendar-with-istota/": [
+    "choose-a-way",
+    "from-nextcloud",
+    "by-its-secret-address",
+    "check-that-it-works",
+    "get-istotas-events-into-your-calendar",
+    "let-the-bot-see-meetings-that-others-plan",
+    "take-it-back",
+    "related"
+  ],
+  "/how-to/connect/share-a-folder-with-istota/": [
+    "share-it",
+    "accept-it",
+    "check-that-it-works",
+    "end-it",
     "related"
   ],
   "/how-to/extend/": [],
@@ -1621,6 +1717,14 @@
     "limit-the-spending",
     "keep-the-records-longer",
     "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/operate/turn-on-folder-shares/": [
+    "before-you-start",
+    "turn-it-on",
+    "if-the-other-server-cannot-find-istota",
+    "if-the-nextcloud-is-in-your-own-network",
+    "turn-it-off",
     "related"
   ],
   "/how-to/operate/update/": [
@@ -1942,6 +2046,14 @@
     "securitycredential_broker",
     "used-by"
   ],
+  "/reference/contacts/": [
+    "sources",
+    "commands",
+    "search-limits",
+    "reasons",
+    "where-it-can-be-used",
+    "used-by"
+  ],
   "/reference/credentials/": [
     "credentials-of-the-install",
     "services-a-user-connects",
@@ -2052,6 +2164,17 @@
     "used-by",
     "the-files-page"
   ],
+  "/reference/google-workspace/": [
+    "scopes",
+    "what-applies",
+    "the-card",
+    "what-waits-for-approval",
+    "the-skill",
+    "a-link-from-chat",
+    "where-it-can-be-used",
+    "what-is-stored",
+    "used-by"
+  ],
   "/reference/groups/": [
     "what-a-group-has",
     "who-can-do-what",
@@ -2149,6 +2272,18 @@
     "effort-levels",
     "checks-when-settings-are-applied",
     "names-from-before-providers",
+    "used-by"
+  ],
+  "/reference/nextcloud/": [
+    "what-uses-it",
+    "the-nextcloud-card",
+    "the-skill",
+    "what-asks-first",
+    "links",
+    "what-a-task-can-reach",
+    "checking-the-server",
+    "errors",
+    "the-status-file",
     "used-by"
   ],
   "/reference/notifications/": [
@@ -2280,6 +2415,14 @@
     "limits",
     "used-by"
   ],
+  "/reference/servarr/": [
+    "what-each-person-may-do",
+    "what-it-changes",
+    "the-arr-command",
+    "reasons",
+    "keys-and-network",
+    "used-by"
+  ],
   "/reference/settings-plan/": [
     "commands",
     "exit-codes",
@@ -2315,6 +2458,16 @@
     "deliveries",
     "while-the-bot-is-off",
     "the-announcement",
+    "used-by"
+  ],
+  "/reference/sharing/": [
+    "calendars-by-address",
+    "istotas-calendar",
+    "invitations-to-the-bot",
+    "folders",
+    "offers-that-are-refused",
+    "private-hosts",
+    "who-can-use-what",
     "used-by"
   ],
   "/reference/skills-index/": [
@@ -2368,6 +2521,18 @@
     "exit-codes",
     "used-by"
   ],
+  "/reference/wallet/": [
+    "requirements",
+    "cards",
+    "who-sees-what",
+    "spending-policy",
+    "what-needs-your-approval",
+    "what-an-approval-covers",
+    "what-is-refused",
+    "states-of-a-purchase",
+    "the-skill",
+    "used-by"
+  ],
   "/reference/web-chat/": [
     "kinds-of-room",
     "room-settings",
@@ -2393,6 +2558,17 @@
     "admin",
     "a-users-settings",
     "on-a-home-screen",
+    "used-by"
+  ],
+  "/reference/wordpress/": [
+    "sites",
+    "commands",
+    "what-asks-first",
+    "refused-in-any-case",
+    "how-a-change-is-made",
+    "networks",
+    "the-connector-plugin",
+    "where-it-can-be-used",
     "used-by"
   ]
 }
