@@ -199,7 +199,8 @@ require_running() {
 
 # What the create steps ask of the VM, in one call: the deployed tag, whether
 # it was installed unsigned, the release key host.env names, whether setup
-# has written a config, the first admin, and the address nginx publishes on.
+# has written a config, the first admin, the address nginx publishes on, and
+# whether the release's setup can move the port alone (set-port).
 # Constant text, so nothing from the Mac is interpreted by the guest.
 # Expanded in the VM, not here.
 # shellcheck disable=SC2016
@@ -209,7 +210,8 @@ printf "unsigned=%s\n" "$(sed -n "s/^ISTOTA_TAG_UNSIGNED=//p" "$s/.env" 2>/dev/n
 printf "key=%s\n" "$(sed -n "s/^RELEASE_SIGNING_KEY=//p" "$s/host.env" 2>/dev/null | tail -n 1)"
 printf "publish=%s\n" "$(sed -n "s/^NGINX_PUBLISH=//p" "$s/.env" 2>/dev/null | tail -n 1)"
 if [ -f "$s/config/config.toml" ]; then echo config=1; else echo config=0; fi
-printf "admin=%s\n" "$(sed -n "/^[[:space:]]*[^#[:space:]]/{s/^[[:space:]]*//;s/[[:space:]]*\$//;p;q;}" "$s/config/admins" 2>/dev/null)"'
+printf "admin=%s\n" "$(sed -n "/^[[:space:]]*[^#[:space:]]/{s/^[[:space:]]*//;s/[[:space:]]*\$//;p;q;}" "$s/config/admins" 2>/dev/null)"
+if grep -q -e "\"--forwarded-port\"" "$s/src/src/istota/cli.py" 2>/dev/null; then echo moves_port=1; else echo moves_port=0; fi'
 
 probe_value() {
     printf '%s\n' "$1" | sed -n "s/^$2=//p" | tail -n 1
@@ -1531,7 +1533,7 @@ stop_vm() {
 
 # --- set-port ------------------------------------------------------------------
 
-SET_PORT_TARGET="" SET_PORT_STARTED="" SET_PORT_STOPPED="" SETUP_REDONE=""
+SET_PORT_TARGET="" SET_PORT_STARTED="" SET_PORT_STOPPED="" SET_PORT_REFUSED="" SETUP_REDONE=""
 
 # Whether the stack's containers run, which the unit cannot say: it is a
 # oneshot that stays active across a forwarded `down`.
@@ -1561,22 +1563,32 @@ move_forward() {
     state_set "PORT=${port}"
 }
 
-# In a running VM: host.env's port, then the setup again for localhost:$1,
-# which writes `[site] hostname` and nginx's publish. Skipped when nginx
-# already publishes there, or when there is no setup yet (its own run reads
-# the port from host.env). SETUP_REDONE says whether it ran.
+# In a running VM: `setup --forwarded-port`, which moves `[site] hostname`,
+# nginx's publish and host.env's port and keeps every other setting (#1363; a
+# `setup --force` resets what no question covers). Skipped when nginx already
+# publishes there, or when there is no setup yet (its own run reads the port
+# from host.env). SETUP_REDONE says whether it ran.
 record_port_in_vm() {
     local port="$1" probe
     SETUP_REDONE=""
-    write_forward_port "$port"
     probe="$(vm sh -c "$VM_PROBE" </dev/null)" || fail 1 "could not read the VM's state."
     if [ "$(probe_value "$probe" config)" != 1 ]; then
+        write_forward_port "$port"
         log "the stack is not set up yet; its setup will take localhost:${port}."
         return 0
     fi
-    [ "$(probe_value "$probe" publish)" != "127.0.0.1:${port}:80" ] || return 0
-    local setup=(setup --yes --force --ingress local --hostname "localhost:${port}")
-    run_step "set the stack up for localhost:${port}" "istota-stack ${setup[*]}" vm_stack "${setup[@]}" </dev/null
+    if [ "$(probe_value "$probe" publish)" = "127.0.0.1:${port}:80" ]; then
+        write_forward_port "$port"
+        return 0
+    fi
+    if [ "$(probe_value "$probe" moves_port)" != 1 ]; then
+        # Printed by the EXIT trap, after a VM started for this stops again:
+        # the Mac app shows the last line.
+        SET_PORT_REFUSED="the release in ${INSTANCE} ($(probe_value "$probe" tag)) can move the port only by resetting other settings. Update Istota first (\`istota-stack update\`), then set the port. Nothing was changed."
+        exit "$EX_CONFIG"
+    fi
+    local setup=(setup --forwarded-port "$port")
+    run_step "move the stack to localhost:${port}" "istota-stack ${setup[*]}" vm_stack "${setup[@]}" </dev/null
     SETUP_REDONE=1
 }
 
@@ -1591,7 +1603,9 @@ set_port_exit() {
     elif [ -n "$SET_PORT_STOPPED" ]; then
         limactl start --tty=false "$INSTANCE" || log "WARNING: the VM did not start again; \`istota-stack start\` starts it."
     fi
-    if [ "$rc" -ne 0 ]; then
+    if [ -n "$SET_PORT_REFUSED" ]; then
+        echo "[istota-stack] ${SET_PORT_REFUSED}" >&2
+    elif [ "$rc" -ne 0 ]; then
         echo "[istota-stack] the port did not move all the way; \`istota-stack set-port ${SET_PORT_TARGET}\` again goes on from where this stopped." >&2
     fi
     exit "$rc"
@@ -1636,10 +1650,9 @@ cmd_set_port() {
             log "${INSTANCE} already forwards and publishes ${port}."
         fi
     else
-        # The forward first, so the VM comes up on it; the stack an enabled unit
-        # starts at boot is taken down at once, since nothing should run on the
-        # old config; then the VM is stopped again.
-        [ "$port" = "$old" ] || move_forward "$port"
+        # Started on the old forward, so a VM that refuses the change is as it
+        # was. The stack an enabled unit starts at boot is taken down at once,
+        # since nothing should run on the old config.
         warn_other_ports_held
         SET_PORT_STARTED=1
         run_step "start the VM" "limactl start ${INSTANCE}" limactl start --tty=false "$INSTANCE"
@@ -1647,6 +1660,7 @@ cmd_set_port() {
         record_port_in_vm "$port"
         SET_PORT_STARTED=""
         stop_vm Running
+        [ "$port" = "$old" ] || move_forward "$port"
     fi
     trap - EXIT
     log "the web UI is http://localhost:${port}/istota; addresses and links for another port no longer reach it."

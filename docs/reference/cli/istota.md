@@ -843,6 +843,7 @@ The stack runs `init` when it starts. It exits 3 and writes nothing when a newer
 istota setup --vm-dir DIR [OPTIONS]          # the questions in the terminal
 istota setup --web [--local] [--force] --vm-dir DIR   # in a browser
 istota setup --desktop-app --vm-dir DIR      # hand a local install to the Mac app
+istota setup --forwarded-port N --vm-dir DIR # move a local install to localhost:N, nothing else
 istota setup --snapshot DIR --vm-dir DIR     # copies for a browser setup that does not finish
 istota setup --restore DIR --vm-dir DIR
 ```

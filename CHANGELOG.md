@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Changing the web port on a Mac keeps your settings.** `istota-stack set-port`, and the port setting in the Mac app, put every setting that setup does not ask about back to its default. Now only the port changes. A VM on an older release has to be updated first, and says so.
 - **`istota-stack destroy --purge` on a Mac no longer deletes the only copy of a key your backups need.** When it keeps the workspace folder, it now checks that your Keychain has the VM's master key, as `destroy` does, and refuses with nothing deleted if it does not. `--force` skips the check.
 
 ## [0.58.0] - 2026-12-22

@@ -119,7 +119,7 @@ istota-stack size
 ```
 
 - `start` refuses with 78 when another program uses the web port. It warns about 6080, 9223 and 32768, which the VM also uses.
-- `set-port` runs the setup again with the new port. **Every setting in `config.toml` that no setup question covers goes back to its default.** The old file stays in the VM as `config.toml.bak.<time>`. Addresses with the old port stop working. It refuses a port in use, 6080 and 9223.
+- `set-port` changes the port and keeps every other setting. Comments in `config.toml` are lost; the old file stays in the VM as `config.toml.bak.<time>`. Addresses with the old port stop working. It refuses with 78 a port in use, 6080 and 9223, and a VM whose release is too old to change the port alone. Update that VM first.
 - `set-size` keeps what you do not give. **A disk can grow and never shrink.**
 - `set-port` and `set-size` restart a VM that runs. `set-port` starts a stopped one for the change and stops it again. Both can be run again after a failure.
 
