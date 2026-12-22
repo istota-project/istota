@@ -50,6 +50,9 @@
   let refreshing = $state(false);
   let error = $state('');
   let info = $state('');
+  // The stored list changed after this page read it, so a save was refused.
+  // The edits stay on screen until the user drops them.
+  let conflicted = $state(false);
   // Until the config has loaded once there is nothing to edit: a failure then
   // takes the pane, or the one save would send the empty draft.
   let loaded = $state(false);
@@ -57,6 +60,7 @@
   // The loaded config is the draft the page edits, and the one save sends.
   const draft = createDraft<FeedsConfigPayload>({ settings: {}, categories: [], feeds: [] });
   const config = $derived(draft.value);
+  let revision = '';
   let diagnostics: FeedsDiagnostics | null = $state(null);
   let feedStateByUrl: Record<string, FeedsFeedState> = $state({});
   let moduleServices: ServiceCardData[] = $state([]);
@@ -92,6 +96,8 @@
       }
       const data = await getFeedsConfig();
       draft.reset(data.config);
+      revision = data.revision;
+      conflicted = false;
       loaded = true;
       diagnostics = data.diagnostics;
       feedStateByUrl = Object.fromEntries(data.feed_state.map((s) => [s.url, s]));
@@ -114,21 +120,34 @@
 
   onMount(refresh);
 
+  function isConflict(e: unknown): boolean {
+    return (e as { body?: { code?: string } | null } | null)?.body?.code === 'conflict';
+  }
+
   async function save() {
     saving = true;
     error = '';
     info = '';
+    conflicted = false;
+    // The fields stay editable during the save, so what was written is the
+    // config as sent; an edit made since must still read as unsaved.
+    const sent = $state.snapshot(config);
     try {
-      const result = await putFeedsConfig(config);
+      const result = await putFeedsConfig(sent, revision);
       invalidateNavUnreadCounts();
       info = `Saved (${result.sync.feeds_added} added, ${result.sync.feeds_updated} updated, ${result.sync.categories_added} new categories).`;
-      draft.reset();
-      // Pull diagnostics back so last_poll_at etc. update
+      const edited = $state.snapshot(config);
+      draft.reset(sent);
+      draft.value = edited;
+      revision = result.revision;
+      // Pull diagnostics back so last_poll_at etc. update. The revision there is
+      // not taken: it may name a feed this page's list does not have.
       const data = await getFeedsConfig();
       diagnostics = data.diagnostics;
       feedStateByUrl = Object.fromEntries(data.feed_state.map((s) => [s.url, s]));
     } catch (e) {
-      error = e instanceof Error ? e.message : 'Save failed';
+      if (isConflict(e)) conflicted = true;
+      else error = e instanceof Error ? e.message : 'Save failed';
     } finally {
       saving = false;
     }
@@ -353,6 +372,16 @@
       <a href="{base}/settings">Settings → Preferences</a> to manage subscriptions.
     </Alert>
   {:else}
+    {#if conflicted}
+      <Alert title="Your subscriptions changed while this page was open" role="alert">
+        Nothing was saved, and your edits are still here. The list was changed somewhere else, for
+        example by the assistant or in another tab. Reload to see the current list, then make your
+        edits again.
+        {#snippet actions()}
+          <Button variant="secondary" size="sm" onclick={refresh}>Discard mine and reload</Button>
+        {/snippet}
+      </Alert>
+    {/if}
     {#if diagnostics}
       <Card title="Diagnostics">
         {#snippet actions()}
