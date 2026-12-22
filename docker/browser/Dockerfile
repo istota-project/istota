@@ -8,8 +8,11 @@ ARG BROWSER_BASE=base
 
 # The Chrome both stages install, pinned: Cloudflare's checkbox stopped clearing
 # on Chrome 159 and works on 158 (#1394), so a new stable is tested before it is
-# taken. Never edit this by hand; scripts/bump-chrome.sh tests a version against
-# a live challenge, then moves the pin and chrome-verified together.
+# taken. Never edit this by hand; the istota repository's scripts/bump-chrome.sh
+# tests a version against a live challenge, then moves the pin and chrome-verified
+# together. Copy both to stealth-browser, or its next sync puts the old pin back.
+# Google drops a version from its pool some months after release, and the build
+# then fails on the download.
 ARG CHROME_VERSION=158.0.8127.107
 
 FROM python:3.12-slim-trixie AS base
@@ -95,7 +98,7 @@ RUN --mount=type=cache,id=browser-apt-archives,target=/var/cache/apt-build,shari
     libfontconfig1 \
     libfreetype6 \
     && sed -i '/en_US.UTF-8/s/^# //' /etc/locale.gen && locale-gen \
-    && wget -q -O /tmp/google-chrome.deb "https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_${CHROME_VERSION}-1_${arch}.deb" \
+    && wget -nv -O /tmp/google-chrome.deb "https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_${CHROME_VERSION}-1_${arch}.deb" \
     && apt-get install -s -y /tmp/google-chrome.deb > /tmp/chrome-plan \
     && chrome_deps="$(awk '$1 == "Inst" && $2 != "google-chrome-stable" { print $2 }' /tmp/chrome-plan)" \
     && apt-get install -y --no-install-recommends ${chrome_deps} \
@@ -183,7 +186,7 @@ FROM ${BROWSER_BASE} AS chrome
 ARG CHROME_VERSION
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
-    wget -q -O /tmp/google-chrome.deb "https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_${CHROME_VERSION}-1_${arch}.deb"; \
+    wget -nv -O /tmp/google-chrome.deb "https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_${CHROME_VERSION}-1_${arch}.deb"; \
     dpkg -i /tmp/google-chrome.deb; \
     apt-get check; \
     rm /tmp/google-chrome.deb

@@ -345,7 +345,7 @@ turned red.
 
 ### Chrome Version Lock
 
-Pinned to Chrome 158.0.8127.107. On 159 the Cloudflare checkbox takes the press and the challenge is served again (#1394). Measured 2026-12-22 against `nopecha.com/demo/cloudflare`, with this directory's code, one exit address and a fresh profile per run: 153, 156, 157 and 158 cleared it, 159.0.8154.58 and 159.0.8154.112 never did. Neither removing the egress proxy nor dropping our launch flags changed the result on 159. What Cloudflare reads in 159 is not known. `scripts/bump-chrome.sh` in the istota repository tests a version and moves the pin.
+Pinned to Chrome 158.0.8127.107. On 159 the Cloudflare checkbox takes the press and the challenge is served again (#1394). Measured 2026-12-22 against `nopecha.com/demo/cloudflare`, with this directory's code, one exit address and a fresh profile per run: 153, 156, 157 and 158 cleared it, 159.0.8154.58 and 159.0.8154.112 never did. Neither removing the egress proxy nor dropping our launch flags changed the result on 159. The trigger is the output of `Math.tanh()`: V8 commit `71a27db3fb6` reimplemented it, and the last digits differ from 158's. With 158's results put back, 159.0.8154.112 cleared the page. Overriding `Math.tanh` is not a fix to ship: the tested override misses web workers, and a site can detect it. Why ordinary 159 users are not blocked is not known. `scripts/bump-chrome.sh` in the istota repository tests a version and moves the pin. Run it on the deployment's network and architecture: on an arm64 development machine on another network, 159.0.8154.112 cleared the page 3 of 3 the same day, as 158 did, so a pass there does not show that a version is safe to take. Which of the two makes the difference was not tested.
 
 ### Patchright Version Lock
 
