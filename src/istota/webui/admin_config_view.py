@@ -800,9 +800,23 @@ def _daemon_only_secret(config: "Config") -> tuple[bool, str]:
     return present, "file" if present else "none"
 
 
-def _secret_files(config: "Config", ctx: dict) -> list[dict]:
+def _section_without_field(dotted: str, sections: list[dict]) -> str | None:
+    """The section to show a credential in when no field carries its key: it
+    sits inside a table field (`providers`, `servarr.apps`). None when the
+    credential has a field of its own."""
+    holder = None
+    for section in sections:
+        for field in section["fields"]:
+            if field["key"] == dotted:
+                return None
+            if dotted.startswith(f"{field['key']}."):
+                holder = section["key"]
+    return holder
+
+
+def _secret_files(config: "Config", ctx: dict, sections: list[dict]) -> list[dict]:
     """One entry per stack secrets file: whether it is set, where from, and
-    never its value."""
+    never its value. `section` is set only for one no field shows."""
     import os
 
     from istota.config_editor.reference import credential_files
@@ -829,6 +843,10 @@ def _secret_files(config: "Config", ctx: dict) -> list[dict]:
             is_set, source = _daemon_only_secret(config)
         else:
             source = _secret_source(name, path, ctx["read"], ctx["secrets_dir"])
+            if source == "none" and path and path[0] == "providers" and ctx["read"] is not None:
+                # Loaded from an old name (`config._settle_providers`), which
+                # has its own field; clearing this file would change nothing.
+                is_set = False
         reason = (
             (schema.READ_ONLY.get(path) if path else None)
             or ctx["managed_reasons"]["secrets"]
@@ -848,7 +866,10 @@ def _secret_files(config: "Config", ctx: dict) -> list[dict]:
             "name": name,
             "label": dotted or _SECRET_LABELS.get(name, name),
             "config_key": dotted,
-            "section": None if dotted else _STANDALONE_SECTIONS.get(name),
+            "section": (
+                _section_without_field(dotted, sections) if dotted
+                else _STANDALONE_SECTIONS.get(name)
+            ),
             "set": is_set,
             "source": source,
             "read_only_reason": reason,
@@ -969,7 +990,7 @@ def build_config_view(
         },
         "backup_encrypted_available": backup.encrypted_backup_available(),
         "has_comments": edits.has_comments(document) if document is not None else False,
-        "secrets": _secret_files(config, ctx),
+        "secrets": _secret_files(config, ctx, sections),
         "model_catalogue": model_catalogue(config),
         "admins": {
             "users": sorted(str(user) for user in (getattr(config, "admin_users", None) or ())),

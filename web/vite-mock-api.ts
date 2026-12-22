@@ -5298,6 +5298,11 @@ function mockAdminConfigBase() {
         fields: [f('model', 'sonnet', 'str'), f('effort', '', 'str')],
       },
       {
+        key: 'providers',
+        label: '[providers]',
+        fields: [f('providers', {}, 'dict')],
+      },
+      {
         key: 'models',
         label: '[models]',
         fields: [
@@ -5653,10 +5658,28 @@ function mockAdminConfig() {
         movable: false,
         risky: false,
       },
+      ...['anthropic', 'openrouter'].flatMap((provider) =>
+        ['api_key', 'extra_headers'].map((field) => {
+          const name = `istota_provider_${provider}_${field}`;
+          const set = state.secretsSet.get(name) ?? name === 'istota_provider_openrouter_api_key';
+          return {
+            name,
+            label: `providers.${provider}.${field}`,
+            config_key: `providers.${provider}.${field}`,
+            section: 'providers',
+            set,
+            source: set ? 'file' : 'none',
+            read_only_reason: null,
+            movable: false,
+            risky: false,
+          };
+        }),
+      ),
       ...['sonarr', 'radarr', 'lidarr', 'prowlarr'].map((app) => ({
         name: `istota_servarr_${app}_api_key`,
         label: `servarr.apps.${app}.api_key`,
         config_key: `servarr.apps.${app}.api_key`,
+        section: 'servarr',
         set:
           state.secretsSet.get(`istota_servarr_${app}_api_key`) ??
           (!MOCK_CONNECTIONS_EMPTY && app !== 'prowlarr'),

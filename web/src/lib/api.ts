@@ -794,7 +794,8 @@ export interface ConfigSecretFile {
   name: string;
   label: string;
   config_key: string | null;
-  /** For a file no config key reads, the section it is shown in. */
+  /** The section it is shown in, for a credential with no field of its own:
+   *  a file no config key reads, or one inside a table field. */
   section?: string | null;
   set: boolean;
   source: ConfigSecretSource;

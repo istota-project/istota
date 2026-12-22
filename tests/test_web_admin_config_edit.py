@@ -582,6 +582,52 @@ WIKI_HOST = "wiki.example.internal"
 RAW_CURRENT = CURRENT.replace(INLINE_SECRET, SENTINEL)
 
 
+class TestProviderCredentials:
+    """A built-in provider's key and headers, set by file name with no
+    `[providers]` table in config.toml (#1358)."""
+
+    @pytest.fixture
+    def real_check(self, monkeypatch):
+        from istota.config_editor import check
+
+        monkeypatch.setattr(check, "run_check", _REAL_RUN_CHECK)
+
+    def _body(self, setup, secrets: dict) -> dict:
+        return {"base_digest": _digest(setup), "ops": [], "raw": None, "secrets": secrets}
+
+    @pytest.mark.parametrize("provider", ["anthropic", "openrouter"])
+    async def test_a_key_is_accepted_and_sealed_as_its_file(self, alice, setup, real_check, provider):
+        from istota.credentials import store
+
+        secrets = {f"istota_provider_{provider}_api_key": "fixture-provider-key-7"}
+        body = self._body(setup, secrets)
+        preview = await alice.post(f"{BASE}/preview", json=body, headers=ORIGIN)
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["errors"] == []
+        assert preview.json()["problems"]["blocking"] == []
+        assert "fixture-provider-key-7" not in preview.text
+
+        body["step_up"] = await _step_up(alice, setup)
+        response = await alice.post(f"{BASE}/requests", json=body, headers=ORIGIN)
+        assert response.status_code == 202, response.text
+        with db.get_db(setup["config"].db_path) as conn:
+            row = conn.execute(
+                "SELECT secrets_sealed FROM config_change_requests WHERE id = ?", (response.json()["id"],),
+            ).fetchone()
+        assert json.loads(store.unseal(row["secrets_sealed"])) == secrets
+
+    async def test_headers_that_are_not_a_json_object_block_the_change(self, alice, setup, real_check):
+        name = "istota_provider_openrouter_extra_headers"
+        good = await alice.post(
+            f"{BASE}/preview", json=self._body(setup, {name: '{"X-Team": "fixture"}'}), headers=ORIGIN,
+        )
+        assert good.json()["problems"]["blocking"] == []
+        bad = await alice.post(f"{BASE}/preview", json=self._body(setup, {name: "X-Team: fixture"}), headers=ORIGIN)
+        assert [p["path"] for p in bad.json()["problems"]["blocking"]] == [
+            ["providers", "openrouter", "extra_headers"],
+        ]
+
+
 def _table_snippet(*hosts: tuple[str, str]) -> str:
     lines = [f'"{host}" = ["{consumer}"]' for host, consumer in hosts]
     return "\n".join(["[private_hosts]", *lines, ""])
