@@ -191,6 +191,7 @@ class TestTheDoctorCheck:
         assert "156.0.8078.47" in result.detail and "157.0.8103.38" in result.detail
         assert "for 10 days" in result.detail
         assert "istota-stack update" in result.remedy
+        assert "scripts/bump-chrome.sh 157.0.8103.38" in result.remedy
 
     def test_an_unreadable_history_still_names_the_version(self, monkeypatch):
         from istota.doctor import OK

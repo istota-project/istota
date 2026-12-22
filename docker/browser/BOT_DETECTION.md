@@ -343,6 +343,10 @@ turned red.
 
 ## Open Issues
 
+### Chrome Version Lock
+
+Pinned to Chrome 158.0.8127.107. On 159 the Cloudflare checkbox takes the press and the challenge is served again (#1394). Measured 2026-12-22 against `nopecha.com/demo/cloudflare`, with this directory's code, one exit address and a fresh profile per run: 153, 156, 157 and 158 cleared it, 159.0.8154.58 and 159.0.8154.112 never did. Neither removing the egress proxy nor dropping our launch flags changed the result on 159. What Cloudflare reads in 159 is not known. `scripts/bump-chrome.sh` in the istota repository tests a version and moves the pin.
+
 ### Patchright Version Lock
 
 Pinned to Patchright 1.50.0. Version 1.57.2 regressed on `Runtime.enable` avoidance and Playwright artifact cleanup. Monitor Patchright releases for fixes, but test thoroughly before upgrading.

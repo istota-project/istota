@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The browser gets through Cloudflare's checkbox again.** Since Chrome 159, pressing "Verify you are human" brought the same check back. The browser now runs Chrome 158, and a newer version is taken only after it has cleared a live check. `istota doctor` warns while the pinned version trails Google's stable release by more than a week, because its security fixes wait too.
 - **A group briefing says which days of your calendar it shares.** "1 day ahead" read only the day of the run, and every other choice also counted that day. The field, the approval and the list of shared sources now name the days that are read. What is shared has not changed, and approvals stay in force.
 - **The briefing editor says what a blank "Max age" does.** The hint for a shared block said a blank field meant 24 hours; it means no limit.
 - **"Generate now" is off while a group briefing is switched off or paused.** It could be pressed and was then refused. The line under it now says what to do, and Preview still works.
