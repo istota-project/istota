@@ -128,6 +128,15 @@ class TestOneServicePerUser:
         for key in ("cap_add", "privileged", "pid", "network_mode", "security_opt"):
             assert key not in service, key
 
+    def test_every_devbox_drops_net_raw(self):
+        """Docker grants NET_RAW by default, so not adding it left it held (#1349).
+        `dev` has sudo, and a raw packet can carry any source address, which the
+        egress rules match on. Nothing else is dropped: sudo and apt need the rest."""
+        services = _doc(_config(users=("alice", "bob", "carol")))["services"]
+        devboxes = {name: s for name, s in services.items() if name.startswith("devbox-")}
+        assert len(devboxes) == 3
+        assert {name: s.get("cap_drop") for name, s in devboxes.items()} == dict.fromkeys(devboxes, ["NET_RAW"])
+
     def test_the_limits_come_from_the_config(self):
         service = _doc(_config(mem_limit="8g", cpus=4.0, pids_limit=1024))["services"]["devbox-alice"]
         assert (service["mem_limit"], service["cpus"], service["pids_limit"]) == ("8g", 4.0, 1024)
