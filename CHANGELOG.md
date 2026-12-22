@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.58.0] - 2026-12-22
+
 Money works in more than one currency. A statement in złoty, euros or any other currency imports and books as the bank stated it, exchange rates are fetched daily, and the income statement and balance sheet show totals in your ledger's own currency. A business under Polish law can issue its invoices from Istota, with the tax IDs, VAT treatment and exchange rate they need, and keep its revenue register there. A transaction can also be split, so the business ledger takes only its half of a phone bill.
 
 In web chat you can delete a reply that failed or was interrupted, and a message you delete no longer reaches later prompts. When Istota asks you to approve one action, the question names it, and the task waits for your answer however the question was worded. Claude Opus 5.6 and Sonnet 5.6 are available. This release has 79 commits, against 31 in 0.57.0 and 5 in 0.56.3, most of them in Money.
@@ -3911,7 +3913,8 @@ Breaking changes this release:
 - Hybrid context selection: recent N messages always included, older messages triaged by Haiku/Sonnet.
 - Native `imap-tools` + `smtplib` email backend with RFC 5322 References-header threading (replacing the pre-fork himalaya CLI).
 
-[Unreleased]: https://github.com/istota-project/istota/compare/v0.57.0...main
+[Unreleased]: https://github.com/istota-project/istota/compare/v0.58.0...main
+[0.58.0]: https://github.com/istota-project/istota/releases/tag/v0.58.0
 [0.57.0]: https://github.com/istota-project/istota/releases/tag/v0.57.0
 [0.56.3]: https://github.com/istota-project/istota/releases/tag/v0.56.3
 [0.56.2]: https://github.com/istota-project/istota/releases/tag/v0.56.2
