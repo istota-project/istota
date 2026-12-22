@@ -30,7 +30,7 @@ An admin gives a user a number. The first message from it enrolls them.
 | Opted out | Sent `STOP` |
 
 - After enrolling, the id decides. On the Cloud API, a number that later writes with another id is refused, and there is an alert.
-- **On Baileys, whoever has the number is the user**, also when the number has been given to somebody else since. Remove a number from the user's account before it is given up.
+- **On Baileys, whoever has the number is the user**, also when the number has been given to somebody else since. Remove a number from the user's account before it is given up. When a message comes from the number but from a different WhatsApp account than before, it is accepted, and the user and the admins get an alert. If the number is no longer the user's, remove it. If the user only set up WhatsApp again, use "Reset identity" and have them write again.
 - "Reset identity" forgets the id, and the next message from the number enrolls again. A changed number also forgets the opt-out and the service window.
 - A message from anyone else starts nothing and is not kept. The log has a fingerprint of the sender. On Baileys, the sidecar has fetched a photo or voice note by then, and it is deleted.
 

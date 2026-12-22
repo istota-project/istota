@@ -619,6 +619,9 @@ def inbound_event(payload: dict[str, Any]) -> InboundWhatsAppEvent:
         if isinstance(declared_kind, str) and declared_kind in media_rules.UNSUPPORTED_LABELS:
             unsupported_kind = declared_kind
     sender = _text(payload, "jid")
+    sender_lid = _bounded_text(
+        payload.get("sender_lid"), "sender_lid", MAX_JID_CHARS,
+    ) or ""
     group = None
     if payload.get("group") is True:
         # A group message names its sender beside the chat (multiplayer D6).
@@ -630,9 +633,6 @@ def inbound_event(payload: dict[str, Any]) -> InboundWhatsAppEvent:
         callback_data = None
         sender_jid = _bounded_text(
             payload.get("sender_jid"), "sender_jid", MAX_JID_CHARS,
-        ) or ""
-        sender_lid = _bounded_text(
-            payload.get("sender_lid"), "sender_lid", MAX_JID_CHARS,
         ) or ""
         if len(sender) > MAX_JID_CHARS or not (sender_jid or sender_lid):
             message_type = "group"
@@ -656,6 +656,7 @@ def inbound_event(payload: dict[str, Any]) -> InboundWhatsAppEvent:
                 payload.get("username"), "username", MAX_USERNAME_CHARS,
             ),
             jid=sender,
+            lid=sender_lid,
         ),
         message_type=message_type,
         text=text,

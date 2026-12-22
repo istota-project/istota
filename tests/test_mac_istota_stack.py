@@ -4088,6 +4088,16 @@ class TestTheReleaseKeyIsReadBack:
         assert result.returncode == 0, result.stdout + result.stderr
         assert _recorded_key(mac) == PROJECT_KEY
 
+    def test_a_refused_update_still_records_the_key_trust_signer_set(self, mac):
+        """An update with no release from the new key yet exits 65."""
+        assert _create(mac).returncode == 0
+        state = mac.state()
+        state["vm"]["host_env"]["RELEASE_SIGNING_KEY"] = PROJECT_KEY
+        mac.set(vm=state["vm"], update_rc=65)
+        result = mac.run("update")
+        assert result.returncode == 65, result.stdout + result.stderr
+        assert _recorded_key(mac) == PROJECT_KEY
+
     def test_create_records_the_key_the_vm_holds(self, mac):
         mac.set(instance={"name": "istota", "status": "Running"},
                 vm={"tag": "v1.2.0", "host_env": {"RELEASE_SIGNING_KEY": PROJECT_KEY}})
