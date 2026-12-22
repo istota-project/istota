@@ -29,7 +29,7 @@ A new install has email sign-in, unless you chose otherwise in setup. If you wan
    sudo istota-stack down && sudo istota-stack up
    ```
 
-3. Attach an address to the first admin's account, and open the link that is printed to set a password. Do this even if you want to use codes, so that you can sign in when mail fails.
+3. Attach an address to the first admin's account, and open the link that is printed to set a password. Whoever gets an address is signed out everywhere, also from Nextcloud sign-in, and signs in again. Do this even if you want to use codes, so that you can sign in when mail fails.
 
    ```bash
    sudo istota auth add alice --email alice@example.com --print-link
@@ -43,7 +43,15 @@ A user with an address can sign in with a password, or with a six-digit code tha
 
 ## Let people sign in with Nextcloud
 
-Any Nextcloud that your users have an account on will do. No extra Nextcloud app is needed.
+**Whoever has a user ID on that Nextcloud gets the Istota account with the same ID.** Istota compares nothing else, not even the email address, and upper and lower case count as the same. So use only a Nextcloud whose admins you trust and where people cannot choose an ID themselves. If Istota has users already, compare the IDs that this command lists with the accounts there before you go on:
+
+```bash
+sudo istota user list
+```
+
+If an ID belongs to somebody else there, do not turn Nextcloud sign-in on. That person would get the other's chats, files and credentials.
+
+No extra Nextcloud app is needed.
 
 1. In Nextcloud, as an admin, open Administration settings > Security and find OAuth 2.0 clients. Add one with the name `istota-web` and this redirect URI, with your hostname. It has to match exactly.
 
@@ -97,6 +105,8 @@ sudo istota auth sign-in-code alice
 
 It prints a code and when the sign-in was asked for. **Ask the user when they pressed "Email me a code", and compare the times before you read out the code.** Anyone can ask in their name, and the code signs in the browser that asked.
 
+This also helps when the page refuses every code. After 20 wrong ones for an address within a day it takes no more, whoever typed them.
+
 ## Check that it worked
 
 Sign in from a private window with each method. Then:
@@ -107,6 +117,8 @@ sudo istota doctor --only web.auth
 
 | Check | What a result other than OK means |
 |---|---|
+| `web.auth.methods` | `[web] auth` names no method. Nobody can sign in |
+| `web.auth.session_secret` | The key that signs the sessions is missing |
 | `web.auth.site_hostname` | The hostname is missing. Links in mails cannot be made |
 | `web.auth.mail` | Mail is off. Only passwords work, and you hand out links |
 | `web.auth.identities` | With email as the only method, somebody has no address or is disabled. Or mail is off and somebody has no password. Or an address belongs to no user. `sudo istota auth list` shows which |

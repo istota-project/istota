@@ -50,12 +50,14 @@ Who can read it on the way depends on the server. The list of devices says which
 
 ### Take a phone off
 
-- **The phone you hold:** turn notifications off for Istota in the iOS settings, or log out in the app.
+- **The phone you hold:** turn notifications off for Istota in the iOS settings. Logging out in the app stops them too, but **it deletes messages, notes and recordings that the phone has not sent yet**, and stops location tracking.
 - **A lost or sold phone:** press Remove beside it. This is not enough by itself, since a phone that is still signed in registers again when the app is opened. [End its sign-in too](connect-the-iphone-app.md#if-you-lose-the-phone).
 
 ## With ntfy
 
 ntfy is an app for Android and iPhone that shows what is sent to a topic. Whoever knows the name of a topic on a public server can read it and write to it, so choose one that cannot be guessed, or use a server and a token of your own.
+
+**Some alerts have names, addresses and mail subjects in them.** For a mail that is held before it is sent, that is every recipient and the subject. The operator of the ntfy server can read them, and so can everyone who knows the topic.
 
 1. Install the ntfy app and subscribe to your topic.
 2. In Istota, open Settings > Connections and enter the topic under ntfy, with the server and token if you have your own.

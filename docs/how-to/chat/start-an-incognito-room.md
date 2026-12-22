@@ -23,7 +23,7 @@ The bot knows what was said in this room, and nothing it remembers about you fro
 
 Your phone still shows this room's messages as notifications. To stop that, open Settings in the room's menu and set Notifications to Off. While message previews are off, a notification still has the room's name in it, so do not put into the name what nobody should see.
 
-Leave out a file that must not stay on the server. Deleting the room does not always remove what you attached.
+Leave out a file that must not stay on the server. Deleting the room does not always remove what you attached. It is in My files, in the folder `inbox/web-chat`, together with what you attached in other rooms.
 
 ## Delete it
 
@@ -37,10 +37,11 @@ It is refused while a task runs there, or a question waits for your answer.
 This removes the conversation, the room's notes, its tasks with their logs, and the mails it held. **It cannot be undone.** These stay:
 
 - what a tool made or sent, and anything you saved with `!export`
-- files that you attached to older messages, and for up to two weeks the transcripts of older tasks
+- files that you attached to older messages. Delete them in My files, in `inbox/web-chat`
+- for up to two weeks the transcripts of older tasks
 - copies in the server's backups, until those are deleted, normally after about a week
 - the count of tokens used, without any text
-- a copy of the latest messages in a browser in which you read the room and have not opened chat since
+- a copy of the latest messages in every other browser or app in which you read the room, for up to 30 days, unless chat was open there when you deleted it. To remove it, clear the site's data in that browser. That also deletes messages you have not sent there
 
 ## Check that it worked
 

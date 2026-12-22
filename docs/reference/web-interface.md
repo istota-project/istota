@@ -161,7 +161,7 @@ The sign-in page shows the [methods that the operator chose](configuration/core.
 | Way | |
 |---|---|
 | Password | With "Forgot password?", which mails a link that works for one hour |
-| Email code | Six digits, valid for 10 minutes, in the browser that asked for it. Five wrong tries end the code |
+| Email code | Six digits, valid for 10 minutes, in the browser that asked for it. Five wrong tries end the code. After 20 wrong ones for an address in a day, in any browser, no code is taken until later, except one that the operator [prints](../how-to/operate/set-up-sign-in.md#help-somebody-whose-mail-does-not-arrive) |
 | Log in with Nextcloud | At your Nextcloud |
 | Code from another device | In the [iPhone app](../how-to/connect/connect-the-iphone-app.md) |
 

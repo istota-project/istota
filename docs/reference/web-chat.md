@@ -38,7 +38,8 @@ In the room's three-dot menu, under Settings. Hosts and guests are explained in 
 | Group | The host | [The group](groups.md#where-a-group-is-used) the room is linked to |
 | Room token | Everyone in it | The room's address, to use as `web:<token>` in [routing](delivery-routing.md) |
 | Nextcloud Talk | The host, in a room made here | "Also open in Talk" makes a Talk conversation for the room. "Reconnect to Talk" makes a new one when the old one was deleted |
-| Show in room list, Mail without approval | The host of an email thread | Lists it with the other rooms, and shows and takes back the [addresses the bot may answer without asking](../features/email.md#threads-you-are-part-of) |
+| Show in room list | You, for an email thread | Lists it with your other rooms. Only you see the change |
+| Mail without approval | The host of an email thread | Shows and takes back the [addresses the bot may answer without asking](../features/email.md#threads-you-are-part-of) |
 | Hide | You | Takes a room that is open in Talk off your list, until you write in it again |
 | Delete | The creator | Deletes the room for everyone |
 
@@ -135,10 +136,12 @@ A room, for everyone in it:
 | Removed | Stays |
 |---|---|
 | Messages, stars, tasks and their logs, members and settings | Entries in the search index |
-| The room's folder with its notes | Files that were attached |
+| The room's folder with its notes | Files that were attached, in `inbox/web-chat` in the files of whoever attached them |
 | Every member's My notes about it | Transcripts of its tasks, up to 14 days |
 | | Held mail, and what is under the bell |
 | | The record of mails that were sent |
+| | What the bot noted about a member elsewhere: `USER.md`, dated memories and facts |
+| | A copy of the latest messages in a browser in which chat was not open at that moment, up to 30 days |
 | | Backups |
 
 Only the creator deletes a room. Anyone else who chooses Delete leaves it. It is refused while a member's task runs or waits in the room. The notes folder can remain if the workspace cannot be reached at that moment.
@@ -157,7 +160,7 @@ Only the creator deletes a room. Anyone else who chooses Delete leaves it. It is
 | Tools | As everywhere. They can open the files of your workspace, `USER.md` too. The bot is told not to read or change your memory there |
 | Read by | You. Admins see the logs of its tasks in the web app, and whoever runs the server can read all that is stored |
 
-Deleting it removes more than for another room: also its entries in the index, the mails it held, its items under the bell and the record of its sent mails. Files and transcripts go only with tasks that are still on record. Finished tasks are deleted after 7 days unless set otherwise, so **files from older turns stay**. So do backups, token counts without text, and whatever a tool made.
+Deleting it removes more than for another room: also its entries in the index, the mails it held, its items under the bell and the record of its sent mails. Files and transcripts go only with tasks that are still on record. Finished tasks are deleted after 7 days unless set otherwise, so **files from older turns stay**, in `inbox/web-chat` in your files. So do backups, token counts without text, and whatever a tool made.
 
 If some part cannot be removed, the room is gone from the app all the same and the server logs it.
 

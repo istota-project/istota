@@ -30,7 +30,7 @@ The count is also a protection. Anyone can send your bot mail. Fifty forged mess
 
 ## What an alert says
 
-An alert travels further than the list. It can appear in a Talk room, in a mail or on a locked phone. So as a rule it says what kind of thing waits and where to answer it, and the text itself stays under the bell, which only you can open after signing in. The exceptions are alerts that the bot writes to you on purpose, and the previews of the iPhone app.
+An alert travels further than the list. It can appear in a Talk room, in a mail or on a locked phone. So as a rule it says what kind of thing waits and where to answer it, and the text itself stays under the bell, which only you can open after signing in. There are exceptions. The alert for a held mail names the recipients and the subject, since you may have to decide on it from there. One about mail from a stranger can have the sender and the subject. Alerts that the bot writes to you on purpose say what it wrote, and the previews of the iPhone app show the beginning of the text.
 
 Such a preview is convenient, and it passes through Apple. In the standard mode Apple could read it. An install can instead encrypt it for your phone, and Apple then sees only that something arrived. It still sees when, and how often. Turning previews off does not change that, and in the standard mode the room's name still goes with the alert.
 
