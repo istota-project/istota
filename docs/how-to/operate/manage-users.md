@@ -108,7 +108,9 @@ In Admin > Users, open the menu in the user's row:
 
 A user who signs in with Nextcloud only does not have these entries. Give them a login email under Edit settings first, and then disable them.
 
-None of these stops their scheduled jobs, or messages on Talk, email, SMS or WhatsApp. To stop everything, remove the user. The page refuses to do this to the last admin who can sign in.
+None of these stops their scheduled jobs, or messages on Talk, email, SMS or WhatsApp. To stop everything, remove the user.
+
+The page does not let you disable the last admin who can sign in, or remove their email login.
 
 In the terminal, `sudo istota auth disable alice` does the same as the second one, for a user with an email sign-in.
 
