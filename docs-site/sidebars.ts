@@ -167,8 +167,6 @@ const sidebars: SidebarsConfig = {
       type: 'category',
       label: 'Configuration',
       items: [
-        'configuration/overview',
-        'configuration/reference',
         'configuration/web-editor',
         'configuration/declarative-settings',
         'configuration/per-user',
@@ -196,6 +194,21 @@ const sidebars: SidebarsConfig = {
       type: 'category',
       label: 'Reference',
       items: [
+        {
+          type: 'category',
+          label: 'Configuration',
+          link: {type: 'doc', id: 'reference/configuration/index'},
+          items: [
+            'reference/configuration/core',
+            'reference/configuration/messaging',
+            'reference/configuration/scheduler',
+            'reference/configuration/security',
+            'reference/configuration/models-and-brain',
+            'reference/configuration/memory-and-skills',
+            'reference/configuration/integrations',
+            'reference/configuration/modules-and-users',
+          ],
+        },
         'reference/cli',
         'reference/setup-questions',
         'reference/stack',
@@ -217,7 +230,7 @@ const sidebars: SidebarsConfig = {
     {
       type: 'category',
       label: 'Explanation',
-      items: ['explanation/deployment', 'explanation/security'],
+      items: ['explanation/deployment', 'explanation/security', 'explanation/configuration'],
     },
   ],
 };

@@ -10,7 +10,7 @@ There is one tool server for each attempt at a task, and it is in the sandbox. I
 
 `command:` jobs in `CRON.md`, a job's `precheck` and `shell-command` checks in `HEARTBEAT.md` run in the same kind of sandbox, with the same split of the environment and the same proxies.
 
-The sandbox has its own mount and PID namespaces, and its own network namespace when `[security.network] enabled = true`. Nested user namespaces are off where bubblewrap supports that (0.8 or later). A task's processes are also in a cgroup, where [the task limits](../configuration/reference.md#per-task-cgroups) on memory, processes and CPU apply.
+The sandbox has its own mount and PID namespaces, and its own network namespace when `[security.network] enabled = true`. Nested user namespaces are off where bubblewrap supports that (0.8 or later). A task's processes are also in a cgroup, where [the task limits](configuration/scheduler.md#per-task-cgroups) on memory, processes and CPU apply.
 
 | Limit | Value |
 |---|---|
@@ -303,18 +303,7 @@ With more than one user and no working sandbox, stored credentials are withheld:
 
 ## Settings and checks
 
-The settings are in [`[security]`](../configuration/reference.md#security).
-
-`skill_proxy_enabled = false` with the sandbox on leaves every configured credential in the task's environment, where the model can read it, and leaves skill commands with nothing to read. The daemon warns about it when it starts. With both switches off, `istota doctor` reports that check as skipped.
-
-| `istota doctor --only` | Reports |
-|---|---|
-| `security.sandbox_effective` | Whether the sandbox can be built here |
-| `security.sandbox_credentials` | The sandbox and skill proxy settings together, and whether the sandbox is in force |
-| `security.room_scope_confinement` | A shape where a guest's turn can still reach the host's files |
-| `security.task_cgroups` | Whether each task gets its own cgroup |
-| `runtime.task_control_dir` | A mount that overlaps the control directories |
-| `security.egress_open_jobs` | Jobs that run with full access |
+[Security settings](configuration/security.md) has every setting, what turning the skill proxy off exposes, and the `istota doctor` [checks](configuration/security.md#checks) of the sandbox.
 
 ## Used by
 

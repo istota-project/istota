@@ -597,7 +597,7 @@ Each result is `ok`, `warn`, `fail` or `skip`, with a remedy on everything that 
 istota cli-auth sync-credentials-file        # Make ~/.claude/.credentials.json agree with [brain.claude_code] auth
 ```
 
-The one writer of the `claude` CLI's credentials file, which the container's entrypoint runs at start. It resolves the mode as the daemon does: under `"subscription"` with a token it writes the file `0600`, otherwise it removes it. It prints what it did and the mode, never the token, and exits 1 when the file cannot be written. See `auth` under [`[brain.claude_code]`](../configuration/reference.md#brainclaude_code).
+The one writer of the `claude` CLI's credentials file, which the container's entrypoint runs at start. It resolves the mode as the daemon does: under `"subscription"` with a token it writes the file `0600`, otherwise it removes it. It prints what it did and the mode, never the token, and exits 1 when the file cannot be written. See `auth` under [`[brain.claude_code]`](configuration/models-and-brain.md#brainclaude_code).
 
 ### Push notifications
 

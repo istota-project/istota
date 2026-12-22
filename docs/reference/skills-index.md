@@ -87,7 +87,7 @@ The two binaries are not interchangeable in their flags. `gh` filters output wit
 
 A review runs when the task or your own workflow asks for one (in `USER.md`, `config/skills/developer.md` or a project room's `CHANNEL.md`). A reviewer reads the branch diff against a one-line statement of what the change was meant to do, and the bot fixes what comes back before pushing, reporting anything it disagreed with as a decision rather than dropping it silently. Before acting on a must-fix or high finding the reviewer could not confirm, the bot checks it in its own worktree.
 
-One reviewer reads the diff and the surrounding code itself, with read-only file tools over a copy of the reviewed commit, and reads up to `file_budget` files beyond the changed ones. It reports what it proved, what it could not confirm and how to settle it, and the theories it checked and ruled out. Where review cannot run at all — the budget is spent, the model is unreachable — the merge request still opens and says it is unreviewed. Caps and models are under [`[developer.review]`](../configuration/reference.md#developerreview).
+One reviewer reads the diff and the surrounding code itself, with read-only file tools over a copy of the reviewed commit, and reads up to `file_budget` files beyond the changed ones. It reports what it proved, what it could not confirm and how to settle it, and the theories it checked and ruled out. Where review cannot run at all — the budget is spent, the model is unreachable — the merge request still opens and says it is unreviewed. Caps and models are under [`[developer.review]`](configuration/integrations.md#developerreview).
 
 ## Publishing
 

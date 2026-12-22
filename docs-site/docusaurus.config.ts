@@ -90,7 +90,7 @@ const config: Config = {
         {type: 'doc', docId: 'architecture/overview', label: 'Architecture', position: 'left'},
         {type: 'doc', docId: 'features/skills', label: 'Features', position: 'left'},
         {to: '/messaging', label: 'Messaging', position: 'left'},
-        {type: 'doc', docId: 'configuration/overview', label: 'Configuration', position: 'left'},
+        {type: 'doc', docId: 'reference/configuration/index', label: 'Configuration', position: 'left'},
         {type: 'doc', docId: 'reference/cli', label: 'Reference', position: 'left'},
         {
           href: 'https://github.com/istota-project/istota',

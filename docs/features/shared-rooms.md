@@ -108,7 +108,7 @@ In a friendly room, a turn the classifier reads as only an acknowledgement gets 
 - **If the reaction cannot be sent**, the bot answers in one short line instead.
 - **On web chat, SMS and email**, which have no reactions, the bot always answers in one short line.
 
-Set `ack_reaction = ""` to answer every acknowledgement with the short line, whatever the table says. See [`[speech_gate]`](../configuration/reference.md#speech_gate).
+Set `ack_reaction = ""` to answer every acknowledgement with the short line, whatever the table says. See [`[speech_gate]`](../reference/configuration/messaging.md#speech_gate).
 
 ### Setting it per room
 
@@ -125,7 +125,7 @@ When the bot answers, it quotes the message it is answering if anything else was
 
 ### What is kept
 
-The unanswered turns still reach the bot as context, so when somebody does address it, it knows what was said. Every decision is logged in the `speech_gate_decisions` table: which rule decided, whether the bot spoke, the model and its latency, the classifier's reason, the disposition in force, whether the answer was a reply or an acknowledgement and which kind, and whether a reaction was sent and which emoji. The log points at the message and holds none of its text, and rows are deleted after `decision_retention_days` (30). See [`[speech_gate]`](../configuration/reference.md#speech_gate).
+The unanswered turns still reach the bot as context, so when somebody does address it, it knows what was said. Every decision is logged in the `speech_gate_decisions` table: which rule decided, whether the bot spoke, the model and its latency, the classifier's reason, the disposition in force, whether the answer was a reply or an acknowledgement and which kind, and whether a reaction was sent and which emoji. The log points at the message and holds none of its text, and rows are deleted after `decision_retention_days` (30). See [`[speech_gate]`](../reference/configuration/messaging.md#speech_gate).
 
 ## Hosts and guests
 

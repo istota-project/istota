@@ -46,7 +46,7 @@ Each app is a `[servarr.apps.<app>]` table with the app's URL. Its API key, from
 
 **`requesters`** lists the users, besides admins, who get the requester tier. Admins never need listing. An empty list leaves the skill to admins. Matching ignores case, and a listed id that is not a configured user is warned about at load.
 
-**[`[private_hosts]`](../configuration/reference.md#private_hosts)** grants the exact host names or IP addresses an app may resolve to a private or loopback address, as `"<host>" = ["servarr"]`. Without a grant every app must be on a public address over HTTPS. Plain HTTP is allowed only to a granted host, since an arr stack on a home or office network usually has no certificate. If the host is already in the table for another consumer, add `"servarr"` to its existing list: a second line for the same host is a TOML error.
+**[`[private_hosts]`](../reference/configuration/core.md#private_hosts)** grants the exact host names or IP addresses an app may resolve to a private or loopback address, as `"<host>" = ["servarr"]`. Without a grant every app must be on a public address over HTTPS. Plain HTTP is allowed only to a granted host, since an arr stack on a home or office network usually has no certificate. If the host is already in the table for another consumer, add `"servarr"` to its existing list: a second line for the same host is a TOML error.
 
 **`[servarr.defaults.<app>]`** is what an add uses when nobody names a profile or a root folder, which is always the case for a requester:
 
@@ -64,7 +64,7 @@ For each of the profile, root folder and metadata profile, an add takes the flag
 
 Two timeouts: `lookup_timeout_seconds` (30) for the lookups that reach TMDB, TVDB or MusicBrainz through the app, and `release_search_timeout_seconds` (120) for an interactive release search or an indexer test, which reach every indexer. A run finishes 30 seconds before the skill proxy's own timeout for `servarr` (300 seconds by default) so it can still answer; the loader warns when the release timeout leaves less than 60 seconds of that.
 
-The reference for every key is [`[servarr]`](../configuration/reference.md#servarr).
+The reference for every key is [`[servarr]`](../reference/configuration/integrations.md#servarr).
 
 ### The API keys
 
@@ -100,7 +100,7 @@ If the stack runs on another machine behind a firewall, that firewall has to adm
 
 | Tier | Who | May use |
 |---|---|---|
-| admin | listed in the [admins file](../configuration/overview.md#admin-users) | every verb and flag |
+| admin | listed in the [admins file](../reference/configuration/index.md#the-admins-file) | every verb and flag |
 | requester | listed in `requesters` | `apps`, `status`, `search`, `add` for a film, show or album with the stack's defaults (`--monitor` and `--no-search` allowed; `--profile`, `--root`, `--metadata-profile` not), `queue`, `why` with or without `--releases`, `requests`, and `search-now` for their own requests |
 | none | everyone else | nothing |
 

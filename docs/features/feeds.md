@@ -66,7 +66,7 @@ A poll run reports `throttled` alongside `errors`, and per feed `rate_limited` a
 
 The known gap is that none of this spans users: a poll is a per-user subprocess, so two users reach one host from one IP with no shared budget.
 
-**A feed must be on a public address.** The poll runs from the daemon's own network, so a feed URL that resolves to a private, loopback or reserved address is refused before any request is sent, and so is a redirect to one. The feed shows "The feed's address is not an http or https URL on a public host." as its error. To poll a feed on your own network, grant its exact host name to `feeds` in the operator config's [`[private_hosts]`](../configuration/reference.md#private_hosts) table:
+**A feed must be on a public address.** The poll runs from the daemon's own network, so a feed URL that resolves to a private, loopback or reserved address is refused before any request is sent, and so is a redirect to one. The feed shows "The feed's address is not an http or https URL on a public host." as its error. To poll a feed on your own network, grant its exact host name to `feeds` in the operator config's [`[private_hosts]`](../reference/configuration/core.md#private_hosts) table:
 
 ```toml
 [private_hosts]
