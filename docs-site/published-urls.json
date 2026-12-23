@@ -3096,5 +3096,35 @@
     "the-connector-plugin",
     "where-it-can-be-used",
     "used-by"
+  ],
+  "/tutorials/": [],
+  "/tutorials/first-briefing/": [
+    "follow-a-feed",
+    "make-a-file-for-the-second-block",
+    "create-the-briefing",
+    "add-the-feed-block",
+    "add-the-notes-block",
+    "have-the-first-edition-made-today",
+    "read-it",
+    "set-the-time-for-every-morning",
+    "what-you-have-now"
+  ],
+  "/tutorials/first-conversation/": [
+    "say-hello",
+    "give-it-something-to-remember",
+    "see-the-memory-at-work",
+    "ask-for-a-reminder",
+    "look-at-the-reminder-while-it-waits",
+    "receive-it",
+    "what-you-have-now"
+  ],
+  "/tutorials/track-spending/": [
+    "save-the-statement",
+    "make-a-rule-for-one-shop",
+    "give-istota-the-statement",
+    "import-it",
+    "read-the-month",
+    "import-the-same-file-again",
+    "what-you-have-now"
   ]
 }
