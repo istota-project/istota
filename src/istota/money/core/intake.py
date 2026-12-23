@@ -5470,6 +5470,7 @@ def batch_status(conn: sqlite3.Connection, batch_id: int) -> dict:
     """A batch row as the Import page reads it. Raises `BatchNotFound`."""
     batch = _load_batch(conn, batch_id, staged=False)
     counts = batch["counts"]
+    staged = batch["state"] == "staged"
     return {
         "id": batch["id"],
         "source": batch["source"],
@@ -5481,10 +5482,21 @@ def batch_status(conn: sqlite3.Connection, batch_id: int) -> dict:
         "model_state": batch["model_state"],
         "created_at": batch["created_at"],
         "committed_at": batch["committed_at"],
+        "expires_at": staged_expiry(batch["created_at"]) if staged else None,
         "counts": counts,
         "model": counts.get("model"),
         "conversion": _conversion_of(counts),
     }
+
+
+def staged_expiry(created_at: str) -> str:
+    """When `sweep_stale_batches` may first delete a batch staged at `created_at`.
+
+    The sweep runs once a day, so a batch can outlive this; until it is gone
+    it can still be committed.
+    """
+    created = datetime.strptime(created_at, _TIME_FORMAT)
+    return (created + STAGED_BATCH_MAX_AGE).strftime(_TIME_FORMAT)
 
 
 RECENT_BATCHES_MAX = 100
@@ -5499,6 +5511,18 @@ def recent_batches(conn: sqlite3.Connection, *, limit: int = 20) -> list[dict]:
             "SELECT id FROM money_import_batches WHERE state != 'staged'"
             " ORDER BY id DESC LIMIT ?",
             (limit,),
+        )
+    ]
+    return [batch_status(conn, batch_id) for batch_id in ids]
+
+
+def waiting_batches(conn: sqlite3.Connection) -> list[dict]:
+    """The batches previewed and neither committed nor discarded, newest first."""
+    ids = [
+        row[0] for row in conn.execute(
+            "SELECT id FROM money_import_batches WHERE state = 'staged'"
+            " ORDER BY id DESC LIMIT ?",
+            (RECENT_BATCHES_MAX,),
         )
     ]
     return [batch_status(conn, batch_id) for batch_id in ids]

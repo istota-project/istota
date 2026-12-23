@@ -21199,13 +21199,31 @@ const handlers: MockHandler[] = [
           layout_id: method === 'layout' ? 1 : null,
         },
       }) as MockBatch;
+    const waitingBatch = (id: number, filename: string, hoursAgo: number) =>
+      ({
+        id,
+        filename,
+        sha256: `mock-${filename}`,
+        state: 'staged',
+        model_state: '',
+        created_at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString(),
+        committed_at: null,
+        previouslyImportedAt: null,
+        counts: { rows: MAPPED_ROWS, title: 'Spending Transactions', renamed_by_fidelity: 9 },
+        model: null,
+      }) as MockBatch;
     const batches: MockBatch[] = [
       apiBatch(1, 'backfill', '2026-12-09T22:00:00Z', 214),
       apiBatch(2, 'sync', '2026-12-11T06:00:00Z', 9),
       convertedBatch(3, 'Card statement 2026-11.pdf', 'pdf', '2026-12-11T19:40:00Z', 23),
       convertedBatch(4, 'Checking.csv', 'layout', '2026-12-12T08:15:00Z', 41),
       convertedBatch(5, 'Savings.qfx', 'ofx', '2026-12-12T08:20:00Z', 3),
+      // Previewed and left: one with most of its day left, one past it that the
+      // daily sweep has not reached.
+      waitingBatch(6, 'Transactions_older.csv', 26),
+      waitingBatch(7, 'Transactions_December_2026_all_accounts.csv', 2),
     ];
+    const nextBatchId = () => Math.max(0, ...batches.map((b) => b.id)) + 1;
     const NO_BOOKING = {
       appended: 0,
       replaced: 0,
@@ -21245,6 +21263,11 @@ const handlers: MockHandler[] = [
       model_state: b.model_state,
       created_at: b.created_at,
       committed_at: b.committed_at,
+      // The server sends its own sweep's age; a day here.
+      expires_at:
+        b.state === 'staged'
+          ? new Date(Date.parse(b.created_at) + 24 * 3_600_000).toISOString()
+          : null,
       counts: { ...b.counts, ...(b.model ? { model: b.model } : {}) },
       model: b.model,
       conversion: b.conversion ?? null,
@@ -22909,6 +22932,10 @@ const handlers: MockHandler[] = [
             .sort((a, b) => b.id - a.id)
             .slice(0, limit)
             .map(batchView),
+          waiting: batches
+            .filter((b) => b.state === 'staged')
+            .sort((a, b) => b.id - a.id)
+            .map(batchView),
         };
       }
       if (path === '/transactions/import' && method === 'POST') {
@@ -22948,7 +22975,7 @@ const handlers: MockHandler[] = [
           }
           if (lower.includes('standard') && lower.endsWith('.csv')) {
             const batch: MockBatch = {
-              id: batches.length + 1,
+              id: nextBatchId(),
               filename,
               sha256: `mock-${filename}`,
               state: 'staged',
@@ -23003,7 +23030,7 @@ const handlers: MockHandler[] = [
         const sha256 = `mock-${filename}`;
         const earlier = batches.find((b) => b.sha256 === sha256 && b.state === 'committed');
         const batch: MockBatch = {
-          id: batches.length + 1,
+          id: nextBatchId(),
           filename,
           sha256,
           state: 'staged',
@@ -23068,7 +23095,7 @@ const handlers: MockHandler[] = [
             });
           }
           const batch: MockBatch = {
-            id: batches.length + 1,
+            id: nextBatchId(),
             filename: conversion.filename,
             sha256: `mock-conversion-${conversion.id}`,
             state: 'staged',
@@ -23147,7 +23174,7 @@ const handlers: MockHandler[] = [
           return { status: 'ok', removed: true };
         }
       }
-      const batchMatch = path.match(/^\/transactions\/import\/(\d+)(?:\/(commit|retry))?$/);
+      const batchMatch = path.match(/^\/transactions\/import\/(\d+)(?:\/(commit|retry|discard))?$/);
       if (batchMatch) {
         const batch = batches.find((b) => b.id === Number(batchMatch[1]));
         if (!batch) return refuse('no such import', undefined, 404);
@@ -23206,6 +23233,16 @@ const handlers: MockHandler[] = [
         }
         if (verb === 'retry' && method === 'POST') {
           return { status: 'ok', batch: batchView(batch), booking: { ...NO_BOOKING } };
+        }
+        if (verb === 'discard' && method === 'POST') {
+          if (batch.state !== 'staged') {
+            return refuse(`import batch ${batch.id} is ${batch.state}, not staged`, undefined, 409);
+          }
+          batches.splice(batches.indexOf(batch), 1);
+          return {
+            status: 'ok',
+            result: { batch_id: batch.id, state: 'deleted', deleted: 0, kept: [], failed: {} },
+          };
         }
         if (!verb && method === 'DELETE') {
           if ((batch.kind ?? 'file') !== 'file') {

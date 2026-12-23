@@ -3001,6 +3001,8 @@ export interface ImportBatch {
   model_state: ModelState;
   created_at: string;
   committed_at: string | null;
+  /** When the daily sweep may delete a staged batch; null once committed. */
+  expires_at?: string | null;
   counts: {
     rows?: number;
     renamed_by_fidelity?: number;
@@ -3201,12 +3203,22 @@ export interface ImportUndoResult {
   failed: Record<string, string[]>;
 }
 
-/** The batches past staging, newest first: file imports, Monarch syncs and backfill months. */
+/**
+ * `batches` are past staging (file imports, Monarch syncs and backfill months);
+ * `waiting` were previewed and neither committed nor discarded. Newest first.
+ */
 export async function getRecentTransactionImports(opts?: {
   limit?: number;
-}): Promise<{ status: string; batches: ImportBatch[] }> {
+}): Promise<{ status: string; batches: ImportBatch[]; waiting?: ImportBatch[] }> {
   const qs = opts?.limit != null ? `?limit=${opts.limit}` : '';
   return apiFetch(`/transactions/import${qs}`);
+}
+
+/** Delete a staged batch. 409 when it was committed meanwhile, which keeps it. */
+export async function discardTransactionImport(
+  batchId: number,
+): Promise<{ status: string; result: ImportUndoResult }> {
+  return apiFetch(`/transactions/import/${batchId}/discard`, { method: 'POST' });
 }
 
 /**

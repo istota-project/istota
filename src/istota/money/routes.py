@@ -4859,8 +4859,12 @@ async def api_transactions_import_recent(
     limit: int = 20,
     user_ctx: UserContext = Depends(get_user_config),
 ):
-    """``{batches}``: the batches past staging, newest first, at most ``limit``
-    (1 to 100). File imports, Monarch syncs and backfill months, by ``kind``."""
+    """``{batches, waiting}``, each newest first.
+
+    ``batches`` are past staging, at most ``limit`` (1 to 100): file imports,
+    Monarch syncs and backfill months, by ``kind``. ``waiting`` are the files
+    previewed and not committed, each with its ``expires_at``.
+    """
     from istota.money import intake_ops
     from istota.money.core import intake
 
@@ -4913,6 +4917,24 @@ async def api_transactions_import_commit(
         framework_config=_framework_config(request), user_id=user["username"],
         account_mappings=body.get("account_mappings"),
     )
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.post("/transactions/import/{batch_id:int}/discard")
+async def api_transactions_import_discard(
+    batch_id: int,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Delete a staged batch, and only a staged one: 409 once it is committed.
+
+    The DELETE below would undo a batch committed since the page listed it.
+    """
+    from istota.money import intake_ops
+
+    answer, err = await _intake_call(intake_ops.discard, user_ctx, batch_id)
     if err is not None:
         return err
     return {"status": "ok", **answer}

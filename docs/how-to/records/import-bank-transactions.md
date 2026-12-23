@@ -30,6 +30,8 @@ After the import, the descriptions and amounts that no rule of yours sorts go to
 
 "Imported" shows what was stored. If it says "A ledger refused its entries", choose Retry booking. If it says so again, the reason beside it is a problem in the ledger file. Ask the bot to check the ledger.
 
+If you leave the page before the last step, the file waits for a day under "Waiting to be imported" on the Import page, with the time it is kept until. Continue opens the preview again. Discard removes it, and nothing from it was booked.
+
 ## Or ask the bot
 
 Send the file in a chat and say what it is:

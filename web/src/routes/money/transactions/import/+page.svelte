@@ -16,11 +16,13 @@
     Timestamp,
     type StepItem,
   } from '@minot/ui';
+  import { createConfirm } from '@minot/ui/ui/confirm.svelte';
   import { notifyError, notifySuccess, notifyWarning } from '@minot/ui/stores/notices';
   import {
     ApiError,
     cancelConversion,
     commitTransactionImport,
+    discardTransactionImport,
     getConversion,
     getAccounts,
     getImportAccounts,
@@ -57,6 +59,7 @@
     convertedFrom,
     classifierOpen,
     commitSummary,
+    waitingSummary,
   } from '$lib/money/importProgress';
   import ImportPreview from '$lib/components/money/ImportPreview.svelte';
   import UnmappedAccountCard from '$lib/components/money/UnmappedAccountCard.svelte';
@@ -149,15 +152,73 @@
 
   const RECENT_LIMIT = 10;
   let recent: ImportBatch[] = $state([]);
+  let waiting: ImportBatch[] = $state([]);
   let recentError = $state('');
   let undoing: ImportBatch | null = $state(null);
 
   async function loadRecent() {
     try {
-      recent = (await getRecentTransactionImports({ limit: RECENT_LIMIT })).batches;
+      const resp = await getRecentTransactionImports({ limit: RECENT_LIMIT });
+      recent = resp.batches;
+      waiting = resp.waiting ?? [];
+      now = Date.now();
       recentError = '';
     } catch (e) {
       recentError = e instanceof Error ? e.message : 'Could not read the recent imports';
+    }
+  }
+
+  // ----- previewed and not imported yet -----
+
+  let opening: number | null = $state(null);
+  // The preview on screen came from the waiting list, not from a file picked here.
+  let continued = $state(false);
+  const discarding = createConfirm<ImportBatch>();
+
+  async function continueWaiting(item: ImportBatch) {
+    // A refused file still picked gives way; one dropped after this keeps the page.
+    if (file) reset();
+    opening = item.id;
+    try {
+      const resp = await getTransactionImport(item.id);
+      // A file dropped meanwhile has the page.
+      if (destroyed || file || batch) return;
+      if (!resp.preview) {
+        notifyWarning('That import was already committed.', NOTICE);
+        await loadRecent();
+        return;
+      }
+      showStaged({ ...resp, batch_id: item.id, preview: resp.preview });
+      continued = true;
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) {
+        notifyWarning('That import is no longer waiting. Upload the file again.', NOTICE);
+        await loadRecent();
+        return;
+      }
+      notifyError(e instanceof Error ? e.message : 'Could not open the preview', NOTICE);
+    } finally {
+      opening = null;
+    }
+  }
+
+  async function discardWaiting() {
+    if (!discarding.target) return;
+    await discard(discarding.target.id);
+    await loadRecent();
+  }
+
+  /** Discard a staged import. One already committed or gone elsewhere is only reported. */
+  async function discard(batchId: number) {
+    try {
+      await discardTransactionImport(batchId);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return;
+      if (e instanceof ApiError && e.status === 409) {
+        notifyWarning('That import was already committed, so it was kept.', NOTICE);
+        return;
+      }
+      throw e;
     }
   }
 
@@ -228,6 +289,7 @@
     file = null;
     conversion = null;
     batch = null;
+    continued = false;
     preview = null;
     result = null;
     stageError = '';
@@ -236,13 +298,17 @@
 
   async function cancelStaged() {
     const staged = batch;
+    const keep = continued;
     reset();
     if (!staged) return;
-    try {
-      await undoTransactionImport(staged.id);
-    } catch {
-      // A staged batch nobody commits is swept after a day anyway.
+    if (!keep) {
+      try {
+        await discard(staged.id);
+      } catch {
+        // It stays in the waiting list, where Discard tries again.
+      }
     }
+    await loadRecent();
   }
 
   // ----- a converted statement -----
@@ -564,7 +630,7 @@
       </div>
       {#snippet footer()}
         <Button variant="secondary" size="sm" onclick={cancelStaged} disabled={committing}
-          >Cancel</Button
+          >{continued ? 'Back' : 'Cancel'}</Button
         >
         <Button
           variant="primary"
@@ -579,6 +645,53 @@
             : `Import ${newRows} ${newRows === 1 ? 'transaction' : 'transactions'}`}
         </Button>
       {/snippet}
+    </Card>
+  {/if}
+
+  {#if !batch && !staging && !conversion && waiting.length > 0}
+    <Card
+      title="Waiting to be imported"
+      description="You previewed these files and left before importing them. Discarding one removes only its preview."
+    >
+      <ul class="divided-list">
+        {#each waiting as item (item.id)}
+          {@const name = item.filename || item.source_label}
+          <li class="recent-row waiting-row">
+            <div class="recent-main">
+              <span class="title-card truncate">{name}</span>
+              <span class="caption">
+                {waitingSummary(item)} · previewed
+                <Timestamp value={item.created_at} format="datetime" />
+                {#if item.expires_at}
+                  ·
+                  {#if Date.parse(item.expires_at) > now}
+                    kept until <Timestamp value={item.expires_at} format="datetime" />
+                  {:else}
+                    expired, removed at the next daily cleanup
+                  {/if}
+                {/if}
+              </span>
+            </div>
+            <div class="hstack">
+              <Button
+                variant="danger"
+                size="sm"
+                ariaLabel="Discard {name}"
+                disabled={opening !== null}
+                onclick={() => discarding.ask(item)}>Discard</Button
+              >
+              <Button
+                variant="secondary"
+                size="sm"
+                ariaLabel="Continue with {name}"
+                loading={opening === item.id}
+                disabled={opening !== null}
+                onclick={() => continueWaiting(item)}>Continue</Button
+              >
+            </div>
+          </li>
+        {/each}
+      </ul>
     </Card>
   {/if}
 
@@ -677,6 +790,17 @@
   onConfirm={undo}
 />
 
+<ConfirmDialog
+  bind:open={discarding.open}
+  title="Discard import"
+  message="Are you sure you want to discard the preview of {discarding.target?.filename ||
+    discarding.target?.source_label ||
+    'this file'}? Transactions already imported are kept. To import it later, upload the file again."
+  confirmLabel="Discard import"
+  confirmVariant="danger"
+  onConfirm={discardWaiting}
+/>
+
 <style>
   .import-frame {
     display: flex;
@@ -697,6 +821,15 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--space-2);
+  }
+
+  /* The two buttons take a line of their own where the name would have no room. */
+  .waiting-row {
+    flex-wrap: wrap;
+  }
+
+  .waiting-row .recent-main {
+    flex: 1 1 16rem;
   }
 
   .recent-main {
