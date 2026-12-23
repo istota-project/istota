@@ -11,23 +11,26 @@ from istota.workspace.listing import ListingError
 
 def workspace_pin_kind(config, username, ref, roots) -> bool:
     """Return whether a readable reference is a directory; refuse otherwise."""
+    matching = [root for root in roots if ref == root[0] or ref.startswith(root[0].rstrip("/") + "/")]
+    # A pin is stored as sent, so it takes the workspace path only, never the
+    # mount spelling `/chat/files` also reads.
+    if not matching:
+        raise ListingError(404, "File or folder not found.")
     try:
         resolve_chat_file(config, username, ref, roots=roots)
         return False
     except ChatFileError as exc:
         if exc.status != 400:
             raise ListingError(404, "File or folder not found.") from exc
-    matching = [root for root in roots if ref == root[0] or ref.startswith(root[0].rstrip("/") + "/")]
-    if matching:
-        view, anchor, prefix = max(matching, key=lambda item: len(item[0]))
-        parts = ref[len(view):].lstrip("/").split("/") if ref != view else []
-        try:
-            fd = open_overlay_dir(anchor, *prefix, *parts)
-        except OSError:
-            fd = None
-        if fd is not None:
-            os.close(fd)
-            return True
+    view, anchor, prefix = max(matching, key=lambda item: len(item[0]))
+    parts = ref[len(view):].lstrip("/").split("/") if ref != view else []
+    try:
+        fd = open_overlay_dir(anchor, *prefix, *parts)
+    except OSError:
+        fd = None
+    if fd is not None:
+        os.close(fd)
+        return True
     raise ListingError(404, "File or folder not found.")
 
 

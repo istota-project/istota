@@ -20,7 +20,7 @@ from istota.money.core.invoicing import (
     build_line_items,
     client_config_key,
     due_date_for,
-    generated_this_month,
+    month_settled,
     resolve_currency,
     resolve_entity,
     scheduled_generation_day,
@@ -52,14 +52,14 @@ class Overdue:
     currency: str = "USD"
 
 
-def next_generation(client: ClientConfig, generated: bool, today: date) -> date:
+def next_generation(client: ClientConfig, settled: bool, today: date) -> date:
     """The day the scheduler will next generate this monthly client's invoice.
 
-    ``generated`` is whether the scheduler counts this month as invoiced
-    (``generated_this_month``), so a month invoiced by hand moves it on too.
+    ``settled`` is whether the scheduler is done with this month
+    (``month_settled``), so a month invoiced by hand moves it on too.
     """
     this_month = scheduled_generation_day(today.year, today.month, client.schedule_day)
-    if today < this_month and not generated:
+    if today < this_month and not settled:
         return this_month
     year, month = (today.year + 1, 1) if today.month == 12 else (today.year, today.month + 1)
     return scheduled_generation_day(year, month, client.schedule_day)
@@ -78,7 +78,7 @@ def reminders_due(config: InvoicingConfig, conn, data_dir: Path, today: date) ->
             continue
         state = db.get_invoice_schedule_state(conn, key)
         generates_on = next_generation(
-            client, generated_this_month(conn, key, today, data_dir), today,
+            client, month_settled(conn, key, client, today, data_dir), today,
         )
         opens = generates_on - timedelta(days=client.reminder_days)
         if not opens <= today < generates_on:

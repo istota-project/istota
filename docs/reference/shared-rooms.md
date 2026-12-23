@@ -153,7 +153,7 @@ Where there is no sandbox (`istota serve` on macOS), the limits hold for the pro
 
 | Event | What the person sees | What the bot does |
 |---|---|---|
-| Added to a web room | The whole transcript. Whoever adds them has to confirm it | Goes on using all of the room's history |
+| Added to a web room | Every message in the transcript. Whoever adds them has to confirm it | Goes on using all of the room's history |
 | Joins a Talk or WhatsApp group | What the app shows. A member can open the room's whole transcript in web chat | The same |
 | Copied on an email thread | The mail they get | The same |
 | Leaves, or is removed | The room is gone from their list, and old links to it do not open. Their copies in Talk, WhatsApp or mail are theirs | Keeps their messages in the transcript. Stops using their notes and reach there |
@@ -163,7 +163,9 @@ Where there is no sandbox (`istota serve` on macOS), the limits hold for the pro
 
 A join hides nothing from the bot: its answers, its search of the room and the small model use what was said before, in every kind of room. What was said in the room can come up in front of whoever joins, so use a private room for the rest.
 
-Of the time when one person alone read the room, the bot uses the messages the transcript shows and nothing else: not what it did for an answer, not the result of a job that posted nothing. `!more`, `!retry` and `!resume` do not take such a task in the room, and the memory search leaves out what the transcript does not hold. In web chat, a member who is added can open the steps of recent answers in the transcript, those from before included. `CHANNEL.md` is read by everyone, with what was written in it before.
+Of the time when one person alone read the room, the bot uses the messages the transcript shows and nothing else: not what it did for an answer, not the result of a job that posted nothing. `!more`, `!retry` and `!resume` do not take such a task in the room, and the memory search leaves out what the transcript does not hold. `CHANNEL.md` is read by everyone, with what was written in it before.
+
+The same holds for people. Of the answers from that time a later member sees the text, and not the steps, the text between them, the model or the duration, in web chat, its search and `!export`. An admin in the room is a later member too, though the admin pages and `!more` in a private chat still show an admin any task. The person who was alone in the room keeps seeing all of it. If they run such a task again with Retry or Continue, the steps of the new answer are theirs alone too. Where the install did not record who read an answer, as for a job or in an old room, it goes by who was in the room when the task was made, and hides the steps when only one person is known to have been.
 
 In web chat a member is not removed while a task of theirs runs in the room or waits for an answer. Whoever leaves a Talk conversation or a WhatsApp group loses the room in web chat when Istota next reads the list of participants. In a WhatsApp group, so does anybody with an account whom that list does not show, and Istota tells them. While the list has an entry with no phone number, nobody is dropped, since it could be anyone. Nobody leaves an email thread by not being copied.
 

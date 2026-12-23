@@ -363,7 +363,7 @@ def test_released_post_carries_its_frozen_map_card_in_the_rows_insert(setup, mon
     with db.get_db(config.db_path) as conn:
         streamed = [r for r in db.list_room_events_since(conn, "bob", since_id=0)
                     if r["role"] == "assistant"]
-    (live,) = [app._cross_room_message_dict(r, "bob") for r in streamed]
+    (live,) = [app._cross_room_message_dict(r, "bob", hidden_traces=set()) for r in streamed]
     assert live["location_shares"] == [{"card_id": card["id"], **frozen}]
 
 

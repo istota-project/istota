@@ -1046,9 +1046,11 @@ def record_inbound(
             multi_human=multi_human, is_command=is_command,
             email_thread=email_thread,
         )
-        audience = room_policy.audience_class(
-            conn, transcript_token, is_group_chat=multi_human,
-        )
+        # Recorded people only. A surface's "group" can be a roster it could
+        # not read, and a turn one person alone read has to say so: this is
+        # what hides its steps from whoever joins later (#1418). The guess
+        # stays on the task as `is_group_chat`.
+        audience = room_policy.audience_class(conn, transcript_token)
     decision = None
     declinable = False
     if message_id is not None:

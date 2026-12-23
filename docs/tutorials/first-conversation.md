@@ -85,5 +85,6 @@ To undo what we did:
 From here:
 
 - [Build your first morning briefing](first-briefing.md)
+- [Have Istota write a script that collects data](script-that-collects.md), the first of three longer lessons
 - [How to correct what Istota remembers](../how-to/records/correct-what-istota-remembers.md)
 - [How to set a reminder](../how-to/automate/set-a-reminder.md)
