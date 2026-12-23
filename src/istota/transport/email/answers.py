@@ -27,6 +27,7 @@ Anything else is ordinary mail.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 
 from istota import confirmations
@@ -100,6 +101,48 @@ def request_answer_line(config, task_id: int) -> str:
     return (
         f"From {answer_places(config)}: {commands} "
         "Answers are not accepted by email on this deployment."
+    )
+
+
+def own_mail_question(config, task_id: int, *, subject: str, minutes: int) -> str:
+    """The question about a held mail from the user's own address, for a mail.
+
+    It carries the web page's address, since the mail that is asked about did
+    not pass the check and a mailed answer may not either (#1412). Whoever wrote
+    the held mail chose its subject, so that comes last, with nothing a mail
+    client would turn into a link beside the real one.
+    """
+    from istota.confirmations import flatten
+
+    shown = re.sub(r"(?<=\S)\.(?=[^\W\d])", " ", flatten(subject).replace("://", " "))[:200]
+    return (
+        "A mail that says it is from you is waiting for your answer, because it could not be "
+        f"checked that you sent it.\n\n{own_mail_answer_line(config, task_id)}\n"
+        "If you did not send it, discard it. "
+        f"Without an answer it is cancelled after {minutes} minutes.\n\n"
+        f"Task: #{task_id}\nSubject: {shown or '(no subject)'}"
+    )
+
+
+def own_mail_answer_line(config, task_id: int | None = None) -> str:
+    """Where held mail from the user's own address is answered, for a mail."""
+    from istota.webui.origin import web_ui_url
+
+    address = web_ui_url(config)
+    if address is None:
+        how = f"Answer it with !confirm in {answer_places(config)}."
+    else:
+        how = (
+            f"To answer, sign in at {address} and open the bell at the top: Confirm runs it, "
+            "Discard cancels it."
+        )
+    if not email_answers_available(config):
+        return f"{how} An answer by email is not accepted here."
+    if task_id is None:
+        return how
+    return (
+        f"{how} You can also reply 'yes' or 'no' to this mail, or write !confirm {task_id} in a "
+        "new one, which counts only if your answer passes the mail server's check."
     )
 
 

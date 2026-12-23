@@ -1,11 +1,15 @@
 <script lang="ts">
-  import { getSetupModels, type SetupCheckResult, type SetupModelDefaults } from '$lib/api';
-  import { AutocompleteInput, Button, Field, Input, OptionCards, SecretField } from '@minot/ui';
+  import type { SetupCheckResult, SetupModelDefaults } from '$lib/api';
+  import { Button, OptionCards, SecretField } from '@minot/ui';
   import SetupCheckResultLine from './SetupCheckResult.svelte';
   import SetupMore from './SetupMore.svelte';
-  import { runSetupCheck, type SetupDraftStore } from './setupDraft.svelte';
-
-  type Service = 'anthropic' | 'openrouter' | 'subscription';
+  import {
+    MODEL_TIERS,
+    runSetupCheck,
+    setupService,
+    type SetupDraftStore,
+    type SetupService,
+  } from './setupDraft.svelte';
 
   interface Props {
     draft: SetupDraftStore;
@@ -42,18 +46,13 @@
     openrouter: 'https://openrouter.ai/settings/keys',
   };
 
-  function serviceOf(): Service {
-    if (draft.text('brain_kind') === 'claude_code') return 'subscription';
-    if (models && draft.text('native_base_url') === models.openrouter.base_url) return 'openrouter';
-    return 'anthropic';
-  }
-
-  let service = $state<Service>(serviceOf());
+  // The page mounts this once the draft is loaded, so the first answer is the
+  // saved one; a card then changes it.
+  // svelte-ignore state_referenced_locally
+  let service = $state<SetupService>(setupService(draft, models));
   let testing = $state(false);
   let result = $state<SetupCheckResult | null>(null);
   let testErrors = $state<Record<string, string>>({});
-  let suggestions = $state<string[]>([]);
-  let suggestionsAsked = false;
 
   const shown = $derived({ ...errors, ...testErrors });
 
@@ -63,34 +62,27 @@
     offerSkip = false;
   }
 
-  function loadSuggestions() {
-    if (suggestionsAsked) return;
-    suggestionsAsked = true;
-    getSetupModels()
-      .then((ids) => (suggestions = ids))
-      .catch(() => (suggestions = []));
-  }
-
-  function choose(next: Service, previous: Service | null) {
-    if (next === 'subscription') {
-      draft.set('brain_kind', 'claude_code');
-    } else {
+  function choose(next: SetupService) {
+    if (next === 'anthropic' || next === 'openrouter') {
       draft.set('brain_kind', 'native');
-      draft.set('native_base_url', models?.[next].base_url ?? '');
-      draft.set('native_model', models?.[next].model ?? '');
-      // One service's key is no use to the other.
-      if (previous && previous !== 'subscription' && previous !== next) {
+      const url = models?.[next].base_url ?? '';
+      // One service's key and models are no use to another.
+      if (draft.has('native_base_url') && draft.text('native_base_url') !== url) {
         draft.clearSecret('native_api_key');
+        draft.set('native_model', models?.[next].model ?? '');
+        for (const { field } of MODEL_TIERS) draft.set(field, '');
       }
-      if (next === 'openrouter') loadSuggestions();
+      draft.set('native_base_url', url);
+      draft.setDefault('native_model', models?.[next].model ?? '');
+    } else {
+      draft.set('brain_kind', 'claude_code');
     }
     forget();
   }
 
   // Once, when the screen opens: an untouched screen starts on the first card.
   function open() {
-    if (!draft.has('brain_kind')) choose('anthropic', null);
-    else if (service === 'openrouter') loadSuggestions();
+    if (!draft.has('brain_kind')) choose('anthropic');
   }
   open();
 
@@ -104,6 +96,10 @@
   async function test(): Promise<boolean> {
     testing = true;
     forget();
+    // Cleared on the Models screen, which a test from here cannot fix.
+    if ((service === 'anthropic' || service === 'openrouter') && !draft.text('native_model')) {
+      draft.set('native_model', models?.[service].model ?? '');
+    }
     try {
       ({ result, fields: testErrors } = await runSetupCheck(draft, 'model'));
     } finally {
@@ -128,9 +124,8 @@
     options={OPTIONS}
     value={service}
     onchange={(value) => {
-      const previous = service;
-      service = value as Service;
-      choose(service, previous);
+      service = value as SetupService;
+      choose(service);
     }}
   >
     {#snippet selected(value)}
@@ -170,36 +165,23 @@
             >
           </div>
           <SetupCheckResultLine {result} />
-          <SetupMore open={!!shown.native_model}>
-            <Field
-              label="Model"
-              hint="The model Istota uses for most work. The Test button checks that this service has it."
-              error={shown.native_model}
-            >
-              {#if keyService === 'openrouter'}
-                <AutocompleteInput
-                  value={draft.text('native_model')}
-                  options={suggestions}
-                  monospace
-                  invalid={!!shown.native_model}
-                  onValueChange={(v) => edited('native_model', v)}
-                />
-              {:else}
-                <Input
-                  value={draft.text('native_model')}
-                  monospace
-                  spellcheck={false}
-                  invalid={!!shown.native_model}
-                  oninput={(e: Event) =>
-                    edited('native_model', (e.currentTarget as HTMLInputElement).value)}
-                />
-              {/if}
-            </Field>
-          </SetupMore>
         </div>
       {/if}
     {/snippet}
   </OptionCards>
+  {#if service === 'own'}
+    <p class="muted">
+      This install uses a server of your own, at {draft.text('native_base_url')}. Next keeps it.
+    </p>
+    <SecretField
+      label="The server's API key"
+      configured={draft.isSet('native_api_key')}
+      value={draft.text('native_api_key')}
+      error={shown.native_api_key}
+      onValueChange={(v) => edited('native_api_key', v)}
+    />
+    <SetupCheckResultLine {result} />
+  {/if}
   <SetupMore open={draft.isSet('anthropic_listing_key')}>
     <SecretField
       label="Key for listing Anthropic models (optional)"

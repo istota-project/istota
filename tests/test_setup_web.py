@@ -20,7 +20,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from istota import setup_wizard  # noqa: E402
-from istota.llm.catalog import ModelInfo, latest_shipped_id, set_discovered  # noqa: E402
+from istota.llm.catalog import ModelInfo, latest_shipped_id  # noqa: E402
 from istota.webui import setup_app  # noqa: E402
 
 CODE = "7KQ2M-X9D4F-H3T8W-QP6ZA"
@@ -399,7 +399,12 @@ class TestValidate:
         assert {e["field"] for e in welcome.json()["fields"]} == {"timezone"}
 
         model = _validate(client, "model").json()
-        assert {e["field"] for e in model["fields"]} == {"native_model", "native_api_key"}
+        assert {e["field"] for e in model["fields"]} == {"native_api_key"}
+        # A draft that names no model takes the suggested one.
+        assert _validate(client, "models").json() == {"ok": True, "fields": []}
+        _draft(client, native_model="")
+        assert [e["field"] for e in _validate(client, "models").json()["fields"]] == ["native_model"]
+        assert "native_model" not in [e["field"] for e in _validate(client, "model").json()["fields"]]
 
     def test_a_clean_step_is_ok(self, unlocked):
         _app, client = unlocked
@@ -451,7 +456,7 @@ class TestValidate:
             headers=ORIGIN,
         )
         fields = {e["field"] for e in _validate(client, "review").json()["fields"]}
-        assert {"user_id", "timezone", "native_model", "native_api_key", "password"} <= fields
+        assert {"user_id", "timezone", "native_api_key", "password"} <= fields
 
     def test_every_answer_field_belongs_to_a_step(self):
         stepped = {f for fields in setup_app.SETUP_STEPS.values() for f in fields}
@@ -1359,20 +1364,6 @@ class TestTheModelDefaults:
         # No model id is written in setup; a catalogue refresh moves the default.
         assert setup_wizard.default_anthropic_model() == latest_shipped_id("sonnet")
 
-    def test_the_openrouter_default_is_the_same_model_by_its_openrouter_name(self):
-        # OpenRouter writes the version with a dot: claude-sonnet-5-5 is
-        # anthropic/claude-sonnet-5.5.
-        expected = "anthropic/" + re.sub(r"-(\d+)-(\d+)$", r"-\1.\2", latest_shipped_id("sonnet"))
-        assert setup_wizard.default_openrouter_model() == expected
-
-    def test_the_openrouter_default_takes_the_spelling_openrouter_lists(self):
-        anthropic_id = latest_shipped_id("sonnet")
-        listed = ModelInfo(
-            id=f"anthropic/{anthropic_id}", context_window=200_000, max_output_tokens=8192, provider="openrouter",
-        )
-        set_discovered({"openrouter": [listed]})
-        assert setup_wizard.default_openrouter_model() == f"anthropic/{anthropic_id}"
-
     def test_the_terminal_wizard_offers_the_same_anthropic_default(self, tmp_path, monkeypatch):
         monkeypatch.delenv("ISTOTA_BRAIN_NATIVE_API_KEY", raising=False)
         prompts: list[str] = []
@@ -1413,7 +1404,13 @@ class _Catalog:
         self.calls.append(base_url)
         if self.fail:
             raise OSError(f"[Errno 101] Network is unreachable: {UPSTREAM_TEXT}")
-        return {"z-ai/glm-5": object(), "anthropic/claude-sonnet-4.6": object()}
+        return {m.id: m for m in (
+            ModelInfo(
+                id="z-ai/glm-5", context_window=200_000, max_output_tokens=0,
+                input_price_per_mtok=0.5, output_price_per_mtok=2.0,
+            ),
+            ModelInfo(id="anthropic/claude-sonnet-4.6", context_window=200_000, max_output_tokens=0),
+        )}
 
 
 @pytest.fixture
@@ -1426,27 +1423,45 @@ def catalog(monkeypatch):
 
 
 class TestTheModelList:
-    def test_it_lists_openrouters_model_ids_and_asks_once(self, unlocked, catalog):
+    PATH = "/istota/api/setup/models?provider=openrouter"
+
+    def test_it_lists_openrouters_models_with_prices_and_asks_once(self, unlocked, catalog):
         _app, client = unlocked
-        first = client.get("/istota/api/setup/models")
+        first = client.get(self.PATH)
         assert first.status_code == 200
-        assert first.json() == {"models": ["anthropic/claude-sonnet-4.6", "z-ai/glm-5"]}
-        assert client.get("/istota/api/setup/models").json() == first.json()
+        assert first.json() == {"models": [
+            {"id": "anthropic/claude-sonnet-4.6", "input_price": None, "output_price": None},
+            {"id": "z-ai/glm-5", "input_price": 0.5, "output_price": 2.0},
+        ]}
+        assert client.get(self.PATH).json() == first.json()
         assert catalog.calls == [setup_wizard.DEFAULT_OPENROUTER_BASE_URL]
 
     def test_a_failed_fetch_is_an_empty_list_and_is_not_repeated(self, unlocked, catalog):
         _app, client = unlocked
         catalog.fail = True
-        resp = client.get("/istota/api/setup/models")
+        resp = client.get(self.PATH)
         assert resp.status_code == 200
         assert resp.json() == {"models": []}
         _plain(resp, UPSTREAM_TEXT)
-        assert client.get("/istota/api/setup/models").json() == {"models": []}
+        assert client.get(self.PATH).json() == {"models": []}
         assert len(catalog.calls) == 1
+
+    def test_anthropics_need_no_request(self, unlocked, catalog):
+        _app, client = unlocked
+        models = client.get("/istota/api/setup/models?provider=anthropic").json()["models"]
+        assert setup_wizard.default_anthropic_model() in [m["id"] for m in models]
+        assert all(m["input_price"] for m in models)
+        assert catalog.calls == []
+
+    def test_any_other_provider_has_none(self, unlocked, catalog):
+        _app, client = unlocked
+        for query in ("", "?provider=native", "?provider=http://192.0.2.10"):
+            assert client.get(f"/istota/api/setup/models{query}").json() == {"models": []}
+        assert catalog.calls == []
 
     def test_it_needs_the_session(self, server, catalog):
         _app, client = server
-        assert client.get("/istota/api/setup/models").status_code == 401
+        assert client.get(self.PATH).status_code == 401
         assert catalog.calls == []
 
 
@@ -1626,7 +1641,7 @@ _REFUSALS = [
     ({**NEXTCLOUD, "workspace": "attic"}, "workspace"),
     ({"talk_enabled": "yes"}, "talk_enabled"),
     ({"brain_kind": "oracle"}, "brain_kind"),
-    ({"brain_kind": "native"}, "native_model"),
+    ({"brain_kind": "native", "native_model": ""}, "native_model"),
     ({"brain_kind": "native"}, "native_api_key"),
     ({"caldav_url": "https://cal.example.com/cal/"}, "caldav_password"),
     ({"profiles": ["devbox-x"]}, "profiles"),
@@ -1666,7 +1681,7 @@ class TestPlainWordsOnTheWeb:
         _assert_plain(_fields(resp))
 
     def test_the_terminal_keeps_its_own_wording(self):
-        a = setup_wizard.answers_from_payload({"user_id": "ada", "brain_kind": "native"})
+        a = setup_wizard.answers_from_payload({"user_id": "ada", "brain_kind": "native", "native_model": ""})
         messages = {e.field: e.message for e in setup_wizard.validate_container_answers(a)}
         assert "--native-model" in messages["native_model"]
         # The page's preset URL names Anthropic, so the key is that provider's.
@@ -1883,6 +1898,17 @@ class TestTheSeededDraft:
         assert "user_id" not in locked
         assert _unlock(client).status_code == 200
         assert client.get("/istota/api/setup/state").json()["user_id"] == "alice"
+
+    def test_state_says_what_the_config_does_with_the_users_own_mail(self, dirs, clock, _every_module):
+        _set_up(dirs, **_EMAIL_STACK)
+        path = dirs.data_dir / "config" / "config.toml"
+        path.write_text(path.read_text().replace('confirm_sender_match = "gate"\n', ""))
+        _app, client = _rerun(dirs, clock)
+        assert "sender_check" not in client.get("/istota/api/setup/state").json()
+        assert _unlock(client).status_code == 200
+        assert client.get("/istota/api/setup/state").json()["sender_check"] == {
+            "match": "off", "authserv_id": "",
+        }
 
     def test_a_first_run_state_is_not_a_rerun(self, server):
         _app, client = server

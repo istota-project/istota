@@ -20,6 +20,7 @@
   import StepWelcome from '$lib/components/setup/StepWelcome.svelte';
   import StepAccount from '$lib/components/setup/StepAccount.svelte';
   import StepModel from '$lib/components/setup/StepModel.svelte';
+  import StepModels from '$lib/components/setup/StepModels.svelte';
   import StepAddress from '$lib/components/setup/StepAddress.svelte';
   import StepNextcloud from '$lib/components/setup/StepNextcloud.svelte';
   import StepConnections from '$lib/components/setup/StepConnections.svelte';
@@ -271,7 +272,7 @@
   const isFirst = $derived(neighbourStep(step, -1, steps) === null);
   const isLast = $derived(neighbourStep(step, 1, steps) === null);
   // The screens whose Next runs a connection test that has not passed yet.
-  const testsOnNext = $derived(step === 'model' || step === 'nextcloud' || step === 'connections');
+  const testsOnNext = $derived(['model', 'models', 'nextcloud', 'connections'].includes(step));
 </script>
 
 {#if view === 'loading'}
@@ -356,6 +357,14 @@
         models={setup?.defaults?.models}
         bind:offerSkip
       />
+    {:else if step === 'models'}
+      <StepModels
+        bind:this={stepRef}
+        {draft}
+        {errors}
+        models={setup?.defaults?.models}
+        bind:offerSkip
+      />
     {:else if step === 'address'}
       <StepAddress
         bind:this={stepRef}
@@ -367,7 +376,14 @@
     {:else if step === 'nextcloud'}
       <StepNextcloud bind:this={stepRef} {draft} {errors} {botName} {rerun} bind:offerSkip />
     {:else if step === 'connections'}
-      <StepConnections bind:this={stepRef} {draft} {errors} {botName} bind:offerSkip />
+      <StepConnections
+        bind:this={stepRef}
+        {draft}
+        {errors}
+        {botName}
+        senderCheck={setup?.sender_check}
+        bind:offerSkip
+      />
     {:else if step === 'features'}
       <StepFeatures
         {draft}
@@ -384,6 +400,7 @@
         models={setup?.defaults?.models}
         modules={setup?.modules_available}
         {rerun}
+        senderCheck={setup?.sender_check}
         onEdit={(target) => stepSel.push({ step: target })}
       />
     {/if}

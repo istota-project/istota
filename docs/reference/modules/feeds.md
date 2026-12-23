@@ -31,7 +31,9 @@ In the feed settings, behind the cog. Empty is the default.
 | Keep read entries for (days) | `entry_retention_days` | `90` | Read posts are not deleted for their age |
 | Maximum stored entries per feed | `max_entries_per_feed` | `5000` | No limit |
 
-A feed can have an interval of its own. Saving writes the whole list: a feed that you took off the page is removed, with its posts. A save is refused when the list was changed elsewhere since the page read it. A changed address makes a new feed and removes the old one.
+A feed can have an interval of its own. Saving writes the whole list: a feed that you took off the page is removed, with its posts. A save is refused when the list was changed elsewhere since the page read it. A changed address makes a new feed and removes the old one. The new one has the title that is in the dialog, so empty it to have the new feed's own.
+
+A title that you give a feed stays. Without one, the feed is shown by its address until the first read, and then has the feed's own title, which does not follow a later change by the feed. Empty the title and save to have the feed's own again after the next read. Are.na and Tumblr give none, so those are shown by their address.
 
 ## What is deleted
 

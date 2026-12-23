@@ -344,6 +344,8 @@ Report a confirmed outcome with `wallet complete ID --order-ref REFERENCE --amou
 
 **Private addresses**: The browser cannot reach internal or private-network addresses unless the operator granted the name. `status: "error"` with `error: "private_address_refused"` and the refused `url` is final, including after a redirect: do not retry, and say the address is not reachable from the browser. On https Chrome does not report why the connection failed, so a refusal there is `navigation_mismatch`, the same as a host that cannot be reached, and the one retry above applies. A click in `interact` that lands on a refused address is not reported this way: the page text reads `Refused: this is a private address`, which is just as final.
 
+**Cookie banners**: Ignore a banner when you are only reading text: `render`, `get` and `extract` usually return the page behind it. If one blocks a screenshot or a click, press its reject or "necessary only" button once, then carry on. Never press accept, subscribe or sign in to get past a banner. If it has no free way to reject, use the page text, or tell the user what is blocked.
+
 **No debugging**: Never read the browse skill source code, inspect docker containers, curl the browser API directly, test session internals, or debug the browser infrastructure. If the CLI fails, move on.
 
 **Scrolling**: Max 3 rounds. Infinite feeds never end.

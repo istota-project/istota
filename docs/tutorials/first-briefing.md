@@ -35,10 +35,10 @@ When it says that the file is there, we look for ourselves. Choose **Files** in 
 2. Leave **Just me** chosen under "Who is it for?".
 3. For **Title**, write `Good morning`.
 4. Leave **Schedule** at `0 7 * * *`. It means every day at 7:00 in your time zone.
-5. For **Delivery**, choose **Web**. The briefing then arrives in your chat.
+5. Leave **Delivery** at **Web**. The briefing then arrives in your chat.
 6. Choose **Create briefing**.
 
-The page of the new briefing opens. If it says "No briefings yet", load it again. **Enabled** is off, so nothing runs yet. Under **Content** it says "No blocks yet."
+The page of the new briefing opens. **Enabled** is off, so nothing runs yet. Under **Content** it says "No blocks yet."
 
 ## Add the feed block
 

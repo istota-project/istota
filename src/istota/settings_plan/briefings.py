@@ -18,6 +18,7 @@ from istota.settings_plan.engine import ExecutionError, Operation, Unit, state_d
 from istota.settings_plan.profiles import validate_destination
 from istota.settings_plan.schema import SchemaError, validate_user_plan
 from istota.transport import parse_output_target
+from istota.transport.route_checks import briefing_output
 
 SCHEDULE_FIELDS = ("name", "cron", "title", "conversation_token", "output", "enabled")
 
@@ -84,6 +85,8 @@ def plan_schedules(plan, user, context, options):
                     name: getattr(defaults, name) for name in SCHEDULE_FIELDS if name != "enabled"}
                 if previous is None:
                     merged["enabled"] = True
+                    merged["output"] = briefing_output(
+                        config, None, declaration.get("conversation_token"))
                 merged.update({name: deepcopy(value) for name, value in declaration.items() if name != "blocks"})
                 _validate_schedule(conn, config, user, merged, [*path, index], previous)
                 desired[identity] = merged

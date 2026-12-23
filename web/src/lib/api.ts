@@ -6167,6 +6167,13 @@ export async function deleteBriefingBlock(id: number): Promise<void> {
   await apiFetch(`/briefings/blocks/${id}`, { method: 'DELETE' });
 }
 
+/** Delete a briefing that is blocks alone, with no schedule (#1414). */
+export async function deleteUnscheduledBriefing(name: string): Promise<void> {
+  await apiFetch(`/briefings/blocks?briefing_name=${encodeURIComponent(name)}`, {
+    method: 'DELETE',
+  });
+}
+
 export async function putBriefingSource(
   payload: Record<string, unknown>,
 ): Promise<{ status: string; id?: number }> {
@@ -7735,12 +7742,19 @@ export function search(
 /** `configured` is the normal web app's answer: there is nothing to set up. */
 export type SetupPhase = 'locked' | 'open' | 'finishing' | 'configured';
 
+export interface SetupSenderCheck {
+  match: 'off' | 'gate' | 'verify';
+  authserv_id: string;
+}
+
 export interface SetupState {
   phase: SetupPhase;
   /** A re-run over a configured stack (`istota setup --web --force`). */
   rerun?: boolean;
   /** A re-run's username, sent only to the open session. */
   user_id?: string;
+  /** A re-run's rule for mail from the user's own address, when email was on. */
+  sender_check?: SetupSenderCheck;
   /** Plain HTTP on this machine (`--local`) rather than the TLS setup port. */
   local?: boolean;
   /** The `Host` the browser used, for the web address screen. */
@@ -7908,10 +7922,21 @@ export function validateSetupStep(step: string): Promise<SetupValidation> {
   return setupFetch('/validate', 'POST', { step });
 }
 
-/** OpenRouter's model ids, for suggestions only; `[]` when there are none. */
-export async function getSetupModels(): Promise<string[]> {
-  const { models } = await setupFetch<{ models: string[] }>('/models');
-  return Array.isArray(models) ? models.filter((m) => typeof m === 'string') : [];
+/** A model a service lists, with its price in dollars per million tokens;
+ *  `null` where the service states none. */
+export interface SetupModelInfo {
+  id: string;
+  input_price: number | null;
+  output_price: number | null;
+}
+
+/** A service's own model list, for suggestions and prices only; `[]` when
+ *  there is none. */
+export async function getSetupModels(
+  provider: 'anthropic' | 'openrouter',
+): Promise<SetupModelInfo[]> {
+  const { models } = await setupFetch<{ models: SetupModelInfo[] }>(`/models?provider=${provider}`);
+  return Array.isArray(models) ? models.filter((m) => typeof m?.id === 'string') : [];
 }
 
 /** A live test of what the saved draft would write; it takes no body. */

@@ -33,7 +33,7 @@ import { browserNavigation } from '$lib/components/setup/finishing';
 
 const MODELS = {
   anthropic: { base_url: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-6' },
-  openrouter: { base_url: 'https://openrouter.ai/api/v1', model: 'anthropic/claude-sonnet-4.6' },
+  openrouter: { base_url: 'https://openrouter.ai/api/v1', model: 'vendor/default' },
 };
 const CREDENTIALS = new Set([
   'password',
@@ -235,7 +235,7 @@ describe('the step in the address', () => {
     render(Page);
 
     expect(await screen.findByRole('heading', { name: 'AI service' })).toBeInTheDocument();
-    expect(screen.getAllByText(/Step 3 of 8/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Step 3 of 9/).length).toBeGreaterThan(0);
   });
 
   it('falls back to the first step for a step it does not know', async () => {
@@ -448,6 +448,12 @@ describe('the Your account screen', () => {
 describe('the AI service screen', () => {
   const passed = { ok: true, warning: false, message: 'Connected, and the model answered.' };
   const refused = { ok: false, warning: false, message: 'That API key was not accepted.' };
+  const ANTHROPIC: SetupDraft = {
+    brain_kind: 'native',
+    native_base_url: MODELS.anthropic.base_url,
+    native_model: MODELS.anthropic.model,
+    native_api_key: { set: true },
+  };
 
   it('offers the three services in order, the Anthropic key first and checked', async () => {
     await openAt('model');
@@ -468,7 +474,7 @@ describe('the AI service screen', () => {
     await type(/^Anthropic API key/, 'test-key-1');
     await next();
 
-    expect(await screen.findByRole('heading', { name: 'Web address' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Models' })).toBeInTheDocument();
     expect(saved).toMatchObject({
       brain_kind: 'native',
       native_base_url: MODELS.anthropic.base_url,
@@ -493,7 +499,7 @@ describe('the AI service screen', () => {
     expect(screen.getByRole('heading', { name: 'AI service' })).toBeInTheDocument();
 
     await continueWithoutTesting();
-    expect(await screen.findByRole('heading', { name: 'Web address' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Models' })).toBeInTheDocument();
     expect(checkSetupConnection).toHaveBeenCalledTimes(1);
     expect(validateSetupStep).toHaveBeenCalledTimes(2);
   });
@@ -507,7 +513,7 @@ describe('the AI service screen', () => {
     expect(await screen.findByText(passed.message)).toBeInTheDocument();
 
     await next();
-    expect(await screen.findByRole('heading', { name: 'Web address' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Models' })).toBeInTheDocument();
     expect(checkSetupConnection).toHaveBeenCalledTimes(1);
   });
 
@@ -542,43 +548,52 @@ describe('the AI service screen', () => {
     ).toBeInTheDocument();
   });
 
-  it('switches to OpenRouter’s address and model, with its models as suggestions', async () => {
-    vi.mocked(getSetupModels).mockResolvedValue(['anthropic/claude-sonnet-4.6', 'z-ai/glm-5']);
+  it('switches to OpenRouter’s address and model, and asks for no model here', async () => {
     vi.mocked(checkSetupConnection).mockResolvedValue(passed);
     await openAt('model');
     await fireEvent.click(await screen.findByRole('radio', { name: /OpenRouter API key/ }));
 
     expect(await screen.findByLabelText(/^OpenRouter API key/)).toBeInTheDocument();
-    expect(getSetupModels).toHaveBeenCalledTimes(1);
-    expect(screen.getByLabelText(/^Model/)).toHaveValue(MODELS.openrouter.model);
+    expect(screen.queryByLabelText(/^(Main m|M)odel/)).toBeNull();
+    expect(getSetupModels).not.toHaveBeenCalled();
 
     await type(/^OpenRouter API key/, 'or-key');
-    await type(/^Model/, 'z-ai/glm-5');
     await next();
-    await screen.findByRole('heading', { name: 'Web address' });
+    await screen.findByRole('heading', { name: 'Models' });
     expect(saved).toMatchObject({
       brain_kind: 'native',
       native_base_url: MODELS.openrouter.base_url,
-      native_model: 'z-ai/glm-5',
+      native_model: MODELS.openrouter.model,
       native_api_key: 'or-key',
+    });
+  });
+
+  it('drops the other service’s models and key by way of a subscription too', async () => {
+    vi.mocked(getSetupDraft).mockResolvedValue({
+      draft: { ...ANTHROPIC, native_model_fast: 'claude-haiku-4-5' },
+    });
+    vi.mocked(checkSetupConnection).mockResolvedValue(passed);
+    await openAt('model');
+    await fireEvent.click(await screen.findByRole('radio', { name: /Claude subscription/ }));
+    await fireEvent.click(screen.getByRole('radio', { name: /OpenRouter API key/ }));
+    await next();
+    expect(vi.mocked(putSetupDraft).mock.calls[0][0]).toMatchObject({
+      native_api_key: '',
+      native_model: MODELS.openrouter.model,
+      native_model_fast: '',
     });
   });
 
   it('drops one service’s stored key on switching to the other', async () => {
     vi.mocked(getSetupDraft).mockResolvedValue({
-      draft: {
-        brain_kind: 'native',
-        native_base_url: MODELS.anthropic.base_url,
-        native_model: MODELS.anthropic.model,
-        native_api_key: { set: true },
-      },
+      draft: ANTHROPIC,
     });
     vi.mocked(checkSetupConnection).mockResolvedValue(passed);
     await openAt('model');
     await fireEvent.click(await screen.findByRole('radio', { name: /OpenRouter API key/ }));
     await type(/^OpenRouter API key/, 'or-key');
     await next();
-    await screen.findByRole('heading', { name: 'Web address' });
+    await screen.findByRole('heading', { name: 'Models' });
     expect(vi.mocked(putSetupDraft).mock.calls[0][0]).toMatchObject({ native_api_key: 'or-key' });
 
     // Without a new key, the old service's is erased rather than kept.
@@ -598,22 +613,175 @@ describe('the AI service screen', () => {
 
     await type(/^Claude Code token/, 'subscription-token');
     await next();
-    expect(await screen.findByRole('heading', { name: 'Web address' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Models' })).toBeInTheDocument();
     expect(saved).toMatchObject({
       brain_kind: 'claude_code',
       claude_code_oauth_token: 'subscription-token',
     });
     expect(checkSetupConnection).not.toHaveBeenCalled();
   });
+});
 
-  it('keeps a typed model under More when the server refuses it', async () => {
+describe('the Models screen', () => {
+  const OPENROUTER: SetupDraft = {
+    brain_kind: 'native',
+    native_base_url: MODELS.openrouter.base_url,
+    native_model: MODELS.openrouter.model,
+    native_api_key: { set: true },
+  };
+  const LISTED = [
+    { id: MODELS.openrouter.model, input_price: 0.019, output_price: 0.13 },
+    { id: 'vendor/dear', input_price: 2, output_price: 10 },
+    { id: 'vendor/unpriced', input_price: null, output_price: null },
+  ];
+  const passed = { ok: true, warning: false, message: 'Connected, and the model answered.' };
+
+  it('starts on the service’s model for everything, and Next accepts it untested', async () => {
+    vi.mocked(getSetupDraft).mockResolvedValue({ draft: OPENROUTER });
+    vi.mocked(getSetupModels).mockResolvedValue(LISTED);
+    await openAt('models');
+
+    expect(await screen.findByLabelText(/^Main model/)).toHaveValue(MODELS.openrouter.model);
+    for (const tier of [/^Fast/, /^General/, /^Smart/]) {
+      expect(screen.getByLabelText(tier)).toHaveValue('');
+      expect(screen.getByLabelText(tier)).toHaveAttribute('placeholder', 'Same as the main model');
+    }
+    expect(getSetupModels).toHaveBeenCalledWith('openrouter');
+    expect(
+      await screen.findByText(/\$0\.019 in, \$0\.13 out per million tokens/),
+    ).toBeInTheDocument();
+
+    await next();
+    expect(await screen.findByRole('heading', { name: 'Web address' })).toBeInTheDocument();
+    expect(checkSetupConnection).not.toHaveBeenCalled();
+    expect(saved.native_model_fast ?? '').toBe('');
+  });
+
+  it('saves a tier’s own model and shows its price', async () => {
+    vi.mocked(getSetupDraft).mockResolvedValue({ draft: OPENROUTER });
+    vi.mocked(getSetupModels).mockResolvedValue(LISTED);
+    await openAt('models');
+    await screen.findByText(/\$0\.019 in/);
+    await type(/^Smart/, 'vendor/dear:high');
+    expect(screen.getByText(/\$2\.00 in, \$10\.00 out/)).toBeInTheDocument();
+    await next();
+    await screen.findByRole('heading', { name: 'Web address' });
+    expect(saved).toMatchObject({ native_model_smart: 'vendor/dear:high' });
+    expect(checkSetupConnection).not.toHaveBeenCalled();
+  });
+
+  it('tests a changed main model before moving on', async () => {
+    vi.mocked(getSetupDraft).mockResolvedValue({ draft: OPENROUTER });
+    vi.mocked(checkSetupConnection)
+      .mockResolvedValueOnce({ ok: false, warning: false, message: 'No such model.' })
+      .mockResolvedValueOnce(passed);
+    await openAt('models');
+    await screen.findByLabelText(/^Main model/);
+    await type(/^Main model/, 'vendor/gone');
+    await next();
+    expect(await screen.findByText('No such model.')).toBeInTheDocument();
+
+    await type(/^Main model/, 'vendor/dear');
+    await next();
+    expect(await screen.findByRole('heading', { name: 'Web address' })).toBeInTheDocument();
+    expect(checkSetupConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('warns about a model the list lacks and states no price it was not given', async () => {
+    vi.mocked(getSetupDraft).mockResolvedValue({ draft: OPENROUTER });
+    vi.mocked(getSetupModels).mockResolvedValue(LISTED);
+    await openAt('models');
+    await screen.findByText(/\$0\.019 in/);
+    await type(/^Fast/, 'vendor/typo');
+    expect(screen.getByText(/Not in the list of models/)).toBeInTheDocument();
+    // An effort is part of a tier's model, and no part of the main one.
+    await type(/^Fast/, 'vendor/dear:high');
+    expect(screen.queryByText(/Not in the list of models/)).toBeNull();
+    await type(/^Main model/, 'vendor/dear:high');
+    expect(screen.getByText(/Not in the list of models/)).toBeInTheDocument();
+    await type(/^Main model/, MODELS.openrouter.model);
+    await type(/^Fast/, 'vendor/unpriced');
+    expect(screen.queryByText(/Not in the list of models/)).toBeNull();
+    expect(screen.getAllByText(/per million tokens/)).toHaveLength(1);
+  });
+
+  it.each([
+    ['fails', () => Promise.reject(new Error('no route'))],
+    ['never answers', () => new Promise<never>(() => {})],
+  ])('goes on without prices when the list %s', async (_name, answer) => {
+    vi.mocked(getSetupDraft).mockResolvedValue({ draft: OPENROUTER });
+    vi.mocked(getSetupModels).mockImplementation(answer);
+    await openAt('models');
+    await screen.findByLabelText(/^Main model/);
+    expect(screen.queryByText(/per million tokens/)).toBeNull();
+    expect(screen.queryByText(/Not in the list/)).toBeNull();
+    await next();
+    expect(await screen.findByRole('heading', { name: 'Web address' })).toBeInTheDocument();
+  });
+
+  it('asks a subscription nothing and shows it no price', async () => {
+    vi.mocked(getSetupDraft).mockResolvedValue({
+      draft: { brain_kind: 'claude_code', claude_code_oauth_token: { set: true } },
+    });
+    await openAt('models');
+    expect(await screen.findByText(/Your Claude plan covers the models/)).toBeInTheDocument();
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(getSetupModels).not.toHaveBeenCalled();
+    await next();
+    expect(await screen.findByRole('heading', { name: 'Web address' })).toBeInTheDocument();
+  });
+
+  it('keeps a server of your own, and suggests nothing for it', async () => {
+    const own = { ...OPENROUTER, native_base_url: 'http://192.0.2.10:8080/v1', native_model: 'm' };
+    vi.mocked(getSetupDraft).mockResolvedValue({ draft: own });
+    vi.mocked(checkSetupConnection).mockResolvedValue(passed);
+    await openAt('model');
+    expect(await screen.findByText(/a server of your own/)).toBeInTheDocument();
+    for (const card of screen.getAllByRole('radio')) {
+      expect(card).toHaveAttribute('aria-checked', 'false');
+    }
+    await next();
+    expect(await screen.findByLabelText(/^Main model/)).toHaveValue('m');
+    expect(getSetupModels).not.toHaveBeenCalled();
+    expect(saved.native_base_url ?? own.native_base_url).toBe(own.native_base_url);
+  });
+
+  it('asks a server of your own for a key when it has none', async () => {
+    const own = { ...OPENROUTER, native_base_url: 'http://192.0.2.10:8080/v1' };
+    vi.mocked(getSetupDraft).mockResolvedValue({
+      draft: { ...own, native_api_key: { set: false } },
+    });
+    vi.mocked(validateSetupStep).mockResolvedValue({
+      ok: false,
+      fields: [{ field: 'native_api_key', message: 'Enter your API key.' }],
+    });
+    await openAt('model');
+    await screen.findByText(/a server of your own/);
+    await next();
+    expect(await screen.findByText('Enter your API key.')).toBeVisible();
+    await type(/^The server's API key/, 'k');
+    await next();
+    expect(saved).toMatchObject({ native_api_key: 'k' });
+  });
+
+  it('goes back to the default on the AI service screen after a cleared main model', async () => {
+    vi.mocked(getSetupDraft).mockResolvedValue({ draft: { ...OPENROUTER, native_model: '' } });
+    vi.mocked(checkSetupConnection).mockResolvedValue(passed);
+    await openAt('model');
+    await screen.findByLabelText(/^OpenRouter API key/);
+    await next();
+    expect(await screen.findByLabelText(/^Main model/)).toHaveValue(MODELS.openrouter.model);
+  });
+
+  it('shows the server’s refusal under the field', async () => {
+    vi.mocked(getSetupDraft).mockResolvedValue({ draft: OPENROUTER });
     vi.mocked(validateSetupStep).mockResolvedValue({
       ok: false,
       fields: [{ field: 'native_model', message: 'Enter a model name.' }],
     });
-    await openAt('model');
-    await screen.findByLabelText(/^Anthropic API key/);
-    await type(/^Model/, '');
+    await openAt('models');
+    await screen.findByLabelText(/^Main model/);
+    await type(/^Main model/, '');
     await next();
     expect(await screen.findByText('Enter a model name.')).toBeVisible();
     expect(checkSetupConnection).not.toHaveBeenCalled();
@@ -1077,7 +1245,10 @@ describe('the Email and calendar screen', () => {
     expect(
       screen.getByText(/open the raw source of a message this mailbox received/),
     ).toBeInTheDocument();
+    expect(screen.getByText(/every mail that claims to be from you waits/)).toBeInTheDocument();
+    expect(screen.getByText(/ends the questions for mail that passes/)).toBeInTheDocument();
     await type(/^Mail server's authserv-id/, 'mx.example.com');
+    expect(screen.getByText(/that passes your server's check runs/)).toBeInTheDocument();
     await next();
 
     expect(await screen.findByRole('heading', { name: 'Features' })).toBeInTheDocument();
@@ -1240,6 +1411,8 @@ describe('the Review screen', () => {
     expect(reviewRow('account', 'Password')).toBe('set');
     expect(reviewRow('model', 'AI service')).toBe('Anthropic API key');
     expect(reviewRow('model', 'API key')).toBe('set');
+    expect(reviewRow('models', 'Main model')).toBe('claude-sonnet-4-6');
+    expect(reviewRow('models', 'Fast')).toBe('Same as the main model');
     expect(reviewRow('address', 'Web address')).toBe('https://istota.example.com');
     expect(reviewRow('nextcloud', 'Files')).toBe('On this server');
     expect(reviewRow('connections', 'Email password')).toBe('set');
@@ -1278,7 +1451,7 @@ describe('the Review screen', () => {
         'Some answers need fixing before setup can finish.',
         [
           { field: 'password', message: 'Use at least 12 characters.', step: 'account' },
-          { field: 'native_model', message: 'Enter a model name.', step: 'model' },
+          { field: 'native_model', message: 'Enter a model name.', step: 'models' },
         ],
         'account',
       ),
@@ -1441,12 +1614,17 @@ describe('a re-run over a configured stack', () => {
   };
   const RERUN_FINISHED = { login_url: 'https://istota.example.com/istota/login' };
 
-  async function openRerun(step: string, draft: SetupDraft = PRIOR) {
+  async function openRerun(
+    step: string,
+    draft: SetupDraft = PRIOR,
+    more: Partial<SetupState> = {},
+  ) {
     vi.mocked(getSetupState).mockResolvedValue({
       ...state('open'),
       rerun: true,
       user_id: 'ada_admin',
       modules_available: MODULES,
+      ...more,
     });
     vi.mocked(getSetupDraft).mockResolvedValue({ draft });
     saved = { ...draft };
@@ -1458,11 +1636,25 @@ describe('a re-run over a configured stack', () => {
     await openRerun('welcome');
 
     expect(await screen.findByRole('heading', { name: 'Change setup' })).toBeInTheDocument();
-    expect(screen.getAllByText(/Step 1 of 7/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Step 1 of 8/).length).toBeGreaterThan(0);
     await next();
     expect(await screen.findByRole('heading', { name: 'AI service' })).toBeInTheDocument();
     expect(currentUrl()).toBe('/setup/?step=model');
   });
+
+  it.each(['connections', 'review'])(
+    'says on the %s screen that it leaves a trusted From: line as it is',
+    async (step) => {
+      await openRerun(
+        step,
+        { ...PRIOR, email_enabled: true, imap_host: 'imap.example.com', authserv_id: '' },
+        { sender_check: { match: 'off', authserv_id: '' } },
+      );
+
+      expect(await screen.findByText(/[Tt]rust(s|ed on) (the|its) From: line/)).toBeInTheDocument();
+      expect(screen.queryByText(/every mail/)).toBeNull();
+    },
+  );
 
   it('falls back to the first screen for the password step in the address', async () => {
     await openRerun('account');

@@ -8093,6 +8093,12 @@ function mockSetupDraft() {
   return { draft: shown };
 }
 
+/** Read on demand: the image builds this bundle from `web/` alone. */
+function setupOpenRouterModel(): string {
+  const path = resolve(__mockDir, '../src/istota/llm/data/setup_defaults.json');
+  return JSON.parse(readFileSync(path, 'utf8')).openrouter;
+}
+
 function mockSetupErrors(step: string): { field: string; message: string }[] {
   const d = mockSetup.draft;
   const errors: { field: string; message: string }[] = [];
@@ -8125,6 +8131,12 @@ function mockSetupErrors(step: string): { field: string; message: string }[] {
     !d.native_api_key
   )
     errors.push({ field: 'native_api_key', message: 'Enter an API key.' });
+  if (
+    (step === 'models' || step === 'review') &&
+    d.brain_kind !== 'claude_code' &&
+    !text('native_model')
+  )
+    errors.push({ field: 'native_model', message: 'Enter a model name.' });
   if (
     (step === 'model' || step === 'review') &&
     d.brain_kind === 'claude_code' &&
@@ -8666,7 +8678,7 @@ const setupHandler: MockHandler = ({ url, method, body }) => {
           anthropic: { base_url: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-6' },
           openrouter: {
             base_url: 'https://openrouter.ai/api/v1',
-            model: 'anthropic/claude-sonnet-4.6',
+            model: setupOpenRouterModel(),
           },
         },
       },
@@ -8704,13 +8716,17 @@ const setupHandler: MockHandler = ({ url, method, body }) => {
   }
   if (route === '/models' && method === 'GET')
     return {
-      models: [
-        'anthropic/claude-haiku-4.5',
-        'anthropic/claude-opus-4.8',
-        'anthropic/claude-sonnet-4.6',
-        'google/gemini-2.5-pro',
-        'openai/gpt-5',
-      ],
+      models: url.includes('provider=openrouter')
+        ? [
+            { id: 'anthropic/claude-sonnet-4.6', input_price: 3, output_price: 15 },
+            { id: setupOpenRouterModel(), input_price: 0.019, output_price: 0.13 },
+            { id: 'google/gemini-2.5-pro', input_price: 1.25, output_price: 10 },
+            { id: 'openai/gpt-5', input_price: null, output_price: null },
+          ]
+        : [
+            { id: 'claude-haiku-4-5', input_price: 1, output_price: 5 },
+            { id: 'claude-sonnet-4-6', input_price: 3, output_price: 15 },
+          ],
     };
   if (route === '/validate' && method === 'POST') {
     const fields = mockSetupErrors(String(body?.step ?? ''));
@@ -11637,7 +11653,7 @@ const handlers: MockHandler[] = [
             { token: 'abc123', name: 'Log channel' },
             { token: 'def456', name: 'Alerts channel' },
           ],
-          outputs: ['talk', 'email', 'ntfy'],
+          outputs: ['email', 'ntfy', 'talk', 'web'],
         };
       }
       if (url === '/istota/api/settings/briefings' && method === 'POST') {
@@ -11655,7 +11671,7 @@ const handlers: MockHandler[] = [
           cron: String(p.cron ?? ''),
           title,
           conversation_token: String(p.conversation_token ?? ''),
-          output: (p.output as string) ?? 'talk',
+          output: (p.output as string) ?? 'web',
           enabled: p.enabled !== false,
         };
         if (existing >= 0) mockDbBriefings[existing] = row;
@@ -12640,6 +12656,12 @@ const handlers: MockHandler[] = [
         if (current) blocks[blocks.indexOf(current)] = saved;
         else blocks.push(saved);
         return { status: 'ok', block: saved };
+      }
+      if (p === '/blocks' && method === 'DELETE') {
+        const name = new URL(url, 'http://mock').searchParams.get('briefing_name');
+        for (let i = blocks.length - 1; i >= 0; i--)
+          if (blocks[i].briefing_name === name) blocks.splice(i, 1);
+        return { status: 'ok' };
       }
       const bm = p.match(/^\/blocks\/(\d+)$/);
       if (bm && method === 'DELETE') {

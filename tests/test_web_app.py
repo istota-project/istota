@@ -5430,7 +5430,11 @@ class TestBriefingEndpoints:
     async def test_outputs_lists_only_routable_surfaces(self, tmp_path, client, app):
         cfg = self._make_test_config(tmp_path)
         cfg.talk.enabled = True
+        cfg.nextcloud.url = "https://cloud.example.com"
         cfg.email.enabled = True
+        cfg.users["alice"].email_addresses = ["alice@example.com"]
+        from istota.credentials import store
+        store.set_secret(self._db_path, "alice", "ntfy", "topic", "alice-topic")
         _patch_app(cfg)
         cookies = await self._login(client)
         resp = await client.get(
@@ -5444,6 +5448,48 @@ class TestBriefingEndpoints:
         assert "istota_file" not in outputs
         assert "repl" not in outputs
         assert "stream" not in outputs
+
+    async def test_an_output_nobody_set_up_is_not_offered(self, tmp_path, client, app):
+        """#1414: ntfy is registered on every install, so it was offered, and
+        preselected, to a user with no topic. The three pages read one list."""
+        from istota import user_briefings
+        cfg = self._make_test_config(tmp_path)
+        cfg.talk.enabled = True  # registered, with no Nextcloud behind it
+        cfg.email.enabled = True  # and alice has no address
+        _patch_app(cfg)
+        user_briefings.ensure_briefing(
+            self._db_path, user_id="alice", name="pushed", cron="0 7 * * *", output="ntfy",
+        )
+        cookies = await self._login(client)
+
+        async def get(path):
+            resp = await client.get(f"/istota/api/settings/{path}", cookies=cookies)
+            assert resp.status_code == 200
+            return resp.json()
+
+        briefings = await get("briefings")
+        assert briefings["outputs"] == ["web"]
+        # What is stored is reported as it is, and saves as it is.
+        assert [b["output"] for b in briefings["briefings"]] == ["ntfy"]
+        assert (await get("profile"))["profile"]["delivery_surfaces"] == ["web"]
+        assert (await get("jobs"))["options"]["outputs"] == ["web"]
+        resp = await client.post(
+            "/istota/api/settings/briefings",
+            json={"name": "pushed", "cron": "0 8 * * *", "output": "ntfy"},
+            cookies=cookies, headers={"origin": "https://example.com"},
+        )
+        assert resp.status_code == 200
+        stored = user_briefings.get_briefing(self._db_path, "alice", "pushed")
+        assert (stored.cron, stored.output) == ("0 8 * * *", "ntfy")
+
+    async def test_one_users_topic_offers_ntfy_to_nobody_else(self, tmp_path, client, app):
+        from istota.credentials import store
+        cfg = self._make_test_config(tmp_path)
+        _patch_app(cfg)
+        store.set_secret(self._db_path, "bob", "ntfy", "topic", "bob-topic")
+        cookies = await self._login(client)
+        resp = await client.get("/istota/api/settings/briefings", cookies=cookies)
+        assert "ntfy" not in resp.json()["outputs"]
 
     async def test_post_email_output_needs_no_token(self, tmp_path, client, app):
         cfg = self._make_test_config(tmp_path)

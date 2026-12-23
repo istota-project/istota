@@ -88,6 +88,8 @@ From weakest to strictest. A user may be stricter than the floor and never weake
 | `verify` | Proof only when the receiving server's own header says so. Needs `authserv_id`, and the config does not load without it |
 | `gate` | Never proof. Every mail a user sends to the bot is held |
 
+`off` applies while the key is missing. Where email is turned on without the key, by setup, a settings plan or Admin > Configuration, it is written: `verify` when `authserv_id` is set, otherwise `gate`. After that, a plan that leaves the key out keeps the value in the file, except that a new `authserv_id` gives `verify`, and removing it turns `verify` into `gate`. An install that already reads mail without the key is not changed until an `authserv_id` is added.
+
 `false` and `true` are read as `off` and `gate`. See [`confirm_sender_match`](../../how-to/connect/set-up-the-bot-mailbox.md#check-whose-mail-counts-as-yours).
 
 ## `[mail_accounts]`

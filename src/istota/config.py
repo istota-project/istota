@@ -218,8 +218,9 @@ class EmailConfig:
     #           anything else is held for an out-of-band yes/no (ISSUE-249).
     #   gate    the claim is never proof. Every self-sent email is held.
     #
-    # `off` is the default and is what every deployment ran before `verify`
-    # existed; the legacy booleans still load, `false` as `off` and `true` as
+    # `off` is the default, so an install without the key keeps what it ran
+    # before; whatever turns email on writes `gate` or `verify` (#1412,
+    # `next_sender_match`). The legacy booleans still load, `false` as `off` and `true` as
     # `gate`. `verify` is the setting that makes the gate usable at all — `gate`
     # is noisy by construction because nothing in a plain SMTP message
     # distinguishes the user from someone claiming to be them, and the MTA's
@@ -2299,11 +2300,10 @@ class NativeBrainConfig:
     # does not stall on the summary call. 0 = derive from the window.
     compaction_background: bool = False
     compaction_background_tokens: int = 0
-    # Opt-in cache_control breakpoints (Anthropic/OpenRouter). Tri-state: ``None``
-    # (the operator set no explicit value) derives the default from base_url in
-    # make_provider — on for api.anthropic.com, off elsewhere. An explicit
-    # ``True``/``False`` always wins, whether it came from the TOML or was set
-    # directly on the dataclass.
+    # cache_control breakpoints. Tri-state: ``None`` takes the provider kind's
+    # default (``llm.providers.KIND_DEFAULTS``): on for anthropic, on for
+    # openrouter's models that need the marks, off elsewhere. An explicit
+    # ``True``/``False`` always wins, for every model.
     prompt_caching: bool | None = None
     # Whether an assistant turn's reasoning is sent back on later turns of the
     # same attempt: "auto" (structured reasoning_details only), "on" (plain
@@ -2312,8 +2312,8 @@ class NativeBrainConfig:
     reasoning_replay: str = "auto"
     # Whether requests carry a random per-attempt ``prompt_cache_key`` (cache
     # affinity: OpenRouter routes an attempt's requests to one cache). Tri-state
-    # like ``prompt_caching``: ``None`` derives it from base_url in
-    # make_provider, on for openrouter.ai and api.openai.com, off elsewhere.
+    # like ``prompt_caching``: ``None`` is on for an openrouter provider and
+    # for api.openai.com, off elsewhere.
     prompt_cache_key: bool | None = None
     # How long a cache breakpoint lives: "5m" (the endpoint default) or "1h".
     # A 1h write is priced at twice input when no cost is reported.
@@ -4415,6 +4415,83 @@ def _validate_confirm_sender_match(raw: object, authserv_id: str) -> str:
         )
 
     return value
+
+
+def next_sender_match(authserv_id: str, prior: str | None, prior_authserv_id: str) -> str:
+    """The ``confirm_sender_match`` to write where nobody stated one (#1412).
+
+    ``prior`` is what the config being replaced has: ``""`` for email without
+    the key, None where email was not on. The dataclass default stays ``off``
+    for a config written before this, so whatever turns email on writes the key.
+    Entering an authserv-id gives ``verify``; an install that does neither keeps
+    what it has, ``""`` for no key included.
+    """
+    authserv_id = authserv_id.strip()
+    if prior is None or (authserv_id and authserv_id != prior_authserv_id.strip()):
+        return "verify" if authserv_id else "gate"
+    if prior == "verify" and not authserv_id:
+        return "gate"
+    return prior
+
+
+def settle_sender_match(document: dict, current: dict) -> tuple[dict, str | None]:
+    """``document`` with ``confirm_sender_match`` filled in by `next_sender_match`
+    where it leaves the key out, and what to tell the operator, if anything.
+
+    ``current`` is the config being replaced. A stated value is never changed;
+    an ``off`` the file already had is named when email is turned on over it.
+    """
+    def email_of(config: dict) -> dict:
+        table = config.get("email")
+        return table if isinstance(table, dict) else {}
+
+    def text(value: object) -> str:
+        return value.strip() if isinstance(value, str) else ""
+
+    def named(value: object) -> str:
+        value = str(value).strip().lower()
+        return {"true": "gate", "false": "off"}.get(value, value)
+
+    email, before = email_of(document), email_of(current)
+    if email.get("enabled") is not True:
+        return document, None
+    was_on = before.get("enabled") is True
+    has_key = "confirm_sender_match" in before
+    if "confirm_sender_match" in email:
+        if has_key and not was_on and named(email["confirm_sender_match"]) == "off" == named(
+            before["confirm_sender_match"]
+        ):
+            return document, (
+                'Email is turned on and [email] confirm_sender_match is "off": mail from a '
+                "user's own address is trusted on its From: line alone. Set it to \"gate\" to "
+                "have such mail wait for that user's yes."
+            )
+        return document, None
+
+    prior = named(before["confirm_sender_match"]) if has_key else ("" if was_on else None)
+    value = next_sender_match(text(email.get("authserv_id")), prior, text(before.get("authserv_id")))
+    if not value:
+        return document, None
+    if value == prior:
+        note = (
+            f'[email] confirm_sender_match was left out, so it stays "{value}" as in config.toml. '
+            'Write "off" to trust mail from a user\'s own address on its From: line alone.'
+        )
+        if value == "gate" and text(email.get("authserv_id")):
+            note += ' Write "verify" to run mail that passes the mail server\'s check.'
+    else:
+        why = (
+            "Email is turned on" if prior is None else
+            "authserv_id is new" if value == "verify" else "authserv_id is gone"
+        )
+        note = f'{why}, so [email] confirm_sender_match = "{value}" was written: ' + (
+            "mail that claims to be from a user runs when the mail server says it passed "
+            "the check, and anything else waits for their yes."
+            if value == "verify" else
+            "every mail that claims to be from a user waits for their yes. Setting "
+            'authserv_id and "verify" ends the questions for mail that passes the check.'
+        )
+    return {**document, "email": {**email, "confirm_sender_match": value}}, note
 
 
 def authserv_id_is_one_token(value: str) -> bool:

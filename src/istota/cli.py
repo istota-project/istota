@@ -1010,7 +1010,7 @@ def run_briefing_schedule(
     cron=None,
     title="",
     conversation_token=None,
-    output="talk",
+    output=None,
     disabled=False,
 ):
     """Core of ``istota briefings schedule`` (framework ``briefing_configs``).
@@ -1050,8 +1050,12 @@ def run_briefing_schedule(
             print("Error: --user, --name, and --cron are required for ensure", file=sys.stderr)
             sys.exit(1)
 
-        output = output or "talk"
         from .transport import parse_output_target
+        from .transport.route_checks import briefing_output
+        stored = _ub.get_briefing(config.db_path, user, name)
+        if stored is not None and not output and not conversation_token:
+            conversation_token = stored.conversation_token
+        output = briefing_output(config, output, conversation_token, stored)
         talk_leaf = any(d.surface == "talk" for d in parse_output_target(output))
         if talk_leaf and not conversation_token:
             print(
@@ -1089,7 +1093,8 @@ def run_briefing_schedule(
             sys.exit(1)
         removed = _ub.delete_briefing(config.db_path, user, name)
         if removed:
-            print(f"Briefing deleted: user={user} name={name}")
+            print(f"Schedule deleted: user={user} name={name}. "
+                  "Its content blocks and past editions stay.")
         else:
             print(f"No briefing found: user={user} name={name}")
             sys.exit(1)
@@ -1110,7 +1115,7 @@ def cmd_briefing(args):
         name=args.name,
         cron=args.cron,
         conversation_token=args.conversation_token,
-        output=args.output or "talk",
+        output=args.output,
         disabled=args.disabled,
     )
 
@@ -5575,9 +5580,10 @@ def add_briefing_arguments(briefing_parser):
         help="Talk room token (required when output includes 'talk')",
     )
     briefing_parser.add_argument(
-        "--output", default="talk",
-        help="Delivery target: talk / email / ntfy, or a comma list / "
-             "surface:channel descriptor (validated by parse_output_target)",
+        "--output",
+        help="Delivery target: web / talk / email / ntfy, or a comma list / "
+             "surface:channel descriptor. Left out: what the briefing already "
+             "has; for a new one, talk with --conversation-token, else web",
     )
     briefing_parser.add_argument(
         "--disabled",
@@ -5815,7 +5821,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="An own provider's kind: openai_compat (the default), anthropic or openrouter",
     )
     setup_parser.add_argument("--native-base-url", help="An own provider's API base URL")
-    setup_parser.add_argument("--native-model", help="Native brain model id")
+    setup_parser.add_argument(
+        "--native-model",
+        help="Native brain main model id (default: a suggested one for anthropic and "
+             "openrouter; an own provider needs it)",
+    )
+    for tier in ("fast", "general", "smart"):
+        setup_parser.add_argument(
+            f"--native-model-{tier}", metavar="MODEL",
+            help=f"A model of its own for the {tier} tier (default: the main model)",
+        )
     setup_parser.add_argument(
         "--anthropic-model-listing-key-file", metavar="PATH",
         help="A file holding the key used only to list Anthropic's models (optional; "

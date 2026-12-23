@@ -17,6 +17,7 @@
     TextArea,
   } from '@minot/ui';
   import { DeliveryFields } from '$lib/components/settings';
+  import { firstOutput } from '$lib/deliveryDescriptor';
   import { briefingsRefreshNonce } from '$lib/stores/briefings';
   import { notifyError } from '@minot/ui/stores/notices';
   import { briefingSettingsUrl, channelLabel, derivedTitle, slugify } from './briefingSettings';
@@ -29,6 +30,7 @@
     rooms,
     initialGroup = '',
     taken = [],
+    onCreated,
   }: {
     /** Every target from `/briefings/targets`, the personal one included. */
     targets: BriefingTarget[];
@@ -39,6 +41,8 @@
     initialGroup?: string;
     /** Personal briefing names already in use. */
     taken?: string[];
+    /** Opens a personal briefing that was just saved. It does not throw: the save landed. */
+    onCreated: (name: string) => Promise<void>;
   } = $props();
 
   const authorable = $derived(
@@ -62,7 +66,7 @@
 
   const name = $derived(slugify(title));
   const zone = $derived(timezone || deploymentTimezone);
-  const personalOutput = $derived(output || outputs[0] || 'talk');
+  const personalOutput = $derived(output || firstOutput(outputs));
 
   const audienceOptions = $derived<OptionCard[]>([
     {
@@ -127,8 +131,7 @@
           conversation_token: personalOutput === 'talk' ? room : undefined,
           enabled: false,
         });
-        briefingsRefreshNonce.update((n) => n + 1);
-        await goto(briefingSettingsUrl({ kind: 'personal', name }));
+        await onCreated(name);
       }
     } catch (e) {
       notifyError(e instanceof Error ? e.message : 'Could not create the briefing.');
@@ -201,7 +204,7 @@
   {/if}
   <div class="actions">
     <span class="caption"
-      >{problem || `Saved as ${name}${group ? '' : ` · ${derivedTitle(name)}`}`}</span
+      >{(!saving && problem) || `Saved as ${name}${group ? '' : ` · ${derivedTitle(name)}`}`}</span
     >
     <Button
       variant="primary"

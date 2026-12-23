@@ -1029,7 +1029,7 @@ _REFUSALS = [
         {"hostname": "bot.example.test", "ingress": "direct", "tls_cert_source": "self-signed"},
         "tls_cert_source", "reverse proxy",
     ),
-    ("native-without-model", {"native_model": None}, {"native_model": ""}, "native_model", "needs a model"),
+    ("native-with-a-blank-model", {"native_model": " "}, {"native_model": ""}, "native_model", "needs a model"),
     ("native-without-key", {}, {"native_api_key": ""}, "native_api_key", "needs a model"),
     (
         "authserv-id-with-a-version",
@@ -1098,7 +1098,7 @@ class TestOneValidatorForBothFrontEnds:
 
         assert fields == [
             "user_id", "timezone", "upstream_proxy", "listen_addr",
-            "native_model", "native_api_key",
+            "native_api_key",
         ]
 
     def test_an_invalid_timezone_still_falls_back_on_the_terminal(
@@ -1722,6 +1722,10 @@ _FIRST_RUNS = [
         developer_enabled=True, gitlab_token="gitlab-token", github_token="github-token",
         location_enabled=True, money_enabled=False, health_enabled=False,
         feeds_enabled=False, briefings_enabled=False, profiles=("browser", "whatsapp-baileys"))),
+    ("local-openrouter-with-tiers", dict(
+        hostname="localhost", ingress="local", brain_kind="native", native_provider="openrouter",
+        native_model="vendor/model-x", native_api_key="native-key",
+        native_model_fast="vendor/small", native_model_smart="vendor/model-x:high")),
 ]
 
 
@@ -1805,7 +1809,7 @@ class TestARerunWritesWhatIsThere:
         assert "Public hostname (as browsers reach it) [localhost:8181]: " in prompts
         assert "Ingress (direct/proxied/local) [local]: " in prompts
         assert "Model backend (claude_code/native) [native]: " in prompts
-        assert "Model id [model-x]: " in prompts
+        assert "Main model [model-x]: " in prompts
         assert "Run the browser container? [Y/n]: " in prompts
         assert "API key (Enter keeps the current one): " in secret_prompts
         # The user is kept and shown, not asked; nor are their settings.
@@ -1871,9 +1875,9 @@ class TestTheBrowserPrompt:
 
 
 class TestTheSenderCheck:
-    """ISSUE-746: setup asks for the mail server's authserv-id, and a value
-    turns the sender check from trusting `From:` to reading the server's
-    verdict."""
+    """ISSUE-746: setup asks for the mail server's authserv-id. A value reads
+    the server's verdict; without one, mail from a user's own address is held
+    (#1412, `tests/test_new_install_sender_match.py`)."""
 
     _EMAIL = {"email": True, "imap_host": "imap.example.test", "imap_user": "zed@example.test"}
 
@@ -1893,7 +1897,7 @@ class TestTheSenderCheck:
         assert config.email.confirm_sender_match == "verify"
         assert config.email.dmarc_canary_warn_on_missing is True
 
-    def test_no_authserv_id_keeps_the_from_line_trusted(self, tmp_path, monkeypatch, _no_credentials_in_env):
+    def test_no_authserv_id_holds_mail_from_the_users_own_address(self, tmp_path, monkeypatch, _no_credentials_in_env):
         monkeypatch.setenv("ISTOTA_BRAIN_NATIVE_API_KEY", "native-key")
         a = setup_wizard.collect_container_answers(
             _args(tmp_path, **self._EMAIL), input_fn=input, out=lambda *_: None, getpass_fn=None,
@@ -1902,8 +1906,8 @@ class TestTheSenderCheck:
         written = tomllib.loads(render_container_config(a, inline_credentials=True))["email"]
         config = self._written(tmp_path, monkeypatch, a)
 
-        assert "authserv_id" not in written and "confirm_sender_match" not in written
-        assert config.email.confirm_sender_match == "off"
+        assert "authserv_id" not in written
+        assert config.email.confirm_sender_match == "gate"
         assert config.email.dmarc_canary_warn_on_missing is False
 
     def test_it_is_not_written_without_email(self, tmp_path, monkeypatch, _no_credentials_in_env):

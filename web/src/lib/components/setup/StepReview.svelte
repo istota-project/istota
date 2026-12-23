@@ -1,13 +1,17 @@
 <script lang="ts">
-  import type { SetupModelDefaults } from '$lib/api';
+  import type { SetupModelDefaults, SetupSenderCheck } from '$lib/api';
   import { Button } from '@minot/ui';
   import {
     BROWSER_PROFILE,
+    MODEL_TIERS,
     applyFeatureDefaults,
     moduleTitle,
+    senderCheckAnswer,
+    setupService,
     setupSteps,
     stepInfo,
     type SetupDraftStore,
+    type SetupService,
     type SetupStepId,
   } from './setupDraft.svelte';
 
@@ -20,9 +24,19 @@
     onEdit: (step: SetupStepId) => void;
     /** A re-run: no password screen, and the username is always the account's. */
     rerun?: boolean;
+    /** A re-run: what the config does with mail from the user's own address. */
+    senderCheck?: SetupSenderCheck;
   }
 
-  let { draft, botName, models, modules = [], onEdit, rerun = false }: Props = $props();
+  let {
+    draft,
+    botName,
+    models,
+    modules = [],
+    onEdit,
+    rerun = false,
+    senderCheck,
+  }: Props = $props();
 
   // A Finish reached without passing Features keeps its defaults.
   function open() {
@@ -45,12 +59,12 @@
     return draft.isSet(field) || draft.text(field) ? 'set' : 'not set';
   }
 
-  function service(): string {
-    if (draft.text('brain_kind') === 'claude_code') return 'Claude subscription';
-    const url = draft.text('native_base_url');
-    const openrouter = models ? url === models.openrouter.base_url : url.includes('openrouter.ai');
-    return openrouter ? 'OpenRouter API key' : 'Anthropic API key';
-  }
+  const SERVICES: Record<SetupService, string> = {
+    anthropic: 'Anthropic API key',
+    openrouter: 'OpenRouter API key',
+    subscription: 'Claude subscription',
+    own: 'A server of your own',
+  };
 
   const groups = $derived.by((): Group[] => {
     const nextcloud = draft.text('storage') === 'nextcloud';
@@ -67,12 +81,19 @@
     ];
     if (rerun || !nextcloud) welcome.push(username);
 
-    const model: Row[] = [{ label: 'AI service', value: service() }];
+    const model: Row[] = [{ label: 'AI service', value: SERVICES[setupService(draft, models)] }];
+    const chosen: Row[] = [];
     if (subscription) {
       model.push({ label: 'Claude Code token', value: secret('claude_code_oauth_token') });
+      chosen.push({ label: 'Main model', value: 'Your Claude plan’s' });
     } else {
       model.push({ label: 'API key', value: secret('native_api_key') });
-      model.push({ label: 'Model', value: draft.text('native_model') });
+      const main = draft.text('native_model');
+      chosen.push({ label: 'Main model', value: main });
+      for (const { field, title } of MODEL_TIERS) {
+        const own = draft.text(field);
+        chosen.push({ label: title, value: own && own !== main ? own : 'Same as the main model' });
+      }
     }
 
     const address: Row[] = [
@@ -125,9 +146,11 @@
         { label: 'Email password', value: secret('imap_password') },
         {
           label: 'Sender check',
-          value: draft.text('authserv_id')
-            ? `Verdict from ${draft.text('authserv_id')}`
-            : 'Trusts the From: line',
+          value: {
+            verify: `Verdict from ${draft.text('authserv_id')}`,
+            gate: 'Asks you about every mail from your own address',
+            off: 'Trusts the From: line, as before',
+          }[senderCheckAnswer(draft.text('authserv_id'), senderCheck)],
         },
       );
     } else {
@@ -158,6 +181,7 @@
       { step: 'welcome', rows: welcome },
       { step: 'account', rows: [{ label: 'Password', value: secret('password') }] },
       { step: 'model', rows: model },
+      { step: 'models', rows: chosen },
       { step: 'address', rows: address },
       { step: 'nextcloud', rows: files },
       { step: 'connections', rows: connections },

@@ -108,8 +108,35 @@ class TestKindDefaults:
         assert KIND_DEFAULTS["openrouter"].prompt_cache_key is True
         assert KIND_DEFAULTS["openrouter"].cost_accounting is True
         assert KIND_DEFAULTS["openrouter"].attribution_headers is True
+        assert KIND_DEFAULTS["openrouter"].prompt_caching is True
         assert KIND_DEFAULTS["openai_compat"].prompt_caching is False
         assert KIND_DEFAULTS["openai_compat"].prompt_cache_key is False
+
+    @pytest.mark.parametrize("model, marked", [
+        ("anthropic/claude-sonnet-4.6", True),
+        ("Anthropic/Claude-Sonnet-4.6", True),
+        ("~anthropic/claude-sonnet-latest", True),
+        ("qwen/qwen3-coder-plus", True),
+        ("qwen/qwen3-coder-plus:floor", True),
+        # A dated snapshot of a marked model takes no explicit caching.
+        ("qwen/qwen-plus-2025-07-28", False),
+        # These cache a repeated prefix without a mark, and Gemini charges
+        # for a marked write that is free without one.
+        ("deepseek/deepseek-v4", False),
+        ("google/gemini-2.5-pro", False),
+        ("openai/gpt-5", False),
+        ("some-vendor/new-model", False),
+        ("", False),
+    ])
+    def test_openrouter_marks_only_the_models_that_need_it(self, model, marked):
+        compat = resolve_compat("openrouter", "https://openrouter.ai/api/v1", {})
+        assert compat.marks_cache_points(model) is marked
+
+    @pytest.mark.parametrize("model", ["anthropic/claude-sonnet-4.6", "deepseek/deepseek-v4"])
+    def test_an_explicit_caching_setting_covers_every_model(self, model):
+        url = "https://openrouter.ai/api/v1"
+        assert resolve_compat("openrouter", url, {"prompt_caching": True}).marks_cache_points(model)
+        assert not resolve_compat("openrouter", url, {"prompt_caching": False}).marks_cache_points(model)
 
     def test_openai_s_own_host_is_the_one_host_rule(self):
         compat = resolve_compat("openai_compat", "https://api.openai.com/v1", {})

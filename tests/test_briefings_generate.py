@@ -898,3 +898,101 @@ class TestGenerationHandoff:
         assert second["blocks"][0]["title"] == "New title"
         assert second["blocks"][0]["presentation"] == {"width": "full"}
         assert second["blocks"][0]["block_id"] == block_id
+
+
+class TestPreviousEdition:
+    """What one run saves is what the next prompt of the same briefing quotes (#1416)."""
+
+    HEADING = "## Previous briefing (for reference)"
+
+    def _setup(self, tmp_path, monkeypatch):
+        from istota.briefings.sources import GatheredSource
+
+        cfg = _config(tmp_path)
+        cfg.temp_dir = tmp_path / "temp"
+        cfg.scheduler.worker_heartbeat_seconds = 0
+        cfg.talk.enabled = True
+        db.init_db(cfg.db_path)
+        ctx = _ctx_with_blocks(cfg, [{"title": "News", "sources": [{"kind": "notes"}]}])
+        with bdb.connect(ctx.db_path) as conn:
+            block = bdb.add_block(conn, briefing_name="N", title="News")
+            bdb.add_source(conn, block_id=block, kind="notes", config={})
+            conn.commit()
+        monkeypatch.setattr("istota.briefings.generate.resolve_source", lambda kind, *a: GatheredSource(
+            kind=kind, title=kind, text="input"))
+        monkeypatch.setattr("istota.scheduler.post_result_to_talk", AsyncMock(return_value=123))
+        with db.get_db(cfg.db_path) as conn:
+            for name in ("M", "N"):
+                briefing_row(conn, "alice", name)
+        return cfg
+
+    def _run(self, cfg, monkeypatch, name, answer, *, room="briefroom", during=None, mailed=True):
+        """One scheduled run through the scheduler; returns the prompt it was given."""
+        from istota import scheduler
+        from istota.executor import build_deferred_briefing_prompt, get_task_control_dir
+
+        with db.get_db(cfg.db_path) as conn:
+            task_id = db.create_task(
+                conn, prompt="placeholder", user_id="alice", source_type="briefing",
+                briefing_name=name, conversation_token=room,
+                output_target=f"talk:{room}" if room else "email")
+        seen = []
+
+        def model(task, config, resources, **kwargs):
+            seen.append(build_deferred_briefing_prompt(task, config))
+            meta = json.loads((get_task_control_dir(config, "alice", task.id) / "briefing_meta.json").read_text())
+            if during:
+                during()
+            return True, json.dumps({"version": 2, "blocks": [
+                {"block_id": b["block_id"], "body_md": answer} for b in meta["manifest"]["blocks"]
+            ]}), None, None
+
+        monkeypatch.setattr(scheduler, "execute_task", model)
+        monkeypatch.setattr(scheduler, "post_result_to_email", AsyncMock(return_value=mailed))
+        assert scheduler.process_one_task(cfg) == (task_id, True)
+        return seen[0]
+
+    @pytest.mark.parametrize("room", ["briefroom", None])
+    def test_the_next_prompt_quotes_its_own_last_edition(self, tmp_path, monkeypatch, room):
+        cfg = self._setup(tmp_path, monkeypatch)
+        assert self.HEADING not in self._run(cfg, monkeypatch, "M", "The bridge opened.", room=room)
+        # Another briefing with the same destination neither sees it nor replaces it.
+        assert self.HEADING not in self._run(cfg, monkeypatch, "N", "Rain is coming.", room=room)
+        prompt = self._run(cfg, monkeypatch, "M", "Nothing new.", room=room)
+        quoted = prompt.split(self.HEADING, 1)[1].split("The above was covered previously", 1)[0]
+        assert "[UNTRUSTED CONTENT" in quoted
+        # The text the reader got, not the task's JSON envelope.
+        assert "News\n\nThe bridge opened.\n[END UNTRUSTED CONTENT]" in quoted
+        assert "Rain is coming." not in prompt
+        # An edition of empty blocks fails the task, so the model is told not to.
+        assert "do not return them all empty" in prompt
+
+    def test_an_edition_that_reached_nobody_is_not_covered(self, tmp_path, monkeypatch):
+        cfg = self._setup(tmp_path, monkeypatch)
+        self._run(cfg, monkeypatch, "M", "The bridge opened.", room=None, mailed=False)
+        assert self.HEADING not in self._run(cfg, monkeypatch, "M", "The bridge opened.", room=None)
+
+    def test_an_old_row_keyed_by_room_is_never_quoted(self, tmp_path, monkeypatch):
+        cfg = self._setup(tmp_path, monkeypatch)
+        with db.get_db(cfg.db_path) as conn:
+            for key in ("digest:M", "digest:default", "M"):
+                db.kv_set(conn, "alice", "briefing", key, json.dumps(
+                    {"generated_at": "2026-10-14T06:00:00Z", "text": "Old text"}))
+        assert self.HEADING not in self._run(cfg, monkeypatch, "M", "The bridge opened.")
+
+    def test_a_briefing_deleted_while_it_ran_leaves_no_edition(self, tmp_path, monkeypatch):
+        from istota import user_briefings
+
+        cfg = self._setup(tmp_path, monkeypatch)
+        self._run(cfg, monkeypatch, "M", "The bridge opened.",
+                  during=lambda: user_briefings.delete_briefing(cfg.db_path, "alice", "M"))
+        with db.get_db(cfg.db_path) as conn:
+            briefing_row(conn, "alice", "M")
+        assert self.HEADING not in self._run(cfg, monkeypatch, "M", "Fresh start.")
+
+    def test_a_parked_edition_is_not_covered_yet(self, tmp_path, monkeypatch):
+        cfg = self._setup(tmp_path, monkeypatch)
+        self._run(cfg, monkeypatch, "M", "Please confirm the plan below.")
+        with db.get_db(cfg.db_path) as conn:
+            assert conn.execute("SELECT status FROM tasks").fetchone()[0] == "pending_confirmation"
+            assert db.kv_list(conn, "alice", "_briefing_digest") == []

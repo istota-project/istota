@@ -106,6 +106,7 @@ def _warn_once(key: str, message: str) -> None:
 
 from istota import confirmations, db
 from istota.mail import job_posture, sender_flags, thread_grants
+from istota.mail.support import sender_claims_to_be_user
 from istota.webui import admin_browsers, avatars
 from istota.rooms import speech_gate
 from .brain import (
@@ -4074,6 +4075,10 @@ def _note_job_failed(conn, task, *, spent: bool = False) -> "RaiseResult | None"
     try:
         if task.source_type == "briefing":
             name = task.briefing_name or ""
+            # Deleted while queued: its blocks went too, so it failed for that.
+            from . import user_briefings
+            if user_briefings.get_briefing(None, task.user_id, name, conn=conn) is None:
+                return None
         elif task.source_type == "scheduled" and task.scheduled_job_id:
             job = db.get_scheduled_job(conn, task.scheduled_job_id)
             if job is None or cron_job_source.is_module_job(job.name):
@@ -6031,16 +6036,9 @@ def _process_one_task(
     if success and not is_confirmation_request:
         _drain_deferred_ops(config, task, result)
 
-    # Save briefing digest for deduplication in the next run
+    # Archive the rendered briefing for the landing page (module path only).
     if success and task.source_type == "briefing":
-        from .skills.briefing import save_briefing_digest
         parsed_briefing = parse_briefing_json(result)
-        digest_text = parsed_briefing["body"] if parsed_briefing else strip_briefing_preamble(result)
-        save_briefing_digest(
-            task.user_id, config, digest_text,
-            conversation_token=task.conversation_token,
-        )
-        # Archive the rendered briefing for the landing page (module path only).
         _maybe_archive_briefing(
             config, task, result, parsed_briefing,
             title=briefing_title or briefing_title_for_task(config, task),
@@ -6476,6 +6474,28 @@ def _process_one_task(
                 web_result = result
             for dest in web_foreign_dests:
                 run_coro(web_transport.deliver(dest.channel, web_result, task=task))
+
+    # The next run is told not to repeat this edition, so only one that reached
+    # the reader counts: not one whose every known leg failed, nor a parked one,
+    # which runs again once confirmed.
+    if success and task.source_type == "briefing" and task.briefing_name and not is_confirmation_request:
+        leg_failed = [
+            failed for sent, failed in (
+                (post_talk_message, talk_undelivered),
+                (post_email, post_email and not email_ok),
+                (post_sms_message, sms_undelivered),
+                (post_whatsapp_message, whatsapp_undelivered),
+                (post_ntfy, False),
+                (plan_web, False),
+            ) if sent
+        ]
+        if not leg_failed or not all(leg_failed):
+            from .skills.briefing import save_briefing_digest
+            pb = parse_briefing_json(result)
+            save_briefing_digest(
+                task.user_id, config, pb["body"] if pb else strip_briefing_preamble(result),
+                task.briefing_name, task_id=task.id,
+            )
 
     # After every leg above, so the notice follows the answer in the room. A
     # task that runs again, or waits on a question, posts it when it finishes.
@@ -9857,7 +9877,7 @@ def _write_undelivered_row(
         return None
 
 
-def _expired_confirmation_notice(conn, task_info: dict) -> str:
+def _expired_confirmation_notice(conn, task_info: dict, config: Config) -> str:
     """Say *which* request expired, not just that one did.
 
     A bare "your pending confirmation timed out" is unactionable: the user has
@@ -9878,6 +9898,15 @@ def _expired_confirmation_notice(conn, task_info: dict) -> str:
             label = confirmations.describe(conn, task) if task else None
         except Exception:
             label = None
+        mail = db.get_email_for_task(conn, task_info["id"]) if label else None
+        if mail is not None and sender_claims_to_be_user(
+            config, task_info["user_id"], mail.sender_email,
+        ):
+            # No `!trust`: on the user's own address it lets a forged mail in too.
+            return (
+                f"{lead}\n\nIt was {label}. It is still in the mailbox; send it "
+                "again if you still need it."
+            )
         if label:
             return (
                 f"{lead}\n\nIt was {label}. It is still in the mailbox; forward "
@@ -9975,7 +10004,7 @@ def run_cleanup_checks(config: Config) -> None:
                     task_info["id"], task_info["user_id"],
                 )
                 continue
-            notice = _expired_confirmation_notice(conn, task_info)
+            notice = _expired_confirmation_notice(conn, task_info, config)
             # And a fire-and-forget row takes its place, saying what was
             # dropped. A separate row rather than a reuse of the confirmation
             # one: they are different items with different lifecycles — the

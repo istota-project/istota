@@ -1241,6 +1241,14 @@ def check_models_catalogue(config: "Config", probe: bool) -> CheckResult:
     return CheckResult(name, OK, summary)
 
 
+def _caching_is_off_for(spec, model: str) -> bool:  # noqa: ANN001
+    """An explicit `prompt_caching = false` on a model that needs cache marks."""
+    from istota.llm.providers import kind_defaults
+
+    needs_marks = kind_defaults(spec.kind, spec.base_url).marks_cache_points(model)
+    return bool(model) and needs_marks and not spec.compat.marks_cache_points(model)
+
+
 def check_native_brain(config: "Config", probe: bool) -> CheckResult:
     """The native brain names a provider, and that provider has a key.
 
@@ -1304,6 +1312,17 @@ def check_native_brain(config: "Config", probe: bool) -> CheckResult:
         )
     variable = f"ISTOTA_PROVIDER_{spec.id.upper()}_API_KEY"
     if spec.inference_key:
+        if _caching_is_off_for(spec, brain.native.model):
+            in_legacy = any(row.source == "brain.native.prompt_caching" for row in legacy)
+            table = "[brain.native]" if in_legacy else f"[providers.{spec.id}]"
+            return CheckResult(
+                name,
+                WARN,
+                f"provider {spec.id!r} has a key, but prompt caching is switched off and "
+                f"{brain.native.model!r} caches only what a request marks, so every step of a "
+                f"task pays for the whole prompt again{legacy_note}",
+                remedy=f"Remove prompt_caching from {table}.",
+            )
         return CheckResult(name, OK, f"provider {spec.id!r} has a key{legacy_note}")
     holders = _native_key_holders(config, spec.id)
     if holders:
@@ -11311,11 +11330,11 @@ def check_email_answer_unknown_senders_auth(config: "Config", probe: bool) -> Ch
 def check_email_sender_match(config: "Config", probe: bool) -> CheckResult:
     """Whether mail from a user's own address is trusted on its `From:` alone.
 
-    `confirm_sender_match = "off"`, the default, treats a `From:` naming one of
-    the user's own addresses as proof the user sent it, which holds only where
-    the receiving MTA enforces DMARC. `verify` needs `authserv_id`, which only
-    the operator can know, so the default cannot be changed and this says so
-    instead (ISSUE-746). Reads config only.
+    `confirm_sender_match = "off"` treats a `From:` naming one of the user's own
+    addresses as proof the user sent it, which holds only where the receiving
+    MTA enforces DMARC (ISSUE-746). It is what a config without the key runs;
+    a new install gets `gate` or `verify` written (#1412), and an older one is
+    not changed by an update, so this tells its operator. Reads config only.
     """
     name = "email.sender_match"
     if not config.email.enabled:
@@ -11339,7 +11358,10 @@ def check_email_sender_match(config: "Config", probe: bool) -> CheckResult:
         "address is taken as proof that user sent the mail, which holds only if "
         "your mail server rejects forged mail (DMARC enforcement)",
         remedy=(
-            "Set `[email] authserv_id` to your mail server's authserv-id and "
+            'Set `[email] confirm_sender_match = "gate"` to have every such mail wait '
+            "for that user's yes, as a new install does. To run what passes the "
+            "check without asking, set `[email] authserv_id` to your mail server's "
+            "authserv-id and "
             '`confirm_sender_match = "verify"`. The authserv-id is the name before '
             "the first semicolon of the topmost Authentication-Results header in the "
             "raw source of a message this mailbox received, such as `mx.google.com` "

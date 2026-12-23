@@ -176,6 +176,8 @@ Briefings in the web app shows personal and group editions, newest first, with a
 
 An edition is a page of cards in the order of the blocks. A narrow page has one column. An older edition without blocks is one card.
 
+A personal briefing is given its own last edition when it writes the next one, so that it tells news once and returns to a story only when something changed.
+
 An edition is kept for 90 days, or as long as [`archive_retention_days`](configuration/scheduler.md#briefings) says. A group edition with an unfinished or uncertain delivery stays longer.
 
 ## Admin → Briefings

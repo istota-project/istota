@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  firstOutput,
   hasRoom,
   joinDescriptor,
   routeOptions,
@@ -432,5 +433,17 @@ describe('hasRoom', () => {
     for (const d of ['', 'email', 'ntfy', 'ntfy:high', 'none', 'talk,email']) {
       expect(hasRoom(d)).toBe(false);
     }
+  });
+});
+
+describe('firstOutput', () => {
+  it('is Web wherever the server offers it, whatever sorts before it', () => {
+    expect(firstOutput(['email', 'ntfy', 'talk', 'web'])).toBe('web');
+  });
+
+  it('is Talk without Web, then whatever there is', () => {
+    expect(firstOutput(['email', 'ntfy', 'talk'])).toBe('talk');
+    expect(firstOutput(['email', 'ntfy'])).toBe('email');
+    expect(firstOutput([])).toBe('web');
   });
 });

@@ -56,7 +56,9 @@ If tasks may go to Claude Code when the provider is down, set `fallback` to `cla
 
 ## Turn on caching
 
-For the `anthropic` provider it is on. For `openrouter`, and for a gateway that takes the same cache marks, set `prompt_caching = true` in the provider's table, as [here](../connect/choose-a-model-provider.md#use-openrouter). Leave it off for a server that does not know them, such as Ollama, LM Studio or vLLM.
+For the `anthropic` and `openrouter` providers it is on. OpenRouter's Claude models and some of its Qwen models cache only what a request marks, so Istota marks it for them. A mark costs 1.25 times the input price to write, and a cached read about a tenth of it. OpenRouter's other models cache by themselves or not at all, and get no marks. To turn the marks off, set `prompt_caching = false` in the provider's table; `true` sends them to every model.
+
+For a gateway that takes the same marks, set `prompt_caching = true`. Leave it unset for a server that does not know them, such as Ollama, LM Studio or vLLM.
 
 Look at the result after a day, in the `cached` share that `!usage` shows. A task's own share is in the log, on a line that starts with `native cache hit_rate=`.
 
