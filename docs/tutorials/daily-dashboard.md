@@ -73,7 +73,7 @@ The job needed no approval. It read only what is yours and inside Istota.
 4. For **Delivery**, choose **Web**.
 5. Choose **Create briefing**.
 
-The page of the new briefing opens. If it says "No briefings yet", load it again. Now we give it six blocks. For each one, choose **Add block** under **Content**, choose the kind, fill in the form, and choose **Save block**.
+Load the page again, and look at the title at the top. It must be "Start page" before you go on, because the page of another briefing can open here. If it is another one, choose **Start page** in the list at the side and load the page once more. Now we give it six blocks. For each one, choose **Add block** under **Content**, choose the kind, fill in the form, and choose **Save block**.
 
 ## Add the two notes that jobs write
 
@@ -113,7 +113,7 @@ Three blocks are left.
 
    > Three stories, one sentence each. Leave out sport and celebrities.
 
-3. Choose **News from feeds**. For **Title**, write `Earthquakes`. For **Feed or category**, choose **Feed: USGS Magnitude 2.5+ Earthquakes, Past Day**. Under **Advanced**, for **Directive**, copy this:
+3. Choose **News from feeds**. For **Title**, write `Earthquakes`. For **Feed or category**, choose **Feed: USGS Magnitude 2.5+ Earthquakes, Past Day**. For **Max entries**, write `50`, because the block reads only ten otherwise. Under **Advanced**, for **Directive**, copy this:
 
    > Name the two strongest, each with its place and magnitude, and then how many there were in all.
 

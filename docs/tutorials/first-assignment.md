@@ -39,7 +39,7 @@ Send this:
 
 > Start it.
 
-Istota shows the exact charter once more, with a card that says "Approval asked for". Read it and choose **Confirm**.
+Istota shows the exact charter once more, with the line "This action needs your confirmation." below it. Read the charter and choose **Confirm**.
 
 From here on the assignment works and spends without asking you, up to its budget. The charter tells it what it may do. The host holds three limits whatever the bot does: the budget, the websites it can reach, and that mail to other people waits for you.
 
@@ -60,8 +60,6 @@ Look at the card **Network access**. Under **Refused while running** is `en.wiki
 
 The host is now under **Approved**. If other entries are listed as refused, choose **Dismiss** beside them. We agreed on one source, and one is enough.
 
-If the page has a card **Steps for you** that asks for this access, write "You can read en.wikipedia.org now" there and choose **Mark done**.
-
 ## Change its direction
 
 While we are here, we want a wider list than we asked for. Find the card **Note**, write this and choose **Send**:
@@ -70,7 +68,9 @@ While we are here, we want a wider list than we asked for. Find the card **Note*
 
 The next wake reads a note as your own words. We did not have to touch the charter.
 
-Now choose **Wake now** at the top of the page. If the state is already **Running**, the button is not there, and the assignment has started without it.
+The first wake usually left something for us too. If the page has a card **Steps for you** that asks for the website, write "You can read en.wikipedia.org now" under **Your report** and choose **Mark done**.
+
+Load the page again. The assignment often starts by itself now, and its state is **Running**. If it is not, choose **Wake now** at the top of the page.
 
 ## Watch it work
 
@@ -79,6 +79,8 @@ This wake opens the pages and writes the files, so it takes longer than the firs
 - **Done when**: the two items that the host checks have the badge **Passing**. The host opened the files itself after the wake. It did not take the bot's word for it.
 - **Budget**: two wakes of six are used, and some of the dollar.
 - **Recent wakes**: the summary of the second wake names what it wrote.
+
+At the top there may be a new card, **It says it is done**. That is the bot's opinion. We look for ourselves before we answer.
 
 If one of the two items is still **Failing**, the text below it says what is missing. Choose **Wake now** and wait again. The project has six wakes for this.
 
