@@ -79,7 +79,7 @@ def run_proxy(proxy_module, upstream):
     """Start the proxy; ``dns`` maps a name to the addresses it resolves to."""
     started = []
 
-    def start(dns, private_hosts=(), far_port=None):
+    def start(dns, private_hosts=(), far_port=None, fails=None):
         connected = []
 
         def resolve(host, port):
@@ -87,6 +87,11 @@ def run_proxy(proxy_module, upstream):
 
         async def connect(address, port):
             connected.append((address, port))
+            error = (fails or {}).get(address)
+            if error == "hang":
+                await asyncio.sleep(60)
+            if error is not None:
+                raise error
             return await asyncio.open_connection("127.0.0.1", far_port or upstream.port)
 
         loop = asyncio.new_event_loop()
@@ -345,6 +350,116 @@ class TestAFarEndCannotHoldTheProxy:
             release.set()
 
 
+class TestWhyItCouldNotConnect:
+    """The 502 says nothing, and Chrome hides it, so browse_api asks (#1440)."""
+
+    @pytest.fixture(autouse=True)
+    def mark(self, monkeypatch, proxy_module):
+        monkeypatch.setenv("BROWSER_REFUSAL_MARK", "per-start-mark")
+        monkeypatch.setattr(proxy_module, "CONNECT_TIMEOUT_S", 0.05)
+
+    @staticmethod
+    def _cause(proxy_module, monkeypatch, proxy_port, host, port, since=0.0):
+        monkeypatch.setattr(proxy_module, "PROXY_PORT", proxy_port)
+        return proxy_module.failure_cause(0, host, port, since)
+
+    @pytest.mark.parametrize(("dns", "fails", "cause"), [
+        ({}, {}, "dns_failure"),
+        ({"far.example": [PUBLIC]}, {PUBLIC: "hang"}, "connect_timeout"),
+        ({"far.example": [PUBLIC]}, {PUBLIC: ConnectionRefusedError()}, "connection_refused"),
+        ({"far.example": [PUBLIC]}, {PUBLIC: OSError(113, "No route to host")}, "unreachable"),
+        # An IPv6 address nothing here can route to does not hide the real reason.
+        ({"far.example": ["2606:4700::1111", PUBLIC]},
+         {"2606:4700::1111": OSError(101, "Network is unreachable"), PUBLIC: ConnectionRefusedError()},
+         "connection_refused"),
+    ])
+    @pytest.mark.parametrize("scheme", ["http", "https"])
+    def test_a_502_has_a_cause_and_a_log_line(
+        self, run_proxy, proxy_module, monkeypatch, caplog, dns, fails, cause, scheme,
+    ):
+        caplog.set_level("INFO")
+        port, _ = run_proxy(dns, fails=fails)
+        if scheme == "https":
+            request, far = _connect_request("far.example:443"), 443
+        else:
+            request, far = b"GET http://far.example/reset?token=hunter2 HTTP/1.1\r\nCookie: sid=s3cret\r\n\r\n", 80
+        reply = _ask(port, request)
+        assert reply.startswith(b"HTTP/1.1 502")
+        # A page can read its own origin's headers, so the mark is not in this one.
+        assert b"per-start-mark" not in reply
+        assert self._cause(proxy_module, monkeypatch, port, "far.example", far) == cause
+        assert f"far.example:{far}: {cause}" in caplog.text
+        assert "hunter2" not in caplog.text and "s3cret" not in caplog.text and "/reset" not in caplog.text
+
+    def test_a_private_address_is_named_without_the_address_or_a_connection(
+        self, run_proxy, proxy_module, monkeypatch,
+    ):
+        port, connected = run_proxy({"inside.example": [PUBLIC, "10.0.0.5"]})
+        assert _ask(port, _connect_request("inside.example:443")).startswith(b"HTTP/1.1 403")
+        assert self._cause(proxy_module, monkeypatch, port, "inside.example", 443) == "private_address_refused"
+        assert connected == []
+
+    def test_only_what_was_asked_for_since_then_is_answered(self, run_proxy, proxy_module, monkeypatch):
+        port, _ = run_proxy({})
+        _ask(port, _connect_request("gone.example:443"))
+        after = time.monotonic()
+        assert self._cause(proxy_module, monkeypatch, port, "gone.example", 443, since=after) is None
+        assert self._cause(proxy_module, monkeypatch, port, "gone.example", 8443) is None
+        assert self._cause(proxy_module, monkeypatch, port, "other.example", 443) is None
+
+    def test_another_chromes_failures_are_not_answered(self, run_proxy, proxy_module, monkeypatch):
+        mine, _ = run_proxy({})
+        theirs, _ = run_proxy({})
+        _ask(theirs, _connect_request("gone.example:443"))
+        assert self._cause(proxy_module, monkeypatch, theirs, "gone.example", 443) == "dns_failure"
+        assert self._cause(proxy_module, monkeypatch, mine, "gone.example", 443) is None
+
+    def test_a_connection_that_works_clears_the_cause(self, run_proxy, proxy_module, monkeypatch):
+        fails = {"2606:4700::1111": OSError(101, "Network is unreachable")}
+        port, _ = run_proxy({"far.example": ["2606:4700::1111", PUBLIC]}, fails=fails)
+        assert _ask(port, _connect_request("far.example:443")).startswith(b"HTTP/1.1 200")
+        assert self._cause(proxy_module, monkeypatch, port, "far.example", 443) is None
+
+    def test_a_cause_is_there_while_other_addresses_are_still_tried(self, run_proxy, proxy_module, monkeypatch):
+        monkeypatch.setattr(proxy_module, "CONNECT_TIMEOUT_S", 3)
+        other = "93.184.216.35"
+        port, connected = run_proxy({"far.example": [PUBLIC, other]},
+                                    fails={PUBLIC: ConnectionRefusedError(), other: "hang"})
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall(_connect_request("far.example:443"))
+            deadline = time.monotonic() + 2
+            while len(connected) < 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert self._cause(proxy_module, monkeypatch, port, "far.example", 443) == "connection_refused"
+
+    def test_the_record_is_bounded_and_short_lived(self, run_proxy, proxy_module, monkeypatch):
+        monkeypatch.setattr(proxy_module, "FAILURES_KEPT", 2)
+        port, _ = run_proxy({})
+        for name in ("a.example", "b.example", "c.example"):
+            _ask(port, _connect_request(f"{name}:443"))
+        assert self._cause(proxy_module, monkeypatch, port, "a.example", 443) is None
+        assert self._cause(proxy_module, monkeypatch, port, "c.example", 443) == "dns_failure"
+        monkeypatch.setattr(proxy_module, "FAILURE_TTL_S", -1)
+        assert self._cause(proxy_module, monkeypatch, port, "c.example", 443) is None
+
+    @pytest.mark.parametrize("target", [
+        "/failure-cause?host=gone.example&port=443&since=0",
+        "http://127.0.0.1:9225/failure-cause?host=gone.example&port=443&since=0",
+    ])
+    def test_a_page_cannot_ask(self, run_proxy, target):
+        """Chrome only ever sends a proxy the second form, and the first needs the mark."""
+        port, _ = run_proxy({})
+        _ask(port, _connect_request("gone.example:443"))
+        reply = _ask(port, f"GET {target} HTTP/1.1\r\nX-Istota-Refused: guessed\r\n\r\n".encode())
+        assert reply.startswith((b"HTTP/1.1 400", b"HTTP/1.1 403"))
+        assert b"dns_failure" not in reply
+
+    def test_nobody_listening_is_no_cause(self, proxy_module, monkeypatch):
+        with socket.create_server(("127.0.0.1", 0)) as spare:
+            port = spare.getsockname()[1]
+        assert self._cause(proxy_module, monkeypatch, port, "gone.example", 443) is None
+
+
 class TestThePdfReaderTakesTheSameGrant:
     def test_a_listed_name_on_loopback_is_refused(self, proxy_module, monkeypatch):
         import pdf_text
@@ -373,5 +488,7 @@ class TestConfiguration:
     def test_chrome_flags_leave_nothing_outside_the_proxy(self, proxy_module):
         flags = proxy_module.chrome_args()
         assert f"--proxy-server=http://127.0.0.1:{proxy_module.PROXY_PORT}" in flags
+        # Each instance has its own port, so its failures are its own.
+        assert f"--proxy-server=http://127.0.0.1:{proxy_module.PROXY_PORT + 1}" in proxy_module.chrome_args(1)
         # Chrome sends loopback direct unless told otherwise, and that is the API.
         assert "--proxy-bypass-list=<-loopback>" in flags

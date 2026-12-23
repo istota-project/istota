@@ -4,6 +4,7 @@ import time
 from datetime import datetime, timezone
 
 import httpx
+import pytest
 
 from istota.briefings.sources import SourceContext, resolve_source
 from istota.config import BrowserConfig, Config, EmailConfig, UserConfig
@@ -759,6 +760,25 @@ class TestBrowse:
         ])
         browse_mod.resolve({"preset": "ap"}, _ctx(tmp_path, browser=True))
         assert deleted == []
+
+    @pytest.mark.parametrize("old_image", [False, True])
+    def test_a_page_that_did_not_load_names_the_reason(self, tmp_path, monkeypatch, old_image):
+        """#1440: "returned no content" said the same for a dead host and a refusal."""
+        import istota.briefings.sources.browse as browse_mod
+
+        failed = {"status": "error", "error": "navigation_failed", "reason": "http_error", "http_status": 407}
+        self._challenge(browse_mod, monkeypatch, [(404, {})] * old_image + [(502, failed)])
+        gs = browse_mod.resolve({"preset": "ap"}, _ctx(tmp_path, browser=True))
+        assert gs.ok is False
+        assert gs.provenance == "(browse could not load the page: http_error 407)"
+
+    def test_a_private_address_is_named_over_plain_http_too(self, tmp_path, monkeypatch):
+        import istota.briefings.sources.browse as browse_mod
+
+        self._challenge(browse_mod, monkeypatch, [
+            (403, {"status": "error", "error": "private_address_refused", "url": "http://10.0.0.5/"})])
+        gs = browse_mod.resolve({"preset": "ap"}, _ctx(tmp_path, browser=True))
+        assert gs.provenance == "(browse could not load the page: private_address_refused)"
 
     def test_a_failed_close_does_not_fail_the_source(self, tmp_path, monkeypatch):
         import istota.briefings.sources.browse as browse_mod

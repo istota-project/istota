@@ -116,11 +116,16 @@ class Page:
         self.pending.append(("request", req))
         return req
 
+    def fail(self, req, code):
+        """Chrome's order for a page it cannot load: the failure, then its error page."""
+        req.failure = f"net::{code}"
+        self.pending.append(("requestfailed", req))
+
     def commit(self, url):
         self.pending.append(("framenavigated", url))
 
-    def response(self, url, status=200, headers=None, frame=None):
-        req = types.SimpleNamespace(
+    def response(self, url, status=200, headers=None, frame=None, request=None):
+        req = request or types.SimpleNamespace(
             url=url, frame=frame or self.main_frame, is_navigation_request=lambda: True,
         )
         self.pending.append(("response", types.SimpleNamespace(
@@ -290,6 +295,347 @@ def test_a_refusal_the_page_moved_on_from_is_not_the_answer(navigation):
     navigate.side_effect = served
     assert browse_api._navigate_and_wait(page, REQUESTED) is None
     assert page.url == REQUESTED + "?next"
+
+
+ERROR_PAGE = "chrome-error://chromewebdata/"
+
+
+@pytest.fixture
+def causes(monkeypatch):
+    """What the egress proxy recorded, by (host, port), and what was asked of it."""
+    known, asked = {}, []
+
+    def failure_cause(slot, host, port, since):
+        asked.append((slot, host, port))
+        return known.get((host, port))
+
+    monkeypatch.setattr(browse_api.egress_proxy, "failure_cause", failure_cause, raising=False)
+    known["asked"] = asked
+    return known
+
+
+def _fails(page, url, code, status=None):
+    def drive(*a, **kw):
+        req = page.navigation(url)
+        if status is not None:
+            page.response(url, status=status, request=req)
+        page.fail(req, code)
+        page.commit(ERROR_PAGE)
+    return drive
+
+
+@pytest.mark.parametrize("endpoint", ["browse", "render_page", "screenshot", "extract"])
+def test_a_page_that_did_not_load_says_why_at_each_endpoint(navigation, causes, monkeypatch, endpoint):
+    page, navigate = navigation
+    navigate.side_effect = _fails(page, REQUESTED, "ERR_TUNNEL_CONNECTION_FAILED")
+    causes["news.example", 443] = "connect_timeout"
+    monkeypatch.setattr(browse_api, "request", types.SimpleNamespace(
+        get_json=lambda: {"url": REQUESTED, "skip_behavior": True},
+    ))
+    monkeypatch.setattr(browse_api, "jsonify", lambda value: value)
+    monkeypatch.setattr(browse_api, "_cleanup_expired", lambda **kwargs: None)
+    monkeypatch.setattr(browse_api, "_create_session", lambda **kwargs: ("session", page))
+    monkeypatch.setattr(browse_api, "_page_is_gone", lambda p: False)
+    close = mock.Mock()
+    monkeypatch.setattr(browse_api, "_close_session", close)
+
+    result = getattr(browse_api, endpoint)()
+
+    assert result == ({
+        "status": "error", "error": "navigation_failed", "reason": "connect_timeout",
+        "requested": REQUESTED, "landed": ERROR_PAGE, "url": REQUESTED,
+        "net_error": "ERR_TUNNEL_CONNECTION_FAILED",
+    }, 502)
+    # A second navigation would wait the same timeout out again.
+    assert navigate.call_count == 1
+    close.assert_called_once_with("session")
+    assert not any(page.listeners.values())
+
+
+def _failed(page, url=REQUESTED):
+    with pytest.raises(browse_api.NavigationFailed) as raised:
+        browse_api._navigate_and_wait(page, url)
+    return raised.value
+
+
+@pytest.mark.parametrize(("url", "code", "status", "cause", "reason", "http_status", "tries"), [
+    (REQUESTED, "ERR_TUNNEL_CONNECTION_FAILED", None, "dns_failure", "dns_failure", None, 1),
+    (REQUESTED, "ERR_TUNNEL_CONNECTION_FAILED", None, "private_address_refused", "private_address_refused", None, 1),
+    # The proxy answers plain http itself, so its 502 is not the site's.
+    ("http://news.example/a", "ERR_HTTP_RESPONSE_CODE_FAILURE", 502, "connection_refused",
+     "connection_refused", None, 1),
+    ("http://news.example/a", "ERR_HTTP_RESPONSE_CODE_FAILURE", 502, None, "http_error", 502, 2),
+    # The same 407 from a site, over https and over plain http (both seen on Chrome 158).
+    (REQUESTED, "ERR_UNEXPECTED_PROXY_AUTH", None, None, "http_error", 407, 1),
+    ("http://news.example/a", "ERR_HTTP_RESPONSE_CODE_FAILURE", 407, None, "http_error", 407, 1),
+    (REQUESTED, "ERR_HTTP_RESPONSE_CODE_FAILURE", 503, None, "http_error", 503, 2),
+    # Chrome gave up on the tunnel first, with the proxy still trying addresses.
+    (REQUESTED, "ERR_TIMED_OUT", None, "connect_timeout", "connect_timeout", None, 1),
+    # Nothing recorded, or nothing to do with connecting: Chrome's own code, and a retry can help.
+    (REQUESTED, "ERR_TUNNEL_CONNECTION_FAILED", None, None, "ERR_TUNNEL_CONNECTION_FAILED", None, 2),
+    (REQUESTED, "ERR_CONNECTION_RESET", None, None, "ERR_CONNECTION_RESET", None, 2),
+])
+def test_the_reason_a_page_did_not_load(
+    navigation, causes, url, code, status, cause, reason, http_status, tries,
+):
+    page, navigate = navigation
+    navigate.side_effect = _fails(page, url, code, status)
+    causes["news.example", 443 if url.startswith("https") else 80] = cause
+    failed = _failed(page, url)
+    assert (failed.reason, failed.http_status, failed.net_error) == (reason, http_status, code)
+    assert navigate.call_count == tries
+
+
+def test_a_passing_failure_is_still_retried(navigation, causes):
+    page, navigate = navigation
+
+    def drive(*a, **kw):
+        if navigate.call_count == 1:
+            _fails(page, REQUESTED, "ERR_CONNECTION_RESET")()
+        else:
+            page.navigation(REQUESTED)
+            page.commit(REQUESTED)
+
+    navigate.side_effect = drive
+    assert browse_api._navigate_and_wait(page, REQUESTED) is None
+
+
+def test_a_dead_page_nobody_asked_for_is_retried(navigation, causes):
+    """The omnibox can go to a remembered address; the next try can reach the real one."""
+    page, navigate = navigation
+    causes["old.example", 443] = "dns_failure"
+
+    def drive(*a, **kw):
+        if navigate.call_count == 1:
+            _fails(page, "https://old.example/", "ERR_TUNNEL_CONNECTION_FAILED")()
+        else:
+            page.navigation(REQUESTED)
+            page.commit(REQUESTED)
+
+    navigate.side_effect = drive
+    assert browse_api._navigate_and_wait(page, REQUESTED) is None
+
+
+def test_an_iframe_or_a_superseded_navigation_is_not_the_pages_failure(navigation, causes):
+    page, navigate = navigation
+
+    def drive(*a, **kw):
+        first = page.navigation(REQUESTED)
+        last = page.navigation(REQUESTED)
+        page.fail(page.navigation("https://ads.example/", frame=object()), "ERR_BLOCKED_BY_CLIENT")
+        page.fail(first, "ERR_ABORTED")
+        page.fail(last, "ERR_CERT_DATE_INVALID")
+        page.commit(ERROR_PAGE)
+
+    navigate.side_effect = drive
+    assert _failed(page).reason == "ERR_CERT_DATE_INVALID"
+
+
+def test_a_failed_iframe_does_not_fail_the_page(navigation, causes):
+    page, navigate = navigation
+
+    def drive(*a, **kw):
+        page.navigation(REQUESTED)
+        page.commit(REQUESTED)
+        page.fail(page.navigation("https://ads.example/", frame=object()), "ERR_TUNNEL_CONNECTION_FAILED")
+
+    navigate.side_effect = drive
+    assert browse_api._navigate_and_wait(page, REQUESTED) is None
+
+
+@pytest.mark.parametrize("how", ["http", "client"])
+def test_a_redirect_to_a_dead_host_names_that_host(navigation, causes, how):
+    """A script redirect used to answer ok with the text of Chrome's error page."""
+    page, navigate = navigation
+    dead = "https://gone.example:8443/next"
+    causes["gone.example", 8443] = "dns_failure"
+
+    def drive(*a, **kw):
+        first = page.navigation(REQUESTED)
+        if how == "client":
+            page.commit(REQUESTED)
+        req = page.navigation(dead, redirected_from=first if how == "http" else None)
+        page.fail(req, "ERR_TUNNEL_CONNECTION_FAILED")
+        page.commit(ERROR_PAGE)
+
+    navigate.side_effect = drive
+    failed = _failed(page)
+    assert (failed.reason, failed.requested, failed.url) == ("dns_failure", REQUESTED, dead)
+    assert navigate.call_count == 1
+
+
+def test_a_connection_still_being_tried_at_the_deadline_is_named(navigation, causes):
+    """Several black-holed addresses take longer than the caller's timeout, so
+    Chrome has shown no error page yet and the tab is where it was."""
+    page, navigate = navigation
+    navigate.side_effect = lambda *a, **kw: page.navigation(REQUESTED)
+    causes["news.example", 443] = "connect_timeout"
+    failed = _failed(page)
+    assert (failed.reason, failed.landed, failed.net_error) == ("connect_timeout", OLD, None)
+    assert navigate.call_count == 1
+
+
+def test_chromes_own_reload_of_the_error_page_does_not_hide_the_failure(navigation, causes):
+    """Chrome requests the page again by itself, about a second after showing its error."""
+    page, navigate = navigation
+
+    def drive(*a, **kw):
+        _fails(page, REQUESTED, "ERR_CERT_DATE_INVALID")()
+        page.navigation(REQUESTED)
+
+    navigate.side_effect = drive
+    assert _failed(page).reason == "ERR_CERT_DATE_INVALID"
+
+
+def test_a_failure_reported_after_its_error_page_is_read(navigation, causes):
+    page, navigate = navigation
+
+    def drive(*a, **kw):
+        req = page.navigation(REQUESTED)
+        page.commit(ERROR_PAGE)
+        page.fail(req, "ERR_CERT_DATE_INVALID")
+
+    navigate.side_effect = drive
+    assert _failed(page).reason == "ERR_CERT_DATE_INVALID"
+
+
+def test_a_failed_case_substitution_is_retried_with_what_was_asked(navigation, causes):
+    """The omnibox would go to the remembered spelling again; only page.goto does not."""
+    page, navigate = navigation
+    requested = "https://news.example/Article"
+    navigate.side_effect = _fails(page, requested.lower(), "ERR_HTTP_RESPONSE_CODE_FAILURE", 404)
+
+    def goto(url, **kw):
+        page.navigation(url)
+        page.commit(url)
+
+    page.goto = mock.Mock(side_effect=goto)
+    assert browse_api._navigate_and_wait(page, requested) is None
+    assert (navigate.call_count, page.goto.call_count) == (1, 1)
+
+
+@pytest.mark.parametrize(("requested", "went_to"), [
+    ("http://news.example/a", "https://news.example/a"),
+    ("https://news.example/a", "http://news.example/a"),
+    ("news.example/a", "http://news.example/a"),
+])
+def test_a_failed_change_of_scheme_is_retried_on_the_keyboard(navigation, causes, requested, went_to):
+    """page.goto is for the one address the omnibox cannot reach, and it reaches this one."""
+    page, navigate = navigation
+    page.goto = mock.Mock()
+    navigate.side_effect = _fails(page, went_to, "ERR_CONNECTION_RESET")
+    assert _failed(page, requested).reason == "ERR_CONNECTION_RESET"
+    assert navigate.call_count == 2
+    page.goto.assert_not_called()
+
+
+@pytest.fixture
+def new_session(navigation, monkeypatch):
+    """Call an endpoint on a session the request creates; `closed` records its closing."""
+    page, _ = navigation
+    closed = mock.Mock()
+    monkeypatch.setattr(browse_api, "jsonify", lambda value: value)
+    monkeypatch.setattr(browse_api, "_cleanup_expired", lambda **kwargs: None)
+    monkeypatch.setattr(browse_api, "_create_session", lambda **kwargs: ("session", page))
+    monkeypatch.setattr(browse_api, "_get_session", lambda session_id: {"page": page})
+    monkeypatch.setattr(browse_api, "_page_is_gone", lambda p: False)
+    monkeypatch.setattr(browse_api, "_close_session", closed)
+
+    def call(endpoint, **data):
+        monkeypatch.setattr(browse_api, "request", types.SimpleNamespace(
+            get_json=lambda: {"url": REQUESTED, **data}))
+        return getattr(browse_api, endpoint)()
+
+    call.closed = closed
+    return call
+
+
+@pytest.mark.parametrize("endpoint", ["browse", "render_page", "screenshot", "extract"])
+def test_a_redirect_target_is_scrubbed_at_each_endpoint(navigation, causes, new_session, monkeypatch, endpoint):
+    page, navigate = navigation
+    monkeypatch.setattr(browse_api, "_credential_values", {"hunter2-secret"})
+    dead = "https://gone.example/cb?code=847291&key=hunter2-secret"
+    causes["gone.example", 443] = "dns_failure"
+
+    def drive(*a, **kw):
+        first = page.navigation(REQUESTED)
+        page.fail(page.navigation(dead, redirected_from=first), "ERR_TUNNEL_CONNECTION_FAILED")
+        page.commit(ERROR_PAGE)
+
+    navigate.side_effect = drive
+    answer, _ = new_session(endpoint, mask_secrets=True)
+    assert answer["reason"] == "dns_failure"
+    assert "847291" not in answer["url"] and "hunter2-secret" not in answer["url"]
+    # The values the session has filled in are scrubbed without being asked.
+    answer, _ = new_session(endpoint)
+    assert "847291" in answer["url"] and "hunter2-secret" not in answer["url"]
+
+
+@pytest.mark.parametrize("endpoint", ["browse", "render_page"])
+@pytest.mark.parametrize("error", ["navigation_failed", "navigation_mismatch", "private_address_refused"])
+def test_an_error_keeps_no_session_the_caller_was_not_told_of(navigation, causes, new_session, endpoint, error):
+    """`keep_session` on a new tab: with no session_id in the answer it only held a slot."""
+    page, navigate = navigation
+
+    def refused(*a, **kw):
+        page.response(METADATA, status=403, headers=MARKER)
+        page.commit(METADATA)
+
+    navigate.side_effect = {
+        "navigation_failed": _fails(page, REQUESTED, "ERR_CONNECTION_RESET"),
+        "navigation_mismatch": lambda *a, **kw: page.commit(OLD),
+        "private_address_refused": refused,
+    }[error]
+    answer, _ = new_session(endpoint, keep_session=True)
+    assert answer["error"] == error and "session_id" not in answer
+    new_session.closed.assert_called_once_with("session")
+
+    new_session.closed.reset_mock()
+    answer, _ = new_session(endpoint, keep_session=True, session_id="theirs")
+    assert answer["error"] == error
+    new_session.closed.assert_not_called()
+
+
+def test_masking_leaves_the_reason_readable(monkeypatch):
+    monkeypatch.setattr(browse_api, "jsonify", lambda value: value)
+    code = "ERR_HTTP2_PROTOCOL_ERROR"
+    url = "https://news.example/reset?code=847291"
+    answer, status = browse_api._navigation_error_response(
+        browse_api.NavigationFailed(url, ERROR_PAGE, url, code, code), mask_secrets=True)
+    assert (status, answer["reason"], answer["net_error"]) == (502, code, code)
+    assert "847291" not in answer["requested"] + answer["url"]
+
+
+@pytest.mark.parametrize("endpoint", ["browse", "render_page", "extract"])
+def test_a_page_that_moves_to_a_dead_host_before_it_is_read_is_an_error(navigation, monkeypatch, endpoint):
+    page, navigate = navigation
+    navigate.side_effect = lambda *a, **kw: page.commit(REQUESTED)
+    monkeypatch.setattr(browse_api, "request", types.SimpleNamespace(
+        get_json=lambda: {"url": REQUESTED, "selector": "p"},
+    ))
+    monkeypatch.setattr(browse_api, "jsonify", lambda value: value)
+    monkeypatch.setattr(browse_api, "_cleanup_expired", lambda **kwargs: None)
+    monkeypatch.setattr(browse_api, "_create_session", lambda **kwargs: ("session", page))
+    monkeypatch.setattr(browse_api, "_page_is_gone", lambda p: False)
+    close = mock.Mock()
+    monkeypatch.setattr(browse_api, "_close_session", close)
+    monkeypatch.setattr(browse_api.browsing, "wait_for_datadome", lambda p: None)
+    monkeypatch.setattr(browse_api.browsing, "detect_captcha", lambda p: False)
+
+    def moved(p, *, display):
+        p.url = ERROR_PAGE
+
+    monkeypatch.setattr(browse_api.browsing, "simulate_human_behavior", moved)
+    answer, status = getattr(browse_api, endpoint)()
+    assert (status, answer["error"], answer["reason"]) == (502, "navigation_failed", "unknown")
+    close.assert_called_once_with("session")
+
+
+def test_an_error_page_with_no_failure_seen_is_still_not_a_page(navigation, causes):
+    page, navigate = navigation
+    navigate.side_effect = lambda *a, **kw: page.commit(ERROR_PAGE)
+    assert _failed(page).reason == "unknown"
+    assert causes["asked"] == [(0, "news.example", 443)] * 2
 
 
 def test_retry_can_recover(navigation):

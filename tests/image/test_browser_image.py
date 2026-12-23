@@ -304,7 +304,8 @@ def native_browser_image(pytestconfig):
 
 
 @contextmanager
-def _browser_service(image: str, env: dict[str, str] | None = None, vnc_password: str = ""):
+def _browser_service(image: str, env: dict[str, str] | None = None, vnc_password: str = "",
+                     run_args: tuple[str, ...] = ()):
     """``vnc_password`` goes in the secret file the stack generates (#1245)."""
     volume = f"istota-test-browser-secret-{uuid.uuid4().hex[:10]}"
     env_flags = [flag for name, value in (env or {}).items() for flag in ("-e", f"{name}={value}")]
@@ -323,7 +324,7 @@ def _browser_service(image: str, env: dict[str, str] | None = None, vnc_password
     )
     assert seeded.returncode == 0, seeded.stderr
     started = _docker(
-        "run", "-d", "--init", "--shm-size", "1g", *RUN_CONTRACT, *env_flags,
+        "run", "-d", "--init", "--shm-size", "1g", *RUN_CONTRACT, *run_args, *env_flags,
         "-v", f"{volume}:{SECRETS_DIR}:ro", image,
     )
     try:
@@ -358,6 +359,75 @@ def _probe(container: str) -> dict:
     )
     assert result.returncode == 0, result.stderr[-3000:]
     return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def test_a_page_that_did_not_load_says_why(native_browser_image):
+    """#1440: what real Chrome reports for each way a host can fail, through the
+    service's own proxy and API. The hosts are the container's own, and its
+    resolver is an address nothing answers on, so no lookup leaves it."""
+    names = "refused.internal,slow.internal,site.internal"
+    refused, slow = "https://refused.internal:18090", "https://slow.internal:18091"
+    tunnel = "ERR_TUNNEL_CONNECTION_FAILED"
+    script = Path(__file__).with_name("navigation_failure_servers.py").read_text()
+    with _browser_service(native_browser_image.tag, {"BROWSER_PRIVATE_HOSTS": names},
+                          run_args=("--dns", "127.0.0.1")) as container:
+        servers = subprocess.Popen(["docker", "exec", container, "python", "-u", "-c", script],
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            assert servers.stdout.readline().strip() == "ready"
+
+            def browse(url, **more):
+                done = _docker(
+                    "exec", container, "curl", "-s", "-X", "POST", "http://localhost:9223/browse",
+                    "-H", "Content-Type: application/json", "-H", "X-Istota-User: failure-witness",
+                    "-H", API_AUTH, "-d", json.dumps({"url": url, "timeout": 30, **more}), timeout=240,
+                )
+                return json.loads(done.stdout)
+
+            for url, failed_url, reason, net_error, http_status in [
+                ("https://gone.internal/", None, "dns_failure", tunnel, None),
+                # On plain http the proxy's answer reaches Chrome, as an empty 502.
+                ("http://gone.internal/a?token=hunter2", None, "dns_failure", "ERR_HTTP_RESPONSE_CODE_FAILURE", None),
+                (f"{refused}/", None, "connection_refused", tunnel, None),
+                (f"{slow}/", None, "connect_timeout", tunnel, None),
+                ("https://site.internal:18443/407", None, "http_error", "ERR_UNEXPECTED_PROXY_AUTH", 407),
+                ("http://site.internal:18080/407", None, "http_error", "ERR_HTTP_RESPONSE_CODE_FAILURE", 407),
+                ("https://site.internal:18443/407-asking", None, "http_error", "ERR_UNEXPECTED_PROXY_AUTH", 407),
+                ("http://site.internal:18080/407-asking", None, "http_error", "ERR_INVALID_AUTH_CREDENTIALS", 407),
+                ("https://site.internal:18443/moved", f"{refused}/next", "connection_refused", tunnel, None),
+                ("https://site.internal:18443/script-moved", f"{refused}/next", "connection_refused", tunnel, None),
+            ]:
+                answer = browse(url)
+                assert answer.pop("user_scope") == "failure-witness", answer
+                expected = {
+                    "status": "error", "error": "navigation_failed", "reason": reason, "requested": url,
+                    "landed": "chrome-error://chromewebdata/", "url": failed_url or url, "net_error": net_error,
+                }
+                if http_status is not None:
+                    expected["http_status"] = http_status
+                assert answer == expected
+
+            # It loaded, and the address its script moved to fails while it is being read.
+            late = browse("https://site.internal:18443/script-moved-slow", wait_for="#never")
+            assert (late["error"], late["reason"]) == ("navigation_failed", "unknown"), late
+
+            # A frame that cannot load is not the page's failure, and the site works.
+            framed = browse("https://site.internal:18443/frame")
+            assert (framed["status"], framed["text"]) == ("ok", "Page behind a frame"), framed
+
+            logs = _docker("logs", container)
+            log = logs.stdout + logs.stderr
+        finally:
+            servers.kill()
+            servers.wait(10)
+    for line in ("CONNECT gone.internal:443: dns_failure", "GET gone.internal:80: dns_failure",
+                 "CONNECT refused.internal:18090: connection_refused",
+                 "CONNECT slow.internal:18091: connect_timeout"):
+        assert f"egress_proxy failed {line}" in log, log[-3000:]
+    assert not [line for line in log.splitlines() if "egress_proxy" in line and "hunter2" in line]
+    # None of these is worth waiting out twice.
+    assert "Navigation failed on attempt 1" in log
+    assert "Navigation failed on attempt 2" not in log
 
 
 @pytest.fixture(scope="module")
@@ -776,9 +846,11 @@ def test_the_browser_service_starts_on_the_layer(browser_chrome_layer, tmp_path)
         assert decimal["url"].startswith("http://127.0.0.1:9224/"), decimal
 
         # Chrome keeps a refused CONNECT's response to itself, so on https the
-        # API cannot tell this from a host that is down; skill.md says so.
+        # API asks the proxy why (#1440).
         tunnelled = browse("https://localhost:9224/live")
-        assert tunnelled["error"] == "navigation_mismatch", tunnelled
+        assert tunnelled["error"] == "navigation_failed", tunnelled
+        assert tunnelled["reason"] == "private_address_refused", tunnelled
+        assert "127.0.0.1" not in json.dumps(tunnelled), tunnelled
 
         # The closure test's forged header (#884), from a second container on
         # the service's own network: a peer, as the audit described.

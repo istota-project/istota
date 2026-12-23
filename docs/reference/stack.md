@@ -241,6 +241,19 @@ Setting `BROWSER_MAX_INSTANCES=1` reduces process memory, keeps separate profile
 
 Public addresses only. Every connection goes through a proxy in the container that refuses a private, loopback or link-local address, for redirects, subresources and WebSockets too. A second check on the machine, a firewall, drops the browser's traffic to every private range.
 
+When a page cannot be loaded, the answer is `navigation_failed` with a `reason`:
+
+| `reason` | Meaning |
+|---|---|
+| `dns_failure` | The name did not resolve |
+| `connect_timeout`, `connection_refused`, `unreachable` | No connection to the host. A site that drops this server's traffic looks the same as one that is down |
+| `private_address_refused` | An https address on a private network that no grant opens. Over plain http the error itself is `private_address_refused` |
+| `http_error` | The site answered `http_status` with no page. A 407 comes from the site: the proxy never sends one |
+| `ERR_...` | Chrome's own code for anything else |
+| `unknown` | Chrome gave no code, or the page loaded and then moved itself to an address that did not |
+
+The container's log has a line for each connection the proxy could not make: `egress_proxy failed CONNECT host:port: cause`.
+
 `[private_hosts]` with `"browser"` in a host's list opens that host in both. The machine resolves each granted name when the stack starts and every five minutes after, and opens the addresses it gets. A name that does not resolve opens nothing and logs a warning in the journal of `istota-browser-grants.service`. A granted name still cannot reach:
 
 - the browser container's own loopback, where its API and debugging ports are

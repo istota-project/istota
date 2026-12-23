@@ -1275,8 +1275,10 @@ class TestChallengePressesAreCounted:
             page.inner_text.side_effect = RuntimeError("Target crashed")
 
         monkeypatch.setattr(api.xdotool, "wait_for_challenges", die)
-        post(api, "/render", url="https://two.example/")
+        answer = post(api, "/render", url="https://two.example/")
         assert self._presses(api) == before
+        if state == "error page":
+            assert (answer.status_code, answer.json["error"]) == (502, "navigation_failed")
 
     def test_the_sites_kept_are_bounded_and_named_nowhere(self, api, visit, caplog):
         caplog.set_level("DEBUG")

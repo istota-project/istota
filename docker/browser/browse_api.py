@@ -879,6 +879,24 @@ class NavigationMismatch(RuntimeError):
         self.landed = landed
 
 
+class NavigationFailed(RuntimeError):
+    """Chrome could not load the page, so there is no document to compare.
+
+    ``reason`` is a cause from egress_proxy.CAUSES, ``http_error`` (with
+    ``http_status``), Chrome's own ``ERR_*`` code, or ``unknown``. ``url`` is
+    the address that failed, which after a redirect is not the requested one.
+    """
+
+    def __init__(self, requested, landed, url, reason, net_error=None, http_status=None):
+        super().__init__("navigation_failed")
+        self.requested = requested
+        self.landed = landed
+        self.url = url
+        self.reason = reason
+        self.net_error = net_error
+        self.http_status = http_status
+
+
 class PrivateAddressRefused(RuntimeError):
     def __init__(self, url):
         super().__init__("private_address_refused")
@@ -932,7 +950,7 @@ def _differs_only_by_case(requested, landed):
     never sees the typed spelling. Case can name a different document, so this
     is grounds for asking again, never for accepting what landed.
     """
-    if requested == landed or len(requested) == 1 or len(landed) == 1:
+    if len(requested) == 1 or len(landed) == 1 or requested[1:] == landed[1:]:
         return False
     return [str(part).lower() for part in requested[1:]] == [str(part).lower() for part in landed[1:]]
 
@@ -957,11 +975,74 @@ def _navigation_error_response(error, secrets=(), mask_secrets=False):
             "status": "error", "error": "navigation_mismatch",
             "requested": error.requested, "landed": error.landed,
         }, secrets, mask_secrets)), 502
+    if isinstance(error, NavigationFailed):
+        # Addresses only: masking would take an ERR_ code with a digit for a secret.
+        answer = _scrub_extracted({
+            "requested": error.requested, "landed": error.landed, "url": error.url,
+        }, secrets, mask_secrets)
+        answer.update(status="error", error="navigation_failed", reason=error.reason)
+        if error.net_error is not None:
+            answer["net_error"] = error.net_error
+        if error.http_status is not None:
+            answer["http_status"] = error.http_status
+        return jsonify(answer), 502
     if isinstance(error, PrivateAddressRefused):
         return jsonify(_scrub_extracted({
             "status": "error", "error": "private_address_refused", "url": error.url,
         }, secrets, mask_secrets)), 403
     return jsonify(_scrub_extracted({"status": "error", "error": str(error)}, secrets, mask_secrets)), 500
+
+
+def _is_error_page(url):
+    """Chrome's own page for a document it could not load."""
+    return urlsplit(url).scheme == "chrome-error"
+
+
+def _net_error(failure):
+    match = re.fullmatch(r"(?:net::)?(ERR_[A-Z0-9_]+)", failure or "")
+    return match.group(1) if match else None
+
+
+def _connect_cause(url, since):
+    """What egress_proxy recorded for a url's host, in this Chrome, since then."""
+    parts = _document_url(url)
+    if len(parts) == 1:
+        return None
+    port = parts[2] or (443 if parts[0] == "https" else 80)
+    return egress_proxy.failure_cause(_request_instance().slot, parts[1], port, since)
+
+
+# What Chrome calls a connection it could not get through a proxy. The timeouts
+# are its own, for a tunnel the proxy is still trying addresses for.
+CONNECT_CODES = (None, "ERR_TUNNEL_CONNECTION_FAILED", "ERR_TIMED_OUT", "ERR_CONNECTION_TIMED_OUT")
+
+
+def _load_failure(requested, landed, nav, since):
+    """The NavigationFailed for an error page, from the tab's last navigation request."""
+    url, code, status = nav["url"] or requested, nav["error"], nav["status"]
+    cause = None
+    # On plain http the proxy's empty 502 looks like the site's.
+    if code in CONNECT_CODES or (status == 502 and urlsplit(url).scheme == "http"):
+        cause = _connect_cause(url, since)
+    if cause:
+        return NavigationFailed(requested, landed, url, cause, code)
+    if code == "ERR_UNEXPECTED_PROXY_AUTH":
+        # A 407 from a site on https. The proxy never sends one.
+        status = 407
+    if status is not None and status >= 400:
+        return NavigationFailed(requested, landed, url, "http_error", code, status)
+    return NavigationFailed(requested, landed, url, code or "unknown", code)
+
+
+def _a_repeat_can_help(failed):
+    """Not for a host that could not be reached: the wait would only be paid twice."""
+    return failed.reason not in egress_proxy.CAUSES and failed.http_status != 407
+
+
+def _refuse_late_error_page(page, requested):
+    """The document loaded and then moved, by script, to an address that did not."""
+    if _is_error_page(page.url):
+        raise NavigationFailed(requested, page.url, requested, "unknown")
 
 
 def _is_proxy_refusal(response):
@@ -988,7 +1069,9 @@ def _navigate_and_wait(page, url, timeout_ms=30000):
     4. Passive wait for page to settle
     5. Require a committed navigation; retry a mismatch once, outside the
        omnibox when it landed on another spelling of the requested address.
-       A document the egress proxy refused raises PrivateAddressRefused, unretried
+       A document the egress proxy refused raises PrivateAddressRefused, unretried.
+       Chrome's error page raises NavigationFailed, after the same one retry
+       unless a retry cannot change why (`_a_repeat_can_help`)
 
     Returns the challenge phrase still showing when step 3 ran out of time,
     and None when the page is clear. Every caller has to branch on it: the
@@ -1000,7 +1083,8 @@ def _navigate_and_wait(page, url, timeout_ms=30000):
     chrome.connect_cdp(_request_instance())
 
     requested = _document_url(url)
-    landed = None
+    landed = failed = None
+    since = time.monotonic()
     for attempt in range(2):
         # A pending event from a previous attempt must not prove this one.
         page.wait_for_timeout(1)
@@ -1013,11 +1097,19 @@ def _navigate_and_wait(page, url, timeout_ms=30000):
         committed = set()
         arrivals = []
         refused = set()
+        # Where the last attempt went, which an error page's own address hides.
+        went_to = failed.url if failed else landed
+        failed = None
+        # The main frame's latest navigation request: one it replaced, or an
+        # iframe's, says nothing about the page.
+        nav = {"request": None, "url": None, "error": None, "status": None}
+        shown = None  # `nav` as the error page committed: Chrome soon reloads that page by itself
         deadline = time.monotonic() + timeout_ms / 1000
 
         def on_request(req):
             if not req.is_navigation_request() or req.frame != page.main_frame:
                 return
+            nav.update(request=req, url=req.url, error=None, status=None)
             previous = req.redirected_from
             if previous is not None and _document_url(previous.url) in targets:
                 targets.add(_document_url(req.url))
@@ -1028,23 +1120,34 @@ def _navigate_and_wait(page, url, timeout_ms=30000):
                 return
             if _is_proxy_refusal(response):
                 refused.add(_document_url(response.url))
+            if req == nav["request"]:
+                nav["status"] = response.status
+
+        def on_failed(req):
+            for seen in (nav, shown):
+                if seen is not None and req == seen["request"]:
+                    seen["error"] = _net_error(req.failure)
 
         def on_commit(frame):
+            nonlocal shown
             if frame != page.main_frame:
                 return
             address = _document_url(frame.url)
+            if _is_error_page(frame.url):
+                shown = dict(nav)
             arrivals.append(address)
             # Once the requested document commits, later main-frame commits
             # can be client-side redirects. An iframe cannot vouch for one.
-            if address in targets or committed:
+            if not _is_error_page(frame.url) and (address in targets or committed):
                 committed.add(address)
 
         page.on("request", on_request)
         page.on("response", on_response)
+        page.on("requestfailed", on_failed)
         page.on("framenavigated", on_commit)
         try:
             page.bring_to_front()
-            if landed is not None and _differs_only_by_case(requested, _document_url(landed)):
+            if went_to is not None and _differs_only_by_case(requested, _document_url(went_to)):
                 _navigate_verbatim(page, url, timeout_ms)
             else:
                 xdotool.navigate(url, timeout_s=timeout_ms // 1000, display=_request_instance().display)
@@ -1064,16 +1167,35 @@ def _navigate_and_wait(page, url, timeout_ms=30000):
                 raise PrivateAddressRefused(landed)
             if _document_url(landed) in committed:
                 return None
+            if _is_error_page(landed):
+                failed = _load_failure(url, landed, shown or nav, since)
+            elif not arrivals:
+                # Still connecting at the deadline, with the tab where it was.
+                failed = _load_failure(url, landed, nav, since)
+                if failed.reason not in egress_proxy.CAUSES:
+                    failed = None
+            if failed is None:
+                log.warning(
+                    "Navigation mismatch on attempt %d: requested=%s landed=%s",
+                    attempt + 1, url, landed,
+                )
+                continue
             log.warning(
-                "Navigation mismatch on attempt %d: requested=%s landed=%s",
-                attempt + 1, url, landed,
+                "Navigation failed on attempt %d: requested=%s reason=%s net_error=%s",
+                attempt + 1, url, failed.reason, failed.net_error,
             )
+            # The omnibox can go to a remembered address instead of the one typed,
+            # and then the repeat asks for another page.
+            asked_for = committed or _document_url(failed.url) in targets
+            if asked_for and not _a_repeat_can_help(failed):
+                raise failed
         finally:
             page.remove_listener("request", on_request)
             page.remove_listener("response", on_response)
+            page.remove_listener("requestfailed", on_failed)
             page.remove_listener("framenavigated", on_commit)
 
-    raise NavigationMismatch(url, landed)
+    raise failed or NavigationMismatch(url, landed)
 
 
 def _captcha_response(session_id, challenge=None, **extra):
@@ -1259,7 +1381,7 @@ def _solve_challenge(session_id, page, requested_url=None):
     `recently_pressed`, `no_time`, `capture_failed`, `press_failed`,
     `still_challenged` (pressed, and it stayed) or `widget_solved_page_blocked`
     (nothing to press, and the page is still a challenge). Raises only
-    NavigationMismatch.
+    NavigationMismatch and NavigationFailed.
     """
     started = getattr(request, "_start_time", None)
     if started is not None and time.time() - started > CHALLENGE_SOLVE_BUDGET_S:
@@ -1332,6 +1454,9 @@ def _solve_challenge(session_id, page, requested_url=None):
     if did_press:
         _press_ended(page, cleared=True)
     if requested_url and not _same_site(requested_url, page.url):
+        if _is_error_page(page.url):
+            # The reload behind the challenge failed, with nothing listening for why.
+            raise NavigationFailed(requested_url, page.url, requested_url, "unknown")
         raise NavigationMismatch(requested_url, page.url)
     # scripts/bump-chrome.sh accepts a Chrome on the pressed form of this line.
     log.info("Challenge solve on %s: cleared %s", session_id,
@@ -1570,6 +1695,8 @@ def browse():
             if solved != CHALLENGE_CLEARED:
                 return _captcha_response(session_id, challenge_press=solved)
 
+        if url:
+            _refuse_late_error_page(page, url)
         status_code = 200
         pdf = _read_pdf(page, data, session_id)
         if pdf is not None and pdf[1] is None:
@@ -1598,7 +1725,8 @@ def browse():
         return jsonify(result) if status_code == 200 else (jsonify(result), status_code)
 
     except Exception as e:
-        if created_new and not keep_session:
+        if created_new:
+            # Kept or not: the answer names no session, so nobody could use it.
             _close_session(session_id)
         return _navigation_error_response(e, _credential_values, mask_secrets=data.get("mask_secrets", False))
 
@@ -1716,7 +1844,7 @@ def screenshot():
                 browsing.simulate_human_behavior(page, display=_request_instance().display)
         except Exception as e:
             _close_session(session_id)
-            return _navigation_error_response(e)
+            return _navigation_error_response(e, _credential_values, mask_secrets=data.get("mask_secrets", False))
     else:
         return jsonify({"error": "url or session_id is required"}), 400
 
@@ -2151,9 +2279,10 @@ def extract():
                 if not challenge:
                     browsing.wait_for_datadome(page)
                 browsing.simulate_human_behavior(page, display=_request_instance().display)
+                _refuse_late_error_page(page, url)
         except Exception as e:
             _close_session(session_id)
-            return _navigation_error_response(e)
+            return _navigation_error_response(e, _credential_values, mask_secrets=data.get("mask_secrets", False))
     else:
         return jsonify({"error": "url or session_id is required"}), 400
 
@@ -2374,6 +2503,8 @@ def render_page():
                 if solved != CHALLENGE_CLEARED:
                     return _captcha_response(session_id, challenge_press=solved)
 
+        if url:
+            _refuse_late_error_page(page, url)
         status_code = 200
         pdf = _read_pdf(page, data, session_id)
         if pdf is not None and pdf[1] is None:
@@ -2410,7 +2541,8 @@ def render_page():
         return jsonify(result) if status_code == 200 else (jsonify(result), status_code)
 
     except Exception as e:
-        if created_new and not keep_session:
+        if created_new:
+            # Kept or not: the answer names no session, so nobody could use it.
             _close_session(session_id)
         return _navigation_error_response(e, _credential_values, mask_secrets=data.get("mask_secrets", False))
 
