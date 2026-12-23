@@ -120,22 +120,6 @@ RUN find /usr/local/lib/python3.12/site-packages/patchright -name 'crPage.js' \
     find /usr/local/lib/python3.12/site-packages/patchright -name 'crPage.js' \
     -exec sed -i "s/__playwright_utility_world__/__chrome_utility_world__/g" {} +
 
-# Copy stealth extension source files
-COPY stealth-extension/manifest.json stealth-extension/stealth.js \
-     stealth-extension/autoconsent-prefix.js stealth-extension/autoconsent-suffix.js \
-     /app/stealth-extension/
-
-# Download autoconsent bundle and build the extension's autoconsent.js
-RUN curl -fsSL -o /tmp/autoconsent-bundle.js \
-    "https://cdn.jsdelivr.net/npm/@duckduckgo/autoconsent@14.28.0/dist/autoconsent.playwright.js" && \
-    cat /app/stealth-extension/autoconsent-prefix.js \
-        /tmp/autoconsent-bundle.js \
-        /app/stealth-extension/autoconsent-suffix.js \
-        > /app/stealth-extension/autoconsent.js && \
-    rm /tmp/autoconsent-bundle.js \
-       /app/stealth-extension/autoconsent-prefix.js \
-       /app/stealth-extension/autoconsent-suffix.js
-
 COPY browse_api.py browser_server.py chrome.py pool.py browsing.py render.py text_budget.py visual.py xdotool.py ./
 COPY document_render.py pdf_text.py pdf_child.py egress_proxy.py ./
 # WebRTC's UDP skips a proxy. Chrome ignores --force-webrtc-ip-handling-policy

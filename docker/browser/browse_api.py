@@ -1,8 +1,8 @@
 """Browser automation API — Flask endpoints.
 
-Chrome is launched directly (no Patchright ownership) with a stealth
-extension for script injection. Patchright connects via CDP only for
-content extraction, disconnecting before navigation so Cloudflare
+Chrome is launched directly (no Patchright ownership), with no scripts
+injected into pages. Patchright connects via CDP only for content
+extraction, disconnecting before navigation so Cloudflare
 cannot detect an attached debugger.
 """
 
