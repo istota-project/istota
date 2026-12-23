@@ -978,6 +978,9 @@ def reindex_skill_overlays(
             raw, refusal, _size = read_overlay_bytes(
                 path, max_bytes=OVERLAY_MAX_BYTES, dir_fd=dir_fd
             )
+            if refusal == OVERLAY_UNREADABLE:
+                live.add(str(path))  # as above: it read a moment ago
+                continue
             if refusal is not None or not raw:
                 continue
             try:

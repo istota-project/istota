@@ -657,7 +657,8 @@ def reindex_moved_workspace(conn: sqlite3.Connection, config, old_root: str) -> 
     reindexed (`lookback_days=0`). Refuses an `old_root` that is, or contains,
     the configured workspace, since that delete would take the workspace's rows,
     and a workspace mount that is not there, since nothing would replace them
-    (#1428). `files_skipped` is the reason a mount that went away later gave.
+    (#1428). `files_skipped` is the reason a mount that went away later gave,
+    or the error reading it raised (#1429).
     """
     from istota.memory.search import reindex_all
     from istota.memory.sleep_cycle import reindex_playbook_files
@@ -680,16 +681,20 @@ def reindex_moved_workspace(conn: sqlite3.Connection, config, old_root: str) -> 
     ]
     stats["removed"] = forget_root(conn, old_root, [*config.users, *channels])
     conn.commit()
-    for user_id in config.users:
-        result = reindex_all(conn, config, user_id, lookback_days=0)
-        stats["files_skipped"] = result.get("files_skipped")
-        if stats["files_skipped"]:
-            break
-        stats["users"] += 1
-        stats["chunks"] += result.get("chunks", 0)
-        # `reindex_all` does not cover playbooks, which the forget above took
-        # out of recall until each is derived again.
-        stats["playbook_chunks"] += reindex_playbook_files(config, conn, user_id)
+    try:
+        for user_id in config.users:
+            result = reindex_all(conn, config, user_id, lookback_days=0)
+            stats["files_skipped"] = result.get("files_skipped")
+            if stats["files_skipped"]:
+                break
+            stats["users"] += 1
+            stats["chunks"] += result.get("chunks", 0)
+            # `reindex_all` does not cover playbooks, which the forget above took
+            # out of recall until each is derived again.
+            stats["playbook_chunks"] += reindex_playbook_files(config, conn, user_id)
+    except OSError as exc:
+        # A mount whose process died keeps its mountpoint, and calls on it raise.
+        stats["files_skipped"] = f"the workspace could not be read: {exc}"
     # `reindex_all` asks before it reads a user's files, not after.
     stats["files_skipped"] = stats["files_skipped"] or workspace_mount_problem(config)
     return stats

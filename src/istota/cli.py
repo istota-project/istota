@@ -4470,7 +4470,7 @@ def cmd_workspace_reindex(args) -> int:
         print(
             f"istota workspace reindex: ERROR: {stats['files_skipped']}. Rows under "
             f"{args.forget_root} are gone and some files are not indexed. Run it again once "
-            "the workspace is mounted.",
+            "the workspace can be read.",
             file=sys.stderr,
         )
         return wl.EXIT_IO
