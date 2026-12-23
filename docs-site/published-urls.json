@@ -421,7 +421,8 @@
     "jobs-that-answer-connected-account-mail",
     "paths-left-open-on-purpose",
     "residuals",
-    "verify-a-change"
+    "verify-a-change",
+    "stored-credentials"
   ],
   "/development/internals/email/": [
     "the-poll",
@@ -1258,7 +1259,8 @@
     "when-an-approval-ends",
     "take-access-back",
     "check-that-it-works",
-    "related"
+    "related",
+    "let-it-use-a-stored-credential"
   ],
   "/how-to/automate/give-istota-an-assignment/": [
     "agree-on-a-charter",

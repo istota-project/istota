@@ -239,7 +239,7 @@ Runs every `briefing_check_interval`:
 - Expire wallet purchases and recovery-code fills whose approval window has passed
 - Cancel confirmations older than `confirmation_timeout_minutes` (120) and tell the user
 - [Recover tasks whose worker died](tasks.md#recovering-tasks-whose-worker-died)
-- Log a warning for tasks pending longer than `stale_pending_warn_minutes` (30)
+- Log a warning for tasks pending longer than `stale_pending_warn_minutes` (30). This and the next step count from when the task could last run, [not from its creation](tasks.md#recovering-tasks-whose-worker-died)
 - Fail tasks pending longer than `stale_pending_fail_hours` (2), except those scheduled for later, and tell the user unless the task was automated
 - Delete completed tasks older than `task_retention_days` (7), location map cards no answer carries, and group briefing runs past `[briefings] archive_retention_days`
 - Prune `task_usage` / `task_usage_models` rows older than `usage_retention_days` (180). This is longer than for tasks, so that the spending history outlives them

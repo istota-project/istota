@@ -151,7 +151,7 @@ A retry waits 1 minute, then 4 minutes, then 16, and so on: each wait is four ti
 
 Transient API errors are retried inside the brain first, so they do not use up an attempt. See [Brain](brain.md#api-error-helpers).
 
-A shutdown is not a failure either. The stop signal reaches the whole process tree and can kill a model process while the daemon shuts down in good order. When a shutdown was requested and the error says that a signal ended the process, `db.release_task_for_restart` puts the task back to `pending`, with no attempt charged and no wait. Its deferred files are deleted.
+A shutdown is not a failure either. The stop signal reaches the whole process tree and can kill a model process while the daemon shuts down in good order. When a shutdown was requested and the error says that a signal ended the process, `db.release_task_for_restart` puts the task back to `pending`, with no attempt charged and no wait. The number of such releases has no limit. `fail_ancient_pending_tasks` counts from the last one, so it fails only a released task that no worker takes. The task's deferred files are deleted.
 
 `worker_pid` is cleared whenever a task leaves `running`. The cancel paths signal whatever pid the row has, and an old one could belong to another process by then.
 

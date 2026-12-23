@@ -177,6 +177,8 @@ An install that still has the older sidecar files next to `USER.md` (`USER.md.au
 
 `sleep_cycle.run_channel_memory_maintenance` does the room half on `[channel_sleep_cycle] memory_retention_days`, through `maintain_channel_memory` per room: the dated files under `Channels/<token>/memories/`, and the ephemeral chunks under `channel:<ref>` for every alias of the room. The same step re-indexes the room's `CHANNEL.md` (`_reindex_channel_durable`), skipping an incognito room, so a hand edit in a quiet room reaches the index within a day and a deleted file's rows go. It visits every room `channel_retention_tokens` names: each folder under `Channels/` (a link is not followed) and each `channel:` namespace with indexed rows, so an idle room and a room with turns but no memory folder are both reached.
 
+The same pass brings the index in line with the files. A dated file that is gone, a user's or a room's, loses its rows, and an edited one is indexed again. Every file step is skipped when the workspace mount is not there (`_memory_files_are_there`), so an unmounted workspace does not read as deleted files. Before the rooms, `forget_deleted_rooms` drops what deleted rooms left in the index, the members' copies included. A copy whose room row retention has already pruned cannot be recognised, and stays until the retention of the member it belongs to, which by default is unlimited.
+
 `cleanup_old_chunks()` formats its cutoff with `strftime('%Y-%m-%d %H:%M:%S')` so it matches SQLite's `datetime('now')` column default exactly. Python's `isoformat()` writes a `T` between date and time, which sorts after SQLite's space, and would delete up to a day of rows too many.
 
 ## Storage layout
