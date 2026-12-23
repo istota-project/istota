@@ -872,7 +872,8 @@ class MailService:
         canary only reads a verdict from a header stamped by an authserv-id it
         was told to trust, so a scenario that wants a verdict seen writes
         `Authentication-Results: mail; …` — and one that wants it ignored writes
-        any other id. `confirm_sender_match` is the shipped default, `off`; the
+        any other id. `confirm_sender_match` is written `off`, since setup and
+        `istota apply` would write `gate` or `verify` where it is left out; the
         profiles that exercise `verify` set it themselves.
         """
         return {

@@ -7735,12 +7735,19 @@ export function search(
 /** `configured` is the normal web app's answer: there is nothing to set up. */
 export type SetupPhase = 'locked' | 'open' | 'finishing' | 'configured';
 
+export interface SetupSenderCheck {
+  match: 'off' | 'gate' | 'verify';
+  authserv_id: string;
+}
+
 export interface SetupState {
   phase: SetupPhase;
   /** A re-run over a configured stack (`istota setup --web --force`). */
   rerun?: boolean;
   /** A re-run's username, sent only to the open session. */
   user_id?: string;
+  /** A re-run's rule for mail from the user's own address, when email was on. */
+  sender_check?: SetupSenderCheck;
   /** Plain HTTP on this machine (`--local`) rather than the TLS setup port. */
   local?: boolean;
   /** The `Host` the browser used, for the web address screen. */

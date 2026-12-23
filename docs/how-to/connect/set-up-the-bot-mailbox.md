@@ -24,7 +24,7 @@ The mailbox needs:
 
 ## Enter the mailbox
 
-During the first setup, give the same answers to setup's questions about email. It also asks for the mail server's authserv-id. **Enter it only after [the check below](#check-whose-mail-counts-as-yours)**, since setup then has Istota rely on that server's verdict. If you skip it, set `confirm_sender_match` to `gate` as below as soon as you can sign in. Then go on with [the next section](#check-that-it-signs-in).
+During the first setup, give the same answers to setup's questions about email. It also asks for the mail server's authserv-id. **Enter it only after [the check below](#check-whose-mail-counts-as-yours)**, since setup then has Istota rely on that server's verdict. If you leave it blank, setup sets `confirm_sender_match` to `gate`: each mail that claims to be from one of your addresses waits until you approve it. If you run setup again on an install that already reads mail, it leaves the setting as it is and says what it is. Then go on with [the next section](#check-that-it-signs-in).
 
 1. In Admin > Configuration, find the `[email]` section. Set these:
 
@@ -37,7 +37,7 @@ During the first setup, give the same answers to setup's questions about email. 
    | `bot_email` | The bot's address, without a plus part |
    | `confirm_sender_match` | `gate`, for now |
 
-   **Do not leave out the last one.** Without it, anyone who gets a mail through with your address in the From line can command the bot as you, from the moment it reads the mailbox. With `gate`, each mail from one of your addresses waits until you approve it. [Below](#check-whose-mail-counts-as-yours) you replace it with a check that lets your own mail through.
+   If you leave out the last one while you turn email on, `gate` is added, and the review says so. **On an install that already reads mail, set it yourself.** Without it, anyone who gets a mail through with your address in the From line can command the bot as you. With `gate`, each mail from one of your addresses waits until you approve it. [Below](#check-whose-mail-counts-as-yours) you replace it with a check that lets your own mail through.
 
 2. If outgoing mail has another user name or password, set `smtp_user` and `smtp_password` too.
 3. If a server does not use port 993 for IMAP or 587 for SMTP, set the port. On 993 and 465 the connection is encrypted from the start. On any other port it starts in the clear and is then upgraded (STARTTLS). If your server does it differently, set `imap_security` or `smtp_security` to `tls` or `starttls`.
@@ -94,9 +94,9 @@ From now on, mail in your name that did not pass is held, and you are asked. Two
 
 **Keep your own addresses out of the trusted senders**, and patterns that cover them, such as `*@example.com` when you write from there. Mail from a trusted address is not held, whether it passed or not.
 
-With `gate`, every mail you send to the bot waits for your approval. A held mail that nobody answers is dropped after two hours, though it stays in the mailbox.
+With `gate`, every mail you send to the bot waits for your approval. The question goes where your alerts go. If that reaches you nowhere, or only by mail, it comes to the first address in your account and says where to sign in. Answer it there under the bell, with Confirm or Discard. A mail cannot answer it while `authserv_id` is empty. A held mail that nobody answers is dropped after two hours, though it stays in the mailbox.
 
-The third value, `off`, is what applies when nothing is set. Istota then believes the From line. **That is safe only if your mail server refuses forged mail.** Before you use it, check all of these, and again whenever the mail setup changes:
+The third value, `off`, is also what applies when the setting is missing, as on an install that was set up before `gate` was added by itself. Istota then believes the From line. **That is safe only if your mail server refuses forged mail.** Before you use it, check all of these, and again whenever the mail setup changes:
 
 - The domain of every address in every account publishes a DMARC policy of `reject` or `quarantine`.
 - The bot's mail server enforces it.

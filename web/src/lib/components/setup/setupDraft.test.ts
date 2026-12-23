@@ -17,6 +17,7 @@ import {
   deriveUsername,
   isSetupStep,
   neighbourStep,
+  senderCheckAnswer,
   setupSteps,
   stepPosition,
 } from './setupDraft.svelte';
@@ -115,5 +116,23 @@ describe('the username suggested from an email', () => {
     ]) {
       expect(deriveUsername(email)).toMatch(pattern);
     }
+  });
+});
+
+describe('senderCheckAnswer', () => {
+  // The same table is `test_the_answer_table` in
+  // `tests/test_new_install_sender_match.py`, over the function that writes it.
+  it.each([
+    ['', undefined, 'gate'],
+    ['mx.example.com', undefined, 'verify'],
+    ['', { match: 'off', authserv_id: '' }, 'off'],
+    ['mx.example.com', { match: 'off', authserv_id: '' }, 'verify'],
+    ['mx.example.com', { match: 'off', authserv_id: 'mx.example.com' }, 'off'],
+    ['', { match: 'gate', authserv_id: '' }, 'gate'],
+    ['mx.example.com', { match: 'gate', authserv_id: 'mx.example.com' }, 'gate'],
+    ['', { match: 'verify', authserv_id: 'mx.example.com' }, 'gate'],
+    ['mx2.example.com', { match: 'verify', authserv_id: 'mx.example.com' }, 'verify'],
+  ] as const)('%s over %o is %s', (id, current, expected) => {
+    expect(senderCheckAnswer(id, current)).toBe(expected);
   });
 });

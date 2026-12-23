@@ -1,10 +1,10 @@
 <script lang="ts">
-  import type { SetupCheckResult } from '$lib/api';
+  import type { SetupCheckResult, SetupSenderCheck } from '$lib/api';
   import { Button, Field, Input, SecretField } from '@minot/ui';
   import ConnectionCard from './ConnectionCard.svelte';
   import SetupCheckResultLine from './SetupCheckResult.svelte';
   import SetupMore from './SetupMore.svelte';
-  import { runSetupCheck, type SetupDraftStore } from './setupDraft.svelte';
+  import { runSetupCheck, senderCheckAnswer, type SetupDraftStore } from './setupDraft.svelte';
 
   type Kind = 'email' | 'caldav';
 
@@ -12,11 +12,15 @@
     draft: SetupDraftStore;
     errors: Record<string, string>;
     botName: string;
+    /** A re-run: what the config does with mail from the user's own address. */
+    senderCheck?: SetupSenderCheck;
     /** Set when a test failed, so the page offers "Continue without testing". */
     offerSkip?: boolean;
   }
 
-  let { draft, errors, botName, offerSkip = $bindable(false) }: Props = $props();
+  let { draft, errors, botName, senderCheck, offerSkip = $bindable(false) }: Props = $props();
+
+  const ownMail = $derived(senderCheckAnswer(draft.text('authserv_id'), senderCheck));
 
   const SECRETS = new Set(['imap_password', 'caldav_password']);
 
@@ -157,10 +161,11 @@
     <div class="vstack" style:--vstack-gap="var(--space-2)">
       <p class="micro-label">Sender check (optional)</p>
       <p class="muted">
-        Mail from your own address is trusted on its From: line alone, unless {botName} can read your
-        mail server's own verdict on it. For that it needs the server's <em>authserv-id</em>: the
-        name your mail server writes at the start of the Authentication-Results header it adds to
-        every message it receives, before the first semicolon.
+        Anyone can write your address on a mail's From: line. {botName} can only tell which mail is yours
+        by reading your mail server's own verdict on it, and for that it needs the server's
+        <em>authserv-id</em>: the name your mail server writes at the start of the
+        Authentication-Results header it adds to every message it receives, before the first
+        semicolon.
       </p>
       <p class="muted">
         To find it, open the raw source of a message this mailbox received ("Show original" or "View
@@ -170,9 +175,21 @@
         <code>mx.google.com</code>.
       </p>
       <p class="muted">
-        With it, mail claiming your address that your server did not verify is held for you to
-        confirm. Leave it blank to trust the From: line; {botName} then logs the value it sees on the
-        first message that passes, and you can add it later.
+        {#if ownMail === 'verify'}
+          Mail from your own address that passes your server's check runs. Anything else waits for
+          your yes.
+        {:else if ownMail === 'gate' && draft.text('authserv_id').trim()}
+          Not changed by this setup: every mail that claims to be from you waits for your yes. To
+          run mail that passes your server's check, set confirm_sender_match to verify in Admin,
+          Configuration.
+        {:else if ownMail === 'gate'}
+          While this is blank, every mail that claims to be from you waits for your yes: you get a
+          question, and you answer it signed in here. Entering the name ends the questions for mail
+          that passes your server's check, and you can add it later.
+        {:else}
+          Not changed by this setup: mail from your own address is trusted on its From: line alone.
+          To have it wait for your yes, set confirm_sender_match to gate in Admin, Configuration.
+        {/if}
       </p>
       <Field label="Mail server's authserv-id" error={shown.authserv_id}>
         <Input

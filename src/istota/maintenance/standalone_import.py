@@ -435,6 +435,10 @@ def rewrite_config(old: dict, *, source: Source, hostname: str) -> ConfigRewrite
 
     for key, value in scrub(carried).items():
         doc[key] = _merge(doc.get(key), value) if isinstance(value, dict) else value
+    old_email = old.get("email")
+    if isinstance(old_email, dict) and old_email.get("enabled") is True and "confirm_sender_match" not in old_email:
+        # An install that runs without the key keeps its behaviour (#1412).
+        doc["email"].pop("confirm_sender_match", None)
     for uid, block in scrub(carried_users).items():
         doc["users"][uid] = _merge(doc["users"].get(uid, {}), block)
     left = sorted(key for key in old if key not in CARRIED and key not in LAYOUT_KEYS)

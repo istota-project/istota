@@ -367,7 +367,14 @@
     {:else if step === 'nextcloud'}
       <StepNextcloud bind:this={stepRef} {draft} {errors} {botName} {rerun} bind:offerSkip />
     {:else if step === 'connections'}
-      <StepConnections bind:this={stepRef} {draft} {errors} {botName} bind:offerSkip />
+      <StepConnections
+        bind:this={stepRef}
+        {draft}
+        {errors}
+        {botName}
+        senderCheck={setup?.sender_check}
+        bind:offerSkip
+      />
     {:else if step === 'features'}
       <StepFeatures
         {draft}
@@ -384,6 +391,7 @@
         models={setup?.defaults?.models}
         modules={setup?.modules_available}
         {rerun}
+        senderCheck={setup?.sender_check}
         onEdit={(target) => stepSel.push({ step: target })}
       />
     {/if}
