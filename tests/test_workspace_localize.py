@@ -7,6 +7,7 @@ not follow or copy (a symlink, a FIFO) rather than describing them.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -605,6 +606,43 @@ class TestReindexMovedWorkspace:
         monkeypatch.setattr(during, unmount_first)
         stats = wl.reindex_moved_workspace(conn, config, "/data/workspace")
         assert "is not mounted" in stats["files_skipped"]
+
+    @pytest.mark.parametrize("call", ["is_dir", "iterdir"])
+    def test_a_mount_that_dies_on_the_way_is_said(self, back, capsys, monkeypatch, call):
+        """Its mountpoint stays and every call on it raises (#1429)."""
+        from istota import cli
+
+        config, conn, _up = back
+        conn.commit()
+        channels = config.workspace_path / "Channels"
+        dead = {"mount": False}
+        real_forget, real_call = wl.forget_root, getattr(Path, call)
+
+        def forget_then_die(*args):
+            removed = real_forget(*args)
+            dead["mount"] = True
+            return removed
+
+        def call_on_the_mount(self, *args, **kwargs):
+            if dead["mount"] and self == channels:
+                raise OSError(errno.ENOTCONN, os.strerror(errno.ENOTCONN), str(self))
+            return real_call(self, *args, **kwargs)
+
+        monkeypatch.setattr(wl, "forget_root", forget_then_die)
+        monkeypatch.setattr(Path, call, call_on_the_mount)
+        monkeypatch.setattr(cli, "load_config", lambda *_: config)
+        args = SimpleNamespace(config=None, forget_root="/data/workspace")
+        assert cli.cmd_workspace_reindex(args) == wl.EXIT_IO
+        out = capsys.readouterr()
+        assert "could not be read" in out.err and "Run it again" in out.err
+        assert "is mounted" not in out.err  # the same words serve a local workspace
+        assert out.out == ""
+        assert ("alice", "/data/workspace/Users/alice/memories/a.md") not in _sources(conn)
+
+        monkeypatch.setattr(wl, "forget_root", real_forget)
+        dead["mount"] = False
+        assert cli.cmd_workspace_reindex(args) == 0
+        assert [s for _u, s in _sources(conn) if s.endswith("memories/2026-01-01.md")]
 
 
 # --- the CLI, through `istota.cli.main` -----------------------------------------------
