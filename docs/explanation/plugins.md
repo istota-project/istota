@@ -53,6 +53,7 @@ The Mac app has no way to add a plugin. A plugin has no compiled code. It cannot
 
 ## Read next
 
+- [Write your first skill plugin](../tutorials/first-plugin.md), a lesson
 - [How to install a plugin](../how-to/extend/install-a-plugin.md)
 - [How to write a plugin](../how-to/extend/write-a-plugin.md)
 - [Plugin packages](../reference/plugin-packages.md)

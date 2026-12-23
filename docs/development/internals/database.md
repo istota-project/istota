@@ -274,6 +274,7 @@ A poll updates an entry it has already seen, so a correction by the publisher ar
 | `visits` | Detected place visits |
 | `location_state` | Per-user location tracking state |
 | `dismissed_clusters` | Clusters the user chose not to save as places |
+| `deleted_ranges` | Time the user deleted from their history, kept so that nothing fills it again |
 | `schema_meta` | Schema version |
 
 ### Health (per-user health.db)

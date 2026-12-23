@@ -30,6 +30,14 @@ from istota.location.garmin_import import parse_ts
 STOP_CLUSTER_RADIUS_M = 250
 
 
+def _deleted_between(ranges: list[tuple[float, float]], before: str, after: str) -> bool:
+    """Whether the user deleted time between two points (#1399). A stay seen on
+    both sides is then two, or it would say where they were in between."""
+    return bool(ranges) and location_db.crosses_deleted_range(
+        ranges, parse_ts(before), parse_ts(after),
+    )
+
+
 def _location_place_stats(db_path: str | Path, place_id: int) -> dict | None:
     """Visit statistics for a place, derived from ping data.
 
@@ -70,9 +78,10 @@ def _location_place_stats(db_path: str | Path, place_id: int) -> dict | None:
         prev_ts = visit_start
         ping_count = 1
 
+        deleted = location_db.get_deleted_ranges(conn)
         for row in rows[1:]:
             ts = row["timestamp"]
-            elsewhere = conn.execute(
+            split = _deleted_between(deleted, prev_ts, ts) or conn.execute(
                 """
                 SELECT 1 FROM location_pings
                 WHERE place_id IS NOT ? AND place_id IS NOT NULL
@@ -81,7 +90,7 @@ def _location_place_stats(db_path: str | Path, place_id: int) -> dict | None:
                 """,
                 (place_id, prev_ts, ts),
             ).fetchone()
-            if elsewhere:
+            if split:
                 segments.append((visit_start, prev_ts, ping_count))
                 visit_start = ts
                 ping_count = 1
@@ -967,9 +976,10 @@ def location_day_summary(
             ).fetchone()
             if closing_row is not None:
                 closing_ping = dict(closing_row)
+        deleted = location_db.get_deleted_ranges(conn)
 
-    stops, transit_pings = _stops_around_activities(
-        native, segments, saved_places, closing_ping,
+    stops, transit_pings = _stops_around_deleted_time(
+        native, segments, saved_places, closing_ping, deleted,
     )
 
     for stop in stops:
@@ -1132,6 +1142,54 @@ def _duration_minutes(first_ts: str, last_ts: str) -> int | None:
         return None
 
 
+def _stops_around_deleted_time(
+    native: list[dict],
+    segments: list[dict],
+    saved_places: list[dict],
+    closing_ping: dict | None,
+    deleted: list[tuple[float, float]],
+) -> tuple[list[dict], int]:
+    """``_stops_around_activities`` for each stretch between deleted times.
+
+    Nothing after a deleted time closes a stop before it or is merged into it,
+    so no stop reaches into what the user deleted (#1399).
+    """
+    marks = [(parse_ts(p["timestamp"]), p) for p in native]
+    marks += [(parse_ts(s["first_ts"]), s) for s in segments]
+    if not marks:
+        return [], 0
+    last = max(
+        parse_ts(native[-1]["timestamp"]) if native else -math.inf,
+        parse_ts(segments[-1]["last_ts"]) if segments else -math.inf,
+    )
+    cuts = [until for since, until in deleted if since <= last]
+    if closing_ping is not None and location_db.crosses_deleted_range(
+        deleted, last, parse_ts(closing_ping["timestamp"]),
+    ):
+        closing_ping = None
+
+    stops: list[dict] = []
+    transit_pings = 0
+    lower = -math.inf
+    for upper in [*cuts, math.inf]:
+        inside = {id(item) for at, item in marks if lower <= at < upper}
+        lower = upper
+        if not inside:
+            continue
+        final = not any(at >= upper for at, _ in marks)
+        found, transit = _stops_around_activities(
+            [p for p in native if id(p) in inside],
+            [s for s in segments if id(s) in inside],
+            saved_places,
+            closing_ping if final else None,
+        )
+        if found and stops:
+            found[0]["_starts_apart"] = True
+        stops.extend(found)
+        transit_pings += transit
+    return stops, transit_pings
+
+
 def _stops_around_activities(
     native: list[dict],
     segments: list[dict],
@@ -1191,7 +1249,7 @@ def _stops_around_activities(
         stretch_stops, stretch_transit = filter_transit_clusters(clusters)
         transit_pings += stretch_transit
         if prev_seg is not None and stretch_stops:
-            stretch_stops[0]["_follows_activity"] = True
+            stretch_stops[0]["_starts_apart"] = True
         stops.extend(stretch_stops)
     return stops, transit_pings
 

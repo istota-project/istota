@@ -39,7 +39,7 @@ All of them start with `/istota`. Without a sign-in, they lead to the sign-in pa
 | `/feeds/settings` | Subscriptions, categories, import and export | Feeds |
 | `/location` | [Location](modules/location.md): today and your places | Location |
 | `/location/history` | Earlier days | Location |
-| `/location/settings` | Trackers and place detection | Location |
+| `/location/settings` | Trackers, place detection, deleting your history | Location |
 | `/money` | Leads to `/money/transactions` | Money |
 | `/money/transactions` | [Transactions](modules/money-transactions.md) | Money |
 | `/money/transactions/import` | Import a statement | Money |

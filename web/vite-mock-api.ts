@@ -4366,6 +4366,90 @@ const quickNotesHandler: MockHandler = ({ url, method, body }) => {
   return undefined;
 };
 
+/**
+ * `VITE_MOCK_LOCATION_HISTORY` picks the Location history card's state:
+ * `empty` has nothing stored, `fail-load` and `fail-delete` refuse that
+ * request, and `module-off` turns the Location module off, which leaves the
+ * card. Unset is five weeks of points with none between 8 and 12 days ago, so a
+ * custom range of the days 10 and 11 days ago matches nothing. A delete also empties the
+ * mock's map, until the server restarts.
+ */
+const MOCK_LOCATION_HISTORY = process.env.VITE_MOCK_LOCATION_HISTORY ?? '';
+
+/** Recorded times only, newest last: enough for the summary, a preview and a delete. */
+let mockHistoryTimes =
+  MOCK_LOCATION_HISTORY === 'empty'
+    ? []
+    : Array.from({ length: 4200 }, (_, i) => Date.now() - (4200 - i) * 12 * 60_000).filter(
+        (t) => t < Date.now() - 12 * 86_400_000 || t > Date.now() - 8 * 86_400_000,
+      );
+const mockDeletedHistory: [number, number][] =
+  MOCK_LOCATION_HISTORY === 'empty' ? [[-Infinity, Infinity]] : [];
+
+function mockHistoryKept(iso: string): boolean {
+  const t = Date.parse(iso);
+  return !mockDeletedHistory.some(([since, until]) => t >= since && t < until);
+}
+
+function mockPingsKept() {
+  const pings = mockPings.pings.filter((p) => mockHistoryKept(p.timestamp));
+  return { pings, count: pings.length };
+}
+const MOCK_HISTORY_ZONE = 'Europe/Berlin';
+const MOCK_HISTORY_SPANS: Record<string, number> = { hour: 1, day: 24, week: 168 };
+
+const locationHistoryHandler: MockHandler = ({ url, method, body }) => {
+  const path = url.split('?')[0];
+  const visits = (times: number[]) => Math.ceil(times.length / 40);
+  if (path === '/istota/api/location/history' && method === 'GET') {
+    if (MOCK_LOCATION_HISTORY === 'fail-load') return { __status: 500, detail: 'Mock failure' };
+    const [first, last] = [mockHistoryTimes[0], mockHistoryTimes.at(-1)];
+    return {
+      points: mockHistoryTimes.length,
+      first: first === undefined ? null : new Date(first).toISOString(),
+      last: last === undefined ? null : new Date(last).toISOString(),
+      visits: visits(mockHistoryTimes),
+      timezone: MOCK_HISTORY_ZONE,
+    };
+  }
+  if (!/^\/istota\/api\/location\/history\/(preview|delete)$/.test(path) || method !== 'POST') {
+    return undefined;
+  }
+  const req = (body ?? {}) as { range?: string; from?: string; to?: string; as_of?: string };
+  const now = req.as_of ? Date.parse(req.as_of) : Date.now();
+  let since = -Infinity;
+  let until = Infinity;
+  if (req.range === 'days') {
+    since = Date.parse(req.from ?? '');
+    until = Date.parse(req.to ?? '') + 24 * 3_600_000;
+    if (Number.isNaN(since) || Number.isNaN(until)) {
+      return { __status: 400, detail: 'from must be a date, YYYY-MM-DD' };
+    }
+    if (until - 24 * 3_600_000 > Date.now()) {
+      return { __status: 400, detail: 'The last day must not be in the future.' };
+    }
+  } else if (req.range !== 'all') {
+    const hours = MOCK_HISTORY_SPANS[req.range ?? ''];
+    if (!hours) return { __status: 400, detail: 'range must be hour, day, week, all or days' };
+    since = now - hours * 3_600_000;
+  }
+  const hit = mockHistoryTimes.filter((t) => t >= since && t < until);
+  const counts = { points: hit.length, visits: visits(hit) };
+  if (path.endsWith('/delete')) {
+    if (MOCK_LOCATION_HISTORY === 'fail-delete') return { __status: 500, detail: 'Mock failure' };
+    mockDeletedHistory.push([since, until]);
+    mockHistoryTimes = mockHistoryTimes.filter((t) => t < since || t >= until);
+    return counts;
+  }
+  return {
+    since: Number.isFinite(since) ? new Date(since).toISOString() : null,
+    until: Number.isFinite(until) ? new Date(until).toISOString() : null,
+    as_of: new Date(now).toISOString(),
+    timezone: MOCK_HISTORY_ZONE,
+    ...counts,
+  };
+};
+
 const locationDevicesHandler: MockHandler = ({ url, method, body }) => {
   const path = url.split('?')[0];
   if (!path.startsWith('/istota/api/location/devices')) return undefined;
@@ -4945,7 +5029,9 @@ function mockSettingsPlugins(): { plugins: unknown[]; services: unknown[] } {
 }
 
 // disabled_modules lives on the user profile and gates per-module status.
-const mockDisabledModules = new Set<string>();
+const mockDisabledModules = new Set<string>(
+  process.env.VITE_MOCK_LOCATION_HISTORY === 'module-off' ? ['location'] : [],
+);
 
 function mockModulesResponse() {
   return {
@@ -12975,6 +13061,7 @@ const handlers: MockHandler[] = [
     };
   },
   locationDevicesHandler,
+  locationHistoryHandler,
   deviceTokensHandler,
   mobilePairingsHandler,
   quickNotesHandler,
@@ -12998,7 +13085,12 @@ const handlers: MockHandler[] = [
     return undefined;
   },
 
-  ({ url }) => (url.startsWith('/istota/api/location/current') ? mockCurrent : undefined),
+  ({ url }) =>
+    url.startsWith('/istota/api/location/current')
+      ? mockHistoryKept(mockCurrent.last_ping.timestamp)
+        ? mockCurrent
+        : { last_ping: null, current_visit: null }
+      : undefined,
 
   // Place stats
   ({ url }) => {
@@ -13077,8 +13169,11 @@ const handlers: MockHandler[] = [
   },
 
   ({ url }) => (url.startsWith('/istota/api/location/discover-places') ? mockDiscover : undefined),
-  ({ url }) => (url.startsWith('/istota/api/location/pings') ? mockPings : undefined),
-  ({ url }) => (url.startsWith('/istota/api/location/day-summary') ? mockDay : undefined),
+  ({ url }) => (url.startsWith('/istota/api/location/pings') ? mockPingsKept() : undefined),
+  ({ url }) =>
+    url.startsWith('/istota/api/location/day-summary')
+      ? { ...mockDay, stops: mockDay.stops.filter((s) => mockHistoryKept(s.start_time)) }
+      : undefined,
   ({ url }) => (url.startsWith('/istota/api/money/ledgers') ? ledgers : undefined),
   ({ url }) => (url.startsWith('/istota/api/money/check') ? checkResp : undefined),
   ({ url }) => {

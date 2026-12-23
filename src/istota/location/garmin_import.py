@@ -779,10 +779,19 @@ def _report_elevation_join(act, details, pts: list[TrackPoint]) -> None:
 
 def _process_activity(adapter, act, conn, options, occupancy, *, write: bool):
     """Shared plan/import path. ``write`` gates eviction + insertion."""
+    from istota.location import db as location_db
+
     pts, span = _fetch_points(adapter, act, options)
     if not pts or span is None:
         return None
     t0, t1 = span
+    fetched = len(pts)
+    if write:
+        # Before the ranges are read, so a history delete cannot land between
+        # that read and the insert. The fetch above holds no lock.
+        conn.execute("BEGIN IMMEDIATE")
+    deleted = location_db.get_deleted_ranges(conn)
+    pts = [p for p in pts if not location_db.in_deleted_range(deleted, parse_ts(p.timestamp))]
     if write:
         evict_activity_imports(conn, t0, t1)
     native = load_native_points(conn, t0, t1, options.guard_band)
@@ -797,9 +806,10 @@ def _process_activity(adapter, act, conn, options, occupancy, *, write: bool):
         "type": activity_type_key(act),
         "start": span[0],
         "distance_m": act.get("distance"),
-        "fetched": len(pts),
+        "fetched": fetched,
         "inserted": len(kept),
         "shadowed": len(pts) - len(kept),
+        "in_deleted_time": fetched - len(pts),
         # Surfaced rather than logged so the import endpoint and the cron
         # script both answer "did elevation land" without debug logging.
         "no_altitude": sum(1 for p in kept if p.altitude is None),
