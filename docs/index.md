@@ -15,7 +15,7 @@ WhatsApp ─────────┤
 SMS ──────────────┤
 Email ────────────┤
 TASKS.md ─────────┼──> task queue ──> prompt ──> model
-CLI / REPL ───────┤                     │          ├──> skills and services
+CLI / REPL ───────┤                     │          ├──> skills, services
 Scheduled jobs ───┤                     │          ├──> records
 Briefings ────────┤                     │          └──> answer
 Assignments ──────┘                     └──> memory, files, room history
