@@ -36,7 +36,7 @@ Four of the lines are from the same shop, Puddlewick Grocer. A rule tells Istota
 2. Choose **Transactions** in the list at the side. The card **Rules** already has many rules that came with Istota.
 3. Choose **Add rule**. A form with the title **New transaction rule** opens.
 4. Under "When a transaction matches", in the row **Description**, leave **Contains** and write `puddlewick` beside it.
-5. Under "Then", in the field **Category**, type `groceries` and choose **Food › Groceries**.
+5. Under "Then", go to the field **Category**. It says "No category". Delete that text, type `groceries` and choose **Food › Groceries**.
 6. Choose **Save rule**.
 
 Your rule is at the top of the list. It reads "Description contains puddlewick", followed by "Food › Groceries".

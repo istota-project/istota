@@ -1,26 +1,22 @@
 # Build your first morning briefing
 
-We will build a briefing that arrives every morning at seven. It has two blocks: what is new in the sky, from a public feed, and our plans for the week, from a file. We have the first edition made today, so that we can read it at once.
+We will build a briefing that arrives every morning at seven. It has two blocks: the earthquakes of the day, from a public feed, and our plans for the week, from a file. We have the first edition made today, so that we can read it at once.
 
 You need a finished install with a working model, and your sign-in. No mail or calendar account is needed. Allow about half an hour, some of it waiting.
 
 ## Follow a feed
 
-A feed is a list of new posts that a website publishes for programs to read. We take NASA's Astronomy Picture of the Day.
+A feed is a list of new posts that a website publishes for programs to read. We take the one in which the US Geological Survey lists the earthquakes of the past day, all over the world.
 
 1. Choose **Feeds** in the menu bar, then the cog titled **Feed settings**.
 2. On the card **Subscriptions**, choose **+ Add subscription**.
-3. Fill in two fields, and leave the others as they are:
-
-   - **URL:** `https://apod.nasa.gov/apod.rss`
-   - **Title (optional):** `Picture of the day`
-
-4. Choose **Add**. "Picture of the day" is now in the list. It is not stored yet.
+3. For **URL**, write `https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.atom`. Leave the other fields as they are.
+4. Choose **Add**. The address is now in the list. It is not stored yet.
 5. Choose **Save changes** at the top of the page. A message says that the list was saved, with "1 added" in it.
 
-Istota fetches a new feed within about five minutes. Load the page again after that. The column **Last fetch** has a date and time for "Picture of the day".
+Istota fetches a new feed within about five minutes. Load the page again after that. The feed now has a name of its own, "USGS Magnitude 2.5+ Earthquakes, Past Day", and the column **Last fetch** has a date and time.
 
-Go back to **Feeds**, and choose **Picture of the day** in the list at the side. Its posts are there. Our first block has something to read.
+Go back to **Feeds**, and choose **USGS Magnitude 2.5+ Earthquakes, Past Day** in the list at the side. Each post is one earthquake. Our first block has something to read.
 
 ## Make a file for the second block
 
@@ -37,21 +33,21 @@ When it says that the file is there, we look for ourselves. Choose **Files** in 
 
 1. Choose **Briefings** in the menu bar, then the plus titled **New briefing**.
 2. Leave **Just me** chosen under "Who is it for?".
-3. For **Title**, write `Morning sky`.
+3. For **Title**, write `Good morning`.
 4. Leave **Schedule** at `0 7 * * *`. It means every day at 7:00 in your time zone.
 5. For **Delivery**, choose **Web**. The briefing then arrives in your chat.
 6. Choose **Create briefing**.
 
-The page of the new briefing opens. **Enabled** is off, so nothing runs yet. Under **Content** it says "No blocks yet."
+The page of the new briefing opens. If it says "No briefings yet", load it again. **Enabled** is off, so nothing runs yet. Under **Content** it says "No blocks yet."
 
 ## Add the feed block
 
 1. Under **Content**, choose **Add block**, then **News from feeds**. A form with the title **New block** opens.
-2. For **Title**, write `The sky today`.
-3. For **Feed or category**, choose **Feed: Picture of the day**.
+2. For **Title**, write `Earthquakes today`.
+3. For **Feed or category**, choose **Feed: USGS Magnitude 2.5+ Earthquakes, Past Day**.
 4. Choose **Save block**.
 
-"The sky today" is now the first block in the list.
+"Earthquakes today" is now the first block in the list.
 
 ## Add the notes block
 
@@ -60,7 +56,7 @@ The page of the new briefing opens. **Enabled** is off, so nothing runs yet. Und
 3. For **File path**, write `this-week.md`. After a moment, the line under the field begins with "Resolves to". Istota has found the file.
 4. Choose **Save block**.
 
-The list has two blocks, "The sky today" and "This week". Blocks are saved as you make them.
+The list has two blocks, "Earthquakes today" and "This week". Blocks are saved as you make them.
 
 ## Have the first edition made today
 
@@ -77,16 +73,16 @@ Now wait until the time has passed. The writing itself takes another minute or t
 
 Choose **Briefings** in the menu bar. If the page still says "No briefings yet", wait a minute and load it again.
 
-The edition is there, with the title "Morning sky" and today's date. Check two things:
+The edition is there, with the title "Good morning" and today's date. Check two things:
 
-- **The sky today** is about pictures or subjects from the feed.
+- **Earthquakes today** names places and magnitudes from the feed.
 - **This week** has the tomatoes, the library books and the bread.
 
 The words are the model's own and differ each day. The same edition is also in **Chat**, in the room **general**.
 
 ## Set the time for every morning
 
-1. Choose the cog titled **Briefing settings**, and open **Morning sky** if it is not open.
+1. Choose the cog titled **Briefing settings**, and open **Good morning** if it is not open.
 2. Write `0 7 * * *` in **Schedule**.
 3. Choose **Save changes**.
 

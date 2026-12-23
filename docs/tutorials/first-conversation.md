@@ -38,7 +38,7 @@ A new room starts with no earlier messages, so whatever Istota knows there comes
 2. Type `Kitchen` and press Enter. An empty room opens.
 3. Send this:
 
-   > Which five things do I need to bake a simple loaf of bread?
+   > List what I need to bake a simple loaf of bread.
 
 The answer is a list, and its items are numbered. We never asked for that in this room.
 
