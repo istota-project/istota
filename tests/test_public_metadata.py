@@ -11,8 +11,7 @@ def test_documentation_uses_the_public_description_and_license():
     site_config = (ROOT / "docs-site" / "docusaurus.config.ts").read_text()
 
     assert project["description"].lower() in docs_home.lower()
-    # Docusaurus calls it `tagline`; it is the same string mkdocs called
-    # `site_description`, and the property is that it tracks pyproject.
+    # The tagline tracks pyproject.
     assert f"tagline: '{project['description']}'" in site_config
     assert project["license"] == "EUPL-1.2"
     assert "European Union Public Licence 1.2" in docs_home

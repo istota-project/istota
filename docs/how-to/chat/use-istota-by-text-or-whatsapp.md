@@ -1,5 +1,5 @@
 ---
-sidebar_label: Use it by text or WhatsApp
+sidebar_label: Use Istota by text or WhatsApp
 ---
 
 # How to use Istota by text or WhatsApp

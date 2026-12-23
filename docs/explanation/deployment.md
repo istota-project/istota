@@ -4,7 +4,7 @@ sidebar_label: Where Istota runs
 
 # About where Istota runs
 
-Istota runs in one way only: as a set of containers on a Debian 13 machine that does nothing else. On a server, that is the server. On a Mac, it is a virtual machine that the Mac app or the command line makes. This page explains why the machine has to be its own, what a VM does and does not protect on a Mac, and how to choose between the options.
+Istota runs in one way only: as a set of containers on a Debian 13 machine that does nothing else. On a server, that is the server, rented or your own, or a virtual machine on it. On a Mac, it is a virtual machine that the Mac app or the command line makes. This page explains why the machine has to be its own, what a VM does and does not protect on a Mac, and how to choose between the options.
 
 ## Why the machine is dedicated
 
@@ -46,7 +46,9 @@ The command line needs Homebrew and Lima, and builds the images in the VM. It is
 
 ## With or without Nextcloud
 
-Istota does not need a Nextcloud. Without one, you chat in the web app, by mail or on a phone, and files are in the web UI, or on a Mac in Finder. With one, the bot becomes a user on it. It can answer in Talk, and its workspace can be in its Nextcloud files, so that people edit their files with the clients they already have.
+Istota does not need a Nextcloud. Without one, you chat in the web app, by mail or on a phone, and files are in the web UI, or on a Mac in Finder. The bot's calendars and its mailbox can be at another provider, over CalDAV, IMAP and SMTP.
+
+With one, the bot becomes an ordinary user on it and uses the same protocols as other clients. It can answer in Talk, and work with the calendars and contacts that people share with it. People can sign in with their Nextcloud account. The workspace can be in the bot's Nextcloud files, so that people edit their files with the clients they already have.
 
 The Nextcloud is always one you run yourself. Earlier releases ran one inside the stack, and no longer do.
 

@@ -1,3 +1,7 @@
+---
+sidebar_label: Task sandbox
+---
+
 # The task sandbox
 
 Every task's tools run in a [bubblewrap](https://github.com/containers/bubblewrap) sandbox of their own. This page lists what the sandbox shows, what it hides, what a task may ask for from outside it, and where it may connect. [About Istota's security](../explanation/security.md) says why, and what stays open.

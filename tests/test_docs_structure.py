@@ -28,10 +28,10 @@ ALLOWED_DIRECTORIES = {
     "tutorials", "how-to", "reference", "explanation", "development", "agents",
 }
 
-#: The pages there were before the restructure, by path under `docs/` without
-#: `.md`. Never edited: the digest holds it, so that a page written since cannot
-#: be added here to escape the rules.
-PAGES_BEFORE_THE_RESTRUCTURE = frozenset({
+#: The pages from before `docs/` was sorted by page type, by path without `.md`.
+#: `address_problems` needs them for good, since two of them can have sent the
+#: same section name to one page. Never edited: the digest holds it.
+OLD_PAGES = frozenset({
     "EXPERIMENTAL",
     "architecture/brain",
     "architecture/context",
@@ -115,106 +115,15 @@ PAGES_BEFORE_THE_RESTRUCTURE = frozenset({
     "reference/private-push-v2",
     "reference/skills-index",
 })
-PAGES_BEFORE_THE_RESTRUCTURE_DIGEST = (
+OLD_PAGES_DIGEST = (
     "b5190ea612cd94ab098426c1763fcfc2dc271428410455d8e6a6c97077c8b082"
 )
-
-#: The ones a stage has sorted, whether they moved or kept their path.
-SORTED = frozenset({
-    "development/adding-skills",
-    "development/secret-scanning",
-    "development/setup",
-    "development/testing",
-    "reference/environment-variables",
-    "features/memory",
-    "features/skills",
-    "plugins/installing",
-    "plugins/overview",
-    "plugins/security",
-    "plugins/writing",
-    "reference/skills-index",
-    "development/development-rules-user",
-    "features/contacts",
-    "features/google-workspace",
-    "features/money",
-    "features/nextcloud",
-    "features/servarr",
-    "features/sharing",
-    "features/wallet",
-    "features/wordpress",
-    "architecture/brain",
-    "architecture/context",
-    "architecture/database",
-    "architecture/egress",
-    "architecture/executor",
-    "architecture/memory",
-    "architecture/overview",
-    "features/assignments",
-    "features/briefings",
-    "features/heartbeat",
-    "features/scheduling",
-    "features/sms",
-    "features/talk",
-    "features/whatsapp",
-    "features/files",
-    "features/languages",
-    "features/notifications",
-    "features/search",
-    "features/web-chat",
-    "features/web-interface",
-    "architecture/rooms",
-    "architecture/scheduler",
-    "architecture/task-lifecycle",
-    "features/groups",
-    "features/relay",
-    "features/room-veto",
-    "features/shared-rooms",
-    "EXPERIMENTAL",
-    "configuration/credentials",
-    "configuration/declarative-settings",
-    "configuration/models",
-    "configuration/native-brain",
-    "configuration/overview",
-    "configuration/per-user",
-    "configuration/persona",
-    "configuration/reference",
-    "configuration/web-editor",
-    "deployment/ansible",
-    "deployment/migrating-from-bare-metal",
-    "deployment/migrating-group-briefings",
-    "deployment/moving-the-bundled-nextcloud",
-    "deployment/moving-to-a-local-workspace",
-    "deployment/running-the-stack",
-    "deployment/security",
-    "features/email",
-    "features/feeds",
-    "features/health",
-    "features/location",
-    "features/usage",
-    "getting-started/local-install",
-    "getting-started/mac-app",
-    "getting-started/post-install",
-    "getting-started/quickstart-server",
-    "reference/cli",
-    "reference/commands",
-    "reference/doctor-checks",
-    "reference/encryption",
-    "reference/mobile-pairing-v1",
-    "reference/private-push-v1",
-    "reference/private-push-v2",
-})
-
-#: A page here may sit outside the layout and is not held to the title and
-#: issue-number rules. When it is empty, it and `SORTED` go; `address_problems`
-#: needs the list of old pages for good.
-NOT_YET_MOVED = PAGES_BEFORE_THE_RESTRUCTURE - SORTED
 
 #: Tracked files whose `docs/….md` paths are not pages of this tree.
 PATH_REFERENCE_EXEMPT = (
     "CHANGELOG.md",                 # history
     "tests/fixtures/bare_metal/",   # a copy of an old install's config
     "tests/test_move_modules.py",   # invented paths
-    "tests/test_docs_lost_tokens.py",  # invented paths
     "web/vite-mock-api.ts",         # an invented path in a mock task's trace
 )
 
@@ -279,29 +188,24 @@ def published_urls(root: Path) -> dict[str, list[str]]:
 # -- the rules ----------------------------------------------------------------
 
 
-def page_list_problems(old: frozenset[str], old_digest: str, done: frozenset[str]) -> list[str]:
-    problems = [f"{page}: in SORTED but not a page from before the restructure" for page in sorted(done - old)]
-    if hashlib.sha256("\n".join(sorted(old)).encode()).hexdigest() != old_digest:
-        problems.append("PAGES_BEFORE_THE_RESTRUCTURE was changed; a new page follows the layout instead")
-    return problems
+def old_page_list_problems(old: frozenset[str], digest: str) -> list[str]:
+    if hashlib.sha256("\n".join(sorted(old)).encode()).hexdigest() != digest:
+        return ["OLD_PAGES was changed; restore it from git"]
+    return []
 
 
-def layout_problems(root: Path, not_yet_moved: frozenset[str]) -> list[str]:
+def layout_problems(root: Path) -> list[str]:
     problems = []
-    current = pages(root)
-    for page in sorted(current - not_yet_moved):
+    for page in sorted(pages(root)):
         top, slash, _ = page.partition("/")
         if page != "index" and not (slash and top in ALLOWED_DIRECTORIES):
             problems.append(f"{page}: outside the page-type directories")
-    for page in sorted(not_yet_moved):
-        if page not in current:
-            problems.append(f"{page}: not in SORTED, but gone")
     return problems
 
 
-def title_problems(root: Path, not_yet_moved: frozenset[str]) -> list[str]:
+def title_problems(root: Path) -> list[str]:
     problems = []
-    for page in sorted(pages(root) - not_yet_moved):
+    for page in sorted(pages(root)):
         front, body = front_matter_and_body(read_page(root, page))
         heading = re.search(r"^# (.+)$", body, re.MULTILINE)
         title = heading[1] if heading else ""
@@ -325,10 +229,10 @@ def issue_references(text: str) -> list[str]:
     return found + re.findall(r"(?<![\w&/])#\d{3,4}(?![\w-])", prose)
 
 
-def issue_reference_problems(root: Path, not_yet_moved: frozenset[str]) -> list[str]:
+def issue_reference_problems(root: Path) -> list[str]:
     return [
         f"{page}: names {reference}"
-        for page in sorted(pages(root) - not_yet_moved)
+        for page in sorted(pages(root))
         if not page.startswith("development/")
         for reference in issue_references(read_page(root, page))
     ]
@@ -371,10 +275,10 @@ def address_problems(root: Path) -> list[str]:
     # tell which of two old pages a reader came from. That is harmless only when
     # both entries send the section to one place.
     anchors = {without_slash(entry["from"]): entry.get("anchors", {}) for entry in moved}
-    # A page made since the restructure began does not count while it stays put: it
-    # usually got its headings from the page that moved to it. So nothing reports an
-    # old page sent to a newer one that has a different section of the same name.
-    old_urls = {page_url(page) for page in PAGES_BEFORE_THE_RESTRUCTURE}
+    # A page that is not in OLD_PAGES does not count while it stays put: it usually
+    # got its headings from the page that moved to it. So nothing reports an old
+    # page sent to a newer one that has a different section of the same name.
+    old_urls = {page_url(page) for page in OLD_PAGES}
     arrivals: dict[tuple[str, str], list[str]] = {}
     for old, new in destination.items():
         if old == new and old not in old_urls:
@@ -451,20 +355,20 @@ def dead_path_references(root: Path, files: list[str]) -> list[str]:
 # -- the real tree ------------------------------------------------------------
 
 
-def test_the_list_of_old_pages_only_shrinks():
-    assert page_list_problems(PAGES_BEFORE_THE_RESTRUCTURE, PAGES_BEFORE_THE_RESTRUCTURE_DIGEST, SORTED) == []
+def test_the_list_of_old_pages_is_unchanged():
+    assert old_page_list_problems(OLD_PAGES, OLD_PAGES_DIGEST) == []
 
 
-def test_every_page_is_in_the_layout_or_waiting_to_move():
-    assert layout_problems(ROOT, NOT_YET_MOVED) == []
+def test_every_page_is_in_a_page_type_directory():
+    assert layout_problems(ROOT) == []
 
 
 def test_titles_follow_the_page_type():
-    assert title_problems(ROOT, NOT_YET_MOVED) == []
+    assert title_problems(ROOT) == []
 
 
 def test_no_issue_references_outside_development():
-    assert issue_reference_problems(ROOT, NOT_YET_MOVED) == []
+    assert issue_reference_problems(ROOT) == []
 
 
 def test_every_page_is_in_the_sidebar_once():
@@ -497,8 +401,6 @@ def test_every_docs_path_named_in_the_tree_exists():
 
 # -- each rule can fail -------------------------------------------------------
 
-NONE_WAITING: frozenset[str] = frozenset()
-
 
 def tree(root: Path, docs: dict[str, str] | None = None, sidebar: str = "",
          moved: list | None = None, published: dict | None = None) -> Path:
@@ -521,26 +423,17 @@ def write_record(site: Path, published: dict) -> None:
     (site / "published-urls.sha256").write_text(hashlib.sha256(text.encode()).hexdigest() + "\n", encoding="utf-8")
 
 
-def test_layout_reports_a_stray_page_and_a_stale_list(tmp_path):
-    root = tree(
-        tmp_path,
-        docs={"index": "", "stray": "", "features/new": "", "features/old": "", "how-to/chat/fine": ""},
-    )
-    assert layout_problems(root, frozenset({"features/old", "features/gone"})) == [
+def test_layout_reports_a_stray_page(tmp_path):
+    root = tree(tmp_path, docs={"index": "", "stray": "", "features/new": "", "how-to/chat/fine": ""})
+    assert layout_problems(root) == [
         "features/new: outside the page-type directories",
         "stray: outside the page-type directories",
-        "features/gone: not in SORTED, but gone",
     ]
 
 
-def test_a_new_page_cannot_join_the_old_ones():
-    old, digest = PAGES_BEFORE_THE_RESTRUCTURE, PAGES_BEFORE_THE_RESTRUCTURE_DIGEST
-    changed = "PAGES_BEFORE_THE_RESTRUCTURE was changed; a new page follows the layout instead"
-    assert page_list_problems(old | {"features/new"}, digest, NONE_WAITING) == [changed]
-    assert page_list_problems(old - {"index"} | {"features/new"}, digest, NONE_WAITING) == [changed]
-    assert page_list_problems(old, digest, frozenset({"features/new"})) == [
-        "features/new: in SORTED but not a page from before the restructure",
-    ]
+@pytest.mark.parametrize("changed", [OLD_PAGES | {"features/new"}, OLD_PAGES - {"index"}])
+def test_a_change_to_the_list_of_old_pages_is_reported(changed):
+    assert old_page_list_problems(changed, OLD_PAGES_DIGEST) == ["OLD_PAGES was changed; restore it from git"]
 
 
 def test_titles_report_the_wrong_opening_and_a_missing_label(tmp_path):
@@ -551,18 +444,17 @@ def test_titles_report_the_wrong_opening_and_a_missing_label(tmp_path):
         "explanation/bad": "# Things\n",
         "reference/free": "# Things\n",
     })
-    assert title_problems(root, NONE_WAITING) == [
+    assert title_problems(root) == [
         "explanation/bad: the title does not start 'About '",
         "how-to/bad: the title does not start 'How to '",
         "how-to/bad: no sidebar_label",
     ]
-    assert title_problems(root, frozenset({"explanation/bad", "how-to/bad"})) == []
 
 
 def test_issue_references_are_reported_outside_development(tmp_path):
     text = "Fixed in #1234, see ISSUE-12.\n"
-    root = tree(tmp_path, docs={"reference/a": text, "reference/old": text, "development/a": text})
-    assert issue_reference_problems(root, frozenset({"reference/old"})) == [
+    root = tree(tmp_path, docs={"reference/a": text, "development/a": text})
+    assert issue_reference_problems(root) == [
         "reference/a: names ISSUE-12", "reference/a: names #1234",
     ]
 

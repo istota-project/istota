@@ -98,7 +98,7 @@ A page of more than about 3,000 words that is not reference probably still does 
 
 1. Choose the type and the directory from the tables above.
 2. Write the page as `.md`. That is CommonMark here, not MDX, so `{BOT_NAME}` and `<your-token>` are ordinary text. A page that needs JSX takes the `.mdx` extension.
-3. List it in `docs-site/sidebars.ts`. The order there is chosen by hand, and Docusaurus publishes an unlisted page without saying so.
+3. List it in `docs-site/sidebars.ts`. The order there is chosen by hand, and Docusaurus publishes an unlisted page without saying so. Read the labels around it: the new one should fit the set. When a group passes about ten pages, consider subgroups. A group gets an index page with a description of one or two sentences, and the address of that index is as permanent as a page's.
 4. [Record its address](#record-new-addresses), then run the checks under [Build and check the site](#build-and-check-the-site).
 
 ## Record new addresses
@@ -132,14 +132,14 @@ Installed releases link to the site, so an old address has to keep working for g
     }
     ```
 
-    `to` is a page that exists, never another moved page. `anchors` has an entry for each `##` section that is not on the `to` page under its old id. If the section was deleted, point its entry at the page that now covers the topic, without a hash.
+    `to` is a page that exists, never another moved page. `anchors` has an entry for each `##` section that is not on the `to` page under its old id. If the section was deleted, point its entry at the page that now covers the topic, without a hash. Compare the two texts before you choose: a section of the same name can be about something else.
 
 4. If the page stays where it is but loses a section, add an entry with `from` equal to `to`. It adds no page redirect and only carries `anchors`.
 5. If the `to` of an existing entry, or the target of one of its `anchors`, has moved, change it to the new address.
 
     Two old pages can share a `to`. If both had a section of the same name, the browser cannot tell which one a reader came from, so give both entries the same `anchors` target for it. That target can be the section of that name on the new page, if it holds what both had. If the sections went to different places, give the two pages different `to` pages.
-6. Update `docs-site/sidebars.ts`, add the old page to `SORTED` in `tests/test_docs_structure.py` (also when it keeps its path), and change every mention of the old path in the tree. The structure test lists each mention of a full `docs/….md` path. Search by hand for mentions of a directory, such as `docs/deployment/`, and for site addresses in `web/`.
-7. Run `scripts/docs-lost-tokens.py <commit>` with the commit you started from. It lists every setting, flag, path and command that was in the docs then and is not now. Restore each one or be able to say why it went.
+6. Update `docs-site/sidebars.ts`, and change every mention of the old path in the tree. The structure test lists each mention of a full `docs/….md` path. Search by hand for mentions of a directory, such as `docs/deployment/`, and for site addresses in `web/`.
+7. Go through the text that the diff removes. Each setting, flag, path, command and warning in it is on another page now, or you can say why it went. No check does this for you.
 8. [Record the new addresses](#record-new-addresses). They are kept alive from then on, as the old ones are.
 
 If your branch changed a page that has since been split, git reports a conflict or a deleted file. Look the old page up in `moved-pages.json` to see where its sections went, then put your new text in the page of its type. Do not bring the old file back.

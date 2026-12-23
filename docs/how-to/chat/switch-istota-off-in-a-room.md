@@ -1,8 +1,8 @@
 ---
-sidebar_label: Switch the bot off in a room
+sidebar_label: Switch Istota off in a room
 ---
 
-# How to switch the bot off in a room
+# How to switch Istota off in a room
 
 This guide shows you how to stop the bot from recording and answering in a room with several people, and how to bring it back. Anyone in the room can switch it off, guests too. No account is needed.
 
@@ -68,4 +68,4 @@ If the bot answers as it would answer any other message, it did not take yours a
 
 - [While the bot is off](../../reference/shared-rooms.md#while-the-bot-is-off)
 - [About shared rooms](../../explanation/shared-rooms.md)
-- [How to set when the bot answers](set-when-istota-answers.md)
+- [How to set when Istota answers](set-when-istota-answers.md)

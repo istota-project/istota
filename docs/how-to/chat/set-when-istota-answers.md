@@ -1,8 +1,8 @@
 ---
-sidebar_label: Set when the bot answers
+sidebar_label: Set when Istota answers
 ---
 
-# How to set when the bot answers
+# How to set when Istota answers
 
 This guide shows you how to make the bot speak less or more in a room with several people, and how it treats guests.
 

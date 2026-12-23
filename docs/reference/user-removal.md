@@ -1,5 +1,5 @@
 ---
-sidebar_label: Removing a user
+sidebar_label: User removal
 ---
 
 # What removing a user keeps

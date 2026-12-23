@@ -1,5 +1,5 @@
 ---
-sidebar_label: The workspace
+sidebar_label: Workspace
 ---
 
 # The workspace

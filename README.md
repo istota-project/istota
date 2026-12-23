@@ -16,7 +16,7 @@ Istota runs on your own server or in a VM on your Mac. It combines chat, persist
 
 Istota has been in active development since February 2026. The application, task history, and personal records live on infrastructure you control, and the installer brings up a working system.
 
-[Documentation](https://istota.cynium.com/docs/) · [Security model](docs/explanation/security.md) · [Changelog](CHANGELOG.md) · [EUPL-1.2](LICENSE)
+[Documentation](https://istota.cynium.com/docs/) · [First steps](docs/tutorials/first-conversation.md) · [Security model](docs/explanation/security.md) · [Changelog](CHANGELOG.md) · [EUPL-1.2](LICENSE)
 
 ## Install
 
@@ -59,7 +59,7 @@ The older standalone single-user install was removed. The Mac app offers to impo
 
 ### After setup
 
-Start in web chat. Chat, memory, task execution, and scheduling are included. Modules are on by default; turn off any you don't use, and connect accounts for email, calendars, or other external services. Their integrations ship with Istota; you still supply the accounts and credentials.
+Start in web chat; [Your first conversation with Istota](docs/tutorials/first-conversation.md) leads you through it. Chat, memory, task execution, and scheduling are included. Modules are on by default; turn off any you don't use, and connect accounts for email, calendars, or other external services. Their integrations ship with Istota; you still supply the accounts and credentials.
 
 Use `sudo istota-stack update` on the server or `istota-stack update` on the Mac to install the newest signed release. Updates build on your machine and preserve configuration and data. `istota-stack rollback` (with `sudo` on the server) returns to the previous release when its image can read the current database.
 
