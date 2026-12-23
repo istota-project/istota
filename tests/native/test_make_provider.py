@@ -119,7 +119,18 @@ class TestCachingDefaultResolution:
 
     def test_other_kinds_default_caching_off(self):
         assert make_provider(_spec("openai_compat", "http://localhost:11434/v1"))._prompt_caching is False
-        assert make_provider(_spec("openrouter", "https://openrouter.ai/api/v1"))._prompt_caching is False
+
+    def test_openrouter_defaults_caching_on_for_the_models_that_need_marks(self):
+        provider = make_provider(_spec("openrouter", "https://openrouter.ai/api/v1"))
+        assert provider.prompt_caching_for("anthropic/claude-sonnet-4.6") is True
+        assert provider.prompt_caching_for("deepseek/deepseek-v4") is False
+
+    def test_an_explicit_setting_wins_on_openrouter(self):
+        url = "https://openrouter.ai/api/v1"
+        off = make_provider(_spec("openrouter", url, prompt_caching=False))
+        on = make_provider(_spec("openrouter", url, prompt_caching=True))
+        assert off.prompt_caching_for("anthropic/claude-sonnet-4.6") is False
+        assert on.prompt_caching_for("deepseek/deepseek-v4") is True
 
     def test_explicit_false_honored_on_anthropic(self):
         spec = _spec("anthropic", "https://api.anthropic.com", prompt_caching=False)

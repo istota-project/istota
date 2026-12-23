@@ -29,6 +29,8 @@ istota-skill feeds import-opml PATH                      # Import OPML; rewrites
 istota-skill feeds export-opml [--output PATH]           # Export as OPML 2.0 (stdout without --output)
 ```
 
+Pass `--title` only when the user gave one. Without it the feed's own title is used after the first poll; a title you pass is never replaced, and only the settings page or an OPML import can change it.
+
 ## URL schemes
 
 - `https?://...`: RSS/Atom feed (parsed via `feedparser`).

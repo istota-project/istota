@@ -738,6 +738,18 @@ def _spec_from_native_config(config):
         return None
 
 
+def _marks_cache_points(provider, config, model: str):  # noqa: ANN001, ANN202
+    """Whether requests for ``model`` carry cache breakpoints.
+
+    The provider's per-model answer, else its one answer (the Messages
+    provider marks every model), else the config's for an injected double.
+    """
+    per_model = getattr(provider, "prompt_caching_for", None)
+    if per_model is not None:
+        return per_model(model)
+    return getattr(provider, "prompt_caching", config.prompt_caching)
+
+
 def _base_url_host(base_url: str) -> str:
     """The host of the configured endpoint, and nothing else.
 
@@ -1657,7 +1669,7 @@ class NativeBrain:
         )
         # The TTL reaches the wire only on breakpoints, so without caching a
         # write was made at the endpoint's default and keeps the catalog price.
-        caching = getattr(self._provider, "prompt_caching", self._config.prompt_caching)
+        caching = _marks_cache_points(self._provider, self._config, model)
         write_multiplier = (
             cache_write_multiplier_for_ttl(prompt_cache_ttl) if caching else None
         )
@@ -1766,15 +1778,9 @@ class NativeBrain:
                 "max_tokens": output_cap,
                 "max_tokens_configured": self._config.max_tokens,
                 "context_window": attempt_window,
-                # The provider's resolved answer, not the config's tri-state:
-                # `make_provider` reads `None` as "on for api.anthropic.com",
-                # which is the default deployment, so recording the config
-                # field would write `null` for a run that cached. An injected
-                # provider (a test double) exposes none, and there the config
-                # value is the best available answer.
-                "prompt_caching": getattr(
-                    self._provider, "prompt_caching", self._config.prompt_caching
-                ),
+                # Resolved for this model, not the config's tri-state, which
+                # would write `null` for a run that cached.
+                "prompt_caching": caching,
                 # Whether requests carried a key, never the key itself.
                 "prompt_cache_key": cache_affinity_key is not None,
                 "prompt_cache_ttl": prompt_cache_ttl,

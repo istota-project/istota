@@ -1107,12 +1107,12 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # that speaks only the latter is openai_compat, whoever's models it serves.
 #
 # What the endpoint accepts. Omitted, each takes the kind's default: caching on
-# for anthropic; prompt_cache_key on for openrouter and for api.openai.com;
+# for anthropic, and on openrouter for the Claude and Qwen models that cache only
+# what is marked; prompt_cache_key on for openrouter and for api.openai.com;
 # reported cost and the attribution headers for openrouter.
-#      prompt_caching = true         # cache_control breakpoints, with cache reads and
-#                                    #   writes priced from the usage the endpoint
-#                                    #   reports; a plain-OpenAI or local endpoint
-#                                    #   that rejects them needs false
+#      prompt_caching = true         # cache_control breakpoints for every model, with
+#                                    #   cache reads and writes priced from the usage
+#                                    #   the endpoint reports; false sends none
 #      prompt_cache_key = true       # a random per-attempt prompt_cache_key, so an
 #                                    #   attempt's requests reach one cache; never
 #                                    #   sent to an anthropic provider

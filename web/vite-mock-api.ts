@@ -8093,6 +8093,12 @@ function mockSetupDraft() {
   return { draft: shown };
 }
 
+/** Read on demand: the image builds this bundle from `web/` alone. */
+function setupOpenRouterModel(): string {
+  const path = resolve(__mockDir, '../src/istota/llm/data/setup_defaults.json');
+  return JSON.parse(readFileSync(path, 'utf8')).openrouter;
+}
+
 function mockSetupErrors(step: string): { field: string; message: string }[] {
   const d = mockSetup.draft;
   const errors: { field: string; message: string }[] = [];
@@ -8125,6 +8131,12 @@ function mockSetupErrors(step: string): { field: string; message: string }[] {
     !d.native_api_key
   )
     errors.push({ field: 'native_api_key', message: 'Enter an API key.' });
+  if (
+    (step === 'models' || step === 'review') &&
+    d.brain_kind !== 'claude_code' &&
+    !text('native_model')
+  )
+    errors.push({ field: 'native_model', message: 'Enter a model name.' });
   if (
     (step === 'model' || step === 'review') &&
     d.brain_kind === 'claude_code' &&
@@ -8666,7 +8678,7 @@ const setupHandler: MockHandler = ({ url, method, body }) => {
           anthropic: { base_url: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-6' },
           openrouter: {
             base_url: 'https://openrouter.ai/api/v1',
-            model: 'anthropic/claude-sonnet-4.6',
+            model: setupOpenRouterModel(),
           },
         },
       },
@@ -8704,13 +8716,17 @@ const setupHandler: MockHandler = ({ url, method, body }) => {
   }
   if (route === '/models' && method === 'GET')
     return {
-      models: [
-        'anthropic/claude-haiku-4.5',
-        'anthropic/claude-opus-4.8',
-        'anthropic/claude-sonnet-4.6',
-        'google/gemini-2.5-pro',
-        'openai/gpt-5',
-      ],
+      models: url.includes('provider=openrouter')
+        ? [
+            { id: 'anthropic/claude-sonnet-4.6', input_price: 3, output_price: 15 },
+            { id: setupOpenRouterModel(), input_price: 0.019, output_price: 0.13 },
+            { id: 'google/gemini-2.5-pro', input_price: 1.25, output_price: 10 },
+            { id: 'openai/gpt-5', input_price: null, output_price: null },
+          ]
+        : [
+            { id: 'claude-haiku-4-5', input_price: 1, output_price: 5 },
+            { id: 'claude-sonnet-4-6', input_price: 3, output_price: 15 },
+          ],
     };
   if (route === '/validate' && method === 'POST') {
     const fields = mockSetupErrors(String(body?.step ?? ''));

@@ -113,6 +113,7 @@ def make_provider(spec):
         base_url=spec.openai_base_url,
         extra_headers=extra_headers,
         prompt_caching=compat.prompt_caching,
+        cache_mark_models=compat.cache_mark_models,
         # An unknown value warns in the provider and runs as "auto".
         reasoning_replay=compat.reasoning_replay,
         prompt_cache_key=compat.prompt_cache_key,
