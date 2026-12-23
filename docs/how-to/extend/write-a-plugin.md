@@ -4,9 +4,9 @@ sidebar_label: Write a plugin
 
 # How to write a plugin
 
-This guide shows you how to build a skill plugin, from an empty folder to a wheel that can be installed. The example is a skill called `example` with two commands. `status` says whether its API token is set. `wordcount` counts the words in a file. Together they have what most plugins need: a program, a secret and a file path.
+This guide shows you how to build a skill plugin, from an empty folder to a wheel that can be installed. The files below are a skeleton called `example`: a program with two commands, a secret of the user and a file path. Rename it and replace the commands with your own.
 
-You need Python 3.12 or newer, [uv](https://docs.astral.sh/uv/), and [a checkout of Istota](../../development/setup.md) to try the plugin in. A plugin cannot bring libraries of its own. If that or something else rules it out, [About skill plugins](../../explanation/plugins.md#four-ways-to-change-a-skill) has the other ways.
+You need Python 3.12 or newer, [uv](https://docs.astral.sh/uv/), and [a checkout of Istota](../../development/setup.md) to try the plugin in. A plugin cannot bring libraries of its own. If that or something else rules it out, [About skill plugins](../../explanation/plugins.md#four-ways-to-change-a-skill) has the other ways. If you have not written one before, start with the lesson [Write your first skill plugin](../../tutorials/first-plugin.md).
 
 ## Make the package
 
@@ -38,13 +38,11 @@ You need Python 3.12 or newer, [uv](https://docs.astral.sh/uv/), and [a checkout
    example = "example_plugin"
    ```
 
-The last line makes it a plugin. On the left is the name of the skill, on the right the package.
-
-Leave `dependencies` empty, and do not list `istota` there. Istota is present where the plugin runs, and nothing else is installed with it.
+The last line is the name of the skill and its package. [Some names are taken](../../reference/plugin-packages.md#names). Leave `dependencies` empty, and do not list `istota` there: nothing is installed with the plugin.
 
 ## Write the instructions
 
-`skill.md` has two parts. The fields between the `---` lines say what the skill is and what its program needs. The text below is for the bot, which reads it before it uses the skill.
+Write `skill.md`:
 
 ```markdown
 ---
@@ -64,11 +62,12 @@ Run `istota-skill example <verb>`. Every verb prints one JSON object.
 On a failure the answer is `{"status": "error", "error": "..."}` and the exit status is 1. Tell the user what the error says; do not retry with a different path.
 ```
 
-- **`description` decides whether the skill is used.** It is the one line the bot sees when it picks a skill.
-- `cli: true` says that there is a program.
-- `env` asks for the user's secret `token` in the service `plugin_example`, as the variable `PLUGIN_EXAMPLE_TOKEN`. **Mark every secret `"sensitive":true`.** Without that, the bot sees the value, and it is shown on the settings page.
+- **Mark every secret in `env` `"sensitive":true`.** Without that, the bot sees the value, and it is shown on the settings page. `env` has [its own rules](../../reference/plugin-packages.md#environment-variables) for names and services.
+- Write each field on one line. A list may instead have one `- ` entry per line.
+- Say what each command returns and when to use it.
+- If the program returns text that somebody else wrote, such as a web page or a message, add `companion_skills: [untrusted_input]`, so the bot treats it with care.
 
-Write each field on one line. `env` may instead have one entry per line, `- {…}`. Say what each command returns and when to use it. If the program returns text that somebody else wrote, such as a web page or a message, add `companion_skills: [untrusted_input]`, so the bot treats it with care. [Plugin packages](../../reference/plugin-packages.md#manifest) lists the fields.
+[Plugin packages](../../reference/plugin-packages.md#manifest) lists the fields.
 
 ## Write the program
 
@@ -124,25 +123,24 @@ Write each field on one line. `env` may instead have one entry per line, `- {…
    run_skill_main(main)
    ```
 
-Three things in it are not optional:
+Keep these three when you replace the commands:
 
-- **Declare every path with `host_path`, and read the arguments with `parse_and_resolve`.** The program runs outside the sandbox and can open any file of the server. The bot chooses the path. Only this check keeps it to the user's own files, and nothing checks that you use it. A file that you send somewhere needs `mode="egress"`. [The other modes](../../reference/plugin-packages.md#path-arguments).
+- **Declare every path with `host_path`, and read the arguments with `parse_and_resolve`.** The bot chooses the path, and the program can open any file of the server. Only this check keeps it to the user's own files, and nothing checks that you use it. A file that you send somewhere needs `mode="egress"`. [The other modes](../../reference/plugin-packages.md#path-arguments).
 - **Give each `add_subparsers` a `dest`.** The check needs it.
 - **Keep the top of the package quick, and never let it fail.** Istota loads it with every task. Import anything slow inside the function that uses it.
-
-`run_skill_cli` runs the function for the command and prints what it returns as JSON. An error in it becomes a JSON answer too.
 
 A command that only admins may use has to [ask for that itself](../../reference/plugin-packages.md#admin-only-commands).
 
 ## Try it
 
-1. Install the package into your checkout, so that changes count at once:
+1. Install the package into your checkout:
 
    ```bash
    cd ~/src/istota
    uv pip install -e ../example-plugin
    ```
 
+   Changes to the program count at once. After a change of `pyproject.toml`, run this again.
 2. See whether Istota accepts it:
 
    ```bash

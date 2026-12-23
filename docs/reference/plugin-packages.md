@@ -120,7 +120,7 @@ These stay the same between releases. Everything else in Istota may change.
 | `"egress"` | A file that it sends somewhere | The user's workspace and the task's temporary folder |
 | `"remote"` | A path on another machine | Anything. It is not checked, and `note` has to say why |
 
-A path outside is refused before the command runs, with `"reason": "host_path_refused"` and status 1. So is an empty one. A relative path is nearly always refused, so the instructions should ask for absolute ones.
+`parse_and_resolve` needs a `dest` on each `add_subparsers`. A path outside is refused before the command runs, with `"reason": "host_path_refused"` and status 1. So is an empty one. A relative path is nearly always refused, so the instructions should ask for absolute ones.
 
 **Nothing reports a path argument that was declared without `host_path`.** It can then name any file on the server.
 
@@ -185,6 +185,7 @@ sudo istota-stack plugins sync [--force] [--no-restart]
 
 ## Used by
 
+- [Write your first skill plugin](../tutorials/first-plugin.md), a lesson
 - [How to write a plugin](../how-to/extend/write-a-plugin.md)
 - [How to install a plugin](../how-to/extend/install-a-plugin.md)
 - [How to fix a plugin that does not load](../how-to/extend/fix-a-plugin-that-does-not-load.md)

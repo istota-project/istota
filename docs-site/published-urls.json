@@ -3142,6 +3142,17 @@
     "receive-it",
     "what-you-have-now"
   ],
+  "/tutorials/first-plugin/": [
+    "get-a-checkout",
+    "write-the-package",
+    "run-the-program",
+    "see-it-refuse-a-file",
+    "give-the-checkout-its-settings",
+    "ask-istota-what-it-sees",
+    "ask-istota-to-use-it",
+    "change-it",
+    "what-you-have-now"
+  ],
   "/tutorials/script-that-collects/": [
     "ask-for-the-script",
     "make-it-a-job",
