@@ -1,5 +1,6 @@
 """Navigation counts through the authenticated host and real per-user stores."""
 
+import asyncio
 import sqlite3
 import threading
 from unittest.mock import AsyncMock
@@ -166,3 +167,18 @@ async def test_connections_open_in_worker_and_first_use_initializes(client, conf
     assert response.json() == {"enabled": True, "chat": 0, "briefings": 0, "feeds": 0}
     assert str(config.module_db_path("alice", "briefings")) in opened
     assert str(config.module_db_path("alice", "feeds")) in opened
+
+
+async def test_the_counts_do_not_wait_for_a_writer(client, config):
+    """Every page polls these, so a feed import must not hold them up (#1430)."""
+    bctx, fctx = _seed(config, "alice")
+    await _login(client)
+    holders = [sqlite3.connect(ctx.db_path, isolation_level=None) for ctx in (bctx, fctx)]
+    try:
+        for holder in holders:
+            holder.execute("BEGIN IMMEDIATE")
+        body = (await asyncio.wait_for(client.get(URL), timeout=5)).json()
+    finally:
+        for holder in holders:
+            holder.close()
+    assert (body["briefings"], body["feeds"]) == (125, 150)

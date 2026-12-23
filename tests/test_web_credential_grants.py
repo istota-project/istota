@@ -1,5 +1,7 @@
 """Settings grant writes use the signed-in user and the normal CSRF gate."""
 
+import asyncio
+import sqlite3
 from unittest.mock import AsyncMock
 import pytest
 from istota import db
@@ -254,3 +256,80 @@ def _import_file(database, user, path):
     if selected:
         kdbx_import.apply(database, user, data, PASSPHRASE, selected=selected,
                           expected_digest=preview.digest, actor="import")
+
+
+def _forge_hosts(body):
+    return {row["name"]: row["hosts"] for row in body["credentials"] if row["name"].startswith("forge.")}
+
+
+async def test_the_list_does_not_wait_for_a_writer(signed_client, config):  # noqa: F811
+    """The page only reads once the forge bindings are stored (#1434)."""
+    url = "/istota/api/settings/credentials"
+    config.developer.enabled = True
+    config.developer.gitlab_token = "fixture-token"
+    first = (await signed_client.get(url)).json()
+    assert _forge_hosts(first) == {"forge.gitlab": ["gitlab.com"]}
+
+    holder = sqlite3.connect(config.db_path, isolation_level=None)
+    try:
+        holder.execute("BEGIN IMMEDIATE")
+        response = await asyncio.wait_for(signed_client.get(url), timeout=5)
+    finally:
+        holder.close()
+    assert response.json() == first
+
+
+async def test_the_list_writes_nothing(signed_client, config):  # noqa: F811
+    """Nor an access time: describing a credential is not using it."""
+    from istota.credentials import generated, local
+
+    with db.get_db(config.db_path) as conn:
+        local.create(conn, "alice", local.LocalCredential(
+            name="shop", value="fixture-password", url="https://shop.example.com"))
+        generated.create(conn, "alice", name="generated_site", username="alice",
+                         password="fixture-password", url="https://site.example.com")
+        generated.set_recovery(conn, "alice", "generated_site", "abcd1234\nefgh5678", fmt="codes")
+        conn.execute("UPDATE secrets SET last_accessed_at = NULL")
+    url = "/istota/api/settings/credentials"
+    watcher = sqlite3.connect(config.db_path)
+    try:
+        before = watcher.execute("PRAGMA data_version").fetchone()
+        rows = {row["name"]: row for row in (await signed_client.get(url)).json()["credentials"]}
+        assert watcher.execute("PRAGMA data_version").fetchone() == before
+        assert watcher.execute(
+            "SELECT COUNT(*) FROM secrets WHERE last_accessed_at IS NOT NULL").fetchone() == (0,)
+    finally:
+        watcher.close()
+    assert rows["shop"]["url"] == "https://shop.example.com"
+    assert rows["generated_site"]["recovery_remaining"] == 2
+
+
+async def test_the_list_follows_the_forge_configuration(signed_client, config):  # noqa: F811
+    url = "/istota/api/settings/credentials"
+
+    async def listed():
+        return _forge_hosts((await signed_client.get(url)).json())
+
+    assert await listed() == {}
+    config.developer.enabled = True
+    config.developer.gitlab_token = config.developer.github_token = "fixture-token"
+    assert await listed() == {"forge.gitlab": ["gitlab.com"],
+                              "forge.github": ["api.github.com", "github.com"]}
+    config.developer.gitlab_url = "https://git.example.com"
+    config.developer.github_token = ""
+    assert await listed() == {"forge.gitlab": ["git.example.com"]}
+    config.admin_users = {"bob"}
+    assert await listed() == {}
+
+
+async def test_a_refused_save_keeps_nothing(signed_client, config):  # noqa: F811
+    """The forge rows and the grant are one transaction, so neither is kept."""
+    config.developer.enabled = True
+    config.developer.gitlab_token = "fixture-token"
+    response = await signed_client.put(
+        "/istota/api/settings/credentials/forge.gitlab",
+        json={"scope_mode": "rooms", "rooms": ["foreign"]}, headers={"Origin": "https://example.com"})
+    assert response.status_code == 400
+    with db.get_db(config.db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM credential_bindings WHERE source='config'").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM credential_grants").fetchone()[0] == 0

@@ -40,6 +40,8 @@ from istota.lib.timestamps import iso_now
 logger = logging.getLogger(__name__)
 
 
+# Raise this with every schema change: a database already at it skips the
+# schema pass, SCHEMA_SQL included.
 SCHEMA_VERSION = 12
 
 
@@ -690,11 +692,13 @@ _MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
 def init_db(db_path: Path) -> None:
     """Create / migrate the SQLite schema for the feeds DB.
 
-    Idempotent. Safe to call on every startup. Migrations run *before*
-    ``SCHEMA_SQL`` because ``SCHEMA_SQL`` includes ``CREATE INDEX … WHERE
+    Idempotent. A database already at ``SCHEMA_VERSION`` is only read.
+    Migrations run *before* ``SCHEMA_SQL`` because ``SCHEMA_SQL`` includes ``CREATE INDEX … WHERE
     starred = 1`` — that reference would fail on a v1 DB unless the column
     has been added first.
     """
+    if sqlite_util.schema_is_current(db_path, SCHEMA_VERSION):
+        return
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with connect(db_path) as conn:
         # WAL: this DB now lives on LOCAL disk (Config.module_db_path, off the

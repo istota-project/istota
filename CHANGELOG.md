@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Location pages no longer wait for a location import.** While anything was writing a user's location database, opening one of these pages could hold up the web UI for everyone, for up to 30 seconds. Pages now only read. The unread badges for feeds and briefings had the same wait and lost it too.
+- **The Credentials page no longer waits for other work.** Opening it could take up to 30 seconds while something else was writing to the main database, and held that work up in turn. It now only reads, and still follows a change to the GitLab or GitHub settings.
 - **Place names on the location map use the map's own font.** They asked the tile server for one it does not have, so each visit made a failed request and the names were drawn in another typeface.
 - **A lab marker's explanation no longer asks the model on every visit when it fails.** The page shows the general text and tries again after an hour, and opening it twice at once makes one request. Names that are neither known markers nor in your results are refused. A marker with a slash in its name now gets its explanation too.
 - **What was private to somebody who left a room stays out of the bot's memory of it.** When the first person in a room had added another and left, the nightly notes and automatic recall could use more of their earlier turns than the chat shows. Both now use only what the chat shows.
