@@ -11311,11 +11311,11 @@ def check_email_answer_unknown_senders_auth(config: "Config", probe: bool) -> Ch
 def check_email_sender_match(config: "Config", probe: bool) -> CheckResult:
     """Whether mail from a user's own address is trusted on its `From:` alone.
 
-    `confirm_sender_match = "off"`, the default, treats a `From:` naming one of
-    the user's own addresses as proof the user sent it, which holds only where
-    the receiving MTA enforces DMARC. `verify` needs `authserv_id`, which only
-    the operator can know, so the default cannot be changed and this says so
-    instead (ISSUE-746). Reads config only.
+    `confirm_sender_match = "off"` treats a `From:` naming one of the user's own
+    addresses as proof the user sent it, which holds only where the receiving
+    MTA enforces DMARC (ISSUE-746). It is what a config without the key runs;
+    a new install gets `gate` or `verify` written (#1412), and an older one is
+    not changed by an update, so this tells its operator. Reads config only.
     """
     name = "email.sender_match"
     if not config.email.enabled:
@@ -11339,7 +11339,10 @@ def check_email_sender_match(config: "Config", probe: bool) -> CheckResult:
         "address is taken as proof that user sent the mail, which holds only if "
         "your mail server rejects forged mail (DMARC enforcement)",
         remedy=(
-            "Set `[email] authserv_id` to your mail server's authserv-id and "
+            'Set `[email] confirm_sender_match = "gate"` to have every such mail wait '
+            "for that user's yes, as a new install does. To run what passes the "
+            "check without asking, set `[email] authserv_id` to your mail server's "
+            "authserv-id and "
             '`confirm_sender_match = "verify"`. The authserv-id is the name before '
             "the first semicolon of the topmost Authentication-Results header in the "
             "raw source of a message this mailbox received, such as `mx.google.com` "

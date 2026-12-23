@@ -287,6 +287,11 @@ async def _send_talk(
     return await TalkTransport(config).deliver(token, message)
 
 
+def alert_route_is_email_only(config: "Config", user_id: str) -> bool:
+    """Whether a user's alerts go to their mailbox and nowhere else."""
+    return {d.surface for d in resolve_destinations(config, user_id, "alert")} == {"email"}
+
+
 def send_confirmation_prompt(
     config: "Config",
     user_id: str,
@@ -294,6 +299,7 @@ def send_confirmation_prompt(
     *,
     conversation_token: str | None = None,
     task_id: int | None = None,
+    own_mail_message: str | None = None,
 ) -> tuple[bool, int | None]:
     """Ask the user to approve a held task, on whatever surface they read.
 
@@ -316,16 +322,31 @@ def send_confirmation_prompt(
 
     ``task_id`` names the task in a mailed request's subject, which is how a
     reply to it is read as an answer (ISSUE-649).
+
+    ``own_mail_message`` is the question worded for a mail, given for held mail
+    that claims to be from the user. It is mailed to them when the ``alert``
+    route is email alone, and when the route reached nobody: the default route
+    is Talk, and a user of an install without it would mail the bot and never
+    hear that their mail waits (#1412).
     """
     from istota.confirmations import record_request_message_id, request_subject
 
     dests = resolve_destinations(config, user_id, "alert")
     mailed: list[str] = []
+    if own_mail_message and {d.surface for d in dests} == {"email"}:
+        message = own_mail_message
     result = _dispatch(config, user_id, message, dests,
                        conversation_token=conversation_token,
                        purpose="confirmation",
                        email_subject=request_subject(task_id) if task_id else None,
                        email_message_ids=mailed)
+    if own_mail_message and not result[0] and not any(d.surface == "email" for d in dests):
+        sent = _send_email(
+            config, user_id,
+            request_subject(task_id) if task_id else "Your mail is waiting for your answer",
+            own_mail_message, message_ids=mailed,
+        )
+        result = (sent, None)
     if task_id and mailed:
         record_request_message_id(config, user_id, task_id, mailed[-1])
     return result

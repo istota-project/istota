@@ -106,6 +106,7 @@ def _warn_once(key: str, message: str) -> None:
 
 from istota import confirmations, db
 from istota.mail import job_posture, sender_flags, thread_grants
+from istota.mail.support import sender_claims_to_be_user
 from istota.webui import admin_browsers, avatars
 from istota.rooms import speech_gate
 from .brain import (
@@ -9857,7 +9858,7 @@ def _write_undelivered_row(
         return None
 
 
-def _expired_confirmation_notice(conn, task_info: dict) -> str:
+def _expired_confirmation_notice(conn, task_info: dict, config: Config) -> str:
     """Say *which* request expired, not just that one did.
 
     A bare "your pending confirmation timed out" is unactionable: the user has
@@ -9878,6 +9879,15 @@ def _expired_confirmation_notice(conn, task_info: dict) -> str:
             label = confirmations.describe(conn, task) if task else None
         except Exception:
             label = None
+        mail = db.get_email_for_task(conn, task_info["id"]) if label else None
+        if mail is not None and sender_claims_to_be_user(
+            config, task_info["user_id"], mail.sender_email,
+        ):
+            # No `!trust`: on the user's own address it lets a forged mail in too.
+            return (
+                f"{lead}\n\nIt was {label}. It is still in the mailbox; send it "
+                "again if you still need it."
+            )
         if label:
             return (
                 f"{lead}\n\nIt was {label}. It is still in the mailbox; forward "
@@ -9975,7 +9985,7 @@ def run_cleanup_checks(config: Config) -> None:
                     task_info["id"], task_info["user_id"],
                 )
                 continue
-            notice = _expired_confirmation_notice(conn, task_info)
+            notice = _expired_confirmation_notice(conn, task_info, config)
             # And a fire-and-forget row takes its place, saying what was
             # dropped. A separate row rather than a reuse of the confirmation
             # one: they are different items with different lifecycles — the

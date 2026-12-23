@@ -34,7 +34,7 @@ The first line that applies decides:
 
 | Mail | What happens |
 |---|---|
-| From one of the user's own addresses | Runs with the user's full reach. With `confirm_sender_match` set to `verify` it waits if it did not pass the mail server's check, with `gate` always |
+| From one of the user's own addresses | Depends on [`confirm_sender_match`](../configuration/messaging.md#mail-from-a-users-own-address). With `gate`, which a new install has, it waits. With `verify` it runs with the user's full reach if it passed the mail server's check, and waits otherwise. With `off` it always runs |
 | From an address on the trusted list | Runs |
 | From somebody new, to the plus address | Waits, unless the user [answers people they don't know](../../how-to/chat/let-istota-answer-people-you-dont-know.md) |
 | On a thread, from somebody who is on it already | Runs. On a thread without a room yet, that is somebody the bot wrote to |
@@ -43,7 +43,7 @@ The first line that applies decides:
 | From an address on the user's quiet list | Stored without a task |
 | Above the [volume limits](#limits) | Stored without a task |
 
-Mail that waits is not read by the model, and its attachments stay in the mailbox. The question goes to the user's alerts and to the bell. It ends after [`confirmation_timeout_minutes`](../configuration/scheduler.md) (120).
+Mail that waits is not read by the model, and its attachments stay in the mailbox. The question goes to the user's alerts and to the bell. When the mail names one of the user's own addresses and their alerts go only to email or reach nobody, the question is mailed to the first address in their account, with the web app's address. It ends after [`confirmation_timeout_minutes`](../configuration/scheduler.md) (120).
 
 A yes runs that mail and lets the sender on to that one thread. It does not put them on the trusted list. If the mail has left the mailbox before the yes, the task runs without the attachments and says so.
 

@@ -867,6 +867,11 @@ async def preview(
                 "remove the copy in config.toml rather than moving it over the file"
             )
         _unset_everywhere(new, path)
+    from istota.config import settle_sender_match
+
+    # The host's apply settles the document the same way, so the diff shows
+    # here what it will write.
+    new, sender_match_note = settle_sender_match(new, base)
 
     paths_by_name = {name: path for path, name in schema.file_credentials().items()}
     errors += check_read_only(
@@ -905,6 +910,11 @@ async def preview(
         path = tuple(problem.get("path") or ())
         problem["pre_existing"] = bool(path) and not any(_related(path, item) for item in changed)
     problems += file_credential_problems(new, {**environ, **overlay})
+    if sender_match_note:
+        problems.append({
+            "kind": "warning", "path": ["email", "confirm_sender_match"],
+            "message": sender_match_note, "blocking": False, "pre_existing": False,
+        })
 
     risky = {secrets.label(path) for path in schema.RISKY_KEYS if _differs(new, base, path)}
     for name in file_secrets:
