@@ -55,6 +55,14 @@ def subject(config):
     return f"assignment:{assignment_id}"
 
 
+def _field(config, name, credential="portal"):
+    """Another value of one credential, stored under its own name."""
+    secrets_store.set_secret(
+        config.db_path, USER, "vault_entries", name, "field-value",
+        binding=parse_binding("https://portal.example", {}, []) | {"credential": credential},
+    )
+
+
 def _task(config, source="assignment", **fields):
     with db.get_db(config.db_path) as conn:
         task_id = db.create_task(conn, user_id=USER, prompt="x", source_type=source, **fields)
@@ -136,6 +144,35 @@ class TestAsking:
         assert view["credentials"] == []
         assert len(bell) == 1
         assert "portal" not in json.dumps([row["title"] + (row["body"] or "") for row in bell])
+
+    def test_a_fields_name_asks_for_its_credential(self, config, subject, session):
+        """Approval is per credential, so `portal_username` could never be given (#1428)."""
+        _field(config, "portal_username")
+        task_id = _wake(config, subject)
+        with session(task_id) as s:
+            field = s.run("request-access", "portal_username")
+            unknown = s.run("request-access", "nothing_username")
+        assert (field.returncode, field.stderr) == (unknown.returncode, unknown.stderr) == (0, "")
+        assert field.stdout.replace("portal_username", "nothing_username") == unknown.stdout
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, task_id)
+        executor.record_egress_refusals(config, task, s.log)
+        with db.get_db(config.db_path) as conn:
+            asked = {row["entry"] for row in egress.describe_subject(conn, USER, subject)["refused"]}
+            assert asked == {"credential:portal", "credential:nothing_username"}
+            egress.approve_credential(conn, USER, subject, "portal", "", decided_via="web")
+            left = {row["entry"] for row in egress.describe_subject(conn, USER, subject)["refused"]}
+        assert left == {"credential:nothing_username"}
+
+    def test_the_limit_does_not_tell_which_names_are_one_credential(self, config, subject, session):
+        names = [f"portal_field_{n}" for n in range(skill_proxy.MAX_ACCESS_REQUESTS)]
+        for name in names:
+            _field(config, name)
+        with session(_wake(config, subject)) as s:
+            for name in names:
+                assert s.run("request-access", name).returncode == 0
+            assert "access_request_limit" in s.run("request-access", "one_more").stderr
+            assert set(s.asked()) == {("credential", "credential:portal")}
 
     def test_a_subtask_a_room_turn_and_a_job_with_a_room_may_not(self, config, subject, session):
         wake = _wake(config, subject)
