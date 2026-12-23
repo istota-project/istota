@@ -86,7 +86,7 @@ The words are the model's own and differ each day. The same edition is also in *
 2. Write `0 7 * * *` in **Schedule**.
 3. Choose **Save changes**.
 
-The next edition arrives tomorrow at seven.
+The next edition arrives when it is seven o'clock again.
 
 ## What you have now
 
@@ -94,7 +94,7 @@ You have a briefing that gathers from two places and arrives by itself every mor
 
 To undo what we did:
 
-- **The briefing:** in Briefing settings, open the menu **Briefing actions** at the top of the briefing and choose **Delete**. To pause it, turn off **Enabled** and save. The edition stays in the archive until you delete it there.
+- **The briefing:** in Briefing settings, open the menu **Briefing actions** at the top of the briefing and choose **Delete**. The edition stays in the archive until you delete it there.
 - **The feed:** in Feed settings, choose Delete in the menu of its row, then **Save changes**. Its posts go too.
 - **The file:** delete `this-week.md` under Files, My files.
 

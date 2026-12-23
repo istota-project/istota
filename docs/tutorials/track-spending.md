@@ -83,7 +83,7 @@ These figures are on the page:
 
 The 200 are the four Puddlewick rows: 60, 40, 55 and 45. The month cost 1,250 of the 2,400 that came in, and 1,150 is left. Your browser may write the numbers with other separators.
 
-The other lines depend on the categories that the model chose for the six rows, so they can differ from one reader to the next. The three totals do not depend on it. If Groceries is above 200, the model put another of the six there, and those rows are listed when you choose the line.
+The other lines depend on the categories that the model chose for the six rows, so they can differ from one reader to the next. The three totals stay the same, unless the model took one of the six for a transfer between accounts of your own. If Groceries is above 200, the model put another of the six there, and those rows are listed when you choose the line.
 
 ## Import the same file again
 

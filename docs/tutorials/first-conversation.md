@@ -44,11 +44,15 @@ The answer is a list, and its items are numbered. We never asked for that in thi
 
 ## Ask for a reminder
 
-Stay in the room Kitchen and send this:
+A reminder goes by your own time zone, so we look at that first.
 
-> Remind me five minutes from now to stretch my legs.
+1. Choose your name at the right end of the menu bar. The settings open.
+2. Look at **Timezone (IANA)**. If it is not where you are, choose your own and then **Save changes** at the top of the page.
+3. Go back to **Chat**, open the room **Kitchen** and send this:
 
-The answer names a time about five minutes ahead. Compare it with your clock. If it is hours away, your time zone is wrong. Choose your name at the right end of the menu bar, set **Timezone (IANA)** on the first settings page and ask again.
+   > Remind me five minutes from now to stretch my legs.
+
+The answer names a time about five minutes ahead. Compare it with your clock.
 
 ## Look at the reminder while it waits
 
@@ -75,7 +79,7 @@ You have a room, a lasting instruction in a file that you can read and change, a
 To undo what we did:
 
 - **The instruction:** open Files, Configuration, USER.md, delete the line about lists, and choose **Save**.
-- **The room Kitchen:** open its menu in the list of rooms, choose **Settings**, then **Delete room**. Its messages go with it.
+- **The room Kitchen:** open its menu in the list of rooms, choose **Settings**, then **Delete room**. It asks for the room's name. Its messages go with it.
 - **The reminder:** nothing is left to remove.
 
 From here:

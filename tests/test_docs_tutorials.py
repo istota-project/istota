@@ -61,6 +61,13 @@ def client(ctx) -> TestClient:
     return TestClient(app)
 
 
+def on_page(pattern: str) -> str:
+    """The one value the page gives where `pattern` has its group."""
+    found = re.findall(pattern, page_text())
+    assert len(found) == 1, (pattern, found)
+    return found[0]
+
+
 def ok(response):
     assert response.status_code == 200, response.text
     return response.json()
@@ -104,12 +111,14 @@ def report(client) -> dict[str, Decimal]:
 def test_the_lesson_ends_at_the_figures_on_the_page(ctx, client):
     page = page_text()
 
+    label = on_page(r"type `\w+` and choose \*\*([^*]+)\*\*")
+    shop = on_page(r"leave \*\*Contains\*\* and write `([^`]+)`")
     groceries = next(
-        c for c in config_store.list_categories(ctx.db_path) if c["label"] == "Food › Groceries"
+        c for c in config_store.list_categories(ctx.db_path) if c["label"] == label
     )
     ok(client.post(f"{API}/config/transaction-rules", json={
         "source": "",
-        "conditions": [{"field": "description", "op": "contains", "value": "puddlewick"}],
+        "conditions": [{"field": "description", "op": "contains", "value": shop}],
         "actions": [{"type": "category", "category_id": groceries["id"]}],
     }))
 
@@ -128,6 +137,7 @@ def test_the_lesson_ends_at_the_figures_on_the_page(ctx, client):
     batch = staged["batch_id"]
     preview = ok(client.get(f"{API}/transactions/import/{batch}"))["preview"]
     assert (preview["counts"]["new"], preview["counts"]["parse_errors"]) == (10, 0)
+    assert int(on_page(r"- \*\*New\*\* is (\d+)\.")) == 10
     methods = [
         (row["description"], row["classification"]["class_method"]) for row in preview["rows"]
     ]
@@ -152,6 +162,8 @@ def test_the_lesson_ends_at_the_figures_on_the_page(ctx, client):
     again = upload(client)["preview"]
     assert again["previously_imported_at"]
     assert (again["counts"]["new"], again["counts"]["already_imported"]) == (0, 10)
+    assert on_page(r"\*\*New\*\* at (\d+) and") == "0"
+    assert on_page(r"\*\*Already imported\*\* at (\d+)") == "10"
     assert again["rows"] == []
     assert report(client) == figures
 
