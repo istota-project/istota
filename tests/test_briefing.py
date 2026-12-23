@@ -250,8 +250,10 @@ class TestFetchMarketData:
         assert "(close Fri 11 Dec)" in result
 
     def test_import_error_returns_none(self):
+        # Outside the patch: the session's own module is in the package it hides.
+        session = self._session(2026, 12, 14, 13, 0)
         with patch.dict("sys.modules", {"istota.skills.markets": None}):
-            assert _fetch_market_data({}, self._session(2026, 12, 14, 13, 0)) is None
+            assert _fetch_market_data({}, session) is None
 
     def test_fetch_error_returns_none(self):
         with patch(
