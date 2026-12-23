@@ -915,7 +915,8 @@ def _process_feature(
     lat, lon = fields["lat"], fields["lon"]
     props = fields["props"]
     timestamp = fields["timestamp"]
-    if deleted and location.db.in_deleted_range(deleted, _parse_ts(timestamp).timestamp()):
+    recorded = _parse_ts(timestamp).timestamp()
+    if location.db.in_deleted_range(deleted, recorded):
         # The user deleted this time (#1399). A phone sends a batch again when
         # the answer was lost, and its `client_id`s went with the rows.
         return None
@@ -1001,7 +1002,10 @@ def _process_feature(
         # resent point as a second arrival and manufacture a visit.
         return None
 
-    if deleted and not _starts_after_deleted_time(conn, ping_id, timestamp, deleted):
+    if any(until > recorded for _since, until in deleted):
+        # Recorded before time the user deleted and sent after it. The delete
+        # ended the visit there, so running the state machine on this point
+        # would open one across that time. The reconciler builds its visit.
         return None
 
     if low_accuracy:
@@ -1011,38 +1015,6 @@ def _process_feature(
 
     _update_state_machine(conn, ping_id, place_id, place, timestamp)
     return None
-
-
-def _starts_after_deleted_time(
-    conn: sqlite3.Connection, ping_id: int, timestamp: str, deleted: list[tuple[float, float]],
-) -> bool:
-    """Keep the live visit from spanning time the user deleted (#1399).
-
-    Where deleted time lies between the previous point and this one, the open
-    visit ends at its last point and the state machine starts over. Returns
-    False for a late point from before that time, which must not move a state
-    that is already past it; the reconciler builds its visit.
-    """
-    previous = conn.execute(
-        "SELECT timestamp FROM location_pings WHERE id < ? AND source = 'overland' "
-        "ORDER BY id DESC LIMIT 1", (ping_id,),
-    ).fetchone()
-    if previous is None:
-        return True
-    before, after = _parse_ts(previous["timestamp"]).timestamp(), _parse_ts(timestamp).timestamp()
-    if not location.db.crosses_deleted_range(deleted, min(before, after), max(before, after)):
-        return True
-    if after < before:
-        return False
-    visit = location.db.get_open_visit(conn)
-    if visit is not None:
-        last = conn.execute(
-            "SELECT timestamp FROM location_pings WHERE visit_id = ? AND place_id = ? "
-            "ORDER BY julianday(timestamp) DESC LIMIT 1", (visit.id, visit.place_id),
-        ).fetchone()
-        location.db.close_visit(conn, visit.id, last["timestamp"] if last else visit.entered_at)
-    conn.execute("DELETE FROM location_state")
-    return True
 
 
 def _update_state_machine(
