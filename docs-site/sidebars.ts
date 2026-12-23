@@ -13,7 +13,7 @@ const sidebars: SidebarsConfig = {
       link: {
         type: 'generated-index',
         title: 'Tutorials',
-        description: 'Lessons for a new install, with invented data. Each one ends with something that works.',
+        description: 'Lessons with invented data. Each one ends with something that works.',
         slug: '/tutorials',
       },
       items: [
@@ -29,6 +29,12 @@ const sidebars: SidebarsConfig = {
             'tutorials/first-assignment',
             'tutorials/daily-dashboard',
           ],
+        },
+        {
+          type: 'category',
+          label: 'For plugin authors',
+          collapsed: false,
+          items: ['tutorials/first-plugin'],
         },
       ],
     },

@@ -176,7 +176,7 @@ The page is yours to keep. Appointments are those in Istota's own calendar. To r
 To undo the rest:
 
 - **The page:** in Briefing settings, open the menu **Briefing actions** and choose **Delete**. Its editions stay in the archive until you delete them there.
-- **The job:** in Settings, Scheduled jobs, open **where-things-stand** and choose **Delete**.
+- **The job:** in Settings, Scheduled jobs, open **where-things-stand** and choose **Delete**. Its prompt is kept as a file: delete `where-things-stand.txt` under Files, My files, in the bot's folder, `scripts`, `prompts`.
 - **The files:** delete `where-things-stand.md` and `tasks.md` under Files, My files.
 - **The feed:** in Feed settings, choose Delete in the menu of its row, then **Save changes**.
 - **The weather and the assignment:** see the end of [the lesson on the script](script-that-collects.md#what-you-have-now) and of [the lesson on the project](first-assignment.md#what-you-have-now).
