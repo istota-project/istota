@@ -121,6 +121,11 @@ These set the [browser watchdog](stack.md#the-health-verdict-and-the-watchdog). 
 | `CERTS_DIR`, `ACME_WEBROOT` | nginx's certificates (`letsencrypt/` with `TLS_CERT_SOURCE=acme`, else `certs/`) and the ACME webroot |
 | `ISTOTA_SITE_DIR` | `host.env`'s `SITE_DIR`, when nginx may serve it |
 | `BROWSER_PRIVATE_HOSTS` | The private hosts that `[private_hosts]` opens to the browser. Empty means none |
+| `VPN_HOSTS` | The `hosts` of [`[vpn]`](configuration/core.md#vpn), for the browser. Set while the VPN is enabled, even if it could not start. Empty means none |
+| `ISTOTA_VPN_KEY_SET`, `ISTOTA_VPN_PRESHARED_KEY_SET` | `1` when that VPN key's [credential file](stack.md#credential-files) holds a key, else `0` |
+| `ISTOTA_VPN_ADDR` | The VPN container's address on the browser network, its `.3` |
+| `ISTOTA_VPN_PROVIDER`, `ISTOTA_VPN_ADDRESS`, `ISTOTA_VPN_RELAYS`, `ISTOTA_VPN_COUNTRIES`, `ISTOTA_VPN_CITIES`, `ISTOTA_VPN_ENDPOINT_IP`, `ISTOTA_VPN_ENDPOINT_PORT`, `ISTOTA_VPN_PUBLIC_KEY` | The settings of `[vpn]`, for the VPN container. One that does not apply is empty, and all are when the settings have an error |
+| `ISTOTA_VPN_PRESHARED_KEY_FILE` | The preshared key's path in the VPN container, empty when there is no such key |
 | `INSTALL_CLAUDE_CODE` | For a build: `1` when a brain in `config.toml` needs the `claude` program, else `0`, and the image is built without it. A value you set wins. Unset, as in a plain `docker compose build`, the image has it |
 | `CLAUDE_CODE_VERSION`, `APT_MIRROR` | `host.env`'s values, for a build. Unset there, they are unset here, and the build uses its own |
 
@@ -140,6 +145,8 @@ What the compose file and the images set. Do not set these yourself.
 | `ISTOTA_CONFIG_PATH`, `ISTOTA_ADMINS_FILE` | `daemon`, `web` | `/data/config/config.toml` and `/data/config/admins` |
 | `ISTOTA_WORKSPACE_FSTYPE`, `ISTOTA_WORKSPACE_MARKER_REQUIRED` | `daemon`, `web` | From `istota-stack`, above |
 | `ISTOTA_EGRESS_HOLD` | `daemon` | From `istota-stack`, above |
+| `ISTOTA_VPN_KEY_SET`, `ISTOTA_VPN_PRESHARED_KEY_SET` | `daemon`, `web` | From `istota-stack`, above. Neither container has the keys |
+| `VPN_HOSTS` | `browser` | From `istota-stack`, above |
 | `ISTOTA_TASK_CGROUP_ROOT` | `daemon` | `/sys/fs/cgroup`, where each task gets a group of its own |
 | `ISTOTA_RCLONE_RC` | `daemon` | `1` when the mount's control socket is there ([Storage](stack.md#storage)) |
 | `ISTOTA_CONFIG_APPLIER` | `web` | `host` where the machine applies config changes, which turns the [config editor](config-editor.md) on |

@@ -525,6 +525,10 @@ SECRET_NAMES: tuple[str, ...] = (
     # The browser consoles' VNC password. Compose mounts it on the browser
     # and web, never the daemon (CONSOLE_SECRETS).
     "istota_browser_vnc_password",
+    # The VPN's WireGuard keys. Compose mounts them on the `vpn` service alone
+    # (VPN_SECRETS).
+    "istota_vpn_wireguard_private_key",
+    "istota_vpn_wireguard_preshared_key",
 )
 
 #: Secret files that compose mounts on the `daemon` service and not on `web`.
@@ -536,6 +540,14 @@ DAEMON_ONLY_SECRETS: frozenset[str] = frozenset({
 #: `daemon`: the VNC password x11vnc asks for, which the admin console's relay
 #: in `web` answers (#1268). `istota-secrets` exports none of them.
 CONSOLE_SECRETS: frozenset[str] = frozenset({"istota_browser_vnc_password"})
+
+#: Secret files that neither `daemon` nor `web` mounts, with the variable that
+#: tells both whether the file holds a key: "1" or "0" from `istota-stack`,
+#: empty on a stack it did not start.
+VPN_SECRETS: dict[str, str] = {
+    "istota_vpn_wireguard_private_key": "ISTOTA_VPN_KEY_SET",
+    "istota_vpn_wireguard_preshared_key": "ISTOTA_VPN_PRESHARED_KEY_SET",
+}
 
 #: Secret files no person supplies: `istota-stack` and setup generate them, and
 #: the admin page neither shows them nor takes a new value.
@@ -838,6 +850,9 @@ def container_secret_values(a: ContainerAnswers) -> dict[str, str]:
         "istota_anthropic_listing_key": a.anthropic_listing_key,
         "istota_browser_api_token": a.browser_api_token,
         "istota_browser_vnc_password": a.browser_vnc_password,
+        # Asked by no question; a re-run keeps a non-empty file.
+        "istota_vpn_wireguard_private_key": "",
+        "istota_vpn_wireguard_preshared_key": "",
     }
     assert tuple(values) == SECRET_NAMES
     return values

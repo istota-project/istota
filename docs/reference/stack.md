@@ -303,6 +303,7 @@ Each credential is a file under `/srv/app/istota/secrets/`, named for the variab
 | `istota_sms_twilio_auth_token`, `istota_sms_twilio_api_key_sid`, `istota_sms_twilio_api_key_secret` | Twilio |
 | `istota_whatsapp_access_token`, `istota_whatsapp_app_secret`, `istota_whatsapp_verify_token` | WhatsApp's Cloud API |
 | `istota_browser_api_token`, `istota_browser_vnc_password` | The browser container's, generated |
+| `istota_vpn_wireguard_private_key`, `istota_vpn_wireguard_preshared_key` | The WireGuard keys of [`[vpn]`](configuration/core.md#vpn), which only the VPN container gets. Most providers give no preshared key |
 
 `istota-stack put-files` writes these files and `config/admins` from JSON on stdin, `{"secrets": {"<file>": "<value>"}, "admins": "<text>"}`. It exits 0 when nothing changed and 2 when something did, and prints no value. A running stack reads a changed file when it restarts.
 

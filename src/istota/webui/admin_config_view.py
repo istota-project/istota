@@ -329,14 +329,18 @@ _SECRET_LABELS = {
     "anthropic_api_key": "Anthropic API key",
     "claude_code_oauth_token": "Claude Code OAuth token",
     "istota_anthropic_listing_key": "Anthropic model-listing key, used only to list Anthropic's models",
+    "istota_vpn_wireguard_private_key": "WireGuard private key, from the VPN provider's configuration",
+    "istota_vpn_wireguard_preshared_key": "WireGuard preshared key, only for a provider that gives one",
 }
 
-# The section a file no config key reads belongs with: both are the Claude
-# Code CLI's, which the claude_code brain runs.
+# The section a file no config key reads belongs with. The first two are the
+# Claude Code CLI's, which the claude_code brain runs.
 _STANDALONE_SECTIONS = {
     "anthropic_api_key": "brain.claude_code",
     "claude_code_oauth_token": "brain.claude_code",
     "istota_anthropic_listing_key": "models",
+    "istota_vpn_wireguard_private_key": "vpn",
+    "istota_vpn_wireguard_preshared_key": "vpn",
 }
 
 
@@ -800,6 +804,17 @@ def _daemon_only_secret(config: "Config") -> tuple[bool, str]:
     return present, "file" if present else "none"
 
 
+def _vpn_secret(variable: str) -> tuple[bool, str]:
+    """`set` and `source` for a VPN key, from what `istota-stack` said of the file
+    when it started this process: `unknown` on a stack it did not start."""
+    import os
+
+    answer = os.environ.get(variable, "")
+    if answer not in ("0", "1"):
+        return False, "unknown"
+    return answer == "1", "file" if answer == "1" else "none"
+
+
 def _section_without_field(dotted: str, sections: list[dict]) -> str | None:
     """The section to show a credential in when no field carries its key: it
     sits inside a table field (`providers`, `servarr.apps`). None when the
@@ -820,7 +835,12 @@ def _secret_files(config: "Config", ctx: dict, sections: list[dict]) -> list[dic
     import os
 
     from istota.config_editor.reference import credential_files
-    from istota.setup_wizard import DAEMON_ONLY_SECRETS, GENERATED_SECRETS, SECRET_NAMES
+    from istota.setup_wizard import (
+        DAEMON_ONLY_SECRETS,
+        GENERATED_SECRETS,
+        SECRET_NAMES,
+        VPN_SECRETS,
+    )
 
     schema = ctx["schema"]
     config_keys = {name: dotted for dotted, name in credential_files().items() if name}
@@ -841,6 +861,8 @@ def _secret_files(config: "Config", ctx: dict, sections: list[dict]) -> list[dic
             # The model-listing key: mounted on the daemon alone, so this
             # process shows the daemon's last answer, never its own guess.
             is_set, source = _daemon_only_secret(config)
+        elif name in VPN_SECRETS:
+            is_set, source = _vpn_secret(VPN_SECRETS[name])
         else:
             source = _secret_source(name, path, ctx["read"], ctx["secrets_dir"])
             if source == "none" and path and path[0] == "providers" and ctx["read"] is not None:

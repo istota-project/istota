@@ -279,6 +279,10 @@ services:
       # 1 while `istota-stack hold` keeps the containers off the network, for
       # doctor's runtime.egress_hold. Empty everywhere else.
       ISTOTA_EGRESS_HOLD: ${ISTOTA_EGRESS_HOLD:-}
+      # Whether the VPN's two key files hold a key, 1 or 0, from `istota-stack`:
+      # only the `vpn` service mounts them. Empty everywhere else.
+      ISTOTA_VPN_KEY_SET: ${ISTOTA_VPN_KEY_SET:-}
+      ISTOTA_VPN_PRESHARED_KEY_SET: ${ISTOTA_VPN_PRESHARED_KEY_SET:-}
     # Credentials, one file each, mounted under /run/secrets and read into the
     # environment by `istota-secrets` after the drop, so no value is in this
     # file or in `docker inspect`. See the top-level `secrets:` below.
@@ -341,6 +345,9 @@ services:
       # A VNC password set in .env, which x11vnc takes over the generated one;
       # the console relay answers with the same one.
       VNC_PASSWORD: ${VNC_PASSWORD:-}
+      # The VPN's key files, as the daemon service is told of them.
+      ISTOTA_VPN_KEY_SET: ${ISTOTA_VPN_KEY_SET:-}
+      ISTOTA_VPN_PRESHARED_KEY_SET: ${ISTOTA_VPN_PRESHARED_KEY_SET:-}
     # The web process calls a model on its own (the biomarker explainer, which
     # grants no tool) and talks to Nextcloud, so it needs the daemon's
     # credentials: the same files, read the same way.
@@ -455,6 +462,8 @@ services:
       BROWSER_VNC_URL: ${ISTOTA_BROWSER_VNC_URL:-}
       # The hosts granted to the browser, which istota-stack reads from the config.
       BROWSER_PRIVATE_HOSTS: ${BROWSER_PRIVATE_HOSTS:-}
+      # `[vpn] hosts`, from the same reader. Empty when the VPN is off.
+      VPN_HOSTS: ${VPN_HOSTS:-}
       BROWSER_MAX_INSTANCES: ${BROWSER_MAX_INSTANCES:-2}
       BROWSER_INSTANCE_IDLE_S: ${BROWSER_INSTANCE_IDLE_S:-900}
       BROWSER_MAX_TOTAL_SESSIONS: ${BROWSER_MAX_TOTAL_SESSIONS:-4}
@@ -769,6 +778,12 @@ secrets:
     file: ${ISTOTA_SECRETS_DIR:-./secrets}/istota_provider_openrouter_extra_headers
   istota_anthropic_listing_key:
     file: ${ISTOTA_SECRETS_DIR:-./secrets}/istota_anthropic_listing_key
+  # Mounted by docker-compose.vpn.yml's service and nothing here. Declared in this
+  # file because `istota-stack` creates the files this one names.
+  istota_vpn_wireguard_private_key:
+    file: ${ISTOTA_SECRETS_DIR:-./secrets}/istota_vpn_wireguard_private_key
+  istota_vpn_wireguard_preshared_key:
+    file: ${ISTOTA_SECRETS_DIR:-./secrets}/istota_vpn_wireguard_preshared_key
 
 volumes:
   data:

@@ -28,6 +28,7 @@ from istota.setup_wizard import (
     CONSOLE_SECRETS,
     DAEMON_ONLY_SECRETS,
     SECRET_NAMES,
+    VPN_SECRETS,
     ContainerAnswers,
     container_secret_values,
     render_container_config,
@@ -248,13 +249,21 @@ class TestTheSecretFilesMatchCompose:
         # browser's and the console relay's, in `web`, never the daemon's.
         expected = tuple(
             name for name in SECRET_NAMES
-            if (service == "daemon" and name not in CONSOLE_SECRETS)
-            or (service == "web" and name not in DAEMON_ONLY_SECRETS)
+            if name not in VPN_SECRETS and (
+                (service == "daemon" and name not in CONSOLE_SECRETS)
+                or (service == "web" and name not in DAEMON_ONLY_SECRETS)
+            )
         )
         assert sorted(mounted) == sorted(expected)
 
     def test_web_is_denied_only_the_listing_key_and_the_browser_token(self):
         assert DAEMON_ONLY_SECRETS == {"istota_anthropic_listing_key", "istota_browser_api_token"}
+
+    def test_the_daemon_and_web_are_told_whether_the_vpns_keys_are_set(self):
+        services = self._compose()["services"]
+        for service in ("daemon", "web"):
+            for variable in VPN_SECRETS.values():
+                assert services[service]["environment"][variable] == f"${{{variable}:-}}"
 
     def test_each_secret_file_is_read_from_the_stack_secrets_dir(self):
         for name, spec in self._compose()["secrets"].items():
@@ -291,7 +300,7 @@ class TestTheSecretFilesMatchCompose:
             if name == "claude_code_oauth_token":
                 continue
             # Read as a file and never as a variable.
-            if name in DAEMON_ONLY_SECRETS | CONSOLE_SECRETS:
+            if name in DAEMON_ONLY_SECRETS | CONSOLE_SECRETS | VPN_SECRETS.keys():
                 continue
             if name.upper() in servarr | providers:
                 continue

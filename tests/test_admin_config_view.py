@@ -645,6 +645,25 @@ class TestTopLevel:
         assert "ANTHROPIC-SENTINEL" not in str(payload)
         assert "IMAP-SENTINEL" not in str(payload)
 
+    @pytest.mark.parametrize("answer,is_set,source", [
+        ("1", True, "file"), ("0", False, "none"), ("", False, "unknown"),
+    ])
+    def test_a_vpn_key_is_shown_from_what_the_stack_said(self, monkeypatch, no_overrides, answer, is_set, source):
+        """This process mounts neither file, so its own look would always say unset."""
+        from istota.setup_wizard import VPN_SECRETS
+
+        for name, variable in VPN_SECRETS.items():
+            for other in VPN_SECRETS.values():
+                monkeypatch.delenv(other, raising=False)
+            monkeypatch.setenv(variable, answer)
+            payload = view.build_config_view(Config())
+            entry = {e["name"]: e for e in payload["secrets"]}[name]
+            assert (entry["set"], entry["source"]) == (is_set, source)
+            assert entry["section"] == "vpn"
+            assert entry["read_only_reason"] is None
+            assert entry["label"] != name
+            assert "vpn" in {section["key"] for section in payload["sections"]}
+
     def test_a_credential_inside_a_table_field_names_the_section_it_is_shown_in(self, no_overrides):
         # `providers` and `servarr.apps` are one table field each, so no field
         # carries the key of the credential inside it (#1358).
