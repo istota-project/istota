@@ -2171,10 +2171,8 @@ def run_scheduled(ctx, dry_run, skip_monarch, skip_fx, match_invoices, tolerance
     from istota.money import config_store
     from istota.money.core.invoicing import (
         InvoiceRecordError, InvoicesRefused, check_scheduled_invoices,
-        generate_invoices_for_period,
+        generate_invoices_for_period, settle_empty_month,
     )
-    from datetime import date
-
     from istota.money.invoice_notices import overdue_due, reminders_due
 
     error = _tolerance_error(tolerance)
@@ -2236,6 +2234,8 @@ def run_scheduled(ctx, dry_run, skip_monarch, skip_fx, match_invoices, tolerance
                     db_path=ctx.db_path, record_schedule=True, user_root=ctx.user_root,
                     nbp="NBP" in ctx.fx_sources,
                 )
+                if not results and not dry_run:
+                    settle_empty_month(data_dir, client_key, today)
             except Exception as exc:
                 logging.getLogger("istota.money.cli").warning(
                     "scheduled invoice generation failed for %s", client_key, exc_info=True,

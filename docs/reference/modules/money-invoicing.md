@@ -78,7 +78,9 @@ Two entities cannot have the same pattern, and one that could give out a number 
 
 ## Monthly schedule
 
-With Schedule set to monthly, the daily run at 8:00 issues the client's invoice on the schedule day, or on the last day of a shorter month. **It asks nobody first.** It does nothing in a month in which that client already got an invoice, also one that you made by hand or have voided since. The work that a void released waits for an invoice you make by hand, or for the next month. If there was nothing to bill on the day, each later daily run of the month looks again, and the first that finds work issues the invoice.
+With Schedule set to monthly, the daily run at 8:00 issues the client's invoice on the schedule day, or on the last day of a shorter month. **It asks nobody first.** It does nothing in a month in which that client already got an invoice, also one that you made by hand or have voided since. The work that a void released waits for an invoice you make by hand, or for the next month. If there was nothing to bill on the day, the month is closed too, and the next month's invoice bills all unbilled work since the last one.
+
+A month is closed only by a daily run that looked at the client on or after the day. A run that failed, a day on which the server was off, `--dry-run`, and unbilled work whose service does not exist leave it open, and the next daily run tries again. If a month was closed with nothing to bill and the schedule day is then moved to a day after the closing, the new day counts in the same month.
 
 | Notice in the bell | When |
 |---|---|
