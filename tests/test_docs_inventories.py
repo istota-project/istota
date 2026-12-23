@@ -2264,6 +2264,7 @@ FILLED_IN = {
     "env[identity_key]": ("USER", "LOGNAME"),
     "proxy_base_env.update(skill_cli_tls_env(proxy_base_env, credential_env))": "SKILL_CLI_TLS_VARS",
     "proxy_base_env.update(servarr_daemon_keyed_env(os.environ))": "SERVARR_DAEMON_KEYED_VAR",
+    "proxy_base_env.update(mount_env())": ("ISTOTA_WORKSPACE_FSTYPE", "ISTOTA_WORKSPACE_MARKER_REQUIRED"),
 }
 
 
@@ -2339,6 +2340,8 @@ def runtime_variables() -> tuple[set[str], set[str]]:
             model |= {name} if isinstance(name, str) else set(name)
         elif isinstance(name, str):
             programs.add(name)
+        elif isinstance(FILLED_IN[written], tuple):
+            programs |= set(name)
     # Set around the environment: by the bridge in the sandbox, a
     # confined command and the proxy's channel to a program.
     model |= set(tool_server._PROXY_ENV_VARS)

@@ -240,6 +240,12 @@ def cmd_reindex(args) -> dict:
     stats = reindex_all(conn, config, user_id, lookback_days=args.lookback_days)
     conn.close()
 
+    if stats.get("files_skipped"):
+        return {
+            "status": "error",
+            "error": f"memory files were not reindexed: {stats['files_skipped']}",
+            **stats,
+        }
     return {"status": "ok", **stats}
 
 

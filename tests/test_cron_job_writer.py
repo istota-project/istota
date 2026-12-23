@@ -783,6 +783,16 @@ class TestEgressField:
             validate_job_input(config, USER, payload(egress=["skill:nope"]), None)
         assert exc.value.field == "egress"
 
+    def test_a_refused_address_is_not_called_a_skill(self, config, monkeypatch):
+        class Nowhere:
+            def allows(self, _endpoint):
+                return False
+
+        monkeypatch.setattr(cron_loader, "_allowed_endpoints", lambda *_: Nowhere())
+        with pytest.raises(JobFieldError) as exc:
+            validate_job_input(config, USER, payload(egress=["db.example.com:5432"]), None)
+        assert exc.value.message == "egress entry 1: that address is not one this deployment allows"
+
     def test_a_list_past_the_cap(self, config):
         hosts = [f"h{n}.example.com" for n in range(egress.MAX_DECLARED + 1)]
         with pytest.raises(JobFieldError) as exc:

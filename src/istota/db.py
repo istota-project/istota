@@ -6097,6 +6097,16 @@ def audience_persons(conn: sqlite3.Connection, room_token: str) -> set[str]:
     }
 
 
+def _only_reader(conn: sqlite3.Connection, room_token: str) -> str | None:
+    """The istota user who alone reads this room, or None: several people do,
+    nobody does, or the one who is left is no user here."""
+    persons = audience_persons(conn, _canonical_room_token(conn, room_token))
+    if len(persons) != 1:
+        return None
+    person = persons.pop()
+    return person.removeprefix("u:") if person.startswith("u:") else None
+
+
 def _canonical_room_token(
     conn: sqlite3.Connection, token: str, *, surface: str = "",
     cross_surface: bool = True,
@@ -14978,9 +14988,10 @@ def get_completed_channel_tasks_since(
 
     Returns list of Task objects ordered by id ascending.
 
-    In a shared room a turn from before it was shared is cut to what the
-    transcript shows (`turns_as_the_room_shows`), since everyone in the room
-    reads the `CHANNEL.md` this feeds.
+    A turn from when one person alone read the room is cut to what the
+    transcript shows (`turns_as_the_room_shows`), since whoever is in the room
+    reads the notes this feeds. Only that person, alone in the room again or
+    still, keeps it whole; where nobody can be named it is cut (#1428).
 
     Excludes a guest's turn (multiplayer D2): a guest's words are extracted into
     nobody's memory, and `CHANNEL.md` is read by every later task in the room.
@@ -15017,9 +15028,9 @@ def get_completed_channel_tasks_since(
     query += " ORDER BY id ASC"
 
     tasks = [_row_to_task(row) for row in conn.execute(query, params).fetchall()]
-    if not room_is_shared(conn, conversation_token):
-        return tasks
-    return turns_as_the_room_shows(conn, conversation_token, tasks)
+    return turns_as_the_room_shows(
+        conn, conversation_token, tasks, viewer=_only_reader(conn, conversation_token),
+    )
 
 
 def get_active_channel_tokens(

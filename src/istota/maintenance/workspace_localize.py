@@ -655,10 +655,13 @@ def reindex_moved_workspace(conn: sqlite3.Connection, config, old_root: str) -> 
 
     Conversations are keyed on the task id, not a path, so they are not
     reindexed (`lookback_days=0`). Refuses an `old_root` that is, or contains,
-    the configured workspace, since that delete would take the workspace's rows.
+    the configured workspace, since that delete would take the workspace's rows,
+    and a workspace mount that is not there, since nothing would replace them
+    (#1428). `files_skipped` is the reason a mount that went away later gave.
     """
     from istota.memory.search import reindex_all
     from istota.memory.sleep_cycle import reindex_playbook_files
+    from istota.storage import workspace_mount_problem
 
     prefix = _root_prefix(old_root)
     workspace = config.workspace_path
@@ -666,7 +669,10 @@ def reindex_moved_workspace(conn: sqlite3.Connection, config, old_root: str) -> 
         raise LocalizeRefused("no workspace is configured")
     if (str(workspace).rstrip("/") + "/").startswith(prefix):
         raise LocalizeRefused(f"the workspace {workspace} is under {old_root}; nothing was deleted")
-    stats = {"users": 0, "chunks": 0, "playbook_chunks": 0, "removed": 0}
+    problem = workspace_mount_problem(config)
+    if problem is not None:
+        raise LocalizeRefused(f"{problem}; nothing was deleted")
+    stats = {"users": 0, "chunks": 0, "playbook_chunks": 0, "removed": 0, "files_skipped": None}
     channels = [
         row[0] for row in conn.execute(
             "SELECT DISTINCT user_id FROM memory_chunks WHERE user_id LIKE 'channel:%'"
@@ -676,11 +682,16 @@ def reindex_moved_workspace(conn: sqlite3.Connection, config, old_root: str) -> 
     conn.commit()
     for user_id in config.users:
         result = reindex_all(conn, config, user_id, lookback_days=0)
+        stats["files_skipped"] = result.get("files_skipped")
+        if stats["files_skipped"]:
+            break
         stats["users"] += 1
         stats["chunks"] += result.get("chunks", 0)
         # `reindex_all` does not cover playbooks, which the forget above took
         # out of recall until each is derived again.
         stats["playbook_chunks"] += reindex_playbook_files(config, conn, user_id)
+    # `reindex_all` asks before it reads a user's files, not after.
+    stats["files_skipped"] = stats["files_skipped"] or workspace_mount_problem(config)
     return stats
 
 

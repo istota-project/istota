@@ -6913,6 +6913,9 @@ def _recall_memories(
     `exclude_task_ids` is the set of task IDs already included as conversation
     history; recall drops conversation chunks for those tasks so the same
     content doesn't appear twice in the prompt.
+
+    A turn of this room from before it was shared, or from when it was somebody
+    else's own, is recalled as the transcript shows it (`db.drop_unshown_turns`).
     """
     if not config.memory_search.enabled or not config.memory_search.auto_recall:
         return None
@@ -6961,6 +6964,9 @@ def _recall_memories(
                 include_user_ids=include_ids or None,
                 exclude_conversation_task_ids=exclude_task_ids or None,
                 recency_half_life_days=config.memory_search.recency_half_life_days,
+            )
+            results = db.drop_unshown_turns(
+                c, task.conversation_token, results, viewer=task.user_id,
             )
     except Exception:
         logger.debug("Memory recall search failed", exc_info=True)

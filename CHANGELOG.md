@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **What was private to somebody who left a room stays out of the bot's memory of it.** When the first person in a room had added another and left, the nightly notes and automatic recall could use more of their earlier turns than the chat shows. Both now use only what the chat shows.
+- **A credential asked for by one of its fields can be approved.** An assignment that asked for `portal_username` left a request nobody could approve. It now asks for the credential the field belongs to.
+- **The job form refuses a credential for a job that already has a room.** It said the job was saved, and then nothing asked for the credential. It now says why a job with a room asks for none. A refused address is no longer called a skill.
+- **Rebuilding the memory index stops when the workspace is not mounted.** `istota workspace reindex` removed the old entries, indexed nothing and reported success. It now changes nothing and says why.
 - **Points a phone sends late no longer show a stay through the time you deleted.** After you deleted recent location history, such a point could start a current visit in the deleted time or split the one you were in.
 - **Asking where one person is no longer fails while the database is busy.** With the map on, the answer was now and then "temporarily unavailable" although the share was active. It now waits its turn.
 - **Setting up a checkout works on a Mac with a newer Python.** `scripts/setup.sh` ended in an error when uv chose Python 3.14 or later; a checkout now uses 3.12. The script also makes the database that a new config names, and its next steps name the current provider settings.

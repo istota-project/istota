@@ -104,6 +104,8 @@ The Nextcloud copy is unchanged apart from `MOVED.md`, so returning to the mount
    istota-stack exec istota workspace reindex --forget-root /data/workspace
    ```
 
+   It builds the index on the mount again in the same step. While the mount is not there it changes nothing and says so: run it again when the mount is back.
+
 Anything written to the local workspace after the move is not copied back.
 
 ## Related

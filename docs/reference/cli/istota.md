@@ -909,7 +909,7 @@ istota workspace reindex --forget-root DIR
 | `localize` | Copies the workspace. `--resume` continues and keeps a file of equal size and time. `--check` only says whether it would start. The report is a JSON file beside the copy | 0 copied, 1 refused, 2 copied with some left out, 3 stopped by a disk error |
 | `localize-config` | Points `config.toml` at the copy, `/data/workspace` by default. The old file stays as `config.toml.pre-localize` | 0, or 1 refused |
 | `moved-note` | Puts a `MOVED.md` into each user's old folder, or takes them out. Refused while the configuration still names that folder | 0, 1 refused, 2 when a user's own `MOVED.md` was left alone or a note could not be written |
-| `reindex` | Builds the memory index on the new folder and forgets the old one | 0, or 1 refused |
+| `reindex` | Builds the memory index on the new folder and forgets the old one. Refused while the workspace is a mount that is not there | 0, 1 refused with nothing deleted, 3 when the mount went away partway. Run it again then |
 
 ## Migrations into the stack
 

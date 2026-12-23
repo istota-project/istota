@@ -201,6 +201,7 @@ from .transport.registry import (
 from .lib.audio_sniff import VOICE_TRANSCRIPT_LABEL
 from .lib.egress_log import refusal_advice
 from .lib.timezones import is_valid_timezone
+from .lib.workspace_marker import mount_env
 from .transport.ingest import describe_attachment_only_message
 from .transport.routing import private_phone_room
 from .transport.route_checks import RouteRefused, refuse_unjoined_rooms
@@ -3180,6 +3181,8 @@ def _execute_skill_task(
     if config.workspace_path:
         env["ISTOTA_WORKSPACE_PATH"] = str(config.workspace_path)
         env["NEXTCLOUD_MOUNT_PATH"] = str(config.workspace_path)
+    # As `build_task_runtime` does for the proxy: a `memory_search reindex` job.
+    env.update(mount_env())
     if task.conversation_token:
         env["ISTOTA_CONVERSATION_TOKEN"] = task.conversation_token
 

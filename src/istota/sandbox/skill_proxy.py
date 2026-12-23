@@ -1939,29 +1939,37 @@ class SkillProxy:
                 return None
             return egress.credential_subject(database, task)
 
-    def _file_access_request(self, name: str) -> bool:
-        """Leave a request for the owner in the task's log, read once it ends. Bounded,
-        since a task a page steers could name anything. True if it is recorded."""
+    def _credential_of(self, name: str) -> str:
+        """The credential a stored field belongs to, or ``name`` where it is none.
+        Approval is per credential, so a field's own name could never be approved."""
+        from istota import db
+        from istota.credentials.broker.bindings import credential_name
+        with db.get_db(self.config.db_path) as database:
+            return credential_name(database, self.user_id, name)
+
+    def _file_access_request(self, name: str, credential: str) -> bool:
+        """Leave a request for ``credential`` in the task's log, read once it ends. Bounded,
+        since a task a page steers could name anything, and by the ``name`` it asked with:
+        a limit counted in credentials would tell which names are one. True if in bounds."""
         with self._access_requests_lock:
             if name not in self._access_requests:
                 if len(self._access_requests) >= MAX_ACCESS_REQUESTS:
                     return False
                 self._access_requests.add(name)
-                append_refusal(self.base_env.get(EGRESS_LOG_VAR), "credential", f"credential:{name}")
+                if VAULT_NAME_RE.fullmatch(credential):
+                    append_refusal(
+                        self.base_env.get(EGRESS_LOG_VAR), "credential", f"credential:{credential}")
         return True
 
     def _ask_for_refused(self, name: str) -> None:
         """A credential a wake or a room-less job was refused is one it needs, so its
         owner is asked. Never raises: the refusal stands whatever happens here."""
-        from istota import db
-        from istota.credentials.broker.bindings import credential_name
         try:
             if self._credential_subject() is None:
                 return
-            with db.get_db(self.config.db_path) as database:
-                owner = credential_name(database, self.user_id, name)
-            if VAULT_NAME_RE.fullmatch(owner):
-                self._file_access_request(owner)
+            # A refused read of a second field is no second request against the limit.
+            credential = self._credential_of(name)
+            self._file_access_request(credential, credential)
         except Exception as exc:
             logger.warning("credential request not filed task_id=%s: %s",
                            self.task_id, type(exc).__name__)
@@ -1970,7 +1978,8 @@ class SkillProxy:
         """Ask the owner for one credential for this assignment or job (#1391).
 
         Carries a name and never a value, and grants nothing. The answer is the same
-        whether the name exists or not, and says nothing about it.
+        whether the name exists or not, and says nothing about it: a field's name is
+        filed as its credential, and answered as it was asked.
         """
         name = request.get("name")
         reason = message = ""
@@ -1979,6 +1988,7 @@ class SkillProxy:
         else:
             try:
                 subject = self._credential_subject()
+                credential = self._credential_of(name) if subject is not None else name
             except Exception as exc:
                 logger.warning("vault_access_request task_id=%s: %s", self.task_id, type(exc).__name__)
                 subject = None
@@ -1986,7 +1996,7 @@ class SkillProxy:
                 reason, message = "not_requestable", (
                     "Only an assignment's wake or a scheduled job without a room asks for a "
                     "credential this way, and not from a subtask")
-            elif not self._file_access_request(name):
+            elif not self._file_access_request(name, credential):
                 reason, message = "access_request_limit", (
                     f"This run already asked for {MAX_ACCESS_REQUESTS} credentials")
         logger.info("vault_access_request task_id=%s reason=%s", self.task_id, reason or "recorded")

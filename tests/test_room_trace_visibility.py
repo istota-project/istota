@@ -8,11 +8,14 @@ goes through the route that answers the browser, with that person and an answer
 from after the join as the controls.
 """
 import json
+from unittest.mock import patch
 
 import pytest
 
 from istota import db
 from istota.commands import dispatch
+from istota.config import MemorySearchConfig
+from istota.memory.sleep_cycle import gather_channel_data
 from istota.transport.talk.inbound import _sync_talk_roster
 
 from .support.rooms import plain_talk_room
@@ -395,3 +398,65 @@ class TestTheOneWhoIsLeft:
         assert "It is filed." in context and UNSHOWN not in context
         found = _cli_search(monkeypatch, config, "bob", token, asking.id, "cottonwood")
         assert not any(UNSHOWN in text for text in found)
+
+    @pytest.mark.parametrize("who", ["one", "several", "nobody", "a guest"])
+    def test_the_nightly_notes_hold_what_the_transcript_shows(self, client, who):  # noqa: F811
+        """No task's user to ask about here, so it goes by who is left, and
+        with nobody to name it is cut."""
+        config = client.istota_config
+        with db.get_db(config.db_path) as conn:
+            token, _ = self._room(conn)
+            bobs = _turn(conn, token, f"and the shed {UNSHOWN}-BOB", "Filed too.", user="bob",
+                         shown_prompt="and the shed")
+            if who == "several":
+                _join(conn, token, "carol")
+            elif who != "one":
+                db.remove_room_member(conn, token, "bob")
+            if who == "a guest":
+                db.upsert_room_participant(conn, room_token=token, surface="talk",
+                                           surface_ref="guest-1", kind="guest")
+            data = gather_channel_data(config, conn, token, 24, None)
+        assert "cottonwood permit" in data and "It is filed." in data
+        assert "and the shed" in data and f"Task {bobs} " in data
+        # Bob's own turn from when he was alone is his, while he is.
+        assert data.count(UNSHOWN) == (1 if who == "one" else 0)
+        assert (f"{UNSHOWN}-BOB" in data) is (who == "one")
+
+    @pytest.mark.parametrize("shape", ["web", "talk"])
+    def test_the_nightly_notes_of_a_room_never_shared_are_uncut(self, client, shape):  # noqa: F811
+        config = client.istota_config
+        with db.get_db(config.db_path) as conn:
+            if shape == "web":
+                token = _own_room(conn)
+            else:
+                token = plain_talk_room(conn, "alice", token="mine", name="Plans").canonical
+                _sync_talk_roster(conn, config, token, [ALICE, BOT], baseline=True)
+            _turn(conn, token, f"wrapped {UNSHOWN}", "Noted.", shown_prompt="the question")
+            _turn(conn, token, "check", f"NO_ACTION: {UNSHOWN}", source="scheduled",
+                  post=False, audience=False)
+            data = gather_channel_data(config, conn, token, 24, None)
+        assert data.count(UNSHOWN) == 2
+
+    def test_recall_finds_only_what_the_transcript_shows(self, client):  # noqa: F811
+        from istota.executor import _recall_memories
+        config = client.istota_config
+        config.memory_search = MemorySearchConfig(enabled=True, auto_recall=True)
+
+        def recall(conn, person):
+            task = _front_stage_task(conn, token, user=person, prompt="cottonwood")
+            with patch("istota.memory.search._search_vec", return_value=[]):
+                return _recall_memories(config, conn, task, task.prompt) or ""
+
+        with db.get_db(config.db_path) as conn:
+            token = _own_room(conn)
+            secret = _turn(conn, token, f"cottonwood {UNSHOWN}", "Noted.",
+                           shown_prompt="the permit")
+            shown = _turn(conn, token, "cottonwood permit", "Noted.")
+            _index_channel_turns(conn, token, (
+                (secret, f"cottonwood {UNSHOWN}"), (shown, "cottonwood permit")))
+            assert UNSHOWN in recall(conn, "alice")
+            _join(conn, token, "bob")
+            db.remove_room_member(conn, token, "alice")
+            left = recall(conn, "bob")
+        assert "cottonwood permit" in left
+        assert UNSHOWN not in left
