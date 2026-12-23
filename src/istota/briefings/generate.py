@@ -241,25 +241,22 @@ def assemble_briefing_input(
         "Keep block titles out of body_md; the delivery layer supplies them.",
     ]
 
-    # Previous-briefing dedup, reusing the legacy digest store.
-    try:
-        from istota.skills.briefing import load_previous_briefing_digest
+    from istota.skills.briefing import load_previous_briefing_digest
 
-        previous = load_previous_briefing_digest(
-            ctx.user_id, app_config, briefing_name or None,
-        )
-        if previous:
-            lines += [
-                "",
-                "## Previous briefing (for reference)",
-                previous,
-                "",
-                "The above was covered previously. Focus on new developments; "
-                "revisit a story only for a material update, leading with what "
-                "changed.",
-            ]
-    except Exception:  # noqa: BLE001
-        pass
+    previous = load_previous_briefing_digest(ctx.user_id, app_config, briefing_name)
+    if previous:
+        lines += [
+            "",
+            "## Previous briefing (for reference)",
+            previous,
+            "",
+            "The above was covered previously. Focus on new developments; "
+            "revisit a story only for a material update, leading with what "
+            "changed. This is about news: still give calendar events, todos, "
+            "reminders and pre-formatted content in full. If that leaves "
+            "nothing to say in any block, do not return them all empty: say in "
+            "one of them, in a short sentence, that there is nothing new.",
+        ]
 
     # Gather every enabled source concurrently. Resolvers are network-bound
     # (browse frontpage fetch, IMAP) and fail-soft, so a slow source only

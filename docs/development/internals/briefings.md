@@ -22,6 +22,8 @@ The scheduler validates the answer against the manifest before the task is compl
 
 The completed task holds an envelope with `body` and `briefing_document`. The archive holds the same document and its Markdown projection, which chat, digest and text destinations use. Mail renders the document itself: HTML in the shared mail template, and plain text with links as `Label (URL)`. An archive write that fails is logged, and neither repeats the generation nor stops the delivery. The `email` skill stays out of briefing tasks, because the scheduler delivers.
 
+Once the edition is delivered, its body is also kept in the KV store, in the reserved namespace `_briefing_digest` under the briefing's name, and the next prompt of the same briefing quotes it as untrusted text, up to 20,000 characters. Deleting the schedule or the blocks deletes it, and a task older than its briefing's schedule saves none. An edition that no destination took is not saved, and one that is parked for a confirmation is saved when the confirmed run ends. Group editions and shared blocks do not quote their last one.
+
 ## Groups
 
 `check_group_briefings` admits the latest due occurrence, `group_runs.advance_runs` moves runs on, and `group_delivery` sends saved text without another model call. Research is an ordinary task under the reserved user `__briefings__`, which has no resources, memory or mounts. An agent shared block uses the same identity, so one background worker takes both in turn.

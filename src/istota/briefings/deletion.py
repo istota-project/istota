@@ -5,7 +5,8 @@ blocks are in the owner's module database, and no transaction spans the two.
 Both are deleted under their own write lock before either is committed, so a
 store that is locked or cannot be written deletes nothing. The schedule is
 committed first: a failure after that leaves blocks with no schedule, which the
-settings page lists and can delete, and never a schedule that runs empty.
+settings page lists and can delete, and never a schedule that runs empty. The
+last edition's digest goes in the framework transaction (#1416).
 
 Past editions stay (`briefings.db.delete_briefing_definitions`), and so do
 shared blocks, which only a source's config names. A tool that manages the
@@ -122,7 +123,9 @@ def delete_content_only(config, user_id: str, name: str) -> bool:
             with _blocks(config, user_id) as blocks:
                 if blocks is None or not bdb.list_blocks(blocks, name, with_sources=False):
                     return False
+                user_briefings.clear_digest(conn, user_id, name)
                 _delete_blocks(blocks, name)
+                conn.commit()
                 _commit_blocks(blocks)
     except (sqlite3.Error, OSError) as exc:
         logger.warning("briefing content delete failed user=%s error=%s", user_id, type(exc).__name__)

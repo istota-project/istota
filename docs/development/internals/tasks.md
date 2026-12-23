@@ -172,9 +172,9 @@ Background work the daemon starts on its own, such as the sleep cycle, stops onl
 ## After the transaction
 
 1. `_drain_deferred_ops` applies the [deferred writes](scheduler.md#deferred-db-operations).
-2. A briefing's digest is saved, so that the next run does not repeat it.
-3. The progress message in Talk and the log-channel message get their final text.
-4. The result goes to every push destination in the plan. The web and the REPL read the event stream and need no push.
+2. The progress message in Talk and the log-channel message get their final text.
+3. The result goes to every push destination in the plan. The web and the REPL read the event stream and need no push.
+4. A briefing's edition is saved under the briefing's name if a destination took it, so that its next run does not repeat it.
 5. For an assignment, `finish_wake` ends the wake. `process_one_task` is a thin wrapper around `_process_one_task` that does this, so no return path has to.
 
 ## Log channel messages

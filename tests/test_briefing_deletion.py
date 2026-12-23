@@ -46,6 +46,13 @@ def _seed(config, user_id, name, *, schedule=True):
     return row
 
 
+def _digest(config, user_id, name, text=None):
+    with db.get_db(config.db_path) as conn:
+        if text:
+            db.kv_set(conn, user_id, user_briefings.DIGEST_NAMESPACE, name, text)
+        return db.kv_get(conn, user_id, user_briefings.DIGEST_NAMESPACE, name)
+
+
 @pytest.fixture
 def config(configured, tmp_path):
     configured._config.workspace_path = tmp_path / "workspace"
@@ -142,9 +149,25 @@ class TestOwnerDelete:
         with db.get_db(config.db_path) as conn:
             assert db.get_task(conn, task_id).status == "pending"
 
+    async def test_its_last_edition_is_not_quoted_to_a_new_one(self, alice, config):
+        """The digest is keyed by name, so a new briefing would inherit it (#1416)."""
+        row = _seed(config, "alice", "morning")
+        for owner, name in (("alice", "morning"), ("alice", "evening"), ("bob", "morning")):
+            _digest(config, owner, name, "old news")
+        assert (await alice.delete(f"{SCHEDULE}/{row.id}")).status_code == 200
+        assert _digest(config, "alice", "morning") is None
+        assert _digest(config, "alice", "evening") and _digest(config, "bob", "morning")
+
 
 @pytest.mark.asyncio
 class TestContentOnlyDelete:
+    async def test_the_last_edition_goes_with_the_blocks(self, alice, config):
+        _seed(config, "alice", "old", schedule=False)
+        _digest(config, "alice", "old", "old news")
+        response = await alice.delete(CONTENT + "/blocks", params={"briefing_name": "old"})
+        assert response.status_code == 200, response.text
+        assert _digest(config, "alice", "old") is None
+
     async def test_a_leftover_is_listed_until_the_user_deletes_it(self, alice, config):
         _seed(config, "alice", "old", schedule=False)
         _seed(config, "bob", "old", schedule=False)

@@ -370,15 +370,28 @@ def clear_hold(db_path: Path, briefing_id: int) -> UserBriefing | None:
         return get_briefing_by_id(conn, briefing_id)
 
 
+# Each briefing's last edition, keyed by its name; its next prompt quotes it.
+DIGEST_NAMESPACE = "_briefing_digest"
+
+
+def clear_digest(conn: sqlite3.Connection, user_id: str, name: str) -> None:
+    """Forget the last edition of ``name`` in the caller's transaction."""
+    from . import db
+
+    db.kv_delete(conn, user_id, DIGEST_NAMESPACE, name)
+
+
 def delete_briefing(
     db_path: Path, user_id: str, name: str, *, conn: sqlite3.Connection | None = None,
 ) -> bool:
     """Remove a briefing's schedule by (user_id, name). True if a row was removed.
 
     Its content blocks stay. A person deleting the briefing goes through
-    ``briefings.deletion``, which takes them too.
+    ``briefings.deletion``, which takes them too. The digest of its last edition
+    goes, so a new briefing of the same name does not start from it.
     """
     with nullcontext(conn) if conn is not None else _connect(db_path) as conn:
+        clear_digest(conn, user_id, name)
         cur = conn.execute(
             "DELETE FROM briefing_configs WHERE user_id = ? AND name = ?",
             (user_id, name),
