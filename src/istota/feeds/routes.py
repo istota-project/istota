@@ -146,7 +146,7 @@ router = APIRouter()
 @router.get("")
 async def api_feeds(
     ctx: FeedsContext = Depends(get_user_context),
-    limit: int = Query(default=500, le=1000),
+    limit: int = Query(default=500, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     order: str = Query(default="published_at"),
     direction: str = Query(default="desc"),

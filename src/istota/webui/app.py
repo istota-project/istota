@@ -22414,7 +22414,7 @@ async def api_location_pings(
     date: str = Query(default=""),
     start: str = Query(default=""),
     end: str = Query(default=""),
-    limit: int = Query(default=5000, le=50000),
+    limit: int = Query(default=5000, ge=1, le=50000),
     tz: str = Query(default=""),
 ):
     loc = await asyncio.to_thread(_get_location_config, user["username"])

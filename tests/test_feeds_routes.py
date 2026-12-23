@@ -329,6 +329,12 @@ class TestGetFeeds:
         assert "Post One" not in titles
         assert "RSS One" not in titles
 
+    @pytest.mark.parametrize("limit,status", [(-1, 422), (0, 422), (1, 200), (1000, 200), (1001, 422)])
+    def test_the_page_limit_has_both_bounds(self, ctx, client, limit, status):
+        """SQLite reads a negative LIMIT as none (#1432)."""
+        _seed(ctx)
+        assert client.get("/istota/api/feeds", params={"limit": limit}).status_code == status
+
     def test_after_cursor_pages_from_the_last_row_shown(self, ctx, client):
         """ISSUE-1108: the exact sort value and id, not a whole second."""
         _seed(ctx)
