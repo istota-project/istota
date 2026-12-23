@@ -803,6 +803,7 @@ class TestOneSpellingPerFile:
     def _config(self, mount):
         config = MagicMock()
         config.workspace_path = mount
+        config.workspace_mount_path = None
         # Overlays have their own pass, their own path rule and their own
         # tests; this is about the two callers that disagreed.
         config.has_workspace = False
@@ -1307,6 +1308,7 @@ class TestReindexAll:
 
         config = MagicMock()
         config.workspace_path = tmp_path / "mount"
+        config.workspace_mount_path = None
 
         with patch("istota.memory.search.ensure_vec_table", return_value=False), \
              patch("istota.memory.search.enable_vec_extension", return_value=False):
@@ -1325,6 +1327,7 @@ class TestReindexAll:
 
         config = MagicMock()
         config.workspace_path = tmp_path / "mount"
+        config.workspace_mount_path = None
 
         with patch("istota.memory.search.ensure_vec_table", return_value=False), \
              patch("istota.memory.search.enable_vec_extension", return_value=False):

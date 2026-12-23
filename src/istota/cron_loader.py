@@ -2470,7 +2470,9 @@ def last_fire_at_or_before(cron: str, at: datetime, zone: ZoneInfo) -> datetime 
     try:
         earlier = croniter(cron, wall - timedelta(hours=2)).get_prev(datetime)
     except CroniterBadDateError:
-        # A cron that names a year may have no time behind it.
+        # A cron that names a year may have no time behind it. One with no time ahead
+        # either never comes due, and this raises for the caller to report.
+        next_fire_after(cron, at, zone)
         return None
     fire = next_fire_after(cron, slot_instants(earlier, zone)[0] - timedelta(microseconds=1), zone)
     latest = None

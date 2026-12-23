@@ -190,6 +190,30 @@ class TestNothingOut:
             rows = conn.execute("SELECT DISTINCT user_id FROM memory_chunks").fetchall()
         return {row[0] for row in rows}
 
+    def test_the_auto_index_skips_a_room_deleted_as_the_turn_ended(self, config):
+        """ISSUE-1407: the turn is indexed after its task is finished, and from
+        then on its room can be deleted."""
+        _, plain = _rooms(config)
+
+        def delete_the_room(*args, **kwargs):
+            with db.get_db(config.db_path) as conn:
+                if db.get_room(conn, plain) is not None:
+                    db._delete_room_rows(conn, plain)
+
+        config.memory_search = MemorySearchConfig(enabled=True, auto_index_conversations=True)
+        with db.get_db(config.db_path) as conn:
+            db.create_task(conn, prompt=CANARY, user_id="alice", source_type="web",
+                           conversation_token=plain)
+        with patch("istota.scheduler.execute_task", return_value=(True, "The answer.", None, None)), \
+                patch("istota.scheduler.run_coro", return_value=True), \
+                patch("istota.scheduler.deliver_pending", side_effect=delete_the_room), \
+                patch("istota.memory.search.ensure_vec_table", return_value=False), \
+                patch("istota.memory.search.enable_vec_extension", return_value=False):
+            process_one_task(config)
+        with db.get_db(config.db_path) as conn:
+            assert db.get_room(conn, plain) is None
+            assert conn.execute("SELECT COUNT(*) FROM memory_chunks").fetchone()[0] == 0
+
     def test_the_auto_index_skips_a_turn(self, config):
         secret, _ = _rooms(config)
         assert self._namespaces(config, secret) == set()

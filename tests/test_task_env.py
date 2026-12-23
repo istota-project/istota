@@ -615,6 +615,20 @@ class TestTheReachabilityNames:
         assert base["NODE_EXTRA_CA_CERTS"] == "/etc/ssl/node-ca.pem"
         assert base["CURL_CA_BUNDLE"] == "/etc/ssl/curl-ca.pem"
 
+    def test_what_vouches_for_the_workspace_mount_reaches_them(
+        self, tmp_path, runtime_inputs, monkeypatch,
+    ):
+        """`memory_search reindex` asks `storage.workspace_mount_problem`, which
+        reads a host folder as undeclared without these."""
+        monkeypatch.setattr(executor, "_bwrap_available", lambda: True)
+        monkeypatch.setenv("ISTOTA_WORKSPACE_FSTYPE", "virtiofs")
+        monkeypatch.setenv("ISTOTA_WORKSPACE_MARKER_REQUIRED", "1")
+
+        runtime = task_env.build_task_runtime(_config(tmp_path), **runtime_inputs)
+
+        assert runtime.proxy_ctx.base_env["ISTOTA_WORKSPACE_FSTYPE"] == "virtiofs"
+        assert runtime.proxy_ctx.base_env["ISTOTA_WORKSPACE_MARKER_REQUIRED"] == "1"
+
     def test_the_proxy_triple_does_not_reach_every_host_side_cli(
         self, tmp_path, runtime_inputs, monkeypatch,
     ):

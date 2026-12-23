@@ -127,9 +127,9 @@ The bot searches the index when it thinks an earlier conversation matters, or wh
 
 | Entry | Added | Refreshed or removed |
 |---|---|---|
-| A turn | When its task succeeds. Not for incognito rooms, guests' messages, silent jobs, and command and skill jobs. A turn is also found by others in its room; mail from somebody else is added for the thread alone | With the message, when you [delete it in web chat](web-chat.md#what-deleting-removes) |
+| A turn | When its task succeeds. Not for incognito rooms, guests' messages, silent jobs, and command and skill jobs. A turn is also found by others in its room; mail from somebody else is added for the thread alone | With the message or the room, when you [delete it in web chat](web-chat.md#what-deleting-removes) |
 | `USER.md`, room notes | Once a day | Once a day, also when the file was deleted |
-| A dated file | The night it is written | Only when the file is indexed again. **Not when you change or delete the file** |
+| A dated file | The night it is written | Once a day, also when the file was deleted |
 | A playbook | The night it is written | Within a day, while playbooks are on |
 | An overlay | Every six hours | The same |
 
@@ -141,14 +141,18 @@ Meaning is compared with a small model that runs on the server. Without it, sear
 |---|---|---|---|---|
 | A line in `USER.md` | From the next task on | For up to a day | From the conversation, in the next nightly pass, as a fact or a dated memory. In `USER.md` itself only with `curate_user_memory` | If the bot changed it: the changed line, in a log in the database that has no end date |
 | A fact | From the next task on | No | From a conversation or a stored text that says it again | The record of changes, for [365 days](configuration/memory-and-skills.md#sleep_cycle). The bot can read it |
-| A dated memory of yours | From the next task on | Yes, until the emptied file is [indexed again](../how-to/records/correct-what-istota-remembers.md#correct-a-dated-memory) or the entry gets too old | No. A pass does not read a turn twice | Facts from the same day |
+| A dated memory of yours | From the next task on | For up to a day, or until you have it [indexed again](../how-to/records/correct-what-istota-remembers.md#correct-a-dated-memory) | No. A pass does not read a turn twice | Facts from the same day |
 | A line in room notes | From the next task in the room | For up to a day | No | |
-| A dated memory of a room | It never was | Yes, in that room, until the changed file is [indexed again](../how-to/records/correct-what-istota-remembers.md#correct-what-is-kept-for-others-too) or the entry gets too old. **An emptied or deleted file is passed over, and its entry stays** | No | |
+| A dated memory of a room | It never was | For up to a day, in that room | No | |
 | A group notebook's line | From the next task on | It never was | No | The group's record of changes |
 | A playbook | Within a day | Within a day | When a similar task succeeds again | |
 | An addition to a skill | From the next task on | Up to six hours | No | |
 | A message, in web chat | At once | No | No | [What deleting removes](web-chat.md#what-deleting-removes) |
-| A room | At once | Yes: your turns there, and the room's memories that were indexed. Not after an incognito room | No | [The same](web-chat.md#what-deleting-removes) |
+| A room | At once | No | No | [The same](web-chat.md#what-deleting-removes). What the nightly pass wrote down from it for a member: dated memories, facts and playbooks |
+
+A file is taken as deleted only while the workspace can be reached. If its mount is gone, search keeps the entries until it is back. A file you had the bot index with `memory_search index file` outside `memories` is not checked: its text stays in search until its entry gets too old.
+
+An older release left the turns of a deleted room in search. They are removed once a day, except turns that only a member's own part of the index still has. Nothing tells those from any other old conversation, and they stay until they get too old.
 
 "Too old" is `memory_retention_days` of [the user's](configuration/memory-and-skills.md#sleep_cycle) or [the room's](configuration/memory-and-skills.md#channel_sleep_cycle) setting. **It is `0` by default, and then nothing gets too old.** With a number, dated files and the entries for turns and dated files are deleted after that many days. `USER.md`, room notes and facts are not.
 

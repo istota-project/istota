@@ -37,6 +37,7 @@ from ..storage import (
     write_regular_file,
     dated_memory_names,
     open_walked_dir,
+    workspace_mount_problem,
     validate_conversation_token,
 )
 
@@ -2656,16 +2657,56 @@ def _reindex_user_durable(
         logger.warning("USER.md durable indexing failed for %s: %s", user_id, e)
 
 
+def _memory_files_are_there(config: Config) -> bool:
+    """Whether a file missing from the workspace means it was deleted.
+
+    A mount that went away leaves an empty stand-in, in which every memory file
+    would read as deleted and take its rows with it.
+    """
+    if not config.has_workspace:
+        return False
+    problem = workspace_mount_problem(config)
+    if problem is not None:
+        logger.warning("memory files left as indexed: %s", problem)
+        return False
+    return True
+
+
+def _index_memory_files(config: Config) -> bool:
+    return config.memory_search.enabled and config.memory_search.auto_index_memory_files
+
+
+def _reindex_user_dated(
+    config: Config, conn: "db.sqlite3.Connection", user_id: str,
+) -> None:
+    """Bring the rows of the user's dated memories in line with the files
+    (ISSUE-1406). A deleted file's rows go whatever the index settings."""
+    try:
+        from .search import reindex_dated_files
+        reindex_dated_files(
+            conn, user_id, "memory_file", config.workspace_root(user_id), ("memories",),
+            index=_index_memory_files(config),
+        )
+    except Exception as e:
+        logger.warning("dated memory reindex failed for %s: %s", user_id, e)
+
+
 def maintain_user_memory(
     config: Config, conn: "db.sqlite3.Connection", user_id: str,
 ) -> None:
     """One user's memory retention, whatever the night's extraction did, and
-    the re-index of USER.md, which no extraction reaches with curation off."""
+    the re-index of the files a hand edit or the memory CLI changes."""
     sleep_config = config.sleep_cycle
+    files_there = _memory_files_are_there(config)
 
-    _reindex_user_durable(config, conn, user_id)
-
+    # Before the re-index, so a pruned file's rows go in the same pass.
     cleanup_old_memory_files(config, user_id, sleep_config.memory_retention_days)
+
+    # The dated files first: rows are unique per content hash and USER.md is
+    # always indexed whole, so it restores a chunk a stale dated file held.
+    if files_there:
+        _reindex_user_dated(config, conn, user_id)
+        _reindex_user_durable(config, conn, user_id)
 
     # Use-based age; 0 keeps forever. `conn` so a pruned playbook's
     # memory_chunks go with its file (ISSUE-174).
@@ -2673,14 +2714,13 @@ def maintain_user_memory(
         cleanup_old_playbooks(config, user_id, config.playbooks.retention_days, conn=conn)
         # Recall reads the rows whatever the index settings, so a deleted
         # file's rows go even when nothing is re-indexed.
-        try:
-            reindex_playbook_files(
-                config, conn, user_id,
-                index=config.memory_search.enabled
-                and config.memory_search.auto_index_memory_files,
-            )
-        except Exception as e:
-            logger.warning("playbook reindex failed for %s: %s", user_id, e)
+        if files_there:
+            try:
+                reindex_playbook_files(
+                    config, conn, user_id, index=_index_memory_files(config),
+                )
+            except Exception as e:
+                logger.warning("playbook reindex failed for %s: %s", user_id, e)
 
     # The ephemeral memory_chunks, on the same knob as the dated files so users
     # have one.
@@ -2998,6 +3038,26 @@ def process_channel_sleep_cycle(
     return True
 
 
+def _room_is_outside_memory(conn: "db.sqlite3.Connection", token: str) -> bool:
+    """An incognito room, and a deleted one whose folder could not be removed."""
+    return db.room_is_incognito(conn, token) or db.room_is_deleted(conn, token)
+
+
+def _reindex_channel_dated(
+    config: Config, conn: "db.sqlite3.Connection", conversation_token: str,
+) -> None:
+    """`_reindex_user_dated` for a room's own dated memories."""
+    try:
+        from .search import reindex_room_dated_files
+        reindex_room_dated_files(
+            conn, config, conversation_token,
+            index=_index_memory_files(config)
+            and not _room_is_outside_memory(conn, conversation_token),
+        )
+    except Exception as e:
+        logger.warning("dated memory reindex failed for room %s: %s", conversation_token, e)
+
+
 def _reindex_channel_durable(
     config: Config,
     conn: "db.sqlite3.Connection",
@@ -3018,9 +3078,9 @@ def _reindex_channel_durable(
     if not config.has_workspace:
         return
     try:
-        # An incognito room is outside memory, as in `reindex_all`; the daily
-        # pass visits every room folder, so the check is here, not upstream.
-        if db.room_is_incognito(conn, conversation_token):
+        # As in `reindex_all`; the daily pass visits every room folder, so the
+        # check is here, not upstream.
+        if _room_is_outside_memory(conn, conversation_token):
             return
         channel_md = _get_mount_path(config, get_channel_memory_path(conversation_token))
     except Exception:
@@ -3202,14 +3262,19 @@ def maintain_channel_memory(
     config: Config, conn: "db.sqlite3.Connection", conversation_token: str,
 ) -> None:
     """One room's memory retention, whatever its extraction did, and the
-    re-index of its CHANNEL.md, which no extraction reaches in a quiet room."""
+    re-index of its files, which no extraction reaches in a quiet room."""
     csc = config.channel_sleep_cycle
-
-    _reindex_channel_durable(config, conn, conversation_token)
 
     cleanup_old_channel_memory_files(
         config, conversation_token, csc.memory_retention_days
     )
+
+    if _memory_files_are_there(config):
+        from .search import room_folder_is_under_another_name
+
+        if not room_folder_is_under_another_name(conn, config, conversation_token):
+            _reindex_channel_dated(config, conn, conversation_token)
+            _reindex_channel_durable(config, conn, conversation_token)
 
     # Clean up old ephemeral memory_chunks for this channel: the dated files'
     # rows and the room's copy of each indexed turn (ISSUE-1093), which the
@@ -3239,11 +3304,19 @@ def maintain_channel_memory(
 def run_channel_memory_maintenance(
     conn: "db.sqlite3.Connection", config: Config,
 ) -> list[str]:
-    """Memory retention for every room in `channel_retention_tokens`.
+    """Memory retention for every room in `channel_retention_tokens`, after
+    dropping what deleted rooms left in the index.
 
     Returns the rooms passed. Runs daily from `scheduler.check_memory_maintenance`.
     """
     done: list[str] = []
+    # First: a room's own retention prunes the rows that name its turns.
+    try:
+        from .search import forget_deleted_rooms
+        forget_deleted_rooms(conn)
+    except Exception as e:
+        logger.error("Clearing the index of deleted rooms failed: %s", e)
+    _release_write_lock(conn)
     for token in channel_retention_tokens(config, conn):
         try:
             maintain_channel_memory(config, conn, token)

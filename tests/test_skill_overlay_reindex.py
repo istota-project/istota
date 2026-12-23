@@ -98,6 +98,32 @@ class TestTheIndexingPass:
         _run(config)
         assert _rows(config) == []
 
+    def test_a_deleted_overlay_folder_loses_its_rows(self, tmp_path):
+        """ISSUE-1406: the folder gone whole is the last overlay gone."""
+        config = _config(tmp_path)
+        overlays = _overlays(config)
+        (overlays / "developer.md").write_text("- always run the linter\n")
+        _run(config)
+        assert len(_rows(config)) == 1
+        (overlays / "developer.md").unlink()
+        overlays.rmdir()
+
+        _run(config)
+
+        assert _rows(config) == []
+
+    def test_a_workspace_that_is_not_there_loses_no_rows(self, tmp_path):
+        config = _config(tmp_path)
+        (_overlays(config) / "developer.md").write_text("- always run the linter\n")
+        _run(config)
+        config.workspace_path.rename(tmp_path / "away")
+        _overlays(config)
+        config.workspace_mount_path = config.workspace_path
+
+        _run(config)
+
+        assert len(_rows(config)) == 1
+
     def test_an_edit_replaces_rather_than_accumulates(self, tmp_path):
         config = _config(tmp_path)
         overlay = _overlays(config) / "developer.md"

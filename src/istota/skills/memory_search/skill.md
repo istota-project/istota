@@ -107,6 +107,7 @@ istota-skill memory_search timeline ENTITY
 
 - Conversations are automatically indexed after completion
 - Memory files are indexed after sleep cycle writes them
+- A changed or deleted memory file leaves the index within a day; `reindex` does it now. Run it when the user corrects or deletes a dated memory and wants the old text gone
 - Use `reindex` to backfill if memory search was enabled after conversations already occurred
 - Results are scoped to the current user: no cross-user leakage
 - Falls back to keyword search if semantic search is unavailable

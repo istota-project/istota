@@ -5141,9 +5141,9 @@ def delete_web_chat_room(
     Returns ``False`` (deleting nothing) when the room is unknown or owned by
     another user. Removes, in order: the room's tasks' ``task_events``, grants,
     ``task_logs`` and ``task_steers``, those tasks, its ``web_chat_messages``, its ``channel_sleep_cycle_state``, and the
-    room row itself. The ``CHANNEL.md`` directory and channel ``memory_chunks``
-    are not touched here — the caller removes the former best-effort; the latter
-    is a documented residual.
+    room row itself, after the room's entries in the memory index
+    (`_delete_room_index_rows`). The ``CHANNEL.md`` directory is not touched
+    here: the caller removes it best-effort.
 
     An email thread or WhatsApp group the bot is switched off in keeps its
     switch (`_keep_switch`, #1381, #1403).
@@ -5258,6 +5258,30 @@ def drop_kept_switch(conn: sqlite3.Connection, token: str) -> None:
         conn.execute(f"DELETE FROM {table} WHERE room_token = ?", (token,))
 
 
+def _delete_room_index_rows(conn: sqlite3.Connection, refs: list[str]) -> None:
+    """The room's entries in the memory index, every member's and its own
+    (ISSUE-1407).
+
+    A turn is found by its task. Retention deletes tasks and keeps messages, so
+    an older turn is found by the message that asked it here. An answer alone
+    is not enough: a task of another room, or of none, can deliver into this one.
+    """
+    from istota.memory.search import delete_room_chunks
+
+    marks = ", ".join("?" for _ in refs)
+    turn_ids = {row[0] for row in conn.execute(
+        f"SELECT id FROM tasks WHERE conversation_token IN ({marks})", refs,
+    )}
+    shown_ids = {row[0] for row in conn.execute(
+        "SELECT DISTINCT m.task_id FROM messages m "
+        f"WHERE m.room_token IN ({marks}) AND m.task_id IS NOT NULL "
+        "AND m.role = 'user' "
+        "AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = m.task_id)",
+        refs,
+    )}
+    delete_room_chunks(conn, refs, turn_ids=turn_ids, shown_ids=shown_ids)
+
+
 def _delete_room_rows(
     conn: sqlite3.Connection, token: str, *, keep_switch: str | None = None,
 ) -> None:
@@ -5270,6 +5294,10 @@ def _delete_room_rows(
     """
     refs = _room_ref_tokens(conn, token, include_surface_refs=False)
     ref_marks = ", ".join("?" for _ in refs)
+    # First, while the tasks and messages that say which turns were the room's
+    # are there, and in the same transaction: a delete that cannot clear the
+    # index fails whole rather than leaving the room's text searchable.
+    _delete_room_index_rows(conn, refs)
     # Every member's tasks, not only the caller's: a web room can hold more
     # than one member, and a co-member's row would otherwise outlive its room.
     conn.execute(
@@ -6129,6 +6157,24 @@ def _room_ref_tokens(
         ) == room_token:
             refs.append(row[0])
     return refs
+
+
+def room_is_deleted(conn: sqlite3.Connection, token: str) -> bool:
+    """Whether ``token`` certainly named a room that has been deleted.
+
+    Only a token that cannot have come from anywhere else: one `register_room`
+    minted, or an old name in `room_token_migration`, which outlives its room.
+    Any other token without a room (a Talk conversation not registered, a mail
+    thread's hash, a name given on the command line) answers False.
+    """
+    if get_room(conn, token) is not None:
+        return False
+    alias = conn.execute(
+        "SELECT new_token FROM room_token_migration WHERE old_token = ?", (token,),
+    ).fetchone()
+    if alias is not None:
+        return get_room(conn, alias[0]) is None
+    return is_canonical_room_token(token)
 
 
 def note_audience_join(

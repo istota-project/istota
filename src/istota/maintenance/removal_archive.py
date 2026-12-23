@@ -420,7 +420,6 @@ def _archive_room(
     """
     from istota import db
     from istota.groups.rooms import stop_room_tasks
-    from istota.memory.search import delete_namespace_chunks
 
     refs = db.room_ref_tokens(conn, token, include_surface_refs=False)
     marks = ", ".join("?" for _ in refs)
@@ -436,8 +435,6 @@ def _archive_room(
         return None, pids
     for table, column, owner in ROOM_LEDGERS:
         archive_rows(conn, archive, table, f"{column} IN ({marks}) AND {owner} = ?", (*refs, user_id))
-    for ref in refs:
-        delete_namespace_chunks(conn, f"channel:{ref}")
     db._delete_room_rows(conn, token)
     return refs, pids
 
@@ -820,16 +817,9 @@ def _workspace_problem(config: "Config") -> str | None:
     empty stand-in where nothing reads as "nothing to archive" and the files
     come back with the mount. The rule `db_backup` and the persona sync use.
     """
-    from istota.lib.workspace_marker import mount_problem
+    from istota.storage import workspace_mount_problem
 
-    mount = config.workspace_mount_path
-    if mount is None:
-        return None
-    try:
-        resolved = Path(mount).resolve()
-    except OSError as exc:
-        return f"the workspace mount {mount} cannot be resolved ({exc.strerror or exc})"
-    problem = mount_problem(resolved, config.storage_is_nextcloud)
+    problem = workspace_mount_problem(config)
     return f"the workspace mount is not usable: {problem}" if problem else None
 
 

@@ -332,6 +332,318 @@ class TestUserMdIsReindexedDaily:
         assert len(self._hits(search_config, "zebraquartz")) == 1
 
 
+class TestDatedMemoriesAreReindexedDaily:
+    """ISSUE-1406: nothing compared a dated memory's rows with its file, so the
+    text of one deleted or corrected by hand kept matching search, and a full
+    reindex did not take it out either."""
+
+    USER_DIR = "Users/alice/memories"
+    ROOM = "room789"
+    ROOM_DIR = f"Channels/{ROOM}/memories"
+
+    @pytest.fixture
+    def search_config(self, config, no_vec):
+        config.memory_search = MemorySearchConfig(enabled=True, auto_index_memory_files=True)
+        config.sleep_cycle.enabled = False
+        config.sleep_cycle.memory_retention_days = 0
+        config.channel_sleep_cycle.enabled = False
+        config.channel_sleep_cycle.memory_retention_days = 0
+        return config
+
+    @staticmethod
+    def _write(config, directory, name, text):
+        path = config.workspace_path / directory / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    @staticmethod
+    def _reindex(config):
+        from istota.memory.search import reindex_all
+
+        with db.get_db(config.db_path) as conn:
+            return reindex_all(conn, config, "alice")
+
+    @staticmethod
+    def _hits(config, namespace, word):
+        from istota.memory.search import search
+
+        with db.get_db(config.db_path) as conn:
+            return [r.content for r in search(conn, namespace, word, vector=False)]
+
+    @pytest.fixture(params=["user", "room"])
+    def place(self, request):
+        if request.param == "user":
+            return "alice", self.USER_DIR
+        return f"channel:{self.ROOM}", self.ROOM_DIR
+
+    @pytest.fixture(params=["nightly", "reindex_all"])
+    def refresh(self, request):
+        return check_memory_maintenance if request.param == "nightly" else self._reindex
+
+    def test_a_deleted_file_leaves_the_index(self, search_config, place, refresh):
+        namespace, directory = place
+        gone = self._write(search_config, directory, "2026-12-01.md", "- alarm code zebraquartz\n")
+        self._write(search_config, directory, "2026-12-02.md", "- bins go out frostwillow\n")
+        self._reindex(search_config)
+        assert len(self._hits(search_config, namespace, "zebraquartz")) == 1
+        gone.unlink()
+
+        refresh(search_config)
+
+        assert self._hits(search_config, namespace, "zebraquartz") == []
+        assert len(self._hits(search_config, namespace, "frostwillow")) == 1
+
+    @pytest.mark.parametrize("text", ["- alarm code changed heronlark\n", "", " \n"])
+    def test_an_edited_or_emptied_file_loses_its_old_text(self, search_config, place, refresh, text):
+        namespace, directory = place
+        path = self._write(search_config, directory, "2026-12-01.md", "- alarm code zebraquartz\n")
+        self._reindex(search_config)
+        path.write_text(text)
+
+        refresh(search_config)
+
+        assert self._hits(search_config, namespace, "zebraquartz") == []
+        assert len(self._hits(search_config, namespace, "heronlark")) == (1 if text.strip() else 0)
+
+    def test_a_deleted_folder_leaves_the_index(self, search_config, place, refresh):
+        namespace, directory = place
+        path = self._write(search_config, directory, "2026-12-01.md", "- alarm code zebraquartz\n")
+        self._reindex(search_config)
+        path.unlink()
+        path.parent.rmdir()
+
+        refresh(search_config)
+
+        assert self._hits(search_config, namespace, "zebraquartz") == []
+
+    def test_a_deleted_file_goes_with_indexing_off(self, search_config, place):
+        namespace, directory = place
+        path = self._write(search_config, directory, "2026-12-01.md", "- alarm code zebraquartz\n")
+        kept = self._write(search_config, directory, "2026-12-02.md", "- bins frostwillow\n")
+        self._reindex(search_config)
+        path.unlink()
+        kept.write_text("- bins heronlark\n")
+        search_config.memory_search.auto_index_memory_files = False
+
+        check_memory_maintenance(search_config)
+
+        assert self._hits(search_config, namespace, "zebraquartz") == []
+        assert self._hits(search_config, namespace, "heronlark") == []
+
+    def test_an_unchanged_file_is_left_as_indexed(self, search_config, place):
+        namespace, directory = place
+        self._write(search_config, directory, "2026-12-01.md", "- alarm code zebraquartz\n")
+        # The same text twice is one row, which must not mean a re-index a day.
+        self._write(search_config, directory, "2026-12-02.md", "- alarm code zebraquartz\n")
+        self._reindex(search_config)
+
+        def rows():
+            with db.get_db(search_config.db_path) as conn:
+                return conn.execute(
+                    "SELECT id, source_id FROM memory_chunks WHERE user_id = ?", (namespace,),
+                ).fetchall()
+
+        before = [tuple(r) for r in rows()]
+        check_memory_maintenance(search_config)
+        assert before and [tuple(r) for r in rows()] == before
+
+    def test_a_renamed_file_keeps_its_text(self, search_config, place, refresh):
+        namespace, directory = place
+        path = self._write(search_config, directory, "2026-12-01.md", "- alarm code zebraquartz\n")
+        self._reindex(search_config)
+        path.rename(path.with_name("2026-12-03.md"))
+
+        refresh(search_config)
+
+        assert len(self._hits(search_config, namespace, "zebraquartz")) == 1
+
+    def test_an_unreadable_file_keeps_its_rows(self, search_config, place, refresh):
+        namespace, directory = place
+        path = self._write(search_config, directory, "2026-12-01.md", "- alarm code zebraquartz\n")
+        self._reindex(search_config)
+        path.write_bytes(b"\xff\xfe not text")
+
+        refresh(search_config)
+
+        assert len(self._hits(search_config, namespace, "zebraquartz")) == 1
+
+    def test_a_file_the_listing_left_out_keeps_its_rows(self, search_config, place, refresh, monkeypatch):
+        """Half a listing is not a deletion: each missing name is asked for."""
+        import contextlib
+
+        namespace, directory = place
+        self._write(search_config, directory, "2026-12-01.md", "- alarm code zebraquartz\n")
+        self._write(search_config, directory, "2026-12-02.md", "- bins frostwillow\n")
+        self._reindex(search_config)
+        real = os.scandir
+
+        @contextlib.contextmanager
+        def short(target):
+            with real(target) as entries:
+                yield [e for e in entries if e.name != "2026-12-01.md"]
+
+        monkeypatch.setattr("istota.memory.search.os.scandir", short)
+        refresh(search_config)
+
+        assert len(self._hits(search_config, namespace, "zebraquartz")) == 1
+
+    def test_a_linked_memories_folder_deletes_nothing(self, search_config, place, refresh, tmp_path):
+        namespace, directory = place
+        path = self._write(search_config, directory, "2026-12-01.md", "- alarm code zebraquartz\n")
+        self._reindex(search_config)
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        path.parent.rename(tmp_path / "moved")
+        (search_config.workspace_path / directory).symlink_to(elsewhere)
+
+        refresh(search_config)
+
+        assert len(self._hits(search_config, namespace, "zebraquartz")) == 1
+
+    def test_an_empty_workspace_deletes_nothing(self, search_config, place, refresh, tmp_path):
+        namespace, directory = place
+        self._write(search_config, directory, "2026-12-01.md", "- alarm code zebraquartz\n")
+        self._reindex(search_config)
+        search_config.workspace_path.rename(tmp_path / "away")
+        search_config.workspace_path.mkdir()
+
+        refresh(search_config)
+
+        assert len(self._hits(search_config, namespace, "zebraquartz")) == 1
+
+    def test_a_mount_that_went_away_deletes_nothing(self, search_config, refresh, tmp_path, monkeypatch):
+        """The mountpoint of a mount that is gone is a local folder, in which
+        the daemon may have made the users' folders anew."""
+        monkeypatch.setenv("ISTOTA_WORKSPACE_FSTYPE", "fuse.rclone")
+        user_md = f"Users/alice/{search_config.bot_dir_name}/config"
+        room = f"Channels/{self.ROOM}"
+        self._write(search_config, self.USER_DIR, "2026-12-01.md", "- alarm code zebraquartz\n")
+        self._write(search_config, self.ROOM_DIR, "2026-12-01.md", "- the key heronlark\n")
+        self._write(search_config, user_md, "USER.md", "- likes frostwillow\n")
+        self._write(search_config, room, "CHANNEL.md", "- notes lanternmoss\n")
+        self._reindex(search_config)
+        search_config.workspace_mount_path = search_config.workspace_path
+        search_config.workspace_path.rename(tmp_path / "away")
+        for directory in (self.USER_DIR, self.ROOM_DIR, user_md):
+            (search_config.workspace_path / directory).mkdir(parents=True)
+
+        refresh(search_config)
+
+        assert len(self._hits(search_config, "alice", "zebraquartz")) == 1
+        assert len(self._hits(search_config, "alice", "frostwillow")) == 1
+        assert len(self._hits(search_config, f"channel:{self.ROOM}", "heronlark")) == 1
+        assert len(self._hits(search_config, f"channel:{self.ROOM}", "lanternmoss")) == 1
+
+    def test_a_deleted_file_goes_while_the_mount_is_there(self, search_config, refresh, monkeypatch):
+        monkeypatch.setenv("ISTOTA_WORKSPACE_FSTYPE", "fuse.rclone")
+        monkeypatch.setattr("istota.lib.workspace_marker.os.path.ismount", lambda p: True)
+        path = self._write(search_config, self.USER_DIR, "2026-12-01.md", "- alarm code zebraquartz\n")
+        self._reindex(search_config)
+        search_config.workspace_mount_path = search_config.workspace_path
+        path.unlink()
+
+        refresh(search_config)
+
+        assert self._hits(search_config, "alice", "zebraquartz") == []
+
+    def test_a_file_indexed_by_hand_is_not_a_dated_memory(self, search_config, refresh):
+        """`memory_search index file` records the same type for any file."""
+        from istota.memory.search import index_file
+
+        note = self._write(search_config, "Users/alice", "recipe.md", "- soup with zebraquartz\n")
+        with db.get_db(search_config.db_path) as conn:
+            index_file(conn, "alice", str(note), note.read_text())
+        self._write(search_config, self.USER_DIR, "2026-12-01.md", "- bins\n")
+
+        refresh(search_config)
+
+        assert len(self._hits(search_config, "alice", "zebraquartz")) == 1
+
+    def test_a_reindexed_file_keeps_what_the_night_attached(self, search_config):
+        """A topic and an episode's end belong to the chunk's text, so a chunk
+        an edit did not touch keeps them."""
+        from istota.memory.search import chunk_text, index_file
+
+        text = "\n\n".join(f"- {'wordy ' * 300}item{i}" for i in range(3))
+        path = self._write(search_config, self.USER_DIR, "2026-12-01.md", text)
+        chunks = chunk_text(text)
+        assert len(chunks) > 1
+        with db.get_db(search_config.db_path) as conn:
+            index_file(
+                conn, "alice", str(path), text,
+                topic_per_chunk=["work"] * len(chunks),
+                valid_until_per_chunk=["2026-12-05"] * len(chunks),
+            )
+        path.write_text(text + " zebraquartz")
+
+        check_memory_maintenance(search_config)
+
+        with db.get_db(search_config.db_path) as conn:
+            rows = conn.execute(
+                "SELECT content, topic, valid_until FROM memory_chunks WHERE user_id = 'alice' "
+                "ORDER BY chunk_index",
+            ).fetchall()
+        assert "zebraquartz" in rows[-1][0]
+        assert tuple(rows[0])[1:] == ("work", "2026-12-05")
+
+    def test_a_room_whose_folder_is_still_under_an_old_name_keeps_its_rows(self, search_config):
+        """The folder of a renamed room moves after its rows do."""
+        from istota.memory.search import index_file
+
+        with db.get_db(search_config.db_path) as conn:
+            room = db.register_room(conn, None, "alice", origin="web", name="r").token
+            conn.execute(
+                "INSERT INTO room_token_migration VALUES ('oldname', ?, datetime('now'))", (room,),
+            )
+            index_file(
+                conn, f"channel:{room}",
+                str(search_config.workspace_path / f"Channels/{room}/memories/2026-12-01.md"),
+                "- alarm code zebraquartz\n", "channel_memory",
+            )
+        self._write(search_config, "Channels/oldname/memories", "2026-12-01.md", "- alarm code zebraquartz\n")
+
+        check_memory_maintenance(search_config)
+
+        assert len(self._hits(search_config, f"channel:{room}", "zebraquartz")) == 1
+
+    def test_rows_under_an_old_name_go_once_the_folder_has_moved(self, search_config, refresh):
+        """Recall reads a room's old names too, so what they hold has to follow
+        the files as well."""
+        from istota.memory.search import index_file
+
+        with db.get_db(search_config.db_path) as conn:
+            room = db.register_room(conn, None, "alice", origin="web", name="r").token
+            conn.execute(
+                "INSERT INTO room_token_migration VALUES ('oldname', ?, datetime('now'))", (room,),
+            )
+            old = search_config.workspace_path / "Channels/oldname"
+            index_file(conn, "channel:oldname", str(old / "memories/2026-12-01.md"),
+                       "- alarm code zebraquartz\n", "channel_memory")
+            index_file(conn, "channel:oldname", str(old / "CHANNEL.md"),
+                       "- door code quillmoss\n", "channel_memory_durable")
+        self._write(search_config, f"Channels/{room}/memories", "2026-12-01.md", "- alarm heronlark\n")
+        self._write(search_config, f"Channels/{room}", "CHANNEL.md", "- door frostwillow\n")
+
+        refresh(search_config)
+
+        assert self._hits(search_config, "channel:oldname", "zebraquartz") == []
+        assert self._hits(search_config, "channel:oldname", "quillmoss") == []
+        assert len(self._hits(search_config, f"channel:{room}", "heronlark")) == 1
+
+    def test_text_two_files_share_stays_when_one_is_edited(self, search_config, place, refresh):
+        """One row holds it, under the file indexed first."""
+        namespace, directory = place
+        later = self._write(search_config, directory, "2026-12-02.md", "- alarm code zebraquartz\n")
+        self._reindex(search_config)
+        self._write(search_config, directory, "2026-12-01.md", "- alarm code zebraquartz\n")
+        later.write_text("- alarm code changed\n")
+
+        refresh(search_config)
+
+        assert len(self._hits(search_config, namespace, "zebraquartz")) == 1
+
+
 class TestPlaybooksAreReindexedDaily:
     """ISSUE-1192: recall serves playbooks from memory_chunks, and nothing
     re-read the files, so a playbook deleted or corrected by hand kept being

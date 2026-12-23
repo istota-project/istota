@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Deleting a room also takes it out of search.** Its conversations stayed in every member's search index, and the room's notes in its own, so the bot could still find them. They now go with the room, and what earlier deletions left is removed once a day where it can be identified. Facts and dated memories the bot made from a room stay.
+- **A dated memory you delete or correct is forgotten by search.** Its old text stayed in the search index, and a full reindex did not remove it. The index now follows the files once a day, for your memories and a room's, and at once with `istota-skill memory_search reindex`. While the workspace mount is gone nothing is taken for deleted; before this, that emptied `USER.md` and room notes from search until it was back.
 - **Reading a room on the web marks it read in Talk again.** Since 0.58.0 the Talk side stayed unread, with a "read push to Talk failed" warning in the log each time.
 - The Ansible role can set a private certificate authority, with `istota_ssl_cert_file` and `istota_ssl_cert_dir`. If you set `SSL_CERT_FILE` in `host.env` by hand on a machine the role manages, set the variable before the next run, which otherwise empties it.
 - **A yes given late is no longer thrown away.** A task waiting for your approval kept its age from when it was made, so one you approved after two hours could be failed as "pending too long" before it ran, or dropped if the server restarted while it ran. Its wait now starts at your yes, and a retry or a restart starts it again too. A task that nothing picks up for two hours still fails.

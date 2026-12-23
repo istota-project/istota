@@ -5910,6 +5910,9 @@ def _process_one_task(
         try:
             from .memory.search import index_conversation
             with db.get_db(config.db_path) as conn:
+                # The task is finished, so its room can be deleted before this.
+                if task.conversation_token and db.room_is_deleted(conn, task.conversation_token):
+                    conversations_to_index = []
                 for namespace, indexed_body, speaker in conversations_to_index:
                     index_conversation(conn, namespace, task_id, task.prompt,
                                        indexed_body, speaker=speaker)

@@ -281,6 +281,7 @@ The model cannot read these or change them. Every skill's program gets them:
 | `ISTOTA_TASK_GROUPS` | The ids of the [groups](groups.md) that the task may use, with commas. Absent means none |
 | `ISTOTA_TURN_AUTHOR` | Who wrote the turn: `own`, `guest` or `correspondent` |
 | `ISTOTA_WITHHELD_SCOPES` | What the task may not reach, with commas. Absent when nothing is withheld ([Shared rooms](shared-rooms.md)) |
+| `ISTOTA_WORKSPACE_FSTYPE`, `ISTOTA_WORKSPACE_MARKER_REQUIRED` | The daemon's values, so that a reindex of the memory index can tell a missing mount from deleted files. Absent when the daemon has none |
 | `ISTOTA_BROWSER_PROFILE` | The browser profile that `browse` acts in: the user's, or one that holds no user's data |
 | `ISTOTA_EGRESS_LIMITED` | `1` when the task may reach approved hosts only |
 | `ISTOTA_EGRESS_LOG` | Where a program notes a request that was refused, so that the job's page can offer it for approval |
