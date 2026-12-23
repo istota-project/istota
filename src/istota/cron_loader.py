@@ -783,6 +783,11 @@ def _validate_mail_posture(
     return value
 
 
+_ROOM_ASKS_NO_CREDENTIAL = (
+    "a job with a room asks for no credential; it uses the credential's own room access"
+)
+
+
 def _validate_egress(
     name: str, config, user_id: str, value, errors: list[str] | None = None,
     unread: list[str] | None = None, *, room: object = "",
@@ -823,8 +828,7 @@ def _validate_egress(
         if parsed.kind == egress.CREDENTIAL and egress.requested_credential(parsed.text):
             if room:
                 errors.append(
-                    f"Job '{name}': egress entry {position}: a job with a room asks for no "
-                    "credential; it uses the credential's own room access"
+                    f"Job '{name}': egress entry {position}: {_ROOM_ASKS_NO_CREDENTIAL}"
                 )
                 kept.append(parsed.text)
                 continue
@@ -3482,8 +3486,9 @@ def _apply_egress(
     config, user_id: str, payload: dict, job: CronJob, stored: CronJob | None,
 ) -> None:
     """The requests a job makes. `_validate_egress`'s own skill sentence names the entry,
-    so that refusal is worded here. `egress_kept` is not the form's to change: an entry
-    in it stays and is not judged, sent or not."""
+    so that refusal is worded here. After `_job_room`, since a job with a room asks for no
+    credential, and `_candidate_errors` leaves an unchanged room out. `egress_kept` is not
+    the form's to change: an entry in it stays and is not judged, sent or not."""
     if "egress" not in payload:
         return
     raw = payload["egress"]
@@ -3492,8 +3497,13 @@ def _apply_egress(
     held = set(stored.egress_kept) if stored is not None else set()
     judged = [entry for entry in raw if not (isinstance(entry, str) and entry.strip() in held)]
     errors: list[str] = []
-    declared, refused_skills = _validate_egress(_FORM_JOB, config, user_id, judged, errors)
-    if refused_skills:
+    declared, refused = _validate_egress(
+        _FORM_JOB, config, user_id, judged, errors, room=job.room,
+    )
+    if any(egress.requested_credential(entry) for entry in refused):
+        sentence = _ROOM_ASKS_NO_CREDENTIAL
+        raise JobFieldError("egress", f"{sentence[0].upper()}{sentence[1:]}.")
+    if any(entry.startswith("skill:") for entry in refused):
         raise JobFieldError("egress", "That is not a skill that needs approval and that you can use.")
     if errors:
         raise JobFieldError("egress", errors[0].removeprefix(f"Job '{_FORM_JOB}': "))

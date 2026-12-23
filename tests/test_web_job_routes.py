@@ -738,6 +738,67 @@ class TestRequests:
         assert "skill:nosuchskill" in path.read_text()
         assert "a.example.com" not in path.read_text()
 
+    ROOM_SENTENCE = (
+        "A job with a room asks for no credential; it uses the credential's own room access."
+    )
+
+    def _room(self, config):  # noqa: F811
+        with db.get_db(config.db_path) as conn:
+            return db.create_web_chat_room(conn, "alice", "mine").token
+
+    @pytest.mark.parametrize("target", ["", 'target = "web:{room}"\n'])
+    async def test_a_job_with_a_room_takes_no_credential(self, signed_client, config, target):  # noqa: F811
+        """The sync drops it, so a save that took it was no save (#1428)."""
+        room = self._room(config)
+        where = target.format(room=room) + f'room = "{room}"\n'
+        path = _cron_file(config, body=DIGEST_JOB + where + 'egress = ["a.example.com"]\n')
+        before = path.read_text()
+        response = await _edit(
+            signed_client, config, egress=["a.example.com", "credential:portal"])
+        assert response.status_code == 400
+        assert response.json()["field"] == "egress"
+        assert response.json()["detail"] == self.ROOM_SENTENCE
+        assert path.read_text() == before
+
+    async def test_nor_does_a_new_job_with_a_room(self, signed_client, config):  # noqa: F811
+        token = self._room(config)
+        response = await signed_client.post(
+            BASE, json=_new_job(target=f"web:{token}", egress=["credential:portal"]), headers=ORIGIN)
+        assert response.status_code == 400
+        assert response.json()["detail"] == self.ROOM_SENTENCE
+        assert not _cron_path(config).exists()
+
+    async def test_a_job_without_a_room_still_asks(self, signed_client, config):  # noqa: F811
+        path = _cron_file(config)
+        response = await _edit(signed_client, config, egress=["credential:portal"])
+        assert response.status_code == 200, response.text
+        assert "credential:portal" in path.read_text()
+
+    async def test_a_room_given_to_a_job_that_asks_for_one_is_refused(self, signed_client, config):  # noqa: F811
+        path = _cron_file(config, body=DIGEST_JOB + 'egress = ["credential:portal"]\n')
+        before = path.read_text()
+        token = self._room(config)
+        response = await _edit(signed_client, config, target=f"web:{token}")
+        assert response.status_code == 422
+        assert "asks for no credential" in response.text
+        assert path.read_text() == before
+
+    @pytest.mark.parametrize("fields", [
+        {"prompt": "read other news"}, {"egress": ["b.example.com"]},
+        {"prompt": "read other news", "egress": ["credential:portal"]},
+    ])
+    async def test_a_file_that_has_one_already_can_still_be_edited(
+        self, signed_client, config, fields,  # noqa: F811
+    ):
+        path = _cron_file(
+            config, body=DIGEST_JOB + f'room = "{self._room(config)}"\negress = ["credential:portal"]\n')
+        before = _named(await _listing(signed_client))
+        assert before["definition"]["egress_kept"] == ["credential:portal"]
+        response = await _edit(signed_client, config, **fields)
+        assert response.status_code == 200, response.text
+        assert path.read_text().count("credential:portal") == 1
+        assert str(next(iter(fields.values()))).strip("[]'") in path.read_text()
+
 
 class TestEdit:
     async def test_it_writes_the_file_and_not_the_row(self, signed_client, config):  # noqa: F811
