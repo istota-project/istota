@@ -200,7 +200,7 @@ class TestTheTransportInventory:
         is about pages falling behind an addition, which is the way they fall.
         """
         index = (ROOT / "docs" / "index.md").read_text()
-        blocks = [b for b in index.split("```") if "durable task queue" in b]
+        blocks = [b for b in index.split("```") if "──> task queue ──>" in b]
         assert len(blocks) == 1, (
             f"expected exactly one input-channel diagram in docs/index.md, found {len(blocks)}"
         )
