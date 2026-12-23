@@ -17,6 +17,7 @@
     type LocationHistorySummary,
   } from '$lib/api';
   import { formatCount } from '$lib/format';
+  import { formatNumber } from '$lib/usageFormat';
   import { bumpDiscoverDirty, onPlaceDeselect, reloadPlaces } from '$lib/stores/location';
   import { Button, Card, ConfirmDialog, EmptyState, Field, Input, Select } from '@minot/ui';
   import { formatDate, formatDateTime, localDateISO } from '@minot/ui/dateFormat';
@@ -76,8 +77,7 @@
     if (!range) return fromError || toError ? '' : 'Choose the first and the last day.';
     if (countFailed) return 'Could not count what is stored in this time.';
     if (!found) return 'Counting…';
-    if (nothing)
-      return 'Nothing to delete: no points are stored in this time. A phone may still send some later.';
+    if (nothing) return 'Nothing is stored in this time. A phone may still send points later.';
     return `${held(found)} in this time.`;
   });
   const action = $derived(
@@ -199,7 +199,7 @@
 
 <Card
   title="Location history"
-  description="Where you were, from your devices and imported tracks. Deleting a time also deletes your visits in it."
+  description="Where you were, from your devices and imported tracks. Deleting a time range also deletes the visits in it."
 >
   {#if loadError}
     <p class="description">{loadError}</p>
@@ -211,19 +211,24 @@
   {:else}
     <div class="summary" tabindex="-1" bind:this={summaryEl}>
       {#if stored}
-        <p class="description">
-          {held(summary)} stored.
+        <dl class="kv">
+          <dt>Points</dt>
+          <dd>{formatNumber(summary.points)}</dd>
+          <dt>Visits</dt>
+          <dd>{formatNumber(summary.visits)}</dd>
           {#if summary.first && summary.last}
-            The first point is from {at(summary.first, summary.timezone)}, the last from
-            {at(summary.last, summary.timezone)}.
+            <dt>First point</dt>
+            <dd>{at(summary.first, summary.timezone)}</dd>
+            <dt>Last point</dt>
+            <dd>{at(summary.last, summary.timezone)}</dd>
           {/if}
-        </p>
+        </dl>
       {:else}
         <EmptyState size="sm">No location history is stored.</EmptyState>
       {/if}
     </div>
     {#if stored}
-      <Field label="Time to delete">
+      <Field label="Time range to delete">
         <Select bind:value={choice} options={RANGES} fullWidth />
       </Field>
       {#if choice === 'days'}
@@ -237,7 +242,7 @@
         </div>
         <p class="caption">Whole days in your time zone, {summary.timezone}. Both are included.</p>
       {/if}
-      <p class="description" role="status">{status}</p>
+      <p class="description status" role="status">{status}</p>
     {/if}
   {/if}
 
@@ -270,6 +275,15 @@
   /* Focused by script after a delete, never by Tab. */
   .summary:focus {
     outline: none;
+  }
+
+  dd {
+    color: var(--text-secondary);
+  }
+
+  /* Kept in the page for screen readers, without the gap an empty line leaves. */
+  .status:empty {
+    position: absolute;
   }
 
   .dates {

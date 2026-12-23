@@ -94,7 +94,7 @@
 
 <SettingsLayout
   title="Location settings"
-  description="The devices that send locations to this account, and place-detection tuning. A device's token is shown once, when it is created, and never sent back to the browser."
+  description="What is stored, the devices that send locations to this account, and place-detection tuning. A device's token is shown once, when it is created, and never sent back to the browser."
   {loading}
   {error}
 >
@@ -103,8 +103,13 @@
       Location module is disabled. Enable it in
       <a href="{base}/settings">Settings → Preferences</a> to manage GPS ingest.
     </Alert>
-  {:else}
-    <!-- First, and outside the `info` guard below: this card reads the device,
+  {/if}
+
+  <!-- Outside the module gate: turning location off keeps what is stored. -->
+  <LocationHistoryCard />
+
+  {#if moduleEnabled}
+    <!-- Outside the `info` guard below: this card reads the device,
          not the server, and it is the readout that says whether tracking
          silently stopped. A transient server failure must not be what hides it. -->
     <DeviceTrackerCard onDeviceAdded={() => devicesCard?.reload()} />
@@ -169,9 +174,6 @@
       </Card>
     {/if}
   {/if}
-
-  <!-- Outside the module gate: turning location off keeps what is stored. -->
-  <LocationHistoryCard />
 </SettingsLayout>
 
 <style>

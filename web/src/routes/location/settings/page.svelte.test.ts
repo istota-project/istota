@@ -68,13 +68,20 @@ it('puts the This device card above the module service cards', async () => {
   expect(device.compareDocumentPosition(carto) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
+it('puts Location history first', async () => {
+  render(Page);
+  const history = await screen.findByRole('heading', { name: 'Location history' });
+  const device = await screen.findByRole('heading', { name: 'This device' });
+  expect(history.compareDocumentPosition(device) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
 async function askToDelete() {
   await fireEvent.click(await screen.findByRole('button', { name: 'Delete 12 points' }));
   return screen.findByRole('dialog', { name: 'Delete location history' });
 }
 
 async function choose(label: string) {
-  const trigger = await screen.findByLabelText(/Time to delete/);
+  const trigger = await screen.findByLabelText(/Time range to delete/);
   await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.click(trigger);
@@ -90,7 +97,7 @@ it('says what is stored, and shows it with the module off', async () => {
     services: [],
   });
   render(Page);
-  expect(await screen.findByText(/1,200 points and 1 visit stored/)).toBeTruthy();
+  expect((await screen.findByText('1,200')).previousElementSibling?.textContent).toBe('Points');
   expect(screen.queryByRole('heading', { name: 'This device' })).toBeNull();
   expect(await screen.findByRole('button', { name: 'Delete 12 points' })).toBeTruthy();
 });
@@ -115,7 +122,7 @@ it('names the exact range, then deletes the one it named', async () => {
   );
   expect(api.getLocationHistorySummary).toHaveBeenCalledTimes(2);
   await waitFor(() =>
-    expect(document.activeElement?.textContent).toMatch(/points and 1 visit stored/),
+    expect(document.activeElement?.textContent).toMatch(/Points.*Visits.*Last point/s),
   );
 });
 
@@ -153,7 +160,7 @@ it('counts the range first, and offers no delete where nothing is stored', async
   api.previewLocationHistoryDelete.mockResolvedValue({ ...preview, points: 0, visits: 0 });
   try {
     render(Page);
-    await screen.findByText(/no points are stored in this time/);
+    await screen.findByText(/Nothing is stored in this time/);
     const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Delete history' });
     expect(button.disabled).toBe(true);
   } finally {
