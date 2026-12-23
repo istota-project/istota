@@ -13,8 +13,11 @@ A user's data is in `{module_data_dir}/{user_id}/location.db`, on local disk, op
 | `visits` | Detected visits |
 | `location_state` | The state machine's current place |
 | `dismissed_clusters` | Areas not to suggest again |
+| `deleted_ranges` | Time the user deleted, as `since` and `until` in epoch seconds |
 
 The Nominatim caches `geocode_cache` and `reverse_geocode_cache` are in the framework database, shared by all users. Code that needs one opens a second connection with `location.db.with_geocode_conn(framework_db_path)`. The scheduler deletes rows older than `location_ping_retention_days` from both.
+
+`location/history.py` deletes a range for `POST /location/history/delete`. The range is kept because five readers would otherwise undo the delete: the receiver, the Garmin import, `reconcile_visits`, the day summary and the place statistics all consult `deleted_ranges`. New code that writes points, or that joins two points into one stay, has to do the same.
 
 ## Ingest tokens
 

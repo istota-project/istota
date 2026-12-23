@@ -4,9 +4,9 @@ sidebar_label: Track your location
 
 # How to track your location
 
-This guide shows you how to have your phone send its position to Istota, how to name the places you go to, and how to stop.
+This guide shows you how to have your phone send its position to Istota, how to name the places you go to, how to stop, and how to delete what was recorded.
 
-A record of where you were says more about you than most things. Read [who can see it](../../reference/modules/location.md#who-can-see-it) first. Two points matter most. Whoever runs the server can read it, also in the backups. And **there is no button to delete the points**: they go away by themselves after a time that the operator sets, one year unless changed.
+A record of where you were says more about you than most things. Read [who can see it](../../reference/modules/location.md#who-can-see-it) first. Two points matter most. Whoever runs the server can read it, also in the backups. And the points stay for a time that the operator sets, one year unless changed, if you do not [delete them](#stop-or-remove-a-device) before.
 
 ## Before you start
 
@@ -68,13 +68,15 @@ Open Location > Today. The map shows where you are, and Location settings shows 
 - **Signing out or changing your password does not stop a tracker.** Remove it from the list.
 - **Turning the Location module off does not stop the tracker.** Tap Stop or remove the device first, or points can go on arriving where you cannot see them. The switch hides the pages and deletes nothing. Old points still go when their time is over.
 
+To delete what was recorded, open Location settings and go to the card "Location history". It says how many points are stored and from when to when. Choose the last hour, 24 hours or 7 days, everything, or your own dates, and the card counts what is in that time. Then press Delete. The dialog names the exact time. **It cannot be undone.** Your visits in that time go too, and your saved places stay. The card is there with the module off as well, at `/istota/location/settings`. [Some copies are out of its reach](../../reference/modules/location.md#how-long-it-is-kept), among them the backups and what was said in a chat.
+
 ## Ask the bot
 
 > Where was I last Tuesday afternoon?
 
 > Save the place where I am now as "Library".
 
-The bot can add, change and delete places, dismiss areas and import tracks without asking you first. It cannot delete points. What you ask in a shared room is answered there, for everyone in it to read.
+The bot can add, change and delete places, dismiss areas and import tracks without asking you first. It cannot delete points: only you can, in Location settings. What you ask in a shared room is answered there, for everyone in it to read.
 
 ## Related
 

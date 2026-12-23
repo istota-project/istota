@@ -22192,6 +22192,124 @@ async def api_devices_delete(row_id: int, request: Request, user: dict = Depends
     return {"ok": True}
 
 
+def _stored_location_db(username: str) -> Path | None:
+    """The user's ``location.db`` if there is one, whatever the module's switch.
+
+    Turning location off keeps what is stored, so it has to stay deletable
+    then (#1399). Never creates the file.
+    """
+    from istota import location as _location  # noqa: PLC0415
+
+    if username not in _config.users:
+        return None
+    path = Path(_config.module_db_path(username, "location"))
+    if not path.exists():
+        return None
+    _location.init_db(path)
+    return path
+
+
+def _location_history_zone(username: str) -> tuple:
+    from istota.location.logic import resolve_timezone  # noqa: PLC0415
+
+    zone, _asked = resolve_timezone(_config.resolve_user_timezone(username))
+    return zone, str(zone)
+
+
+def _location_history_summary(username: str) -> dict:
+    from istota.location import history  # noqa: PLC0415
+
+    return {
+        **history.summary(_stored_location_db(username)),
+        "timezone": _location_history_zone(username)[1],
+    }
+
+
+async def _location_history_range(request: Request, username: str, *, deleting: bool) -> tuple:
+    """The range a body names, with its bounds computed here, or a 400."""
+    from istota.location import history  # noqa: PLC0415
+
+    if not _config:
+        raise HTTPException(503, "config not loaded")
+    try:
+        body = json.loads(await read_bounded_body(request, 4096))
+    except BodyError as exc:
+        raise HTTPException(exc.status, "invalid body") from None
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        raise HTTPException(400, "invalid JSON") from None
+    if not isinstance(body, dict):
+        raise HTTPException(400, "the body must be a JSON object")
+    zone, zone_name = await asyncio.to_thread(_location_history_zone, username)
+    if deleting and body.get("timezone", zone_name) != zone_name:
+        raise HTTPException(409, "Your time zone changed. Choose the range again.")
+    body.pop("timezone", None)
+    now = datetime.now(timezone.utc)
+    try:
+        return history.resolve_range(body, zone=zone, now=now), now, zone_name
+    except history.RangeError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+def _location_history_delete(username: str, chosen, now: datetime) -> dict:
+    from istota import db  # noqa: PLC0415
+    from istota.location import history, sharing  # noqa: PLC0415
+
+    # First, so a failure here leaves the points and says so.
+    with db.get_db(_config.db_path) as conn:
+        sharing.forget_observations(conn, owner_user_id=username, observed=chosen, now=now)
+    path = _stored_location_db(username)
+    if path is None:
+        return {"points": 0, "visits": 0}
+    result = history.delete_history(path, chosen, now=now)
+    # Again, for a share made from the points before that commit.
+    with db.get_db(_config.db_path) as conn:
+        sharing.forget_observations(conn, owner_user_id=username, observed=chosen, now=now)
+    return result
+
+
+@api_router.get("/location/history")
+async def api_location_history_summary(user: dict = Depends(_require_api_auth)):
+    """How much location history is stored, and from when to when."""
+    if not _config:
+        raise HTTPException(503, "config not loaded")
+    return await asyncio.to_thread(_location_history_summary, user["username"])
+
+
+@api_router.post("/location/history/preview")
+async def api_location_history_preview(request: Request, user: dict = Depends(_require_api_auth)):
+    """The exact bounds of a range and what it holds, for the confirmation."""
+    from istota.location import history  # noqa: PLC0415
+
+    _verify_origin(request)
+    chosen, now, zone_name = await _location_history_range(
+        request, user["username"], deleting=False)
+    path = await asyncio.to_thread(_stored_location_db, user["username"])
+    return {
+        "since": chosen.since.isoformat() if chosen.since else None,
+        "until": chosen.until.isoformat() if chosen.until else None,
+        "as_of": now.isoformat(),
+        "timezone": zone_name,
+        **await asyncio.to_thread(history.count, path, chosen),
+    }
+
+
+@api_router.post("/location/history/delete")
+async def api_location_history_delete(request: Request, user: dict = Depends(_require_api_auth)):
+    """Delete the signed-in user's own history in a range.
+
+    ``as_of`` and ``timezone`` are the preview's, so the range deleted starts
+    where the confirmation said it does.
+    """
+    _verify_origin(request)
+    chosen, now, _zone = await _location_history_range(request, user["username"], deleting=True)
+    result = await asyncio.to_thread(_location_history_delete, user["username"], chosen, now)
+    logger.info(
+        "location: deleted %d points and changed %d visits for user=%s",
+        result["points"], result["visits"], user["username"],
+    )
+    return result
+
+
 @api_router.get("/location/current")
 async def api_location_current(user: dict = Depends(_require_api_auth)):
     loc = _get_location_config(user["username"])

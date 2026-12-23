@@ -463,11 +463,12 @@ def merge_consecutive_stops(stops: list[dict], proximity_radius_m: float = MERGE
     merged: list[dict] = []
     for stop in stops:
         # Two stops at one place either side of a recorded activity are two
-        # visits, however few transit pings separate them (ISSUE-558).
+        # visits, however few transit pings separate them (ISSUE-558), and so
+        # are two either side of time the user deleted (#1399).
         if (
             not merged
             or stop.get("_transit_pings_before", 0) > MERGE_TRANSIT_THRESHOLD
-            or stop.get("_follows_activity")
+            or stop.get("_starts_apart")
         ):
             merged.append(stop)
             continue

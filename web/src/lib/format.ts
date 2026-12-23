@@ -41,6 +41,11 @@ export function formatShare(share: number): string {
   return `${Number((share * 100).toFixed(1))}%`;
 }
 
+/** A whole number with its noun, grouped for the reader: `1,204 points`, `1 point`. */
+export function formatCount(n: number, noun: string): string {
+  return `${n.toLocaleString()} ${noun}${n === 1 ? '' : 's'}`;
+}
+
 /** A signed amount with its currency: `-1,234.56 USD`. */
 export function formatAmount(value: number, currency: string): string {
   const sign = value < 0 ? '-' : '';

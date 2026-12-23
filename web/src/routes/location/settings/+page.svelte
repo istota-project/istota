@@ -12,6 +12,7 @@
   import { Alert, Button, Card, CopyField, SettingsLayout } from '@minot/ui';
   import QrCode from '$lib/components/QrCode.svelte';
   import DeviceTrackerCard from '$lib/components/location/DeviceTrackerCard.svelte';
+  import LocationHistoryCard from '$lib/components/location/LocationHistoryCard.svelte';
   import LocationDevicesCard from '$lib/components/location/LocationDevicesCard.svelte';
   import { encodeProvisioning } from '$lib/location/provisioning';
 
@@ -168,6 +169,9 @@
       </Card>
     {/if}
   {/if}
+
+  <!-- Outside the module gate: turning location off keeps what is stored. -->
+  <LocationHistoryCard />
 </SettingsLayout>
 
 <style>
