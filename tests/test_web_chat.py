@@ -4196,3 +4196,110 @@ class TestWorkspaceFileRoots:
             assert response.status_code == status
         link = f"[note](/istota/api/chat/files?path={path})"
         assert (check_chat_file_links(config, "alice", link) == link) is (status == 200)
+
+
+@_needs_web_deps
+class TestChatFileMountSpelling:
+    """ISSUE-1422: the paths a task sees begin with the workspace mount."""
+
+    async def _both(self, client, cookies, path):
+        """The download and the preview, by an already encoded `path` value."""
+        return [
+            await client.get(f"/istota/api/chat/{endpoint}?path={path}", cookies=cookies)
+            for endpoint in ("files", "files/preview")
+        ]
+
+    async def test_an_own_file_opens(self, chat_client, tmp_path):
+        from urllib.parse import quote
+
+        _workspace_file(tmp_path, "alice", "a b.md", "hers\n")
+        cookies = await _login(chat_client, "alice")
+        spelled = f"{tmp_path}/mount/Users/alice/a b.md"
+        doubled = f"{tmp_path}/mount//Users/alice//a b.md"
+        for path in (quote(spelled, safe=""), quote(spelled), quote(doubled, safe="")):
+            download, preview = await self._both(chat_client, cookies, path)
+            assert (download.status_code, download.text) == (200, "hers\n")
+            assert (preview.status_code, preview.json()["text"]) == (200, "hers\n")
+
+    async def test_nothing_new_is_reached(self, chat_client, tmp_path):
+        from urllib.parse import quote
+
+        mount = tmp_path / "mount"
+        _workspace_file(tmp_path, "alice", "own.txt", "hers\n")
+        _workspace_file(tmp_path, "bob", "private.txt", "bob's data\n")
+        sibling = tmp_path / "mount-other" / "Users" / "alice"
+        sibling.mkdir(parents=True)
+        (sibling / "x.txt").write_text("bob's data\n")
+        (mount / "Users/alice/link.txt").symlink_to(mount / "Users/bob/private.txt")
+        cookies = await _login(chat_client, "alice")
+
+        def encoded(path):
+            return quote(path, safe="")
+
+        cases = [
+            (encoded(f"{mount}/Users/bob/private.txt"), 403),
+            (encoded(f"{mount}/Users/alice/../bob/private.txt"), 403),
+            (f"{encoded(f'{mount}/Users/alice/')}%2E%2E%2Fbob%2Fprivate.txt", 403),
+            (encoded(f"{mount}/../mount-other/Users/alice/x.txt"), 403),
+            (encoded(f"{mount}-other/Users/alice/x.txt"), 403),
+            (encoded(f"/{mount}/Users/alice/own.txt"), 403),
+            (encoded(str(mount)), 403),
+            (encoded(f"{mount}/Users/alice"), 400),
+            (encoded(f"{mount}/Users/alice/link.txt"), 403),
+            # Decoded once, this is a relative name with percent signs in it.
+            (encoded(encoded(f"{mount}/Users/alice/own.txt")), 404),
+            (encoded(encoded(f"{mount}/Users/bob/private.txt")), 404),
+        ]
+        for path, status in cases:
+            for response in await self._both(chat_client, cookies, path):
+                assert response.status_code == status, path
+                assert "bob's data" not in response.text
+
+    async def test_a_refusal_is_the_same_for_a_file_that_is_not_there(
+        self, chat_client, tmp_path,
+    ):
+        from urllib.parse import quote
+
+        _workspace_file(tmp_path, "bob", "private.txt", "bob's data\n")
+        cookies = await _login(chat_client, "alice")
+        present, absent = [
+            [(r.status_code, r.text) for r in await self._both(
+                chat_client, cookies, quote(f"{tmp_path}/mount/Users/{name}", safe=""),
+            )]
+            for name in ("bob/private.txt", "nobody/absent.txt")
+        ]
+        assert present == absent
+
+    @pytest.mark.parametrize("kind", ["room", "group"])
+    async def test_a_shared_folder_opens_for_current_members_only(
+        self, chat_client, kind,
+    ):
+        import istota.webui.app as mod
+        from istota.webui.chat_files import check_chat_file_links
+
+        config = mod._config
+        with db.get_db(config.db_path) as conn:
+            if kind == "room":
+                room = db.create_web_chat_room(conn, "alice", "Shared")
+                path = f"/Channels/{room.token}/note.txt"
+            else:
+                db.create_group(
+                    conn, "team", kind="group", display_name="Team", created_by="alice",
+                )
+                db.add_group_member(conn, "team", "alice", added_by="alice")
+                path = "/Groups/team/note.txt"
+        target = config.workspace_path / path.lstrip("/")
+        target.parent.mkdir(parents=True)
+        target.write_text("shared note")
+        for user, status in (("alice", 200), ("bob", 403)):
+            cookies = await _login(chat_client, user)
+            for response in await self._both(chat_client, cookies, str(target)):
+                assert response.status_code == status
+                assert ("shared note" in response.text) is (status == 200)
+        link = "[note](/istota/api/chat/files?path={})"
+        assert check_chat_file_links(config, "alice", link.format(target)) == (
+            link.format(path.replace("/", "%2F"))
+        )
+        assert check_chat_file_links(config, "bob", link.format(target)) == (
+            "note (file unavailable: outside your workspace)"
+        )

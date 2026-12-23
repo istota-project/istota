@@ -233,3 +233,92 @@ def test_a_link_is_named_as_a_link_not_as_outside_the_workspace(config, workspac
     assert check_chat_file_links(config, "testuser", outside) == (
         "x (image unavailable: outside your workspace)"
     )
+
+
+class TestTheMountSpelling:
+    """ISSUE-1422: every path a task sees begins with the workspace mount, so a
+    link may too. It names the same file and is stored under its workspace path."""
+
+    def _check(self, config, path, fragment=""):
+        return check_chat_file_links(config, "testuser", f"[f]({_url(path, fragment)})")
+
+    def test_an_own_file_is_stored_under_its_workspace_path(self, config, workspace_png):
+        text = f"![ok]({_url(str(workspace_png), '#w=10&h=20')}) and [f]({_url(str(workspace_png))})"
+        plain = "/Users/testuser/istota/exports/ok.png"
+        assert check_chat_file_links(config, "testuser", text) == (
+            f"![ok]({_url(plain, '#w=10&h=20')}) and [f]({_url(plain)})"
+        )
+
+    def test_a_rewritten_name_keeps_its_characters(self, config):
+        name = "Q3 (final) 100%20 \u017c_x.csv"
+        target = config.workspace_path / "Users/testuser" / name
+        target.write_text("x")
+        assert self._check(config, str(target)) == f"[f]({_url('/Users/testuser/' + name)})"
+
+    def test_the_other_name_of_a_linked_mount_is_the_same_mount(
+        self, config, workspace_png, tmp_path,
+    ):
+        """The sandbox binds the resolved mount; the environment names it as configured."""
+        alias = tmp_path / "alias"
+        alias.symlink_to(config.workspace_path)
+        config.workspace_path = alias
+        stored = f"[f]({_url('/Users/testuser/istota/exports/ok.png')})"
+        assert self._check(config, str(workspace_png)) == stored
+        assert self._check(config, str(alias / "Users/testuser/istota/exports/ok.png")) == stored
+
+    @pytest.mark.parametrize("path,reason", [
+        ("{mount}/Users/bob/x.txt", "outside your workspace"),
+        ("{mount}/Users/bob/absent.txt", "outside your workspace"),
+        ("{mount}/Users/testuser/../bob/x.txt", "outside your workspace"),
+        ("{mount}/../mount-other/Users/testuser/x.txt", "outside your workspace"),
+        ("{mount}-other/Users/testuser/x.txt", "outside your workspace"),
+        ("{mount}{mount}/Users/testuser/real.txt", "outside your workspace"),
+        ("/{mount}/Users/testuser/real.txt", "outside your workspace"),
+        ("{mount}", "outside your workspace"),
+        ("{mount}/", "outside your workspace"),
+        ("{mount}/Talk/x.txt", "outside your workspace"),
+        ("{mount}/Users/testuser", "not a file"),
+        ("{mount}/Users/testuser/absent.txt", "file not found"),
+        ("{mount}/Users/testuser/link.txt", "a link, which is not followed"),
+        ("{mount}/Users/testuser/linkdir/x.txt", "a link, which is not followed"),
+        # A relative path is under the home, whatever it climbs to.
+        ("../..{mount}/Users/testuser/real.txt", "outside your workspace"),
+        ("{relative_mount}/Users/testuser/real.txt", "file not found"),
+    ])
+    def test_nothing_else_is_reached_through_it(self, config, path, reason):
+        mount = config.workspace_path
+        for relative in ("Users/bob/x.txt", "Users/testuser/real.txt", "Talk/x.txt"):
+            (mount / relative).parent.mkdir(parents=True, exist_ok=True)
+            (mount / relative).write_text("x")
+        sibling = mount.parent / "mount-other/Users/testuser"
+        sibling.mkdir(parents=True)
+        (sibling / "x.txt").write_text("x")
+        (mount / "Users/testuser/link.txt").symlink_to(mount / "Users/bob/x.txt")
+        (mount / "Users/testuser/linkdir").symlink_to(mount / "Users/bob")
+        spelled = path.format(mount=mount, relative_mount=str(mount).lstrip("/"))
+        assert self._check(config, spelled) == f"f (file unavailable: {reason})"
+
+    def test_a_workspace_path_that_begins_like_the_mount_keeps_its_meaning(self, config):
+        """As written wins: a place spelled like the mount is not re-read."""
+        inner = config.workspace_path.joinpath(*config.workspace_path.parts[1:])
+        inner.mkdir(parents=True)
+        (inner / "note.txt").write_text("the linked one")
+        with db.get_db(config.db_path) as conn:
+            db.add_user_resource(conn, "testuser", "folder", str(config.workspace_path))
+        path = f"{config.workspace_path}/note.txt"
+        assert resolve_chat_file(config, "testuser", path) == inner.resolve() / "note.txt"
+        assert self._check(config, path) == f"[f]({_url(path)})"
+
+    def test_a_pin_still_takes_only_a_workspace_path(self, config, workspace_png):
+        """A pin stores its reference as sent, so it has one spelling."""
+        from istota.webui.chat_files import servable_roots
+        from istota.workspace.listing import ListingError
+        from istota.workspace.pins import workspace_pin_kind
+
+        with db.get_db(config.db_path) as conn:
+            roots = servable_roots(config, conn, "testuser")
+        assert workspace_pin_kind(
+            config, "testuser", "/Users/testuser/istota/exports/ok.png", roots,
+        ) is False
+        with pytest.raises(ListingError):
+            workspace_pin_kind(config, "testuser", str(workspace_png), roots)

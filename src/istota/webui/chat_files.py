@@ -19,7 +19,7 @@ import sqlite3
 import stat
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 if TYPE_CHECKING:
     from istota.config import Config
@@ -70,6 +70,38 @@ def servable_roots(
     ]
 
 
+def _longest_root(roots: list[ServableRoot], scoped: str) -> ServableRoot | None:
+    matching = [
+        root for root in roots
+        if scoped == root[0] or scoped.startswith(root[0].rstrip("/") + "/")
+    ]
+    return max(matching, key=lambda item: len(item[0])) if matching else None
+
+
+def _locate(
+    config: "Config", username: str, raw: str, roots: list[ServableRoot],
+) -> tuple[str, ServableRoot | None]:
+    """The workspace path ``raw`` names, and the most specific root holding it.
+
+    A task sees its files below the workspace mount (`NEXTCLOUD_MOUNT_PATH` is
+    `config.workspace_path`), so an absolute path no root holds is read once
+    more without that prefix (ISSUE-1422) and then has to match a root like any
+    other. As written comes first, so no workspace path changes its meaning,
+    and ``..`` is collapsed before the prefix is taken off.
+    """
+    from istota.sandbox.confined import parts_below
+
+    candidate = raw if raw.startswith("/") else f"/Users/{username}/{raw}"
+    scoped = posixpath.normpath(candidate)
+    root = _longest_root(roots, scoped)
+    if root is None and raw.startswith("/"):
+        below = parts_below(scoped, config.workspace_path)
+        if below:
+            scoped = "/" + "/".join(below)
+            root = _longest_root(roots, scoped)
+    return scoped, root
+
+
 def resolve_chat_file(
     config: "Config | None", username: str, path: str,
     *, roots: list[ServableRoot] | None = None,
@@ -95,8 +127,8 @@ def open_chat_file(
     the containment check, so a link is refused wherever it points, and the
     caller serves the fd rather than opening the name again. Relative paths
     retain their home-directory meaning. Absolute viewer paths can name any
-    currently readable place; no administrator bypass applies. The caller
-    closes the fd.
+    currently readable place, also spelled below the workspace mount
+    (`_locate`); no administrator bypass applies. The caller closes the fd.
     """
     from istota import db
     from istota.sandbox.confined import open_regular
@@ -111,15 +143,10 @@ def open_chat_file(
     if roots is None:
         with db.get_db(config.db_path) as conn:
             roots = servable_roots(config, conn, username)
-    candidate = raw if raw.startswith("/") else f"/Users/{username}/{raw}"
-    scoped = posixpath.normpath(candidate)
-    matching = [
-        root for root in roots
-        if scoped == root[0] or scoped.startswith(root[0].rstrip("/") + "/")
-    ]
-    if not matching:
+    scoped, root = _locate(config, username, raw, roots)
+    if root is None:
         raise ChatFileError(403, "path is outside your workspace")
-    view_root, anchor, prefix = max(matching, key=lambda item: len(item[0]))
+    view_root, anchor, prefix = root
     relative = scoped[len(view_root):].lstrip("/")
     parts = [*prefix, *(relative.split("/") if relative else [])]
     if not parts:
@@ -209,6 +236,27 @@ def _chat_file_path(url: str) -> str | None:
     if not values:
         return None
     return values[0]
+
+
+def _with_workspace_path(
+    config: "Config", username: str, match: re.Match, path: str,
+    roots: list[ServableRoot],
+) -> str:
+    """A servable link, its path without the workspace mount if it had one.
+
+    The mount can change and a stored message cannot, so what is stored is the
+    workspace path. Any other spelling stays as the task wrote it.
+    """
+    raw = path.strip()
+    scoped, _ = _locate(config, username, raw, roots)
+    if not raw.startswith("/") or scoped == posixpath.normpath(raw):
+        return match.group(0)
+    url = match.group("url")
+    fragment = urlsplit(html.unescape(_BACKSLASH_ESCAPE_RE.sub(r"\1", url))).fragment
+    stored = f"{url.partition('?')[0]}?path={quote(scoped, safe='')}"
+    if fragment:
+        stored += "#" + quote(fragment, safe="=&%")
+    return f"{match.group('bang')}[{match.group('label')}]({stored})"
 
 
 def _code_spans(text: str) -> list[tuple[int, int]]:
@@ -312,7 +360,8 @@ def chat_file_images(text: str) -> list[tuple[int, int, str, str]]:
 def check_chat_file_links(
     config: "Config", user_id: str, text: str, *, task_id: int | None = None,
 ) -> str:
-    """Rewrite every `/chat/files` link in ``text`` the endpoint would refuse.
+    """Rewrite every `/chat/files` link in ``text`` the endpoint would refuse,
+    and take the workspace mount off the path of one it would serve.
 
     A refused image becomes its alt text plus a plain `(image unavailable: …)`
     note, and a refused link its label plus `(file unavailable: …)`, so the
@@ -342,7 +391,7 @@ def check_chat_file_links(
             return match.group(0)
         try:
             resolve_chat_file(config, user_id, path, roots=roots)
-            return match.group(0)
+            return _with_workspace_path(config, user_id, match, path, roots)
         except ChatFileError as e:
             reason = _KIND_REASONS.get(e.kind) or _REASONS.get(e.status)
             if reason is None:
