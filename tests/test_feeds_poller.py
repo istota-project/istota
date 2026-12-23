@@ -305,6 +305,74 @@ class TestPollDueFeeds:
 # ---------------------------------------------------------------------------
 
 
+class TestTheUsersTitleIsKept:
+    """ISSUE-1415: a poll wrote the feed's own title over the stored one."""
+
+    def _poll(self, conn, **upsert):
+        fields = {
+            "url": "https://example.com/feed.xml", "title": None, "site_url": None,
+            "source_type": "rss", "category_id": None, "poll_interval_minutes": 30,
+        }
+        feeds_db.upsert_feed(conn, **{**fields, **upsert})
+        conn.execute("UPDATE feeds SET next_poll_at = NULL")
+        conn.commit()
+        poll_due_feeds(
+            conn,
+            http_get=_stub_get_factory(_StubResponse(status_code=200, content=SAMPLE_RSS)),
+        )
+        return feeds_db.list_feeds(conn)[0]
+
+    @pytest.mark.parametrize("title, expected", [
+        ("Mine", "Mine"),
+        (None, "Example"),
+        ("  ", "Example"),
+        # A stand-in for "no title", which must not become the user's own.
+        ("https://example.com/feed.xml", "Example"),
+    ])
+    def test_after_an_add(self, tmp_path, title, expected):
+        path = tmp_path / "feeds.db"
+        feeds_db.init_db(path)
+        with feeds_db.connect(path) as conn:
+            assert self._poll(conn, title=title).title == expected
+
+    def test_after_a_rename(self, tmp_path):
+        path = tmp_path / "feeds.db"
+        feeds_db.init_db(path)
+        with feeds_db.connect(path) as conn:
+            assert self._poll(conn).title == "Example"
+            assert self._poll(conn, title="Mine").title == "Mine"
+            assert self._poll(conn).title == "Mine"
+
+    @pytest.mark.parametrize("status", [304, 429, 503])
+    def test_a_title_cleared_during_a_poll_is_still_filled(self, tmp_path, status):
+        """The run wrote back the validators it had read at its start, so the
+        next request was conditional again and its 304 brought no title."""
+        path = tmp_path / "feeds.db"
+        feeds_db.init_db(path)
+        with feeds_db.connect(path) as conn:
+            feed = self._poll(conn, title="Mine")
+            conn.execute("UPDATE feeds SET etag = 'v1', next_poll_at = NULL")
+            conn.commit()
+
+            def _get(url, **kwargs):
+                with feeds_db.connect(path) as other:
+                    feeds_db.clear_feed_title(other, feed.id)
+                    other.commit()
+                return _StubResponse(status_code=status)
+
+            poll_due_feeds(conn, http_get=_get)
+            row = feeds_db.list_feeds(conn)[0]
+        assert (row.title, row.etag) == (None, None)
+
+    def test_a_url_stored_as_a_title_earlier_is_filled(self, tmp_path):
+        path = tmp_path / "feeds.db"
+        feeds_db.init_db(path)
+        with feeds_db.connect(path) as conn:
+            self._poll(conn)
+            conn.execute("UPDATE feeds SET title = url")
+            assert self._poll(conn).title == "Example"
+
+
 def _first_item(rss_bytes):
     """Poll a stubbed RSS body and return the single FetchedItem."""
     resp = _StubResponse(status_code=200, content=rss_bytes)

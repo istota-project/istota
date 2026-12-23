@@ -87,6 +87,29 @@ class TestImportOpml:
         assert second.feeds_updated == 3
 
 
+    def test_a_url_in_place_of_a_title_is_not_stored(self, tmp_path):
+        """ISSUE-1415: our own export writes the URL as `text` for a feed with
+        no title. Stored, it would keep the feed's own title out for good."""
+        ctx = synthesize_feeds_context("alice", tmp_path)
+        bridger = "http://127.0.0.1:8900/tumblr/x/feed.xml"
+        import_opml(ctx, f"""<opml version="2.0"><body>
+          <outline type="rss" text="https://example.com/a" xmlUrl="https://example.com/a"/>
+          <outline type="rss" text="{bridger}" xmlUrl="{bridger}"/>
+          <outline type="rss" text="Arena:/chan" xmlUrl="Arena:/chan"/>
+          <outline type="rss" text="Mine" xmlUrl="https://example.com/b"/>
+        </body></opml>""")
+        exported = export_opml(ctx)
+        import_opml(ctx, exported)
+        with feeds_db.connect(ctx.db_path) as conn:
+            titles = {f.url: f.title for f in feeds_db.list_feeds(conn)}
+        assert titles == {
+            "https://example.com/a": None,
+            "tumblr:x": None,
+            "arena:chan": None,
+            "https://example.com/b": "Mine",
+        }
+
+
 class TestExportOpml:
     def test_round_trips_categories_and_feeds(self, tmp_path):
         ctx = synthesize_feeds_context("alice", tmp_path)
