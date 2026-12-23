@@ -42,6 +42,8 @@ from istota.lib.timestamps import iso_now as _now_iso
 logger = logging.getLogger(__name__)
 
 
+# Raise this with every schema change: a database already at it skips the
+# schema pass, SCHEMA_SQL included.
 SCHEMA_VERSION = 3
 
 
@@ -135,13 +137,17 @@ _MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
 def init_db(db_path: Path) -> None:
     """Create / migrate the SQLite schema for the briefings DB.
 
-    Idempotent. Safe to call on every startup. WAL is set once here (persistent
-    in the file header); a relocated DELETE-mode DB is converted on first touch.
+    Idempotent. A database already at ``SCHEMA_VERSION`` is only read.
+    WAL is set once here (persistent in the file header); a relocated DELETE-mode DB is converted on first touch.
     """
+    if sqlite_util.schema_is_current(db_path, SCHEMA_VERSION):
+        return
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with connect(db_path) as conn:
         conn.execute("PRAGMA journal_mode = WAL")
-        # Keep the column, historical backfill and version stamp atomic.
+        # Keep each column and its historical backfill atomic. The version is
+        # stamped only after SCHEMA_SQL, which commits: a database already at it
+        # is never repaired, so an interrupted upgrade has to stay behind.
         conn.execute("BEGIN IMMEDIATE")
         current = _read_schema_version(conn)
         for target_version, migrate in _MIGRATIONS:
@@ -151,10 +157,6 @@ def init_db(db_path: Path) -> None:
                     "briefings_db_migrated from=v%s to=v%s", current, target_version,
                 )
                 current = target_version
-                conn.execute(
-                    "UPDATE schema_meta SET value = ? WHERE key = 'version'",
-                    (str(current),),
-                )
         conn.executescript(SCHEMA_SQL)
         conn.execute(
             "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",

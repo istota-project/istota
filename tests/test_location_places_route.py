@@ -241,3 +241,21 @@ async def test_delete_a_visited_place_keeps_its_visit(client, loc_db):
     with location_db.connect(loc_db) as conn:
         visits = location_db.get_visits(conn)
     assert [(v.place_id, v.place_name) for v in visits] == [(None, "Corner Cafe")]
+
+
+@pytest.mark.parametrize("limit,status", [(-1, 422), (0, 422), (1, 200), (50000, 200), (50001, 422)])
+async def test_the_pings_limit_has_both_bounds(client, loc_db, limit, status):
+    """SQLite reads a negative LIMIT as none, and `location_pings` reads 0 so (#1432)."""
+    from istota.location import db as location_db
+
+    with location_db.connect(loc_db) as conn:
+        for minute in range(3):
+            location_db.insert_ping(conn, f"2026-03-16T10:0{minute}:00Z", 0.0, 0.0)
+        conn.commit()
+    cookies = await _login(client)
+    resp = await client.get(
+        "/istota/api/location/pings", cookies=cookies,
+        params={"date": "2026-03-16", "tz": "UTC", "limit": limit})
+    assert resp.status_code == status
+    if limit == 1:
+        assert len(resp.json()["pings"]) == 1

@@ -200,7 +200,8 @@ def set_recovery(conn, user_id: str, name: str, text: str, *, fmt: str = "block"
 
 
 def recovery_state(conn, user_id: str, name: str) -> dict | None:
-    value = read_recovery(conn, user_id, name)
+    """The format and how many codes are spent. Only reads: no access time."""
+    value = read_recovery(conn, user_id, name, touch=False)
     if value is None:
         return None
     row = conn.execute("SELECT format, total, spent FROM recovery_code_state WHERE user_id=? AND name=?",
@@ -210,12 +211,12 @@ def recovery_state(conn, user_id: str, name: str) -> dict | None:
             "remaining": total - len(spent) if fmt == "codes" else None}
 
 
-def read_recovery(conn, user_id: str, name: str) -> str | None:
+def read_recovery(conn, user_id: str, name: str, *, touch: bool = True) -> str | None:
     """The stored codes, for the user's own view in Settings. Never a task's."""
     if not is_generated(conn, user_id, name):
         return None
     value = secrets_store.get_secret(None, user_id, _SERVICE, entry_names(name)["recovery"],
-                                     connection=conn)
+                                     connection=conn, touch=touch)
     return value if isinstance(value, str) and value else None
 
 

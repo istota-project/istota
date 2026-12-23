@@ -30,6 +30,7 @@ skill subprocess can reach it.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -37,7 +38,7 @@ from pathlib import Path
 from typing import Iterator
 from urllib.parse import quote
 
-__all__ = ["add_columns", "connect", "connect_read_only", "open_db"]
+__all__ = ["add_columns", "connect", "connect_read_only", "open_db", "schema_is_current"]
 
 
 def connect(
@@ -274,6 +275,27 @@ def open_db(
         raise
     finally:
         conn.close()
+
+
+def schema_is_current(path: Path | str, version: int) -> bool:
+    """Whether a module database is in WAL and records exactly ``version``.
+
+    The question a module's ``init_db`` asks before its schema pass, so opening
+    an up-to-date database takes no write lock (#1430). Read from the file each
+    time rather than remembered per process: a restore, a relocation or a user
+    removal replaces the file at the same path.
+
+    False for a file that is missing, empty or unreadable, and never creates
+    one. The caller then runs its pass, which also reports what is wrong.
+    """
+    try:
+        with contextlib.closing(connect(path, create=False)) as conn:
+            if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                return False
+            row = conn.execute("SELECT value FROM schema_meta WHERE key = 'version'").fetchone()
+            return row is not None and row[0] == str(version)
+    except sqlite3.Error:
+        return False
 
 
 def add_columns(

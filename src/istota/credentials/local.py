@@ -215,11 +215,14 @@ def stored_fields(conn, user_id: str, name: str) -> dict:
     worked out here with the same parser that bound them: the client cannot
     tell `api.example.com:443` from `api.example.com`, and a site host
     misread as an extra host would stay bound after the site changed.
+
+    Only reads: describing a credential is not using it, so no access time.
     """
     username_name, url_name, otp_name = derived_names(name)
     url = ""
     if url_name and _owned_field(conn, user_id, name, url_name):
-        stored = secrets_store.get_secret(None, user_id, _SERVICE, url_name, connection=conn)
+        stored = secrets_store.get_secret(
+            None, user_id, _SERVICE, url_name, connection=conn, touch=False)
         url = stored if isinstance(stored, str) else ""
     binding = _bindings.get_entry_binding(conn, user_id, name) or {"hosts": []}
     site_hosts = set(_bindings.parse_binding(url, {}, [], source=SOURCE)["hosts"]) if url else set()
