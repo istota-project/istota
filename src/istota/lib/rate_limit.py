@@ -1,7 +1,8 @@
 """A sliding-window hit counter per key, in bounded memory.
 
 For the public routes that need an in-memory limit and have no
-authoritative table behind them: the calendar feed and the OCM endpoints.
+authoritative table behind them (the calendar feed and the OCM endpoints),
+and for the biomarker explainer's wait after a failed model run.
 The login throttle in `webui/app.py` is the same shape but is not this: it
 is keyed on email and address, tied to `web_auth.Policy`, gives a reservation
 back on success, and sits in front of the `web_auth_attempts` table.

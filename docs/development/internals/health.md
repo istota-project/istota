@@ -25,7 +25,7 @@ The web process cannot build a sandbox, so an extract route leaves a request (`e
 
 `ocr.py` reads a PDF with `pdftotext`. With at least 200 characters the text goes to the model. Otherwise the model gets the file through its `Read` tool, inside a sandbox. Tesseract is not used here. A brain call that would grant the tool without a sandbox is refused.
 
-The explainer's prompt forbids a diagnosis, a prescription and a quantified risk, and its answer is parsed strictly. Without a usable answer the page shows fixed text, which is not cached.
+The explainer's prompt forbids a diagnosis, a prescription and a quantified risk, and its answer is parsed strictly. Without a usable answer the page shows fixed text, which is not cached, and the model is not asked again about that marker and direction for an hour. A name that is neither in the reference table nor among the user's confirmed results gets a 404.
 
 ## Writes from a task
 
