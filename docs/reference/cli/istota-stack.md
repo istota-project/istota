@@ -100,7 +100,7 @@ With no tag, `update` picks the newest `vX.Y.Z` by version number, so `v0.10.0` 
 | `--bundle FILE` | Takes the tag from the file, and never replaces a tag that is there |
 | `--images DIR` | Loads `images-TAG.tar` after checking the signed `images-TAG.json`: the tag, the archive's SHA-256 and the id of each image. A refused archive changes nothing. Then builds the [local layers](#local-layers) |
 
-The release's own `istota-stack` does the rest. It builds the images, writes `ISTOTA_TAG` and `ISTOTA_PREVIOUS_TAG` to `.env`, and starts the stack. When the release changed what `provision.sh` installs, that runs last.
+The release's own `istota-stack` does the rest. It builds the images, writes `ISTOTA_TAG` and `ISTOTA_PREVIOUS_TAG` to `.env`, and starts the stack. When the release changed what `provision.sh` installs, that runs last. `update` also says when an automatic update of the operating system waits for a reboot, even when there is no new release.
 
 | If this fails | Then |
 |---|---|

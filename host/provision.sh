@@ -35,6 +35,9 @@
 #   ACME_EMAIL, ACME_SERVER   optional, for certbot in direct mode
 #   RCLONE_REMOTE        the rclone remote name in /srv/app/istota/rclone.conf
 #   ZRAM_ENABLED         0 to leave swap alone
+#   SECURITY_UPDATES_ENABLED  0 to leave automatic updates alone; otherwise
+#                        unattended-upgrades installs Debian's security updates
+#                        and Docker's, unless apt here is set not to run it
 #   HOST_LOOPBACK_BLOCK  1 to drop container traffic to HOST_GATEWAY_ADDR but
 #                        its DNS and HOST_LOOPBACK_ALLOW (the local VM, where
 #                        Lima's gateway is the Mac's loopback); the egress unit
@@ -233,7 +236,27 @@ export DEBIAN_FRONTEND=noninteractive
 # is missing, and an installed one is left at its version. The Mac app's
 # appliance disk has every package already, so its first boot makes no network
 # request (row M11). Updates to what is installed come from unattended-upgrades
-# on the local VM (below), or the operator's own apt on a server.
+# (below), or the operator's own apt where that is off.
+#
+# unattended-upgrades and apt-daily hold apt's locks for minutes at a time.
+# apt's DPkg::Lock::Timeout covers neither the package lists' lock nor dpkg and
+# apt-mark, so each command that takes one is retried here instead.
+apt_wait() {
+    local timeout="${ISTOTA_APT_LOCK_TIMEOUT:-1200}" waited=0 rc err
+    while :; do
+        rc=0
+        err="$(LC_ALL=C "$@" 2>&1 >/dev/null)" || rc=$?
+        if [ "$rc" -eq 0 ] || [ "$waited" -ge "$timeout" ] \
+                || ! grep -qiE 'could not get lock|unable to (lock|acquire)|was locked by' <<<"$err"; then
+            break
+        fi
+        [ "$waited" -gt 0 ] || log "another program holds apt's lock (automatic updates, usually); waiting up to ${timeout}s"
+        sleep 5
+        waited=$((waited + 5))
+    done
+    [ -z "$err" ] || printf '%s\n' "$err" >&2
+    return "$rc"
+}
 apt_lists_fresh=""
 package_installed() {
     [ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null)" = installed ]
@@ -245,10 +268,11 @@ apt_install() {
     done
     [ "${#missing[@]}" -gt 0 ] || return 0
     if [ -z "$apt_lists_fresh" ]; then
-        apt-get update -qq
+        # `|| return`: a caller that tolerates a failure suspends errexit in here.
+        apt_wait apt-get update -qq || return
         apt_lists_fresh=1
     fi
-    apt-get install -y -qq --no-install-recommends "${missing[@]}" >/dev/null
+    apt_wait apt-get install -y -qq --no-install-recommends "${missing[@]}"
 }
 
 # istota-stack carries the same check for the build arg; tests hold the two equal.
@@ -331,7 +355,7 @@ install_rclone() {
     have="$("$RCLONE_BIN" version 2>/dev/null || true)"
     if [ "${have%%$'\n'*}" = "rclone v${RCLONE_VERSION}" ]; then
         # A run killed between the install and the hold left it unheld.
-        apt-mark hold rclone >/dev/null
+        apt_wait apt-mark hold rclone
         return 0
     fi
     arch="$(dpkg --print-architecture)"
@@ -347,9 +371,9 @@ install_rclone() {
         rm -rf "$tmp"
         die "rclone ${RCLONE_VERSION} for ${arch} does not match its pinned SHA-256"
     fi
-    dpkg -i "${tmp}/rclone.deb" >/dev/null
+    apt_wait dpkg -i "${tmp}/rclone.deb"
     rm -rf "$tmp"
-    apt-mark hold rclone >/dev/null
+    apt_wait apt-mark hold rclone
     log "installed rclone ${RCLONE_VERSION} from rclone.org (was: ${have%%$'\n'*})"
 }
 
@@ -491,24 +515,118 @@ if [ -n "$daemon_json_changed" ]; then
     systemctl restart docker.service
 fi
 
-# --- Security updates on the local VM ----------------------------------------
-# A local VM keeps the disk it was made with and nobody re-runs this by hand, so
-# Debian's security updates reach it through unattended-upgrades. The Debian 13
-# cloud image ships the package, so this installs nothing there (and stays
-# offline); the file is what makes it run. A server's apt is its operator's.
-if [ "$(host_env INGRESS)" = "local" ]; then
-    apt_install unattended-upgrades
-    changed_file /etc/apt/apt.conf.d/20auto-upgrades 'APT::Periodic::Update-Package-Lists "1";
-APT::Periodic::Unattended-Upgrade "1";' || true
+# --- Security updates --------------------------------------------------------
+# Debian's security updates and Docker's, through unattended-upgrades, on every
+# machine. The choice made on the machine wins: where apt is set not to run it,
+# it stays off, and a file somebody edited is never overwritten.
+file_holds() {
+    [ -f "$1" ] && [ "$(cat "$1")" = "$2" ]
+}
+
+apt_periodic() {
+    apt-config dump --format '%v%n' "APT::Periodic::$1"
+}
+
+# What keeps apt here from running unattended-upgrades, if somebody chose that.
+# An unset value is not a choice: it is what a machine without the package has.
+# Neither is a timer masked until the next boot, which set-up scripts do. $1 is
+# the Docker file, there only once a run had the package installed.
+security_updates_refused() {
+    local docker="$1" key timer state
+    for key in Enable Update-Package-Lists Unattended-Upgrade; do
+        if [ "$(apt_periodic "$key")" = 0 ]; then
+            echo "APT::Periodic::${key} is 0"
+            return 0
+        fi
+    done
+    for timer in apt-daily.timer apt-daily-upgrade.timer; do
+        state="$(systemctl is-enabled "$timer" 2>/dev/null || true)"
+        case "$state" in
+            disabled|masked) echo "${timer} is ${state}"; return 0 ;;
+        esac
+    done
+    if ! package_installed unattended-upgrades && { [ -e "$docker" ] \
+            || [ "$(dpkg-query -W -f='${db:Status-Status}' unattended-upgrades 2>/dev/null || true)" = config-files ]; }; then
+        echo "the package unattended-upgrades was removed"
+        return 0
+    fi
+    return 1
+}
+
+# $1 is host.env's SECURITY_UPDATES_ENABLED, $2 apt.conf.d. The switch is
+# istota's own file, named to be read first so that any other file overrides it,
+# and is there only where istota turned updates on: an image that ships them on
+# has none, and opting out leaves those on. Installing the package writes its
+# default beside the switch, so an opt-out turns that back too, with the text
+# `dpkg-reconfigure unattended-upgrades` writes for no.
+security_updates() {
+    local wanted="$1" switch="$2/00istota-auto-upgrades" debian="$2/20auto-upgrades"
+    local docker="$2/51istota-docker-upgrades" refused turn_on=""
+    local note="// Written by istota's host/provision.sh, from SECURITY_UPDATES_ENABLED in
+// /srv/app/istota/host.env. A later file in this directory overrides this one."
+    local debian_on='APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";'
+    local debian_off='APT::Periodic::Update-Package-Lists "0";
+APT::Periodic::Unattended-Upgrade "0";'
+    local on="${note}
+${debian_on}" off="${note}
+APT::Periodic::Unattended-Upgrade \"0\";"
     # Docker Engine and containerd.io (runc) too: apt_install never upgrades
     # them, and Debian's patterns name only Debian. Docker's Release file has
     # Origin, Label and Suite but no Codename, so the suite is what matches.
     # ${distro_codename} is unattended-upgrades' own variable, not the shell's.
     # shellcheck disable=SC2016
-    changed_file /etc/apt/apt.conf.d/51istota-docker-upgrades 'Unattended-Upgrade::Origins-Pattern {
-        "o=Docker,l=Docker CE,a=${distro_codename},c=stable";
-};' || true
-fi
+    local origins_before=$'Unattended-Upgrade::Origins-Pattern {\n        "o=Docker,l=Docker CE,a=${distro_codename},c=stable";\n};'
+    local origins="${note}
+${origins_before}"
+
+    # Up to v0.58 the local VM's block wrote Debian's own file, beside a Docker
+    # file with no note, so there the switch istota turned on is that one. A
+    # rollback to such a release writes both over an opt-out.
+    if file_holds "$docker" "$origins_before" && { [ ! -e "$switch" ] || file_holds "$switch" "$off"; }; then
+        changed_file "$switch" "$on" || true
+    fi
+
+    local docker_ours=""
+    if file_holds "$docker" "$origins" || file_holds "$docker" "$origins_before"; then docker_ours=1; fi
+
+    if [ "$wanted" = 0 ]; then
+        [ -z "$docker_ours" ] || rm -f "$docker"
+        if file_holds "$switch" "$on"; then
+            ! file_holds "$debian" "$debian_on" || changed_file "$debian" "$debian_off" || true
+            changed_file "$switch" "$off" || true
+            log "automatic security updates are off (SECURITY_UPDATES_ENABLED=0)"
+        fi
+        case "$(apt_periodic Unattended-Upgrade)" in
+            ''|0) ;;
+            *) log "SECURITY_UPDATES_ENABLED is 0, and automatic updates are still on by this machine's own apt configuration" ;;
+        esac
+        return 0
+    fi
+
+    if file_holds "$switch" "$off"; then
+        ! file_holds "$debian" "$debian_off" || changed_file "$debian" "$debian_on" || true
+        changed_file "$switch" "$on" || true
+    fi
+    if refused="$(security_updates_refused "$docker")"; then
+        log "automatic security updates stay off, as set on this machine: ${refused}"
+        return 0
+    fi
+    # Read before the install, which writes Debian's own file.
+    if [ ! -e "$switch" ] && [ -z "$(apt_periodic Unattended-Upgrade)" ]; then turn_on=1; fi
+    if ! apt_install unattended-upgrades; then
+        log "WARNING: unattended-upgrades did not install, so nothing installs security updates here; run this again."
+        return 0
+    fi
+    if [ -n "$turn_on" ]; then
+        changed_file "$switch" "$on" || true
+        log "automatic security updates are on; SECURITY_UPDATES_ENABLED=0 in ${HOST_ENV} turns them off"
+    fi
+    if [ ! -e "$docker" ] || [ -n "$docker_ours" ]; then
+        changed_file "$docker" "$origins" || true
+    fi
+}
+security_updates "$(host_env SECURITY_UPDATES_ENABLED)" /etc/apt/apt.conf.d
 
 # --- Kernel settings ---------------------------------------------------------
 # bubblewrap creates an unprivileged user namespace for every task. Debian 13's

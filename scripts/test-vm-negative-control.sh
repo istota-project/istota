@@ -26,7 +26,8 @@
 #              rollback-without-reprovision (istota-stack rollback)
 #              config-apply-not-triggered (the web config editor's host applier)
 #              apply-restart-on-any-change, apply-sidecar-not-passed (istota-stack apply)
-#   direct:    certbot-disabled (row 19)
+#   direct:    certbot-disabled (row 19),
+#              security-updates-local-only (ISSUE-1439)
 #   any:       no-host-bounds (row 15)
 #   nextcloud: no-storage-refusal (row 9), localize-without-config and
 #              localize-stops-mount-at-once (istota-stack localize-workspace)
@@ -157,6 +158,10 @@ control certbot-disabled \
     "row 19: certbot masked before the first issuance" \
     "$VM/test_direct.py::TestDirectIngressServesTls::test_the_certificate_is_issued_and_served" \
     "$VM/test_direct.py::TestDirectIngressServesTls::test_doctor_reports_web_tls_ok"
+
+control security-updates-local-only \
+    "ISSUE-1439: provision.sh turning automatic updates on for INGRESS=local alone" \
+    "$VM/test_security_updates.py::TestAMachineWithoutIt::test_it_is_on_for_debian_and_for_docker"
 
 control no-host-bounds \
     "row 15: provision.sh without the journal cap and zram" \

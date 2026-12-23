@@ -231,6 +231,8 @@ ISTOTA_UID=10001
 PROJECT=istota
 RECLAIM_LOG="${STACK}/reclaimed.log"
 RECLAIM_HOME="${ISTOTA_RECLAIM_HOME:-/root}"
+# Written by Debian's kernel hook, and by packages that need a reboot.
+REBOOT_REQUIRED="${ISTOTA_REBOOT_REQUIRED:-/run/reboot-required}"
 # Slack on the age filter, so a layer a build touched as it began is not older
 # than the build by a rounding.
 BUILD_CACHE_MARGIN_SECONDS=10
@@ -2060,10 +2062,12 @@ cmd_update() {
                 exit "$EXIT_REFUSED_TAG"
             fi
             log "already on ${tag}, the newest release"
+            reboot_hint
             exit 0
         fi
         if deployed_after "$tag"; then
             log "$(env_get "$ENV_FILE" ISTOTA_TAG) is ahead of ${tag}, the newest release tag; nothing was changed. \`istota-stack update --unsigned latest\` follows ${LATEST_BRANCH}, \`istota-stack update <tag>\` installs a named release."
+            reboot_hint
             exit 0
         fi
         log "the newest release is ${tag}"
@@ -2211,6 +2215,7 @@ update_from_checkout() {
     fi
     copy_stack_env_out
     reclaim_hint
+    reboot_hint
     cleanup_update "$began"
     # A successful update may exec provision.sh, which does not run EXIT traps.
     trap - EXIT
@@ -4630,6 +4635,16 @@ reclaim_unclaimed_store() {
     [ $(( disk - claimed )) -gt "$RECLAIM_UNCLAIMED_WARN_MB" ] || return 0
     log "containerd holds ${disk} MB, and Docker's images, containers and build cache account for ${claimed} MB."
     log "  A gap that keeps growing is space no Docker command shows, and reclaim does not touch it."
+}
+
+# unattended-upgrades never reboots the machine, and nothing in a container can
+# see that one is due, so an update, which somebody runs by hand, says it.
+reboot_hint() {
+    [ -e "$REBOOT_REQUIRED" ] || return 0
+    local how="reboot it when it suits you"
+    [ "$(env_get "$HOST_ENV" STORAGE)" != host-folder ] \
+        || how="on the Mac, run \`istota-stack stop\` and \`istota-stack start\` when it suits you"
+    log "a system update takes effect only after this machine restarts: ${how}. The stack starts again by itself."
 }
 
 reclaim_hint() {

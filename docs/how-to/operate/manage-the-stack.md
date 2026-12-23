@@ -41,7 +41,7 @@ If it prints nothing and exits 78, it could not read a file that holds a secret,
 sudo istota-stack down && sudo istota-stack up
 ```
 
-A running task is interrupted. The stack also starts at boot. To keep it stopped across a reboot, run `sudo systemctl disable --now istota-stack`, and `enable --now` to bring it back.
+A running task is interrupted. The stack also starts at boot, and when Docker restarts, as it does after an automatic update. To keep it stopped, run `sudo systemctl disable --now istota-stack`, and `enable --now` to bring it back.
 
 If a command says that another `istota-stack` command holds the lock, wait for that one to finish.
 
