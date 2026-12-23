@@ -310,6 +310,12 @@ function mockCredentialRoutes(url: string, method: string, body: any): unknown |
 const MOCK_EMPTY_MONEY = process.env.VITE_MOCK_EMPTY === 'money';
 
 /**
+ * `VITE_MOCK_TAX_ACCOUNTS=many` gives the tax ledger 57 accounts no pattern
+ * counts, five of them income, for the tax page's notice. The default has two.
+ */
+const MOCK_MANY_TAX_ACCOUNTS = process.env.VITE_MOCK_TAX_ACCOUNTS === 'many';
+
+/**
  * The stored imported transactions. The import mock keeps them (the review
  * queue, reclassify, accept) and the rule mock reads and rewrites them when a
  * rule is applied to existing rows: two handlers, one store.
@@ -24230,6 +24236,22 @@ const handlers: MockHandler[] = [
       { account: 'Income:Consulting:Retainer', amount: 6000 },
       { account: 'Income:Interest', amount: 42 },
     ];
+    if (MOCK_MANY_TAX_ACCOUNTS) {
+      const groups = ['Food', 'Home', 'Health', 'Transport', 'Leisure', 'Family'];
+      const kinds = ['Regular', 'Repairs', 'Fees', 'Supplies', 'Insurance', 'Rental', 'Gifts'];
+      const names = groups.flatMap((g) => kinds.map((k) => `Expenses:${g}:${k}`));
+      const more = ['Books', 'Clothing', 'Education', 'Garden', 'Music', 'Pets', 'Phone', 'Post'];
+      names.push(...more.map((name) => `Expenses:${name}`));
+      names.push('Expenses:Subscriptions:Professional-Memberships-And-Journals');
+      TAX_ACCOUNTS.push(
+        ...names.map((account, i) => ({ account, amount: 60 + i * 35 })),
+        { account: 'Income:Dividends', amount: 310 },
+        { account: 'Income:Refunds', amount: 95 },
+        { account: 'Income:Speaking:Conferences', amount: 2400 },
+        { account: 'Income:Tutoring', amount: 1250 },
+      );
+      TAX_ACCOUNTS.sort((a, b) => a.account.localeCompare(b.account));
+    }
 
     function handleConfig(url: string, method: string, body: any): unknown | undefined {
       const path = url.split('?')[0];

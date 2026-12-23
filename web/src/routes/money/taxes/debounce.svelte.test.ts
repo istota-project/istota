@@ -378,6 +378,42 @@ describe('the tax ledger', () => {
     render(Page);
     expect(await screen.findByText(/One account in studio/)).toBeTruthy();
     expect(screen.getByText(/Income:Speaking/)).toBeTruthy();
+    expect(screen.queryByText(/^Show the other/)).toBeNull();
+  });
+
+  it('names a few income accounts and puts the rest behind a disclosure', async () => {
+    const expenses = Array.from({ length: 52 }, (_, i) => ({
+      account: `Expenses:Category${i}`,
+      amount: 9000 + i,
+    }));
+    const income = ['Gifts', 'Interest', 'Refunds', 'Speaking', 'Tutoring'].map((name, i) => ({
+      account: `Income:${name}`,
+      amount: 100 * (i + 1),
+    }));
+    vi.mocked(getTaxEstimate).mockResolvedValue({
+      ...estimate(),
+      se_accounts_uncounted: [...expenses, ...income],
+    });
+    render(Page);
+    const count = await screen.findByText(/57 accounts in studio/);
+    const notice = count.closest('.page-notice') as HTMLElement;
+    const details = within(notice)
+      .getByText('Show the other 54')
+      .closest('details') as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+
+    const shown = [...notice.querySelectorAll('p')].map((p) => p.textContent).join(' ');
+    expect(shown).toMatch(/Income:Tutoring, Income:Speaking, Income:Refunds, and 2 more\./);
+    expect(shown).not.toContain('Expenses:');
+
+    const hidden = [...details.querySelectorAll('li')].map((li) => li.textContent);
+    expect(hidden).toHaveLength(54);
+    expect(hidden.slice(0, 3)).toEqual(['Income:Interest', 'Income:Gifts', 'Expenses:Category0']);
+    expect(
+      within(notice)
+        .getByRole('link', { name: 'Review the counted accounts' })
+        .getAttribute('href'),
+    ).toBe('/istota/money/settings/taxes');
   });
 });
 

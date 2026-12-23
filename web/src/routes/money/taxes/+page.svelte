@@ -26,6 +26,7 @@
   } from '@minot/ui';
   import RateProvenanceLine from '$lib/components/money/RateProvenanceLine.svelte';
   import TaxDisclaimer from '$lib/components/money/TaxDisclaimer.svelte';
+  import UncountedAccountsNotice from '$lib/components/money/UncountedAccountsNotice.svelte';
   import { formatDecimal, formatShare, formatWholeDollar } from '$lib/format';
   import { debounce } from '@minot/ui/ui/debounce';
   import { latest } from '@minot/ui/ui/latest';
@@ -564,12 +565,11 @@
           <a href="{base}/money/settings/ledgers">Choose one under Ledgers</a>
         </Alert>
       {:else if uncounted.length > 0}
-        <Alert appearance="inline" variant="info" class="page-notice">
-          {uncounted.length === 1 ? 'One account' : `${uncounted.length} accounts`} in {data.se_income_ledger}
-          with postings this year {uncounted.length === 1 ? 'is' : 'are'} not counted as self-employment:
-          {uncounted.map((a) => a.account).join(', ')}.
-          <a href="{base}/money/settings/taxes">Review the counted accounts</a>
-        </Alert>
+        <UncountedAccountsNotice
+          accounts={uncounted}
+          ledger={data.se_income_ledger}
+          class="page-notice"
+        />
       {/if}
 
       {#if priorAgiMissing}
