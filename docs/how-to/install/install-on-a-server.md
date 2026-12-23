@@ -12,12 +12,22 @@ The machine has to be dedicated to Istota. The stack grants its container the pe
 
 You need:
 
-- A fresh Debian 13 machine and root on it.
+- A fresh Debian 13 machine and root on it, with at least 4 CPU cores, 4 GiB of memory and 40 GiB of disk. That is [the smallest size Istota is known to run at](../../explanation/deployment.md#what-the-vm-takes-from-the-mac).
 - A way to pay for a model: a Claude Code token from `claude setup-token`, an Anthropic or OpenRouter API key, or an OpenAI-compatible endpoint for the [native brain](../connect/choose-a-model-provider.md#use-a-model-server-or-a-gateway-of-your-own). For an endpoint of your own, answer setup in the terminal; the browser does not offer it.
 - For your own web address with a certificate from Let's Encrypt: a DNS name that points at the machine, with ports 80 and 443 open to the internet.
 - Optional: an existing Nextcloud, with a user and an app password for the bot. Without one, files are kept on the machine and you chat in the web app.
 
 [Setup questions](../../reference/setup-questions.md) lists everything setup asks, so you can collect the answers first.
+
+**Close all other ports.** If your provider has a firewall outside the machine, let in only TCP 22 for SSH, 80 for the certificate check and 443 for setup and the web app. [Behind a proxy of your own](../operate/set-up-ingress-and-tls.md#behind-a-reverse-proxy), the web app is on the port that you give setup instead, and only the proxy has to reach it. `ufw` on the machine cannot do this for Istota, since [Docker's published ports go past it](https://docs.docker.com/engine/network/packet-filtering-firewalls/#docker-and-ufw).
+
+**Updates of the operating system are your job.** The installer adds the packages that Istota needs and does not update the rest of the system. It does not turn on automatic updates on a server, and `istota-stack update` updates Istota alone. If you use `unattended-upgrades`, Debian's own settings cover only Debian's packages. For Docker, put this in a file such as `/etc/apt/apt.conf.d/52docker-upgrades`:
+
+```
+Unattended-Upgrade::Origins-Pattern {
+    "o=Docker,l=Docker CE,a=${distro_codename},c=stable";
+};
+```
 
 ## Install
 

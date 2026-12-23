@@ -4,9 +4,9 @@ sidebar_label: Write a plugin
 
 # How to write a plugin
 
-This guide shows you how to build a skill plugin, from an empty folder to a wheel that can be installed. The files below are a skeleton called `example`: a program with two commands, a secret of the user and a file path. Rename it and replace the commands with your own.
+This guide shows you how to build a skill plugin, a custom skill with a program, from an empty folder to a wheel that can be installed. The files below are a skeleton called `example`: a program with two commands, a secret of the user and a file path. Rename it and replace the commands with your own. If your skill is only instructions, [write a skill without code](write-a-skill-without-code.md) instead.
 
-You need Python 3.12 or newer, [uv](https://docs.astral.sh/uv/), and [a checkout of Istota](../../development/setup.md) to try the plugin in. A plugin cannot bring libraries of its own. If that or something else rules it out, [About skill plugins](../../explanation/plugins.md#four-ways-to-change-a-skill) has the other ways. If you have not written one before, start with the lesson [Write your first skill plugin](../../tutorials/first-plugin.md).
+You need Python 3.12 or newer, [uv](https://docs.astral.sh/uv/), and [a checkout of Istota](../../development/setup.md) to try the plugin in. A plugin cannot bring libraries of its own, but it can use [those that Istota's image has](../../reference/plugin-packages.md#libraries). If that or something else rules it out, [About skill plugins](../../explanation/plugins.md#four-ways-to-change-a-skill) has the other ways. If you have not written one before, start with the lesson [Write your first skill plugin](../../tutorials/first-plugin.md).
 
 ## Make the package
 
@@ -131,6 +131,52 @@ Keep these three when you replace the commands:
 
 A command that only admins may use has to [ask for that itself](../../reference/plugin-packages.md#admin-only-commands).
 
+## Call a service
+
+Leave this out if your program calls nothing. This adds a command that asks a service whose token the user has stored. The address and the answer's `name` stand for those of your service.
+
+1. In `__init__.py`, put the function above `COMMANDS`:
+
+   ```python
+   def cmd_whoami(args):
+       import httpx
+
+       token = os.environ.get("PLUGIN_EXAMPLE_TOKEN")
+       if not token:
+           return {"status": "error", "error": "no token: add one in Settings > Plugins"}
+       answer = httpx.get(
+           "https://api.example.com/me",
+           headers={"Authorization": f"Bearer {token}"},
+           timeout=20,
+       )
+       answer.raise_for_status()
+       return {"status": "ok", "name": answer.json()["name"]}
+   ```
+
+2. In `build_parser`, add the command below `status`:
+
+   ```python
+   sub.add_parser("whoami", help="Say whose API token it is")
+   ```
+
+3. Add it to `COMMANDS`:
+
+   ```python
+   COMMANDS = {"status": cmd_status, "whoami": cmd_whoami, "wordcount": cmd_wordcount}
+   ```
+
+4. Tell the bot about it in `skill.md`, below `status`:
+
+   ```markdown
+   - `whoami`: `{"status": "ok", "name": "..."}`, the name that the service has for the user's token.
+   ```
+
+`raise_for_status()` turns a refusal into an error, and the bot gets its text, such as `Client error '401 Unauthorized' for url 'https://api.example.com/me'`.
+
+- **Send the token in a header, never in the address.** That text has the whole address. With `?token=…` in it, the bot would see the secret that `"sensitive":true` keeps from it. If a service takes a token in no other way, catch every error of the call and return a message of your own.
+- **Always set a timeout.** `requests` has none by default, and the bot waits for the program.
+- If the answer has text that somebody else wrote, add [`companion_skills: [untrusted_input]`](#write-the-instructions).
+
 ## Try it
 
 1. Install the package into your checkout:
@@ -141,11 +187,11 @@ A command that only admins may use has to [ask for that itself](../../reference/
    ```
 
    Changes to the program count at once. After a change of `pyproject.toml`, run this again.
-2. See whether Istota accepts it:
+2. See whether Istota accepts it. The check needs a settings file, and the example in the checkout will do:
 
    ```bash
-   uv run istota doctor --only skills.plugins
-   uv run istota doctor --deep --only skills.plugin_imports
+   uv run istota -c config/config.example.toml doctor --only skills.plugins
+   uv run istota -c config/config.example.toml doctor --deep --only skills.plugin_imports
    ```
 
 3. Run the program:
