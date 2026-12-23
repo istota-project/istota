@@ -70,6 +70,12 @@ function roomedLeaf(descriptor: string): { surface: string; room: string } | nul
   return null;
 }
 
+/** The surface a new briefing or job starts on, of those the server offers: web
+ * chat, which reaches every user, then the other surface with a room (#1414). */
+export function firstOutput(outputs: string[]): string {
+  return ['web', 'talk'].find((output) => outputs.includes(output)) ?? outputs[0] ?? 'web';
+}
+
 /** One entry of a dropdown. Structurally `SelectOption`; spelled out here so a
  * plain data module does not import a component type. */
 export interface RouteOption {

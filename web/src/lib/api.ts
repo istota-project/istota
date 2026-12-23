@@ -6167,6 +6167,13 @@ export async function deleteBriefingBlock(id: number): Promise<void> {
   await apiFetch(`/briefings/blocks/${id}`, { method: 'DELETE' });
 }
 
+/** Delete a briefing that is blocks alone, with no schedule (#1414). */
+export async function deleteUnscheduledBriefing(name: string): Promise<void> {
+  await apiFetch(`/briefings/blocks?briefing_name=${encodeURIComponent(name)}`, {
+    method: 'DELETE',
+  });
+}
+
 export async function putBriefingSource(
   payload: Record<string, unknown>,
 ): Promise<{ status: string; id?: number }> {

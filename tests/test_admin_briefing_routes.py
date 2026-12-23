@@ -1,5 +1,6 @@
 """Admin › Briefings through the host app: real sessions, real SQLite, real step-up."""
 import logging
+import sqlite3
 
 import pytest
 
@@ -279,6 +280,38 @@ class TestDelete:
                                        json={"confirm": "common", "step_up": await _step_up(admin)})
         assert response.status_code == 200, response.text
         assert _notifications(configured) == []
+
+    async def test_personal_delete_takes_the_owners_blocks(self, admin, configured, seeded):
+        """The same delete as the owner's own (#1414)."""
+        from tests.test_briefing_deletion import _blocks, _seed
+
+        config = configured._config
+        _seed(config, "alice", "weekly", schedule=False)
+        _seed(config, "bob", "weekly")
+        response = await admin.request("DELETE", ROOT + f"/personal/{seeded['alice'].id}",
+                                       json={"confirm": "weekly", "step_up": await _step_up(admin)})
+        assert response.status_code == 200, response.text
+        assert _blocks(config, "alice", "weekly") == []
+        assert _blocks(config, "bob", "weekly") == ["bob weekly"]
+
+    async def test_a_personal_delete_that_left_the_blocks_says_so_and_still_tells_the_owner(
+            self, admin, configured, seeded, monkeypatch):
+        from istota.briefings import deletion
+        from tests.test_briefing_deletion import _blocks, _seed
+
+        config = configured._config
+        _seed(config, "alice", "weekly", schedule=False)
+
+        def fails(conn):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        monkeypatch.setattr(deletion, "_commit_blocks", fails)
+        response = await admin.request("DELETE", ROOT + f"/personal/{seeded['alice'].id}",
+                                       json={"confirm": "weekly", "step_up": await _step_up(admin)})
+        assert response.status_code == 503 and response.json()["error"] == "briefing_blocks_left"
+        assert _blocks(config, "alice", "weekly") == ["alice weekly"]
+        assert user_briefings.get_briefing(config.db_path, "alice", "weekly") is None
+        assert len(_notifications(configured, "alice")) == 1
 
     async def test_personal_delete_cancels_a_queued_and_a_retrying_run(self, admin, configured, seeded):
         """As a hold does; a running task finishes and other briefings are untouched (ISSUE-1265)."""

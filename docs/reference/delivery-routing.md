@@ -17,6 +17,8 @@ Where Istota sends what a user did not just ask for in a room: alerts, briefings
 | `ntfy` | Their ntfy topic. It is a [credential](credentials.md), not part of the profile |
 | `<surface>:<room>` | One room, such as `web:<room token>` or `talk:<conversation token>` |
 
+The web app lists a destination only when it is set up for the user: `talk` when the install has a Nextcloud, `email` with an address, `ntfy` with a topic. The one in use now stays listed, set up or not, and is kept until the user changes it.
+
 Several are separated with commas. A personal message never goes to a room that others are in, or to an incognito room, even when the room is named. The web app refuses to save such a room, or one that the user is not in. A route that was set elsewhere and names one is dropped at delivery.
 
 ## Purposes

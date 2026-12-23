@@ -234,7 +234,7 @@ def _options(config, user_id: str) -> dict:
     from istota.webui import app as web_app
 
     return {
-        "outputs": web_app._registered_delivery_surfaces(),
+        "outputs": web_app._deliverable_surfaces(user_id),
         "rooms": {"talk": web_app._user_talk_rooms(user_id), "web": web_app._user_web_rooms(user_id)},
         "selectable_brains": web_app._brain_catalogue(user_id)["selectable_brains"],
         "can_publish": config.is_shared_kv_writer(user_id),

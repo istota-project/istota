@@ -448,45 +448,63 @@ def _strip_html(text: str) -> str:
 # Prompt builder (from briefing.py)
 # ---------------------------------------------------------------------------
 
-def _briefing_digest_key(conversation_token: str | None = None) -> str:
-    """Return the KV key for a briefing digest."""
-    if conversation_token:
-        return f"digest:{conversation_token}"
-    return "digest:default"
+# The previous edition goes into every prompt of its briefing, so it is bounded.
+# Well above an ordinary edition, whose last blocks a lower cap would drop.
+PREVIOUS_EDITION_MAX_CHARS = 20_000
 
 
 def load_previous_briefing_digest(
-    user_id: str, config: Config,
-    conversation_token: str | None = None,
+    user_id: str, config: Config, briefing_name: str,
 ) -> str | None:
-    """Load the previous briefing digest from the KV store."""
-    from ... import db
+    """The last edition of ``briefing_name`` for its next prompt, or None.
 
-    key = _briefing_digest_key(conversation_token)
+    Framed as untrusted: an edition quotes the mail and pages it was made from.
+    """
+    from ... import db
+    from ...lib.untrusted import frame_untrusted
+    from ...user_briefings import DIGEST_NAMESPACE
+
     try:
         with db.get_db(config.db_path) as conn:
-            result = db.kv_get(conn, user_id, "briefing", key)
+            result = db.kv_get(conn, user_id, DIGEST_NAMESPACE, briefing_name)
         if result is None:
             return None
         data = json.loads(result["value"])
-        return f"Generated: {data['generated_at']}\n\n{data['text']}"
-    except Exception:
+        text = data["text"]
+        if len(text) > PREVIOUS_EDITION_MAX_CHARS:
+            text = text[:PREVIOUS_EDITION_MAX_CHARS] + "\n[...truncated]"
+        return f"Generated: {data['generated_at']}\n\n{frame_untrusted(text, 'CONTENT')}"
+    except Exception as e:
+        logger.warning("Failed to load briefing digest for %s: %s", user_id, e)
         return None
 
 
 def save_briefing_digest(
-    user_id: str, config: Config, briefing_result: str,
-    conversation_token: str | None = None,
+    user_id: str, config: Config, briefing_result: str, briefing_name: str,
+    *, task_id: int,
 ) -> None:
-    """Save a digest of the briefing result to the KV store for deduplication."""
-    from ... import db
+    """Keep an edition, so the next one of ``briefing_name`` does not repeat it.
 
-    key = _briefing_digest_key(conversation_token)
+    Nothing is kept when the briefing was deleted since ``task_id`` was made,
+    also if there is a newer one of the same name. ``started_at`` would not do:
+    a confirmed re-run starts again and still has the old edition in its prompt.
+    """
+    from ... import db
+    from ...user_briefings import DIGEST_NAMESPACE
+
     now = datetime.now(ZoneInfo("UTC")).strftime("%Y-%m-%dT%H:%M:%SZ")
     value = json.dumps({"generated_at": now, "text": briefing_result})
     try:
         with db.get_db(config.db_path) as conn:
-            db.kv_set(conn, user_id, "briefing", key, value)
+            conn.execute("BEGIN IMMEDIATE")
+            current = conn.execute(
+                "SELECT 1 FROM briefing_configs b JOIN tasks t ON t.id = ? "
+                "WHERE b.user_id = ? AND b.name = ? "
+                "AND COALESCE(b.created_at, '') <= t.created_at",
+                (task_id, user_id, briefing_name),
+            ).fetchone()
+            if current is not None:
+                db.kv_set(conn, user_id, DIGEST_NAMESPACE, briefing_name, value)
     except Exception as e:
         logger.warning("Failed to save briefing digest for %s: %s", user_id, e)
 

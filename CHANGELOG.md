@@ -34,6 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A briefing no longer repeats the stories of its last edition.** Each edition was meant to be written with the one before it at hand, but it was saved under the room and looked up under the briefing's name, so it was never found. It is now found from the second edition after the upgrade on.
+- **A new briefing opens its own page.** After Create, the settings page said "No briefings yet", or showed another briefing's settings under the new one's address, until a reload. It now opens the briefing you made, and an address that names no briefing of yours says so instead of opening another.
+- **Deleting a briefing deletes its blocks.** The dialog said so, but only the schedule went: the briefing stayed in the list and its name could not be used again. Both now go, whether you or an administrator deletes it, and past editions stay. A briefing left in your list by an earlier delete can be deleted from its menu.
+- **Delivery offers only destinations that are set up for you.** A new briefing started at ntfy, which every install listed, so without a topic nothing arrived. It now starts at Web, from the bot, the command line and a settings plan too, and ntfy, email and Talk are listed once they can deliver. A destination you chose before stays as it is.
 - **An OpenRouter model's output limit no longer comes from a host that serves only part of it.** The limit was taken from the cheapest host, which for some models has a small context window and stops at 4,096 tokens, so long answers were cut off.
 - **The title you give a feed stays.** The first fetch replaced it with the feed's own, also after a rename or an OPML import. The feed's own title now only fills an empty one, and emptying the field brings it back. A title that was already replaced has to be entered again.
 - **A poll interval can be set for one feed on the settings page again.** Typing one in the subscription dialog was refused with an error.

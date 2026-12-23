@@ -1,5 +1,9 @@
 # Skills Changelog
 
+## 2026-12-23
+- `briefings_config schedule set` for a new briefing with no `--output` now delivers to web chat instead of Talk. `--conversation-token` alone still means Talk. Name `ntfy` only for a user who has a topic, since nothing arrives without one
+- `briefings_config schedule remove` still leaves the briefing's blocks, so the briefing stays in the user's list. When the user wants it gone altogether, say that Delete in the web app's briefing settings takes both
+
 ## 2026-12-22
 - `istota-skill health delete-stat <id>` removes a measurement entered by mistake; the id is in `health stats` and now in `health latest`. To correct one, delete it and `log` the right value with the same `--date`. Pass on the `note` when the answer has one: that measurement came from Garmin or a lab panel and can come back
 - `wordpress delete` now refuses with `confirmation_required` when the post is not a draft or pending, since trashing it takes it off the site. `wordpress media update` always refuses that way, and `update` asks for a post in the trash or in a status a plugin added. Show the user the `would` lines and pass `--confirmed` only after they agree

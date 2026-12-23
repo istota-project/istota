@@ -317,6 +317,63 @@ def validate_descriptor_surfaces(config, descriptor: str) -> None:
             raise ValueError(f"unknown delivery surface: {dest.surface}")
 
 
+def deliverable_surfaces(config, user_id: str) -> list[str]:
+    """The surfaces a page may offer ``user_id`` as a destination, sorted.
+
+    Narrower than what a save accepts: a routable surface this user has set up,
+    as delivery itself would find it. ntfy is registered on every
+    install, so without this a user with no topic was offered it, and nothing
+    arrived (#1414). A stored route elsewhere is the page's to keep showing.
+
+    Talk asks only for a Nextcloud, not for the conversation a bare ``talk``
+    resolves to, since the pages offer the room beside it. ntfy is answered by
+    the topic's row, unread: the probe derives the store's key, about 100ms,
+    and marks the topic as used, on every load of a settings page.
+    """
+    if config is None:
+        return []
+    from istota.credentials import store
+    from istota.notifications import delivery
+    from istota.transport import make_registry
+
+    def configured(name: str) -> bool:
+        if name == "talk":
+            return bool(config.nextcloud.url)
+        if name == "ntfy":
+            return store.secret_key_available() and store.secret_exists(
+                config.db_path, user_id, "ntfy", "topic")
+        return delivery.is_channel_configured(config, user_id, name)
+
+    offered = []
+    for name in sorted(make_registry(config).routable_names()):
+        try:
+            usable = configured(name)
+        except Exception as exc:  # noqa: BLE001 - one surface is not worth the page
+            logger.warning("%s delivery check failed for user %s: %s",
+                           name, user_id, type(exc).__name__)
+            usable = False
+        if usable:
+            offered.append(name)
+    return offered
+
+
+def briefing_output(config, output: str | None, conversation_token: str | None, stored=None) -> str:
+    """The output a schedule save means: the one it names, or the default.
+
+    One rule for the web POST, the briefings_config skill, the operator CLI and
+    a settings plan (#1414). An existing briefing (``stored``) keeps its output.
+    On a new one a token names a Talk room, so it means ``talk``; else it goes
+    to web chat, which every user has, or to ``talk`` where there is no web app.
+    """
+    if output:
+        return output
+    if stored is not None:
+        return stored.output
+    if conversation_token:
+        return "talk"
+    return "web" if config is not None and config.web.enabled else "talk"
+
+
 def validate_briefing_schedule(
     config, payload: dict, *, user_id: str, stored=None, name_required: bool,
 ) -> dict:
@@ -356,10 +413,13 @@ def validate_briefing_schedule(
     if any(ord(c) < 32 for c in title):
         raise ValueError("title must not contain control characters")
 
-    output = (payload.get("output") or "talk").strip()
+    token = (payload.get("conversation_token") or "").strip()
+    output = briefing_output(
+        config, (payload.get("output") or "").strip(), token, stored,
+    )
     # Validate every leaf surface is known (rejects typos like "sms"); the
     # grammar stays permissive so legacy ``both`` / comma lists still parse,
-    # while the UI offers only ``_registered_delivery_surfaces()``.
+    # while the UI offers only ``deliverable_surfaces``.
     # ``stored`` is the briefing this upsert replaces, if any. A room value it
     # already held is not re-judged, the rule `coerce_profile_field` follows:
     # a pin onto a room that became shared since must not stop the user
@@ -372,7 +432,6 @@ def validate_briefing_schedule(
         raise RouteRefused(str(exc)) from exc
 
     from istota.transport import parse_output_target
-    token = (payload.get("conversation_token") or "").strip()
     talk_leaf = any(d.surface == "talk" for d in parse_output_target(output))
     if talk_leaf and not token:
         raise ValueError(f"conversation_token is required when output is {output!r}")

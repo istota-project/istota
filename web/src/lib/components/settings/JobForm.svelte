@@ -30,6 +30,7 @@
     valueOf,
     type ModelChoices,
   } from '$lib/components/chat/modelPicker';
+  import { firstOutput } from '$lib/deliveryDescriptor';
   import { deliveryFromJob, jobTarget } from '$lib/settings/jobDelivery';
   import { timezoneOptions } from '$lib/settings/timezones';
   import { getCurrentUser } from '$lib/userContext';
@@ -140,11 +141,6 @@
   // "user" in the file is your own clock, as an absent field is.
   const USER_CLOCK = 'user';
   const ZONE_OPTIONS = timezoneOptions();
-
-  /** The output a new job starts on: a room if there is one to deliver into. */
-  function firstOutput(outputs: string[]): string {
-    return ['web', 'talk'].find((output) => outputs.includes(output)) ?? outputs[0] ?? '';
-  }
 
   function fromJob(source: ScheduledJob | null) {
     const definition = source?.definition;

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from istota import user_briefings
+from istota.briefings import deletion
 from istota.config import BriefingConfig, Config, UserConfig
 
 
@@ -238,17 +239,18 @@ class TestAdminHold:
     def test_an_admin_delete_cancels_pending_runs_and_keeps_the_owner_scope(self, db_path):
         b = self._row(db_path)
         pending = self._task(db_path, "alice", "morning", "pending")
-        assert not user_briefings.delete_briefing_by_id(db_path, "bob", b.id, cancel_queued=True)
+        config = Config(db_path=db_path)
+        assert not deletion.delete_scheduled(config, "bob", b.id, cancel_queued=True)
         assert user_briefings.get_briefing(db_path, "alice", "morning") is not None
         assert self._status(db_path, pending) == "pending"
-        assert user_briefings.delete_briefing_by_id(db_path, "alice", b.id, cancel_queued=True)
+        assert deletion.delete_scheduled(config, "alice", b.id, cancel_queued=True)
         assert user_briefings.get_briefing(db_path, "alice", "morning") is None
         assert self._status(db_path, pending) == "cancelled"
 
     def test_create_task_refuses_a_deleted_briefing(self, db_path):
         from istota import db
         b = self._row(db_path)
-        assert user_briefings.delete_briefing_by_id(db_path, "alice", b.id)
+        assert deletion.delete_scheduled(Config(db_path=db_path), "alice", b.id)
         with db.get_db(db_path) as conn, pytest.raises(ValueError, match="briefing_deleted"):
             db.create_task(conn, prompt="p", user_id="alice", source_type="briefing",
                            briefing_name="morning")
@@ -305,8 +307,9 @@ class TestListAndDelete:
             conversation_token="t",
         )
         # Bob cannot delete Alice's row by guessing the id.
-        assert not user_briefings.delete_briefing_by_id(db_path, "bob", b.id)
-        assert user_briefings.delete_briefing_by_id(db_path, "alice", b.id)
+        config = Config(db_path=db_path)
+        assert not deletion.delete_scheduled(config, "bob", b.id)
+        assert deletion.delete_scheduled(config, "alice", b.id)
 
 
 class TestImportFromUserConfigs:

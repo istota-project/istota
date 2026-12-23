@@ -23,6 +23,7 @@
   import { notifyError } from '@minot/ui/stores/notices';
   import { useHeaderSave } from '@minot/ui/stores/headerSave';
   import { briefingsRefreshNonce } from '$lib/stores/briefings';
+  import { firstOutput } from '$lib/deliveryDescriptor';
   import BlockBuilder from '../BlockBuilder.svelte';
   import { channelLabel, derivedTitle } from './briefingSettings';
 
@@ -72,7 +73,7 @@
   const fromSchedule = (row: UserBriefingRow | undefined): Draft => ({
     title: row?.title ?? '',
     cron: row?.cron ?? '0 7 * * *',
-    output: row?.output ?? outputs[0] ?? 'talk',
+    output: row?.output ?? firstOutput(outputs),
     conversation_token: row?.conversation_token ?? '',
     enabled: row?.enabled ?? false,
   });
@@ -114,8 +115,12 @@
         title: form.value.title.trim(),
         cron: form.value.cron.trim(),
         output: form.value.output,
+        // An output set elsewhere, `talk,email` say, has no room picker here; its
+        // stored room goes back with it, or the server refuses the save.
         conversation_token:
-          form.value.output === 'talk' ? form.value.conversation_token : undefined,
+          form.value.output === 'talk' || form.value.output === schedule?.output
+            ? form.value.conversation_token
+            : undefined,
         enabled: form.value.enabled,
       });
       form.reset();

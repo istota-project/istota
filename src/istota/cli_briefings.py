@@ -39,7 +39,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Display title (email subject / archive entry). Blank derives it from --name.",
     )
     sched.add_argument("--conversation-token")
-    sched.add_argument("--output", default="talk")
+    sched.add_argument(
+        "--output",
+        help="Destination. Left out: what the briefing already has; for a new "
+             "one, talk with --conversation-token, else web",
+    )
     sched.add_argument("--disabled", action="store_true")
 
     # blocks --------------------------------------------------------------
@@ -139,7 +143,7 @@ def _run_schedule(args, config) -> int:
         cron=args.cron,
         title=args.title or "",
         conversation_token=args.conversation_token,
-        output=args.output or "talk",
+        output=args.output,
         disabled=args.disabled,
     )
     return 0
