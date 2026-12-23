@@ -34,7 +34,7 @@ istota-skill briefings_config schedule remove --name NAME [--confirmed]
 
 The output and the Talk room go through the same checks the settings page applies. A room the user is not in, a room shared with other people, or an unknown surface is refused with `reason: route_refused`; a Talk output with no room is `reason: invalid_definition`. Nothing is saved in either case. A room the briefing already used is not checked again, so the user can still reschedule or disable a briefing whose room has since become shared.
 
-`schedule remove` deletes the schedule. Only the schedule goes: the briefing's content blocks and its archive stay. Without `--confirmed` it changes nothing and answers `reason: confirmation_required` with a `would` object (`name`, `cron`, `output`). Show the user that, ask, and run it again with `--confirmed` only after they agree. An unknown name is `reason: not_found`.
+`schedule remove` deletes the schedule. Only the schedule goes: the briefing's content blocks and its archive stay, and the briefing is still listed in the web app's briefing settings. If the user wants the whole briefing gone, delete it there, or also remove its blocks with `istota-skill briefings blocks remove`. Without `--confirmed` it changes nothing and answers `reason: confirmation_required` with a `would` object (`name`, `cron`, `output`). Show the user that, ask, and run it again with `--confirmed` only after they agree. An unknown name is `reason: not_found`.
 
 `schedule set` and `schedule remove` run only on a turn the user wrote. Answering mail somebody else wrote (a correspondent on an email thread, for example) they answer `reason: not_owner_turn` and change nothing; tell the user to ask for the change themselves.
 

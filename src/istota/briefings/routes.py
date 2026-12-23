@@ -11,6 +11,7 @@ Endpoints:
 * Reader:   ``GET /archive`` (paged), ``GET /archive/{id}``.
 * Content:  ``GET /config`` (blocks + schedule names),
             ``PUT /blocks`` (create/update/reorder), ``DELETE /blocks/{id}``,
+            ``DELETE /blocks?briefing_name=`` (a briefing with no schedule),
             ``PUT /sources`` (create/update), ``DELETE /sources/{id}``.
 * Pickers:  ``GET /feed-options``, ``GET /browse-presets``,
             ``GET /email-accounts``, ``GET /shared-block-options``,
@@ -27,7 +28,7 @@ import logging
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from istota.briefings import db as bdb
-from istota.briefings import pickers
+from istota.briefings import deletion, pickers
 from istota.briefings.document import edition_preview
 from istota.briefings.shared_block_view import _map_shared_block, _shared_block_status
 from istota.briefings._loader import UserNotFoundError, resolve_for_user
@@ -136,35 +137,20 @@ def _map_archive(row: ArchivedBriefing, *, with_body: bool = True) -> dict:
 def _schedule_names(cfg, username: str) -> list[str]:
     """The user's briefing names from the framework schedule (for the editor).
 
-    Unions the in-memory config snapshot (``get_briefings_for_user``, which
-    `refresh_user_profiles_if_changed` re-applies at most once a second here)
-    with the live ``briefing_configs`` DB rows, so a briefing just added
-    through ``POST /settings/briefings`` shows up in the content-block editor's
-    dropdown at once.
+    The live rows, so one just made or just deleted is right at once. The
+    config snapshot, up to a second old, stands in only when they cannot be
+    read.
     """
-    names: list[str] = []
-    seen: set[str] = set()
-
-    def _add(name: str) -> None:
-        if name and name not in seen:
-            seen.add(name)
-            names.append(name)
-
-    try:
-        from istota.skills.briefing import get_briefings_for_user
-        for b in get_briefings_for_user(cfg, username):
-            _add(b.name)
-    except Exception:  # noqa: BLE001
-        pass
-
     try:
         from istota.user_briefings import list_briefings
-        for b in list_briefings(cfg.db_path, username):
-            _add(b.name)
+        return [b.name for b in list_briefings(cfg.db_path, username) if b.name]
     except Exception:  # noqa: BLE001
-        pass
-
-    return names
+        logger.warning("briefing schedule names unavailable for %s", username)
+    try:
+        from istota.skills.briefing import get_briefings_for_user
+        return [b.name for b in get_briefings_for_user(cfg, username) if b.name]
+    except Exception:  # noqa: BLE001
+        return []
 
 
 # ---------------------------------------------------------------------------
@@ -186,7 +172,7 @@ def get_archive(
             conn, briefing_name=briefing_name, limit=limit, offset=offset,
         )
         total = bdb.count_archive(conn, briefing_name=briefing_name)
-        names = bdb.list_briefing_names(conn)
+        names = bdb.list_reader_names(conn)
     return {
         "items": [
             {**_map_archive(r), "preview": edition_preview(r.body_md, r.document)}
@@ -414,6 +400,29 @@ def _check_block_mail_accounts(request: Request, conn, user_id: str, payload: di
         current = saved.get(raw.get("id"))
         stored = current.config if current is not None and current.kind == "my_email" else None
         _check_mail_account(request, user_id, raw.get("kind"), raw.get("config", {}), stored=stored)
+
+
+@router.delete("/blocks")
+def delete_unscheduled_briefing(
+    request: Request,
+    briefing_name: str = Query(..., min_length=1),
+    user: dict = Depends(require_auth),
+    _: None = Depends(verify_origin),
+    ctx: BriefingsContext = Depends(get_user_context),
+) -> dict:
+    """Delete a briefing that is blocks alone, such as one a failed delete left.
+
+    A scheduled one goes through ``DELETE /settings/briefings/{id}``.
+    """
+    try:
+        deleted = deletion.delete_content_only(_app_config(request), user["username"], briefing_name)
+    except deletion.StillScheduled:
+        raise HTTPException(409, "This briefing has a schedule. Reload the page and delete it there.") from None
+    except deletion.DeleteFailed as exc:
+        raise HTTPException(503, str(exc)) from None
+    if not deleted:
+        raise HTTPException(404, "briefing not found")
+    return {"status": "ok"}
 
 
 @router.delete("/blocks/{block_id}")

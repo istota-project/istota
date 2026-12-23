@@ -279,6 +279,33 @@ describe('duplicate and delete', () => {
   });
 });
 
+describe('a briefing with blocks and no schedule', () => {
+  it('can be deleted from the page', async () => {
+    let left = true;
+    api.getBriefingConfig.mockImplementation(async () => ({
+      briefings: left ? [{ name: 'old-news', blocks: [] }] : [],
+      schedule_names: [],
+      source_kinds: [],
+      structured_kinds: [],
+      block_templates: [],
+    }));
+    api.deleteUnscheduledBriefing.mockImplementation(async () => {
+      left = false;
+    });
+    at('name=old-news');
+    show();
+    await fireEvent.keyDown(await screen.findByLabelText('Briefing actions'), { key: 'Enter' });
+    expect(screen.queryByRole('menuitem', { name: 'Duplicate' })).toBeNull();
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+    await screen.findByText(/It has no schedule/);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+
+    await screen.findByText('No briefings yet');
+    expect(api.deleteUnscheduledBriefing).toHaveBeenCalledWith('old-news');
+    expect(api.deleteBriefing).not.toHaveBeenCalled();
+  });
+});
+
 describe('a stored output that is no longer offered', () => {
   it.each([
     ['ntfy', '', 'ntfy'],

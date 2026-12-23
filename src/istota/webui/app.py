@@ -21472,16 +21472,21 @@ async def settings_delete_briefing(
     user: dict = Depends(_require_api_auth),
     _csrf: None = Depends(_verify_origin),
 ) -> dict:
-    """Delete a DB-managed briefing. TOML briefings cannot be removed here."""
+    """Delete the caller's briefing: its schedule and its content blocks."""
     from fastapi import HTTPException
-    from istota import user_briefings as _ub
+    from istota.briefings import deletion
 
     if _config is None:
         raise HTTPException(status_code=503, detail="config not loaded")
     if briefing_id <= 0:
         raise HTTPException(status_code=400, detail="briefing_id must be positive")
 
-    deleted = _ub.delete_briefing_by_id(_config.db_path, user["username"], briefing_id)
+    try:
+        deleted = await asyncio.to_thread(
+            deletion.delete_scheduled, _config, user["username"], briefing_id,
+        )
+    except (deletion.DeleteFailed, deletion.BlocksLeft) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
     if not deleted:
         # Either no row at this id, or the row belongs to another user.
         # Match the resources-endpoint behavior: silent on user_id scoping.

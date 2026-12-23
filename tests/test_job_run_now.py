@@ -475,6 +475,29 @@ class TestTheFailureNotice:
         (row,) = self._rows(config)
         assert row["title"] == "Briefing 'morning' failed"
 
+    @pytest.mark.parametrize("when", ["before", "after"])
+    def test_a_deleted_briefings_failed_run_leaves_no_notice(self, tmp_path, when):
+        """Its blocks go with it, so a run still queued fails (#1414)."""
+        from istota import user_briefings
+
+        config = self._config(tmp_path)
+        with db.get_db(config.db_path) as conn:
+            briefing_row(conn, "alice", "morning")
+            tid = db.create_task(
+                conn, prompt="p", user_id="alice", source_type="briefing",
+                briefing_name="morning", output_target="talk",
+            )
+            conn.execute("UPDATE tasks SET attempt_count = 2 WHERE id = ?", (tid,))
+        if when == "before":
+            assert user_briefings.delete_briefing(config.db_path, "alice", "morning")
+        delivered, _ = self._run(config)
+        if when == "before":
+            assert self._rows(config) == [] and delivered == []
+        else:
+            assert user_briefings.delete_briefing(config.db_path, "alice", "morning")
+        with db.get_db(config.db_path) as conn:
+            assert self._open_job_failures(config, conn) == []
+
     def test_a_manual_run_that_fails_says_so(self, tmp_path):
         config = self._config(tmp_path)
         with db.get_db(config.db_path) as conn:

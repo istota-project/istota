@@ -12641,6 +12641,12 @@ const handlers: MockHandler[] = [
         else blocks.push(saved);
         return { status: 'ok', block: saved };
       }
+      if (p === '/blocks' && method === 'DELETE') {
+        const name = new URL(url, 'http://mock').searchParams.get('briefing_name');
+        for (let i = blocks.length - 1; i >= 0; i--)
+          if (blocks[i].briefing_name === name) blocks.splice(i, 1);
+        return { status: 'ok' };
+      }
       const bm = p.match(/^\/blocks\/(\d+)$/);
       if (bm && method === 'DELETE') {
         const idx = blocks.findIndex((x) => x.id === Number(bm[1]));

@@ -55,7 +55,7 @@ From then on, Preview under Content shows the latest edition with your new order
 ## Change, stop or delete it
 
 - **For a while:** turn off Enabled and save. Nothing is lost.
-- **For good:** open Briefing actions, the menu at the top of the briefing, and choose Delete. The schedule and the blocks are gone. Past editions stay in your archive.
+- **For good:** open Briefing actions, the menu at the top of the briefing, and choose Delete. The schedule and the blocks are gone. Past editions stay in your archive. The bot removes the schedule only, and the briefing stays in the list until you delete it here.
 - **Paused by an administrator:** only an admin can start it again. You can still change it.
 - **As plain text:** mail comes as HTML. Turn off "Send as HTML" under Delivery in the same settings, and save.
 

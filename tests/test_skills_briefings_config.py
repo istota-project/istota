@@ -605,6 +605,7 @@ class TestScheduleRemove:
 
         assert code == 0, out
         assert out["removed"] == "morning"
+        assert "blocks" in out["note"]
         assert _stored(db_path) is None
         assert _stored(db_path, "bob") is not None
         assert _log_lines(caplog) == [

@@ -62,7 +62,7 @@ class TestSchedule:
             ["schedule", "delete", "-u", "alice", "--name", "M"], config,
         )
         assert rc == 0
-        assert "deleted" in capsys.readouterr().out
+        assert "content blocks and past editions stay" in capsys.readouterr().out
 
 
 class TestScheduleOutput:

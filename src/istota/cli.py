@@ -1093,7 +1093,8 @@ def run_briefing_schedule(
             sys.exit(1)
         removed = _ub.delete_briefing(config.db_path, user, name)
         if removed:
-            print(f"Briefing deleted: user={user} name={name}")
+            print(f"Schedule deleted: user={user} name={name}. "
+                  "Its content blocks and past editions stay.")
         else:
             print(f"No briefing found: user={user} name={name}")
             sys.exit(1)

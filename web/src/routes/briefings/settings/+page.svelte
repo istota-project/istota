@@ -9,6 +9,7 @@
     getBriefings,
     upsertBriefing,
     deleteBriefing,
+    deleteUnscheduledBriefing,
     deleteGroupBriefing,
     getBriefingConfig,
     getBriefingTargets,
@@ -297,7 +298,8 @@
   // --- Header actions ---
   let groupEditor = $state<GroupBriefingEditor | null>(null);
   let duplicating = $state<{ from: DuplicateSource; exclude: string } | null>(null);
-  const confirmDelete = createConfirm<UserBriefingRow>();
+  /** No `id`: blocks with no schedule, such as an earlier delete left. */
+  const confirmDelete = createConfirm<{ id?: number; name: string; title: string }>();
   const confirmGroupDelete = createConfirm<{ revision: number; title: string }>();
   let busy = $state(false);
 
@@ -376,15 +378,18 @@
   async function performDelete() {
     const row = confirmDelete.target;
     confirmDelete.cancel();
-    if (!row?.id || busy) return;
+    if (!row || busy) return;
     busy = true;
     try {
-      await deleteBriefing(row.id);
+      if (row.id) await deleteBriefing(row.id);
+      else await deleteUnscheduledBriefing(row.name);
       briefingsRefreshNonce.update((n) => n + 1);
       await goto(`${base}/briefings/settings/`, { replaceState: true });
       await loadCore();
     } catch (e) {
       notifyError((e as Error).message || 'Could not delete the briefing.');
+      // The schedule may be gone and its blocks not: show what is left.
+      await Promise.allSettled([reloadSchedule(), reloadContent()]);
     } finally {
       busy = false;
     }
@@ -437,6 +442,12 @@
           onSelect: () => (duplicating = { from: personalDuplicateSource(row), exclude: '' }),
         },
         { label: 'Delete', danger: true, onSelect: () => confirmDelete.ask(row) },
+      ];
+    }
+    if (personalName) {
+      const name = personalName;
+      return [
+        { label: 'Delete', danger: true, onSelect: () => confirmDelete.ask({ name, title: '' }) },
       ];
     }
     return [];
@@ -605,7 +616,7 @@
   <ConfirmDialog
     bind:open={confirmDelete.open}
     title="Delete briefing"
-    message={`Are you sure you want to delete ${confirmDelete.target.title || derivedTitle(confirmDelete.target.name)}? Its schedule and content blocks are removed. Past editions stay in your archive.`}
+    message={`Are you sure you want to delete ${confirmDelete.target.title || derivedTitle(confirmDelete.target.name)}? ${confirmDelete.target.id ? 'Its schedule and content blocks' : 'It has no schedule. Its content blocks'} are removed. Past editions stay in your archive.`}
     confirmLabel="Delete"
     onConfirm={performDelete}
   />
