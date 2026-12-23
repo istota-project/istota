@@ -1871,9 +1871,9 @@ class TestTheBrowserPrompt:
 
 
 class TestTheSenderCheck:
-    """ISSUE-746: setup asks for the mail server's authserv-id, and a value
-    turns the sender check from trusting `From:` to reading the server's
-    verdict."""
+    """ISSUE-746: setup asks for the mail server's authserv-id. A value reads
+    the server's verdict; without one, mail from a user's own address is held
+    (#1412, `tests/test_new_install_sender_match.py`)."""
 
     _EMAIL = {"email": True, "imap_host": "imap.example.test", "imap_user": "zed@example.test"}
 
@@ -1893,7 +1893,7 @@ class TestTheSenderCheck:
         assert config.email.confirm_sender_match == "verify"
         assert config.email.dmarc_canary_warn_on_missing is True
 
-    def test_no_authserv_id_keeps_the_from_line_trusted(self, tmp_path, monkeypatch, _no_credentials_in_env):
+    def test_no_authserv_id_holds_mail_from_the_users_own_address(self, tmp_path, monkeypatch, _no_credentials_in_env):
         monkeypatch.setenv("ISTOTA_BRAIN_NATIVE_API_KEY", "native-key")
         a = setup_wizard.collect_container_answers(
             _args(tmp_path, **self._EMAIL), input_fn=input, out=lambda *_: None, getpass_fn=None,
@@ -1902,8 +1902,8 @@ class TestTheSenderCheck:
         written = tomllib.loads(render_container_config(a, inline_credentials=True))["email"]
         config = self._written(tmp_path, monkeypatch, a)
 
-        assert "authserv_id" not in written and "confirm_sender_match" not in written
-        assert config.email.confirm_sender_match == "off"
+        assert "authserv_id" not in written
+        assert config.email.confirm_sender_match == "gate"
         assert config.email.dmarc_canary_warn_on_missing is False
 
     def test_it_is_not_written_without_email(self, tmp_path, monkeypatch, _no_credentials_in_env):

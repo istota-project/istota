@@ -242,7 +242,13 @@ def build_plan(plan: Plan, context: Context, options: Options) -> list[Operation
     plan = select_users(plan, options.users)
     config_revision = _file_digest(context.config_path) if plan.config is not None else None
     if plan.config is not None:
-        plan = replace(plan, config=resolve_config(plan.config, context.config_path, context.sidecar))
+        from istota.config import settle_sender_match
+
+        config = resolve_config(plan.config, context.config_path, context.sidecar)
+        config, note = settle_sender_match(config, apply.current_document(context.config_path))
+        if note:
+            context.warnings.append(note)
+        plan = replace(plan, config=config)
     context.options = options
     context.units.clear()
     from istota.settings_plan.profiles import plan_profile

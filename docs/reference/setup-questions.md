@@ -71,7 +71,7 @@ Credentials have no flag. With `--yes` they are read from the environment under 
 | `direct` ingress, "at my own web address" | Needs the name to point at the machine and ports 80 and 443 open. |
 | `proxied` ingress | Istota accepts connections from the proxy's address only. |
 | A Claude subscription | Claude Code is installed into the image after setup, which takes several minutes. |
-| Mail server's authserv-id | Mail that claims a user's address and that the mail server did not verify is held for confirmation. Without it, the From: line is trusted. |
+| Mail server's authserv-id | Mail that claims a user's address runs when the mail server verified it, and is held for confirmation otherwise. Without the authserv-id, all of it is held. On an install that already reads mail, setup changes this only when an authserv-id is entered or removed, and says what applies. |
 
 ## What it writes
 

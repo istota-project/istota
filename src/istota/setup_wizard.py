@@ -565,8 +565,13 @@ class ContainerAnswers:
     smtp_port: int = 587
     bot_email: str = ""
     #: The receiving mail server's authserv-id. Set, the sender check reads
-    #: that server's DMARC verdict instead of trusting `From:` (ISSUE-746).
+    #: that server's DMARC verdict (ISSUE-746).
     authserv_id: str = ""
+    #: A re-run's `[email] confirm_sender_match` and authserv-id as the config
+    #: has them: "" for a config without the key, None where email was not on.
+    #: Read, never asked; `sender_match_answer` decides what is written.
+    prior_sender_match: str | None = None
+    prior_authserv_id: str = ""
     # Calendar without Nextcloud.
     caldav_url: str = ""
     caldav_username: str = ""
@@ -764,6 +769,43 @@ def container_secret_values(a: ContainerAnswers) -> dict[str, str]:
     return values
 
 
+def sender_match_answer(a: ContainerAnswers) -> str:
+    """The `[email] confirm_sender_match` to write, "" to leave the key out."""
+    from .config import next_sender_match  # noqa: PLC0415 - keep the import graph lean
+
+    return next_sender_match(a.authserv_id, a.prior_sender_match, a.prior_authserv_id)
+
+
+def sender_match_lines(a: ContainerAnswers) -> tuple[str, ...]:
+    """What the terminal says the answers do with mail from a user's own address."""
+    answer = sender_match_answer(a)
+    if answer == "verify":
+        return (
+            f"  Mail that claims to be from you runs when {a.authserv_id} says it passed",
+            "  the check. Anything else waits for your yes.",
+        )
+    if answer == "gate" and a.authserv_id:
+        return (
+            "  Not changed: every mail that claims to be from you waits for your yes,",
+            "  because this config has confirm_sender_match set to gate. To run mail that",
+            f"  {a.authserv_id} says passed the check, set it to verify under [email] in",
+            "  config.toml or Admin > Configuration.",
+        )
+    if answer == "gate":
+        return (
+            "  Every mail that claims to be from you waits for your yes before it runs.",
+            "  The question goes where your alerts go, or to your own address when that",
+            "  reaches nobody, and you answer it signed in to the web page. Entering the",
+            "  authserv-id ends the questions for mail that passes the check.",
+        )
+    return (
+        "  Not changed: mail from your own address is trusted on its From: line",
+        "  alone, because this config has confirm_sender_match off or not set. To",
+        "  have such mail wait for your yes, set it under [email] in config.toml or",
+        '  Admin > Configuration: confirm_sender_match = "gate"',
+    )
+
+
 def container_config_document(a: ContainerAnswers, *, inline_credentials: bool) -> dict:
     """The container ``config.toml`` as a document (pure).
 
@@ -853,7 +895,8 @@ def container_config_document(a: ContainerAnswers, *, inline_credentials: bool) 
             email["imap_password"] = secret["istota_email_imap_password"]
         if a.authserv_id:
             email["authserv_id"] = a.authserv_id
-            email["confirm_sender_match"] = "verify"
+        if sender_match_answer(a):
+            email["confirm_sender_match"] = sender_match_answer(a)
     doc["email"] = email
 
     doc["location"] = {"enabled": a.location_enabled}
@@ -1260,11 +1303,23 @@ def prior_answers(data_dir: Path, vm_dir: Path | None) -> ContainerAnswers | Non
     email = table("email")
     a.email_enabled = email.get("enabled") is True
     if a.email_enabled:
+        a.prior_sender_match = ""
+        a.prior_authserv_id = string(email, "authserv_id").strip()
+    if "confirm_sender_match" in email:
+        from .config import CONFIRM_SENDER_MATCH_POLICIES  # noqa: PLC0415
+
+        raw = email["confirm_sender_match"]
+        named = str(raw).strip().lower()
+        named = {"true": "gate", "false": "off"}.get(named, named)
+        if named not in CONFIRM_SENDER_MATCH_POLICIES:
+            raise cannot_write("email.confirm_sender_match", raw)
+        a.prior_sender_match = named
+    if a.email_enabled:
         a.imap_host = string(email, "imap_host")
         a.imap_user = string(email, "imap_user")
         a.smtp_host = string(email, "smtp_host")
         a.bot_email = string(email, "bot_email")
-        a.authserv_id = string(email, "authserv_id")
+        a.authserv_id = a.prior_authserv_id
         for key in ("imap_port", "smtp_port"):
             value = email.get(key)
             if isinstance(value, int) and not isinstance(value, bool):
@@ -1340,19 +1395,20 @@ def _env_credential(name: str) -> str:
 #: What the terminal says before asking for the authserv-id. The web setup
 #: says the same in its own words, in `StepConnections.svelte`.
 AUTHSERV_ID_EXPLANATION = (
-    "  Sender check. Mail from your own address is trusted on its From: line",
-    "  alone, unless the bot can read your mail server's own verdict on it.",
-    "  For that it needs the server's authserv-id: the name your mail server",
-    "  writes at the start of the Authentication-Results header it adds to",
-    "  every message it receives, before the first semicolon.",
+    "  Sender check. Anyone can write your address on a mail's From: line, so mail",
+    "  from your own address is held for your yes, unless the bot can read your",
+    "  mail server's own verdict on it. For that it needs the server's",
+    "  authserv-id: the name your mail server writes at the start of the",
+    "  Authentication-Results header it adds to every message it receives,",
+    "  before the first semicolon.",
     "  To find it, open the raw source of a message this mailbox received",
     "  (\"Show original\" or \"View source\" in most mail apps) and read the",
     "  topmost Authentication-Results line:",
     "      Authentication-Results: mx.example.com; dkim=pass ...; dmarc=pass ...",
     "  Here it is mx.example.com. For Gmail and Google Workspace it is mx.google.com.",
-    "  Given one, mail claiming your address that your server did not verify",
-    "  is held for you to confirm. Leave it blank to trust From: as before; the",
-    "  bot then logs the value it sees on the first message that passes.",
+    "  With it, mail that passes your server's check runs, and only the rest is",
+    "  held. You can leave it blank and enter it later; until then the bot logs",
+    "  the value it sees on the first message that passes.",
 )
 
 
@@ -2101,6 +2157,8 @@ def collect_container_answers(
                 out(line)
         a.authserv_id = text("authserv_id", "Mail server's authserv-id (Enter to skip)", a.authserv_id)
         _refuse_on(a, "authserv_id")
+        for line in sender_match_lines(a):
+            out(line)
 
     # Calendar, where there is no Nextcloud to derive it from.
     if not a.uses_nextcloud:

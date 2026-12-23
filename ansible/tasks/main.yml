@@ -647,6 +647,16 @@
         _istota_result: "{{ _istota_applied }}"
       when: _istota_applied.rc == 1
 
+    # The one warning that says what the config now does with a user's own mail.
+    - name: Report the sender check the apply settled
+      ansible.builtin.debug:
+        msg: "{{ _istota_sender_check }}"
+      vars:
+        _istota_sender_check: "{{ (_istota_applied.stdout | from_json).warnings | default([]) | select('search', 'confirm_sender_match') | list }}"
+      when:
+        - _istota_applied.rc in [0, 2]
+        - _istota_sender_check | length > 0
+
     # The dry run's diff, every credential value already replaced. A config
     # the plan does not mark managed can be edited on the VM, and a play run
     # that would undo such an edit shows it here first.

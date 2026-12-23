@@ -1884,6 +1884,17 @@ class TestTheSeededDraft:
         assert _unlock(client).status_code == 200
         assert client.get("/istota/api/setup/state").json()["user_id"] == "alice"
 
+    def test_state_says_what_the_config_does_with_the_users_own_mail(self, dirs, clock, _every_module):
+        _set_up(dirs, **_EMAIL_STACK)
+        path = dirs.data_dir / "config" / "config.toml"
+        path.write_text(path.read_text().replace('confirm_sender_match = "gate"\n', ""))
+        _app, client = _rerun(dirs, clock)
+        assert "sender_check" not in client.get("/istota/api/setup/state").json()
+        assert _unlock(client).status_code == 200
+        assert client.get("/istota/api/setup/state").json()["sender_check"] == {
+            "match": "off", "authserv_id": "",
+        }
+
     def test_a_first_run_state_is_not_a_rerun(self, server):
         _app, client = server
         body = client.get("/istota/api/setup/state").json()

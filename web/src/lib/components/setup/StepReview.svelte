@@ -1,10 +1,11 @@
 <script lang="ts">
-  import type { SetupModelDefaults } from '$lib/api';
+  import type { SetupModelDefaults, SetupSenderCheck } from '$lib/api';
   import { Button } from '@minot/ui';
   import {
     BROWSER_PROFILE,
     applyFeatureDefaults,
     moduleTitle,
+    senderCheckAnswer,
     setupSteps,
     stepInfo,
     type SetupDraftStore,
@@ -20,9 +21,19 @@
     onEdit: (step: SetupStepId) => void;
     /** A re-run: no password screen, and the username is always the account's. */
     rerun?: boolean;
+    /** A re-run: what the config does with mail from the user's own address. */
+    senderCheck?: SetupSenderCheck;
   }
 
-  let { draft, botName, models, modules = [], onEdit, rerun = false }: Props = $props();
+  let {
+    draft,
+    botName,
+    models,
+    modules = [],
+    onEdit,
+    rerun = false,
+    senderCheck,
+  }: Props = $props();
 
   // A Finish reached without passing Features keeps its defaults.
   function open() {
@@ -125,9 +136,11 @@
         { label: 'Email password', value: secret('imap_password') },
         {
           label: 'Sender check',
-          value: draft.text('authserv_id')
-            ? `Verdict from ${draft.text('authserv_id')}`
-            : 'Trusts the From: line',
+          value: {
+            verify: `Verdict from ${draft.text('authserv_id')}`,
+            gate: 'Asks you about every mail from your own address',
+            off: 'Trusts the From: line, as before',
+          }[senderCheckAnswer(draft.text('authserv_id'), senderCheck)],
         },
       );
     } else {
