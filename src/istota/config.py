@@ -1,7 +1,10 @@
 """Configuration loading for istota."""
 
+import base64
+import binascii
 import copy
 import dataclasses
+import ipaddress
 import json
 import logging
 import math
@@ -50,6 +53,7 @@ from istota.mail.outbound_policy import (
     VALID_POLICIES as OUTBOUND_APPROVAL_POLICIES,
     below_floor as below_outbound_floor,
 )
+from istota.sandbox.net_guard import normal_host
 from istota.sandbox.user_scope import paths_overlap, scoped_user_dir
 from istota.webui.map_basemap import provider_names as map_provider_names
 
@@ -340,6 +344,73 @@ class BrowserConfig:
 
 
 @dataclass
+class VpnConfig:
+    """A WireGuard VPN that web reads of the listed hosts leave through (``[vpn]``).
+
+    The browser, WebFetch and RSS polling use it for ``hosts`` and their
+    subdomains and connect directly to everything else. The keys are stack
+    secrets the daemon never sees, so :meth:`problem` cannot speak for them.
+    """
+    enabled: bool = False
+    # One of `VPN_PROVIDERS`. An unknown name is kept, and is a `problem`.
+    provider: str = ""
+    # Normalised as `net_guard.normal_host` does.
+    hosts: list[str] = field(default_factory=list)
+    # Where it leaves from. An empty list does not limit, and `relays` wins.
+    countries: list[str] = field(default_factory=list)
+    cities: list[str] = field(default_factory=list)
+    relays: list[str] = field(default_factory=list)
+    # The tunnel's own IPv4 interface address, from the provider's config.
+    address: str = ""
+    # The server as IPv4:port and its public key, for "custom" alone.
+    endpoint: str = ""
+    public_key: str = ""
+    # The exit lists that were written and lost every entry to validation, set
+    # by the loader: an empty list would otherwise read as "any country".
+    emptied_exits: tuple[str, ...] = ()
+
+    def problem(self) -> str | None:
+        """Why an enabled VPN cannot start, or None. None as well while it is off."""
+        if not self.enabled:
+            return None
+        if not self.provider:
+            return f"[vpn] provider is not set (one of: {', '.join(VPN_PROVIDERS)})"
+        if self.provider not in VPN_PROVIDERS:
+            return (
+                f"[vpn] provider {self.provider!r} is not a known provider "
+                f"(one of: {', '.join(VPN_PROVIDERS)})"
+            )
+        if not self.address:
+            return "[vpn] address is not set (the IPv4 address in the provider's WireGuard config)"
+        if _ipv4_interface(self.address) is None:
+            return (
+                f"[vpn] address {self.address!r} is not one IPv4 address, "
+                'such as "10.64.0.2/32"'
+            )
+        if self.provider == "custom":
+            if not _is_ipv4_endpoint(self.endpoint):
+                return (
+                    f"[vpn] endpoint {self.endpoint!r} is not an IPv4 address and port, "
+                    'such as "192.0.2.10:51820", which provider "custom" needs'
+                )
+            if not _is_wireguard_key(self.public_key):
+                # The value is left out: it may be a private key pasted by mistake.
+                return (
+                    "[vpn] public_key is not a WireGuard public key (32 bytes of base64), "
+                    'which provider "custom" needs'
+                )
+            return None
+        if self.emptied_exits:
+            return f"[vpn] {' and '.join(self.emptied_exits)} has no valid entry"
+        if self.provider == "windscribe" and self.countries and not self.relays:
+            return (
+                "[vpn] countries cannot be used with windscribe, whose servers are listed "
+                "by city; use cities or relays"
+            )
+        return None
+
+
+@dataclass
 class WordPressConfig:
     """Operator settings for the `wordpress` skill.
 
@@ -485,6 +556,18 @@ PRIVATE_HOST_CONSUMERS: tuple[str, ...] = (
     "browser", "wordpress", "mail_accounts", "sharing", "servarr", "feeds", "heartbeat",
     "egress",
 )
+
+
+# The WireGuard providers gluetun has a server list for, at the version
+# `docker/docker-compose.vpn.yml` pins, and "custom": one server the operator
+# names by address and public key.
+VPN_PROVIDERS: tuple[str, ...] = (
+    "airvpn", "fastestvpn", "ivpn", "mullvad", "nordvpn", "protonvpn", "surfshark",
+    "windscribe", "custom",
+)
+
+# The `[vpn]` lists that pick the exit.
+VPN_EXIT_KEYS: tuple[str, ...] = ("countries", "cities", "relays")
 
 
 # The browser API's service token: the daemon and the skill CLIs that call that
@@ -2946,6 +3029,7 @@ class Config:
     speech_gate: SpeechGateConfig = field(default_factory=SpeechGateConfig)
     scheduler: SchedulerConfig = field(default_factory=SchedulerConfig)
     browser: BrowserConfig = field(default_factory=BrowserConfig)
+    vpn: VpnConfig = field(default_factory=VpnConfig)
     devbox: DevboxConfig = field(default_factory=DevboxConfig)
     wordpress: WordPressConfig = field(default_factory=WordPressConfig)
     mail_accounts: MailAccountsConfig = field(default_factory=MailAccountsConfig)
@@ -4721,6 +4805,8 @@ _NOT_CONFIGURATION = frozenset({
     "servarr.incomplete_apps",
     "servarr.keyless_apps",
     "servarr.daemon_keyed_apps",
+    # The exit lists `_settle_vpn` emptied.
+    "vpn.emptied_exits",
     # Set by `_settle_private_hosts`. The fold pops an old key before the walk,
     # so the walk's rejection never sees one and the old spelling still grants.
     *(f"{consumer}.private_hosts" for consumer in PRIVATE_HOST_CONSUMERS),
@@ -5394,6 +5480,17 @@ def _fx_sources(raw: object, key: str) -> object:
         if name not in sources:
             sources.append(name)
     return sources
+
+
+def _only_boolean(raw: object, key: str) -> object:
+    """A real TOML boolean; anything else, a quoted one included, reads as false."""
+    if isinstance(raw, bool):
+        return raw
+    report_problem(
+        "discarded", key_path(key),
+        "[config] %s=%s must be true or false, without quotes; using false", key, Value(raw),
+    )
+    return False
 
 
 def _i18n_languages(raw: object, key: str) -> object:
@@ -6338,6 +6435,8 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "email.draft_reply_timeout_seconds": _float_at_least(DRAFT_REPLY_TIMEOUT_MIN),
     "email.draft_reply_decision_retention_days": _non_negative_int,
     "email.thread_grant_idle_days": _thread_grant_idle_days,
+    # Strict, so `istota-stack`'s own reader of this table has one rule to copy.
+    "vpn.enabled": _only_boolean,
     "i18n.languages": _i18n_languages,
     "money.fx_sources": _fx_sources,
     "i18n.batch_size": _between(*I18N_BATCH_SIZE_RANGE),
@@ -6405,6 +6504,8 @@ FIELD_CHOICES: dict[tuple[str, ...], tuple[str, ...]] = {
     ("brain", "claude_code", "auth"): _CONFIG_HOOKS["brain.claude_code.auth"].choices,
     # Empty is a value here: no failover (ISSUE-362).
     ("brain", "fallback"): BRAIN_KINDS + ("",),
+    # Empty is a value here: not set, which only an enabled VPN minds.
+    ("vpn", "provider"): ("",) + VPN_PROVIDERS,
     ("speech_gate", "mode"): SPEECH_GATE_MODES,
     ("web", "map", "provider"): map_provider_names(),
     ("logging", "output"): LOGGING_OUTPUTS,
@@ -6552,6 +6653,7 @@ def _map_document(data: dict, config: Config) -> list[str]:
     if "providers" in data:
         config.providers = _providers(data["providers"], "providers")
     _settle_private_hosts(config, data)
+    _settle_vpn(config, data)
     _migrate_workspace_fields(data, config, old_mount_spelling=old_mount_spelling)
     if config.workspace_path is None:
         config.workspace_path = config.workspace_mount_path
@@ -6617,6 +6719,120 @@ def _settle_private_hosts(config: Config, data: dict) -> None:
             if consumer in named and host.strip() not in hosts:
                 hosts.append(host.strip())
         getattr(config, consumer).private_hosts = hosts
+
+
+def _ipv4_interface(value: str) -> str | None:
+    """``value`` as ``address/prefix``, or None when it is not one IPv4 interface."""
+    try:
+        return str(ipaddress.IPv4Interface(value))
+    except ValueError:
+        return None
+
+
+def _is_ipv4_endpoint(value: str) -> bool:
+    host, _, port = value.rpartition(":")
+    try:
+        ipaddress.IPv4Address(host)
+    except ValueError:
+        return False
+    return bool(re.fullmatch(r"[0-9]{1,5}", port)) and 0 < int(port) <= 65535
+
+
+def _is_wireguard_key(value: str) -> bool:
+    try:
+        return len(base64.b64decode(value, validate=True)) == 32
+    except (binascii.Error, ValueError):
+        return False
+
+
+def _is_vpn_place(value: str) -> bool:
+    # These become the VPN container's environment, comma-separated.
+    return any(ch.isalpha() for ch in value) and all(
+        ch.isalpha() or ch in " -'." for ch in value
+    )
+
+
+_VPN_ENTRY_RULES: dict[str, tuple[Callable[[str], object], str]] = {
+    "hosts": (
+        lambda value: re.fullmatch(PRIVATE_HOST_PATTERN, value),
+        "a host name alone, with no scheme, port, path or wildcard",
+    ),
+    "countries": (_is_vpn_place, "letters, spaces, hyphens, apostrophes and full stops"),
+    "cities": (_is_vpn_place, "letters, spaces, hyphens, apostrophes and full stops"),
+    "relays": (
+        lambda value: re.fullmatch(r"[a-z0-9.-]+", value),
+        "lowercase letters, digits, hyphens and dots",
+    ),
+}
+
+
+def _settle_vpn(config: Config, data: dict) -> None:
+    """Drop the bad entries of ``[vpn]``'s lists and say what cannot work.
+
+    A list that had content and kept none of it goes into ``emptied_exits``,
+    whether the walk dropped it (a bare string, say) or this did. An invalid
+    single value is kept, so the admin page shows what was written and
+    ``VpnConfig.problem`` names it.
+    """
+    vpn = config.vpn
+    table = data.get("vpn")
+    if not isinstance(table, dict):
+        return
+
+    for name, (is_valid, accepted) in _VPN_ENTRY_RULES.items():
+        kept: list[str] = []
+        dropped: list[str] = []
+        for entry in getattr(vpn, name):
+            value = normal_host(entry) if name == "hosts" else entry.strip()
+            if not is_valid(value):
+                dropped.append(entry)
+            elif value not in kept:
+                kept.append(value)
+        setattr(vpn, name, kept)
+        if dropped:
+            report_problem(
+                "discarded", ("vpn", name),
+                "[vpn] %s: ignoring %s; an entry is %s",
+                name, ", ".join(repr(entry) for entry in dropped), accepted,
+            )
+    vpn.emptied_exits = tuple(
+        name for name in VPN_EXIT_KEYS
+        if table.get(name) not in (None, [], "") and not getattr(vpn, name)
+    )
+
+    for name in ("provider", "address", "endpoint", "public_key"):
+        setattr(vpn, name, getattr(vpn, name).strip())
+    interface = _ipv4_interface(vpn.address)
+    if interface is not None:
+        vpn.address = interface
+    else:
+        try:
+            ipaddress.IPv6Interface(vpn.address)
+        except ValueError:
+            pass
+        else:
+            report_problem(
+                "discarded", ("vpn", "address"),
+                "[vpn] address %r is IPv6 and is ignored; the tunnel uses the IPv4 "
+                "address in the provider's WireGuard config", vpn.address,
+            )
+            vpn.address = ""
+
+    if vpn.provider == "custom":
+        ignored = [(name, 'provider "custom" is one server') for name in VPN_EXIT_KEYS]
+    else:
+        ignored = [
+            (name, 'it is only for provider "custom"') for name in ("endpoint", "public_key")
+        ] if vpn.provider else []
+        if vpn.relays:
+            ignored += [(name, "relays is set") for name in ("countries", "cities")]
+    for name, reason in ignored:
+        if getattr(vpn, name):
+            report_problem("warning", ("vpn", name), "[vpn] %s is ignored: %s", name, reason)
+
+    problem = vpn.problem()
+    if problem:
+        report_problem("warning", ("vpn", "enabled"), "%s; the VPN does not start", problem)
 
 
 def _default_warn_on_missing_to_authserv_id(data: dict, config: Config) -> None:

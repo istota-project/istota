@@ -4,7 +4,7 @@ sidebar_label: Core
 
 # Core settings
 
-The top level of `config.toml`, and the tables that belong to no single channel or module: logging, the public name, the web app, languages, private hosts, the browser, calendars and experimental features. [`config.toml`](index.md) lists every table and says how the file is read.
+The top level of `config.toml`, and the tables that belong to no single channel or module: logging, the public name, the web app, languages, private hosts, the browser, the VPN, calendars and experimental features. [`config.toml`](index.md) lists every table and says how the file is read.
 
 ## Top-level settings
 
@@ -204,6 +204,37 @@ This table does not affect [`[security.network] extra_hosts`](security.md#securi
 | `vnc_url` | `""` | Address of the noVNC page, from which each live browser's viewer link is built. Tasks get it as `BROWSER_VNC_URL`. The page lists live user ids to anyone who can reach it, so it is for operators only ([console and API access](../stack.md#console-and-api-access)). The console in Admin > Browsers does not need it |
 
 An internal site for Chrome is a `browser` grant in [`[private_hosts]`](#private_hosts).
+
+## `[vpn]`
+
+A WireGuard VPN for reading web pages. The browser, WebFetch and RSS feeds reach the hosts listed here through it, and every other host directly. Mail, chat, models and all other services never use it. While the VPN is down or cannot start, a read of a listed host fails and does not go out directly instead.
+
+```toml
+[vpn]
+enabled = true
+provider = "mullvad"
+hosts = ["example.com"]
+countries = ["Poland"]
+address = "10.64.0.2/32"
+```
+
+| Setting | Default | Description |
+|---|---|---|
+| `enabled` | `false` | Use the VPN. Only `true` without quotes turns it on. The other settings are kept while it is off |
+| `provider` | `""` | `"airvpn"`, `"fastestvpn"`, `"ivpn"`, `"mullvad"`, `"nordvpn"`, `"protonvpn"`, `"surfshark"` or `"windscribe"`, or `"custom"` for any other WireGuard server. An enabled VPN needs one |
+| `hosts` | `[]` | Sites to read through the VPN. Each entry covers its subdomains too. An IP address covers only itself |
+| `countries` | `[]` | Countries the VPN may leave from, by their English names. Not possible with `windscribe`, whose servers are listed by city |
+| `cities` | `[]` | Cities it may leave from. With `countries` set, a server must match both |
+| `relays` | `[]` | Exact servers of the provider, such as `"pl-waw-wg-101"`. `countries` and `cities` are then ignored |
+| `address` | `""` | The IPv4 address on the `Address` line of the provider's WireGuard configuration. Leave out the IPv6 address beside it |
+| `endpoint` | `""` | For `custom` only: the server, as an IPv4 address and port, such as `"192.0.2.10:51820"`. A host name is not accepted |
+| `public_key` | `""` | For `custom` only: the server's public key |
+
+- With several servers to choose from, one is picked at random each time the VPN starts. With `countries`, `cities` and `relays` all empty, it can be in any country.
+- With `custom` the exit is that one server, and `countries`, `cities` and `relays` are ignored.
+- An invalid entry in a list is dropped with a warning, and `istota apply` and Admin > Configuration refuse the change. If nothing valid is left in `countries`, `cities` or `relays`, the VPN does not start, because an empty list would mean any country.
+- The private key is not a setting. It belongs in the stack's secrets.
+- All sites leave from the same country. There is one VPN connection.
 
 ## `[caldav]`
 

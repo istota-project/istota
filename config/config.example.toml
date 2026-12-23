@@ -1493,6 +1493,31 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 #                                 #   put it behind the reverse proxy, not on 0.0.0.0.
 
 # ============================================================================
+# VPN for web reads (docs/reference/configuration/core.md)
+# ============================================================================
+# Sends what Istota reads from the listed sites through a WireGuard VPN, for
+# sites that refuse the server's own address or want a visitor from their
+# country. The browser, WebFetch and RSS feeds use it for these hosts and connect
+# directly to every other. While it is down, reads of a listed host fail. The
+# private key is a stack secret (istota_vpn_wireguard_private_key), never a value
+# in this file. A key that is in use elsewhere takes the tunnel from the other.
+# [vpn]
+# enabled = false                 # whether the VPN is used at all
+# provider = ""                   # airvpn, fastestvpn, ivpn, mullvad, nordvpn,
+#                                 #   protonvpn, surfshark, windscribe, or custom
+#                                 #   for any other WireGuard server
+# hosts = []                      # these and their subdomains, e.g. ["example.com"]
+# countries = []                  # where it leaves from, e.g. ["Poland"]; not
+#                                 #   for windscribe, which is chosen by city
+# cities = []                     # narrows countries, e.g. ["Warsaw"]
+# relays = []                     # exact exit relays, e.g. ["pl-waw-wg-101"];
+#                                 #   countries and cities are then ignored
+# address = ""                    # the IPv4 Address in the provider's WireGuard
+#                                 #   config, e.g. "10.64.0.2/32"
+# endpoint = ""                   # custom only: the server, as IPv4:port
+# public_key = ""                 # custom only: the server's public key
+
+# ============================================================================
 # Private hosts (docs/reference/configuration/core.md)
 # ============================================================================
 # Hosts a part of Istota may reach on a private, loopback or reserved address;
