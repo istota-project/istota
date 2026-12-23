@@ -111,3 +111,4 @@ From here:
 
 - [How to import bank transactions](../how-to/records/import-bank-transactions.md), with a file from your own bank
 - [How to categorise transactions with rules](../how-to/records/categorise-transactions-with-rules.md)
+- [Have Istota write a script that collects data](script-that-collects.md), the first of three longer lessons
