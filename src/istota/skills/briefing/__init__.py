@@ -13,10 +13,14 @@ import logging
 import re
 from collections.abc import Callable
 from datetime import datetime
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from ...config import BriefingConfig, Config
 from ...mail.html_template import open_tag, wrap_document
+
+if TYPE_CHECKING:
+    from ..calendar import CalendarEvent
 
 logger = logging.getLogger("istota.briefing")
 
@@ -604,74 +608,123 @@ def _fetch_finviz_market_data(
         return None
 
 
-def _fetch_calendar_events(
+def _connected_calendar_events(
     config: "Config", user_id: str, is_morning: bool, user_timezone: str,
-) -> str | None:
-    """
-    Pre-fetch calendar events for the briefing with correct timezone.
+) -> tuple[list[tuple[str, "CalendarEvent"]], bool]:
+    """The day's ``(calendar name, event)`` pairs over CalDAV, and whether every calendar was read.
 
-    Args:
-        config: Application configuration (for CalDAV credentials)
-        user_id: The user's ID (for calendar ownership filtering)
-        is_morning: True for today's events, False for tomorrow's
-        user_timezone: User's timezone string
-
-    Returns:
-        Formatted calendar events string, or None if unavailable
+    A calendar whose owner cannot be read may be the user's, so it counts as
+    not read. No CalDAV account and no calendar of the user's are not failures.
     """
     if not config.caldav_url or not config.caldav_username or not config.caldav_password:
-        return None
+        return [], True
 
+    from ..calendar import (
+        get_caldav_client,
+        get_calendars_for_user,
+        get_today_events,
+        get_tomorrow_events,
+    )
+
+    found = []
+    complete = True
+    fetch_fn = get_today_events if is_morning else get_tomorrow_events
     try:
-        from ..calendar import (
-            get_caldav_client,
-            get_calendars_for_user,
-            get_today_events,
-            get_tomorrow_events,
-            format_event_for_display,
-            in_zone,
-        )
-        from zoneinfo import ZoneInfo
-
         # ISSUE-101: close DAVClient so its pooled connections are released.
         with get_caldav_client(
             config.caldav_url, config.caldav_username, config.caldav_password,
         ) as client:
-            calendars = get_calendars_for_user(client, user_id)
-            if not calendars:
-                return None
-
-            day_label = "Today" if is_morning else "Tomorrow"
-            fetch_fn = get_today_events if is_morning else get_tomorrow_events
-
-            # Shown and sorted as the user's clock reads them (ISSUE-1101).
-            try:
-                user_zone = ZoneInfo(user_timezone or "UTC")
-            except (ValueError, KeyError):
-                user_zone = ZoneInfo("UTC")
-            all_events = []
+            unreadable: list[str] = []
+            calendars = get_calendars_for_user(client, user_id, unreadable=unreadable)
+            complete = not unreadable
             for cal_name, cal_url, _writable in calendars:
                 try:
                     events = fetch_fn(client, cal_url, tz=user_timezone)
-                    for event in events:
-                        all_events.append((cal_name, in_zone(event, user_zone)))
                 except Exception as e:
                     logger.warning("Failed to fetch events from calendar %s: %s", cal_name, e)
-
-            # Sort all events by start time
-            all_events.sort(key=lambda x: x[1].start)
-
-            if not all_events:
-                return f"**{day_label}'s Calendar:**\nNo events scheduled."
-
-            lines = [f"**{day_label}'s Calendar:**"]
-            for cal_name, event in all_events:
-                lines.append(f"- {format_event_for_display(event)} [{cal_name}]")
-
-            return "\n".join(lines)
+                    complete = False
+                    continue
+                found.extend((cal_name, event) for event in events)
     except Exception as e:
         logger.warning("Calendar pre-fetch failed: %s", e)
-        return None
+        complete = False
+    return found, complete
+
+
+def _istota_calendar_events(
+    conn, user_id: str, is_morning: bool, user_timezone: str,
+) -> tuple[list["CalendarEvent"], set[str]]:
+    """The day's events on Istota's own calendar for ``user_id``, and the UID of
+    every event of theirs on it, cancelled ones and other days' included."""
+    from istota.sharing.events import events_for_user
+
+    from ..calendar import CalendarEvent, istota_events_between, local_day
+
+    start, end = local_day(user_timezone, offset=0 if is_morning else 1)
+    events = [
+        CalendarEvent(
+            uid=row["uid"], summary=row["summary"], location=row["location"],
+            start=datetime.fromisoformat(row["start"]), end=datetime.fromisoformat(row["end"]),
+            all_day=row["all_day"], timezone=row["timezone"],
+        )
+        for row in istota_events_between(conn, user_id, start, end, user_timezone)
+    ]
+    uids = {event.uid for event in events_for_user(conn, user_id, include_cancelled=True)}
+    return events, uids
+
+
+def _fetch_calendar_events(
+    config: "Config", user_id: str, is_morning: bool, user_timezone: str, conn,
+) -> tuple[str | None, list[str]]:
+    """The day's events from the user's connected calendars and Istota's own.
+
+    ``user_id`` is the briefing's owner and the only id either read uses.
+    ``conn`` is a framework connection; without one Istota's calendar counts
+    as not read. Events are today's for a morning run, else tomorrow's.
+
+    Returns ``(text, unread)``. ``unread`` names what could not be read; the
+    text is None when something could not and nothing else had an event, so a
+    failure never reads as an empty day.
+    """
+    from ..calendar import format_event_for_display, in_zone
+
+    unread = []
+    found, complete = _connected_calendar_events(config, user_id, is_morning, user_timezone)
+    if not complete:
+        unread.append("connected calendars")
+
+    own_name = f"{config.bot_name}'s calendar"
+    try:
+        if conn is None:
+            raise RuntimeError("no framework database")
+        own, own_uids = _istota_calendar_events(conn, user_id, is_morning, user_timezone)
+    except Exception as e:
+        logger.warning("Istota calendar pre-fetch failed: %s", e)
+        unread.append(own_name)
+    else:
+        # A mailed invitation leaves a copy in a connected calendar. Istota is
+        # the organizer, so its row says when the event is, or that it is off.
+        found = [(name, event) for name, event in found if event.uid not in own_uids]
+        found.extend((own_name, event) for event in own)
+
+    if unread and not found:
+        return None, unread
+
+    day_label = "Today" if is_morning else "Tomorrow"
+    if not found:
+        return f"**{day_label}'s Calendar:**\nNo events scheduled.", unread
+
+    # Shown and sorted as the user's clock reads them (ISSUE-1101).
+    try:
+        user_zone = ZoneInfo(user_timezone or "UTC")
+    except (ValueError, KeyError):
+        user_zone = ZoneInfo("UTC")
+    shown = [(name, in_zone(event, user_zone)) for name, event in found]
+    shown.sort(key=lambda pair: pair[1].start)
+    lines = [f"**{day_label}'s Calendar:**"]
+    for name, event in shown:
+        lines.append(f"- {format_event_for_display(event)} [{name}]")
+    return "\n".join(lines), unread
 
 
 def _parse_reminders(content: str) -> list[str]:

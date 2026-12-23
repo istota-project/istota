@@ -189,6 +189,17 @@ def resolve_markets(config: dict, ctx: SourceContext, *, allow_browser=True) -> 
 
 
 def resolve_calendar(config: dict, ctx: SourceContext) -> GatheredSource:
+    """The owner's day: their connected calendars and their events on Istota's own.
+
+    ``ctx.user_id`` is whose, and ``config`` is not read, so no block names
+    another user. An id that is no user, such as the one a shared block is
+    generated as, reads nothing.
+    """
+    if ctx.app_config.get_user(ctx.user_id) is None:
+        return GatheredSource(
+            kind="calendar", title="Calendar",
+            provenance="(calendar unavailable)", ok=False,
+        )
     now, tz_str, is_morning = _now_in_user_tz(ctx)
     try:
         from istota.skills.briefing import _fetch_calendar_events
@@ -197,15 +208,18 @@ def resolve_calendar(config: dict, ctx: SourceContext) -> GatheredSource:
             kind="calendar", title="Calendar",
             provenance="(calendar unavailable)", ok=False,
         )
-    content = _fetch_calendar_events(ctx.app_config, ctx.user_id, is_morning, tz_str)
+    content, unread = _fetch_calendar_events(
+        ctx.app_config, ctx.user_id, is_morning, tz_str, ctx.conn,
+    )
+    note = f"could not read: {', '.join(unread)}"
     if not content:
         return GatheredSource(
-            kind="calendar", title="Calendar",
-            provenance="(no calendars available)", ok=False,
+            kind="calendar", title="Calendar", provenance=f"({note})", ok=False,
         )
     return GatheredSource(
         kind="calendar", title="Calendar", text=content,
-        provenance="calendar events",
+        provenance=f"calendar events; {note}" if unread else "calendar events",
+        partial=bool(unread),
     )
 
 

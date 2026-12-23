@@ -66,8 +66,14 @@ def find_script_paths(
         "$NEXTCLOUD_MOUNT_PATH", "${NEXTCLOUD_MOUNT_PATH}",
     }
     root_pattern = "|".join(re.escape(root) for root in sorted(roots))
-    prefix = re.escape(f"/Users/{user_id}/{bot_dir}/scripts/")
-    return _matched_script_paths(text, f"(?:{root_pattern})?{prefix}")
+    # A command runs with ISTOTA_USER_ID set to its owner. The "/" that has to
+    # follow keeps a longer variable name from matching.
+    users = (user_id, "$ISTOTA_USER_ID", "${ISTOTA_USER_ID}")
+    user_pattern = "|".join(re.escape(user) for user in users)
+    folder = re.escape(f"/{bot_dir}/scripts/")
+    return _matched_script_paths(
+        text, f"(?:{root_pattern})?/Users/(?:{user_pattern}){folder}",
+    )
 
 
 def find_bare_mentions(text: str, existing: set[str]) -> list[str]:

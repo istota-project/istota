@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The Calendar block of a briefing reads Istota's own calendar too.** An appointment made in chat was missing from it, and without a connected calendar the block never appeared. It now shows both, an event that was also mailed to you once, and if one of them cannot be read it shows the other and marks the block. Calendars added by address and invitations from others are still left out, and group and shared briefings read no more than before.
 - **The bot declines cookie banners that are in its way.** When a banner blocks a screenshot or a click, it now presses reject or "necessary only" once. It never accepts, subscribes or signs in to get past one, and tells you when a site gives no free way to say no.
 - **Caching is on for OpenRouter.** Claude models there, and some Qwen models, cache only what a request marks, and Istota sent marks only with `prompt_caching = true`, so every step of a task paid for the whole prompt. **Upgrade note:** an existing install without the key changes too. On those models a cache write costs 1.25 times the input price and a read about a tenth of it; `prompt_caching = false` under `[providers.openrouter]` turns the marks off.
 - **A new install on OpenRouter starts on a cheaper model.** Setup suggests `deepseek/deepseek-v4.1-flash-1214` instead of Claude Sonnet. A server of your own gets no suggestion, where the terminal used to offer a Claude model. An existing install keeps its model.
@@ -36,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Files shows which job runs a script when its path uses `$ISTOTA_USER_ID`.** The Scripts list found only paths with the user name written out, so a script run by the documented command was listed as "Not used by any job". It now finds both, for jobs and health checks.
 - **People added to a room no longer see the steps of its earlier private answers.** In a room that had been yours alone, web chat showed a new member which tools and files the bot used for recent answers, and the text in between. They now see your messages and the final answers from that time, and you still see everything. An admin who is in the room is treated like any other member there.
 
 - **A link to a file the bot made opens however the bot wrote its path.** Now and then the bot gave the file's full path on the server, and web chat showed your own file as "file unavailable: outside your workspace". Such a link now opens, and on WhatsApp such a picture is sent. Who may open a file is unchanged, and an answer already marked unavailable stays so.
