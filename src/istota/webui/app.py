@@ -3241,6 +3241,9 @@ def _get_location_config(username: str) -> tuple[str, str, str] | None:
     ``{workspace}/location/data/location.db`` rather than the framework
     ``istota.db``. Callers that also need the framework-side geocode
     cache open a second connection to ``_config.db_path``.
+
+    Reads two databases, and creates or migrates ``location.db`` when it is
+    behind, so an async handler calls it in a thread.
     """
     if not _config or not _config.location.enabled:
         return None
@@ -22388,7 +22391,7 @@ async def api_location_history_delete(request: Request, user: dict = Depends(_re
 
 @api_router.get("/location/current")
 async def api_location_current(user: dict = Depends(_require_api_auth)):
-    loc = _get_location_config(user["username"])
+    loc = await asyncio.to_thread(_get_location_config, user["username"])
     if not loc:
         return JSONResponse({"error": "location not available"}, status_code=404)
     db_path, _user_id, _ = loc
@@ -22404,7 +22407,7 @@ async def api_location_pings(
     limit: int = Query(default=5000, le=50000),
     tz: str = Query(default=""),
 ):
-    loc = _get_location_config(user["username"])
+    loc = await asyncio.to_thread(_get_location_config, user["username"])
     if not loc:
         return JSONResponse({"error": "location not available"}, status_code=404)
     db_path, _user_id, tz_name = loc
@@ -22421,7 +22424,7 @@ async def api_location_day_summary(
     date: str = Query(default=""),
     tz: str = Query(default=""),
 ):
-    loc = _get_location_config(user["username"])
+    loc = await asyncio.to_thread(_get_location_config, user["username"])
     if not loc:
         return JSONResponse({"error": "location not available"}, status_code=404)
     db_path, _user_id, tz_name = loc
@@ -22456,7 +22459,7 @@ async def api_location_places(
         return JSONResponse({"error": "within_km needs near or lat/lon"}, status_code=400)
     within_m = within_km * 1000 if within_km is not None else None
 
-    loc = _get_location_config(user["username"])
+    loc = await asyncio.to_thread(_get_location_config, user["username"])
     if not loc:
         return JSONResponse({"error": "location not available"}, status_code=404)
     db_path, _user_id, _ = loc
@@ -22467,7 +22470,7 @@ async def api_location_places(
 
 @api_router.post("/location/places")
 async def api_location_create_place(request: Request, user: dict = Depends(_require_api_auth), _csrf: None = Depends(_verify_origin)):
-    loc = _get_location_config(user["username"])
+    loc = await asyncio.to_thread(_get_location_config, user["username"])
     if not loc:
         return JSONResponse({"error": "location not available"}, status_code=404)
     db_path, _user_id, _ = loc
@@ -22484,7 +22487,7 @@ async def api_location_create_place(request: Request, user: dict = Depends(_requ
 
 @api_router.put("/location/places/{place_id}")
 async def api_location_update_place(place_id: int, request: Request, user: dict = Depends(_require_api_auth), _csrf: None = Depends(_verify_origin)):
-    loc = _get_location_config(user["username"])
+    loc = await asyncio.to_thread(_get_location_config, user["username"])
     if not loc:
         return JSONResponse({"error": "location not available"}, status_code=404)
     db_path, _user_id, _ = loc
@@ -22497,7 +22500,7 @@ async def api_location_update_place(place_id: int, request: Request, user: dict 
 
 @api_router.delete("/location/places/{place_id}")
 async def api_location_delete_place(place_id: int, request: Request, user: dict = Depends(_require_api_auth), _csrf: None = Depends(_verify_origin)):
-    loc = _get_location_config(user["username"])
+    loc = await asyncio.to_thread(_get_location_config, user["username"])
     if not loc:
         return JSONResponse({"error": "location not available"}, status_code=404)
     db_path, _user_id, _ = loc
@@ -22509,7 +22512,7 @@ async def api_location_delete_place(place_id: int, request: Request, user: dict 
 
 @api_router.get("/location/places/{place_id}/stats")
 async def api_location_place_stats(place_id: int, user: dict = Depends(_require_api_auth)):
-    loc = _get_location_config(user["username"])
+    loc = await asyncio.to_thread(_get_location_config, user["username"])
     if not loc:
         return JSONResponse({"error": "location not available"}, status_code=404)
     db_path, _user_id, _ = loc
@@ -22524,7 +22527,7 @@ async def api_location_discover_places(
     user: dict = Depends(_require_api_auth),
     min_pings: int = Query(default=10, ge=3, le=1000),
 ):
-    loc = _get_location_config(user["username"])
+    loc = await asyncio.to_thread(_get_location_config, user["username"])
     if not loc:
         return JSONResponse({"error": "location not available"}, status_code=404)
     db_path, _user_id, _ = loc
@@ -22533,7 +22536,7 @@ async def api_location_discover_places(
 
 @api_router.get("/location/dismissed-clusters")
 async def api_location_list_dismissed(user: dict = Depends(_require_api_auth)):
-    loc = _get_location_config(user["username"])
+    loc = await asyncio.to_thread(_get_location_config, user["username"])
     if not loc:
         return JSONResponse({"error": "location not available"}, status_code=404)
     db_path, _user_id, _ = loc
@@ -22546,7 +22549,7 @@ async def api_location_dismiss_cluster(
     user: dict = Depends(_require_api_auth),
     _csrf: None = Depends(_verify_origin),
 ):
-    loc = _get_location_config(user["username"])
+    loc = await asyncio.to_thread(_get_location_config, user["username"])
     if not loc:
         return JSONResponse({"error": "location not available"}, status_code=404)
     db_path, _user_id, _ = loc
@@ -22569,7 +22572,7 @@ async def api_location_restore_dismissed(
     user: dict = Depends(_require_api_auth),
     _csrf: None = Depends(_verify_origin),
 ):
-    loc = _get_location_config(user["username"])
+    loc = await asyncio.to_thread(_get_location_config, user["username"])
     if not loc:
         return JSONResponse({"error": "location not available"}, status_code=404)
     db_path, _user_id, _ = loc

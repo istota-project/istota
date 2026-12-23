@@ -37,6 +37,8 @@ from istota.location.models import (
 logger = logging.getLogger(__name__)
 
 
+# Raise this with every schema change: a database already at it skips the
+# schema pass, SCHEMA_SQL included.
 SCHEMA_VERSION = 6
 
 
@@ -127,6 +129,9 @@ CREATE TABLE IF NOT EXISTS schema_meta (
 def init_db(path: Path) -> None:
     """Create or open ``location.db``, ensure schema, set WAL mode once.
 
+    A database already at ``SCHEMA_VERSION`` is only read, so a caller that
+    wants to read never waits for a writer.
+
     Idempotent and concurrency-safe: serialised across threads /
     processes via an ``fcntl.flock`` on a sidecar lockfile, so concurrent
     callers don't race on the WAL pragma or the schema_only_at sentinel.
@@ -138,6 +143,8 @@ def init_db(path: Path) -> None:
     import fcntl
 
     path = Path(path)
+    if sqlite_util.schema_is_current(path, SCHEMA_VERSION):
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_suffix(path.suffix + ".init.lock")
 
