@@ -103,3 +103,4 @@ From here:
 - [How to build a briefing](../how-to/automate/build-a-briefing.md), with calendar, mail and websites
 - [How to follow feeds](../how-to/records/follow-feeds.md)
 - [Track a month of spending](track-spending.md)
+- [Have Istota write a script that collects data](script-that-collects.md), the first of three longer lessons that end in a start page for your day

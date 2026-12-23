@@ -20,6 +20,16 @@ const sidebars: SidebarsConfig = {
         'tutorials/first-conversation',
         'tutorials/first-briefing',
         'tutorials/track-spending',
+        {
+          type: 'category',
+          label: 'Going further',
+          collapsed: false,
+          items: [
+            'tutorials/script-that-collects',
+            'tutorials/first-assignment',
+            'tutorials/daily-dashboard',
+          ],
+        },
       ],
     },
     {

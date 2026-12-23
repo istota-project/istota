@@ -3098,6 +3098,30 @@
     "used-by"
   ],
   "/tutorials/": [],
+  "/tutorials/daily-dashboard/": [
+    "put-something-in-each-place",
+    "follow-the-earthquakes",
+    "write-a-prompt-job-that-gathers-the-rest",
+    "create-the-page",
+    "add-the-two-notes-that-jobs-write",
+    "add-your-tasks",
+    "add-the-world-outside",
+    "have-the-first-page-made",
+    "answer-it",
+    "set-it-for-every-morning",
+    "what-you-have-now"
+  ],
+  "/tutorials/first-assignment/": [
+    "agree-on-a-charter",
+    "approve-it",
+    "watch-the-first-wake",
+    "let-it-read-one-website",
+    "change-its-direction",
+    "watch-it-work",
+    "read-what-it-made",
+    "finish-it",
+    "what-you-have-now"
+  ],
   "/tutorials/first-briefing/": [
     "follow-a-feed",
     "make-a-file-for-the-second-block",
@@ -3116,6 +3140,15 @@
     "ask-for-a-reminder",
     "look-at-the-reminder-while-it-waits",
     "receive-it",
+    "what-you-have-now"
+  ],
+  "/tutorials/script-that-collects/": [
+    "ask-for-the-script",
+    "make-it-a-job",
+    "run-it-and-be-refused",
+    "let-it-reach-one-host",
+    "look-at-what-it-made",
+    "run-it-a-second-time",
     "what-you-have-now"
   ],
   "/tutorials/track-spending/": [
