@@ -86,7 +86,7 @@ def cmd_search(args) -> dict:
     results = search(conn, user_id, args.query, limit=args.limit, source_types=source_types,
                      include_user_ids=include_user_ids, since=since, topics=topics, entities=entities)
     results = db.drop_unshown_turns(
-        conn, os.environ.get("ISTOTA_CONVERSATION_TOKEN", ""), results,
+        conn, os.environ.get("ISTOTA_CONVERSATION_TOKEN", ""), results, viewer=user_id,
     )
     conn.close()
 
