@@ -78,7 +78,8 @@ def _reminder(reminder):
         body = (f"{reminder.entry_count} uninvoiced work {noun} will be billed, "
                 f"{_money(reminder.total, reminder.currency)}.")
     else:
-        body = "There is no uninvoiced work for this client yet, so nothing will be billed."
+        body = ("There is no uninvoiced work for this client yet. "
+                "Unless some is logged by then, nothing will be billed.")
     return (
         f"reminder:{_slug(reminder.client_key, limit=64)}:{on}",
         f"Invoice for {reminder.client_name} generates on {on}",

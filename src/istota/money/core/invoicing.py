@@ -1241,12 +1241,8 @@ def check_scheduled_invoices(
     """Return client keys that are due for scheduled invoice generation.
 
     Checks each client with ``schedule = "monthly"``.  A client is due when
-    ``today >= schedule_day`` (clamped to the last day of the month) and no
-    generation has been recorded for the current month in the database. When
-    ``data_dir`` is available, an invoice issued this month, voided or not, is
-    also sufficient;
-    that keeps the scheduler safe if recording the schedule state failed after
-    the invoice itself became durable.
+    ``today >= schedule_day`` (clamped to the last day of the month) and the
+    month is not settled yet (:func:`month_settled`).
     """
     if today is None:
         today = date.today()
@@ -1257,7 +1253,7 @@ def check_scheduled_invoices(
             continue
         if today < scheduled_generation_day(today.year, today.month, client_cfg.schedule_day):
             continue
-        if generated_this_month(db_conn, client_key, today, data_dir):
+        if month_settled(db_conn, client_key, client_cfg, today, data_dir):
             continue
         due.append(client_key)
 
@@ -1271,31 +1267,62 @@ def scheduled_generation_day(year: int, month: int, schedule_day: int) -> date:
     return date(year, month, min(schedule_day, calendar.monthrange(year, month)[1]))
 
 
-def generated_this_month(db_conn, client_key: str, today: date,
-                         data_dir: Path | None = None) -> bool:
-    """Whether the scheduler counts this client as invoiced for ``today``'s month.
+def month_settled(db_conn, client_key: str, client_config: ClientConfig, today: date,
+                  data_dir: Path | None = None) -> bool:
+    """Whether the scheduler is done with this client for ``today``'s month.
 
-    A recorded generation counts, and with ``data_dir`` so does any invoice
+    A recorded generation settles it, and with ``data_dir`` so does any invoice
     issued this month, by hand or by a run whose schedule state was not
     recorded. A voided one counts too: the work it released waits for a
-    replacement made by hand or next month's run (ISSUE-1405). The scheduler
-    and the reminders both ask this.
+    replacement made by hand or next month's run (ISSUE-1405).
+
+    So does a run that found nothing to bill (:func:`settle_empty_month`), if it
+    was on or after the schedule day as it is set now: a day moved to a later
+    one is still to come, since nothing was invoiced (ISSUE-1419).
+
+    The scheduler and the reminders both ask this.
     """
     from istota.money.db import get_invoice_schedule_state
 
+    def this_month(day: date) -> bool:
+        return (day.year, day.month) == (today.year, today.month)
+
     state = get_invoice_schedule_state(db_conn, client_key)
     if state and state.last_generation_at:
-        last_gen = date.fromisoformat(state.last_generation_at[:10])
-        if (last_gen.year, last_gen.month) == (today.year, today.month):
+        if this_month(date.fromisoformat(state.last_generation_at[:10])):
+            return True
+    if state and state.last_empty_on:
+        looked = date.fromisoformat(state.last_empty_on)
+        due_on = scheduled_generation_day(today.year, today.month, client_config.schedule_day)
+        if this_month(looked) and looked >= due_on:
             return True
     if data_dir is None:
         return False
     from istota.money.work import list_invoices
 
-    return any(
-        (invoice.issue_date.year, invoice.issue_date.month) == (today.year, today.month)
-        for invoice in list_invoices(data_dir, client=client_key)
-    )
+    return any(this_month(invoice.issue_date)
+               for invoice in list_invoices(data_dir, client=client_key))
+
+
+def settle_empty_month(data_dir: Path, client_key: str, today: date) -> bool:
+    """Close the month for a due client whose scheduled run had nothing to bill.
+
+    False, with nothing recorded, when the client has unbilled work after all:
+    logged while the run looked, or work generation cannot bill (a service that
+    is not configured), which the user has to correct first. A free-amount line
+    released by a void (``_manual``) does not count: no run ever bills one, and
+    its replacement is made by hand.
+    """
+    from istota.money.db import set_invoice_schedule_empty
+    from istota.money.work import get_uninvoiced_entries, write_transaction
+
+    with write_transaction(data_dir) as conn:
+        unbilled = get_uninvoiced_entries(data_dir, client=client_key, conn=conn)
+        if any(entry.service != "_manual" for entry in unbilled):
+            return False
+        set_invoice_schedule_empty(conn, client_key, today)
+    logger.info("invoice_schedule_nothing_to_bill client=%s day=%s", client_key, today)
+    return True
 
 
 def update_invoice_number(config_path: Path, new_number: int) -> None:
