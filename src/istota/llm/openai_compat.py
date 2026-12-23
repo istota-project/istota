@@ -25,6 +25,7 @@ from .provider import (
     ThinkingDelta,
     ToolCallDelta,
 )
+from .providers import takes_cache_marks
 from .tool_json_schema import tool_parameters
 from .types import (
     PROMPT_CACHE_TTLS,
@@ -348,6 +349,7 @@ class OpenAICompatibleProvider:
         timeout: float = 300.0,
         extra_headers: dict[str, str] | None = None,
         prompt_caching: bool = False,
+        cache_mark_models: tuple[str, ...] = (),
         reasoning_replay: str = "auto",
         prompt_cache_key: bool = False,
         prompt_cache_ttl: str = "5m",
@@ -368,6 +370,7 @@ class OpenAICompatibleProvider:
         # Opt-in: add Anthropic/OpenRouter cache_control breakpoints. Off by
         # default so a plain-OpenAI / local endpoint never sees the extension.
         self._prompt_caching = prompt_caching
+        self._cache_mark_models = tuple(cache_mark_models)
         if reasoning_replay not in REASONING_REPLAY_MODES:
             logger.warning(
                 "reasoning_replay=%r is not one of %s; using 'auto'",
@@ -445,6 +448,11 @@ class OpenAICompatibleProvider:
         configured.
         """
         return self._prompt_caching
+
+    def prompt_caching_for(self, model: str) -> bool:
+        """Whether a request for ``model`` carries the breakpoints: caching on,
+        and the model among the ones the provider's kind marks."""
+        return self._prompt_caching and takes_cache_marks(model, self._cache_mark_models)
 
     @property
     def wire_api(self) -> str:
@@ -568,7 +576,7 @@ class OpenAICompatibleProvider:
         strict = bool(tools) and strict_tools_enabled(strict_mode, model)
         tools_wire = [self._tool_to_wire(t, strict) for t in tools] if tools else None
 
-        caching = self._prompt_caching if prompt_caching is None else prompt_caching
+        caching = self.prompt_caching_for(model) if prompt_caching is None else prompt_caching
         if caching:
             self._apply_cache_breakpoints(wire, tools_wire, self._prompt_cache_ttl)
 

@@ -20,6 +20,8 @@ import {
   type SetupCheckResult,
   type SetupDraft,
   type SetupDraftValue,
+  type SetupModelDefaults,
+  type SetupModelInfo,
   type SetupSenderCheck,
 } from '$lib/api';
 
@@ -27,6 +29,7 @@ export const SETUP_STEPS = [
   { id: 'welcome', title: 'Welcome' },
   { id: 'account', title: 'Your account' },
   { id: 'model', title: 'AI service' },
+  { id: 'models', title: 'Models' },
   { id: 'address', title: 'Web address' },
   { id: 'nextcloud', title: 'Nextcloud' },
   { id: 'connections', title: 'Email and calendar' },
@@ -79,6 +82,63 @@ export function neighbourStep(
 }
 
 export const DEFAULT_BOT_NAME = 'Istota';
+
+/** How the install pays for its models. `own` is a server of the operator's,
+ *  which only the terminal setup offers and a re-run keeps. */
+export type SetupService = 'anthropic' | 'openrouter' | 'subscription' | 'own';
+
+export function setupService(draft: SetupDraftStore, models?: SetupModelDefaults): SetupService {
+  if (draft.text('brain_kind') === 'claude_code') return 'subscription';
+  const url = draft.text('native_base_url');
+  if (!url || !models || url === models.anthropic.base_url) return 'anthropic';
+  return url === models.openrouter.base_url ? 'openrouter' : 'own';
+}
+
+/**
+ * The tiers that can have a model of their own, with what uses each. The
+ * terminal's wording of the same is `MODEL_TIERS` in `setup_wizard.py`.
+ */
+export const MODEL_TIERS = [
+  {
+    field: 'native_model_fast',
+    title: 'Fast',
+    use: 'Small decisions, such as whether a message in a group is for Istota.',
+  },
+  {
+    field: 'native_model_general',
+    title: 'General',
+    use: 'Background work: remembering the day, shared briefings and reading documents.',
+  },
+  {
+    field: 'native_model_smart',
+    title: 'Smart',
+    use: 'Only where a room or a scheduled job asks for it.',
+  },
+] as const;
+
+/** The id in a tier's model, which can end in an effort such as `:high`. The
+ *  main model cannot: it is sent as written. */
+export function tierModelId(model: string): string {
+  return model.trim().replace(/:(low|medium|high|xhigh|max)$/i, '');
+}
+
+/** A model's entry in its service's list. */
+export function listedModel(list: SetupModelInfo[], id: string): SetupModelInfo | undefined {
+  return list.find((m) => m.id === id);
+}
+
+const PRICE = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 3,
+});
+
+/** `$0.019 in, $0.13 out per million tokens`, or `''` with no price stated. */
+export function modelPrice(model: SetupModelInfo | undefined): string {
+  if (!model || model.input_price === null || model.output_price === null) return '';
+  return `${PRICE.format(model.input_price)} in, ${PRICE.format(model.output_price)} out per million tokens`;
+}
 
 /**
  * What setup will write for mail from the user's own address, given the

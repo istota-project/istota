@@ -56,6 +56,16 @@ OPENROUTER_APP_TITLE = "Istota"
 OPENAI_REASONING_PREFIXES = ("o1", "o3", "o4", "gpt-5")
 _OPENAI_HOST = "api.openai.com"
 
+#: The OpenRouter models that cache only a prefix marked with `cache_control`
+#: (https://openrouter.ai/docs/guides/best-practices/prompt-caching). The rest
+#: cache by themselves, and a mark on a Gemini model turns a free write into a
+#: paid one. An entry ending in `/` is a vendor; any other is one model.
+OPENROUTER_CACHE_MARK_MODELS = (
+    "anthropic/", "~anthropic/",
+    "qwen/qwen3-max", "qwen/qwen-plus", "qwen/qwen3.6-plus",
+    "qwen/qwen3-coder-plus", "qwen/qwen3-coder-flash",
+)
+
 
 def implied_provider_id(base_url: str) -> str:
     """The provider a legacy `[brain.native] base_url` meant: `anthropic` and
@@ -151,11 +161,25 @@ def reveal_inference_key(key: object) -> str:
 # --- compat -------------------------------------------------------------------
 
 
+def takes_cache_marks(model: str, cache_mark_models: tuple[str, ...]) -> bool:
+    """Whether `model` is among `cache_mark_models`; an empty tuple is every model."""
+    if not cache_mark_models:
+        return True
+    # A `:floor` or `:nitro` suffix picks the host, not the model.
+    name = (model or "").lower().split(":", 1)[0]
+    for entry in cache_mark_models:
+        if name.startswith(entry) if entry.endswith("/") else name == entry:
+            return True
+    return False
+
+
 @dataclass(frozen=True)
 class ProviderCompat:
     """What an endpoint accepts, resolved from the kind plus explicit settings."""
 
     prompt_caching: bool = False
+    # The models `prompt_caching` marks; empty means every model.
+    cache_mark_models: tuple[str, ...] = ()
     prompt_cache_key: bool = False
     prompt_cache_ttl: str = "5m"
     strict_tool_schemas: str = "auto"
@@ -169,6 +193,9 @@ class ProviderCompat:
     # Whether `reasoning_effort` goes on the wire at all.
     reasoning_effort: bool = True
 
+    def marks_cache_points(self, model: str) -> bool:
+        return self.prompt_caching and takes_cache_marks(model, self.cache_mark_models)
+
     def uses_max_completion_tokens(self, model: str) -> bool:
         return (model or "").lower().startswith(self.max_completion_tokens_models) if self.max_completion_tokens_models else False
 
@@ -178,6 +205,7 @@ class ProviderCompat:
 KIND_DEFAULTS: dict[str, ProviderCompat] = {
     "anthropic": ProviderCompat(prompt_caching=True),
     "openrouter": ProviderCompat(
+        prompt_caching=True, cache_mark_models=OPENROUTER_CACHE_MARK_MODELS,
         prompt_cache_key=True, cost_accounting=True, attribution_headers=True,
     ),
     "openai_compat": ProviderCompat(),
@@ -224,6 +252,8 @@ def resolve_compat(kind: str, base_url: str, settings: Mapping[str, object]) -> 
         value = settings.get(name)
         if value is not None:
             changes[name] = value
+    if "prompt_caching" in changes:
+        changes["cache_mark_models"] = ()
     mct = settings.get("max_completion_tokens")
     if mct is not None:
         changes["max_completion_tokens_models"] = ("",) if mct else ()

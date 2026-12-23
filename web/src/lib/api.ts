@@ -7915,10 +7915,21 @@ export function validateSetupStep(step: string): Promise<SetupValidation> {
   return setupFetch('/validate', 'POST', { step });
 }
 
-/** OpenRouter's model ids, for suggestions only; `[]` when there are none. */
-export async function getSetupModels(): Promise<string[]> {
-  const { models } = await setupFetch<{ models: string[] }>('/models');
-  return Array.isArray(models) ? models.filter((m) => typeof m === 'string') : [];
+/** A model a service lists, with its price in dollars per million tokens;
+ *  `null` where the service states none. */
+export interface SetupModelInfo {
+  id: string;
+  input_price: number | null;
+  output_price: number | null;
+}
+
+/** A service's own model list, for suggestions and prices only; `[]` when
+ *  there is none. */
+export async function getSetupModels(
+  provider: 'anthropic' | 'openrouter',
+): Promise<SetupModelInfo[]> {
+  const { models } = await setupFetch<{ models: SetupModelInfo[] }>(`/models?provider=${provider}`);
+  return Array.isArray(models) ? models.filter((m) => typeof m?.id === 'string') : [];
 }
 
 /** A live test of what the saved draft would write; it takes no body. */

@@ -14,12 +14,15 @@ The screens, in order:
 |---|---|
 | Welcome | The assistant's name (Istota by default), your name, your email, your time zone, and a username, suggested from your email. |
 | Your account | The password you sign in with, twice. A re-run leaves this screen out. |
-| AI service | One of: an Anthropic API key, an OpenRouter API key, or a Claude subscription's token from `claude setup-token`. Under more options: the model, and an optional key used only to list Anthropic's models. |
+| AI service | One of: an Anthropic API key, an OpenRouter API key, or a Claude subscription's token from `claude setup-token`. Under more options: an optional key used only to list Anthropic's models. |
+| Models | The main model, and a model for each of `fast`, `general` and `smart`, which use the main model unless you name another. Each shows the price the service lists, where it lists one. With a Claude subscription there is nothing to choose. |
 | Web address | How people reach Istota: only on this computer, at your own web address, or behind a proxy you run. The last asks for the proxy's address, one private address and a port to listen on, and the certificate between the proxy and Istota. |
 | Nextcloud | Keep files on this server, or use your Nextcloud. With a Nextcloud: its address, the bot's username and app password, your own Nextcloud username, whether to chat in Talk, and whether the workspace is in the bot's Nextcloud files or on the server. On a Mac, the workspace is the Mac folder. |
 | Email and calendar | Optional. For email: the bot's address, password and incoming mail server, and optionally the server's authserv-id, the outgoing server and the sending address. For a calendar, when there is no Nextcloud: a CalDAV address, username and password. |
 | Features | Which of Money, Health, Feeds and Briefings are on, and whether the bot can browse the web. All are on to begin with. |
 | Review | Every answer. Passwords and keys are shown only as set or not set. |
+
+The main model starts as `deepseek/deepseek-v4.1-flash-1214` with OpenRouter, and as the newest Claude Sonnet with an Anthropic key. The service can change its prices, and the setup goes on without them when it cannot fetch them. [Models](models.md) says what uses which.
 
 A Test button checks an API key, the web address, Nextcloud, email and the calendar before anything is saved. A Claude token cannot be tested there; it is first used after setup.
 
@@ -49,7 +52,9 @@ The questions, in order. Each has a flag, so that `--yes` can run without a term
 | Use Talk | `--no-talk` | with Nextcloud |
 | OAuth2 client id and secret for signing in with Nextcloud | `--oauth-client-id` | with Nextcloud |
 | Model backend: `claude_code` or `native` | `--brain` | always |
-| Provider: `anthropic`, `openrouter`, or an id and base URL of your own; model id; API key | `--native-provider`, `--native-provider-kind`, `--native-base-url`, `--native-model` | `native` |
+| Provider: `anthropic`, `openrouter`, or an id and base URL of your own; API key | `--native-provider`, `--native-provider-kind`, `--native-base-url` | `native` |
+| Main model. A provider of your own has no default, so it must be named | `--native-model` | `native` |
+| One model for everything, or a model for each of `fast`, `general` and `smart` | `--native-model-fast`, `--native-model-general`, `--native-model-smart` | `native` |
 | Claude Code token, or an Anthropic API key | none | `claude_code` |
 | Key used only to list Anthropic's models | `--anthropic-model-listing-key-file` | always |
 | Email: IMAP and SMTP hosts, IMAP user and password, the bot's address, authserv-id | `--email`, `--imap-host`, `--imap-user`, `--smtp-host`, `--bot-email`, `--authserv-id` | always |

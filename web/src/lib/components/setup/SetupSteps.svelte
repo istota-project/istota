@@ -21,7 +21,7 @@
 
 <!--
   Numbered dots joined by a line, with the current step's name under them.
-  Below 640px eight dots no longer fit beside their labels, so the row gives
+  Below 640px the dots no longer fit beside their labels, so the row gives
   way to one line of text saying the same thing.
 -->
 <nav class="setup-steps" aria-label="Setup progress">
