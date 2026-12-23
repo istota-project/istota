@@ -35,9 +35,9 @@ All 20 fingerprinting tests pass. `isBot: false`.
 
 Previously flagged 7 navigator properties as spoofed via property descriptor detection. All resolved by removing JS overrides in favor of native Chrome values.
 
-### bot.sannysoft.com — All PASS
+### bot.sannysoft.com — one failure
 
-Basic detection tests all passing.
+Everything passes except the WebGL renderer, which names SwiftShader. That is a decision: see [Software renderer](#software-renderer-staying-on-swiftshader).
 
 ## Working Configuration
 
@@ -112,6 +112,32 @@ Measured on 158.0.8127.107 with the extension and without it, two runs each on f
 Do not bring the script back to hide SwiftShader, which Sannysoft marks as failed, without measuring it. Its overrides are visible: `screen` and the image getters are plainly not native, a worker's patched `getParameter` shows its source, and `naturalWidth` on a broken image recursed until it threw.
 
 Nothing dismisses cookie banners now. Nothing did before the removal either.
+
+## Software renderer: staying on SwiftShader
+
+Decided 2026-12-23 (#1417). The container has no GPU, so Chrome draws in software, and pages can read which renderer it uses. SwiftShader's name fails Sannysoft's renderer check. Mesa's `llvmpipe`, already in the image, passes it. We keep SwiftShader because Mesa got through no captcha that SwiftShader did not, and it uses more CPU on ordinary pages.
+
+Tested on Chrome 158.0.8127.107 (amd64) on the deployment's network, in temporary containers. Each Cloudflare run and each round of sites had a fresh profile, and every run read the renderer back.
+
+| Test | SwiftShader | Mesa |
+|---|---|---|
+| Cloudflare interstitial, after a press | 5 of 5 | 5 of 5 |
+| Turnstile demo | token, 2 of 2 | token, 2 of 2 |
+| reCAPTCHA v3 demo score | 0.9 twice | 0.9 twice |
+| `test_bot_detection.py` | 21/21 twice | 21/21 twice |
+| `test_nytimes.py` | 7/7 twice | 7/7 twice |
+| deviceandbrowserinfo | human | human |
+| Sannysoft | renderer fails | all pass |
+| CreepJS "like headless" (lower is better) | 50% | 44% |
+| CPU per Cloudflare run | 11.9 s | 17.9 s |
+| CPU, news, shop and map pages | 5 to 20 s | 7 to 25 s |
+| WebGL aquarium demo | 12 fps, 194 s CPU | 32 fps, 80 s CPU |
+
+Mesa took about 10 to 50% more CPU on ordinary pages, with no clear difference in load time. It was much faster on heavy 3D. Everything except Sannysoft already passed on SwiftShader, so this test could show harm but had little room to show a benefit.
+
+**When to look again:** if Cloudflare stops clearing 158, or the pin has to move. Chrome 159 on Mesa was not tested. To try Mesa, replace `--use-gl=swiftshader` and `--enable-unsafe-swiftshader` in `chrome.py` with `--use-gl=angle --use-angle=gl --ignore-gpu-blocklist`. Whether all three are needed was not tested.
+
+**Also ruled out:** having Mesa report a real GPU's name (`force_gl_renderer` in `drirc`). It passes Sannysoft, but a site can check the name against other details, such as the OpenGL version. Passing a real GPU through to the virtual machine is not viable for this deployment.
 
 ## Container Configuration
 
