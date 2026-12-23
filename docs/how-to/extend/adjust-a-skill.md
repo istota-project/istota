@@ -4,7 +4,7 @@ sidebar_label: Adjust a skill
 
 # How to adjust a skill
 
-This guide shows you how to add your own rules to one of the bot's skills, such as how you name notes or which calendar to use. They apply to you only. To write a skill of your own, see [how to write a plugin](write-a-plugin.md).
+This guide shows you how to add your own rules to one of the bot's skills, such as how you name notes or which calendar to use. They apply to you only. For a custom skill, see [how to write a skill without code](write-a-skill-without-code.md), or [how to write a plugin](write-a-plugin.md) if it needs a program.
 
 ## Decide where the rule goes
 

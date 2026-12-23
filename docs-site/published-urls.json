@@ -1669,7 +1669,9 @@
     "end-it",
     "related"
   ],
-  "/how-to/extend/": [],
+  "/how-to/extend/": [
+    "related"
+  ],
   "/how-to/extend/adjust-a-skill/": [
     "decide-where-the-rule-goes",
     "add-the-rule",
@@ -1715,6 +1717,15 @@
     "write-the-program",
     "try-it",
     "build-the-wheel",
+    "check-that-it-worked",
+    "related",
+    "call-a-service"
+  ],
+  "/how-to/extend/write-a-skill-without-code/": [
+    "write-the-three-files",
+    "try-it",
+    "build-the-wheel",
+    "install-it-on-the-server",
     "check-that-it-worked",
     "related"
   ],

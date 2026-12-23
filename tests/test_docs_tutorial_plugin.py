@@ -2,7 +2,9 @@
 
 The files are read out of `docs/tutorials/first-plugin.md`, laid out as an
 installed wheel would be, and taken through the loader, the tree check and the
-program. The skeleton in the how-to guide goes through the same.
+program. The skeleton in the how-to guide goes through the same, and so does the
+text-only plugin of the guide beside it. The guide's command that calls a
+service is run against a server in the test.
 """
 
 from __future__ import annotations
@@ -15,7 +17,9 @@ import re
 import subprocess
 import sys
 import textwrap
+import threading
 import tomllib
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -24,11 +28,12 @@ from istota import cli, doctor
 from istota.config import load_config
 from istota.lib import skill_module
 from istota.llm.providers import provider_key_variable
-from istota.skills._loader import _reset_plugin_cache, discover_plugin_skills
+from istota.skills._loader import _reset_plugin_cache, discover_plugin_skills, load_skills
 
 ROOT = Path(__file__).resolve().parent.parent
 LESSON = ROOT / "docs" / "tutorials" / "first-plugin.md"
 GUIDE = ROOT / "docs" / "how-to" / "extend" / "write-a-plugin.md"
+TEXT_GUIDE = ROOT / "docs" / "how-to" / "extend" / "write-a-skill-without-code.md"
 
 
 def lesson() -> str:
@@ -51,6 +56,15 @@ def files_of(page: Path) -> dict[str, str]:
         name = re.search(r"(?:Save this as|\bWrite) `([^`]+)`(?:, the same for every plugin)?:$", above)
         if name:
             named[name[1].rsplit("/", 1)[-1]] = body
+    if page == TEXT_GUIDE:
+        assert set(named) == {"pyproject.toml", "skill.md"}
+        [made] = [body for _, language, body in blocks(page.read_text(encoding="utf-8")) if "touch " in body]
+        project = tomllib.loads(named["pyproject.toml"])["project"]
+        folder = f"{project['name']}/{project['entry-points'][skill_module.PLUGIN_GROUP]['newsletter']}"
+        assert made == f"mkdir -p {folder}\ntouch {folder}/__init__.py\n"
+        assert f"Write `{project['name']}/pyproject.toml`:" in page.read_text(encoding="utf-8")
+        assert f"Write `{folder}/skill.md`:" in page.read_text(encoding="utf-8")
+        return {**named, "__init__.py": ""}
     assert set(named) == {"pyproject.toml", "skill.md", "__init__.py", "__main__.py"}
     return named
 
@@ -79,7 +93,7 @@ def install(page: Path, site: Path) -> importlib.metadata.PathDistribution:
     return importlib.metadata.PathDistribution(info)
 
 
-@pytest.fixture(params=[LESSON, GUIDE], ids=["lesson", "guide"])
+@pytest.fixture(params=[LESSON, GUIDE, TEXT_GUIDE], ids=["lesson", "guide", "text_guide"])
 def installed(request, tmp_path, monkeypatch):
     site = tmp_path / "site"
     dist = install(request.param, site)
@@ -95,9 +109,14 @@ def test_the_package_on_the_page_is_one_the_sync_and_the_loader_accept(installed
     plugins, problems = discover_plugin_skills(list(dist.entry_points))
     assert problems == []
     [meta] = plugins.values()
-    assert meta.cli
+    assert meta.cli == (page != TEXT_GUIDE)
     if page == LESSON:
         assert f"says `{doctor._plugin_line('wordcount', meta)}`" in lesson()
+    elif page == TEXT_GUIDE:
+        assert f"says `OK` and `{doctor._plugin_line('newsletter', meta)}`" in page.read_text(encoding="utf-8")
+        assert meta.description and not meta.env_specs
+        text = load_skills(site / "none", ["newsletter"], skill_index={"newsletter": meta})
+        assert "The newsletter goes to the members of the garden club" in text
     else:
         [secret] = meta.env_specs
         assert secret.sensitive
@@ -197,3 +216,75 @@ def test_the_checkout_is_installed_with_what_the_lesson_needs():
     assert "istota[email]" in extras[extra], "a config with a user imports the mail transport"
     wanted = tomllib.loads(files_of(LESSON)["pyproject.toml"])["project"]["requires-python"]
     assert wanted == f">={python}"
+
+
+@pytest.mark.parametrize("page", [GUIDE, TEXT_GUIDE], ids=["guide", "text_guide"])
+def test_the_doctor_commands_of_the_guides_have_a_config_to_read(page):
+    lines = [line.split()[3:] for _, language, body in blocks(page.read_text(encoding="utf-8"))
+             if language == "bash" for line in body.splitlines() if line.startswith("uv run istota ")]
+    assert len(lines) == 2
+    for line in lines:
+        args = cli.build_parser().parse_args(line)
+        assert args.command == "doctor" and (ROOT / args.config).is_file()
+
+
+class Service(BaseHTTPRequestHandler):
+    """Answers `/me` to the one good token, sent the way the guide sends it."""
+
+    def do_GET(self):
+        good = self.path == "/me" and self.headers["Authorization"] == "Bearer good-token"
+        body = b'{"name": "Alice"}' if good else b"{}"
+        self.send_response(200 if good else 401)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def service():
+    server = HTTPServer(("127.0.0.1", 0), Service)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def whoami(tmp_path, service):
+    """The guide's program with the additions of "Call a service", as a call by token."""
+    install(GUIDE, tmp_path / "site")
+    section = GUIDE.read_text(encoding="utf-8").split("\n## Call a service\n")[1].split("\n## ")[0]
+    [told] = [body for _, language, body in blocks(section) if language == "markdown"]
+    assert told.startswith("- `whoami`: ")
+    function, parser, commands = [body for _, language, body in blocks(section) if language == "python"]
+    program = tmp_path / "site" / "example_plugin" / "__init__.py"
+    source = program.read_text(encoding="utf-8")
+    [status] = [line for line in source.splitlines(True) if 'add_parser("status"' in line]
+    [old] = [line for line in source.splitlines(True) if line.startswith("COMMANDS = ")]
+    source = source.replace(status, status + textwrap.indent(parser, "    "))
+    source = source.replace(old, f"{function}\n\n{commands}")
+    assert function.count("https://api.example.com") == 1
+    program.write_text(source.replace("https://api.example.com", service), encoding="utf-8")
+
+    def call(token):
+        env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "PYTHONPATH": str(tmp_path / "site")}
+        if token:
+            env["PLUGIN_EXAMPLE_TOKEN"] = token
+        ran = subprocess.run([sys.executable, "-P", "-m", "example_plugin", "whoami"],
+                             cwd=tmp_path, env=env, capture_output=True, text=True)
+        return ran.returncode, json.loads(ran.stdout), ran.stdout + ran.stderr
+
+    return call
+
+
+def test_the_command_that_calls_a_service_answers_as_the_guide_says(whoami, service):
+    assert whoami("good-token")[:2] == (0, {"status": "ok", "name": "Alice"})
+    assert whoami(None)[:2] == (1, {"status": "error", "error": "no token: add one in Settings > Plugins"})
+    code, answer, printed = whoami("bad-token")
+    assert (code, answer["status"]) == (1, "error")
+    said = re.search(r"such as `(Client error .*)`\.$", GUIDE.read_text(encoding="utf-8"), re.M)[1]
+    assert answer["error"].startswith(said.replace("https://api.example.com", service))
+    assert "bad-token" not in printed

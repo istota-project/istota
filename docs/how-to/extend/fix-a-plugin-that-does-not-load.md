@@ -18,7 +18,7 @@ sudo istota doctor --only skills.plugins
 | `plugins status` ends with `not synced` | Run `sudo istota-stack plugins sync`. If it fails, [the sync refuses it](#the-sync-refuses-it) |
 | `skills.plugins.problems` fails | [Doctor gives a reason](#doctor-gives-a-reason) |
 | `skills.plugins.wheels` fails | [The wheel loads as no plugin](#the-wheel-loads-as-no-plugin) |
-| `skills.plugins.entry` warns | The package has no `__main__.py`, so its program cannot start. It needs [a new build](write-a-plugin.md#write-the-program) |
+| `skills.plugins.entry` warns | The package has no `__main__.py`, so its program cannot start. It needs [a new build](write-a-plugin.md#write-the-program), with that file, or without `cli: true` if the skill is only text |
 | All is well, but the bot does not use it | [It loads, but does not work](#it-loads-but-does-not-work) |
 
 ## The sync refuses it
