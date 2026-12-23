@@ -399,6 +399,14 @@ def _parsed_or_empty(text: str) -> dict:
         return {}
 
 
+def current_document(config_path: Path) -> dict:
+    """`config_path` as a document; empty when it is missing or does not parse."""
+    try:
+        return _parsed_or_empty(config_path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, UnicodeDecodeError):
+        return {}
+
+
 def _same_document(current_text: str, document: dict) -> bool:
     try:
         return tomllib.loads(current_text) == document

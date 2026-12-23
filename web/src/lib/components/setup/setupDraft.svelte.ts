@@ -20,6 +20,7 @@ import {
   type SetupCheckResult,
   type SetupDraft,
   type SetupDraftValue,
+  type SetupSenderCheck,
 } from '$lib/api';
 
 export const SETUP_STEPS = [
@@ -78,6 +79,20 @@ export function neighbourStep(
 }
 
 export const DEFAULT_BOT_NAME = 'Istota';
+
+/**
+ * What setup will write for mail from the user's own address, given the
+ * authserv-id field and, in a re-run, what the config has now. The rule is
+ * `next_sender_match`'s in `config.py`; this only words the page.
+ */
+export function senderCheckAnswer(
+  authservId: string,
+  current?: SetupSenderCheck,
+): SetupSenderCheck['match'] {
+  const id = authservId.trim();
+  if (!current || (id && id !== current.authserv_id)) return id ? 'verify' : 'gate';
+  return current.match === 'verify' && !id ? 'gate' : current.match;
+}
 
 /**
  * The Features screen's rows, by module name as `/state`'s

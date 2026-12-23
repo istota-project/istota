@@ -313,6 +313,7 @@ class TestAnImport:
         # Carried: the brain, mail, CalDAV and briefing settings, and the user.
         assert doc["brain"]["native"]["model"] == "qwen3"
         assert doc["email"]["imap_host"] == "imap.example.test"
+        assert "confirm_sender_match" not in doc["email"], "an existing install keeps what it does"
         assert doc["caldav"]["url"] == "https://dav.example.test/"
         assert doc["briefings"]["newsletter_max_links_per_source"] == 7
         assert doc["default_briefings"][0]["name"] == "morning"

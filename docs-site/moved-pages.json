@@ -64,7 +64,7 @@
   },
   {
     "from": "/getting-started/post-install",
-    "to": "/how-to/install/check-a-new-install",
+    "to": "/tutorials/first-conversation",
     "anchors": {
       "claude-authentication": "/how-to/install/check-a-new-install#if-claude-is-not-signed-in",
       "open-the-web-app": "/how-to/install/check-a-new-install#check-it",
@@ -72,7 +72,7 @@
       "test-execution": "/how-to/install/check-a-new-install#check-it",
       "service-management": "/how-to/install/check-a-new-install#if-the-stack-is-not-running",
       "user-workspace": "/reference/files/workspace#layout",
-      "what-to-try-next": "/how-to/install/check-a-new-install#next"
+      "what-to-try-next": "/tutorials/first-conversation"
     }
   },
   {

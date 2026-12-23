@@ -500,7 +500,9 @@ bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 # smtp_security = ""
 # Who checks that mail from a user's own address really is theirs: "off" (the
 # receiving MTA enforces DMARC), "verify" (trust a dmarc=pass stamped by
-# authserv_id, hold the rest) or "gate" (hold every such message).
+# authserv_id, hold the rest) or "gate" (hold every such message). "off" is
+# what a config without the key runs. Whatever turns email on (setup, apply,
+# Admin > Configuration) writes "verify" with an authserv_id, else "gate".
 # confirm_sender_match = "off"
 # Warn when mail routed on a user's own address arrives without a DMARC pass.
 # Monitoring only; it never holds mail.

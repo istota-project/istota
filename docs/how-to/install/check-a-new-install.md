@@ -70,7 +70,7 @@ If setup wrote a config for an API key or another provider, change the model set
 
 ## Next
 
-Istota has now made a folder for you in the [workspace](../../reference/files/workspace.md). From here you can:
+Istota has now made a folder for you in the [workspace](../../reference/files/workspace.md). If you are new to Istota, start with [your first conversation](../../tutorials/first-conversation.md), a lesson of about fifteen minutes. From here you can also:
 
 - Set up a [briefing](../automate/build-a-briefing.md) for a morning summary.
 - [Schedule a job](../automate/schedule-a-job.md).

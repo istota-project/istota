@@ -53,6 +53,6 @@ To open Istota at login, choose Open at Login in the menu-bar menu. Closing the 
 
 ## Related
 
+- [Your first conversation with Istota](../../tutorials/first-conversation.md)
 - [How to manage the Mac VM](../operate/manage-the-mac-vm.md)
 - [How to back up and restore a Mac install](../operate/back-up-and-restore-a-mac-install.md)
-- [About where Istota runs](../../explanation/deployment.md)

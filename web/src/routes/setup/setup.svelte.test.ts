@@ -1077,7 +1077,10 @@ describe('the Email and calendar screen', () => {
     expect(
       screen.getByText(/open the raw source of a message this mailbox received/),
     ).toBeInTheDocument();
+    expect(screen.getByText(/every mail that claims to be from you waits/)).toBeInTheDocument();
+    expect(screen.getByText(/ends the questions for mail that passes/)).toBeInTheDocument();
     await type(/^Mail server's authserv-id/, 'mx.example.com');
+    expect(screen.getByText(/that passes your server's check runs/)).toBeInTheDocument();
     await next();
 
     expect(await screen.findByRole('heading', { name: 'Features' })).toBeInTheDocument();
@@ -1441,12 +1444,17 @@ describe('a re-run over a configured stack', () => {
   };
   const RERUN_FINISHED = { login_url: 'https://istota.example.com/istota/login' };
 
-  async function openRerun(step: string, draft: SetupDraft = PRIOR) {
+  async function openRerun(
+    step: string,
+    draft: SetupDraft = PRIOR,
+    more: Partial<SetupState> = {},
+  ) {
     vi.mocked(getSetupState).mockResolvedValue({
       ...state('open'),
       rerun: true,
       user_id: 'ada_admin',
       modules_available: MODULES,
+      ...more,
     });
     vi.mocked(getSetupDraft).mockResolvedValue({ draft });
     saved = { ...draft };
@@ -1463,6 +1471,20 @@ describe('a re-run over a configured stack', () => {
     expect(await screen.findByRole('heading', { name: 'AI service' })).toBeInTheDocument();
     expect(currentUrl()).toBe('/setup/?step=model');
   });
+
+  it.each(['connections', 'review'])(
+    'says on the %s screen that it leaves a trusted From: line as it is',
+    async (step) => {
+      await openRerun(
+        step,
+        { ...PRIOR, email_enabled: true, imap_host: 'imap.example.com', authserv_id: '' },
+        { sender_check: { match: 'off', authserv_id: '' } },
+      );
+
+      expect(await screen.findByText(/[Tt]rust(s|ed on) (the|its) From: line/)).toBeInTheDocument();
+      expect(screen.queryByText(/every mail/)).toBeNull();
+    },
+  );
 
   it('falls back to the first screen for the password step in the address', async () => {
     await openRerun('account');
