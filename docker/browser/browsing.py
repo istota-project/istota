@@ -4,6 +4,7 @@ import logging
 import math
 import os
 import random
+import re
 import time
 from urllib.parse import urlparse
 
@@ -879,6 +880,100 @@ def detect_captcha(page):
             "(body_len=%d)", subject, len(body_text),
         )
     return False
+
+
+#: Statuses that are a refusal of this visitor rather than a fault of the page.
+BLOCK_STATUSES = frozenset({403, 429, 451})
+
+#: A refusal page is short. The one that prompted this carried 3184 characters
+#: of text, so CHALLENGE_BODY_MAX_CHARS would have missed it; this is half as
+#: much again over it. Past it a page is taken for content whatever its status,
+#: since some sites serve a readable article with a 403. A short real page with
+#: a refusal status cannot be told from a notice, which is why the answer is a
+#: hint beside the text and never replaces it.
+BLOCK_NOTICE_MAX_CHARS = 5000
+
+#: How far down a notice still says what it is. An article that quotes one
+#: carries the sentence under its own headline and in the middle of prose.
+BLOCK_NOTICE_TOP_LINES = 10
+
+#: The whole of a line, or its first sentence: "Access denied: what it means"
+#: and "Your request was blocked by ..., explained" are headlines about blocks.
+_BLOCK_NOTICE_LINE = re.compile(
+    r"(?:(?:sorry|oops|error|403)\W{1,3})?"
+    r"(?:(?:your|this|the) (?:request|access|ip address) (?:was|has been|is) (?:blocked|denied)"
+    r"|request blocked"
+    r"|you have been blocked"
+    r"|(?:access|permission) denied"
+    r"|access to this (?:page|site|website|resource) (?:has been|is|was) (?:denied|blocked)"
+    r"|403 forbidden"
+    r"|ihre anfrage wurde blockiert"
+    r"|zugriff verweigert)"
+    r"\s*(?:$|[.!](?:\s|$))",
+    re.IGNORECASE,
+)
+
+#: The document's own HTTP status comes from its navigation entry, so it is
+#: right after a redirect, from the cache, on Back and after an in-page
+#: navigation, where a listener on responses would report another document. It
+#: is 0 when Chrome has none. The slice bounds what a large page sends.
+_DOCUMENT_ANSWER_JS = """() => {
+  const nav = performance.getEntriesByType("navigation")[0];
+  return {
+    status: nav ? nav.responseStatus : 0,
+    title: document.title,
+    text: document.body ? document.body.innerText.slice(0, %d) : null,
+  };
+}""" % (BLOCK_NOTICE_MAX_CHARS * 4)
+
+
+def page_signals(page):
+    """What to say beside a page's text: its HTTP status, and whether it looks
+    like the site refusing the visit.
+
+    Returns `http_status` when Chrome knows it, and `looks_blocked` with a
+    `notes` line when the page is short and either the status is a refusal or a
+    line at its top is one. Not a challenge: there is nothing to press, so it
+    never becomes `captcha`, and a wrong guess costs a hint and no text. The
+    note quotes nothing from the page, whose words are somebody else's.
+
+    One evaluate, for a page that is already being read; never on a live
+    challenge. Never raises.
+    """
+    try:
+        answer = page.evaluate(_DOCUMENT_ANSWER_JS)
+    except Exception:
+        return {}
+    if not isinstance(answer, dict):
+        return {}
+    signals = {}
+    status = answer.get("status")
+    if type(status) is int and 100 <= status <= 999:
+        signals["http_status"] = status
+    else:
+        status = None
+    text = answer.get("text")
+    if not isinstance(text, str):
+        return signals
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if sum(len(line) + 1 for line in lines) > BLOCK_NOTICE_MAX_CHARS:
+        return signals
+    title = answer.get("title")
+    top = [title.strip() if isinstance(title, str) else "", *lines[:BLOCK_NOTICE_TOP_LINES]]
+    if status in BLOCK_STATUSES:
+        why = f"the site answered HTTP {status} with a short page"
+    elif any(_BLOCK_NOTICE_LINE.match(line) for line in top):
+        why = "the page is short and opens like a refusal"
+    else:
+        return signals
+    log.info("Looks like a block notice: status=%s, text_len=%d", status, len(text))
+    signals["looks_blocked"] = True
+    signals["notes"] = [
+        f"{why}, so this looks like a block notice and not the site's content. "
+        "Read the text to check; if it is one, treat the site as unavailable, say so, "
+        "and use another source. Do not keep retrying."
+    ]
+    return signals
 
 
 DEFAULT_TEXT_MAX_CHARS = 50000

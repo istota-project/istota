@@ -1333,6 +1333,18 @@ def _pdf_notes(pdf):
     return notes
 
 
+def _add_page_signals(result, page):
+    """Add the page's HTTP status and any block-notice hint to an `ok` answer.
+
+    Not for a PDF, whose answer is the document itself.
+    """
+    signals = browsing.page_signals(page)
+    notes = signals.pop("notes", [])
+    result.update(signals)
+    if notes:
+        result["notes"] = notes + (result.get("notes") or [])
+
+
 def _pdf_browse_result(page, pdf, text, max_chars, offset):
     max_chars = max(1, min(int(max_chars or browsing.DEFAULT_TEXT_MAX_CHARS), browsing.MAX_TEXT_MAX_CHARS))
     window, metadata = text_window(text, max_chars, offset)
@@ -1476,6 +1488,7 @@ def browse():
                 scrub=lambda value: _scrub_extracted(value, _credential_values, mask_secrets=data.get("mask_secrets", False)),
             )
             result = {"status": "ok", **content}
+            _add_page_signals(result, page)
         if solved == CHALLENGE_CLEARED:
             result["challenge_solved"] = True
 
@@ -2093,16 +2106,20 @@ def extract():
                     entry[key] = value[:max_chars if key in ("text", "html", "value") else 500]
             results.append(entry)
 
-        if created_new:
-            _close_session(session_id)
-
-        return jsonify(_scrub_extracted({
+        result = {
             "status": "ok",
             "url": page.url,
             "selector": selector,
             "count": len(results),
             "elements": results,
-        }, secrets, mask_secrets=data.get("mask_secrets", False)))
+        }
+        if not challenge:
+            _add_page_signals(result, page)
+
+        if created_new:
+            _close_session(session_id)
+
+        return jsonify(_scrub_extracted(result, secrets, mask_secrets=data.get("mask_secrets", False)))
     except Exception as e:
         if created_new:
             _close_session(session_id)
@@ -2282,6 +2299,7 @@ def render_page():
                 "title": page.title(),
                 **rendered,
             }
+            _add_page_signals(result, page)
         if solved == CHALLENGE_CLEARED:
             result["challenge_solved"] = True
 
@@ -3633,6 +3651,7 @@ def interact():
             "actions": results,
             **content,
         }
+        _add_page_signals(result, page)
         if solved == CHALLENGE_CLEARED:
             result["challenge_solved"] = True
         result = _scrub_extracted(result, _credential_values, mask_secrets=data.get("mask_secrets", False))

@@ -1737,6 +1737,17 @@ def _links_from_extract(data):
     return links
 
 
+def _page_signals(data):
+    """What the container said about the page itself, for a rebuilt answer (#1421).
+
+    `notes` only with the block hint it explains: the others are about text.
+    """
+    signals = {"http_status": data["http_status"]} if "http_status" in data else {}
+    if data.get("looks_blocked"):
+        signals.update(looks_blocked=True, notes=data.get("notes") or [])
+    return signals
+
+
 def cmd_links(args):
     """Fetch a page and return only the links."""
     url = get_api_url()
@@ -1755,6 +1766,7 @@ def cmd_links(args):
             "url": data.get("url", ""),
             "count": len(links),
             "links": links,
+            **_page_signals(data),
             **{k: data[k] for k in ("user_scope", "shared_profile") if k in data},
         }
     elif args.selector:
@@ -1789,6 +1801,7 @@ def cmd_links(args):
             "url": browse_data.get("url", args.url),
             "count": len(links),
             "links": links,
+            **_page_signals(browse_data),
             **{k: data[k] for k in ("user_scope", "shared_profile") if k in data},
         }
     else:
@@ -1808,6 +1821,7 @@ def cmd_links(args):
             "url": data.get("url", args.url),
             "count": len(links),
             "links": links,
+            **_page_signals(data),
             **{k: data[k] for k in ("user_scope", "shared_profile") if k in data},
         }
         # The envelope is rebuilt rather than filtered, so the container's
