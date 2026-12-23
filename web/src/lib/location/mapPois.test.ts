@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import locationMapSource from '$lib/components/location/LocationMap.svelte?raw';
 import {
   POI_LABEL_LAYER,
   POI_MINZOOM,
@@ -59,6 +60,14 @@ describe('poiLabelLayer', () => {
       paint: { 'text-color': '#abcdef', 'text-halo-color': '#010101' },
     });
     expect(layer.layout?.['text-font']).toEqual(['Noto Sans Regular']);
+  });
+});
+
+describe('the labels LocationMap draws itself', () => {
+  it('each name the font the glyph server has', () => {
+    const layouts = locationMapSource.match(/layout: \{[^}]*'text-field'[^}]*\}/g) ?? [];
+    expect(layouts).toHaveLength(2);
+    for (const layout of layouts) expect(layout).toContain("'text-font': MAP_LABEL_FONT");
   });
 });
 

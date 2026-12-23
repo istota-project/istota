@@ -19,6 +19,12 @@ export const POI_LABEL_LAYER = 'osm-poi-labels';
 /** From street level only: below it a city centre is a wall of names. */
 export const POI_MINZOOM = 16;
 
+/**
+ * The only face both OpenFreeMap styles load from their glyph server. A symbol
+ * layer that names none asks for MapLibre's default, which the server lacks.
+ */
+export const MAP_LABEL_FONT = ['Noto Sans Regular'];
+
 export interface MapPoi {
   name: string;
   lat: number;
@@ -67,8 +73,7 @@ export function poiLabelLayer(colors: {
     filter: ['all', ['==', ['geometry-type'], 'Point'], ['has', 'name']],
     layout: {
       'text-field': ['coalesce', ['get', 'name'], ['get', 'name:latin']],
-      // The only face both OpenFreeMap styles load from their glyph server.
-      'text-font': ['Noto Sans Regular'],
+      'text-font': MAP_LABEL_FONT,
       'text-size': 11,
       'text-max-width': 8,
       'text-padding': 4,
