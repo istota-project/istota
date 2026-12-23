@@ -94,9 +94,10 @@ SETUP_STEPS: dict[str, tuple[str, ...]] = {
     "welcome": ("bot_name", "display_name", "user_email", "timezone", "user_id"),
     "account": (PASSWORD_FIELD,),
     "model": (
-        "brain_kind", "native_base_url", "native_model", "native_api_key", "claude_code_oauth_token",
+        "brain_kind", "native_base_url", "native_api_key", "claude_code_oauth_token",
         "anthropic_listing_key",
     ),
+    "models": ("native_model", *(setup_wizard.tier_field(tier) for tier, _use in setup_wizard.MODEL_TIERS)),
     "address": ("hostname", "ingress", "upstream_proxy", "listen_addr", "listen_port", "tls_cert_source"),
     "nextcloud": (
         "storage", "workspace", "nextcloud_url", "nextcloud_public_url", "nextcloud_username",
@@ -205,9 +206,10 @@ class SetupState:
     #: Set once Finish has written everything; the server is on its way out.
     finished: bool = False
     finish_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    #: OpenRouter's model ids, asked for once per process; empty if that failed.
-    model_ids: list[str] | None = None
-    model_ids_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    #: Each provider's models and prices, asked for once per process; empty if
+    #: that failed.
+    model_lists: dict[str, list[dict]] = field(default_factory=dict)
+    model_lists_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 def request_exit(state: SetupState, code: int) -> None:
@@ -695,25 +697,6 @@ async def _run_check(kind: str, a, browser_host: str, seconds: float) -> setup_c
         return setup_checks.CheckResult(False, setup_checks.timed_out_message(host, seconds))
 
 
-async def openrouter_model_ids(seconds: float) -> list[str]:
-    """OpenRouter's model ids, for the model field's suggestions; ``[]`` on
-    any failure, since the list is a convenience and the Test button is what
-    checks a model."""
-    from istota.llm import discovery  # noqa: PLC0415
-
-    try:
-        catalog = await asyncio.wait_for(
-            discovery.fetch_openrouter_catalog(
-                setup_wizard.DEFAULT_OPENROUTER_BASE_URL, timeout=seconds,
-            ),
-            timeout=seconds + _CHECK_GRACE_SECONDS,
-        )
-    except Exception as exc:  # noqa: BLE001 - any failure is no suggestions
-        logger.info("setup: no OpenRouter model list (%s)", type(exc).__name__)
-        return []
-    return sorted(catalog)
-
-
 def _prior_for_rerun(data_dir: Path, vm_dir: Path) -> setup_wizard.ContainerAnswers:
     """What a re-run starts from, or the reason it cannot start."""
     import tomllib  # noqa: PLC0415
@@ -956,12 +939,16 @@ def create_setup_app(
         }
 
     @app.get("/istota/api/setup/models")
-    async def models(request: Request):
+    async def models(request: Request, provider: str = ""):
         _require_session(state, request)
-        async with state.model_ids_lock:
-            if state.model_ids is None:
-                state.model_ids = await openrouter_model_ids(state.check_seconds)
-        return {"models": state.model_ids}
+        if provider not in ("anthropic", "openrouter"):
+            return {"models": []}
+        async with state.model_lists_lock:
+            if provider not in state.model_lists:
+                state.model_lists[provider] = await setup_wizard.listed_models(
+                    provider, timeout=state.check_seconds,
+                )
+            return {"models": state.model_lists[provider]}
 
     @app.post("/istota/api/setup/check/{kind}")
     async def check(kind: str, request: Request):

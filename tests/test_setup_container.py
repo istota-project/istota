@@ -1029,7 +1029,7 @@ _REFUSALS = [
         {"hostname": "bot.example.test", "ingress": "direct", "tls_cert_source": "self-signed"},
         "tls_cert_source", "reverse proxy",
     ),
-    ("native-without-model", {"native_model": None}, {"native_model": ""}, "native_model", "needs a model"),
+    ("native-with-a-blank-model", {"native_model": " "}, {"native_model": ""}, "native_model", "needs a model"),
     ("native-without-key", {}, {"native_api_key": ""}, "native_api_key", "needs a model"),
     (
         "authserv-id-with-a-version",
@@ -1098,7 +1098,7 @@ class TestOneValidatorForBothFrontEnds:
 
         assert fields == [
             "user_id", "timezone", "upstream_proxy", "listen_addr",
-            "native_model", "native_api_key",
+            "native_api_key",
         ]
 
     def test_an_invalid_timezone_still_falls_back_on_the_terminal(
@@ -1722,6 +1722,10 @@ _FIRST_RUNS = [
         developer_enabled=True, gitlab_token="gitlab-token", github_token="github-token",
         location_enabled=True, money_enabled=False, health_enabled=False,
         feeds_enabled=False, briefings_enabled=False, profiles=("browser", "whatsapp-baileys"))),
+    ("local-openrouter-with-tiers", dict(
+        hostname="localhost", ingress="local", brain_kind="native", native_provider="openrouter",
+        native_model="vendor/model-x", native_api_key="native-key",
+        native_model_fast="vendor/small", native_model_smart="vendor/model-x:high")),
 ]
 
 
@@ -1805,7 +1809,7 @@ class TestARerunWritesWhatIsThere:
         assert "Public hostname (as browsers reach it) [localhost:8181]: " in prompts
         assert "Ingress (direct/proxied/local) [local]: " in prompts
         assert "Model backend (claude_code/native) [native]: " in prompts
-        assert "Model id [model-x]: " in prompts
+        assert "Main model [model-x]: " in prompts
         assert "Run the browser container? [Y/n]: " in prompts
         assert "API key (Enter keeps the current one): " in secret_prompts
         # The user is kept and shown, not asked; nor are their settings.

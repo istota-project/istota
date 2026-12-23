@@ -16,10 +16,12 @@ functions of the answers.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import errno
 import getpass
 import itertools
+import json
 import logging
 import os
 import secrets
@@ -40,6 +42,9 @@ logger = logging.getLogger("istota.setup")
 DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com/v1"
 DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
+#: How long the terminal waits for a provider's price list.
+MODEL_LIST_SECONDS = 5.0
+
 
 def default_anthropic_model() -> str:
     """The native brain's suggested model on Anthropic: the newest current
@@ -50,24 +55,76 @@ def default_anthropic_model() -> str:
 
 
 def default_openrouter_model() -> str:
-    """The same model as `default_anthropic_model`, by OpenRouter's name for it.
+    """The native brain's suggested model on OpenRouter, from the one place it
+    is named, `llm/data/setup_defaults.json`. Not the Anthropic default by
+    another name: most people come to OpenRouter for a cheaper model."""
+    from importlib.resources import files  # noqa: PLC0415
 
-    OpenRouter writes the version with a dot (`claude-sonnet-5-5` is
-    `anthropic/claude-sonnet-5.5`). When the process's catalogue has an
-    OpenRouter list, the spelling it lists wins; setup usually has none, and
-    then the dotted form is the answer.
+    text = files("istota.llm").joinpath("data/setup_defaults.json").read_text(encoding="utf-8")
+    return json.loads(text)["openrouter"]
+
+
+def suggested_native_model(provider_id: str) -> str:
+    """The main model setup suggests for a provider, "" for an own server,
+    whose models only its operator knows."""
+    if provider_id == "anthropic":
+        return default_anthropic_model()
+    if provider_id == "openrouter":
+        return default_openrouter_model()
+    return ""
+
+
+#: The tiers setup can give a model of their own, with what each is used for.
+#: `classifier` follows `fast`. The web page words the same three itself.
+MODEL_TIERS: tuple[tuple[str, str], ...] = (
+    ("fast", "small decisions, such as whether a group message is for Istota"),
+    ("general", "background work: nightly memory, shared briefings, reading documents"),
+    ("smart", "only where a room or a scheduled job asks for it"),
+)
+
+
+def tier_field(tier: str) -> str:
+    """The answers field, web draft key and flag name of a tier's model."""
+    return f"native_model_{tier}"
+
+
+async def listed_models(provider_id: str, *, timeout: float) -> list[dict]:
+    """The models a provider lists that can use tools, by id, with their price
+    in dollars per million tokens (None where none is stated).
+
+    For suggestions and prices only, so a failed or slow fetch is an empty
+    list. Anthropic's come from the list istota ships.
     """
-    import re  # noqa: PLC0415
+    from istota.llm import discovery  # noqa: PLC0415
+    from istota.llm.catalog import shipped_anthropic_models  # noqa: PLC0415
 
-    from istota.llm.catalog import current_catalogue  # noqa: PLC0415
-
-    anthropic_id = default_anthropic_model()
-    dotted = "anthropic/" + re.sub(r"-(\d+)-(\d+)$", r"-\1.\2", anthropic_id)
-    listed = {info.id for info in current_catalogue().models("openrouter")}
-    for candidate in (dotted, "anthropic/" + anthropic_id):
-        if candidate in listed:
-            return candidate
-    return dotted
+    if provider_id == "anthropic":
+        infos = [info for info in shipped_anthropic_models() if not info.deprecated]
+    elif provider_id == "openrouter":
+        try:
+            fetched = await asyncio.wait_for(
+                discovery.fetch_openrouter_catalog(DEFAULT_OPENROUTER_BASE_URL, timeout=timeout),
+                timeout=timeout,
+            )
+        except Exception as exc:  # noqa: BLE001 - any failure is no list
+            logger.info("setup: no OpenRouter model list (%s)", type(exc).__name__)
+            return []
+        infos = list(fetched.values())
+    else:
+        return []
+    models = []
+    for info in sorted(infos, key=lambda info: info.id):
+        if not info.supports_tools:
+            continue
+        # The parser reads a missing price as zero, so a pair of zeros is not
+        # shown as free.
+        priced = bool(info.input_price_per_mtok or info.output_price_per_mtok)
+        models.append({
+            "id": info.id,
+            "input_price": round(info.input_price_per_mtok, 6) if priced else None,
+            "output_price": round(info.output_price_per_mtok, 6) if priced else None,
+        })
+    return models
 
 
 # Reduced from web/static/octopus-sigil.webp; no image assets needed at runtime.
@@ -554,6 +611,10 @@ class ContainerAnswers:
     native_provider_kind: str = ""
     native_base_url: str = ""
     native_model: str = ""
+    #: A tier's own model on the same provider; empty is the main model.
+    native_model_fast: str = ""
+    native_model_general: str = ""
+    native_model_smart: str = ""
     native_api_key: str = ""
     # Email.
     email_enabled: bool = False
@@ -671,6 +732,19 @@ def native_provider_choice(a: ContainerAnswers) -> tuple[str, str, str]:
         kind, builtin_url = BUILTIN_PROVIDERS[provider_id]
         return provider_id, kind, builtin_url
     return provider_id, a.native_provider_kind.strip() or "openai_compat", base_url
+
+
+def native_tier_models(a: ContainerAnswers) -> dict[str, str]:
+    """The tiers that were given a model, tier to model."""
+    models = {tier: getattr(a, tier_field(tier)).strip() for tier, _use in MODEL_TIERS}
+    return {tier: model for tier, model in models.items() if model}
+
+
+def _clear_native_models(a: ContainerAnswers) -> None:
+    """Forget the main model and the tiers': ids of the provider before."""
+    a.native_model = ""
+    for tier, _use in MODEL_TIERS:
+        setattr(a, tier_field(tier), "")
 
 
 def native_key_file(a: ContainerAnswers) -> str:
@@ -851,6 +925,14 @@ def container_config_document(a: ContainerAnswers, *, inline_credentials: bool) 
             if a.native_api_key:
                 own["api_key"] = a.native_api_key
             doc["providers"] = {provider_id: own}
+        # A tier with no target runs native's own model, so only a different
+        # one is written.
+        tiers = {
+            tier: {provider_id: model}
+            for tier, model in native_tier_models(a).items() if model != a.native_model
+        }
+        if tiers:
+            doc["models"] = {"aliases": tiers}
     else:
         auth = cli_auth_answer(a)
         if auth:
@@ -1182,6 +1264,26 @@ def _env_file_values(path: Path) -> dict[str, str]:
     return values
 
 
+def _prior_tier_models(aliases: dict, provider_id: str) -> dict[str, str]:
+    """The model each tier has on native's provider, as `model[:effort]`.
+
+    Read as the brain reads them. A target with an effort and no model is not
+    a choice setup offers, so a re-run sets it back like any other setting no
+    question covers.
+    """
+    from istota.brain._resolve import alias_keys  # noqa: PLC0415
+    from istota.brain._roles import parse_alias_overrides  # noqa: PLC0415
+
+    parsed = parse_alias_overrides(aliases, log=False)
+    keys = alias_keys("native", provider_id, provider_id)
+    models = {}
+    for tier, _use in MODEL_TIERS:
+        target = parsed.target_in(tier, keys)
+        if target is not None and target.model:
+            models[tier] = f"{target.model}:{target.effort}" if target.effort else target.model
+    return models
+
+
 def prior_answers(data_dir: Path, vm_dir: Path | None) -> ContainerAnswers | None:
     """What the stack's current files say, or None when there is no config.toml.
 
@@ -1263,6 +1365,8 @@ def prior_answers(data_dir: Path, vm_dir: Path | None) -> ContainerAnswers | Non
             )
         if not a.native_api_key:
             a.native_api_key = credential("istota_brain_native_api_key", native, "api_key")
+        for tier, model in _prior_tier_models(table("models", "aliases"), provider_id).items():
+            setattr(a, tier_field(tier), model)
     else:
         a.claude_code_oauth_token = credential("claude_code_oauth_token", {}, "")
         # The provider's file, then the legacy one a pre-provider stack holds
@@ -1609,6 +1713,7 @@ WEB_SETUP_FIELDS: dict[str, type] = {
     "brain_kind": str,
     "native_base_url": str,
     "native_model": str,
+    **{tier_field(tier): str for tier, _use in MODEL_TIERS},
     "native_api_key": str,
     "claude_code_oauth_token": str,
     "anthropic_listing_key": str,
@@ -1744,7 +1849,13 @@ def answers_from_payload(payload: dict, base: ContainerAnswers | None = None) ->
             a.native_provider = ""
             a.native_provider_kind = ""
             a.native_base_url = url
-        a.native_model = text("native_model")
+            _clear_native_models(a)
+        # A blank main model is refused, not replaced: the page shows it filled in.
+        for key in ("native_model", *(tier_field(tier) for tier, _use in MODEL_TIERS)):
+            if key in values:
+                setattr(a, key, text(key))
+        if not a.native_model and "native_model" not in values:
+            a.native_model = suggested_native_model(native_provider_choice(a)[0])
         a.native_api_key = text("native_api_key")
     else:
         a.claude_code_oauth_token = text("claude_code_oauth_token")
@@ -1816,6 +1927,7 @@ def payload_from_answers(a: ContainerAnswers) -> dict:
         "brain_kind": a.brain_kind,
         "native_base_url": _native_payload_url(a),
         "native_model": a.native_model,
+        **{tier_field(tier): getattr(a, tier_field(tier)) for tier, _use in MODEL_TIERS},
         "native_api_key": a.native_api_key,
         "claude_code_oauth_token": a.claude_code_oauth_token,
         "anthropic_listing_key": a.anthropic_listing_key,
@@ -1840,6 +1952,53 @@ def _follow(prior_value: str, prior_source: str, new_source: str) -> str:
     """A default that tracks another answer: the new source when the prior
     value was empty or was the prior source, else the prior value."""
     return new_source if prior_value in ("", prior_source) else prior_value
+
+
+def _price_text(value: float) -> str:
+    """Dollars, with the third decimal a cheap model needs: `$2.00`, `$0.019`."""
+    text = f"{value:.3f}"
+    return "$" + (text[:-1] if text.endswith("0") else text)
+
+
+def _collect_native_models(a, provider_id, text, flag, *, input_fn, out, interactive) -> None:  # noqa: ANN001
+    """The models step on the terminal: the main model, then the tiers.
+
+    Enter takes the suggested model for everything. `--yes` asks no provider
+    for its list.
+    """
+    from istota.brain._aliases import split_effort  # noqa: PLC0415
+
+    prices: dict[str, dict] = {}
+    if interactive:
+        listed = asyncio.run(listed_models(provider_id, timeout=MODEL_LIST_SECONDS))
+        prices = {model["id"]: model for model in listed}
+
+    def say_price(model: str) -> None:
+        price = prices.get(model)
+        if price and price["input_price"] is not None:
+            out(f"  {model}: listed at {_price_text(price['input_price'])} in and "
+                f"{_price_text(price['output_price'])} out per million tokens.")
+
+    a.native_model = text("native_model", "Main model", a.native_model or suggested_native_model(provider_id))
+    say_price(a.native_model)
+
+    given = {tier: flag(tier_field(tier)) for tier, _use in MODEL_TIERS}
+    for tier, model in given.items():
+        if model is not None:
+            setattr(a, tier_field(tier), model.strip())
+    if not interactive or not a.native_model or any(model is not None for model in given.values()):
+        return
+    current = native_tier_models(a)
+    if _ask_yes_no(input_fn, "Use this one model for everything?", not current, out=out):
+        for tier, _use in MODEL_TIERS:
+            setattr(a, tier_field(tier), "")
+        return
+    for tier, use in MODEL_TIERS:
+        out(f"  {tier}: {use}.")
+        model = _ask(input_fn, f"Model for {tier}", current.get(tier) or a.native_model).strip()
+        setattr(a, tier_field(tier), "" if model == a.native_model else model)
+        # Only a tier's model can carry an effort; the main one is sent as written.
+        say_price(split_effort(model)[0])
 
 
 def collect_container_answers(
@@ -2083,6 +2242,7 @@ def collect_container_answers(
         if provider is not None:
             if provider != a.native_provider:
                 a.native_api_key = ""
+                _clear_native_models(a)
             a.native_provider = provider.strip()
         if a.native_provider and a.native_provider not in BUILTIN_PROVIDERS:
             a.native_provider_kind = text(
@@ -2096,10 +2256,6 @@ def collect_container_answers(
             a.native_base_url = (flag("native_base_url") or a.native_base_url).strip()
         _refuse_on(a, "native_provider", "native_provider_kind", "native_base_url")
         provider_id, _kind, _url = native_provider_choice(a)
-        suggested = ""
-        if interactive:
-            suggested = default_openrouter_model() if provider_id == "openrouter" else default_anthropic_model()
-        a.native_model = text("native_model", "Model id", a.native_model or suggested)
         key_name = provider_key_variable(provider_id).lower() if provider_id else "istota_brain_native_api_key"
         # The provider's own variable first, then the legacy one a pre-provider
         # environment holds (`config.LEGACY_PROVIDER_SOURCES`).
@@ -2107,6 +2263,7 @@ def collect_container_answers(
         if not key and interactive:
             key = _ask_secret_optional(getpass_fn, "API key", keeps=bool(a.native_api_key))
         a.native_api_key = key or a.native_api_key
+        _collect_native_models(a, provider_id, text, flag, input_fn=input_fn, out=out, interactive=interactive)
         _refuse_on(a, "brain_kind", "native_model", "native_api_key")
     else:
         a.claude_code_oauth_token = secret(

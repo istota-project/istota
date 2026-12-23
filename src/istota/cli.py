@@ -5815,7 +5815,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="An own provider's kind: openai_compat (the default), anthropic or openrouter",
     )
     setup_parser.add_argument("--native-base-url", help="An own provider's API base URL")
-    setup_parser.add_argument("--native-model", help="Native brain model id")
+    setup_parser.add_argument(
+        "--native-model",
+        help="Native brain main model id (default: a suggested one for anthropic and "
+             "openrouter; an own provider needs it)",
+    )
+    for tier in ("fast", "general", "smart"):
+        setup_parser.add_argument(
+            f"--native-model-{tier}", metavar="MODEL",
+            help=f"A model of its own for the {tier} tier (default: the main model)",
+        )
     setup_parser.add_argument(
         "--anthropic-model-listing-key-file", metavar="PATH",
         help="A file holding the key used only to list Anthropic's models (optional; "
