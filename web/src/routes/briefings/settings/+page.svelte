@@ -9,6 +9,7 @@
     getBriefings,
     upsertBriefing,
     deleteBriefing,
+    deleteUnscheduledBriefing,
     deleteGroupBriefing,
     getBriefingConfig,
     getBriefingTargets,
@@ -86,7 +87,7 @@
   // and names what is missing.
   let missingOptions = $state<string[]>([]);
   let briefings = $state<UserBriefingRow[]>([]);
-  let outputs = $state<string[]>(['talk', 'email', 'ntfy', 'web']);
+  let outputs = $state<string[]>(['web']);
   let rooms = $state<BriefingRoomOption[]>([]);
   let config = $state<BriefingConfigResponse | null>(null);
   let presets = $state<BrowsePreset[]>([]);
@@ -131,10 +132,12 @@
     config.briefings.forEach((b) => set.add(b.name));
     return [...set];
   });
+  const requestedName = $derived(view || creating || groupId ? '' : (params.get('name') ?? ''));
+  // Only the bare address falls back to the first briefing. Another one's editor
+  // under a name the list lacks would be saved over by mistake (#1414).
   const personalName = $derived.by(() => {
     if (view || creating || groupId) return '';
-    const requested = params.get('name');
-    if (requested && allNames.includes(requested)) return requested;
+    if (requestedName) return allNames.includes(requestedName) ? requestedName : '';
     return allNames[0] ?? '';
   });
   const schedule = $derived(briefings.find((b) => b.name === personalName));
@@ -198,7 +201,16 @@
       coreLoaded = true;
     } catch (e) {
       coreError = failed(e, 'Failed to load briefings.');
+      coreLoaded = false;
     }
+  }
+
+  // After a save that landed, so it reports no failure as the save's: a reload
+  // that fails takes the pane, under the new address, and Retry opens it there.
+  async function openSaved(name: string) {
+    briefingsRefreshNonce.update((n) => n + 1);
+    await loadCore();
+    await goto(briefingSettingsUrl({ kind: 'personal', name }));
   }
 
   async function loadProfile() {
@@ -286,7 +298,8 @@
   // --- Header actions ---
   let groupEditor = $state<GroupBriefingEditor | null>(null);
   let duplicating = $state<{ from: DuplicateSource; exclude: string } | null>(null);
-  const confirmDelete = createConfirm<UserBriefingRow>();
+  /** No `id`: blocks with no schedule, such as an earlier delete left. */
+  const confirmDelete = createConfirm<{ id?: number; name: string; title: string }>();
   const confirmGroupDelete = createConfirm<{ revision: number; title: string }>();
   let busy = $state(false);
 
@@ -320,6 +333,7 @@
   // blocks are keyed by briefing name and a schedule alone would be empty.
   async function clonePersonal(row: UserBriefingRow) {
     const name = uniqueName(row.name, allNames);
+    let created = false;
     busy = true;
     try {
       await upsertBriefing({
@@ -330,6 +344,7 @@
         output: row.output,
         enabled: false,
       });
+      created = true;
       for (const block of personalBlocks)
         await putBriefingBlock({
           briefing_name: name,
@@ -347,11 +362,14 @@
               }
             : {}),
         });
-      await Promise.all([reloadSchedule(), reloadContent()]);
-      briefingsRefreshNonce.update((n) => n + 1);
-      await goto(briefingSettingsUrl({ kind: 'personal', name }));
+      await openSaved(name);
     } catch (e) {
       notifyError((e as Error).message || 'Could not duplicate the briefing.');
+      // The unfinished copy exists: list it, so another try takes another name.
+      if (created) {
+        briefingsRefreshNonce.update((n) => n + 1);
+        await Promise.allSettled([reloadSchedule(), reloadContent()]);
+      }
     } finally {
       busy = false;
     }
@@ -360,15 +378,18 @@
   async function performDelete() {
     const row = confirmDelete.target;
     confirmDelete.cancel();
-    if (!row?.id || busy) return;
+    if (!row || busy) return;
     busy = true;
     try {
-      await deleteBriefing(row.id);
-      await Promise.all([reloadSchedule(), reloadContent()]);
+      if (row.id) await deleteBriefing(row.id);
+      else await deleteUnscheduledBriefing(row.name);
       briefingsRefreshNonce.update((n) => n + 1);
       await goto(`${base}/briefings/settings/`, { replaceState: true });
+      await loadCore();
     } catch (e) {
       notifyError((e as Error).message || 'Could not delete the briefing.');
+      // The schedule may be gone and its blocks not: show what is left.
+      await Promise.allSettled([reloadSchedule(), reloadContent()]);
     } finally {
       busy = false;
     }
@@ -421,6 +442,12 @@
           onSelect: () => (duplicating = { from: personalDuplicateSource(row), exclude: '' }),
         },
         { label: 'Delete', danger: true, onSelect: () => confirmDelete.ask(row) },
+      ];
+    }
+    if (personalName) {
+      const name = personalName;
+      return [
+        { label: 'Delete', danger: true, onSelect: () => confirmDelete.ask({ name, title: '' }) },
       ];
     }
     return [];
@@ -517,6 +544,7 @@
       {rooms}
       initialGroup={params.get('group') ?? ''}
       taken={allNames}
+      onCreated={openSaved}
     />
   {:else if groupId}
     {#key `${groupId}/${groupName}`}
@@ -555,6 +583,15 @@
         onBlocksChange={updateBlocks}
       />
     {/key}
+  {:else if requestedName && config}
+    <EmptyState
+      title="Briefing not found"
+      actionLabel="New briefing"
+      actionHref={briefingSettingsUrl({ kind: 'new' })}
+    >
+      You have no briefing named “{requestedName}”. It may have been deleted. Your briefings are in
+      the list.
+    </EmptyState>
   {:else if config}
     <EmptyState
       title="No briefings yet"
@@ -579,7 +616,7 @@
   <ConfirmDialog
     bind:open={confirmDelete.open}
     title="Delete briefing"
-    message={`Are you sure you want to delete ${confirmDelete.target.title || derivedTitle(confirmDelete.target.name)}? Its schedule and content blocks are removed. Past editions stay in your archive.`}
+    message={`Are you sure you want to delete ${confirmDelete.target.title || derivedTitle(confirmDelete.target.name)}? ${confirmDelete.target.id ? 'Its schedule and content blocks' : 'It has no schedule. Its content blocks'} are removed. Past editions stay in your archive.`}
     confirmLabel="Delete"
     onConfirm={performDelete}
   />

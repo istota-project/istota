@@ -34,7 +34,7 @@ istota-skill briefings_config schedule remove --name NAME [--confirmed]
 
 The output and the Talk room go through the same checks the settings page applies. A room the user is not in, a room shared with other people, or an unknown surface is refused with `reason: route_refused`; a Talk output with no room is `reason: invalid_definition`. Nothing is saved in either case. A room the briefing already used is not checked again, so the user can still reschedule or disable a briefing whose room has since become shared.
 
-`schedule remove` deletes the schedule. Only the schedule goes: the briefing's content blocks and its archive stay. Without `--confirmed` it changes nothing and answers `reason: confirmation_required` with a `would` object (`name`, `cron`, `output`). Show the user that, ask, and run it again with `--confirmed` only after they agree. An unknown name is `reason: not_found`.
+`schedule remove` deletes the schedule. Only the schedule goes: the briefing's content blocks and its archive stay, and the briefing is still listed in the web app's briefing settings. If the user wants the whole briefing gone, delete it there, or also remove its blocks with `istota-skill briefings blocks remove`. Without `--confirmed` it changes nothing and answers `reason: confirmation_required` with a `would` object (`name`, `cron`, `output`). Show the user that, ask, and run it again with `--confirmed` only after they agree. An unknown name is `reason: not_found`.
 
 `schedule set` and `schedule remove` run only on a turn the user wrote. Answering mail somebody else wrote (a correspondent on an email thread, for example) they answer `reason: not_owner_turn` and change nothing; tell the user to ask for the change themselves.
 
@@ -49,7 +49,7 @@ Standard 5-field cron: `minute hour day-of-month month day-of-week`, evaluated i
 
 ### Delivery
 
-`--output` names where the briefing goes: `talk` (needs `--conversation-token`, or a stored one), `email`, `ntfy`, or a comma-separated list such as `talk,email` to deliver to several at once. `talk:<token>` names the room inline.
+`--output` names where the briefing goes: `web` (web chat, the default for a new briefing), `talk` (needs `--conversation-token`, or a stored one), `email` (needs the user's address), `ntfy` (needs their topic in Settings > Connections; without one nothing arrives), or a comma-separated list such as `talk,email` to deliver to several at once. `talk:<token>` names the room inline. Without `--output`, a new briefing given a `--conversation-token` goes to `talk`, and an existing one keeps its destination.
 
 ## Content is separate
 

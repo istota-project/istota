@@ -4075,6 +4075,10 @@ def _note_job_failed(conn, task, *, spent: bool = False) -> "RaiseResult | None"
     try:
         if task.source_type == "briefing":
             name = task.briefing_name or ""
+            # Deleted while queued: its blocks went too, so it failed for that.
+            from . import user_briefings
+            if user_briefings.get_briefing(None, task.user_id, name, conn=conn) is None:
+                return None
         elif task.source_type == "scheduled" and task.scheduled_job_id:
             job = db.get_scheduled_job(conn, task.scheduled_job_id)
             if job is None or cron_job_source.is_module_job(job.name):

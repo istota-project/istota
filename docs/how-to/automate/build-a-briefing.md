@@ -16,8 +16,8 @@ On a phone, open the list of settings with Settings at the top left.
 2. Choose New briefing, and leave "Who is it for?" on "Just me".
 3. Give it a title.
 4. Under Schedule, write when it runs, as a cron expression in your own time zone: `0 7 * * *` is every day at 7:00, and `30 6 * * 1-5` is Monday to Friday at 6:30.
-5. Under Delivery, choose where it goes. For Talk, choose the room as well, one of your own. A briefing cannot be sent to a room that you share with others.
-6. Choose Create briefing.
+5. Under Delivery, choose where it goes. It starts at Web, which is your default room in web chat. Email, ntfy and the others are listed once they are [set up for you](../../reference/delivery-routing.md#destinations). For Talk, choose the room as well, one of your own. A briefing cannot be sent to a room that you share with others.
+6. Choose Create briefing. The page of the new briefing opens.
 
 It is off until you turn it on.
 
@@ -55,7 +55,7 @@ From then on, Preview under Content shows the latest edition with your new order
 ## Change, stop or delete it
 
 - **For a while:** turn off Enabled and save. Nothing is lost.
-- **For good:** open Briefing actions, the menu at the top of the briefing, and choose Delete. The schedule and the blocks are gone. Past editions stay in your archive.
+- **For good:** open Briefing actions, the menu at the top of the briefing, and choose Delete. The schedule and the blocks are gone. Past editions stay in your archive. The bot removes the schedule only, and the briefing stays in the list until you delete it here.
 - **Paused by an administrator:** only an admin can start it again. You can still change it.
 - **As plain text:** mail comes as HTML. Turn off "Send as HTML" under Delivery in the same settings, and save.
 

@@ -2268,7 +2268,7 @@ class TestCheckBriefingsAdminHold:
         from istota.config import _apply_user_briefings
         config, row = self._config_and_row(db_path)
         _apply_user_briefings(config)  # loaded before the delete, as a running daemon has it
-        assert user_briefings.delete_briefing_by_id(db_path, "alice", row.id)
+        assert user_briefings.delete_briefing(db_path, "alice", row.name)
         with caplog.at_level("ERROR", logger="istota.scheduler"):
             assert check_briefings(db_path, config) == []
             assert check_briefings(db_path, config) == []

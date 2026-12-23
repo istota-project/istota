@@ -189,7 +189,7 @@ def cmd_schedule_set(args):
         "name": name,
         "cron": pick(args.cron, "cron", ""),
         "title": pick(args.title, "title", ""),
-        "output": pick(args.output, "output", "talk"),
+        "output": pick(args.output, "output", ""),
         "conversation_token": pick(args.conversation_token, "conversation_token", ""),
         "enabled": pick(args.enabled, "enabled", True),
     }
@@ -250,7 +250,12 @@ def cmd_schedule_remove(args):
     if not user_briefings.delete_briefing(db_path, user_id, name):
         return error_envelope(f"no briefing named {name!r}", reason="not_found")
     _log_write("schedule.remove", user_id, name)
-    return {"status": "ok", "removed": name}
+    return {
+        "status": "ok",
+        "removed": name,
+        "note": "Only the schedule was removed. The briefing's blocks and its "
+                "archive stay, and the web app still lists it.",
+    }
 
 
 def _shared_block_timezone(config) -> str:

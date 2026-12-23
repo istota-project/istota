@@ -22,7 +22,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from istota import db, user_briefings
-from istota.briefings import group_store
+from istota.briefings import deletion, group_store
 from istota.groups.policy import GroupError
 from istota.groups.routes import _payload, _run, _user, require_admin
 from istota.groups.service import _transaction
@@ -168,14 +168,21 @@ def _personal_delete_check(conn, config, actor, briefing_id, confirm):
 
 def _personal_delete(conn, config, actor, briefing_id):
     briefing = _personal(conn, briefing_id)
-    # The owner's own delete, so blocks, sources and the archive go the same way,
+    # The owner's own delete, so the blocks go and the archive stays the same way,
     # plus the hold's cancelling of queued and retrying runs.
-    if not user_briefings.delete_briefing_by_id(config.db_path, briefing.user_id, briefing_id,
-                                                cancel_queued=True):
-        raise _not_found()
+    left = None
+    try:
+        if not deletion.delete_scheduled(config, briefing.user_id, briefing_id, cancel_queued=True):
+            raise _not_found()
+    except deletion.DeleteFailed as exc:
+        raise GroupError(503, "briefing_delete_failed", str(exc)) from None
+    except deletion.BlocksLeft as exc:
+        left = str(exc)
     _log("delete", "personal", briefing_id, briefing.user_id, actor)
     _notify(conn, config, actor, [briefing.user_id], action="delete", kind="personal",
             briefing_id=briefing_id, briefing_title=_personal_title(briefing))
+    if left:
+        raise GroupError(503, "briefing_blocks_left", left)
     return {"ok": True, "deleted": True, "id": briefing_id}
 
 

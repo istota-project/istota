@@ -11653,7 +11653,7 @@ const handlers: MockHandler[] = [
             { token: 'abc123', name: 'Log channel' },
             { token: 'def456', name: 'Alerts channel' },
           ],
-          outputs: ['talk', 'email', 'ntfy'],
+          outputs: ['email', 'ntfy', 'talk', 'web'],
         };
       }
       if (url === '/istota/api/settings/briefings' && method === 'POST') {
@@ -11671,7 +11671,7 @@ const handlers: MockHandler[] = [
           cron: String(p.cron ?? ''),
           title,
           conversation_token: String(p.conversation_token ?? ''),
-          output: (p.output as string) ?? 'talk',
+          output: (p.output as string) ?? 'web',
           enabled: p.enabled !== false,
         };
         if (existing >= 0) mockDbBriefings[existing] = row;
@@ -12656,6 +12656,12 @@ const handlers: MockHandler[] = [
         if (current) blocks[blocks.indexOf(current)] = saved;
         else blocks.push(saved);
         return { status: 'ok', block: saved };
+      }
+      if (p === '/blocks' && method === 'DELETE') {
+        const name = new URL(url, 'http://mock').searchParams.get('briefing_name');
+        for (let i = blocks.length - 1; i >= 0; i--)
+          if (blocks[i].briefing_name === name) blocks.splice(i, 1);
+        return { status: 'ok' };
       }
       const bm = p.match(/^\/blocks\/(\d+)$/);
       if (bm && method === 'DELETE') {

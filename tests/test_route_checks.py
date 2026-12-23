@@ -59,6 +59,42 @@ class TestValidateBriefingSchedule:
             "enabled": True,
         }
 
+    def test_a_schedule_naming_no_output_goes_to_web_chat(self, config):
+        # #1414: the one output every user of an install with a web app has.
+        config.web.enabled = True
+        cleaned = validate_briefing_schedule(
+            config, {"name": "morning", "cron": "0 7 * * *"}, user_id="alice",
+            name_required=True,
+        )
+        assert cleaned["output"] == "web"
+
+    def test_a_schedule_naming_only_a_talk_room_goes_to_talk(self, config):
+        config.web.enabled = True
+        payload = _payload()
+        del payload["output"]
+        cleaned = validate_briefing_schedule(
+            config, payload, user_id="alice", name_required=True,
+        )
+        assert cleaned["output"] == "talk"
+
+    def test_an_upsert_naming_no_output_keeps_the_stored_one(self, config):
+        config.web.enabled = True
+        stored, _ = user_briefings.ensure_briefing(
+            config.db_path, user_id="alice", name="morning", cron="0 7 * * *", output="email",
+        )
+        cleaned = validate_briefing_schedule(
+            config, {"name": "morning", "cron": "0 8 * * *"}, user_id="alice",
+            stored=stored, name_required=True,
+        )
+        assert cleaned["output"] == "email"
+
+    def test_without_a_web_app_the_default_stays_talk(self, config):
+        with pytest.raises(ValueError, match="conversation_token is required"):
+            validate_briefing_schedule(
+                config, {"name": "morning", "cron": "0 7 * * *"}, user_id="alice",
+                name_required=True,
+            )
+
     def test_a_member_room_is_accepted(self, config):
         _talk_room(config, "conv-team", ["alice"])
         validate_briefing_schedule(
@@ -185,3 +221,54 @@ class TestTheFamily:
             room = db.create_web_chat_room(conn, "bob", "bobs")
         with pytest.raises(ValueError, match="is not one of your rooms"):
             route_checks.validate_descriptor_rooms(config, f"web:{room.token}", "alice")
+
+
+class TestDeliverableSurfaces:
+    """What a page may offer a user as a destination (#1414)."""
+
+    def test_nothing_set_up_leaves_web_chat(self, config):
+        config.email.enabled = True
+        config.talk.enabled = True
+        config.nextcloud.url = ""
+        assert route_checks.deliverable_surfaces(config, "alice") == ["web"]
+
+    def test_each_surface_the_user_has_is_listed(self, config, monkeypatch):
+        from istota.credentials import store
+
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", "test-key" * 8)
+        store.set_secret(config.db_path, "alice", "ntfy", "topic", "alice-topic")
+        config.email.enabled = True
+        config.users["alice"].email_addresses = ["alice@example.com"]
+        config.talk.enabled = True
+        config.nextcloud.url = "https://cloud.example.com"
+
+        assert route_checks.deliverable_surfaces(config, "alice") == [
+            "email", "ntfy", "talk", "web"]
+        # Bob has no topic and no address. Talk needs no channel of his: the
+        # room is picked beside it.
+        assert route_checks.deliverable_surfaces(config, "bob") == ["talk", "web"]
+
+    def test_looking_does_not_mark_the_topic_as_used(self, config, monkeypatch):
+        from istota.credentials import store
+
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", "test-key" * 8)
+        store.set_secret(config.db_path, "alice", "ntfy", "topic", "alice-topic")
+        assert "ntfy" in route_checks.deliverable_surfaces(config, "alice")
+        with db.get_db(config.db_path) as conn:
+            row = conn.execute("SELECT last_accessed_at FROM secrets").fetchone()
+        assert row[0] is None
+
+    def test_a_probe_that_raises_drops_its_surface_alone(self, config, monkeypatch):
+        from istota.notifications import delivery
+
+        real = delivery.is_channel_configured
+
+        def probe(cfg, user_id, surface):
+            if surface == "email":
+                raise RuntimeError("store unreadable")
+            return real(cfg, user_id, surface)
+
+        config.email.enabled = True
+        config.users["alice"].email_addresses = ["alice@example.com"]
+        monkeypatch.setattr(delivery, "is_channel_configured", probe)
+        assert route_checks.deliverable_surfaces(config, "alice") == ["web"]

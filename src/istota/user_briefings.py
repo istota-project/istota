@@ -373,45 +373,17 @@ def clear_hold(db_path: Path, briefing_id: int) -> UserBriefing | None:
 def delete_briefing(
     db_path: Path, user_id: str, name: str, *, conn: sqlite3.Connection | None = None,
 ) -> bool:
-    """Remove a briefing by (user_id, name). Returns True if a row was removed."""
+    """Remove a briefing's schedule by (user_id, name). True if a row was removed.
+
+    Its content blocks stay. A person deleting the briefing goes through
+    ``briefings.deletion``, which takes them too.
+    """
     with nullcontext(conn) if conn is not None else _connect(db_path) as conn:
         cur = conn.execute(
             "DELETE FROM briefing_configs WHERE user_id = ? AND name = ?",
             (user_id, name),
         )
         return cur.rowcount > 0
-
-
-def delete_briefing_by_id(
-    db_path: Path, user_id: str, briefing_id: int, *, cancel_queued: bool = False,
-) -> bool:
-    """Delete a briefing by id, scoped to user_id (web UI safety).
-
-    The user_id scope prevents one user from deleting another user's
-    briefing by guessing IDs from the URL. Returns True if a row was
-    removed.
-
-    ``cancel_queued`` is an administrator's delete: it cancels the briefing's
-    queued and retrying tasks in the same transaction, as a hold does (#1265).
-    """
-    if not cancel_queued:
-        with _connect(db_path) as conn:
-            cur = conn.execute(
-                "DELETE FROM briefing_configs WHERE id = ? AND user_id = ?",
-                (briefing_id, user_id),
-            )
-            return cur.rowcount > 0
-    with sqlite_util.open_db(
-        db_path, busy_timeout_ms=None, foreign_keys=False,
-        commit=True, rollback_on_error=True,
-    ) as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        current = get_briefing_by_id(conn, briefing_id)
-        if current is None or current.user_id != user_id:
-            return False
-        conn.execute("DELETE FROM briefing_configs WHERE id = ?", (briefing_id,))
-        cancel_queued_tasks(conn, current.user_id, current.name)
-        return True
 
 
 # --- Migration: TOML → DB --------------------------------------------------

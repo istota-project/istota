@@ -364,6 +364,19 @@ def list_briefing_names(conn: sqlite3.Connection) -> list[str]:
     return [r["briefing_name"] for r in rows]
 
 
+def list_reader_names(conn: sqlite3.Connection) -> list[str]:
+    """Names the reader can filter by: with blocks, or with a past edition.
+
+    A deleted briefing has no blocks, and its editions stay readable.
+    """
+    rows = conn.execute(
+        "SELECT briefing_name FROM briefing_blocks "
+        "UNION SELECT briefing_name FROM briefing_archive "
+        "ORDER BY briefing_name COLLATE NOCASE"
+    ).fetchall()
+    return [r["briefing_name"] for r in rows]
+
+
 def list_briefing_summaries(conn: sqlite3.Connection) -> list[dict]:
     """Briefing names with block counts and their latest archive timestamp."""
     rows = conn.execute(

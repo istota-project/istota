@@ -154,6 +154,12 @@ class JobFailureResolver:
             if job is None:
                 # Deleted from CRON.md: there is nothing left to run.
                 return None
+        else:
+            from istota.user_briefings import get_briefing
+
+            # A queued run of a deleted briefing finds no blocks and fails.
+            if get_briefing(None, task.user_id, task.briefing_name or "", conn=conn) is None:
+                return None
         try:
             if _superseded(conn, task):
                 return None

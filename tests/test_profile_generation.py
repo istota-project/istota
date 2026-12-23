@@ -241,7 +241,7 @@ class TestTheBriefingTriggers:
         after_update = _generation(db_path)
         assert after_update > after_insert
 
-        assert user_briefings.delete_briefing_by_id(db_path, "alice", row.id)
+        assert user_briefings.delete_briefing(db_path, "alice", row.name)
         assert _generation(db_path) > after_update
 
     def test_a_briefing_write_is_applied_on_the_next_refresh(self, db_path):
