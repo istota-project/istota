@@ -191,11 +191,10 @@ The headless browser runs in its own container (`docker/browser/`), the stack's 
 | `text_budget.py` | Windows of characters for long text and markdown answers |
 | `visual.py` | Clicking a point on a screenshot: picture pixels to X11 screen pixels |
 | `chrome.py` | Chrome process lifecycle and CDP connection management |
-| `browsing.py` | Human simulation: Gaussian mouse movements, Bezier curves, scrolling patterns, captcha detection |
+| `browsing.py` | Human simulation: Gaussian mouse movements, Bezier curves, scrolling patterns, captcha detection, and the hint that a page looks like a block notice |
 | `xdotool.py` | X11 input helpers for CDP-free browser interaction |
-| `stealth-extension/` | Chrome extension (manifest v3): overrides navigator properties, WebGL fingerprints, handles cookie consent |
 
-Chrome starts with the stealth extension loaded. Patchright connects lazily over CDP for content extraction. Navigation uses xdotool keystrokes into the omnibox rather than CDP commands, so no debugger is in the navigation path, and clicks go through X11 rather than CDP input events. Human simulation moves the mouse along Bezier curves with Gaussian-jittered pauses and scrolls before content is read.
+Chrome runs with no extension and no scripts injected into pages. Patchright connects lazily over CDP for content extraction. Navigation uses xdotool keystrokes into the omnibox rather than CDP commands, so no debugger is in the navigation path, and clicks go through X11 rather than CDP input events. Human simulation moves the mouse along Bezier curves with Gaussian-jittered pauses and scrolls before content is read.
 
 ## Design decisions
 

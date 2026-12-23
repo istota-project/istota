@@ -105,6 +105,19 @@ def test_a_pdf_in_chromes_viewer_is_read_as_text(browser_image):
     assert "Padded but readable" in report["unbombed"]["text"], report
 
 
+def test_chrome_reports_the_documents_own_http_status(browser_image):
+    """#1421: a refusal is known by its status, after a redirect, a push and a Back too."""
+    script = Path(__file__).with_name("page_signals_run.py").read_text()
+    result = run_in(browser_image, ["-c", script], entrypoint="python", timeout=300)
+    report = json.loads(assert_ok(result, "page signals").strip().splitlines()[-1])
+
+    assert report == {
+        "blank": [None, False], "ok": [200, False], "blocked": [403, True], "moved": [403, True],
+        "long": [403, False], "svg": [403, False], "missing": [404, False],
+        "in_page": [200, False], "back": [403, True],
+    }
+
+
 def test_chrome_reaches_nothing_private_through_the_egress_proxy(browser_image):
     """#884: direct, redirected, subresource, WebSocket and WebRTC, on real Chrome.
 

@@ -126,7 +126,7 @@ A script's description is the comment or docstring at its top, up to 200 charact
 
 For a file under `scripts/prompts/` it is the first line with text. The list goes four folders deep and up to 1,000 files.
 
-"Used by" names jobs and checks whose command or prompt file is the script. "Not used by any job" means that none names it. A relative path, and a script that another one starts, are not found.
+"Used by" names jobs and checks whose command or prompt file is the script. "Not used by any job" means that none names it. The path may have your user name written out or `$ISTOTA_USER_ID` in its place. A relative path, and a script that another one starts, are not found.
 
 ### Quick notes
 

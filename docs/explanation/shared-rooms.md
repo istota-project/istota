@@ -44,9 +44,9 @@ In a friendly room, as a new install has it, the model lets more through and the
 
 An invitation gives access to what is in the room. A new member should be able to catch up, and to ask the bot about something that was settled before they came. So the bot goes on using all of the room's history when somebody joins, in every kind of room.
 
-**What was said in a room can come up in front of whoever joins it, also what you wrote there while you were alone with the bot.** What should stay between the two of you belongs in a private room. In a web room the newcomer also sees everything from the start, so whoever adds them is told how much that is. In Talk and WhatsApp the app decides what a newcomer sees, but the bot may still answer from the rest.
+**What was said in a room can come up in front of whoever joins it, also what you wrote there while you were alone with the bot.** What should stay between the two of you belongs in a private room. In a web room the newcomer also sees every message from the start, so whoever adds them is told how much that is. In Talk and WhatsApp the app decides what a newcomer sees, but the bot may still answer from the rest.
 
-The bot uses only what the room shows. If a room was yours alone, how it worked on an answer there, such as the files it opened, is left out once somebody else is in the room. The room's notes, `CHANNEL.md`, are read by everyone, whenever they came.
+The bot uses only what the room shows. If a room was yours alone, how it worked on an answer there, such as the files it opened, is left out once somebody else is in the room. The newcomer does not see it in web chat either, while you still do. The room's notes, `CHANNEL.md`, are read by everyone, whenever they came.
 
 If the past is not for them, start a new room.
 

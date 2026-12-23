@@ -16,9 +16,11 @@ This guide shows you how to have a client's invoice made each month by itself, a
 4. Set "Days until overdue": how long after the due date you want to be told that nobody paid.
 5. Save.
 
-**All unbilled work of the client goes on it**, also from earlier months. So look at Business > Work now, and bill or remove what should not be on the next one. Work that you log after an invoice was issued waits for the next month. **If there was nothing to bill on the day, the schedule stays open:** the first morning after you log work, that work is billed at 8:00.
+**All unbilled work of the client goes on it**, also from earlier months. So look at Business > Work now, and bill or remove what should not be on the next one. Work that you log after the day waits for the next month. **That is so also when there was nothing to bill on the day:** the month is then closed, and the next month's invoice bills everything since the last one. If you do not want to wait, issue one by hand.
 
-If the schedule day of this month has passed and the client got no invoice this month, the next daily run issues one. That can be tomorrow at 8:00. Choose a day that is still to come if you do not want this.
+If the schedule day of this month has passed and no daily run has looked at the client since, the next one does. It issues an invoice if there is unbilled work, and closes the month if there is none. That can be tomorrow at 8:00. Choose a day that is still to come if you do not want this.
+
+You can move the schedule day later in a month that was closed with nothing to bill. If the new day is after the one on which the month was closed, it counts, and work logged by then is billed on it. If it has passed too, the next daily run bills the work.
 
 ## Each month
 
@@ -32,7 +34,7 @@ An invoice that you made by hand for this client in the same month counts as thi
 | What you see | Reason, and what to do |
 |---|---|
 | A notice that generation failed | It names the reason. If nothing was issued for the client, the next day tries again once you have corrected it. If a part was issued, make the rest by hand |
-| No notice at all | There was no unbilled work, and the next work you log is billed the morning after. Or the client had an invoice this month already |
+| No notice at all | There was no unbilled work on the day, so the next month's invoice bills what you log after it. Or the client had an invoice this month already. Or a work entry has a service that no longer exists: Business > Work marks it, and the morning after you correct it, it is billed |
 | The day passed and nothing runs any month | Ask your operator to look at the jobs of the money module |
 
 A wrong one is [voided](send-an-invoice.md#cancel-or-correct-an-invoice). **The schedule does not make another in the month of the voided one**, whether it made that one or you did. Correct the work and issue the new invoice by hand. If you do not, the next month's invoice bills it.
@@ -49,7 +51,7 @@ The operator can see today what would happen, with nothing written and nothing f
 istota money run-scheduled -u alice --dry-run --skip-monarch
 ```
 
-"No scheduled invoices due" with `clients_checked` of 1 or more means that the schedule is set and its day is not here. Otherwise it lists the invoices. Without a terminal, wait for the reminder. It comes also when there is no work yet, and says so.
+"No scheduled invoices due" with `clients_checked` of 1 or more means that the schedule is set, and its day is not here or this month is done. Otherwise it lists the invoices. Without a terminal, wait for the reminder. It comes also when there is no work yet, and says so.
 
 ## Related
 

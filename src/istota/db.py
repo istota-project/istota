@@ -6295,6 +6295,44 @@ def turns_before_sharing(
     return before
 
 
+def turns_hidden_from(
+    conn: sqlite3.Connection, room_token: str, viewer: str, task_ids: Iterable[int],
+) -> set[int]:
+    """Which of `task_ids` `viewer` may see only as the room's transcript shows
+    them (#1418): `turns_before_sharing`, without the viewer's own.
+
+    The person who was alone in the room keeps all of their turns. One whose
+    task row retention deleted names nobody, so it is the viewer's where they
+    were in the room then, or where nobody else has ever been.
+    """
+    ids = {int(i) for i in task_ids}
+    if not ids:
+        return set()
+    marks = ", ".join("?" for _ in ids)
+    owners = dict(conn.execute(
+        f"SELECT id, user_id FROM tasks WHERE id IN ({marks})", tuple(ids),
+    ).fetchall())
+    others = {i for i in ids if owners.get(i) != viewer}
+    if not others:
+        return set()
+    hidden = turns_before_sharing(conn, room_token, others)
+    deleted = hidden - owners.keys()
+    if not deleted:
+        return hidden
+    room_token = _canonical_room_token(conn, room_token)
+    if not room_was_ever_shared(conn, room_token):
+        return hidden - deleted
+    spans = _audience_stays(conn, room_token).get(f"u:{viewer}", [])
+    marks = ", ".join("?" for _ in deleted)
+    for ident, when in conn.execute(
+        "SELECT task_id, MIN(created_at) FROM messages WHERE room_token = ? "
+        f"AND task_id IN ({marks}) GROUP BY task_id", (room_token, *deleted),
+    ).fetchall():
+        if any(joined < when and (left is None or left > when) for joined, left in spans):
+            hidden.discard(ident)
+    return hidden
+
+
 def _audience_stays(
     conn: sqlite3.Connection, room_token: str,
 ) -> dict[str, list[tuple[str, str | None]]]:
@@ -6338,15 +6376,20 @@ def _shown_bodies(
 
 
 def turns_as_the_room_shows(
-    conn: sqlite3.Connection, room_token: str, turns: list,
+    conn: sqlite3.Connection, room_token: str, turns: list, *, viewer: str | None = None,
 ) -> list:
     """`turns` with those from before the room was shared cut to the transcript.
 
-    For a reader whose output other people see. `turns` are `Task` or
+    For a reader whose output other people see, or with `viewer` for what one
+    person sees, who keeps their own (`turns_hidden_from`). `turns` are `Task` or
     `ConversationMessage`, both keyed on the task id; a turn with no task
     (id 0) is a transcript row already.
     """
-    before = turns_before_sharing(conn, room_token, [t.id for t in turns if t.id])
+    ids = [t.id for t in turns if t.id]
+    before = (
+        turns_before_sharing(conn, room_token, ids) if viewer is None
+        else turns_hidden_from(conn, room_token, viewer, ids)
+    )
     if not before:
         return turns
     bodies = _shown_bodies(conn, room_token, before)
@@ -6363,8 +6406,14 @@ def turns_as_the_room_shows(
     return kept
 
 
-def drop_unshown_turns(conn: sqlite3.Connection, token: str | None, results: list) -> list:
-    """Memory-search hits a reader in a shared room may see of its own turns.
+def drop_unshown_turns(
+    conn: sqlite3.Connection, token: str | None, results: list, *, viewer: str,
+) -> list:
+    """Memory-search hits `viewer` may see of this room's own turns.
+
+    In a shared room every turn from before it was shared is cut, since others
+    read the answer. In a room only `viewer` reads, those of whoever was alone
+    in it earlier are (`turns_hidden_from`).
 
     An indexed turn holds the task's prompt and result, which for one from
     before the room was shared can be more than the transcript shows. Such a
@@ -6383,10 +6432,12 @@ def drop_unshown_turns(conn: sqlite3.Connection, token: str | None, results: lis
         return results
     try:
         room_token = _canonical_room_token(conn, token)
-        if not room_is_shared(conn, room_token):
-            return results
         here = _indexed_for_room(conn, room_token, {int(r.source_id) for r in turns})
-        before = turns_before_sharing(conn, room_token, here)
+        before = (
+            turns_before_sharing(conn, room_token, here)
+            if room_is_shared(conn, room_token)
+            else turns_hidden_from(conn, room_token, viewer, here)
+        )
         shown = {
             ident: " ".join(f"User: {prompt} Bot: {result}".split())
             for ident, (prompt, result) in _shown_bodies(conn, room_token, before).items()

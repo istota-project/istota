@@ -427,7 +427,8 @@ class TestTheWebView:
         with db.get_db(sched_config.db_path) as conn:
             rows = db.list_room_events_since(conn, "alice", since_id=0)
         (user_row,) = [r for r in rows if r["role"] == "user"]
-        assert web_app._cross_room_message_dict(user_row, "alice")["declinable"] is True
+        row = web_app._cross_room_message_dict(user_row, "alice", hidden_traces=set())
+        assert row["declinable"] is True
 
 
 def test_the_marker_line_matches_the_whatsapp_stand_in():

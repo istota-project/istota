@@ -1397,6 +1397,31 @@ class TestLinksCarriesTheBudgetVerdict:
         assert "links_truncated" not in result
         assert "links_truncated_by" not in result
         assert "anchors_total" not in result
+        assert "looks_blocked" not in result
+
+    @pytest.mark.parametrize("extra,verb", [
+        (["https://news.example.com"], "/browse"),
+        (["https://news.example.com", "--selector", "a"], "/browse"),
+        (["--session", "s1", "--selector", "a"], "/extract"),
+    ])
+    def test_a_block_notice_is_still_named_after_the_reshape(self, extra, verb):
+        """#1421: a list of links from a refusal page is not the site's links."""
+        from istota.skills import browse as skill
+
+        note = "looks like a block notice"
+
+        def post(url, **kwargs):
+            body = {"status": "ok", "url": "https://news.example.com", "links": [], "elements": []}
+            if url.endswith(verb):
+                body |= {"http_status": 403, "looks_blocked": True, "notes": [note]}
+            return MagicMock(json=MagicMock(return_value=body))
+
+        with patch.object(skill.httpx, "post", side_effect=post):
+            result = cmd_links(build_parser().parse_args(["links", *extra]))
+        assert result["status"] == "ok"
+        assert result["looks_blocked"] is True
+        assert result["http_status"] == 403
+        assert result["notes"] == [note]
 
     @patch("istota.skills.browse.httpx.post")
     @patch("istota.skills.browse.get_api_url", return_value="http://test:9223")

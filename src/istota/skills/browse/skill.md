@@ -342,7 +342,11 @@ Report a confirmed outcome with `wallet complete ID --order-ref REFERENCE --amou
 
 **Failures**: If a site returns an error, empty content, captcha, or no `session_id`, try once more. If it fails twice, skip that site and use an alternative source.
 
+**Block notices**: `looks_blocked: true` on a `status: "ok"` answer means the text looks like the site's own refusal ("your request was blocked") and not its content. The text is kept, so read it to check. If it is a refusal, treat the site as unavailable, say so, and use another source: do not retry it in a loop, and do not report that the page is empty or give the notice as what the page says. There is no challenge to press, so nothing under Captcha handling applies. `http_status` is the page's own HTTP status, when Chrome knows it; a 403 without `looks_blocked` came with a long page, which is usually worth reading.
+
 **Private addresses**: The browser cannot reach internal or private-network addresses unless the operator granted the name. `status: "error"` with `error: "private_address_refused"` and the refused `url` is final, including after a redirect: do not retry, and say the address is not reachable from the browser. On https Chrome does not report why the connection failed, so a refusal there is `navigation_mismatch`, the same as a host that cannot be reached, and the one retry above applies. A click in `interact` that lands on a refused address is not reported this way: the page text reads `Refused: this is a private address`, which is just as final.
+
+**Cookie banners**: Ignore a banner when you are only reading text: `render`, `get` and `extract` usually return the page behind it. If one blocks a screenshot or a click, press its reject or "necessary only" button once, then carry on. Never press accept, subscribe or sign in to get past a banner. If it has no free way to reject, use the page text, or tell the user what is blocked.
 
 **No debugging**: Never read the browse skill source code, inspect docker containers, curl the browser API directly, test session internals, or debug the browser infrastructure. If the CLI fails, move on.
 

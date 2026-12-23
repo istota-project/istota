@@ -384,7 +384,7 @@ class TestRoomEventStream:
         with db.get_db(db_path) as conn:
             rows = db.list_room_events_since(conn, "alice", since_id=0, limit=50)
         streamed = [
-            web_app._cross_room_message_dict(r, "alice") for r in rows
+            web_app._cross_room_message_dict(r, "alice", hidden_traces=set()) for r in rows
         ]
         user_rows = [d for d in streamed if d["role"] == "user"]
         assert len(user_rows) == 1
@@ -574,7 +574,7 @@ class TestExternalOriginIsEmitted:
         with db.get_db(db_path) as conn:
             rows = db.list_room_events_since(conn, "alice", since_id=0, limit=50)
         streamed = [
-            web_app._cross_room_message_dict(r, "alice") for r in rows
+            web_app._cross_room_message_dict(r, "alice", hidden_traces=set()) for r in rows
         ]
         user_rows = [d for d in streamed if d["role"] == "user"]
         assert len(user_rows) == 1
@@ -705,7 +705,7 @@ class TestAuthorIdIsEmitted:
         with db.get_db(db_path) as conn:
             rows = db.list_room_events_since(conn, "alice", since_id=0, limit=50)
         streamed = [
-            web_app._cross_room_message_dict(r, "alice") for r in rows
+            web_app._cross_room_message_dict(r, "alice", hidden_traces=set()) for r in rows
         ]
         user_rows = [d for d in streamed if d["role"] == "user"]
         assert len(user_rows) == 1

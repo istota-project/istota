@@ -2,6 +2,8 @@
 
 from unittest.mock import patch
 
+import pytest
+
 import istota.skills.briefing as briefing_mod
 from istota import db
 from tests.support.briefing_rows import briefing_row
@@ -274,15 +276,21 @@ class TestFetchCalendarEvents:
             **kwargs,
         )
 
-    def test_no_caldav_config_returns_none(self):
+    @pytest.fixture
+    def conn(self, db_path):
+        with db.get_db(db_path) as c:
+            yield c
+
+    def test_no_connected_account_is_an_empty_day(self, conn):
         config = Config()  # No nextcloud config
-        assert _fetch_calendar_events(config, "testuser", True, "UTC") is None
+        text, unread = _fetch_calendar_events(config, "testuser", True, "UTC", conn)
+        assert "No events scheduled" in text and unread == []
 
     @patch("istota.skills.calendar.get_caldav_client")
     @patch("istota.skills.calendar.get_calendars_for_user")
     @patch("istota.skills.calendar.get_today_events")
     @patch("istota.skills.calendar.format_event_for_display")
-    def test_morning_fetches_today(self, mock_format, mock_today, mock_cals, mock_client):
+    def test_morning_fetches_today(self, mock_format, mock_today, mock_cals, mock_client, conn):
         from datetime import datetime
         from istota.skills.calendar import CalendarEvent
 
@@ -295,7 +303,7 @@ class TestFetchCalendarEvents:
         mock_format.return_value = "09:00 - 09:30: Standup"
 
         config = self._make_config()
-        result = _fetch_calendar_events(config, "testuser", True, "America/New_York")
+        result, _unread = _fetch_calendar_events(config, "testuser", True, "America/New_York", conn)
 
         assert result is not None
         assert "Today" in result
@@ -314,7 +322,7 @@ class TestFetchCalendarEvents:
     @patch("istota.skills.calendar.get_calendars_for_user")
     @patch("istota.skills.calendar.get_tomorrow_events")
     @patch("istota.skills.calendar.format_event_for_display")
-    def test_evening_fetches_tomorrow(self, mock_format, mock_tomorrow, mock_cals, mock_client):
+    def test_evening_fetches_tomorrow(self, mock_format, mock_tomorrow, mock_cals, mock_client, conn):
         from datetime import datetime
         from istota.skills.calendar import CalendarEvent
 
@@ -327,7 +335,7 @@ class TestFetchCalendarEvents:
         mock_format.return_value = "14:00 - 15:00: Dentist"
 
         config = self._make_config()
-        result = _fetch_calendar_events(config, "testuser", False, "America/New_York")
+        result, _unread = _fetch_calendar_events(config, "testuser", False, "America/New_York", conn)
 
         assert result is not None
         assert "Tomorrow" in result
@@ -336,28 +344,30 @@ class TestFetchCalendarEvents:
     @patch("istota.skills.calendar.get_caldav_client")
     @patch("istota.skills.calendar.get_calendars_for_user")
     @patch("istota.skills.calendar.get_today_events")
-    def test_no_events_shows_no_events(self, mock_today, mock_cals, mock_client):
+    def test_no_events_shows_no_events(self, mock_today, mock_cals, mock_client, conn):
         mock_cals.return_value = [("Personal", "https://cal/personal", True)]
         mock_today.return_value = []
 
         config = self._make_config()
-        result = _fetch_calendar_events(config, "testuser", True, "UTC")
+        result, _unread = _fetch_calendar_events(config, "testuser", True, "UTC", conn)
 
         assert result is not None
         assert "No events scheduled" in result
 
     @patch("istota.skills.calendar.get_caldav_client")
     @patch("istota.skills.calendar.get_calendars_for_user")
-    def test_no_calendars_returns_none(self, mock_cals, mock_client):
+    def test_no_calendars_is_an_empty_day(self, mock_cals, mock_client, conn):
         mock_cals.return_value = []
 
         config = self._make_config()
-        assert _fetch_calendar_events(config, "testuser", True, "UTC") is None
+        text, unread = _fetch_calendar_events(config, "testuser", True, "UTC", conn)
+        assert "No events scheduled" in text and unread == []
 
     @patch("istota.skills.calendar.get_caldav_client", side_effect=Exception("connection failed"))
-    def test_caldav_error_returns_none(self, mock_client):
+    def test_caldav_error_is_not_an_empty_day(self, mock_client, conn):
         config = self._make_config()
-        assert _fetch_calendar_events(config, "testuser", True, "UTC") is None
+        assert _fetch_calendar_events(config, "testuser", True, "UTC", conn) == (
+            None, ["connected calendars"])
 
 
 class TestFetchFinvizMarketData:
@@ -768,7 +778,7 @@ class TestDocumentEmailRendering:
         assert briefing_mod.render_briefing_document_html(document) == ""
 
 
-def test_a_utc_stored_meeting_shows_at_the_users_local_time():
+def test_a_utc_stored_meeting_shows_at_the_users_local_time(db_path):
     """ISSUE-1101: the block printed each event's wall time in the zone the
     calendar stored it in, so a meeting stored as UTC showed five hours late."""
     from datetime import datetime as _dt, timedelta as _td, timezone as _tz
@@ -809,8 +819,9 @@ def test_a_utc_stored_meeting_shows_at_the_users_local_time():
     ))
     with patch("istota.skills.calendar.get_caldav_client", return_value=client), \
             patch("istota.skills.calendar.get_calendars_for_user",
-                  return_value=[("Work", "https://cal/work", True)]):
-        block = _fetch_calendar_events(config, "alice", True, "America/New_York")
+                  return_value=[("Work", "https://cal/work", True)]), \
+            db.get_db(db_path) as conn:
+        block, _unread = _fetch_calendar_events(config, "alice", True, "America/New_York", conn)
 
     # Both in New York time, and sorted by it: Berlin's 15:00 is 09:00 here.
     assert block.splitlines()[1:] == [

@@ -256,11 +256,42 @@ def test_exact_calendar_projection_reaches_gather_without_other_calendar_bytes(e
     client = SimpleNamespace(principal=lambda: SimpleNamespace(calendars=lambda: [selected, other]), calendar=fetch)
     monkeypatch.setattr(calendar, "get_caldav_client", lambda *a, **kw: nullcontext(client))
     definition = define(env, [source("calendar", "personal_calendar", owner_id="bob", calendar_url=selected_url)])
+    # The grant is for the named connected calendar, never Istota's own (#1424).
+    with db.get_db(env.db_path) as conn:
+        for user in ("alice", "bob"):
+            conn.execute("INSERT INTO istota_events (user_id, uid, summary, dtstart, dtend) VALUES (?, ?, ?, ?, ?)",
+                         (user, f"{user}@bot.example.com", f"{user} ISTOTA CANARY",
+                          "2026-10-15T09:00:00Z", "2026-10-15T10:00:00Z"))
     gathered = gather_group_sources(context(env, definition))
     rendered = _render_source(gathered[0])
     assert "Planning" in rendered and "09:00" in rendered
     assert fetched == [selected_url]
     assert "CANARY" not in rendered + caplog.text
+
+
+def test_istotas_calendar_cannot_be_offered_or_granted_to_a_group(env, monkeypatch):
+    from istota.briefings import group_service
+    from istota.briefings.models import normalize_contribution_config
+    from istota.skills import calendar
+    env.caldav.url, env.caldav.username, env.caldav.password = "https://calendar.example.com/", "service", "fixture-value"
+    monkeypatch.setattr(calendar, "get_caldav_client", lambda *a, **kw: nullcontext(object()))
+    monkeypatch.setattr(calendar, "get_calendars_for_user", lambda _client, _user: [("Team", "https://calendar.example.com/t/", True)])
+    with db.get_db(env.db_path) as conn:
+        offered = group_service.resources(conn, env, "bob", "team", "")
+    assert offered["calendars"] == [{"label": "Team", "value": "https://calendar.example.com/t/"}]
+    with pytest.raises(ValueError):
+        normalize_contribution_config("personal_calendar", {"owner_id": "bob", "calendar_url": "istota"})
+
+
+def test_a_plain_calendar_source_is_refused_in_a_group(env):
+    with pytest.raises((GroupError, ValueError)):
+        define(env, [source("mine", "calendar")])
+    definition = define(env, [source("selected", "group_file", path="selected.md")])
+    with db.get_db(env.db_path) as conn:
+        generation = json.dumps({"version": 1, "prompt": "Summarize inputs.", "inputs": [source("mine", "calendar")]})
+        conn.execute("UPDATE group_briefing_configs SET generation_json = ? WHERE id = ?", (generation, definition["id"]))
+    result = resolve_source("calendar", {}, context(env, definition), source_id="mine")
+    assert not result.ok and result.failure_kind == "refused" and result.is_empty
 
 
 def test_group_dispatch_cannot_forge_source_identity_or_use_personal_resolvers(env):

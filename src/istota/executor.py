@@ -6317,14 +6317,18 @@ def _as_the_room_shows(
 
     The room's whole history is used whoever joined since (#1395), but a turn
     from when one person alone read the room is cut to what the transcript
-    shows: `db.turns_as_the_room_shows`. In a private room nothing is cut.
+    shows: `db.turns_as_the_room_shows`. In a private room only the turns of
+    whoever was alone in it before the task's user are cut (#1418).
     """
     if not turns or not task.conversation_token:
         return turns
     with db.get_db_if_present(config.db_path, conn) as c:
-        if c is None or not _others_read(c, task):
+        if c is None:
             return turns
-        return db.turns_as_the_room_shows(c, task.conversation_token, turns)
+        return db.turns_as_the_room_shows(
+            c, task.conversation_token, turns,
+            viewer=None if _others_read(c, task) else task.user_id,
+        )
 
 
 def _ensure_reply_parent_in_history(
@@ -6556,10 +6560,13 @@ def _build_talk_api_context(
             if c is not None:
                 task_metadata = db.get_task_metadata_for_context(c, task_ids)
                 if _others_read(c, task):
-                    for tid in db.turns_before_sharing(
-                        c, task.conversation_token, task_metadata,
-                    ):
-                        task_metadata[tid]["actions_taken"] = None
+                    unshown = db.turns_before_sharing(
+                        c, task.conversation_token, task_metadata)
+                else:
+                    unshown = db.turns_hidden_from(
+                        c, task.conversation_token, task.user_id, task_metadata)
+                for tid in unshown:
+                    task_metadata[tid]["actions_taken"] = None
 
     # Build filtered TalkMessage list
     talk_messages = build_talk_context(

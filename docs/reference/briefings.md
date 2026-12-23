@@ -48,7 +48,7 @@ What Add block offers. Each is a block to start from.
 | News from websites | `websites` | The browser |
 | Newsletters | `newsletters` | Email |
 | My email | `my_email` | A mailbox that you may use |
-| Calendar | `calendar` | A calendar |
+| Calendar | `calendar` | |
 | Markets | `markets` | |
 | Tasks | `tasks` | A file that you name |
 | Notes | `notes` | A file that you name |
@@ -65,13 +65,15 @@ What Add block offers. Each is a block to start from.
 | `my_email` | One mailbox of the user: mail that is theirs at the bot's address, Gmail, or a connected account. At most 50 messages, read without marking them | Account, and how many hours back (24) |
 | `browse` | A web page, with the browser | A preset or an address |
 | `markets` | Indices and futures, labelled with the hours of the New York exchange. A market overview after the close, if there is a browser | Which ones |
-| `calendar` | The user's calendars: today when it runs before noon, tomorrow when it runs later | None |
+| `calendar` | The user's connected calendars and [Istota's own](sharing.md#istotas-calendar): today when it runs before noon, tomorrow when it runs later | None |
 | `todos` | Open items of a file. See [below](#a-task-file) | File path |
 | `reminders` | One line of a file at each run. Each comes once before one comes again | File path |
 | `notes` | The text of a file | File path |
 | `shared_block` | [A shared block](#shared-blocks) | Name, Max age (hours). Empty or `0` means any age |
 
 Pages, mail and feeds reach the model marked as text of other people.
+
+Calendars added by address and invitations from other people are not in the `calendar` source. An event that Istota also mailed as an invitation is shown once, as Istota has it: one that was moved or cancelled does not show at its old time. If only one side can be read, the block has its events and says "Some sources unavailable". If that side has none, the block is left out.
 
 A file path starts at the user's own folder and names a `.txt`, `.md` or `.markdown` file of up to 256 KB. There is no default file. While the file does not exist, its source is left out.
 

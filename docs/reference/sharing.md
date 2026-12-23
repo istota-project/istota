@@ -33,7 +33,7 @@ What a user can share with Istota without the install's own Nextcloud, and what 
 
 ## Istota's calendar
 
-Events that tasks make for the user, `--calendar istota`. They are saved when the task finishes, at most 10 changes for each run (`events_per_task`). Times are kept in UTC.
+Events that tasks make for the user, `--calendar istota`. They are in the user's own briefings too, in the Calendar block. They are saved when the task finishes, at most 10 changes for each run (`events_per_task`). Times are kept in UTC.
 
 | "Send new events by" | |
 |---|---|
