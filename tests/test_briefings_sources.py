@@ -605,6 +605,22 @@ class TestBrowse:
         with browse_mod.browser_admission(db_path=tmp_path / "istota.db", queue_timeout=0.01):
             pass
 
+    def test_a_block_notice_keeps_its_text_and_says_what_it_looks_like(self, tmp_path, monkeypatch):
+        """#1421: the model writing the briefing must not take it for the front page."""
+        import istota.briefings.sources.browse as browse_mod
+
+        class _Resp:
+            status_code = 200
+
+            def json(self):
+                return {"status": "ok", "markdown": "Your request was blocked", "looks_blocked": True}
+
+        monkeypatch.setattr(httpx, "post", lambda *a, **k: _Resp())
+        gs = browse_mod.resolve({"preset": "ap"}, _ctx(tmp_path, browser=True))
+        assert gs.ok
+        assert "Your request was blocked" in gs.text
+        assert "block notice" in gs.provenance
+
     def test_untruncated_render_has_a_plain_provenance(self, tmp_path, monkeypatch):
         import istota.briefings.sources.browse as browse_mod
 

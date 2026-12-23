@@ -224,8 +224,8 @@ class TestNoPageEvaluateIntoALiveChallenge:
     def test_a_clear_page_still_reads_its_passwords_into_the_redactor(self, monkeypatch):
         page = _extract_url(monkeypatch, challenge=None)
         scripts = [call.args[0] for call in page.evaluate.call_args_list]
-        assert browse_api._PASSWORD_VALUES_JS in scripts
-        assert len(scripts) == 2
+        assert scripts == [browse_api.pdf_text._PDF_PROBE_JS, browse_api._PASSWORD_VALUES_JS,
+                           browse_api.browsing._DOCUMENT_ANSWER_JS]
 
 
 class TestTheFilledFieldsAreKeptHere:
