@@ -514,6 +514,88 @@ def test_a_failed_case_substitution_is_retried_with_what_was_asked(navigation, c
     assert (navigate.call_count, page.goto.call_count) == (1, 1)
 
 
+@pytest.mark.parametrize(("requested", "went_to"), [
+    ("http://news.example/a", "https://news.example/a"),
+    ("https://news.example/a", "http://news.example/a"),
+    ("news.example/a", "http://news.example/a"),
+])
+def test_a_failed_change_of_scheme_is_retried_on_the_keyboard(navigation, causes, requested, went_to):
+    """page.goto is for the one address the omnibox cannot reach, and it reaches this one."""
+    page, navigate = navigation
+    page.goto = mock.Mock()
+    navigate.side_effect = _fails(page, went_to, "ERR_CONNECTION_RESET")
+    assert _failed(page, requested).reason == "ERR_CONNECTION_RESET"
+    assert navigate.call_count == 2
+    page.goto.assert_not_called()
+
+
+@pytest.fixture
+def new_session(navigation, monkeypatch):
+    """Call an endpoint on a session the request creates; `closed` records its closing."""
+    page, _ = navigation
+    closed = mock.Mock()
+    monkeypatch.setattr(browse_api, "jsonify", lambda value: value)
+    monkeypatch.setattr(browse_api, "_cleanup_expired", lambda **kwargs: None)
+    monkeypatch.setattr(browse_api, "_create_session", lambda **kwargs: ("session", page))
+    monkeypatch.setattr(browse_api, "_get_session", lambda session_id: {"page": page})
+    monkeypatch.setattr(browse_api, "_page_is_gone", lambda p: False)
+    monkeypatch.setattr(browse_api, "_close_session", closed)
+
+    def call(endpoint, **data):
+        monkeypatch.setattr(browse_api, "request", types.SimpleNamespace(
+            get_json=lambda: {"url": REQUESTED, **data}))
+        return getattr(browse_api, endpoint)()
+
+    call.closed = closed
+    return call
+
+
+@pytest.mark.parametrize("endpoint", ["browse", "render_page", "screenshot", "extract"])
+def test_a_redirect_target_is_scrubbed_at_each_endpoint(navigation, causes, new_session, monkeypatch, endpoint):
+    page, navigate = navigation
+    monkeypatch.setattr(browse_api, "_credential_values", {"hunter2-secret"})
+    dead = "https://gone.example/cb?code=847291&key=hunter2-secret"
+    causes["gone.example", 443] = "dns_failure"
+
+    def drive(*a, **kw):
+        first = page.navigation(REQUESTED)
+        page.fail(page.navigation(dead, redirected_from=first), "ERR_TUNNEL_CONNECTION_FAILED")
+        page.commit(ERROR_PAGE)
+
+    navigate.side_effect = drive
+    answer, _ = new_session(endpoint, mask_secrets=True)
+    assert answer["reason"] == "dns_failure"
+    assert "847291" not in answer["url"] and "hunter2-secret" not in answer["url"]
+    # The values the session has filled in are scrubbed without being asked.
+    answer, _ = new_session(endpoint)
+    assert "847291" in answer["url"] and "hunter2-secret" not in answer["url"]
+
+
+@pytest.mark.parametrize("endpoint", ["browse", "render_page"])
+@pytest.mark.parametrize("error", ["navigation_failed", "navigation_mismatch", "private_address_refused"])
+def test_an_error_keeps_no_session_the_caller_was_not_told_of(navigation, causes, new_session, endpoint, error):
+    """`keep_session` on a new tab: with no session_id in the answer it only held a slot."""
+    page, navigate = navigation
+
+    def refused(*a, **kw):
+        page.response(METADATA, status=403, headers=MARKER)
+        page.commit(METADATA)
+
+    navigate.side_effect = {
+        "navigation_failed": _fails(page, REQUESTED, "ERR_CONNECTION_RESET"),
+        "navigation_mismatch": lambda *a, **kw: page.commit(OLD),
+        "private_address_refused": refused,
+    }[error]
+    answer, _ = new_session(endpoint, keep_session=True)
+    assert answer["error"] == error and "session_id" not in answer
+    new_session.closed.assert_called_once_with("session")
+
+    new_session.closed.reset_mock()
+    answer, _ = new_session(endpoint, keep_session=True, session_id="theirs")
+    assert answer["error"] == error
+    new_session.closed.assert_not_called()
+
+
 def test_masking_leaves_the_reason_readable(monkeypatch):
     monkeypatch.setattr(browse_api, "jsonify", lambda value: value)
     code = "ERR_HTTP2_PROTOCOL_ERROR"

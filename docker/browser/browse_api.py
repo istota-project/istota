@@ -950,7 +950,7 @@ def _differs_only_by_case(requested, landed):
     never sees the typed spelling. Case can name a different document, so this
     is grounds for asking again, never for accepting what landed.
     """
-    if requested == landed or len(requested) == 1 or len(landed) == 1:
+    if len(requested) == 1 or len(landed) == 1 or requested[1:] == landed[1:]:
         return False
     return [str(part).lower() for part in requested[1:]] == [str(part).lower() for part in landed[1:]]
 
@@ -1725,7 +1725,8 @@ def browse():
         return jsonify(result) if status_code == 200 else (jsonify(result), status_code)
 
     except Exception as e:
-        if created_new and not keep_session:
+        if created_new:
+            # Kept or not: the answer names no session, so nobody could use it.
             _close_session(session_id)
         return _navigation_error_response(e, _credential_values, mask_secrets=data.get("mask_secrets", False))
 
@@ -1843,7 +1844,7 @@ def screenshot():
                 browsing.simulate_human_behavior(page, display=_request_instance().display)
         except Exception as e:
             _close_session(session_id)
-            return _navigation_error_response(e)
+            return _navigation_error_response(e, _credential_values, mask_secrets=data.get("mask_secrets", False))
     else:
         return jsonify({"error": "url or session_id is required"}), 400
 
@@ -2281,7 +2282,7 @@ def extract():
                 _refuse_late_error_page(page, url)
         except Exception as e:
             _close_session(session_id)
-            return _navigation_error_response(e)
+            return _navigation_error_response(e, _credential_values, mask_secrets=data.get("mask_secrets", False))
     else:
         return jsonify({"error": "url or session_id is required"}), 400
 
@@ -2540,7 +2541,8 @@ def render_page():
         return jsonify(result) if status_code == 200 else (jsonify(result), status_code)
 
     except Exception as e:
-        if created_new and not keep_session:
+        if created_new:
+            # Kept or not: the answer names no session, so nobody could use it.
             _close_session(session_id)
         return _navigation_error_response(e, _credential_values, mask_secrets=data.get("mask_secrets", False))
 
