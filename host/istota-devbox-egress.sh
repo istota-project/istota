@@ -1,8 +1,8 @@
 #!/bin/bash
 # Re-apply the devbox egress rules in DOCKER-USER: no devbox reaches link-local
 # and cloud metadata, the Azure host agent, RFC 1918 or CGNAT addresses. The
-# host-loopback block, the browser's rules and the proxied listener's rule,
-# further down, are the stack's other DOCKER-USER rules, kept here so one script
+# host-loopback block, the browser's rules, the VPN's and the proxied listener's
+# rule, further down, are the stack's other DOCKER-USER rules, kept here so one script
 # owns the chain. The VM's-own-addresses rules are the one part in INPUT.
 #
 # Ported from the Ansible role's istota-devbox-iptables.sh.j2, with the same
@@ -75,6 +75,8 @@ if ! [[ "$browser_subnet" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.0/24$ ]] \
     browser_subnet="$BROWSER_SUBNET_DEFAULT"
 fi
 browser_addr="${browser_subnet%.0/24}.2"
+# docker/docker-compose.vpn.yml's container, on the same network.
+vpn_addr="${browser_subnet%.0/24}.3"
 
 # The firewall's half of a browser grant, which lives only in the config: the
 # addresses those names resolve to now, from istota-stack, which reads it.
@@ -223,12 +225,36 @@ remove_rules_commented "$BROWSER_GRANT_COMMENT"
 browser_rule() {
     iptables -w 5 -I DOCKER-USER 1 -s "$browser_addr" "$@" -m comment --comment "$BROWSER_COMMENT"
 }
-for dest in 169.254.0.0/16 168.63.129.16/32 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10; do
+PRIVATE_RANGES="169.254.0.0/16 168.63.129.16/32 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10"
+for dest in $PRIVATE_RANGES; do
     browser_rule -d "$dest" -j DROP
 done
 iptables -w 5 -I DOCKER-USER 1 -s "$browser_addr" -m conntrack --ctstate ESTABLISHED,RELATED \
     -m comment --comment "$BROWSER_COMMENT" -j RETURN
 refresh_browser_grants
+
+# --- The VPN for web reads ---
+#
+# gluetun lets its proxy connect to its local network, so code that got out of
+# Chrome could ask it for the daemon's address. These hold it to public addresses,
+# which costs it nothing: it connects to its WireGuard server alone, resolves inside
+# the tunnel, and the tunnel's own addresses never cross this chain (measured).
+# After the loopback block, whose DNS RETURNs it does not need, and after the
+# browser's drops, which would match its own way to the proxy. The daemon is not
+# matched. Written with the VPN off too: turning it on runs only --browser-grants,
+# and Docker gives this address to nothing else.
+VPN_COMMENT="istota-vpn: the browser reaches the VPN proxy, and the VPN no private range"
+
+remove_rules_commented "$VPN_COMMENT"
+
+vpn_rule() {
+    iptables -w 5 -I DOCKER-USER 1 "$@" -m comment --comment "$VPN_COMMENT"
+}
+for dest in $PRIVATE_RANGES; do
+    vpn_rule -s "$vpn_addr" -d "$dest" -j DROP
+done
+vpn_rule -s "$vpn_addr" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+vpn_rule -s "$browser_addr" -d "$vpn_addr" -p tcp --dport 8888 -j RETURN
 
 # --- The VM's own addresses (#903) ---
 #
@@ -239,17 +265,18 @@ refresh_browser_grants
 # the VM's namespace. It asks any other upstream from the container's address
 # (measured), so a resolver on a non-loopback address of the VM is cut off too.
 # Everything either opens is dropped, on any address and protocol, and a browser
-# grant does not open it. Replies to what the VM opened pass. The daemon is not
-# matched. Only compose bridges match (`br-+`): with no devbox nothing here holds its
+# grant does not open it. The VPN's address is held the same way. Replies to what the
+# VM opened pass. The daemon is not matched. Only compose bridges match (`br-+`): with no devbox nothing here holds its
 # subnet, and a real host in that range still reaches the VM over eth0. A published
 # port needs nothing here: it is rewritten before FORWARD, and the private-range
 # drops above see the container's address (measured).
 # No apostrophe: iptables lists one as \', and this string has to find the rule again.
+# Nor a changed word, for the same reason, though it leaves out the VPN.
 VM_REACH_COMMENT="istota-vm-reach: a browser or devbox opens nothing to an address of this VM"
 
 remove_rules_commented "$VM_REACH_COMMENT" INPUT
 
-for source in "$SUBNET" "$browser_addr"; do
+for source in "$SUBNET" "$browser_addr" "$vpn_addr"; do
     iptables -w 5 -I INPUT 1 -i br-+ -s "$source" -m conntrack ! --ctstate ESTABLISHED,RELATED \
         -m comment --comment "$VM_REACH_COMMENT" -j DROP
 done

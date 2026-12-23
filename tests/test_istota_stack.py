@@ -3573,7 +3573,8 @@ class TestTheBrowsersGrantReachesTheFirewall:
 
         stack = re.search(r'DROPPED = "([^"]+)"', SCRIPT.read_text()).group(1)
         egress = (REPO / "host" / "istota-devbox-egress.sh").read_text()
-        firewall = re.search(r"for dest in ([^;]+); do\n    browser_rule", egress).group(1)
+        firewall = re.search(r'^PRIVATE_RANGES="([^"]+)"', egress, re.M).group(1)
+        assert "for dest in $PRIVATE_RANGES; do\n    browser_rule" in egress
         assert stack == firewall
 
     def test_the_second_setting_is_gone(self):

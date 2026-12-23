@@ -87,7 +87,7 @@ Chrome opens pages that anyone could have written, so it gets its own limits, th
 
 **The container sends only to public addresses.** A proxy in it refuses private ones, except those you grant.
 
-**A firewall outside the container drops the same traffic**, in case code gets out of Chrome's sandbox and opens its own connections. It also keeps the browser away from services on Istota's own machine. A stack started without `istota-stack` has no such firewall.
+**A firewall outside the container drops the same traffic**, in case code gets out of Chrome's sandbox and opens its own connections. It also keeps the browser away from services on Istota's own machine. A stack started without `istota-stack` has no such firewall. It holds the optional VPN container the same way: the browser may use its proxy, and that container opens nothing to a private address.
 
 All users' browsers share one container and one system user. Code that escapes Chrome's sandbox reaches every user's profile, with its signed-in sites. A container for each user would close that, and is not built, because of what it costs in routing and upkeep. Run the browser only for users who trust each other that far.
 
