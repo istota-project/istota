@@ -47,7 +47,7 @@ How-to guides give the steps for one job. A few from each group:
 | Chat | [Use web chat](how-to/chat/use-web-chat.md), [share a room](how-to/chat/share-a-room.md) |
 | Automate | [Set a reminder](how-to/automate/set-a-reminder.md), [schedule a job](how-to/automate/schedule-a-job.md), [give Istota an assignment](how-to/automate/give-istota-an-assignment.md) |
 | Records | [Import bank transactions](how-to/records/import-bank-transactions.md), [record health data](how-to/records/record-health-data.md), [follow feeds](how-to/records/follow-feeds.md) |
-| Extend | [Adjust a skill](how-to/extend/adjust-a-skill.md), [install a plugin](how-to/extend/install-a-plugin.md) |
+| Extend | [Find the right way](how-to/extend/index.md), [adjust a skill](how-to/extend/adjust-a-skill.md), [write a custom skill without code](how-to/extend/write-a-skill-without-code.md), [install a plugin](how-to/extend/install-a-plugin.md) |
 
 ### Look something up
 

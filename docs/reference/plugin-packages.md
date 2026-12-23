@@ -18,7 +18,7 @@ Istota checks names, layout and manifest. It does not check the code.
 | Package | A folder with `__init__.py`, directly in the wheel. Not one that the image has already |
 | `skill.md` | In the package. A `skill.toml` is ignored |
 | `__main__.py` | Needed with `cli: true`. [The same for every plugin](../how-to/extend/write-a-plugin.md#write-the-program) |
-| Libraries | Only what Istota's image has. `dependencies` of the wheel are not installed |
+| Libraries | Only [what Istota's image has](#libraries). `dependencies` of the wheel are not installed |
 
 ### Names
 
@@ -28,6 +28,12 @@ Istota checks names, layout and manifest. It does not check the code.
 | Package | Letters, digits and `_`, not beginning with a digit, and no dot. Not `sitecustomize` or `usercustomize` |
 | Distribution | Not one that the image has. `-`, `_` and `.` count as the same |
 
+### Libraries
+
+A plugin can use Python's standard library and what Istota itself is installed with. For HTTP these are `httpx` and `requests`. The image has [the core packages and every extra](../development/setup.md#dependencies). `pyproject.toml` in Istota's repository names each package. A checkout has only the extras you installed.
+
+The versions are those of the installed release, and an update can change them or drop a library that Istota no longer needs.
+
 ## Manifest
 
 The fields between the `---` lines of `skill.md`. Each is on one line, except that a list may have one `- ` item per line.
@@ -36,7 +42,7 @@ The fields between the `---` lines of `skill.md`. Each is on one line, except th
 |---|---|---|
 | `description` | | The line the bot sees when it picks a skill, and in `!skills` |
 | `triggers` | `[]` | Words shown in `!skills`. They choose nothing |
-| `cli` | `false` | The skill has a program |
+| `cli` | `false` | The skill has a program. Without it the skill is [only text](../how-to/extend/write-a-skill-without-code.md) |
 | `env` | `[]` | [Variables](#environment-variables) for the program |
 | `admin_only` | `false` | Offered to admins only. [Not a check](#admin-only-commands) |
 | `source_types`, `file_types` | `[]` | Load the skill at once for these kinds of task or attachment |
@@ -186,6 +192,7 @@ sudo istota-stack plugins sync [--force] [--no-restart]
 ## Used by
 
 - [Write your first skill plugin](../tutorials/first-plugin.md), a lesson
+- [How to write a skill without code](../how-to/extend/write-a-skill-without-code.md)
 - [How to write a plugin](../how-to/extend/write-a-plugin.md)
 - [How to install a plugin](../how-to/extend/install-a-plugin.md)
 - [How to fix a plugin that does not load](../how-to/extend/fix-a-plugin-that-does-not-load.md)

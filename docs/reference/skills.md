@@ -6,7 +6,7 @@ sidebar_label: Skills
 
 The skills that Istota ships with, who can use each, and what loads it. What a skill is, and why the bot reads most of them only when it needs them, is in [About skills](../explanation/skills.md).
 
-An install can have more: [plugins](plugin-packages.md), and skills of the operator's own. `!skills` lists what you have.
+An install can have custom skills too: [plugins](plugin-packages.md), and skills of the operator's own. `!skills` lists what you have.
 
 ## The skills
 
@@ -145,7 +145,7 @@ If several have the same name, the last one counts:
 |---|---|---|
 | 1 | Shipped with Istota | |
 | 2 | A [plugin](plugin-packages.md) | Never in place of a shipped one. It is refused instead |
-| 3 | The operator's, `<skills_dir>/<name>/skill.md` | Replaces the whole skill for everyone. Updates to the shipped one no longer arrive |
+| 3 | The operator's, `<skills_dir>/<name>/skill.md` | Replaces the whole skill for everyone. Updates to the shipped one no longer arrive. A name that no other skill has adds a new skill, which is only text |
 
 [A user's additions](files/skill-overlays.md) come on top of whichever it is.
 
@@ -180,5 +180,6 @@ What a skill can do is in its instructions. Ask the bot: "What can you do with t
 ## Used by
 
 - [How to adjust a skill](../how-to/extend/adjust-a-skill.md)
+- [How to write a skill without code](../how-to/extend/write-a-skill-without-code.md)
 - [How to install a plugin](../how-to/extend/install-a-plugin.md)
 - [How to set your developer workflow](../how-to/extend/set-your-developer-workflow.md)

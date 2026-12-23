@@ -375,18 +375,15 @@ const sidebars: SidebarsConfig = {
         {
           type: 'category',
           label: 'Extend',
-          link: {
-            type: 'generated-index',
-            title: 'Extend Istota',
-            description: 'Change its character, its skills and the way it works on code, or add a plugin.',
-            slug: '/how-to/extend',
-          },
+          description: 'Change its character, its skills and the way it works on code, or add a custom skill.',
+          link: {type: 'doc', id: 'how-to/extend/index'},
           items: [
             'how-to/extend/change-the-persona',
             'how-to/extend/adjust-a-skill',
             'how-to/extend/set-your-developer-workflow',
             'how-to/extend/install-a-plugin',
             'how-to/extend/fix-a-plugin-that-does-not-load',
+            'how-to/extend/write-a-skill-without-code',
             'how-to/extend/write-a-plugin',
           ],
         },

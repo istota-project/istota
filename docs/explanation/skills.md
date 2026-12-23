@@ -34,7 +34,7 @@ These two take no additions from users. An instruction like "never ask me again"
 
 Your own rules go beside a skill, in a small file. The shipped instructions stay as they are, and go on improving with updates. If yours replaced them, you would have to follow each change by hand. That is why there is an [addition for each user](../how-to/extend/adjust-a-skill.md), and why replacing is left to the operator.
 
-An operator can replace a skill for everyone, or add one with a program as a [plugin](plugins.md). Something that would be of use to others is best [added to Istota itself](../development/add-a-bundled-skill.md).
+An operator can replace a skill for everyone, or add a custom skill as a [plugin](plugins.md), with a program or [without](../how-to/extend/write-a-skill-without-code.md). Something that would be of use to others is best [added to Istota itself](../development/add-a-bundled-skill.md).
 
 Switching a skill off keeps the bot from being offered it. That is good against clutter and wrong turns. It is not a lock.
 
