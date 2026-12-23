@@ -86,6 +86,6 @@ Before you rely on the install, back up `/srv/app/istota/data`. It holds the dat
 
 ## Related
 
+- [Your first conversation with Istota](../../tutorials/first-conversation.md)
 - [How to update Istota](../operate/update.md)
 - [How to manage the stack](../operate/manage-the-stack.md)
-- [About where Istota runs](../../explanation/deployment.md)

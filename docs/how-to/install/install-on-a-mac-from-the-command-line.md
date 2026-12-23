@@ -66,6 +66,6 @@ Leave the file `.istota-workspace` in the folder. The stack does not start witho
 
 ## Related
 
+- [Your first conversation with Istota](../../tutorials/first-conversation.md)
 - [How to manage the Mac VM](../operate/manage-the-mac-vm.md)
 - [How to back up and restore a Mac install](../operate/back-up-and-restore-a-mac-install.md)
-- [How to update Istota](../operate/update.md)
