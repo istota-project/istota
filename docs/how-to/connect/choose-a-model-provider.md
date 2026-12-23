@@ -69,16 +69,11 @@ If this machine runs without the task sandbox, a command in a task can read the 
 ## Use OpenRouter
 
 1. [Store the key](#store-a-key-or-token) as `istota_provider_openrouter_api_key`.
-2. In Admin > Configuration, add this to `providers`, the text field in the `[providers]` section. Caching is off for OpenRouter unless you set it, and without it a model that needs marked cache points bills the whole prompt at every step.
+2. In Admin > Configuration, under `[brain.native]`, set `provider` to `openrouter` and choose the `model`. OpenRouter's ids have the form `vendor/model`, such as `z-ai/glm-5.3-flash`. An id copied from Anthropic does not work there.
+3. Set `kind` to `native` under `[brain]`.
+4. Review and submit.
 
-   ```toml
-   [providers.openrouter]
-   prompt_caching = true
-   ```
-
-3. Under `[brain.native]`, set `provider` to `openrouter` and choose the `model`. OpenRouter's ids have the form `vendor/model`, such as `z-ai/glm-5.3-flash`. An id copied from Anthropic does not work there.
-4. Set `kind` to `native` under `[brain]`.
-5. Review and submit.
+[Caching](../operate/run-the-native-brain.md#turn-on-caching) needs no setting.
 
 ## Use a model server or a gateway of your own
 

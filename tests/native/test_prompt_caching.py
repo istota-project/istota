@@ -42,6 +42,36 @@ class TestCachingOff:
         assert body["messages"][0]["content"] == "you are helpful"
 
 
+class TestMarkedModels:
+    """An OpenRouter provider marks only the models that need a mark."""
+
+    def _body(self, model, **settings):
+        from istota.llm import make_provider
+        from istota.llm.providers import ProviderSpec, resolve_compat
+
+        url = "https://openrouter.ai/api/v1"
+        provider = make_provider(ProviderSpec(
+            id="openrouter", kind="openrouter", base_url=url,
+            compat=resolve_compat("openrouter", url, settings),
+        ))
+        return provider._build_chat_completion_request("sys", [_user("hi")], [], model, 100)
+
+    def test_a_model_that_needs_marks_gets_them(self):
+        assert _cache_control_blocks(self._body("anthropic/claude-sonnet-4.6"))
+
+    def test_a_model_that_caches_by_itself_gets_none(self):
+        body = self._body("deepseek/deepseek-v4")
+        assert _cache_control_blocks(body) == []
+        assert body["messages"][0]["content"] == "sys"
+
+    def test_an_explicit_true_marks_every_model(self):
+        assert _cache_control_blocks(self._body("deepseek/deepseek-v4", prompt_caching=True))
+
+    def test_an_explicit_false_marks_none(self):
+        body = self._body("anthropic/claude-sonnet-4.6", prompt_caching=False)
+        assert _cache_control_blocks(body) == []
+
+
 class TestCachingOn:
     def test_system_message_marked(self):
         body = _provider(True)._build_chat_completion_request(

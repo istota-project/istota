@@ -2300,11 +2300,10 @@ class NativeBrainConfig:
     # does not stall on the summary call. 0 = derive from the window.
     compaction_background: bool = False
     compaction_background_tokens: int = 0
-    # Opt-in cache_control breakpoints (Anthropic/OpenRouter). Tri-state: ``None``
-    # (the operator set no explicit value) derives the default from base_url in
-    # make_provider — on for api.anthropic.com, off elsewhere. An explicit
-    # ``True``/``False`` always wins, whether it came from the TOML or was set
-    # directly on the dataclass.
+    # cache_control breakpoints. Tri-state: ``None`` takes the provider kind's
+    # default (``llm.providers.KIND_DEFAULTS``): on for anthropic, on for
+    # openrouter's models that need the marks, off elsewhere. An explicit
+    # ``True``/``False`` always wins, for every model.
     prompt_caching: bool | None = None
     # Whether an assistant turn's reasoning is sent back on later turns of the
     # same attempt: "auto" (structured reasoning_details only), "on" (plain
@@ -2313,8 +2312,8 @@ class NativeBrainConfig:
     reasoning_replay: str = "auto"
     # Whether requests carry a random per-attempt ``prompt_cache_key`` (cache
     # affinity: OpenRouter routes an attempt's requests to one cache). Tri-state
-    # like ``prompt_caching``: ``None`` derives it from base_url in
-    # make_provider, on for openrouter.ai and api.openai.com, off elsewhere.
+    # like ``prompt_caching``: ``None`` is on for an openrouter provider and
+    # for api.openai.com, off elsewhere.
     prompt_cache_key: bool | None = None
     # How long a cache breakpoint lives: "5m" (the endpoint default) or "1h".
     # A 1h write is priced at twice input when no cost is reported.

@@ -259,7 +259,7 @@ An endpoint and its key. `anthropic` (`https://api.anthropic.com`) and `openrout
 | `discover` | `true` | Fetch the provider's list of models in the background |
 | `discover_ttl_hours` | `24.0` | Hours before the list is fetched again |
 | `models` | `[]` | Models the list lacks, each a table with an `id` and the fields of [`[models.overrides]`](#modelsoverrides) |
-| `prompt_caching` | unset | Mark what the endpoint should cache. Unset: on for `anthropic` only |
+| `prompt_caching` | unset | Mark what the endpoint should cache. Unset: on for `anthropic`, and on `openrouter` for the Claude and Qwen models that cache only what is marked. `true` marks for every model, `false` for none |
 | `prompt_cache_key` | unset | Send a `prompt_cache_key`. Unset: on for `openrouter` and `api.openai.com`. No effect on `anthropic` |
 | `prompt_cache_ttl` | unset | `"5m"` or `"1h"`. An hour costs twice the input price to write, five minutes 1.25 times. Unset: `"5m"` |
 | `strict_tool_schemas` | unset | `"off"`, `"auto"` or `"on"`: send tool schemas as strict. `auto` does so for models known to support it. Unset: `"auto"` |
