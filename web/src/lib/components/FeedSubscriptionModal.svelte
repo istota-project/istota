@@ -3,7 +3,8 @@
     url: string;
     title: string;
     category: string;
-    poll_interval_minutes: string; // raw input — empty = inherit default
+    // Empty = inherit default. A number input binds a number, or null once emptied.
+    poll_interval_minutes: string | number | null;
   };
 </script>
 

@@ -687,8 +687,8 @@ class TestStaleConfigSave:
         assert self._starred(ctx) == 1
 
     def test_a_poll_does_not_make_the_page_stale(self, ctx, client):
-        """The poller writes an RSS feed's own title and site over the stored
-        ones, so a save that writes an older title loses nothing."""
+        """The poller fills an empty RSS title and follows the feed's site, so
+        neither may refuse a save."""
         _seed(ctx)
         page = client.get("/istota/api/feeds/config").json()
         with feeds_db.connect(ctx.db_path) as conn:
@@ -749,6 +749,77 @@ class TestStaleConfigSave:
         )
         assert resp.status_code == 200
         assert blocked and all(blocked)
+
+
+class TestATitleInTheSettingsSave:
+    """ISSUE-1415."""
+
+    URL = "https://example.com/feed.xml"
+
+    def _row(self, ctx):
+        with feeds_db.connect(ctx.db_path) as conn:
+            return conn.execute(
+                "SELECT title, etag, last_modified FROM feeds WHERE url = ?", (self.URL,),
+            ).fetchone()
+
+    def _set(self, ctx, title):
+        with feeds_db.connect(ctx.db_path) as conn:
+            conn.execute(
+                "UPDATE feeds SET title = ?, etag = 'v1', last_modified = 'then' "
+                "WHERE url = ?", (title, self.URL),
+            )
+            conn.commit()
+
+    @pytest.mark.parametrize("title", ["", "  ", URL])
+    def test_an_emptied_title_is_filled_by_the_next_poll(self, ctx, client, title):
+        """The validators go too: a 304 carries no title, so a feed that
+        published nothing new would otherwise stay without one."""
+        from istota.feeds.poller import poll_due_feeds
+
+        _seed(ctx)
+        self._set(ctx, "Example Blog")
+        config = client.get("/istota/api/feeds/config").json()["config"]
+        for feed in config["feeds"]:
+            if feed["url"] == self.URL:
+                feed["title"] = title
+        assert _save_config(client, {"config": config}).status_code == 200
+        assert tuple(self._row(ctx)) == (None, None, None)
+
+        def http_get(url, headers, **_kwargs):
+            conditional = "If-None-Match" in headers
+
+            class Response:
+                status_code = 304 if conditional else 200
+                content = (
+                    b"<rss version='2.0'><channel><title>The feed's own</title>"
+                    b"</channel></rss>"
+                )
+                headers: dict = {}
+            return Response()
+
+        with feeds_db.connect(ctx.db_path) as conn:
+            conn.execute("DELETE FROM feeds WHERE source_type = 'tumblr'")
+            poll_due_feeds(conn, http_get=http_get)
+        assert self._row(ctx)["title"] == "The feed's own"
+
+    def test_a_page_that_read_no_title_keeps_the_one_a_poll_filled(self, ctx, client):
+        _seed(ctx)
+        self._set(ctx, None)
+        page = client.get("/istota/api/feeds/config").json()
+        self._set(ctx, "The feed's own")
+        resp = client.put(
+            "/istota/api/feeds/config",
+            json={"config": page["config"], "revision": page["revision"]},
+        )
+        assert resp.status_code == 200
+        assert tuple(self._row(ctx)) == ("The feed's own", "v1", "then")
+
+    def test_an_unchanged_save_changes_nothing(self, ctx, client):
+        _seed(ctx)
+        self._set(ctx, "Example Blog")
+        config = client.get("/istota/api/feeds/config").json()["config"]
+        assert _save_config(client, {"config": config}).status_code == 200
+        assert tuple(self._row(ctx)) == ("Example Blog", "v1", "then")
 
 
 class TestConfigEndpoint:

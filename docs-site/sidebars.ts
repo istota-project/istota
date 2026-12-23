@@ -8,6 +8,22 @@ const sidebars: SidebarsConfig = {
     'index',
     {
       type: 'category',
+      label: 'Tutorials',
+      collapsed: false,
+      link: {
+        type: 'generated-index',
+        title: 'Tutorials',
+        description: 'Lessons for a new install, with invented data. Each one ends with something that works.',
+        slug: '/tutorials',
+      },
+      items: [
+        'tutorials/first-conversation',
+        'tutorials/first-briefing',
+        'tutorials/track-spending',
+      ],
+    },
+    {
+      type: 'category',
       label: 'How-to guides',
       collapsed: false,
       link: {

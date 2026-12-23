@@ -146,8 +146,18 @@
       invalidateNavUnreadCounts();
       info = `Saved (${result.sync.feeds_added} added, ${result.sync.feeds_updated} updated, ${result.sync.categories_added} new categories).`;
       const edited = $state.snapshot(config);
-      draft.reset(sent);
-      draft.value = edited;
+      // Said once: kept, a blank would clear what the next poll fills in.
+      const cleared = new Set(sent.feeds.filter((f) => f.title === '').map((f) => f.url));
+      const settled = (list: FeedsConfigPayload): FeedsConfigPayload => ({
+        ...list,
+        feeds: list.feeds.map((feed) => {
+          if (feed.title !== '' || !cleared.has(feed.url)) return feed;
+          const { title: _cleared, ...rest } = feed;
+          return rest;
+        }),
+      });
+      draft.reset(settled(sent));
+      draft.value = settled(edited);
       revision = result.revision;
       // Pull diagnostics back so last_poll_at etc. update. The revision there is
       // not taken: it may name a feed this page's list does not have.
@@ -186,13 +196,15 @@
     };
   }
 
-  function draftToFeed(draft: FeedDraft): FeedsConfigFeed | string {
+  function draftToFeed(draft: FeedDraft, before?: FeedsConfigFeed): FeedsConfigFeed | string {
     const url = draft.url.trim();
     if (!url) return 'URL is required';
     const out: FeedsConfigFeed = { url };
-    if (draft.title.trim()) out.title = draft.title.trim();
+    // An emptied title is sent as '': left out, the server keeps the stored one.
+    const title = draft.title.trim();
+    if (title || before?.title !== undefined) out.title = title;
     if (draft.category.trim()) out.category = draft.category.trim();
-    const interval = parseOptionalInt(draft.poll_interval_minutes, { min: 1 });
+    const interval = parseOptionalInt(String(draft.poll_interval_minutes ?? ''), { min: 1 });
     if (interval === undefined) return 'Poll interval must be a positive integer';
     if (interval !== null) out.poll_interval_minutes = interval;
     return out;
@@ -226,7 +238,7 @@
   // Applies the subscription modal's draft to the page's config, or throws
   // the reason it cannot, which the modal shows.
   function saveFeed(draft: FeedDraft) {
-    const result = draftToFeed(draft);
+    const result = draftToFeed(draft, editing ? config.feeds[editing.idx] : undefined);
     if (typeof result === 'string') throw new Error(result);
     if (editing) {
       const idx = editing.idx;
