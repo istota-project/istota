@@ -161,10 +161,34 @@ def forge_bindings(developer):
     return result
 
 
-def sync_forge_bindings(conn, user_id, developer, *, available_names=None):
+def _wanted_forge_bindings(developer, available_names):
     bindings = forge_bindings(developer)
     if available_names is not None:
         bindings = {name: binding for name, binding in bindings.items() if name in available_names}
+    return bindings
+
+
+def forge_bindings_stored(conn, user_id, developer, *, available_names=None):
+    """Whether ``sync_forge_bindings`` would change nothing. Only reads."""
+    wanted = {
+        name: (json.dumps(binding["hosts"]), json.dumps(binding["headers"]), int(binding["revealable"]),
+               binding.get("kind", "value"), name)
+        for name, binding in _wanted_forge_bindings(developer, available_names).items()
+    }
+    # Compared as stored, so a row that is no longer JSON differs and is replaced.
+    stored = {
+        row[0]: (*row[1:5], credential_name(conn, user_id, row[0]))
+        for row in conn.execute("SELECT name, hosts, headers, revealable, kind FROM credential_bindings "
+                                "WHERE user_id=? AND source='config'", (user_id,)).fetchall()
+    }
+    return stored == wanted
+
+
+def sync_forge_bindings(conn, user_id, developer, *, available_names=None):
+    """Caller owns the transaction."""
+    bindings = _wanted_forge_bindings(developer, available_names)
+    if forge_bindings_stored(conn, user_id, developer, available_names=available_names):
+        return bindings
     conn.execute("DELETE FROM credential_bindings WHERE user_id=? AND source='config'",
                  (user_id,))
     for name, binding in bindings.items():

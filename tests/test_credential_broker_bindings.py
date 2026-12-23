@@ -192,6 +192,28 @@ def test_forge_sync_replaces_and_removes_bindings(tmp_path):
         assert get_binding(conn, "alice", "forge.gitlab") is None
 
 
+def test_forge_sync_writes_only_what_differs(tmp_path):
+    from istota.config import DeveloperConfig
+    from istota.credentials.broker.bindings import forge_bindings_stored, get_binding, sync_forge_bindings
+    database = tmp_path / "data.db"
+    db.init_db(database)
+    config = DeveloperConfig(gitlab_token="fixture-token", github_token="fixture-token")
+    with db.get_db(database) as conn:
+        assert not forge_bindings_stored(conn, "alice", config)
+        synced = sync_forge_bindings(conn, "alice", config)
+        assert forge_bindings_stored(conn, "alice", config)
+        written = conn.total_changes
+        assert sync_forge_bindings(conn, "alice", config) == synced
+        assert conn.total_changes == written
+
+        # Each column counts, one that is no longer JSON too.
+        for column, value in (("hosts", "[]"), ("headers", "nonsense"), ("revealable", 1), ("kind", "totp")):
+            conn.execute(f"UPDATE credential_bindings SET {column}=? WHERE name='forge.gitlab'", (value,))
+            assert not forge_bindings_stored(conn, "alice", config)
+            sync_forge_bindings(conn, "alice", config)
+            assert get_binding(conn, "alice", "forge.gitlab") == {**synced["forge.gitlab"], "kind": "value"}
+
+
 def test_list_columns_include_unbound_and_forge(tmp_path, monkeypatch, capsys):
     import tempfile
     from pathlib import Path

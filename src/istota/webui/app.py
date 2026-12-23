@@ -18341,7 +18341,11 @@ def _validate_grant_payload(conn, username: str, payload) -> dict:
 
 
 def _credential_settings(username: str, action="list", name="", payload=None):
-    """Read metadata or edit the signed-in user's grants in one transaction."""
+    """Read metadata or edit the signed-in user's grants in one transaction.
+
+    The list takes the write lock only when the forge configuration changed
+    since its bindings were stored.
+    """
     from istota import db
     from istota.credentials import generated
     from istota.credentials import local as local_credentials
@@ -18350,12 +18354,18 @@ def _credential_settings(username: str, action="list", name="", payload=None):
 
     if _config is None or not _config.db_path:
         raise HTTPException(status_code=503, detail="config not loaded")
+    # Match the developer skill's identity gate. Config tokens are not
+    # per-user vault entries, and must not appear for non-admin users.
+    available = None if _config.is_admin(username) and _config.developer.enabled else set()
     with db.get_db(_config.db_path) as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        # Match the developer skill's identity gate. Config tokens are not
-        # per-user vault entries, and must not appear for non-admin users.
-        available = None if _config.is_admin(username) and _config.developer.enabled else set()
-        bindings.sync_forge_bindings(conn, username, _config.developer, available_names=available)
+        # Asked before the transaction: one that began as a read cannot wait for
+        # the write lock.
+        if action == "list" and bindings.forge_bindings_stored(
+                conn, username, _config.developer, available_names=available):
+            conn.execute("BEGIN")
+        else:
+            conn.execute("BEGIN IMMEDIATE")
+            bindings.sync_forge_bindings(conn, username, _config.developer, available_names=available)
         if action == "existing":
             return {"ok": True, "count": grants.grant_what_exists(conn, username)}
         if action == "delete":
