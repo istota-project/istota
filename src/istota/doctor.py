@@ -4896,6 +4896,27 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _browser_health(config: "Config") -> tuple[dict | None, str]:
+    """`(data, "")` from the browser's `/health` as its token holder, else `(None, why)`."""
+    import httpx
+
+    from istota.browser.admission import browser_api_auth
+
+    try:
+        response = httpx.get(config.browser.api_url.rstrip("/") + "/health",
+                             headers=browser_api_auth(), timeout=5.0, follow_redirects=False)
+        data = response.json() if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        return None, "browser API did not answer"
+    # /health answers a peer without the token too, with the public subset only,
+    # which never carries cdp_last_error.
+    if "cdp_last_error" not in data:
+        return None, "browser API did not take this process's token; see browser.api_token"
+    return data, ""
+
+
 def check_browser_chrome_version(config: "Config", probe: bool) -> CheckResult:
     """Which Chrome the browser runs, and how long it has trailed stable (#930).
 
@@ -4909,23 +4930,11 @@ def check_browser_chrome_version(config: "Config", probe: bool) -> CheckResult:
         return CheckResult(name, SKIP, "browser is disabled")
     if not probe:
         return CheckResult(name, SKIP, "browser Chrome version was not probed")
-    import httpx
-
     from istota.browser import chrome_release
-    from istota.browser.admission import browser_api_auth
 
-    try:
-        response = httpx.get(config.browser.api_url.rstrip("/") + "/health",
-                             headers=browser_api_auth(), timeout=5.0, follow_redirects=False)
-        data = response.json() if response.status_code == 200 else None
-    except (httpx.HTTPError, ValueError):
-        data = None
-    if not isinstance(data, dict):
-        return CheckResult(name, SKIP, "browser API did not answer")
-    # /health answers a peer without the token too, with the public subset only,
-    # which never carries cdp_last_error.
-    if "cdp_last_error" not in data:
-        return CheckResult(name, SKIP, "browser API did not take this process's token; see browser.api_token")
+    data, why = _browser_health(config)
+    if data is None:
+        return CheckResult(name, SKIP, why)
     running_text = data.get("chrome_version")
     running = chrome_release.parse_version(running_text) if isinstance(running_text, str) else None
     if running is None:
@@ -4952,6 +4961,64 @@ def check_browser_chrome_version(config: "Config", probe: bool) -> CheckResult:
                    f"checkout, `scripts/bump-chrome.sh {newest.text}` tests that version and moves it.",
         )
     return CheckResult(name, OK, detail)
+
+
+#: How many automatic presses in a row must end still challenged, and from how
+#: many sites, before doctor warns. A site that refuses this browser for its own
+#: reasons is one site however often it is tried, so it never reaches two. Two
+#: such sites, each tried twice as the browse skill allows, make four presses.
+CHALLENGE_PRESS_WARN_RUN = 5
+CHALLENGE_PRESS_WARN_SITES = 2
+
+
+def check_browser_challenge_presses(config: "Config", probe: bool) -> CheckResult:
+    """Whether pressing Cloudflare's checkbox still gets the browser through (#1420).
+
+    The browser counts how its own presses ended and reports numbers and times,
+    never a site or a user. This reads them and presses nothing. Cloudflare can
+    change its side while the pinned Chrome stays put, which
+    `browser.chrome_version` cannot see.
+    """
+    name = "browser.challenge_presses"
+    if not config.browser.enabled:
+        return CheckResult(name, SKIP, "browser is disabled")
+    if not probe:
+        return CheckResult(name, SKIP, "browser challenge presses were not probed")
+    data, why = _browser_health(config)
+    if data is None:
+        return CheckResult(name, SKIP, why)
+    presses = data.get("challenge_presses")
+    run = presses.get("failed_in_a_row") if isinstance(presses, dict) else None
+    sites = presses.get("failed_sites") if isinstance(presses, dict) else None
+    if type(run) is not int or type(sites) is not int:
+        return CheckResult(name, SKIP, "this browser image does not count challenge presses")
+
+    def when(key: str) -> str | None:
+        value = presses.get(key)
+        if type(value) is not int:
+            return None
+        try:
+            return datetime.fromtimestamp(value, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        except (OverflowError, OSError, ValueError):
+            return None
+
+    cleared = when("last_cleared_at")
+    since = f"the last to clear was at {cleared}" if cleared else "none has cleared since the browser started"
+    if not run:
+        return CheckResult(name, OK, f"the last press of a Cloudflare challenge cleared it, at {cleared}" if cleared
+                           else "no Cloudflare challenge has been pressed since the browser started")
+    if run >= CHALLENGE_PRESS_WARN_RUN and sites >= CHALLENGE_PRESS_WARN_SITES:
+        return CheckResult(
+            name, WARN,
+            f"the last {run} presses in a row left the Cloudflare challenge up, on at least {sites} sites "
+            f"(latest at {when('last_failed_at') or 'an unknown time'}); {since}",
+            remedy="Cloudflare may no longer accept this Chrome, or this server's address. "
+                   "`istota-stack update` installs a newer Chrome pin when a release has one; in a checkout on "
+                   "this network, `scripts/bump-chrome.sh --check` tests the pinned version against a live challenge.",
+        )
+    return CheckResult(
+        name, OK, f"{run} press{'es' if run != 1 else ''} in a row left a Cloudflare challenge up; {since}. "
+        f"A warning takes {CHALLENGE_PRESS_WARN_RUN}, on {CHALLENGE_PRESS_WARN_SITES} sites")
 
 
 def check_room_scope_confinement(config: "Config", probe: bool) -> CheckResult:
@@ -12365,6 +12432,7 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("security.room_scope_confinement", check_room_scope_confinement),
     ("browser.api_token", check_browser_api_token),
     ("browser.chrome_version", check_browser_chrome_version),
+    ("browser.challenge_presses", check_browser_challenge_presses),
     ("security.credential_backup", check_credential_backup),
     ("security.signup_tags", check_signup_tags),
     ("security.inline_credentials", check_inline_credentials),
@@ -12536,6 +12604,7 @@ CHECK_SCOPES: dict[str, str] = {
     "security.room_scope_confinement": DEPLOYMENT,
     "browser.api_token": DEPLOYMENT,
     "browser.chrome_version": DEPLOYMENT,
+    "browser.challenge_presses": DEPLOYMENT,
     "security.credential_backup": DEPLOYMENT,
     "security.signup_tags": DEPLOYMENT,
     "security.inline_credentials": DEPLOYMENT,

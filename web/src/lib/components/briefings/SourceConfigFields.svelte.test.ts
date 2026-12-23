@@ -98,6 +98,13 @@ describe('what a blank number means', () => {
   });
 });
 
+describe('calendar', () => {
+  it('says which calendars the block reads', () => {
+    render(SourceConfigFields, { kind: 'calendar', config: {}, onChange: vi.fn() });
+    expect(screen.getByText(/connected calendars and Istota's own/)).toBeInTheDocument();
+  });
+});
+
 describe('calendar window', () => {
   it('shows the smallest window as the day of the run', () => {
     render(SourceConfigFields, {

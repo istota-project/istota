@@ -2394,6 +2394,55 @@ export async function getLocationSettingsInfo(): Promise<LocationSettingsInfo> {
   return apiFetch<LocationSettingsInfo>('/location/settings-info');
 }
 
+/** What location history is stored. `timezone` is the account's, which custom dates are days in. */
+export interface LocationHistorySummary {
+  points: number;
+  first: string | null;
+  last: string | null;
+  visits: number;
+  timezone: string;
+}
+
+/** `day` is the last 24 hours and `week` the last 7 days; `from` and `to` are both included. */
+export type LocationHistoryRange =
+  { range: 'hour' | 'day' | 'week' | 'all' } | { range: 'days'; from: string; to: string };
+
+/** The bounds the server gives a range. `until` is null where it runs up to now. */
+export interface LocationHistoryPreview {
+  since: string | null;
+  until: string | null;
+  as_of: string;
+  timezone: string;
+  points: number;
+  visits: number;
+}
+
+export function getLocationHistorySummary(): Promise<LocationHistorySummary> {
+  return apiFetch('/location/history');
+}
+
+export function previewLocationHistoryDelete(
+  range: LocationHistoryRange,
+): Promise<LocationHistoryPreview> {
+  return apiFetch('/location/history/preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(range),
+  });
+}
+
+/** Delete the range the preview described: the server refuses one it no longer matches. */
+export function deleteLocationHistory(
+  range: LocationHistoryRange,
+  preview: Pick<LocationHistoryPreview, 'as_of' | 'timezone'>,
+): Promise<{ points: number; visits: number }> {
+  return apiFetch('/location/history/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...range, as_of: preview.as_of, timezone: preview.timezone }),
+  });
+}
+
 /** One token that can post to `/webhooks/location`. Never the token itself. */
 export interface LocationDevice {
   id: number;

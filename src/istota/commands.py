@@ -3438,7 +3438,11 @@ async def cmd_export(ctx: CommandContext):
     # Conversation history comes from the tasks DB (each completed task is a
     # user prompt + bot result turn), so export works on any surface — Talk,
     # web chat, future ones — without reaching into a surface's message store.
-    messages = db.get_conversation_history(conn, conversation_token, limit=_EXPORT_LIMIT)
+    messages = db.turns_as_the_room_shows(
+        conn, conversation_token,
+        db.get_conversation_history(conn, conversation_token, limit=_EXPORT_LIMIT),
+        viewer=user_id,
+    )
     format_md = fmt == "markdown"
     render = _format_history_markdown if format_md else _format_history_text
 
@@ -3744,12 +3748,15 @@ def _create_retry_task(conn, original: "db.Task", prompt: str) -> int:
     the original attempt, so it runs the brain that attempt ran even if the room
     has since been pointed at another one, and ``provider`` with it.
 
-    ``guest_participant_id`` and ``audience`` go with it (multiplayer D2/D3):
+    ``guest_participant_id`` and ``audience`` go with it (multiplayer D2/D3,
+    the audience by `rooms.policy.follow_on_audience`):
     the prompt is a guest's fenced words, and without the guest a retry would
     run them as the host's own turn, at the host's grants. ``host_absent`` too,
     so a retried pass-on still passes on rather than replying. ``declinable``
     is not copied: a retry is somebody asking the bot again, so it answers.
     """
+    from istota.rooms.policy import follow_on_audience
+
     return db.create_task(
         conn,
         prompt=prompt,
@@ -3759,7 +3766,7 @@ def _create_retry_task(conn, original: "db.Task", prompt: str) -> int:
         parent_task_id=original.id,
         is_group_chat=original.is_group_chat,
         guest_participant_id=original.guest_participant_id,
-        audience=original.audience,
+        audience=follow_on_audience(conn, original),
         host_absent=original.host_absent,
         output_target=original.output_target,
         talk_delivery_token=original.talk_delivery_token,
@@ -4091,6 +4098,7 @@ def _search_memory(
     except Exception as e:
         logger.debug("Memory search failed: %s", e)
         return []
+    results = db.drop_unshown_turns(conn, conversation_token, results, viewer=user_id)
 
     out: list[dict] = []
     seen_conv: set[int] = set()

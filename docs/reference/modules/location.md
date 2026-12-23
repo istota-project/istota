@@ -37,7 +37,7 @@ Nothing is looked up for a stop at a saved place. Sharing looks up nothing eithe
 |---|---|
 | Today | The last position, the day's stops, trips, and elevation. It is read again each minute. If there is no data from a tracker at all, your browser is asked for its own position, which is only shown and not stored |
 | History | A range from one day to the year so far, as a line or as "Heat map", with Discover for unnamed places |
-| Location settings, behind the cog | This device, the map, the devices, and the values the operator set for places |
+| Location settings, behind the cog | This device, the map, the devices, the values the operator set for places, and [deleting your history](#how-long-it-is-kept) |
 
 The list of places is at the side, and on a phone behind the Places button.
 
@@ -171,7 +171,7 @@ The [guide](../../how-to/records/import-garmin-tracks.md) has the steps.
 | Kinds | Running, trail running, walking, hiking |
 | When | Nightly at 03:40, the last 7 days. The button takes 30 days, the bot up to 365 |
 | Left out | A point that has one from the phone within 300 seconds and 150 metres. A declared point does not count as one |
-| Repeated import | Replaces the points of the activity. Nothing is doubled |
+| Repeated import | Replaces the points of the activity. Nothing is doubled. Time that you deleted stays empty |
 | Used for | The map and the day, and your own question where you are, if it is the newest point. Not for visits, sharing, the time zone or Nearby |
 | A failed night | One notice when its retries are used up. A limit at Garmin just waits for the next night |
 
@@ -185,13 +185,22 @@ With "Update timezone when I travel" on, Istota looks every 15 minutes. It chang
 |---|---|
 | Points | `location_ping_retention_days` in [`[scheduler]`](../configuration/scheduler.md#retention): 365 days after they arrived, for an imported track 365 days after the activity. `0` keeps them. Turning your Location module off changes nothing here |
 | Looked-up addresses | As many days, from the lookup. `0` keeps them. They are stored for all users together, without a name |
-| Visits | For good. No retention deletes them |
+| Visits | Until you delete that time. No retention deletes them |
 | Places, dismissed areas | Until you delete or restore them |
 | Backups | [Encrypted copies](../backups.md), usually seven days longer |
 | What the bot answered, and shared messages | As long as the chat |
 | After your account is removed | In the [archive](../user-removal.md) that the operator keeps. The tokens are deleted |
 
-No page and no command deletes points before their time.
+You can delete points before their time, on the card "Location history" in Location settings. It works with the module off too. No command does it, and the bot cannot.
+
+| Deleting your history | |
+|---|---|
+| Ranges | The last hour, the last 24 hours, the last 7 days, everything, or dates. Dates are whole days in your time zone, and both are included |
+| Which points | By when they were recorded, not when they arrived. Imported tracks count too |
+| Also goes | Visits in that time. A visit that began before or went on after keeps only that part. The current place, if nothing newer is left. A dismissed area, if no other point is in it. A shared position from that time that is not in a room yet |
+| Stays | Saved places. Time shares, which have nothing to answer with until a new point comes |
+| Afterwards | The time stays empty: a phone that sends its waiting points late, and a Garmin import, add nothing to it. Istota keeps the start and the end of the deleted time for that. A time with nothing stored cannot be deleted, so if a phone still holds points from it, let it send them first |
+| Not reached | Backups, until they are replaced, and a restore of one brings the points back. Chats, shared maps and what the bot noted or answered. Looked-up addresses, which are stored without a name and go by themselves. The activity at Garmin |
 
 ## Used by
 

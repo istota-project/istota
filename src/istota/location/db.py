@@ -37,7 +37,7 @@ from istota.location.models import (
 logger = logging.getLogger(__name__)
 
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 # Tables in FK-target-first order: places -> visits -> location_pings,
@@ -89,6 +89,8 @@ CREATE TABLE IF NOT EXISTS location_pings (
     client_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_location_pings_time ON location_pings(timestamp);
+-- Deleting a visit checks for points that name it, once per visit.
+CREATE INDEX IF NOT EXISTS idx_location_pings_visit ON location_pings(visit_id);
 -- The client_id uniqueness index is created in _migrate_schema, not here.
 -- See the note there.
 
@@ -107,6 +109,12 @@ CREATE TABLE IF NOT EXISTS location_state (
     consecutive_count INTEGER DEFAULT 0,
     last_ping_place_id INTEGER REFERENCES places(id),
     exit_started_at TEXT
+);
+
+-- Time the user deleted, [since, until) in epoch seconds. No position.
+CREATE TABLE IF NOT EXISTS deleted_ranges (
+    since REAL NOT NULL,
+    until REAL NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -199,6 +207,8 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
     that is not so marked, and an accuracy nobody recorded.
 
     v5: index phone observations by parsed instant for room snapshots.
+
+    v6: ``deleted_ranges`` and an index on ``visit_id``, both by SCHEMA_SQL alone.
 
     """
     cols = {r[1] for r in conn.execute("PRAGMA table_info(location_pings)")}
@@ -684,6 +694,35 @@ def cleanup_old_pings(
     return cur.rowcount or 0
 
 
+# -- deleted ranges ---------------------------------------------------------
+
+
+def get_deleted_ranges(conn: sqlite3.Connection) -> list[tuple[float, float]]:
+    """The ``[since, until)`` epoch ranges the user deleted (#1399).
+
+    A writer reads this under its write lock, or a delete can land between the
+    read and the write. A database no ``init_db`` has opened since v6 has none.
+    """
+    try:
+        rows = conn.execute("SELECT since, until FROM deleted_ranges ORDER BY since").fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):
+            raise
+        return []
+    return [(row["since"], row["until"]) for row in rows]
+
+
+def in_deleted_range(ranges: list[tuple[float, float]], epoch: float) -> bool:
+    return any(since <= epoch < until for since, until in ranges)
+
+
+def crosses_deleted_range(
+    ranges: list[tuple[float, float]], before: float, after: float,
+) -> bool:
+    """Whether deleted time lies between two remaining points."""
+    return any(since < after and until > before for since, until in ranges)
+
+
 # -- visits -----------------------------------------------------------------
 
 
@@ -821,6 +860,11 @@ def reconcile_visits(
     Per-user equivalent of the framework ``reconcile_visits``. The DB is
     already user-scoped, so no ``user_id`` parameter.
     """
+    # Under the lock from the first read: a visit built from points that are
+    # deleted meanwhile would put back what the user deleted.
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    deleted = get_deleted_ranges(conn)
 
     def _parse(ts: str) -> datetime:
         if ts.endswith("Z"):
@@ -868,6 +912,18 @@ def reconcile_visits(
             continue
 
         gap_sec = (_parse(ts) - _parse(current["last_ts"])).total_seconds()
+
+        if deleted and crosses_deleted_range(
+            deleted, _parse(current["last_ts"]).timestamp(), _parse(ts).timestamp(),
+        ):
+            segments.append(current)
+            current = None if pid is None else {
+                "place_id": pid,
+                "first_ts": ts,
+                "last_ts": ts,
+                "ping_count": 1,
+            }
+            continue
 
         if pid == current["place_id"]:
             # A quiet tracker supplies no evidence that the user left. When

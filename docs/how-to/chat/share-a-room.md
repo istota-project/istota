@@ -18,7 +18,7 @@ You can add people to a room that you created. They need an account on this inst
 
 1. Open the room's menu in the sidebar and choose Settings.
 2. Under Members, choose the person and press Add.
-3. **Read the dialog.** It says how many messages the person will see. They get the whole conversation from before, with every answer the bot gave you there. This cannot be taken back once they have read it.
+3. **Read the dialog.** It says how many messages the person will see. They get the whole conversation from before, with every answer the bot gave you there, but not the steps it took. This cannot be taken back once they have read it.
 4. Press "Add and share the history".
 
 The bot uses the earlier conversation in its answers too. To keep it to yourself, make a new room and add them there.

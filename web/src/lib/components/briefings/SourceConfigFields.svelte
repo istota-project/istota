@@ -454,7 +454,9 @@
     />
   </Field>
 {:else if kind === 'calendar'}
-  <p class="caption">Pulls from your connected calendars. No configuration needed.</p>
+  <p class="caption">
+    Reads your connected calendars and Istota's own. Calendars added by address are left out.
+  </p>
 {:else if kind === 'shared_block'}
   <Field
     label="Shared block"

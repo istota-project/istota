@@ -46,6 +46,9 @@ class GatheredSource:
     text: str = ""
     provenance: str = ""
     ok: bool = True
+    # True when there is content but part of what the source reads could not be
+    # read; ``provenance`` says which part.
+    partial: bool = False
     # When True, the rendered content is wrapped in an untrusted-content
     # delimiter at prompt-assembly time (web-sourced curated content that a
     # trusted identity merely relayed — the content itself is untrusted).

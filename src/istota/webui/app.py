@@ -5628,6 +5628,43 @@ def _task_delivery_refused(task_id: int, username: str | None = None) -> bool:
             conn, task.conversation_token, username)
 
 
+def _traces_hidden(conn, username: str, turns) -> set[tuple[str, int]]:
+    """Of ``(room_token, task_id)`` pairs, the turns ``username`` may see only
+    as the transcript shows them: message and final answer, no steps, no text
+    between them, no other field read off the task (#1418).
+
+    Every chat route that can return a trace asks here. The rule is
+    `db.turns_hidden_from`: answers from when the room was one person's own,
+    for everyone but that person, an admin included.
+    """
+    by_room: dict[str, set[int]] = {}
+    for token, task_id in turns:
+        if token and task_id is not None:
+            by_room.setdefault(token, set()).add(int(task_id))
+    return {
+        (token, task_id)
+        for token, ids in by_room.items()
+        for task_id in _db.turns_hidden_from(conn, token, username, ids)
+    }
+
+
+def _task_trace_hidden(task_id: int, username: str) -> bool:
+    """`_traces_hidden` for one task, in its own room and in every room that
+    stores a row of it (a mail task's token names its thread, not a room).
+    Hidden where no room is left to say who read it."""
+    with _db.get_db(_config.db_path) as conn:
+        task = _db.get_task(conn, task_id)
+        if task is None:
+            return False
+        tokens = {row[0] for row in conn.execute(
+            "SELECT DISTINCT room_token FROM messages WHERE task_id = ?", (task_id,))}
+        if task.conversation_token:
+            tokens.add(_db._canonical_room_token(conn, task.conversation_token))
+        rooms = [token for token in tokens if _db.get_room(conn, token) is not None]
+        return not rooms or bool(
+            _traces_hidden(conn, username, [(token, task_id) for token in rooms]))
+
+
 def _confirmation_card(conn, task) -> dict:
     """What the chat card under ``task``'s parked question offers, read when
     it is served: ``answered_by_text`` (`confirmations.answered_by_text`, the
@@ -5745,7 +5782,9 @@ def _synthetic_terminal_events(task_id: int, after_seq: int) -> list[dict]:
 async def _authorize_task_access(
     task_id: int, user: dict, *, caller_in_room: bool = True,
 ) -> None:
-    """404 if the task is unknown, 403 if it isn't the caller's (admins exempt).
+    """404 if the task is unknown, 403 if it isn't the caller's (admins exempt,
+    but for a turn from when its room was its user's own, #1418: there an admin
+    is a member like any other, and the admin pages have routes of their own).
 
     A task its group-owned room has stopped delivering (its author left the
     group, or the group was archived) is unknown to everyone, the admin
@@ -5758,7 +5797,11 @@ async def _authorize_task_access(
     reader = user["username"] if caller_in_room else None
     if owner is None or await asyncio.to_thread(_task_delivery_refused, task_id, reader):
         raise HTTPException(status_code=404, detail="task not found")
-    if owner != user["username"] and not _user_is_web_admin(user["username"]):
+    if owner != user["username"] and (
+        not _user_is_web_admin(user["username"])
+        or (caller_in_room
+            and await asyncio.to_thread(_task_trace_hidden, task_id, user["username"]))
+    ):
         raise HTTPException(status_code=403, detail="not your task")
 
 
@@ -5961,6 +6004,9 @@ def _room_events_batch(
             conn, username, [r["room_token"] for r in rows[:want]],
             [r["task_id"] for r in rows[:want]],
         ) if len(rows) <= want else {}
+        hidden_traces = _traces_hidden(
+            conn, username, _answer_turns(rows[:want]),
+        ) if len(rows) <= want else set()
     truncated = len(rows) > want
     events: list[dict] = []
     total = 0
@@ -5969,6 +6015,7 @@ def _room_events_batch(
         d = _cross_room_message_dict(
             r, username, about_names=about_names, parked=parked, mail_views=mail_views,
             noted=noted, note_parts=note_parts, attachment_access=attachment_access,
+            hidden_traces=hidden_traces,
         )
         if d.get("confirmation"):
             d.update(confirm_cards.get(d["task_id"], {}))
@@ -11193,15 +11240,29 @@ def _task_duration_seconds(started_at: str | None, completed_at: str | None) -> 
     return round(delta, 1) if delta >= 0 else None
 
 
-def _assistant_message_dict(row, text: str, status: str, *, confirmation: bool = False) -> dict:
+def _answer_turns(rows) -> list[tuple[str, int]]:
+    """The `_traces_hidden` pairs of the answers among cross-room rows. A row
+    whose task is gone has no trace to hide."""
+    return [(r["room_token"], r["task_id"]) for r in rows
+            if r["role"] == "assistant" and r["status"] is not None]
+
+
+def _assistant_message_dict(
+    row, text: str, status: str, *, confirmation: bool = False, trace_hidden: bool = False,
+) -> dict:
     """Build a transcript assistant-message dict from a row that carries the
     enrichment columns (status / actions_taken / execution_trace / started_at /
     completed_at / model_used) — a `messages`⋈`tasks` row or a `tasks` row. When
     the task has been retention-deleted those columns are NULL and the turn
-    degrades to a plain `text` bubble. `_row_get` tolerates either source."""
+    degrades to a plain `text` bubble. `_row_get` tolerates either source.
+
+    ``trace_hidden`` (`_traces_hidden`) gives that same plain bubble while the
+    task is still there."""
+    if trace_hidden:
+        status = "completed"
     created_at = _turn_created_at(row)
-    trace = _row_get(row, "execution_trace")
-    actions = _row_get(row, "actions_taken")
+    trace = None if trace_hidden else _row_get(row, "execution_trace")
+    actions = None if trace_hidden else _row_get(row, "actions_taken")
     if confirmation:
         out = {
             "role": "assistant", "text": text, "task_id": _row_get(row, "task_id") or _row_get(row, "id"),
@@ -11219,10 +11280,10 @@ def _assistant_message_dict(row, text: str, status: str, *, confirmation: bool =
         "status": status, "created_at": created_at,
         "tools": _trace_tool_descriptions(trace, actions),
         "segments": _trace_segments(trace, actions, text, status=status),
-        "duration_seconds": _task_duration_seconds(
+        "duration_seconds": None if trace_hidden else _task_duration_seconds(
             _row_get(row, "started_at"), _row_get(row, "completed_at"),
         ),
-        "model": _row_get(row, "model_used") or None,
+        "model": None if trace_hidden else _row_get(row, "model_used") or None,
     }
     # Store-sourced rows carry the message's stable id + the requesting user's
     # star flag; aux (`tasks`-only) rows have neither — such turns aren't
@@ -12230,6 +12291,12 @@ def _chat_room_messages(
         mail_view = _mail_views(
             conn, username, [token], [_row_get(r, "task_id") for r in msg_rows],
         ).get(token)
+        # The aux rows are the viewer's own tasks, so only the spine asks.
+        hidden_traces = _traces_hidden(
+            conn, username,
+            [(token, r["task_id"]) for r in msg_rows
+             if r["role"] == "assistant" and r["status"] is not None],
+        )
 
         # 4. Paging metadata: the page's oldest spine (or aux-only) row gives the
         #    next cursor; `has_more` ORs a spine probe with a band-eligible
@@ -12294,7 +12361,10 @@ def _chat_room_messages(
             }
             d.update(_row_attachment_fields(r, username, access=attachment_access))
         else:  # assistant — a stored assistant row is by definition a completed turn
-            d = _assistant_message_dict(r, r["body"], r["status"] or "completed")
+            d = _assistant_message_dict(
+                r, r["body"], r["status"] or "completed",
+                trace_hidden=(token, tid) in hidden_traces,
+            )
             _decorate_outgoing_mail(d, mail_view)
         cited = _row_reply_to(r, username)
         if cited is not None:
@@ -14748,6 +14818,7 @@ def _cross_room_message_dict(
     r, username: str, *, about_names: dict | None = None, parked: dict | None = None,
     mail_views: dict | None = None, noted: dict | None = None,
     note_parts: dict | None = None, attachment_access: dict | None = None,
+    hidden_traces: set[tuple[str, int]],
 ) -> dict:
     """One `db._CROSS_ROOM_COLUMNS` row → the history payload shape.
 
@@ -14782,7 +14853,10 @@ def _cross_room_message_dict(
             d["declinable"] = True
         d.update(_row_attachment_fields(r, username, access=attachment_access))
     elif r["role"] == "assistant":
-        d = _assistant_message_dict(r, r["body"], r["status"] or "completed")
+        d = _assistant_message_dict(
+            r, r["body"], r["status"] or "completed",
+            trace_hidden=(r["room_token"], r["task_id"]) in hidden_traces,
+        )
         _decorate_outgoing_mail(d, (mail_views or {}).get(r["room_token"]))
         d.update(base)
     else:  # system — same shape as the per-room notes merge
@@ -14837,6 +14911,7 @@ def _chat_aggregate_messages(
         )
         mail_views = _mail_views(conn, username, [r["room_token"] for r in rows[:limit]],
                                  [r["task_id"] for r in rows[:limit]])
+        hidden_traces = _traces_hidden(conn, username, _answer_turns(rows[:limit]))
     has_more = len(rows) > limit
     rows = rows[:limit]
     # Rows arrive newest-first; the page's last row is its oldest → the cursor
@@ -14848,7 +14923,8 @@ def _chat_aggregate_messages(
     attachment_access: dict = {}
     messages = [_cross_room_message_dict(r, username, about_names=about_names,
                                          mail_views=mail_views,
-                                         attachment_access=attachment_access)
+                                         attachment_access=attachment_access,
+                                         hidden_traces=hidden_traces)
                 for r in reversed(rows)]
     for m in messages:
         if m["msg_id"] in undeletable:
@@ -22190,6 +22266,124 @@ async def api_devices_delete(row_id: int, request: Request, user: dict = Depends
         raise HTTPException(404, "device not found")
     logger.info("devices: revoked device token %d for user=%s", row_id, user["username"])
     return {"ok": True}
+
+
+def _stored_location_db(username: str) -> Path | None:
+    """The user's ``location.db`` if there is one, whatever the module's switch.
+
+    Turning location off keeps what is stored, so it has to stay deletable
+    then (#1399). Never creates the file.
+    """
+    from istota import location as _location  # noqa: PLC0415
+
+    if username not in _config.users:
+        return None
+    path = Path(_config.module_db_path(username, "location"))
+    if not path.exists():
+        return None
+    _location.init_db(path)
+    return path
+
+
+def _location_history_zone(username: str) -> tuple:
+    from istota.location.logic import resolve_timezone  # noqa: PLC0415
+
+    zone, _asked = resolve_timezone(_config.resolve_user_timezone(username))
+    return zone, str(zone)
+
+
+def _location_history_summary(username: str) -> dict:
+    from istota.location import history  # noqa: PLC0415
+
+    return {
+        **history.summary(_stored_location_db(username)),
+        "timezone": _location_history_zone(username)[1],
+    }
+
+
+async def _location_history_range(request: Request, username: str, *, deleting: bool) -> tuple:
+    """The range a body names, with its bounds computed here, or a 400."""
+    from istota.location import history  # noqa: PLC0415
+
+    if not _config:
+        raise HTTPException(503, "config not loaded")
+    try:
+        body = json.loads(await read_bounded_body(request, 4096))
+    except BodyError as exc:
+        raise HTTPException(exc.status, "invalid body") from None
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        raise HTTPException(400, "invalid JSON") from None
+    if not isinstance(body, dict):
+        raise HTTPException(400, "the body must be a JSON object")
+    zone, zone_name = await asyncio.to_thread(_location_history_zone, username)
+    if deleting and body.get("timezone", zone_name) != zone_name:
+        raise HTTPException(409, "Your time zone changed. Choose the range again.")
+    body.pop("timezone", None)
+    now = datetime.now(timezone.utc)
+    try:
+        return history.resolve_range(body, zone=zone, now=now), now, zone_name
+    except history.RangeError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+def _location_history_delete(username: str, chosen, now: datetime) -> dict:
+    from istota import db  # noqa: PLC0415
+    from istota.location import history, sharing  # noqa: PLC0415
+
+    # First, so a failure here leaves the points and says so.
+    with db.get_db(_config.db_path) as conn:
+        sharing.forget_observations(conn, owner_user_id=username, observed=chosen, now=now)
+    path = _stored_location_db(username)
+    if path is None:
+        return {"points": 0, "visits": 0}
+    result = history.delete_history(path, chosen, now=now)
+    # Again, for a share made from the points before that commit.
+    with db.get_db(_config.db_path) as conn:
+        sharing.forget_observations(conn, owner_user_id=username, observed=chosen, now=now)
+    return result
+
+
+@api_router.get("/location/history")
+async def api_location_history_summary(user: dict = Depends(_require_api_auth)):
+    """How much location history is stored, and from when to when."""
+    if not _config:
+        raise HTTPException(503, "config not loaded")
+    return await asyncio.to_thread(_location_history_summary, user["username"])
+
+
+@api_router.post("/location/history/preview")
+async def api_location_history_preview(request: Request, user: dict = Depends(_require_api_auth)):
+    """The exact bounds of a range and what it holds, for the confirmation."""
+    from istota.location import history  # noqa: PLC0415
+
+    _verify_origin(request)
+    chosen, now, zone_name = await _location_history_range(
+        request, user["username"], deleting=False)
+    path = await asyncio.to_thread(_stored_location_db, user["username"])
+    return {
+        "since": chosen.since.isoformat() if chosen.since else None,
+        "until": chosen.until.isoformat() if chosen.until else None,
+        "as_of": now.isoformat(),
+        "timezone": zone_name,
+        **await asyncio.to_thread(history.count, path, chosen),
+    }
+
+
+@api_router.post("/location/history/delete")
+async def api_location_history_delete(request: Request, user: dict = Depends(_require_api_auth)):
+    """Delete the signed-in user's own history in a range.
+
+    ``as_of`` and ``timezone`` are the preview's, so the range deleted starts
+    where the confirmation said it does.
+    """
+    _verify_origin(request)
+    chosen, now, _zone = await _location_history_range(request, user["username"], deleting=True)
+    result = await asyncio.to_thread(_location_history_delete, user["username"], chosen, now)
+    logger.info(
+        "location: deleted %d points and changed %d visits for user=%s",
+        result["points"], result["visits"], user["username"],
+    )
+    return result
 
 
 @api_router.get("/location/current")

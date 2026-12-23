@@ -125,8 +125,8 @@ def _release_session(api_url: str, data: dict, headers: dict[str, str]) -> None:
 
 def _render_markdown(
     api_url: str, url: str, mode: str, max_chars: int, headers: dict[str, str],
-) -> tuple[str | None, bool]:
-    """Page as markdown + whether it was cut.
+) -> tuple[str | None, bool, bool]:
+    """Page as markdown, whether it was cut, and whether it looks like a block notice.
 
     A ``None`` body means the endpoint isn't there (old image).
     """
@@ -144,7 +144,7 @@ def _render_markdown(
     )
     if resp.status_code == 404:
         logger.info("browse source: browser image has no /render; using text path")
-        return None, False
+        return None, False, False
     data = resp.json()
     if data.get("status") != "ok":
         logger.warning(
@@ -152,10 +152,10 @@ def _render_markdown(
             data.get("status"), url, data.get("session_id"),
         )
         _release_session(api_url, data, headers)
-        return "", False
+        return "", False, False
     markdown = data.get("markdown") or ""
     body = _TRUNCATION_FOOTER_RE.sub("", markdown).strip()
-    return body, bool(data.get("truncated"))
+    return body, bool(data.get("truncated")), data.get("looks_blocked") is True
 
 
 def _browse_text(api_url: str, url: str, headers: dict[str, str]) -> str:
@@ -228,7 +228,7 @@ def resolve(config: dict, ctx: SourceContext) -> GatheredSource:
         with browser_admission(db_path=ctx.app_config.db_path, queue_timeout=_QUEUE_WAIT_TIMEOUT):
             if ctx.user_id == ISOLATED_PROFILE:
                 require_isolated_profile(api_url)
-            body, truncated = _render_markdown(api_url, url, mode, markdown_max, headers)
+            body, truncated, blocked = _render_markdown(api_url, url, mode, markdown_max, headers)
             if body is None:
                 body = _browse_text(api_url, url, headers)
                 if len(body) > text_max:
@@ -252,6 +252,10 @@ def resolve(config: dict, ctx: SourceContext) -> GatheredSource:
         )
 
     provenance = f"frontpage of {title}"
+    if blocked:
+        # A hint: the text stays, since a short real page can look the same.
+        logger.info("browse source: %s looks like a block notice", url)
+        provenance += "; looks like the site's block notice, not its content"
     if truncated:
         provenance += ", truncated"
 

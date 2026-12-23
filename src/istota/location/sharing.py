@@ -7,6 +7,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from istota import db, location
+from istota.location.garmin_import import parse_ts
 from istota.location.logic import location_snapshot
 from istota.relay.requests import RequestError, _question_response, _validate_input, write_transaction
 from istota.rooms import private_replies
@@ -332,7 +333,7 @@ def list_location_shares(conn, *, actor_user_id, room_token=None, now):
         return {"shares": [dict(row) for row in rows]}
 
 
-def _withdraw_one_time_shares(conn, *, owner_user_id, room_token, now):
+def _withdraw_one_time_shares(conn, *, owner_user_id, room_token, now, observed=None):
     """Withdraw the owner's one-time shares that are not posted yet.
 
     Returns how many were withdrawn, and how many were already being posted.
@@ -340,13 +341,14 @@ def _withdraw_one_time_shares(conn, *, owner_user_id, room_token, now):
     Held ones, and approved ones still waiting to be claimed. One already
     claimed has its row in the room and is not counted: it is marked, and
     `private_replies.deliver_request` sends nothing further for it.
+    ``observed``, a `history.HistoryRange`, limits it to positions from then.
     """
     from istota.confirmations import held_destination
     from istota.notifications.resolvers import confirmation
     from istota.relay.relays import close_task_questions
 
     rows = conn.execute(
-        "SELECT id, state, origin_task_id, destination FROM whatsapp_skill_requests "
+        "SELECT id, state, origin_task_id, destination, created_at FROM whatsapp_skill_requests "
         "WHERE requester_user_id=? AND kind='room_post' AND state IN ('held','queued','sending')",
         (owner_user_id,),
     ).fetchall()
@@ -356,6 +358,8 @@ def _withdraw_one_time_shares(conn, *, owner_user_id, room_token, now):
         if not private_replies.is_location_post(destination):
             continue
         if room_token and canonical_token(conn, destination.get("room_token")) != room_token:
+            continue
+        if observed is not None and not _posts_from(observed, destination, row["created_at"]):
             continue
         if row["state"] == "sending":
             conn.execute("UPDATE whatsapp_skill_requests SET error_code='owner_stop' WHERE id=?",
@@ -373,6 +377,41 @@ def _withdraw_one_time_shares(conn, *, owner_user_id, room_token, now):
         )
         withdrawn += 1
     return withdrawn, posting
+
+
+def _posts_from(observed, destination, created_at):
+    """Whether a held post's position is, or may be, from the range. One without
+    a map stores no time of its own, and is from the day before it was held."""
+    share = destination.get(private_replies.LOCATION_SHARE_KEY)
+    try:
+        if isinstance(share, dict):
+            return observed.covers(parse_ts(share["observed_at"]))
+        held = parse_ts(created_at)
+    except (KeyError, TypeError, ValueError):
+        return True
+    return observed.overlaps(held - 86400, held)
+
+
+def forget_observations(conn, *, owner_user_id, observed, now):
+    """Drop the owner's projected positions from a range that no room holds yet.
+
+    Map cards no message took, and one-time posts still held or queued. What
+    is in a room stays with its message, and a timed share stores no position.
+    """
+    with write_transaction(conn):
+        cards = conn.execute(
+            "SELECT id, observation FROM location_share_cards "
+            "WHERE owner_user_id=? AND message_id IS NULL", (owner_user_id,),
+        ).fetchall()
+        for card in cards:
+            try:
+                kept = not observed.covers(parse_ts(json.loads(card["observation"])["observed_at"]))
+            except (KeyError, TypeError, ValueError):
+                kept = False
+            if not kept:
+                conn.execute("DELETE FROM location_share_cards WHERE id=?", (card["id"],))
+        _withdraw_one_time_shares(
+            conn, owner_user_id=owner_user_id, room_token=None, now=now, observed=observed)
 
 
 def revoke_location_shares(conn, *, actor_user_id, room_token=None, all_rooms=False, now):

@@ -510,6 +510,23 @@ def audience_class(
     return PRIVATE
 
 
+def follow_on_audience(conn: sqlite3.Connection, task: "db.Task") -> str | None:
+    """The audience of a task that repeats or continues ``task`` in its room.
+
+    Who reads the room now, except that a private turn stays private: what
+    follows from it can quote its steps (`!resume`), which nobody who joined
+    since may see (#1418). A guest's turn keeps what was recorded, and so does
+    one whose token names no room.
+    """
+    if (task.audience in (None, PRIVATE) or task.guest_participant_id is not None
+            or not task.conversation_token):
+        return task.audience
+    token = db._canonical_room_token(conn, task.conversation_token, cross_surface=False)
+    if db.get_room(conn, token) is None:
+        return task.audience
+    return audience_class(conn, token)
+
+
 @dataclass(frozen=True)
 class RoomReaders:
     """Who reads a shared room now, for the room card (D7). Ids and a count only.

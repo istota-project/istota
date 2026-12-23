@@ -730,12 +730,16 @@ async def receive_location(
     try:
         with location.connect(db_path) as conn:
             # Refresh places from DB (picks up web UI changes without restart)
+            # Under the write lock, so a history delete in the web process is
+            # either whole before this batch or whole after it.
+            conn.execute("BEGIN IMMEDIATE")
+            deleted = location.db.get_deleted_ranges(conn)
             places = location.db.get_places(conn)
             with _lock:
                 _places_cache[user_id] = places
 
             for feature in locations:
-                problem = _process_feature(conn, feature, places)
+                problem = _process_feature(conn, feature, places, deleted)
                 if problem is not None:
                     skipped.append(problem)
             conn.commit()
@@ -892,12 +896,13 @@ def _process_feature(
     conn: sqlite3.Connection,
     feature,
     places: list,
+    deleted: list[tuple[float, float]] = (),
 ) -> str | None:
     """Process a single GeoJSON Feature from Overland.
 
     Returns None once the point is handled (stored, or recognised as a
-    replay or a redundant declared point), or the reason it was refused
-    without being stored. A refusal never raises, so one bad point cannot
+    replay, a redundant declared point or one from a time the user deleted),
+    or the reason it was refused without being stored. A refusal never raises, so one bad point cannot
     roll back the rest of its batch.
 
     ``conn`` is the per-user ``location.db`` connection, so no
@@ -910,6 +915,10 @@ def _process_feature(
     lat, lon = fields["lat"], fields["lon"]
     props = fields["props"]
     timestamp = fields["timestamp"]
+    if deleted and location.db.in_deleted_range(deleted, _parse_ts(timestamp).timestamp()):
+        # The user deleted this time (#1399). A phone sends a batch again when
+        # the answer was lost, and its `client_id`s went with the rows.
+        return None
     activity_type = fields["activity_type"]
 
     speed = fields["speed"]
@@ -992,6 +1001,9 @@ def _process_feature(
         # resent point as a second arrival and manufacture a visit.
         return None
 
+    if deleted and not _starts_after_deleted_time(conn, ping_id, timestamp, deleted):
+        return None
+
     if low_accuracy:
         # Don't let a jittery ping move the state machine. The ping keeps its
         # place_id=NULL for history and stats.
@@ -999,6 +1011,38 @@ def _process_feature(
 
     _update_state_machine(conn, ping_id, place_id, place, timestamp)
     return None
+
+
+def _starts_after_deleted_time(
+    conn: sqlite3.Connection, ping_id: int, timestamp: str, deleted: list[tuple[float, float]],
+) -> bool:
+    """Keep the live visit from spanning time the user deleted (#1399).
+
+    Where deleted time lies between the previous point and this one, the open
+    visit ends at its last point and the state machine starts over. Returns
+    False for a late point from before that time, which must not move a state
+    that is already past it; the reconciler builds its visit.
+    """
+    previous = conn.execute(
+        "SELECT timestamp FROM location_pings WHERE id < ? AND source = 'overland' "
+        "ORDER BY id DESC LIMIT 1", (ping_id,),
+    ).fetchone()
+    if previous is None:
+        return True
+    before, after = _parse_ts(previous["timestamp"]).timestamp(), _parse_ts(timestamp).timestamp()
+    if not location.db.crosses_deleted_range(deleted, min(before, after), max(before, after)):
+        return True
+    if after < before:
+        return False
+    visit = location.db.get_open_visit(conn)
+    if visit is not None:
+        last = conn.execute(
+            "SELECT timestamp FROM location_pings WHERE visit_id = ? AND place_id = ? "
+            "ORDER BY julianday(timestamp) DESC LIMIT 1", (visit.id, visit.place_id),
+        ).fetchone()
+        location.db.close_visit(conn, visit.id, last["timestamp"] if last else visit.entered_at)
+    conn.execute("DELETE FROM location_state")
+    return True
 
 
 def _update_state_machine(

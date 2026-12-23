@@ -36,9 +36,26 @@ export function formatWholeDollar(value: number): string {
   return '$' + value.toLocaleString(undefined, { maximumFractionDigits: 0 });
 }
 
+const USD_PRICE = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 3,
+});
+
+/** A small dollar price, with the third decimal a cheap one needs: `$2.00`, `$0.019`. */
+export function formatUsdPrice(value: number): string {
+  return USD_PRICE.format(value);
+}
+
 /** A share as the tax forms print it: `90%`, `110%`, `17.5%`. */
 export function formatShare(share: number): string {
   return `${Number((share * 100).toFixed(1))}%`;
+}
+
+/** A whole number with its noun, grouped for the reader: `1,204 points`, `1 point`. */
+export function formatCount(n: number, noun: string): string {
+  return `${n.toLocaleString()} ${noun}${n === 1 ? '' : 's'}`;
 }
 
 /** A signed amount with its currency: `-1,234.56 USD`. */
