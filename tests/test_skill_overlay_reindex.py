@@ -124,6 +124,27 @@ class TestTheIndexingPass:
 
         assert len(_rows(config)) == 1
 
+    def test_an_overlay_whose_second_read_fails_loses_no_rows(self, tmp_path):
+        """It is read once to judge it and once to index it (#1429)."""
+        from istota.skills import _loader
+
+        config = _config(tmp_path)
+        (_overlays(config) / "developer.md").write_text("- always run the linter\n")
+        _run(config)
+        real, reads = _loader.read_overlay_bytes, []
+
+        def fail_the_second(*args, **kwargs):
+            reads.append(args)
+            if len(reads) == 2:
+                return None, _loader.OVERLAY_UNREADABLE, None
+            return real(*args, **kwargs)
+
+        with patch.object(_loader, "read_overlay_bytes", fail_the_second):
+            _run(config)
+
+        assert len(reads) == 2
+        assert len(_rows(config)) == 1
+
     def test_an_edit_replaces_rather_than_accumulates(self, tmp_path):
         config = _config(tmp_path)
         overlay = _overlays(config) / "developer.md"
