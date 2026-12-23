@@ -20446,20 +20446,15 @@ _PROFILE_EDITABLE_FIELDS: dict[str, dict] = {
 }
 
 
-def _registered_delivery_surfaces() -> list[str]:
-    """Surfaces the UI can offer as a user-chosen destination (briefing output,
-    default destination, alert route).
-
-    Only ``user_routable`` registered transports — ``talk`` / ``email`` /
-    ``ntfy`` / ``web``. Self-routing surfaces (``istota_file`` delivers back to
-    its own TASKS.md line; ``repl`` is the inline terminal) and the events-only
-    ``stream`` surface are held back from the UI; all still validate on the wire
-    via ``_validate_descriptor_surfaces`` so programmatic / CLI descriptors keep
+def _deliverable_surfaces(user_id: str) -> list[str]:
+    """`route_checks.deliverable_surfaces` over this process's config: what the
+    UI offers as a destination (a briefing's or a job's output, the default
+    destination, the alert and log routes). A save accepts more than this
+    (`validate_descriptor_surfaces`), so a stored or CLI-set route keeps
     working."""
-    if _config is None:
-        return []
-    from istota.transport import make_registry
-    return sorted(make_registry(_config).routable_names())
+    from istota.transport import route_checks
+
+    return route_checks.deliverable_surfaces(_config, user_id)
 
 
 def _user_talk_channels(user_id: str) -> list[tuple[str, str]]:
@@ -21209,7 +21204,7 @@ async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
         "weak_turn_options": await asyncio.to_thread(
             _weak_turn_options, _config, user["username"],
         ),
-        "delivery_surfaces": _registered_delivery_surfaces(),
+        "delivery_surfaces": await asyncio.to_thread(_deliverable_surfaces, user["username"]),
         "web_rooms": _user_web_rooms(user["username"]),
         # Which of this profile's own web pins are dead, asked of the server
         # rather than inferred from the list above — see
@@ -21409,7 +21404,7 @@ async def settings_briefings(user: dict = Depends(_require_api_auth)) -> dict:
     return {
         "briefings": [_briefing_to_dict(r) for r in rows],
         "rooms": _user_talk_rooms(user["username"]),
-        "outputs": _registered_delivery_surfaces(),
+        "outputs": await asyncio.to_thread(_deliverable_surfaces, user["username"]),
     }
 
 

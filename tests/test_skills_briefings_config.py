@@ -398,6 +398,26 @@ class TestScheduleSet:
         assert (stored.cron, stored.conversation_token, stored.enabled) == (
             "30 6 * * 1-5", "alerts-alice", True)
 
+    def test_a_new_briefing_naming_no_output_goes_to_web_chat(self, db_path, monkeypatch, capsys):
+        _schedule_config(monkeypatch, db_path).web.enabled = True
+
+        out, code = _run(capsys, ["schedule", "set", "--name", "morning", "--cron", "0 7 * * *"])
+
+        assert code == 0, out
+        assert out["briefing"]["output"] == "web"
+        assert _stored(db_path).output == "web"
+
+    def test_a_new_briefing_naming_only_a_room_goes_to_talk(self, db_path, monkeypatch, capsys):
+        _schedule_config(monkeypatch, db_path).web.enabled = True
+
+        out, code = _run(capsys, [
+            "schedule", "set", "--name", "morning", "--cron", "0 7 * * *",
+            "--conversation-token", "alerts-alice",
+        ])
+
+        assert code == 0, out
+        assert out["briefing"]["output"] == "talk"
+
     @pytest.mark.parametrize("cron", ["every morning", "0 6 * *", "0 0 31 2 *"])
     def test_a_cron_the_scheduler_cannot_run_is_refused(self, db_path, monkeypatch, capsys, cron):
         # ISSUE-1089: stored, it stopped every user's briefings at the next restart.

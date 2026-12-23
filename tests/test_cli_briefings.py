@@ -5,7 +5,7 @@ import json
 import pytest
 
 from istota import cli_briefings
-from istota import db
+from istota import db, user_briefings
 from istota.briefings import db as bdb
 from istota.briefings import resolve_for_user
 from istota.config import Config, UserConfig
@@ -63,6 +63,47 @@ class TestSchedule:
         )
         assert rc == 0
         assert "deleted" in capsys.readouterr().out
+
+
+class TestScheduleOutput:
+    """`schedule ensure` with no `--output` (#1414)."""
+
+    def _ensure(self, config, *flags):
+        rc = cli_briefings.dispatch(
+            ["schedule", "ensure", "-u", "alice", "--name", "M", "--cron", "0 7 * * *", *flags],
+            config,
+        )
+        assert rc == 0
+        return user_briefings.get_briefing(config.db_path, "alice", "M")
+
+    def test_a_new_briefing_goes_to_web_chat(self, config):
+        config.web.enabled = True
+        assert self._ensure(config).output == "web"
+
+    def test_a_room_alone_means_talk(self, config):
+        config.web.enabled = True
+        assert self._ensure(config, "--conversation-token", "tok").output == "talk"
+
+    def test_an_existing_output_is_kept(self, config):
+        config.web.enabled = True
+        self._ensure(config, "--output", "ntfy")
+        assert self._ensure(config).output == "ntfy"
+
+    @pytest.mark.parametrize("flags", [(), ("--conversation-token", "tok")])
+    def test_a_compound_output_keeps_every_leaf_and_its_room(self, config, flags):
+        self._ensure(config, "--output", "talk,email", "--conversation-token", "tok")
+        stored = self._ensure(config, *flags)
+        assert (stored.output, stored.conversation_token) == ("talk,email", "tok")
+
+    def test_the_older_command_agrees(self, config, monkeypatch):
+        from istota import cli
+
+        config.web.enabled = True
+        monkeypatch.setattr("istota.cli.load_config", lambda *a, **k: config)
+        args = cli.build_parser().parse_args(
+            ["briefing", "ensure", "-u", "alice", "--name", "M", "--cron", "0 7 * * *"])
+        cli.cmd_briefing(args)
+        assert user_briefings.get_briefing(config.db_path, "alice", "M").output == "web"
 
 
 class TestBlocksSources:

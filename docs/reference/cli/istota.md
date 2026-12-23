@@ -381,7 +381,7 @@ istota briefings group list --group-id ID --actor USER
 istota briefings group save --group-id ID --actor USER -f FILE --revision N
 ```
 
-- `--output` is `talk` (the default), `email`, `ntfy`, a list with commas, or `surface:channel`. With `talk` it needs `--conversation-token`.
+- `--output` is `web`, `talk`, `email`, `ntfy`, a list with commas, or `surface:channel`. With `talk` it needs `--conversation-token`. Left out, an existing briefing keeps its destination and its room. A new one goes to `talk` when `--conversation-token` is given, else to `web`, or to `talk` where the web app is off.
 - `--options` and `--config` replace the stored value. `--merge-options` and `--merge-config` change the given names and keep the others; `null` deletes a name.
 - `KIND` is `rss`, `email`, `browse`, `markets`, `calendar`, `todos`, `reminders`, `notes` or `shared_block`.
 - `blocks add --sources` makes the block and its sources in one step, and nothing when one source is refused. `shared ensure --source-json` is repeatable.

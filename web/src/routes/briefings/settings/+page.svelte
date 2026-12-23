@@ -86,7 +86,7 @@
   // and names what is missing.
   let missingOptions = $state<string[]>([]);
   let briefings = $state<UserBriefingRow[]>([]);
-  let outputs = $state<string[]>(['talk', 'email', 'ntfy', 'web']);
+  let outputs = $state<string[]>(['web']);
   let rooms = $state<BriefingRoomOption[]>([]);
   let config = $state<BriefingConfigResponse | null>(null);
   let presets = $state<BrowsePreset[]>([]);
@@ -131,10 +131,12 @@
     config.briefings.forEach((b) => set.add(b.name));
     return [...set];
   });
+  const requestedName = $derived(view || creating || groupId ? '' : (params.get('name') ?? ''));
+  // Only the bare address falls back to the first briefing. Another one's editor
+  // under a name the list lacks would be saved over by mistake (#1414).
   const personalName = $derived.by(() => {
     if (view || creating || groupId) return '';
-    const requested = params.get('name');
-    if (requested && allNames.includes(requested)) return requested;
+    if (requestedName) return allNames.includes(requestedName) ? requestedName : '';
     return allNames[0] ?? '';
   });
   const schedule = $derived(briefings.find((b) => b.name === personalName));
@@ -198,7 +200,16 @@
       coreLoaded = true;
     } catch (e) {
       coreError = failed(e, 'Failed to load briefings.');
+      coreLoaded = false;
     }
+  }
+
+  // After a save that landed, so it reports no failure as the save's: a reload
+  // that fails takes the pane, under the new address, and Retry opens it there.
+  async function openSaved(name: string) {
+    briefingsRefreshNonce.update((n) => n + 1);
+    await loadCore();
+    await goto(briefingSettingsUrl({ kind: 'personal', name }));
   }
 
   async function loadProfile() {
@@ -320,6 +331,7 @@
   // blocks are keyed by briefing name and a schedule alone would be empty.
   async function clonePersonal(row: UserBriefingRow) {
     const name = uniqueName(row.name, allNames);
+    let created = false;
     busy = true;
     try {
       await upsertBriefing({
@@ -330,6 +342,7 @@
         output: row.output,
         enabled: false,
       });
+      created = true;
       for (const block of personalBlocks)
         await putBriefingBlock({
           briefing_name: name,
@@ -347,11 +360,14 @@
               }
             : {}),
         });
-      await Promise.all([reloadSchedule(), reloadContent()]);
-      briefingsRefreshNonce.update((n) => n + 1);
-      await goto(briefingSettingsUrl({ kind: 'personal', name }));
+      await openSaved(name);
     } catch (e) {
       notifyError((e as Error).message || 'Could not duplicate the briefing.');
+      // The unfinished copy exists: list it, so another try takes another name.
+      if (created) {
+        briefingsRefreshNonce.update((n) => n + 1);
+        await Promise.allSettled([reloadSchedule(), reloadContent()]);
+      }
     } finally {
       busy = false;
     }
@@ -364,9 +380,9 @@
     busy = true;
     try {
       await deleteBriefing(row.id);
-      await Promise.all([reloadSchedule(), reloadContent()]);
       briefingsRefreshNonce.update((n) => n + 1);
       await goto(`${base}/briefings/settings/`, { replaceState: true });
+      await loadCore();
     } catch (e) {
       notifyError((e as Error).message || 'Could not delete the briefing.');
     } finally {
@@ -517,6 +533,7 @@
       {rooms}
       initialGroup={params.get('group') ?? ''}
       taken={allNames}
+      onCreated={openSaved}
     />
   {:else if groupId}
     {#key `${groupId}/${groupName}`}
@@ -555,6 +572,15 @@
         onBlocksChange={updateBlocks}
       />
     {/key}
+  {:else if requestedName && config}
+    <EmptyState
+      title="Briefing not found"
+      actionLabel="New briefing"
+      actionHref={briefingSettingsUrl({ kind: 'new' })}
+    >
+      You have no briefing named “{requestedName}”. It may have been deleted. Your briefings are in
+      the list.
+    </EmptyState>
   {:else if config}
     <EmptyState
       title="No briefings yet"

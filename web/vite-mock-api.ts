@@ -11637,7 +11637,7 @@ const handlers: MockHandler[] = [
             { token: 'abc123', name: 'Log channel' },
             { token: 'def456', name: 'Alerts channel' },
           ],
-          outputs: ['talk', 'email', 'ntfy'],
+          outputs: ['email', 'ntfy', 'talk', 'web'],
         };
       }
       if (url === '/istota/api/settings/briefings' && method === 'POST') {
@@ -11655,7 +11655,7 @@ const handlers: MockHandler[] = [
           cron: String(p.cron ?? ''),
           title,
           conversation_token: String(p.conversation_token ?? ''),
-          output: (p.output as string) ?? 'talk',
+          output: (p.output as string) ?? 'web',
           enabled: p.enabled !== false,
         };
         if (existing >= 0) mockDbBriefings[existing] = row;

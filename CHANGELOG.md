@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A new briefing opens its own page.** After Create, the settings page said "No briefings yet", or showed another briefing's settings under the new one's address, until a reload. It now opens the briefing you made, and an address that names no briefing of yours says so instead of opening another.
+- **Delivery offers only destinations that are set up for you.** A new briefing started at ntfy, which every install listed, so without a topic nothing arrived. It now starts at Web, from the bot, the command line and a settings plan too, and ntfy, email and Talk are listed once they can deliver. A destination you chose before stays as it is.
 - **Deleting a room also takes it out of search.** Its conversations stayed in every member's search index, and the room's notes in its own, so the bot could still find them. They now go with the room, and what earlier deletions left is removed once a day where it can be identified. Facts and dated memories the bot made from a room stay.
 - **A dated memory you delete or correct is forgotten by search.** Its old text stayed in the search index, and a full reindex did not remove it. The index now follows the files once a day, for your memories and a room's, and at once with `istota-skill memory_search reindex`. While the workspace mount is gone nothing is taken for deleted; before this, that emptied `USER.md` and room notes from search until it was back.
 - **Reading a room on the web marks it read in Talk again.** Since 0.58.0 the Talk side stayed unread, with a "read push to Talk failed" warning in the log each time.

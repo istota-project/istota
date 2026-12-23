@@ -189,7 +189,7 @@ def cmd_schedule_set(args):
         "name": name,
         "cron": pick(args.cron, "cron", ""),
         "title": pick(args.title, "title", ""),
-        "output": pick(args.output, "output", "talk"),
+        "output": pick(args.output, "output", ""),
         "conversation_token": pick(args.conversation_token, "conversation_token", ""),
         "enabled": pick(args.enabled, "enabled", True),
     }

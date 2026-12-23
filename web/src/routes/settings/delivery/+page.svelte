@@ -19,9 +19,10 @@
 
   // User-routable surfaces only — self-routing (istota_file) and the inline
   // repl surface are held back from the UI; the server's delivery_surfaces
-  // list is the source of truth, this is the offline fallback. `web` is the
+  // list is the source of truth and leaves out what this user has not set up
+  // (#1414); this is the fallback for a server that sends none. `web` is the
   // web chat surface: routing logs/alerts there posts into the user's room.
-  const BUILTIN_SURFACES = ['talk', 'email', 'ntfy', 'web'];
+  const BUILTIN_SURFACES = ['web'];
 
   function deliverySurfaces(): string[] {
     const s = profile?.delivery_surfaces;
@@ -196,7 +197,7 @@
         label="Default delivery destination"
         badge={managedBadge(profile, 'default_destination') ??
           managedBadge(profile, 'default_room')}
-        hint="Which transport your results and notifications go out on, and — on the two transports that have rooms — which room a delivery that names none of its own lands in. Leave the room automatic and the oldest room you are alone in is used, which changes if you archive that room."
+        hint="Which transport your results and notifications go out on, and — on the two transports that have rooms — which room a delivery that names none of its own lands in. Apart from the one in use now, only transports set up for you are listed. Leave the room automatic and the oldest room you are alone in is used, which changes if you archive that room."
       >
         <div class="route-row">
           <Select
@@ -254,7 +255,7 @@
       <Field
         label="Send alerts to"
         badge={managedBadge(profile, 'routing')}
-        hint="Optional. Route alerts (heartbeat failures, security and policy notices) to a louder or separate channel, e.g. ntfy for push. 'talk' and 'web' both deliver into a room, which you can pick beside them. Leave on (default) to use the default destination."
+        hint="Optional. Route alerts (heartbeat failures, security and policy notices) to a louder or separate channel, e.g. ntfy for push once it is set up in Connections. 'talk' and 'web' both deliver into a room, which you can pick beside them. Leave on (default) to use the default destination."
       >
         <div class="route-row">
           <Select

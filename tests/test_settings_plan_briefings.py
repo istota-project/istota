@@ -40,6 +40,16 @@ def module_path(install):
     return Config(db_path=install[1]).module_db_path("alice", "briefings")
 
 
+def test_a_new_schedule_naming_no_output_goes_to_web_chat(install):
+    # #1414: the default the settings page and the briefings_config skill use.
+    install[0].write_text(toml_write.dumps({"db_path": str(install[1]), "web": {"enabled": True}}))
+    context, operations = preview(install, [{"name": "new", "cron": "0 7 * * *"}])
+    assert {c["path"][0]: c["after"] for c in operations[0].changes}["output"] == "web"
+    schedule(install, output="ntfy")
+    _, operations = preview(install, [{"name": "morning", "cron": "0 8 * * *"}])
+    assert [c["path"] for c in operations[0].changes] == [["cron"]]
+
+
 def test_cli_dry_run_apply_and_idempotence(install, tmp_path, monkeypatch, capsys):
     config, database = install
     plan = tmp_path / "plan.json"

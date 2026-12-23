@@ -49,7 +49,7 @@ Standard 5-field cron: `minute hour day-of-month month day-of-week`, evaluated i
 
 ### Delivery
 
-`--output` names where the briefing goes: `talk` (needs `--conversation-token`, or a stored one), `email`, `ntfy`, or a comma-separated list such as `talk,email` to deliver to several at once. `talk:<token>` names the room inline.
+`--output` names where the briefing goes: `web` (web chat, the default for a new briefing), `talk` (needs `--conversation-token`, or a stored one), `email` (needs the user's address), `ntfy` (needs their topic in Settings > Connections; without one nothing arrives), or a comma-separated list such as `talk,email` to deliver to several at once. `talk:<token>` names the room inline. Without `--output`, a new briefing given a `--conversation-token` goes to `talk`, and an existing one keeps its destination.
 
 ## Content is separate
 

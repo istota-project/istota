@@ -1010,7 +1010,7 @@ def run_briefing_schedule(
     cron=None,
     title="",
     conversation_token=None,
-    output="talk",
+    output=None,
     disabled=False,
 ):
     """Core of ``istota briefings schedule`` (framework ``briefing_configs``).
@@ -1050,8 +1050,12 @@ def run_briefing_schedule(
             print("Error: --user, --name, and --cron are required for ensure", file=sys.stderr)
             sys.exit(1)
 
-        output = output or "talk"
         from .transport import parse_output_target
+        from .transport.route_checks import briefing_output
+        stored = _ub.get_briefing(config.db_path, user, name)
+        if stored is not None and not output and not conversation_token:
+            conversation_token = stored.conversation_token
+        output = briefing_output(config, output, conversation_token, stored)
         talk_leaf = any(d.surface == "talk" for d in parse_output_target(output))
         if talk_leaf and not conversation_token:
             print(
@@ -1110,7 +1114,7 @@ def cmd_briefing(args):
         name=args.name,
         cron=args.cron,
         conversation_token=args.conversation_token,
-        output=args.output or "talk",
+        output=args.output,
         disabled=args.disabled,
     )
 
@@ -5575,9 +5579,10 @@ def add_briefing_arguments(briefing_parser):
         help="Talk room token (required when output includes 'talk')",
     )
     briefing_parser.add_argument(
-        "--output", default="talk",
-        help="Delivery target: talk / email / ntfy, or a comma list / "
-             "surface:channel descriptor (validated by parse_output_target)",
+        "--output",
+        help="Delivery target: web / talk / email / ntfy, or a comma list / "
+             "surface:channel descriptor. Left out: what the briefing already "
+             "has; for a new one, talk with --conversation-token, else web",
     )
     briefing_parser.add_argument(
         "--disabled",

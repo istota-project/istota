@@ -77,7 +77,7 @@ Every table is optional. A field that the schema does not know is refused, excep
 | `profile_mode` | `"update"` (default) sets the given fields. `"managed"` also locks them in the web app, and releases the ones the plan no longer gives. `"seed"` writes a new user in full, fills only an empty SMS number or WhatsApp binding of an existing one, and releases every locked field |
 | `enrollment` | WhatsApp: `number`, `bsuid`, or `clear = true` |
 | `resources` | [Linked folders](configuration/modules-and-users.md#usersid): `type` (`"folder"`), `path`, `name`, `permissions` (`"read"` or `"readwrite"`), `extra` |
-| `briefings` | `name`, `cron`, `title`, `conversation_token`, `output`, `enabled`, `blocks` |
+| `briefings` | `name`, `cron`, `title`, `conversation_token`, `output`, `enabled`, `blocks`. A new one with no `output` goes to `web`, or to `talk` when it has a `conversation_token` or the web app is off |
 | `scheduled_jobs` | The jobs in the user's `CRON.md`, by `name` |
 | `heartbeat` | `settings` and `checks` of the user's `HEARTBEAT.md` |
 | `secrets` | The names of [credentials](#credentials): `service` and `keys` |
