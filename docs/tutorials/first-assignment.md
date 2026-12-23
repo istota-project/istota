@@ -41,7 +41,7 @@ Send this:
 
 Istota shows the exact charter once more, with the line "This action needs your confirmation." below it. Read the charter and choose **Confirm**.
 
-From here on the assignment works and spends without asking you, up to its budget. The charter tells it what it may do. The host holds three limits whatever the bot does: the budget, the websites it can reach, and that mail to other people waits for you.
+From here on the assignment works and spends without asking you, up to its budget. The charter tells it what it may do. The host holds three limits whatever the bot does: the budget, the websites it can reach, and that mail to other people waits for you. That it writes only in its own folder is an instruction and not a lock: it can read and change your other files.
 
 ## Watch the first wake
 
@@ -94,7 +94,7 @@ On the card **Charter**, choose **Open folder**.
 
 Step 2 is not for show. The host checks that the table has its columns and rows. Whether they are true, only a reader can say.
 
-If the countries are missing, or a row is wrong, go back to the page, say so in a **Note**, and choose **Wake now**. Use a new note for each thing you find.
+If the countries are missing, or a row is wrong, go back to the page, say so in a **Note**, and choose **Wake now**. Use a new note for each thing you find. If the card **It says it is done** is at the top, **Wake now** is not there. Then write what is wrong under **What is missing** on that card and choose **Send back**, and the bot goes on working.
 
 ## Finish it
 

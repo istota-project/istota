@@ -23,7 +23,7 @@ Choose **Chat** in the menu bar and send this:
 >
 > If the website cannot be reached, the script ends with an error and leaves both files as they were. At the end it prints one line with the number of rows in the table. Put one line at the top that says what the script does.
 
-We say this much because other things will read these files later. The names of the files and columns must not be left to chance.
+We say this much because other things will read these files later. The names of the files and columns must not be left to chance. The dates are those of Lisbon, so near midnight, or far from Portugal, the newest one can be a day off from yours.
 
 When the answer says that the script is there, we look ourselves.
 
@@ -45,7 +45,7 @@ The script **weather.py** is in the list. Open it. You do not have to understand
    python3 "$NEXTCLOUD_MOUNT_PATH/Users/$ISTOTA_USER_ID/istota/scripts/weather.py"
    ```
 
-   If you gave the bot another name in the setup, `istota` in the line is that name in small letters.
+   If you gave the bot another name in the setup, `istota` in the line is the name of the bot's folder under Files, My files. Write it as it is there.
 
 7. For **Delivery**, leave **Web**. The line that the script prints then arrives in your chat.
 8. Leave **Access** at **Limited**, and choose **Create job**.
@@ -61,24 +61,24 @@ Look at the card **Network access**. Under **Refused while running** is `api.ope
 
 There is also a notice under the bell. It says "A scheduled job or assignment asks for access".
 
-If the list is still empty after two minutes, open **Last error** on the job's page, copy what it says into the chat, and ask Istota to repair weather.py. Then choose **Run now** again.
+If the list is still empty after two minutes, open **Last error** on the job's page, copy what it says into the chat, and ask Istota to repair weather.py. The job tries again by itself. If the list is still empty five minutes after you chose **Run now**, choose it once more: before that, the job refuses.
 
 ## Let it reach one host
 
 Choose **Add** beside `api.open-meteo.com`.
 
-The host is now under **Approved**. This job, and no other, may exchange data with that one host. It holds for as long as the job and its command stay as they are, and you can take it back with **Remove**.
+The host is now under **Approved**. This job, and no other, may exchange data with that one host. It stays allowed when the command or the script changes, until you choose **Remove** or delete the job.
 
-Nothing else has to be done for the next run. A job that fails is started again after one minute, and once more four minutes later. Wait two minutes and load the page again. **Last success** has a time.
+Nothing else has to be done for the next run. A job that fails is started again after one minute, and once more four minutes later. So this can take up to five minutes. Load the page again now and then, until **Last success** has a time.
 
-If it still has none after five minutes, choose **Run now** once more.
+If it still has none after that, choose **Run now** once more.
 
 ## Look at what it made
 
 Choose **Files**, then **My files**. Two new files are there.
 
 - Open **weather.csv**. Below the names of the columns are seven rows: today and the six days before.
-- Open **weather-today.md**. It has today's date in the first line and the four short lines below it. The high and low are the ones in the last row of the table.
+- Open **weather-today.md**. It has today's date in Lisbon in the first line and the four short lines below it. The high and low are the ones in the last row of the table.
 
 In **Chat**, the room **general** has the line that the script printed. It says seven.
 
@@ -89,7 +89,7 @@ A script that runs every day must not spoil the table when it runs twice.
 1. Wait until five minutes have passed since the last run. Before that, the job refuses to start.
 2. On the job's page, choose **Run now**, wait half a minute, and open **weather.csv** again.
 
-There are still seven rows. Tomorrow, after 6:10, there are eight.
+There are still seven rows, unless a new day has begun in Lisbon since the first run. Each day adds one.
 
 ## What you have now
 

@@ -70,10 +70,10 @@ The job needed no approval. It read only what is yours and inside Istota.
 1. Choose **Briefings** in the menu bar, then the plus titled **New briefing**.
 2. Leave **Just me** chosen. For **Title**, write `Start page`.
 3. Leave **Schedule** at `0 7 * * *`.
-4. For **Delivery**, choose **Web**.
+4. Leave **Delivery** at **Web**.
 5. Choose **Create briefing**.
 
-Load the page again, and look at the title at the top. It must be "Start page" before you go on, because the page of another briefing can open here. If it is another one, choose **Start page** in the list at the side and load the page once more. Now we give it six blocks. For each one, choose **Add block** under **Content**, choose the kind, fill in the form, and choose **Save block**.
+The page of the new briefing opens, with "Start page" at the top. Now we give it six blocks. For each one, choose **Add block** under **Content**, choose the kind, fill in the form, and choose **Save block**.
 
 ## Add the two notes that jobs write
 
@@ -90,7 +90,11 @@ The first block is a **Notes** block, in the group **More**:
 
 A block shows a file however old it is. The directive makes a day on which the job failed visible.
 
-The second block is a **Notes** block too. For **Title**, write `Weather`, and for **File path** `weather-today.md`. Use the same directive and the same render mode. Leave the width at **Automatic**.
+The second block is a **Notes** block too. For **Title**, write `Weather`, and for **File path** `weather-today.md`. For **Directive**, copy this:
+
+> Copy the lines of this section as they are, without its first line. If the date in the first line is two or more days before today, begin with "Old, from" and that date.
+
+It allows one day, because the date is the one in Lisbon. Use the same render mode as before, and leave the width at **Automatic**.
 
 ## Add your tasks
 
@@ -132,7 +136,7 @@ The edition "Start page" is there. Go through it:
 - **Where things stand** goes across the whole page. It has Marlow, the 50.00 and the book.
 - **Weather** has the same numbers as `weather-today.md`.
 - **To do** has all three tasks, under NOW and LATER.
-- **Markets**, **In the news** and **Earthquakes** have numbers, stories and places that were not on this server an hour ago.
+- **Markets**, **In the news** and **Earthquakes** have numbers, stories and places that come from outside this server.
 
 The model puts the page together, so the wording can differ from one day to the next. When a source has nothing, its block is left out.
 
@@ -157,11 +161,13 @@ In **Briefing settings**, write `0 7 * * *` in **Schedule** again, and choose **
 
 From tomorrow, three things happen in this order: the weather at 6:10, the state of things at 6:50, and the page at 7:00.
 
+The machine has to be awake at these times. A Mac that was asleep does all three when it wakes, and the page may then be made before the new notes are there. **Where things stand** then begins with "Old, from" and a date.
+
 ## What you have now
 
-You have a start page that is made from eight places before you are up, and that you can answer. Everything in it follows one pattern: one part writes a file, and another part reads it. To put something new on the page, have a script or a job write it into a file, and add a **Notes** block that reads the file.
+You have a start page that is made from eight places before you are up, and that you can answer. Its first three blocks follow one pattern: one part writes a file, and another part reads it. To put something new on the page, have a script or a job write it into a file, and add a **Notes** block that reads the file.
 
-The page is yours to keep. Take the invented things out, and it fills with your own:
+The page is yours to keep. Appointments are those in Istota's own calendar. To read another one, or to leave out "Short classics" one day, change the prompt of the job **where-things-stand**. Then take the invented things out and put your own in:
 
 - **The expenses:** send "Remove the three expenses at Brasswick Bakery, Lanternfish Books and Thimble Cafe from my main ledger, and nothing else." Then look under Money, Transactions: they are gone.
 - **The appointment:** send "Cancel the coffee with Marlow in your own calendar."

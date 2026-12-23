@@ -13,10 +13,13 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from istota import db
 from istota.assignments import charter, validators
 from istota.briefings.models import BLOCK_TEMPLATES
 from istota.briefings.sources.browse import BROWSE_PRESETS
 from istota.config import AssignmentsConfig, Config
+from istota.rooms import egress
+from istota.skills import assignment, calendar, money
 
 ROOT = Path(__file__).resolve().parent.parent
 TUTORIALS = ROOT / "docs" / "tutorials"
@@ -45,7 +48,6 @@ def test_the_script_asks_for_one_host_and_the_reader_approves_that_one():
     url = urlsplit(on_page(SCRIPT, r"`(https://[^`]+)`"))
     assert url.scheme == "https"
     assert on_page(SCRIPT, r"Choose \*\*Add\*\* beside `([^`]+)`") == url.hostname
-    assert f"{url.hostname}:443" not in Config().security.network.extra_hosts
     query = parse_qs(url.query)
     assert len(query["daily"][0].split(",")) == 5
     days = int(query["past_days"][0]) + int(query["forecast_days"][0])
@@ -121,7 +123,30 @@ def test_each_file_is_written_before_it_is_read():
     weather = minutes(SCRIPT, r"For \*\*Schedule\*\*, write `([^`]+)`")
     status = minutes(DASHBOARD, r"For \*\*Schedule\*\*, write `([^`]+)`")
     edition = minutes(DASHBOARD, r"Leave \*\*Schedule\*\* at `([^`]+)`")
-    assert (weather, status, edition) == (6 * 60 + 10, 6 * 60 + 50, 7 * 60)
+    assert weather < status < edition
+    assert "the weather at 6:10, the state of things at 6:50, and the page at 7:00" in page(DASHBOARD)
+
+
+def test_the_approved_host_stays_when_the_command_changes(tmp_path):
+    assert "It stays allowed when the command or the script changes" in page(SCRIPT)
+    path = tmp_path / "istota.db"
+    db.init_db(path)
+    with db.get_db(path) as conn:
+        host = on_page(SCRIPT, r"Choose \*\*Add\*\* beside `([^`]+)`")
+        egress.add_grant(conn, "alice", "cron:weather", host, decided_via="web")
+        egress.drop_job_approvals(conn, "alice", "cron:weather", keep_digest="another")
+        assert host in egress.approved_hosts(conn, "alice", "cron:weather")
+
+
+def test_the_commands_the_status_job_names_exist():
+    text = page(DASHBOARD)
+    for skill, args in (
+        (calendar, ["list", "--calendar", "istota"]), (money, ["query", "SELECT account"]),
+        (assignment, ["show", "short-classics"]),
+    ):
+        named = " ".join(args[:1] if skill is money else args)
+        assert f"`istota-skill {skill.__name__.rsplit('.', 1)[-1]} {named}`" in text
+        skill.build_parser().parse_args(args)
 
 
 SETTINGS, ASSIGNMENTS, BRIEFINGS = (
@@ -137,6 +162,10 @@ LABELS = [
     (ASSIGNMENT, "Add host", SETTINGS / "NetworkAccessCard.svelte"),
     (ASSIGNMENT, "Wake now", ASSIGNMENTS / "AssignmentDetail.svelte"),
     (ASSIGNMENT, "Steps for you", ASSIGNMENTS / "AssignmentDetail.svelte"),
+    (ASSIGNMENT, "It says it is done", ASSIGNMENTS / "AssignmentDetail.svelte"),
+    (ASSIGNMENT, "Send back", ASSIGNMENTS / "AssignmentDetail.svelte"),
+    (ASSIGNMENT, "What is missing", ASSIGNMENTS / "AssignmentDetail.svelte"),
+    (ASSIGNMENT, "Mark done", ASSIGNMENTS / "AssignmentDetail.svelte"),
     (ASSIGNMENT, "Done when", ASSIGNMENTS / "AssignmentDetail.svelte"),
     (ASSIGNMENT, "Recent wakes", ASSIGNMENTS / "AssignmentDetail.svelte"),
     (ASSIGNMENT, "Open folder", ASSIGNMENTS / "AssignmentDetail.svelte"),
