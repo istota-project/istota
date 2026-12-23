@@ -3373,15 +3373,21 @@ def _job_room(
     """The `room` a job stores for its target. The server sets it for a `room:` or `web:`
     leaf, so the answer lands as a turn (ISSUE-511). A Talk target takes the token sent.
     A pairing the file already has on an unchanged target, such as `sms` with its private
-    room, is left as it stands, and anything else names no room."""
+    room, is left as it stands, and anything else names no room. So is a room target with
+    no `room` on a job that asks for a credential: to the sync that job has no room, and
+    writing one would end what its owner approved."""
     from .transport import parse_output_target
     from .transport.route_checks import validate_talk_route_token
 
     sent = _form_text(payload, "room", job.room)
+    keeps_no_room = (
+        stored is not None and job.target == stored.target and not stored.room
+        and any(egress.requested_credential(entry) for entry in stored.egress)
+    )
     leaves = parse_output_target(job.target)
     for leaf in leaves:
         if leaf.surface in ("room", "web") and leaf.channel:
-            return leaf.channel
+            return "" if keeps_no_room else leaf.channel
     if any(leaf.surface == "talk" for leaf in leaves):
         if stored is None or sent != stored.room:
             try:

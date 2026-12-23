@@ -738,6 +738,21 @@ class TestRequests:
         assert "skill:nosuchskill" in path.read_text()
         assert "a.example.com" not in path.read_text()
 
+    async def test_a_target_room_with_no_room_line_is_no_room(self, signed_client, config):  # noqa: F811
+        """The sync reads the `room` line alone, so this job asks and can be approved. An
+        edit that wrote the line for it would end that, and was refused instead."""
+        target = f"web:{self._room(config)}"
+        path = _cron_file(
+            config, body=DIGEST_JOB + f'target = "{target}"\negress = ["credential:portal"]\n')
+        assert _named(await _listing(signed_client))["definition"]["egress"] == ["credential:portal"]
+        for fields in ({"prompt": "read other news"}, {"cron": "1 1 * * *", "target": target,
+                                                       "room": "", "egress": ["credential:portal"]}):
+            response = await _edit(signed_client, config, **fields)
+            assert response.status_code == 200, response.text
+        text = path.read_text()
+        assert "read other news" in text and "1 1 * * *" in text
+        assert "credential:portal" in text and "room =" not in text
+
     ROOM_SENTENCE = (
         "A job with a room asks for no credential; it uses the credential's own room access."
     )
