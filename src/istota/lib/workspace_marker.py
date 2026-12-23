@@ -88,6 +88,13 @@ def marker_present(root: str | os.PathLike) -> bool:
     return stat.S_ISREG(st.st_mode)
 
 
+def mount_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """What a child process needs to answer `mount_problem` as this one does. Without
+    it a host folder reads as undeclared there."""
+    env = os.environ if environ is None else environ
+    return {name: env[name] for name in (FSTYPE_ENV, REQUIRED_ENV) if name in env}
+
+
 def mount_problem(
     resolved_mount: str | os.PathLike, nextcloud: bool,
     environ: Mapping[str, str] | None = None,

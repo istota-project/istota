@@ -690,6 +690,8 @@ def reindex_moved_workspace(conn: sqlite3.Connection, config, old_root: str) -> 
         # `reindex_all` does not cover playbooks, which the forget above took
         # out of recall until each is derived again.
         stats["playbook_chunks"] += reindex_playbook_files(config, conn, user_id)
+    # `reindex_all` asks before it reads a user's files, not after.
+    stats["files_skipped"] = stats["files_skipped"] or workspace_mount_problem(config)
     return stats
 
 

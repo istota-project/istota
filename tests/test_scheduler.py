@@ -7046,6 +7046,16 @@ class TestExecuteSkillTask:
         assert success is True
         return captured["env"]
 
+    def test_a_job_can_tell_the_workspace_is_mounted(self, db_path, tmp_path, monkeypatch):
+        """Without these a host folder reads as an undeclared mount, and a
+        `memory_search reindex` job fails on every run (#1428)."""
+        monkeypatch.setenv("ISTOTA_WORKSPACE_FSTYPE", "virtiofs")
+        monkeypatch.setenv("ISTOTA_WORKSPACE_MARKER_REQUIRED", "1")
+        config = self._make_config(db_path, tmp_path)
+        env = self._captured_env(self._task(skill="memory_search", skill_args='["reindex"]'), config)
+        assert env["ISTOTA_WORKSPACE_FSTYPE"] == "virtiofs"
+        assert env["ISTOTA_WORKSPACE_MARKER_REQUIRED"] == "1"
+
     def test_a_servarr_job_gets_the_keys_from_the_daemon_env(
         self, db_path, tmp_path, monkeypatch,
     ):

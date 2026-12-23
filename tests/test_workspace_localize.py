@@ -587,6 +587,25 @@ class TestReindexMovedWorkspace:
         assert cli.cmd_workspace_reindex(args) == 0
         assert [s for _u, s in _sources(conn) if s.endswith("memories/2026-01-01.md")]
 
+    @pytest.mark.parametrize("during", [
+        "istota.memory.search.reindex_dated_files", "istota.memory.sleep_cycle.reindex_playbook_files",
+    ])
+    def test_a_mount_that_goes_down_under_the_last_user_is_said(self, back, monkeypatch, during):
+        """The skip is only known before a user's files are read."""
+        import importlib
+
+        config, conn, up = back
+        module, _, name = during.rpartition(".")
+        real = getattr(importlib.import_module(module), name)
+
+        def unmount_first(*args, **kwargs):
+            up["mounted"] = False
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(during, unmount_first)
+        stats = wl.reindex_moved_workspace(conn, config, "/data/workspace")
+        assert "is not mounted" in stats["files_skipped"]
+
 
 # --- the CLI, through `istota.cli.main` -----------------------------------------------
 
