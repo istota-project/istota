@@ -233,7 +233,8 @@ address = "10.64.0.2/32"
 - With several servers to choose from, one is picked at random each time the VPN starts. With `countries`, `cities` and `relays` all empty, it can be in any country.
 - With `custom` the exit is that one server, and `countries`, `cities` and `relays` are ignored.
 - An invalid entry in a list is dropped with a warning, and `istota apply` and Admin > Configuration refuse the change. If nothing valid is left in `countries`, `cities` or `relays`, the VPN does not start, because an empty list would mean any country.
-- The private key is not a setting. It belongs in the stack's secrets.
+- The private key is not a setting. It is the [credential file](../stack.md#credential-files) `istota_vpn_wireguard_private_key`. A provider's preshared key goes in `istota_vpn_wireguard_preshared_key`, and `airvpn` needs one.
+- An enabled VPN that cannot start stops nothing else. `istota-stack up` prints the reason and starts the rest.
 - All sites leave from the same country. There is one VPN connection.
 
 ## `[caldav]`
