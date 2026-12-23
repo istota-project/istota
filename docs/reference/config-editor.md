@@ -1,5 +1,5 @@
 ---
-sidebar_label: The Configuration page
+sidebar_label: Configuration page
 ---
 
 # The Configuration page

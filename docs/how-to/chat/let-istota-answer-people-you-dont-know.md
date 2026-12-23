@@ -1,5 +1,5 @@
 ---
-sidebar_label: Answer people you don't know
+sidebar_label: Let Istota answer people you don't know
 ---
 
 # How to let Istota answer people you don't know

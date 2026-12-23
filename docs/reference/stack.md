@@ -1,5 +1,5 @@
 ---
-sidebar_label: The stack
+sidebar_label: Stack
 ---
 
 # The stack

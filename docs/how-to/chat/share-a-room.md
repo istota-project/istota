@@ -84,6 +84,6 @@ Open Settings in the room's menu. Members lists who is in the room. Ask one of t
 
 ## Related
 
-- [How to set when the bot answers](set-when-istota-answers.md)
+- [How to set when Istota answers](set-when-istota-answers.md)
 - [Shared rooms](../../reference/shared-rooms.md)
 - [How to share your location with a room](../records/share-your-location.md)

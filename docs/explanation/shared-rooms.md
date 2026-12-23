@@ -74,4 +74,4 @@ All of this is about the people in the room, and what the bot does. Whoever runs
 
 - [Shared rooms](../reference/shared-rooms.md), with who can do and see what
 - [How to share a room](../how-to/chat/share-a-room.md)
-- [How to switch the bot off in a room](../how-to/chat/switch-istota-off-in-a-room.md)
+- [How to switch Istota off in a room](../how-to/chat/switch-istota-off-in-a-room.md)

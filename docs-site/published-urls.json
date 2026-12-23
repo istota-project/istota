@@ -317,6 +317,7 @@
     "deferred-db-operations",
     "configuration"
   ],
+  "/development/": [],
   "/development/add-a-bundled-skill/": [
     "create-the-skill",
     "write-the-program",
@@ -355,6 +356,8 @@
     "graduation",
     "removal"
   ],
+  "/development/guides/": [],
+  "/development/internals/": [],
   "/development/internals/assignments/": [
     "the-tables",
     "one-writer-of-the-state",
@@ -583,6 +586,7 @@
     "tables",
     "where-the-code-lives"
   ],
+  "/development/reference/": [],
   "/development/run-the-native-brain-locally/": [
     "configuration",
     "one-prompt-through-the-loop",
@@ -657,13 +661,15 @@
     "build-and-check-the-site",
     "record-new-addresses"
   ],
+  "/explanation/": [],
   "/explanation/architecture/": [
     "what-runs-where",
     "the-way-of-a-message",
     "work-without-a-message",
     "what-you-can-leave-out",
     "what-follows-from-the-design",
-    "read-next"
+    "read-next",
+    "what-it-keeps"
   ],
   "/explanation/configuration/": [
     "why-there-are-two",
@@ -1361,6 +1367,7 @@
     "turn-it-off",
     "related"
   ],
+  "/how-to/chat/mail/": [],
   "/how-to/chat/reply-privately-from-a-shared-room/": [
     "get-a-private-answer",
     "ask-more-about-the-room",
@@ -1414,6 +1421,7 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/chat/shared-rooms-and-groups/": [],
   "/how-to/chat/start-an-incognito-room/": [
     "make-the-room",
     "use-it",
@@ -1455,6 +1463,7 @@
     "related"
   ],
   "/how-to/connect/": [],
+  "/how-to/connect/accounts-and-services/": [],
   "/how-to/connect/add-a-credential/": [
     "store-the-credential",
     "use-it",
@@ -1591,6 +1600,7 @@
     "change-or-remove-an-account",
     "related"
   ],
+  "/how-to/connect/credentials/": [],
   "/how-to/connect/enter-a-secret-from-a-link/": [
     "ask-for-the-link",
     "check-the-link-before-you-type",
@@ -1624,6 +1634,7 @@
     "remove-the-card",
     "related"
   ],
+  "/how-to/connect/message-channels/": [],
   "/how-to/connect/run-the-talk-signaling-server/": [
     "before-you-start",
     "set-it-up",
@@ -1897,6 +1908,8 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/operate/on-a-mac/": [],
+  "/how-to/operate/optional-parts/": [],
   "/how-to/operate/publish-shared-briefing-content/": [
     "choose-how-it-is-made",
     "make-a-block-from-sources",
@@ -1972,6 +1985,7 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/operate/settings/": [],
   "/how-to/operate/track-token-usage-and-cost/": [
     "know-what-a-cost-figure-is",
     "look-at-the-totals",
@@ -1999,6 +2013,7 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/operate/updates-and-backups/": [],
   "/how-to/operate/upgrade-from-an-old-release/": [
     "if-the-daemon-refuses-the-bundled-nextcloud",
     "if-rooms-still-have-their-old-identities",
@@ -2013,6 +2028,7 @@
     "if-credentials-came-from-a-keepass-file",
     "if-tasks-could-not-use-credentials-before"
   ],
+  "/how-to/operate/users-and-access/": [],
   "/how-to/operate/verify-and-rotate-the-release-key/": [
     "before-you-start",
     "check-the-key-a-machine-trusts",
@@ -2087,6 +2103,7 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/records/location/": [],
   "/how-to/records/match-payments-to-invoices/": [
     "match-one-by-hand",
     "let-istota-match-them",
@@ -2095,6 +2112,7 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/records/money/": [],
   "/how-to/records/record-health-data/": [
     "know-where-it-goes",
     "set-up-your-profile",
@@ -2207,6 +2225,7 @@
     "the-rules",
     "known-gaps"
   ],
+  "/reference/": [],
   "/reference/assignments/": [
     "who-can-use-them",
     "the-charter",
@@ -2256,6 +2275,7 @@
     "schedules",
     "used-by"
   ],
+  "/reference/chat-and-web-app/": [],
   "/reference/cli/": [
     "istota",
     "istota-scheduler",
@@ -2452,6 +2472,7 @@
     "securitycredential_broker",
     "used-by"
   ],
+  "/reference/connected-services/": [],
   "/reference/contacts/": [
     "sources",
     "commands",
@@ -2528,6 +2549,7 @@
     "checking",
     "used-by"
   ],
+  "/reference/files/": [],
   "/reference/files/cron-md/": [
     "when-it-is-read",
     "fields",
@@ -2600,6 +2622,7 @@
     "refusals",
     "used-by"
   ],
+  "/reference/install/": [],
   "/reference/languages/": [
     "what-is-translated",
     "what-stays-english",
@@ -2686,6 +2709,7 @@
     "what-the-app-checks",
     "logging"
   ],
+  "/reference/models-memory-and-skills/": [],
   "/reference/models/": [
     "providers",
     "the-model-catalogue",
@@ -2925,6 +2949,7 @@
     "limits",
     "used-by"
   ],
+  "/reference/security/": [],
   "/reference/servarr/": [
     "what-each-person-may-do",
     "what-it-changes",
@@ -3025,6 +3050,7 @@
     "logs",
     "used-by"
   ],
+  "/reference/tasks-and-automation/": [],
   "/reference/tasks/": [
     "statuses",
     "retries",
@@ -3153,6 +3179,7 @@
     "change-it",
     "what-you-have-now"
   ],
+  "/tutorials/going-further/": [],
   "/tutorials/script-that-collects/": [
     "ask-for-the-script",
     "make-it-a-job",

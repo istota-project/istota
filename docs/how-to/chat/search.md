@@ -1,5 +1,5 @@
 ---
-sidebar_label: Search
+sidebar_label: Search messages and records
 ---
 
 # How to search

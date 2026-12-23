@@ -1,5 +1,5 @@
 ---
-sidebar_label: Watch a mailbox
+sidebar_label: Have a job watch a mailbox
 ---
 
 # How to have a job watch a mailbox

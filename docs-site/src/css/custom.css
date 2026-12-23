@@ -1,5 +1,4 @@
-/* Teal in light, blue grey in dark: the palette mkdocs-material was configured
-   with, carried over so the site does not change colour in the migration. */
+/* Teal in light, blue grey in dark. */
 :root {
   --ifm-color-primary: #00897b;
   --ifm-color-primary-dark: #007b6f;

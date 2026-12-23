@@ -3,21 +3,20 @@ import type {Config} from '@docusaurus/types';
 import {themes as prismThemes} from 'prism-react-renderer';
 import movedPages from './moved-pages.json';
 
-// The markdown lives at the repository root in `docs/`, not inside this
-// directory: comments, rules files and messages across the tree name those
-// paths. A page that moves gets an entry in `moved-pages.json`, which keeps its
-// old address working; `docs/development/writing-documentation.md` says how.
+// The markdown is at the repository root in `docs/`, and its paths are named in
+// comments, rules files and messages across the tree. `moved-pages.json` keeps
+// the old address of every moved page working;
+// `docs/development/writing-documentation.md` says how to add to it.
 const config: Config = {
   title: 'Istota',
   tagline: 'Self-hosted personal AI operating system',
   url: 'https://istota.cynium.com',
   baseUrl: '/docs/',
 
-  // Directory URLs, as mkdocs emitted them, so every existing link keeps
-  // working — the README's are all `/docs/explanation/security/` with the
-  // slash. It also matches how the site is served: the ingress strips the
-  // `/docs/` prefix and the container serves the build at its root, where
-  // nginx would otherwise 301 each slashless path onto its directory.
+  // Directory URLs: every address the site has published ends in a slash, and
+  // so do the links in installed releases. The site is also served that way: the
+  // ingress strips the `/docs/` prefix and the container serves the build at its
+  // root, where nginx would otherwise 301 each slashless path onto its directory.
   trailingSlash: true,
 
   organizationName: 'istota-project',
@@ -86,11 +85,10 @@ const config: Config = {
     navbar: {
       title: 'Istota',
       items: [
-        {type: 'doc', docId: 'how-to/install/install-on-a-server', label: 'Install', position: 'left'},
-        {type: 'doc', docId: 'explanation/architecture', label: 'Architecture', position: 'left'},
-        {type: 'doc', docId: 'how-to/chat/use-web-chat', label: 'Guides', position: 'left'},
-        {type: 'doc', docId: 'reference/configuration/index', label: 'Configuration', position: 'left'},
-        {type: 'doc', docId: 'reference/cli/istota', label: 'Reference', position: 'left'},
+        {to: '/tutorials', label: 'Tutorials', position: 'left'},
+        {to: '/how-to', label: 'How-to guides', position: 'left'},
+        {to: '/reference', label: 'Reference', position: 'left'},
+        {to: '/explanation', label: 'Explanation', position: 'left'},
         {
           href: 'https://github.com/istota-project/istota',
           label: 'GitHub',

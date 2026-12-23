@@ -1,5 +1,16 @@
 [
   {
+    "from": "/",
+    "to": "/",
+    "anchors": {
+      "a-personal-agent-on-rails": "/explanation/architecture",
+      "personal-data-stays-under-your-control": "/explanation/architecture#what-it-keeps",
+      "nextcloud-is-optional": "/explanation/deployment#with-or-without-nextcloud",
+      "principles": "/explanation/persona-and-emissaries#the-emissaries",
+      "installation": "/how-to/install"
+    }
+  },
+  {
     "from": "/getting-started/quickstart-docker",
     "to": "/how-to/install/install-on-a-server"
   },

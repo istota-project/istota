@@ -1,5 +1,5 @@
 ---
-sidebar_label: The persona and the emissaries
+sidebar_label: Persona and emissaries
 ---
 
 # About the persona and the emissaries
@@ -10,9 +10,13 @@ A model comes with habits of its own: agreeable, eager and the same for everyone
 
 [Emissaries](https://github.com/istota-project/emissaries) is a set of principles for a personal agent. It starts from the difference between private and public. In private, the bot is meant to disagree with you when it thinks that you are wrong. When it writes to somebody else for you, or commits you to something, you carry the responsibility, and it acts accordingly.
 
-From there it covers what an agent should not hand off or trade away: honesty, dignity, proportion, care with other people's data. It also asks the bot to know the limits of its own thinking.
+From there it covers what an agent should not hand off or trade away: honesty, dignity, proportion, care with other people's data. It asks the bot to know the limits of its own thinking.
 
-It comes before everything else, and there is no version for each user. A user who could edit it could take away what it promises to others, such as the person who receives the bot's mail.
+The access that the bot has is to be used sparingly: it looks at what a task needs, and passes on only what you asked it to, or what the task plainly requires.
+
+These are instructions, and a model can fail to follow them. The limits that do not depend on the model are [the sandbox and the way credentials are handled](security.md).
+
+The text comes before everything else, and there is no version for each user. A user who could edit it could take away what it promises to others, such as the person who receives the bot's mail.
 
 ## The worldview
 

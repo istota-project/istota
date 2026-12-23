@@ -267,7 +267,7 @@ An email thread has no announcement. With `[email] thread_disclosure_footer`, of
 ## Used by
 
 - [How to share a room](../how-to/chat/share-a-room.md)
-- [How to set when the bot answers](../how-to/chat/set-when-istota-answers.md)
+- [How to set when Istota answers](../how-to/chat/set-when-istota-answers.md)
 - [How to reply privately from a shared room](../how-to/chat/reply-privately-from-a-shared-room.md)
-- [How to switch the bot off in a room](../how-to/chat/switch-istota-off-in-a-room.md)
+- [How to switch Istota off in a room](../how-to/chat/switch-istota-off-in-a-room.md)
 - [About shared rooms](../explanation/shared-rooms.md)
