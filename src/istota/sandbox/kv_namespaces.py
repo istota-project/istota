@@ -35,7 +35,8 @@ so a task that could write it could skip or replay mail, and
 `_operator_persona`, the operator persona sync's state (`prompts/persona.py`):
 the shipped digest it last saw and the last good copy of `{root}/PERSONA.md`,
 which every task's prompt falls back to while the mount is unreadable, so a
-task that could write it could choose the bot's character for everyone. Those
+task that could write it could choose the bot's character for everyone, and
+`_briefing_digest`, each briefing's last edition, quoted in its next prompt. Those
 rows are written by the daemon, by the host-side `memory` skill CLI, by the
 `provision-rooms` CLI and by `istota init`, and read by neither the model nor the `kv` skill.
 
@@ -43,7 +44,7 @@ Both KV tables, not only the per-user one: `skills/kv` applies this in `main`
 before it dispatches a verb, so `--shared` — which reads and writes the
 deployment-wide `shared_kv` — is covered by the same line. `_avatar_import`,
 `_session_log_sweep`, `_mail_account_test`, `_money_classify`, `_money_convert`, `_notification_delivery`, `_operator_persona` and `_config_writes` are `shared_kv` namespaces and
-would otherwise be reachable; `_credential_backup` and `_credential_migration` are per-user namespaces.
+would otherwise be reachable; `_credential_backup`, `_credential_migration` and `_briefing_digest` are per-user namespaces.
 
 The rule is a name prefix rather than a list, so a further reserved namespace
 costs nothing here or at either enforcement point. Both of those are needed
