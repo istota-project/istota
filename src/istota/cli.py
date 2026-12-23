@@ -4466,6 +4466,14 @@ def cmd_workspace_reindex(args) -> int:
     except (wl.LocalizeRefused, ValueError) as exc:
         print(f"istota workspace reindex: REFUSE: {exc}", file=sys.stderr)
         return wl.EXIT_REFUSED
+    if stats["files_skipped"]:
+        print(
+            f"istota workspace reindex: ERROR: {stats['files_skipped']}. Rows under "
+            f"{args.forget_root} are gone and some files are not indexed. Run it again once "
+            "the workspace is mounted.",
+            file=sys.stderr,
+        )
+        return wl.EXIT_IO
     print(
         f"reindexed {stats['users']} user(s): {stats['chunks']} chunks, "
         f"{stats['playbook_chunks']} playbook chunks; removed {stats['removed']} rows under {args.forget_root}"

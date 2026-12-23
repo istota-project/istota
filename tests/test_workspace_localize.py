@@ -14,6 +14,7 @@ import sqlite3
 import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -536,6 +537,56 @@ class TestReindexMovedWorkspace:
             wl.reindex_moved_workspace(conn, config, str(local.parent))
         assert _sources(conn) == before
 
+    # Going back to the mount (#1428): the workspace is `local`, mounted or not.
+
+    @pytest.fixture
+    def back(self, moved, monkeypatch):
+        config, conn, mount = moved
+        config.workspace_mount_path = mount
+        monkeypatch.setenv("ISTOTA_WORKSPACE_FSTYPE", "fuse.rclone")
+        _chunk(conn, "alice", "memory_file", "/data/workspace/Users/alice/memories/a.md", "the copy")
+        up = {"mounted": True}
+        monkeypatch.setattr("istota.lib.workspace_marker.os.path.ismount", lambda _p: up["mounted"])
+        monkeypatch.setattr("istota.memory.search.ensure_vec_table", lambda *a, **k: False)
+        monkeypatch.setattr("istota.memory.search.embed_batch", lambda *a, **k: None)
+        return config, conn, up
+
+    def test_a_mount_that_is_down_loses_no_rows(self, back):
+        config, conn, up = back
+        up["mounted"] = False
+        before = _sources(conn)
+        with pytest.raises(wl.LocalizeRefused, match="is not mounted.*nothing was deleted"):
+            wl.reindex_moved_workspace(conn, config, "/data/workspace")
+        assert _sources(conn) == before
+        up["mounted"] = True
+        stats = wl.reindex_moved_workspace(conn, config, "/data/workspace")
+        assert stats["removed"] == 1 and stats["files_skipped"] is None
+        assert ("alice", "/data/workspace/Users/alice/memories/a.md") not in _sources(conn)
+
+    def test_a_mount_that_goes_down_on_the_way_is_said(self, back, capsys, monkeypatch):
+        from istota import cli
+
+        config, conn, up = back
+        conn.commit()
+        real = wl.forget_root
+
+        def forget_then_unmount(*args):
+            removed = real(*args)
+            up["mounted"] = False
+            return removed
+
+        monkeypatch.setattr(wl, "forget_root", forget_then_unmount)
+        monkeypatch.setattr(cli, "load_config", lambda *_: config)
+        args = SimpleNamespace(config=None, forget_root="/data/workspace")
+        assert cli.cmd_workspace_reindex(args) == wl.EXIT_IO
+        out = capsys.readouterr()
+        assert "is not mounted" in out.err and "again" in out.err
+        assert out.out == ""
+        up["mounted"] = True
+        monkeypatch.setattr(wl, "forget_root", real)
+        assert cli.cmd_workspace_reindex(args) == 0
+        assert [s for _u, s in _sources(conn) if s.endswith("memories/2026-01-01.md")]
+
 
 # --- the CLI, through `istota.cli.main` -----------------------------------------------
 
@@ -624,6 +675,20 @@ class TestTheCli:
                               "--scheduler-stopped", "--resume")
         assert result.returncode == wl.EXIT_REFUSED
         assert "not mount mode" in result.stderr
+
+    def test_a_reindex_with_the_mount_down_is_refused(self, install, tmp_path):
+        """It cleared the index and exited 0 (#1428)."""
+        install.write_text(install.read_text() + "\n[users.alice]\n")
+        (tmp_path / "db").mkdir()
+        conn = _init_db(tmp_path / "db" / "istota.db")
+        _chunk(conn, "alice", "memory_file", "/data/workspace/Users/alice/memories/a.md", "kites")
+        conn.commit()
+        result = self._istota(install, "workspace", "reindex", "--forget-root", "/data/workspace")
+        assert result.returncode == wl.EXIT_REFUSED, result.stdout + result.stderr
+        assert "REFUSE" in result.stderr and "nothing was deleted" in result.stderr
+        assert "reindexed" not in result.stdout
+        assert _sources(conn) == {("alice", "/data/workspace/Users/alice/memories/a.md")}
+        conn.close()
 
     def test_the_check_answers_without_writing(self, install):
         before = install.read_text()

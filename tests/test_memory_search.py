@@ -2384,6 +2384,17 @@ class TestReindexSkillOverlays:
         assert out["status"] == "ok"
         assert out["skill_overlays"] == 1
 
+        # With the mount gone the files are left alone, and it says so (#1428).
+        config.workspace_mount_path = config.workspace_path
+        with patch("istota.memory.search.ensure_vec_table", return_value=False), \
+             patch("istota.memory.search.enable_vec_extension", return_value=False):
+            out = cmd_reindex(SimpleNamespace(lookback_days=1))
+        assert out["status"] == "error"
+        assert out["files_skipped"] in out["error"]
+        conn = sqlite3.connect(tmp_path / "test.db")
+        assert conn.execute("SELECT COUNT(*) FROM memory_chunks").fetchone()[0] == 1
+        conn.close()
+
 
 def test_vector_false_uses_bm25_without_embedding(tmp_path):
     conn = _init_db(tmp_path / "memory.db")
