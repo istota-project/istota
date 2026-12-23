@@ -104,6 +104,23 @@ def test_find_script_paths_absolute_forms(root):
     ) == ["reports/weekly.py"]
 
 
+@pytest.mark.parametrize("user", ["alice", "$ISTOTA_USER_ID", "${ISTOTA_USER_ID}"])
+@pytest.mark.parametrize("template", [
+    'python3 "$NEXTCLOUD_MOUNT_PATH/Users/{user}/istota/scripts/weather.py"',
+    "bash ${{ISTOTA_WORKSPACE_PATH}}/Users/{user}/istota/scripts/weather.py | tail -1",
+    'cd "$NEXTCLOUD_MOUNT_PATH/Users/{user}" && "$NEXTCLOUD_MOUNT_PATH/Users/{user}/istota/scripts/weather.py"',
+])
+def test_find_script_paths_user_id_variable(user, template):
+    from pathlib import Path
+
+    from istota.workspace.scripts import find_script_paths
+
+    assert find_script_paths(
+        template.format(user=user), user_id="alice", bot_dir="istota",
+        workspace_path=Path("/data/workspace"),
+    ) == ["weather.py"]
+
+
 @pytest.mark.parametrize("terminator", [" ", "\t", "\n", "'", '"', "`", ";", "|", "&", "<", ">", "(", ")"])
 def test_find_script_paths_terminators(terminator, config):
     from istota.workspace.scripts import find_script_paths
@@ -131,6 +148,12 @@ def test_find_script_paths_trailing_punctuation(suffix, config):
     "$OTHER/Users/alice/istota/scripts/x.py",
     "${OTHER}/Users/alice/istota/scripts/x.py",
     "/Users/bob/istota/scripts/x.py",
+    "$NEXTCLOUD_MOUNT_PATH/Users/bob/istota/scripts/x.py",
+    "$NEXTCLOUD_MOUNT_PATH/Users/$ISTOTA_USER_ID_X/istota/scripts/x.py",
+    "$NEXTCLOUD_MOUNT_PATH/Users/${ISTOTA_USER_ID_X}/istota/scripts/x.py",
+    "$NEXTCLOUD_MOUNT_PATH/Users/$ISTOTA_USER_IDbob/istota/scripts/x.py",
+    "$NEXTCLOUD_MOUNT_PATH/Users/${ISTOTA_USER_ID}bob/istota/scripts/x.py",
+    "$NEXTCLOUD_MOUNT_PATH/Users/$OTHER/istota/scripts/x.py",
     "/Users/alice/other/scripts/x.py",
     "scripts/x.py",
     "/Users/alice/istota/scripts/../config/x",
@@ -287,6 +310,24 @@ def test_scripts_index_non_admin_references(config, index_tree):
     index = _index(config)
     assert index.referenced_by["run.sh"][0].state == "admin_only"
     assert [(ref.source, ref.state) for ref in index.broken["missing.sh"]] == [("cron", "admin_only"), ("heartbeat", "admin_only")]
+
+
+def test_scripts_index_user_id_variable_in_jobs_and_checks(config, index_tree):
+    from istota.cron_loader import CronJob
+    from istota.workspace.scripts import ScriptRef
+    (index_tree / "scripts/run.sh").write_text("# Run")
+    folder = "$NEXTCLOUD_MOUNT_PATH/Users/$ISTOTA_USER_ID/istota/scripts"
+    _write_jobs(index_tree, [CronJob(name="job", cron="0 9 * * *", command=f'bash "{folder}/run.sh"')])
+    (index_tree / "config/HEARTBEAT.md").write_text(
+        '```toml\n[[checks]]\nname = "check"\ntype = "shell-command"\n'
+        f'command = "bash \\"{folder}/run.sh\\""\n```'
+    )
+    index = _index(config)
+    assert index.referenced_by == {"run.sh": [
+        ScriptRef("cron", "job", "command", "runs", "not_synced"),
+        ScriptRef("heartbeat", "check", "command", "runs", "enabled"),
+    ]}
+    assert index.broken == {}
 
 
 def test_scan_scripts_bounds_and_descriptions(index_tree, monkeypatch):
