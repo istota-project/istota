@@ -26,6 +26,7 @@
   } from '@minot/ui';
   import RateProvenanceLine from '$lib/components/money/RateProvenanceLine.svelte';
   import TaxDisclaimer from '$lib/components/money/TaxDisclaimer.svelte';
+  import UncountedAccountsNotice from '$lib/components/money/UncountedAccountsNotice.svelte';
   import { formatDecimal, formatShare, formatWholeDollar } from '$lib/format';
   import { debounce } from '@minot/ui/ui/debounce';
   import { latest } from '@minot/ui/ui/latest';
@@ -564,12 +565,11 @@
           <a href="{base}/money/settings/ledgers">Choose one under Ledgers</a>
         </Alert>
       {:else if uncounted.length > 0}
-        <Alert appearance="inline" variant="info" class="page-notice">
-          {uncounted.length === 1 ? 'One account' : `${uncounted.length} accounts`} in {data.se_income_ledger}
-          with postings this year {uncounted.length === 1 ? 'is' : 'are'} not counted as self-employment:
-          {uncounted.map((a) => a.account).join(', ')}.
-          <a href="{base}/money/settings/taxes">Review the counted accounts</a>
-        </Alert>
+        <UncountedAccountsNotice
+          accounts={uncounted}
+          ledger={data.se_income_ledger}
+          class="page-notice"
+        />
       {/if}
 
       {#if priorAgiMissing}
@@ -708,7 +708,7 @@
             </StatTile>
           </div>
 
-          <div class="breakdown-table">
+          <div class="breakdown-table" class:with-state={showState}>
             <div class="record-header micro-label">
               <span class="breakdown-label"></span>
               <span class="breakdown-val num">Federal</span>
@@ -1133,7 +1133,7 @@
 
   .tax-layout {
     display: grid;
-    grid-template-columns: 280px 1fr;
+    grid-template-columns: 280px minmax(0, 1fr);
     gap: var(--space-3);
     align-items: start;
   }
@@ -1189,6 +1189,7 @@
     border: 1px solid var(--border-default);
     border-radius: var(--radius-card);
     overflow: hidden;
+    container-type: inline-size;
   }
 
   /* Not tappable rows, so the record row's hover fill and rounded corners go:
@@ -1217,6 +1218,7 @@
   .breakdown-label {
     flex: 1;
     color: var(--text-secondary);
+    overflow-wrap: anywhere;
   }
 
   .breakdown-val {
@@ -1234,7 +1236,7 @@
   }
 
   .breakdown-val.combined {
-    width: 16rem;
+    width: 16.25rem;
     color: var(--text-muted);
   }
 
@@ -1291,15 +1293,44 @@
   /* 640px, the app's narrow breakpoint, rather than a one-off 720px. */
   @media (max-width: 640px) {
     .tax-layout {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
 
     .summary-cards {
       flex-direction: column;
     }
+  }
 
+  /* The figures measure the table, not the window: beside the inputs it is
+     narrower than on a phone, and the text size changes what a rem holds. */
+  @container (max-width: 23rem) {
     .breakdown-val {
-      width: 6rem;
+      width: 5.5rem;
+    }
+
+    .breakdown-val.combined {
+      width: 11.25rem;
+    }
+  }
+
+  /* No room for a label beside two figures, so it goes above them. */
+  @container (max-width: 18rem) {
+    .with-state .record-row {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      row-gap: 0;
+    }
+
+    .with-state .record-header {
+      justify-content: flex-end;
+    }
+
+    .with-state .record-row .breakdown-label {
+      flex-basis: 100%;
+    }
+
+    .with-state .record-header .breakdown-label {
+      display: none;
     }
   }
 </style>

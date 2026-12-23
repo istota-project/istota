@@ -93,6 +93,12 @@ export function canUndo(batch: ImportBatch): boolean {
   return batch.kind === 'file' && (batch.state === 'committed' || batch.state === 'undoing');
 }
 
+/** A waiting import's size: "61 rows". */
+export function waitingSummary(batch: ImportBatch): string {
+  const rows = batch.counts.rows ?? 0;
+  return `${rows} ${rows === 1 ? 'row' : 'rows'}`;
+}
+
 /** A recent import's line: "12 imported · 2 to review", or that it was undone. */
 export function batchSummary(batch: ImportBatch): string {
   if (batch.state === 'undone') return 'Undone';

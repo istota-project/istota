@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The tax page no longer opens with a wall of account names.** Every account not counted as self-employment was listed above the estimate, which could fill several phone screens. The notice now says how many there are and names a few, income first, with the rest one tap away.
+- **The tax page fits a narrow phone.** Its cards ran past the right edge on phones around 360 pixels wide or less. They now stay inside the screen, and the breakdown puts each label above its figures where both do not fit on a line.
+- **An import you previewed and left can be finished.** Leaving the Import page before the last step meant uploading the file again. The page now lists such files as waiting, says how long each is kept, and lets you continue or discard them. Cancelling a preview that was meanwhile imported in another tab no longer undoes that import.
+- **Searching transactions finds what you type.** The text was read as a regular expression, so `Shop (downtown)` found nothing, a lone bracket ended in an error, and some patterns kept the server busy for two minutes. It is now matched as written, in any case, on the Transactions page and in global search.
 - **Location pages no longer wait for a location import.** While anything was writing a user's location database, opening one of these pages could hold up the web UI for everyone, for up to 30 seconds. Pages now only read. The unread badges for feeds and briefings had the same wait and lost it too.
 - **The Credentials page no longer waits for other work.** Opening it could take up to 30 seconds while something else was writing to the main database, and held that work up in turn. It now only reads, and still follows a change to the GitLab or GitHub settings.
 - **Place names on the location map use the map's own font.** They asked the tile server for one it does not have, so each visit made a failed request and the names were drawn in another typeface.

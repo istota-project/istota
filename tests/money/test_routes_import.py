@@ -9,6 +9,8 @@ commit and reclassify runs bean-check on what it writes.
 from __future__ import annotations
 
 import json
+import threading
+from datetime import datetime, timedelta
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -18,6 +20,7 @@ from istota import db as framework_db
 from istota.config import Config, UserConfig
 from istota.money import config_store, intake_ops
 from istota.money.cli import UserContext
+from istota.money.core import intake
 from istota.money.db import get_db, init_db
 from istota.money.routes import get_user_config, require_auth, router, verify_origin
 
@@ -408,6 +411,107 @@ class TestUndo:
         assert result["deleted"] == 1
         assert result["kept"] == [{"id": kept_id, "reason": "user"}]
         assert ledger_text(ctx, "household").count("import-ref:") == 1
+
+
+class TestWaitingImports:
+    """A file previewed and not committed is listed, reopened and discarded."""
+
+    def _waiting(self, client):
+        return client.get(f"{API}/transactions/import").json()["waiting"]
+
+    def test_lists_only_staged_ones_with_the_time_the_sweep_uses(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [coffee()])
+        older = upload(client, [mystery()], name="First.csv").json()["batch_id"]
+        newer = upload(client, [mystery()], name="Second.csv").json()["batch_id"]
+        listed = self._waiting(client)
+        assert [(b["id"], b["filename"], b["counts"]["rows"]) for b in listed] == [
+            (newer, "Second.csv", 1), (older, "First.csv", 1),
+        ]
+        last, first = [datetime.fromisoformat(b["expires_at"]) for b in listed]
+        with get_db(ctx.db_path) as conn:
+            assert intake.sweep_stale_batches(conn, now=first) == 0
+            assert intake.sweep_stale_batches(conn, now=last + timedelta(seconds=1)) == 2
+        assert self._waiting(client) == []
+
+    def test_a_discard_during_the_listing_does_not_break_it(self, ctx, client, monkeypatch):
+        batch_id = upload(client, [coffee()]).json()["batch_id"]
+        batch_status = intake.batch_status
+
+        def discard_first(conn, listed_id):
+            monkeypatch.setattr(intake, "batch_status", batch_status)
+            intake_ops.discard(ctx, listed_id)
+            return batch_status(conn, listed_id)
+
+        monkeypatch.setattr(intake, "batch_status", discard_first)
+        assert [b["id"] for b in self._waiting(client)] == [batch_id]
+        assert self._waiting(client) == []
+
+    def test_a_committed_batch_has_no_expiry(self, ctx, client):
+        map_everyday(ctx)
+        batch_id, _ = stage_and_commit(client, [coffee()])
+        batch = client.get(f"{API}/transactions/import/{batch_id}").json()["batch"]
+        assert batch["expires_at"] is None
+
+    def test_discard_deletes_the_staged_batch_only(self, ctx, client):
+        gone = upload(client, [coffee()]).json()["batch_id"]
+        kept = upload(client, [mystery()]).json()["batch_id"]
+        resp = client.post(f"{API}/transactions/import/{gone}/discard")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["result"]["state"] == "deleted"
+        assert [b["id"] for b in self._waiting(client)] == [kept]
+        with get_db(ctx.db_path) as conn:
+            rows = conn.execute("SELECT DISTINCT batch_id FROM money_import_staged_rows")
+            assert [r[0] for r in rows] == [kept]
+        assert client.post(f"{API}/transactions/import/{gone}/discard").status_code == 404
+
+    def test_discarding_after_a_commit_is_409_and_keeps_everything(self, ctx, client):
+        map_everyday(ctx)
+        batch_id, _ = stage_and_commit(client, [coffee()])
+        before = (stored(ctx), ledger_text(ctx, "household"))
+        resp = client.post(f"{API}/transactions/import/{batch_id}/discard")
+        assert resp.status_code == 409
+        assert (stored(ctx), ledger_text(ctx, "household")) == before
+        batch = client.get(f"{API}/transactions/import/{batch_id}").json()["batch"]
+        assert batch["state"] == "committed"
+
+    def test_a_discard_racing_a_commit_waits_for_it_and_is_refused(
+        self, ctx, client, monkeypatch,
+    ):
+        map_everyday(ctx)
+        batch_id = upload(client, [coffee()]).json()["batch_id"]
+        store_plan = intake._store_plan
+        answers = []
+
+        def discard():
+            try:
+                answers.append(intake_ops.discard(ctx, batch_id))
+            except intake.BatchStateError as exc:
+                answers.append(exc)
+
+        racing = threading.Thread(target=discard)
+
+        def store_while_discarding(*args, **kwargs):
+            racing.start()
+            racing.join(timeout=0.3)
+            assert answers == []
+            return store_plan(*args, **kwargs)
+
+        monkeypatch.setattr(intake, "_store_plan", store_while_discarding)
+        resp = client.post(f"{API}/transactions/import/{batch_id}/commit", json={})
+        racing.join(timeout=30)
+        assert resp.status_code == 200, resp.text
+        assert isinstance(answers[0], intake.BatchStateError)
+        assert len(stored(ctx)) == 1
+        assert ledger_text(ctx, "household").count("import-ref:") == 1
+
+    def test_another_users_batch_is_not_found(self, ctx, client, tmp_path, monkeypatch):
+        batch_id = upload(client, [coffee()]).json()["batch_id"]
+        (tmp_path / "bob").mkdir()
+        bob = TestClient(_app(make_ctx(tmp_path / "bob", monkeypatch)))
+        assert self._waiting(bob) == []
+        assert bob.post(f"{API}/transactions/import/{batch_id}/discard").status_code == 404
+        assert [b["id"] for b in self._waiting(client)] == [batch_id]
 
 
 class TestRecentImports:
@@ -1341,6 +1445,7 @@ class TestEveryMutationRequiresTheOrigin:
     MUTATIONS = [
         ("post", "/transactions/import"),
         ("post", "/transactions/import/1/commit"),
+        ("post", "/transactions/import/1/discard"),
         ("post", "/transactions/import/1/retry"),
         ("delete", "/transactions/import/1"),
         ("post", "/transactions/conversions/1/stage"),

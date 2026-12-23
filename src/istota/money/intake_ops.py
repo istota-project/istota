@@ -182,9 +182,16 @@ def batch_answer(ctx, batch_id: int) -> dict:
 
 
 def recent_batches(ctx, *, limit: int = 20) -> dict:
-    """`{"batches"}`: the batches past staging, newest first, for the Import page."""
+    """`{"batches", "waiting"}` for the Import page, each newest first: the
+    batches past staging, and those previewed but not committed."""
     with get_db(ctx.db_path) as conn:
-        return {"batches": intake.recent_batches(conn, limit=limit)}
+        # One snapshot: a batch discarded or committed meanwhile is neither
+        # missing half way through nor in the wrong list.
+        conn.execute("BEGIN")
+        return {
+            "batches": intake.recent_batches(conn, limit=limit),
+            "waiting": intake.waiting_batches(conn),
+        }
 
 
 def batch_rows(ctx, batch_id: int, *, limit: int = 50, offset: int = 0) -> dict:
@@ -478,7 +485,12 @@ def commit(ctx, batch_id: int, *, framework_config, user_id: str, account_mappin
 
 
 def discard(ctx, batch_id: int) -> dict:
-    """Discard a staged batch. It touches no ledger, so it takes no import lock."""
+    """Discard a staged batch. It touches no ledger, so it takes no import lock.
+
+    Unlike `undo`, it refuses (`intake.BatchStateError`) a batch that was
+    committed meanwhile, so a page that still shows the preview cannot take
+    booked transactions out.
+    """
     with get_db(ctx.db_path) as conn:
         result = intake.discard_staged(conn, batch_id)
     return {"result": asdict(result)}

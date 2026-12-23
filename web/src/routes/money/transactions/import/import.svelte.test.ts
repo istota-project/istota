@@ -5,6 +5,7 @@ import {
   ApiError,
   cancelConversion,
   commitTransactionImport,
+  discardTransactionImport,
   createImportAccount,
   getAccounts,
   getConversion,
@@ -23,12 +24,14 @@ import {
   type LedgerSettingsRow,
 } from '$lib/money/api';
 import { preview } from '$lib/components/money/importFixtures';
+import { notifyWarning } from '@minot/ui/stores/notices';
 
 vi.mock('$lib/money/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('$lib/money/api')>()),
   cancelConversion: vi.fn(),
   commitTransactionImport: vi.fn(),
   createImportAccount: vi.fn(),
+  discardTransactionImport: vi.fn(),
   getAccounts: vi.fn(),
   getConversion: vi.fn(),
   getImportAccounts: vi.fn(),
@@ -154,6 +157,10 @@ beforeEach(() => {
     batch_id: 7,
     batch: batch(),
     preview: preview({ unmapped_accounts: [] }),
+  });
+  vi.mocked(discardTransactionImport).mockResolvedValue({
+    status: 'ok',
+    result: { batch_id: 7, state: 'deleted', deleted: 0, kept: [], failed: {} },
   });
   vi.mocked(undoTransactionImport).mockResolvedValue({
     status: 'ok',
@@ -433,6 +440,164 @@ function answerWith(c: Conversion) {
 function tile(label: string): string {
   return screen.getByText(label).parentElement?.textContent ?? '';
 }
+
+describe('an import previewed and not committed', () => {
+  const DAY = 86_400_000;
+
+  function waitingFor(...waiting: ImportBatch[]) {
+    vi.mocked(getRecentTransactionImports).mockResolvedValue({
+      status: 'ok',
+      batches: [],
+      waiting,
+    });
+  }
+
+  function staged(over: Partial<ImportBatch> = {}) {
+    return batch({
+      counts: { rows: 61 },
+      expires_at: new Date(Date.now() + DAY / 2).toISOString(),
+      ...over,
+    });
+  }
+
+  async function confirmDiscard() {
+    const dialog = await screen.findByRole('dialog', { name: 'Discard import' });
+    await fireEvent.click(
+      Array.from(dialog.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Discard import',
+      )!,
+    );
+  }
+
+  it('is listed with its size and when it goes, and nothing is listed without one', async () => {
+    waitingFor(
+      staged(),
+      staged({ id: 8, filename: 'Old.csv', expires_at: '2026-12-01T00:00:00Z' }),
+    );
+    render(Page);
+    expect(await screen.findByText('Waiting to be imported')).toBeTruthy();
+    expect(screen.getByText(/61 rows · previewed.*kept until/s)).toBeTruthy();
+    expect(screen.getByText(/expired, removed at the next daily cleanup/)).toBeTruthy();
+    cleanup();
+    waitingFor();
+    render(Page);
+    expect(await screen.findByText('Nothing imported yet.')).toBeTruthy();
+    expect(screen.queryByText('Waiting to be imported')).toBeNull();
+  });
+
+  it('opens the same preview, commits it, and Back leaves it waiting', async () => {
+    waitingFor(staged());
+    vi.mocked(getTransactionImport).mockResolvedValue({
+      status: 'ok',
+      batch: staged(),
+      preview: preview({ unmapped_accounts: [] }),
+    });
+    vi.mocked(commitTransactionImport).mockResolvedValue({
+      status: 'ok',
+      batch: committed('', null),
+      result: RESULT,
+      mapped_accounts: [],
+      classifier_queued: false,
+    });
+    render(Page);
+    const name = 'Continue with Transactions_example.csv';
+    await fireEvent.click(await screen.findByRole('button', { name }));
+    expect(await screen.findByText('CODEHOST INC')).toBeTruthy();
+    expect(getTransactionImport).toHaveBeenCalledWith(7);
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await fireEvent.click(await screen.findByRole('button', { name }));
+    expect(discardTransactionImport).not.toHaveBeenCalled();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Import 5 transactions' }));
+    await waitFor(() => expect(commitTransactionImport).toHaveBeenCalledWith(7));
+    expect(stageTransactionImport).not.toHaveBeenCalled();
+  });
+
+  it('says so when it was swept or committed before Continue', async () => {
+    waitingFor(staged());
+    vi.mocked(getTransactionImport).mockRejectedValueOnce(
+      new ApiError(404, { error: 'no import batch 7' }),
+    );
+    render(Page);
+    const name = 'Continue with Transactions_example.csv';
+    await fireEvent.click(await screen.findByRole('button', { name }));
+    await waitFor(() =>
+      expect(notifyWarning).toHaveBeenCalledWith(
+        expect.stringMatching(/no longer waiting/),
+        expect.anything(),
+      ),
+    );
+    vi.mocked(getTransactionImport).mockResolvedValueOnce({
+      status: 'ok',
+      batch: committed('', null),
+      preview: null,
+    });
+    await fireEvent.click(await screen.findByRole('button', { name }));
+    await waitFor(() =>
+      expect(notifyWarning).toHaveBeenCalledWith(
+        expect.stringMatching(/already committed/),
+        expect.anything(),
+      ),
+    );
+    expect(screen.queryByText('Preview')).toBeNull();
+  });
+
+  it('is continued in place of a file that was refused', async () => {
+    waitingFor(staged());
+    vi.mocked(getTransactionImport).mockResolvedValue({
+      status: 'ok',
+      batch: staged(),
+      preview: preview({ unmapped_accounts: [] }),
+    });
+    vi.mocked(stageTransactionImport).mockRejectedValueOnce(
+      new ApiError(400, { error: 'nothing reads this file' }),
+    );
+    render(Page);
+    await dropFile();
+    expect(await screen.findByText('nothing reads this file')).toBeTruthy();
+    await fireEvent.click(
+      await screen.findByRole('button', { name: 'Continue with Transactions_example.csv' }),
+    );
+    expect(await screen.findByText('CODEHOST INC')).toBeTruthy();
+  });
+
+  it('is discarded only after confirming, and never through the undo', async () => {
+    waitingFor(staged());
+    render(Page);
+    await fireEvent.click(
+      await screen.findByRole('button', { name: 'Discard Transactions_example.csv' }),
+    );
+    expect(discardTransactionImport).not.toHaveBeenCalled();
+    await confirmDiscard();
+    await waitFor(() => expect(discardTransactionImport).toHaveBeenCalledWith(7));
+    await waitFor(() => expect(getRecentTransactionImports).toHaveBeenCalledTimes(2));
+    expect(undoTransactionImport).not.toHaveBeenCalled();
+  });
+
+  it('keeps one committed elsewhere, whether from the list or from Cancel', async () => {
+    waitingFor(staged());
+    vi.mocked(discardTransactionImport).mockRejectedValue(
+      new ApiError(409, { error: 'import batch 7 is committed, not staged' }),
+    );
+    render(Page);
+    await fireEvent.click(
+      await screen.findByRole('button', { name: 'Discard Transactions_example.csv' }),
+    );
+    await confirmDiscard();
+    await waitFor(() =>
+      expect(notifyWarning).toHaveBeenCalledWith(
+        expect.stringMatching(/already committed, so it was kept/),
+        expect.anything(),
+      ),
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    vi.mocked(notifyWarning).mockClear();
+    await dropFile();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(notifyWarning).toHaveBeenCalledTimes(1));
+    expect(undoTransactionImport).not.toHaveBeenCalled();
+  });
+});
 
 describe('a statement that needs converting', () => {
   it('follows a pending conversion every two seconds until it is done', async () => {

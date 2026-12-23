@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
@@ -378,6 +380,42 @@ describe('the tax ledger', () => {
     render(Page);
     expect(await screen.findByText(/One account in studio/)).toBeTruthy();
     expect(screen.getByText(/Income:Speaking/)).toBeTruthy();
+    expect(screen.queryByText(/^Show the other/)).toBeNull();
+  });
+
+  it('names a few income accounts and puts the rest behind a disclosure', async () => {
+    const expenses = Array.from({ length: 52 }, (_, i) => ({
+      account: `Expenses:Category${i}`,
+      amount: 9000 + i,
+    }));
+    const income = ['Gifts', 'Interest', 'Refunds', 'Speaking', 'Tutoring'].map((name, i) => ({
+      account: `Income:${name}`,
+      amount: 100 * (i + 1),
+    }));
+    vi.mocked(getTaxEstimate).mockResolvedValue({
+      ...estimate(),
+      se_accounts_uncounted: [...expenses, ...income],
+    });
+    render(Page);
+    const count = await screen.findByText(/57 accounts in studio/);
+    const notice = count.closest('.page-notice') as HTMLElement;
+    const details = within(notice)
+      .getByText('Show the other 54')
+      .closest('details') as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+
+    const shown = [...notice.querySelectorAll('p')].map((p) => p.textContent).join(' ');
+    expect(shown).toMatch(/Income:Tutoring, Income:Speaking, Income:Refunds, and 2 more\./);
+    expect(shown).not.toContain('Expenses:');
+
+    const hidden = [...details.querySelectorAll('li')].map((li) => li.textContent);
+    expect(hidden).toHaveLength(54);
+    expect(hidden.slice(0, 3)).toEqual(['Income:Interest', 'Income:Gifts', 'Expenses:Category0']);
+    expect(
+      within(notice)
+        .getByRole('link', { name: 'Review the counted accounts' })
+        .getAttribute('href'),
+    ).toBe('/istota/money/settings/taxes');
   });
 });
 
@@ -997,5 +1035,24 @@ describe('the disclaimer', () => {
     expect(
       disclaimer.compareDocumentPosition(rates) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+});
+
+/* jsdom does no layout, so what keeps the cards inside a 320px screen is held
+   by the rules themselves. */
+describe('the tax page on a narrow phone', () => {
+  const source = readFileSync(join(process.cwd(), 'src/routes/money/taxes/+page.svelte'), 'utf8');
+
+  it('lets no child widen the column', () => {
+    const phone = source.match(/@media \(max-width: 640px\) \{([\s\S]*?)\n {2}\}/)?.[1] ?? '';
+    expect(phone).toMatch(/\.tax-layout \{\s*grid-template-columns: minmax\(0, 1fr\);/);
+    expect(source).toContain('grid-template-columns: 280px minmax(0, 1fr);');
+  });
+
+  it('puts a breakdown label above its figures where both do not fit', () => {
+    expect(source).toMatch(/\.breakdown-table \{[^}]*container-type: inline-size;/);
+    const narrow = source.match(/@container \(max-width: 18rem\) \{([\s\S]*?)\n {2}\}/)?.[1] ?? '';
+    expect(narrow).toMatch(/\.record-row \{\s*flex-wrap: wrap;/);
+    expect(narrow).toMatch(/\.record-row \.breakdown-label \{\s*flex-basis: 100%;/);
   });
 });
