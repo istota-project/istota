@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from istota.health import db as health_db
 from istota.health import explainer as health_explainer
 from istota.health._migrate import ensure_initialised
 from istota.health.models import HealthContext
@@ -139,7 +142,7 @@ class TestGetOrGenerate:
         assert out["summary"]
         assert len(out["causes"]) >= 1
         assert len(out["mitigations"]) >= 1
-        # Fallback is NOT persisted — next call still falls back.
+        # Still the fallback, not something stored as if it were an answer.
         with patch.object(health_explainer, "_call_brain", return_value=None):
             again = health_explainer.get_or_generate(
                 ctx,
@@ -170,7 +173,122 @@ class TestGetOrGenerate:
             )
 
 
+def _explain(ctx, *, name="CO2", direction="high"):
+    return health_explainer.get_or_generate(
+        ctx, name=name, display_name=name, direction=direction,
+        unit="mmol/L", ref_low=22, ref_high=29, config=object(),
+    )
+
+
+class TestHoldOffAfterFailure:
+    """ISSUE-1433: every visit after a failed answer started another run."""
+
+    @pytest.mark.parametrize("bad", [None, "not json", '{"summary": "ok"}'])
+    def test_a_failure_is_not_retried_until_the_hold_ends(self, ctx, bad):
+        now = 1000.0
+        with (
+            patch.object(health_explainer, "monotonic", side_effect=lambda: now),
+            patch.object(health_explainer, "_call_brain", return_value=bad) as brain,
+        ):
+            assert _explain(ctx)["source"] == "fallback"
+            assert _explain(ctx)["source"] == "fallback"
+            assert brain.call_count == 1
+
+            now += health_explainer.RETRY_AFTER_SECONDS + 1
+            brain.return_value = _GOOD_JSON
+            assert _explain(ctx)["source"] == "generated"
+            assert brain.call_count == 2
+            assert _explain(ctx)["source"] == "cache"
+
+    def test_the_hold_is_per_user_marker_and_direction(self, ctx, tmp_path):
+        other = synthesize_health_context("bob", tmp_path / "other")
+        ensure_initialised(other)
+        with patch.object(health_explainer, "_call_brain", return_value=None) as brain:
+            _explain(ctx)
+            _explain(ctx, direction="low")
+            _explain(ctx, name="LDL")
+            _explain(other)
+        assert brain.call_count == 4
+
+    @pytest.mark.parametrize("answer,sources", [
+        (_GOOD_JSON, ["cache", "generated"]),
+        (None, ["fallback", "fallback"]),
+    ])
+    def test_two_requests_at_once_start_one_run(self, ctx, answer, sources):
+        started, release = threading.Event(), threading.Event()
+        second_run = threading.Event()
+        calls = []
+
+        def slow(*args, **kwargs):
+            calls.append(1)
+            if len(calls) > 1:
+                second_run.set()
+            started.set()
+            assert release.wait(10)
+            return answer
+
+        with (
+            patch.object(health_explainer, "_call_brain", side_effect=slow),
+            ThreadPoolExecutor(2) as pool,
+        ):
+            first = pool.submit(_explain, ctx)
+            assert started.wait(10)
+            second = pool.submit(_explain, ctx)
+            second_run.wait(0.3)
+            release.set()
+            got = sorted([first.result(10)["source"], second.result(10)["source"]])
+        assert len(calls) == 1
+        assert got == sources
+
+
+def _add_result(ctx, name, *, draft=False):
+    with health_db.connect(ctx.db_path) as conn:
+        panel = health_db.insert_panel(conn, drawn_at="2026-01-05", draft=draft)
+        health_db.insert_biomarker(
+            conn, panel_id=panel, name=name, value=12.0, unit="U/L", flag="H",
+        )
+        conn.commit()
+
+
 class TestRoute:
+    def _get(self, client, name, answer=_GOOD_JSON):
+        with patch.object(
+            health_explainer, "_call_brain", return_value=answer,
+        ) as brain:
+            resp = client.get(
+                f"/istota/api/health/biomarkers/{name}/explainer?direction=high",
+            )
+        return resp, brain.call_count
+
+    def test_an_unknown_name_is_refused_without_a_run(self, client):
+        resp, runs = self._get(client, "Not%20A%20Marker")
+        assert resp.status_code == 404
+        assert resp.json()["error"]
+        assert runs == 0
+
+    def test_a_marker_only_in_a_draft_is_refused(self, client, ctx):
+        _add_result(ctx, "Examplase", draft=True)
+        resp, runs = self._get(client, "Examplase")
+        assert (resp.status_code, runs) == (404, 0)
+
+    # The slash is a name labs do print, and it arrives as %2F.
+    @pytest.mark.parametrize("name,quoted", [
+        ("Examplase", "Examplase"), ("Example A/B Ratio", "Example%20A%2FB%20Ratio"),
+    ])
+    def test_the_users_own_marker_with_no_reference_row_works(
+        self, client, ctx, name, quoted,
+    ):
+        _add_result(ctx, name)
+        resp, runs = self._get(client, quoted)
+        assert (resp.status_code, runs) == (200, 1)
+        assert resp.json()["name"] == name
+        assert resp.json()["source"] == "generated"
+
+    def test_a_case_variant_of_a_reference_name_works(self, client):
+        resp, runs = self._get(client, "hemoglobin")
+        assert (resp.status_code, runs) == (200, 1)
+        assert resp.json()["name"] == "Hemoglobin"
+
     def test_route_returns_payload(self, client):
         with patch.object(health_explainer, "_call_brain", return_value=_GOOD_JSON):
             resp = client.get(

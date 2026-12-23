@@ -41,6 +41,7 @@
     shouldSelectPlace,
   } from './placeHit';
   import {
+    MAP_LABEL_FONT,
     POI_LABEL_LAYER,
     poiFromFeature,
     poiLabelLayer,
@@ -662,6 +663,7 @@
       minzoom: PLACE_LABEL_MINZOOM,
       layout: {
         'text-field': ['get', 'name'],
+        'text-font': MAP_LABEL_FONT,
         'text-size': 10,
         'text-offset': [0, 1.2],
         'text-anchor': 'top',
@@ -694,6 +696,7 @@
       source: 'clusters',
       layout: {
         'text-field': ['concat', ['get', 'total_pings'], 'x'],
+        'text-font': MAP_LABEL_FONT,
         'text-size': 9,
         'text-offset': [0, -1.4],
         'text-anchor': 'bottom',

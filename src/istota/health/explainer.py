@@ -15,21 +15,38 @@ Hard rules baked into the prompt:
 The brain output is parsed strictly: a JSON object with ``summary``
 (string), ``causes`` (list of strings), ``mitigations`` (list of strings).
 Anything else is rejected and the route returns a generic fallback so
-the UI never shows raw model output.
+the UI never shows raw model output. A failure is not stored; it holds off
+the next run for that marker and direction for ``RETRY_AFTER_SECONDS``.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import threading
+from time import monotonic
 
 from istota.lib.llm_json import strip_fences, widest_object
+from istota.lib.rate_limit import SlidingWindow
 from istota.health._brain_call import call_health_brain
 from istota.health import db as health_db
 from istota.health.models import HealthContext
 
 
 logger = logging.getLogger(__name__)
+
+
+RETRY_AFTER_SECONDS = 3600
+
+# One run per (user database, marker, direction) per window. A success is
+# cached, so only a failure ever meets the refusal. In memory: a restart
+# allows one more run.
+_runs = SlidingWindow(RETRY_AFTER_SECONDS, 1)
+
+# Striped rather than one lock per key, so there is nothing to clean up. Two
+# keys sharing a stripe, even two users', wait for each other's run; with this
+# many stripes that is rare, and it costs time only.
+_run_locks = tuple(threading.Lock() for _ in range(1024))
 
 
 _DISCLAIMER = (
@@ -147,27 +164,93 @@ def get_or_generate(
 
     ``source`` is ``"cache"`` for a cache hit, ``"generated"`` when the
     brain produced fresh content, or ``"fallback"`` when the brain was
-    unavailable or returned unusable output (caller still gets a usable
-    payload but should expect generic copy).
+    unavailable or returned unusable output, now or within the last
+    ``RETRY_AFTER_SECONDS`` (caller still gets a usable payload but should
+    expect generic copy).
+
+    A second request for a marker being generated waits for that run.
     """
     if direction not in ("high", "low"):
         raise ValueError("direction must be 'high' or 'low'")
 
+    cached = _cached_payload(ctx, name, display_name, direction)
+    if cached:
+        return cached
+
+    key = (str(ctx.db_path), name, direction)
+    with _run_locks[hash(key) % len(_run_locks)]:
+        # The run this request waited for may have stored an answer.
+        cached = _cached_payload(ctx, name, display_name, direction)
+        if cached:
+            return cached
+        if not _runs.admit(key, monotonic()):
+            return _fallback_payload(name, display_name, direction)
+        return _generate(
+            ctx, name=name, display_name=display_name, direction=direction,
+            unit=unit, ref_low=ref_low, ref_high=ref_high, category=category,
+            config=config,
+        )
+
+
+def _cached_payload(
+    ctx: HealthContext, name: str, display_name: str, direction: str,
+) -> dict | None:
     with health_db.connect(ctx.db_path) as conn:
         cached = health_db.get_biomarker_explainer(conn, name, direction)
-    if cached:
-        return {
-            "name": name,
-            "display_name": display_name,
-            "direction": direction,
-            "summary": cached["summary"],
-            "causes": cached["causes"],
-            "mitigations": cached["mitigations"],
-            "disclaimer": _DISCLAIMER,
-            "source": "cache",
-            "generated_at": cached["generated_at"],
-        }
+    if not cached:
+        return None
+    return {
+        "name": name,
+        "display_name": display_name,
+        "direction": direction,
+        "summary": cached["summary"],
+        "causes": cached["causes"],
+        "mitigations": cached["mitigations"],
+        "disclaimer": _DISCLAIMER,
+        "source": "cache",
+        "generated_at": cached["generated_at"],
+    }
 
+
+def _fallback_payload(name: str, display_name: str, direction: str) -> dict:
+    return {
+        "name": name,
+        "display_name": display_name,
+        "direction": direction,
+        "summary": (
+            f"A {direction} {display_name} reading sits outside the typical reference "
+            "range. A single value isn't enough to draw conclusions; trends, recent "
+            "context, and clinical correlation matter."
+        ),
+        "causes": [
+            "Recent illness, dehydration, or stress can shift values temporarily.",
+            "Medications, supplements, and recent meals can move many markers.",
+            "Inter-lab and inter-assay variability is real; repeat testing helps confirm.",
+        ],
+        "mitigations": [
+            "Discuss the result with your healthcare provider before acting on it.",
+            "Consider a repeat test in a few weeks to confirm the trend.",
+            "Review recent changes in medication, diet, and lifestyle for context.",
+        ],
+        "disclaimer": _DISCLAIMER,
+        "source": "fallback",
+        "generated_at": None,
+    }
+
+
+def _generate(
+    ctx: HealthContext,
+    *,
+    name: str,
+    display_name: str,
+    direction: str,
+    unit: str | None,
+    ref_low: float | None,
+    ref_high: float | None,
+    category: str | None,
+    config,
+) -> dict:
+    """One model run: the answer, stored, or the fallback."""
     prompt = _build_prompt(
         name=name, display_name=display_name, direction=direction,
         unit=unit, ref_low=ref_low, ref_high=ref_high, category=category,
@@ -176,29 +259,7 @@ def get_or_generate(
     parsed = _parse_response(raw) if raw else None
 
     if parsed is None:
-        return {
-            "name": name,
-            "display_name": display_name,
-            "direction": direction,
-            "summary": (
-                f"A {direction} {display_name} reading sits outside the typical reference "
-                "range. A single value isn't enough to draw conclusions; trends, recent "
-                "context, and clinical correlation matter."
-            ),
-            "causes": [
-                "Recent illness, dehydration, or stress can shift values temporarily.",
-                "Medications, supplements, and recent meals can move many markers.",
-                "Inter-lab and inter-assay variability is real; repeat testing helps confirm.",
-            ],
-            "mitigations": [
-                "Discuss the result with your healthcare provider before acting on it.",
-                "Consider a repeat test in a few weeks to confirm the trend.",
-                "Review recent changes in medication, diet, and lifestyle for context.",
-            ],
-            "disclaimer": _DISCLAIMER,
-            "source": "fallback",
-            "generated_at": None,
-        }
+        return _fallback_payload(name, display_name, direction)
 
     with health_db.connect(ctx.db_path) as conn:
         health_db.save_biomarker_explainer(

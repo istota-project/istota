@@ -456,7 +456,7 @@ class TestNoAuthHostAndOrigin:
         monkeypatch.setattr(explainer, "_call_brain", lambda *a, **k: calls.append(a) or None)
         async with self._client(app, "localhost:8766") as client:
             resp = await client.get(
-                "/istota/api/health/biomarkers/x1/explainer?direction=high",
+                "/istota/api/health/biomarkers/CO2/explainer?direction=high",
                 headers={"sec-fetch-site": site, "sec-fetch-mode": "no-cors",
                          "sec-fetch-dest": "image"},
             )

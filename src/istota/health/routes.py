@@ -1310,7 +1310,8 @@ async def api_labs_matrix(
     }
 
 
-@router.get("/biomarkers/{name}/explainer")
+# `path`: a marker's name can hold a slash, as in "A/G Ratio".
+@router.get("/biomarkers/{name:path}/explainer")
 async def api_biomarker_explainer(
     name: str,
     request: Request,
@@ -1321,7 +1322,9 @@ async def api_biomarker_explainer(
 
     ``direction`` must be ``"high"`` or ``"low"``. Returns a non-diagnostic
     summary + plausible causes + general considerations + a fixed
-    disclaimer. Repeat calls for the same ``(name, direction)`` are served
+    disclaimer. A name that is neither a reference marker nor one the user
+    has a confirmed result for is a 404, since each new name would be a
+    model run. Repeat calls for the same ``(name, direction)`` are served
     from the user's cache.
     """
     if direction not in ("high", "low"):
@@ -1336,6 +1339,9 @@ async def api_biomarker_explainer(
 
         with health_db.connect(ctx.db_path) as conn:
             ref = health_db.find_biomarker_ref_by_alias(conn, name)
+            # The same exact-name, confirmed-only match the trend page makes.
+            if ref is None and not health_db.biomarker_trend(conn, name=name):
+                return None
             settings = health_db.get_settings(conn)
         sex = settings.get("sex")
         canonical = ref.name if ref else name
@@ -1359,7 +1365,10 @@ async def api_biomarker_explainer(
             config=config,
         )
 
-    return await asyncio.to_thread(_resolve)
+    payload = await asyncio.to_thread(_resolve)
+    if payload is None:
+        return JSONResponse({"error": "unknown biomarker"}, status_code=404)
+    return payload
 
 
 @router.get("/biomarkers/refs")
