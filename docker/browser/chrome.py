@@ -480,7 +480,7 @@ def launch_chrome(inst):
         "--disable-features=DnsOverHttps",
         "--disable-client-side-phishing-detection",
         "--disable-component-update",
-        *egress_proxy.chrome_args(),
+        *egress_proxy.chrome_args(inst.slot),
         # Modal browser UI nothing in this container can dismiss. Xvfb runs with
         # no window manager, xdotool addresses the largest window on the display
         # rather than a modal child of it, and each of these blocks Chrome's UI

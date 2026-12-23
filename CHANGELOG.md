@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A page the browser cannot load says why.** A host that was down, a name that does not exist and a site that refused us all gave the same `navigation_mismatch`. The answer is now `navigation_failed` with a reason, such as `dns_failure`, `connect_timeout` or `http_error` with the status, and a briefing names it for a source it lost. A dead host is no longer tried twice, and a page that redirects by script to one is no longer returned as if it had loaded.
 - **The tax page no longer opens with a wall of account names.** Every account not counted as self-employment was listed above the estimate, which could fill several phone screens. The notice now says how many there are and names a few, income first, with the rest one tap away.
 - **The tax page fits a narrow phone.** Its cards ran past the right edge on phones around 360 pixels wide or less. They now stay inside the screen, and the breakdown puts each label above its figures where both do not fit on a line.
 - **An import you previewed and left can be finished.** Leaving the Import page before the last step meant uploading the file again. The page now lists such files as waiting, says how long each is kept, and lets you continue or discard them. Cancelling a preview that was meanwhile imported in another tab no longer undoes that import.

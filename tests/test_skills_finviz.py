@@ -477,6 +477,15 @@ class TestFetchFinvizData:
 
         assert data is None
 
+    def test_a_page_that_did_not_load_is_logged_with_its_reason(self, caplog):
+        response = MagicMock()
+        response.json.return_value = {
+            "status": "error", "error": "navigation_failed", "reason": "connect_timeout",
+        }
+        with patch("httpx.post", return_value=response):
+            assert fetch_finviz_data(retries=0) is None
+        assert "navigation_failed (connect_timeout)" in caplog.text
+
     def test_fetch_returns_none_on_connection_error(self):
         with patch("httpx.post", side_effect=Exception("Connection refused")):
             data = fetch_finviz_data(retries=0)

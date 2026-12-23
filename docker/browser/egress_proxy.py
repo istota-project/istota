@@ -25,24 +25,31 @@ This is not a sandbox. Code that escapes Chrome's sandbox could open its own
 sockets; only a firewall outside the container stops that.
 TLS is tunnelled untouched, so a site sees Chrome's own fingerprint.
 
+Chrome reports every refused CONNECT as one code, so this process also keeps why
+it could not connect, for browse_api to name (`failure_cause`). Each Chrome has a
+port of its own here, and the record is kept per port: one user's lookup finds
+only what that user's own Chrome asked for.
+
 stdlib and the vendored guard only, one process, started by `entrypoint.sh`. If
 it is down Chrome reaches nothing, which is the side to fail on.
 """
 
 import asyncio
+from collections import OrderedDict
+import http.client
 import ipaddress
 from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
 import socket
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from lib.istota_net_guard import checked_addresses
 
 log = logging.getLogger("egress_proxy")
 
-PROXY_PORT = 9225
+PROXY_PORT = 9225  # the first instance's; slot N listens on PROXY_PORT + N
 MAX_HEAD_BYTES = 64 * 1024
 MAX_CONNECTIONS = 1024
 HEAD_TIMEOUT_S = 30
@@ -64,11 +71,24 @@ REFUSED_BODY = b"Refused: this is a private address, which the browser may not r
 # so what proves it is a value entrypoint.sh makes per start, not removing a name.
 REFUSED_HEADER = "X-Istota-Refused"
 
+DNS_FAILURE = "dns_failure"
+CONNECT_TIMEOUT = "connect_timeout"
+CONNECTION_REFUSED = "connection_refused"
+UNREACHABLE = "unreachable"
+PRIVATE_ADDRESS = "private_address_refused"
+# With several addresses, the first of these any of them gave is the answer.
+CAUSES = (CONNECT_TIMEOUT, CONNECTION_REFUSED, UNREACHABLE, DNS_FAILURE, PRIVATE_ADDRESS)
 
-def chrome_args():
+# Origin-form, which Chrome never sends a proxy, so no page can ask it.
+CAUSE_PATH = "/failure-cause"
+FAILURES_KEPT = 64
+FAILURE_TTL_S = 120
+
+
+def chrome_args(slot=0):
     """The flags that put every Chrome connection through this proxy."""
     return [
-        f"--proxy-server=http://127.0.0.1:{PROXY_PORT}",
+        f"--proxy-server=http://127.0.0.1:{PROXY_PORT + slot}",
         "--proxy-bypass-list=<-loopback>",
     ]
 
@@ -92,6 +112,63 @@ def is_up(timeout=1):
         return True
     except OSError:
         return False
+
+
+def failure_cause(slot, host, port, since):
+    """Why this proxy last failed to connect that slot's Chrome to host:port, or None.
+
+    ``since`` is a ``time.monotonic()`` reading, one clock for every process here:
+    nothing older is answered. Never raises, since it only words an error.
+    """
+    query = urlencode({"host": host, "port": port, "since": since})
+    connection = http.client.HTTPConnection("127.0.0.1", PROXY_PORT + slot, timeout=2)
+    try:
+        connection.request("GET", f"{CAUSE_PATH}?{query}", headers={REFUSED_HEADER: refusal_mark()})
+        response = connection.getresponse()
+        cause = response.read(64).decode("ascii", "replace")
+        return cause if response.status == 200 and cause in CAUSES else None
+    except (OSError, http.client.HTTPException, ValueError):
+        return None
+    finally:
+        connection.close()
+
+
+def _remember(failures, host, port, cause):
+    failures.pop((host, port), None)
+    failures[(host, port)] = (time.monotonic(), cause)
+    while len(failures) > FAILURES_KEPT:
+        failures.popitem(last=False)
+    _expire(failures)
+
+
+def _expire(failures):
+    oldest = time.monotonic() - FAILURE_TTL_S
+    while failures and next(iter(failures.values()))[0] < oldest:
+        failures.popitem(last=False)
+
+
+def _asked_cause(head, failures):
+    """The answer to `failure_cause`: a cause, "" for none, or None if this is not that.
+
+    Behind the per-start value as well, which nothing outside this container's
+    own processes is given.
+    """
+    lines = head.decode("latin-1").split("\r\n")
+    if not lines[0].startswith(f"GET {CAUSE_PATH}?"):
+        return None
+    sent = [line.split(":", 1)[1].strip() for line in lines[1:]
+            if line.lower().startswith(f"{REFUSED_HEADER.lower()}:")]
+    if not refusal_mark() or sent != [refusal_mark()]:
+        return None
+    try:
+        query = parse_qs(urlsplit(lines[0].split(" ")[1]).query)
+        wanted = (query["host"][0], int(query["port"][0]))
+        since = float(query["since"][0])
+    except (KeyError, ValueError):
+        return None
+    _expire(failures)
+    at, cause = failures.get(wanted, (0.0, ""))
+    return cause if at >= since else ""
 
 
 def is_loopback(address):
@@ -231,16 +308,32 @@ async def _relay(reader, writer, upstream_reader, upstream_writer, *, plain_http
         await asyncio.gather(*pending, return_exceptions=True)
 
 
-async def _open_checked(addresses, port, connect):
+def _connect_failure(error):
+    if isinstance(error, (TimeoutError, asyncio.TimeoutError)):
+        return CONNECT_TIMEOUT
+    if isinstance(error, ConnectionRefusedError):
+        return CONNECTION_REFUSED
+    return UNREACHABLE
+
+
+async def _open_checked(addresses, port, connect, remember):
+    """``(streams, None)``, or ``(None, cause)`` when no address answered.
+
+    A cause is remembered as soon as an address gives one: the rest can take
+    longer to fail than browse_api waits for the page.
+    """
+    causes = set()
     for address in addresses:
         try:
-            return await asyncio.wait_for(connect(address, port), CONNECT_TIMEOUT_S)
-        except (OSError, asyncio.TimeoutError):
-            continue
-    return None
+            return await asyncio.wait_for(connect(address, port), CONNECT_TIMEOUT_S), None
+        except (OSError, asyncio.TimeoutError) as error:
+            causes.add(_connect_failure(error))
+            cause = next(known for known in CAUSES if known in causes)
+            remember(cause)
+    return None, cause
 
 
-async def _handle(reader, writer, *, private_hosts, resolve, connect, slots):
+async def _handle(reader, writer, *, private_hosts, resolve, connect, slots, failures):
     upstream_writer = None
     try:
         if slots.locked():
@@ -254,11 +347,24 @@ async def _handle(reader, writer, *, private_hosts, resolve, connect, slots):
                 return
             except (asyncio.IncompleteReadError, asyncio.TimeoutError):
                 return
+            cause = _asked_cause(head, failures)
+            if cause is not None:
+                await _answer(writer, 200, "OK", cause.encode())
+                return
             parsed = _parse_head(head)
             if parsed is None:
                 await _answer(writer, 400, "Bad Request")
                 return
             method, host, port, outgoing = parsed
+
+            def remember(cause):
+                _remember(failures, host, port, cause)
+
+            async def bad_gateway(cause):
+                # Host and port only: a plain-http target's path can hold a secret.
+                log.info("failed %s %s:%s: %s", method, host, port, cause)
+                remember(cause)
+                await _answer(writer, 502, "Bad Gateway")
 
             loop = asyncio.get_running_loop()
             try:
@@ -270,19 +376,24 @@ async def _handle(reader, writer, *, private_hosts, resolve, connect, slots):
                     DNS_TIMEOUT_S,
                 )
             except asyncio.TimeoutError:
-                await _answer(writer, 502, "Bad Gateway")
+                await bad_gateway(DNS_FAILURE)
                 return
             if refused is None and any(is_loopback(address) for address in addresses):
                 refused = next(a for a in addresses if is_loopback(a))
                 addresses = []
             if refused is not None:
                 log.info("refused %s %s:%s, which resolves to %s", method, host, port, refused)
+                remember(PRIVATE_ADDRESS)
                 await _answer(writer, 403, "Forbidden", REFUSED_BODY, f"{REFUSED_HEADER}: {refusal_mark()}\r\n")
                 return
-            opened = await _open_checked(addresses, port, connect) if addresses else None
-            if opened is None:
-                await _answer(writer, 502, "Bad Gateway")
+            if not addresses:
+                await bad_gateway(DNS_FAILURE)
                 return
+            opened, cause = await _open_checked(addresses, port, connect, remember)
+            if opened is None:
+                await bad_gateway(cause)
+                return
+            failures.pop((host, port), None)
             upstream_reader, upstream_writer = opened
 
             if outgoing is None:
@@ -304,12 +415,13 @@ async def _open_connection(address, port):
     return await asyncio.open_connection(address, port)
 
 
-async def serve(host, port, *, private_hosts=(), resolve=None, connect=_open_connection):
-    slots = asyncio.Semaphore(MAX_CONNECTIONS)
+async def serve(host, port, *, private_hosts=(), resolve=None, connect=_open_connection, slots=None):
+    slots = slots or asyncio.Semaphore(MAX_CONNECTIONS)
+    failures = OrderedDict()  # (host, port) -> (when, cause), oldest first
 
     async def handler(reader, writer):
         await _handle(reader, writer, private_hosts=private_hosts, resolve=resolve,
-                      connect=connect, slots=slots)
+                      connect=connect, slots=slots, failures=failures)
 
     return await asyncio.start_server(handler, host, port, limit=MAX_HEAD_BYTES)
 
@@ -317,10 +429,12 @@ async def serve(host, port, *, private_hosts=(), resolve=None, connect=_open_con
 async def _main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     private_hosts = granted_hosts()
-    server = await serve("127.0.0.1", PROXY_PORT, private_hosts=private_hosts)
-    log.info("listening on 127.0.0.1:%d, %d private host(s) granted", PROXY_PORT, len(private_hosts))
-    async with server:
-        await server.serve_forever()
+    # One limit over every instance, as when they shared a port.
+    slots = asyncio.Semaphore(MAX_CONNECTIONS)
+    ports = range(PROXY_PORT, PROXY_PORT + max(1, int(os.environ.get("BROWSER_MAX_INSTANCES", "2"))))
+    servers = [await serve("127.0.0.1", port, private_hosts=private_hosts, slots=slots) for port in ports]
+    log.info("listening on 127.0.0.1:%d-%d, %d private host(s) granted", ports[0], ports[-1], len(private_hosts))
+    await asyncio.gather(*(server.serve_forever() for server in servers))
 
 
 if __name__ == "__main__":

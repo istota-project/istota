@@ -200,11 +200,12 @@ def launched(monkeypatch):
 # The wedge itself: Chrome's stderr must never be an unread pipe
 # ---------------------------------------------------------------------------
 
-def test_chrome_launches_behind_the_egress_proxy(launched):
+def test_chrome_launches_behind_the_egress_proxy(launched, monkeypatch):
     """#884: the flags reach the argv, so no launch path leaves them out."""
+    monkeypatch.setattr(browse_api._instance, "slot", 1)
     chrome.launch_chrome(browse_api._instance)
     args = launched[0]["args"]
-    assert any(a.startswith("--proxy-server=http://127.0.0.1:") for a in args)
+    assert "--proxy-server=http://127.0.0.1:9226" in args
     assert "--proxy-bypass-list=<-loopback>" in args
 
 

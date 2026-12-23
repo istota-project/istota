@@ -466,6 +466,8 @@ def fetch_finviz_data(
 
             if result.get("status") != "ok":
                 last_error = result.get("error", result.get("status"))
+                if result.get("reason"):
+                    last_error = f"{last_error} ({result['reason']})"
                 logger.warning("FinViz fetch failed (attempt %d): %s", attempt + 1, last_error)
                 _release_session(api_url, result, headers, db_path)
                 continue

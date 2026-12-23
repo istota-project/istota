@@ -123,6 +123,21 @@ def _release_session(api_url: str, data: dict, headers: dict[str, str]) -> None:
         )
 
 
+class _PageNotLoaded(Exception):
+    """The browser could not load the page; ``str()`` is its reason word (#1440)."""
+
+
+def _check_loaded(data: dict) -> None:
+    if data.get("error") == "private_address_refused":
+        raise _PageNotLoaded("private_address_refused")
+    if data.get("error") != "navigation_failed":
+        return
+    reason = str(data.get("reason") or "unknown")
+    if data.get("http_status"):
+        reason += f" {data['http_status']}"
+    raise _PageNotLoaded(reason)
+
+
 def _render_markdown(
     api_url: str, url: str, mode: str, max_chars: int, headers: dict[str, str],
 ) -> tuple[str | None, bool, bool]:
@@ -148,10 +163,11 @@ def _render_markdown(
     data = resp.json()
     if data.get("status") != "ok":
         logger.warning(
-            "browse source: render returned status %s for %s (session %s)",
-            data.get("status"), url, data.get("session_id"),
+            "browse source: render returned status %s (%s) for %s (session %s)",
+            data.get("status"), data.get("error"), url, data.get("session_id"),
         )
         _release_session(api_url, data, headers)
+        _check_loaded(data)
         return "", False, False
     markdown = data.get("markdown") or ""
     body = _TRUNCATION_FOOTER_RE.sub("", markdown).strip()
@@ -169,10 +185,11 @@ def _browse_text(api_url: str, url: str, headers: dict[str, str]) -> str:
     data = resp.json()
     if data.get("status") != "ok":
         logger.warning(
-            "browse source: browse returned status %s for %s (session %s)",
-            data.get("status"), url, data.get("session_id"),
+            "browse source: browse returned status %s (%s) for %s (session %s)",
+            data.get("status"), data.get("error"), url, data.get("session_id"),
         )
         _release_session(api_url, data, headers)
+        _check_loaded(data)
         return ""
     return (data.get("text") or "").strip()
 
@@ -239,6 +256,11 @@ def resolve(config: dict, ctx: SourceContext) -> GatheredSource:
         return GatheredSource(
             kind="browse", title=title,
             provenance="(browse skipped: timed out waiting for busy browser)", ok=False,
+        )
+    except _PageNotLoaded as e:
+        logger.warning("browse source: %s did not load: %s", url, e)
+        return GatheredSource(
+            kind="browse", title=title, provenance=f"(browse could not load the page: {e})", ok=False,
         )
     except Exception as e:  # noqa: BLE001
         logger.warning("browse source: fetch failed for %s: %s", url, e)

@@ -344,7 +344,16 @@ Report a confirmed outcome with `wallet complete ID --order-ref REFERENCE --amou
 
 **Block notices**: `looks_blocked: true` on a `status: "ok"` answer means the text looks like the site's own refusal ("your request was blocked") and not its content. The text is kept, so read it to check. If it is a refusal, treat the site as unavailable, say so, and use another source: do not retry it in a loop, and do not report that the page is empty or give the notice as what the page says. There is no challenge to press, so nothing under Captcha handling applies. `http_status` is the page's own HTTP status, when Chrome knows it; a 403 without `looks_blocked` came with a long page, which is usually worth reading.
 
-**Private addresses**: The browser cannot reach internal or private-network addresses unless the operator granted the name. `status: "error"` with `error: "private_address_refused"` and the refused `url` is final, including after a redirect: do not retry, and say the address is not reachable from the browser. On https Chrome does not report why the connection failed, so a refusal there is `navigation_mismatch`, the same as a host that cannot be reached, and the one retry above applies. A click in `interact` that lands on a refused address is not reported this way: the page text reads `Refused: this is a private address`, which is just as final.
+**Pages that did not load**: `error: "navigation_failed"` means the browser got no page, and `reason` says why. Give the reason when you report it, since a dead host and a site that refuses us are different things. `url` is the address that failed, which after a redirect is not the one you asked for.
+
+- `dns_failure`: the name did not resolve.
+- `connect_timeout`, `connection_refused`, `unreachable`: no connection from here. The site can be down, or it can block this server; the browser cannot tell which.
+- `http_error`: the site answered with `http_status` and no page. A 407 or 403 is the site refusing us.
+- An `ERR_*` code: Chrome's own word for anything else, such as a bad certificate.
+
+For the first four reasons and a 407, skip the second try under Failures: the answer will be the same. `navigation_mismatch` is different: the browser loaded a page, but not the one you asked for.
+
+**Private addresses**: The browser cannot reach internal or private-network addresses unless the operator granted the name. `status: "error"` with `error: "private_address_refused"` and the refused `url` is final, including after a redirect: do not retry, and say the address is not reachable from the browser. On https the same refusal is `navigation_failed` with `reason: "private_address_refused"`, and just as final. A click in `interact` that lands on a refused address is not reported this way: the page text reads `Refused: this is a private address`, which is just as final.
 
 **Cookie banners**: Ignore a banner when you are only reading text: `render`, `get` and `extract` usually return the page behind it. If one blocks a screenshot or a click, press its reject or "necessary only" button once, then carry on. Never press accept, subscribe or sign in to get past a banner. If it has no free way to reject, use the page text, or tell the user what is blocked.
 
