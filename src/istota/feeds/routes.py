@@ -814,8 +814,9 @@ def _config_revision(conn: sqlite3.Connection) -> str:
     """What the settings page read, for its save to be compared with.
 
     Covers every value the save replaces, but not an RSS feed's title or site:
-    each poll writes the feed's own over the stored ones, so counting them
-    would refuse a save because a poll ran.
+    a poll fills an empty title and follows the feed's site, so counting them
+    would refuse a save because a poll ran. A title changed elsewhere since
+    the page was read is therefore written back as the page has it.
     """
     feeds = conn.execute(
         """
@@ -967,10 +968,15 @@ def _apply_config_to_db(
             else:
                 interval = default_poll_interval_for(source_type)
             existing = feeds_db.get_feed_by_url(conn, url)
+            title = feeds_db.given_title(f.get("title"), url)
+            # Only where the key is there. A page read before the first poll
+            # has none, and must not drop the title that poll stored.
+            if "title" in f and title is None and existing and existing.title:
+                feeds_db.clear_feed_title(conn, existing.id)
             feeds_db.upsert_feed(
                 conn,
                 url=url,
-                title=f.get("title"),
+                title=title,
                 site_url=f.get("site_url"),
                 source_type=source_type,
                 category_id=cat_id,

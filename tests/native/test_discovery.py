@@ -154,6 +154,21 @@ class TestParseOpenRouter:
         payload = {"data": [{"id": "x/y", "context_length": 200000, **stated}]}
         assert parse_openrouter_models(payload)["x/y"].max_output_tokens == expected
 
+    @pytest.mark.parametrize("host_window, expected", [
+        # The listed host serves an eighth of the model's window, so its cap
+        # says nothing about the hosts a longer request is routed to.
+        (131_072, 0),
+        (524_288, 4096),
+        (1_048_576, 4096),
+        (None, 4096),
+    ])
+    def test_a_small_hosts_output_limit_is_not_the_models(self, host_window, expected):
+        entry = {
+            "id": "vendor/m", "context_length": 1_048_576,
+            "top_provider": {"context_length": host_window, "max_completion_tokens": 4096},
+        }
+        assert parse_openrouter_models({"data": [entry]})["vendor/m"].max_output_tokens == expected
+
     def test_missing_context_length_skipped(self):
         assert "broken/no-context" not in parse_openrouter_models(FIXTURE)
 

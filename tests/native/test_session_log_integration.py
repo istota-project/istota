@@ -23,6 +23,7 @@ whether it can fail.
 """
 
 import asyncio
+import dataclasses
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -401,6 +402,19 @@ class TestPromptCaching:
         assert brain._config.prompt_caching is None
         brain.execute(_req("hi", tmp_path))
         assert _read(root)[0]["prompt_caching"] is True
+
+    def test_the_header_says_whether_this_model_was_marked(self, tmp_path):
+        class _PerModelProvider(MockProvider):
+            prompt_caching = True
+
+            def prompt_caching_for(self, model):
+                return model == "marked"
+
+        for model in ("marked", "unmarked"):
+            root = tmp_path / model
+            req = dataclasses.replace(_req("hi", tmp_path), model=model)
+            _brain(_PerModelProvider([_text_turn("ok")]), root).execute(req)
+            assert _read(root)[0]["prompt_caching"] is (model == "marked")
 
     def test_a_provider_that_exposes_none_falls_back_to_the_config(self, tmp_path):
         root = tmp_path / "logs"

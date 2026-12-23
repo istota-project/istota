@@ -112,6 +112,17 @@ def _to_float(value) -> float | None:  # noqa: ANN001
     return f
 
 
+def _is_smaller_host(top_provider: dict, context_window: int) -> bool:
+    """Whether the listed host serves under half the model's window.
+
+    `top_provider` is one host of several, and its output cap would then lower
+    every request to what that host takes, though OpenRouter only routes a
+    request to hosts that accept its `max_tokens`.
+    """
+    host_window = top_provider.get("context_length")
+    return isinstance(host_window, int) and 0 < host_window < context_window / 2
+
+
 def _parse_openrouter_one(entry: dict) -> ModelInfo | None:
     if not isinstance(entry, dict):
         return None
@@ -129,7 +140,7 @@ def _parse_openrouter_one(entry: dict) -> ModelInfo | None:
 
     max_out = None
     top = entry.get("top_provider")
-    if isinstance(top, dict):
+    if isinstance(top, dict) and not _is_smaller_host(top, context_window):
         max_out = top.get("max_completion_tokens")
     if max_out is None:
         max_out = entry.get("max_output_tokens")

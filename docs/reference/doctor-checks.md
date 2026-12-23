@@ -22,7 +22,7 @@ A `skip` is not a pass. The forge checks skip when no forge token is configured,
 | `runtime.gws` | The `gws` binary is installed when Google Workspace is enabled. *image* |
 | `runtime.pdf_tools` | `pdftotext` and `pdftoppm` are installed for the health module. *image* |
 | `memory.vector_search` | sqlite-vec loads, so memory search uses vectors as well as BM25; warns with the load error when it does not, skips on an install without the memory-search extra. *image* |
-| `runtime.native_brain` | The native brain names a provider, and that provider has a key |
+| `runtime.native_brain` | The native brain names a provider, and that provider has a key. Warns when `prompt_caching = false` is set for a model that caches only what is marked |
 | `runtime.framework_db` | The framework database opens, passes `quick_check` and has a schema |
 | `runtime.task_failure_rate` | Whether most of the last hour's tasks failed |
 | `runtime.writable_dirs` | The directories the daemon writes to exist and are writable |

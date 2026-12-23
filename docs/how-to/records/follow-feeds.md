@@ -13,6 +13,8 @@ This guide shows you how to subscribe to websites, blogs and channels, read them
    - a feed, such as `https://example.com/feed.xml`. The address of the website alone does not work,
    - `arena:` and the last part of a channel's address, for Are.na,
    - `tumblr:` and the name of the blog. This needs a [key](#follow-a-tumblr-blog).
+
+   A title is optional. Without one, a normal feed gets its own title, and a channel or blog is shown by its address.
 3. Choose Add, then **Save changes at the top.** Nothing is changed before that.
 
 Or tell the bot "Subscribe to https://example.com/feed.xml".

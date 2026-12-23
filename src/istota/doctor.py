@@ -1241,6 +1241,14 @@ def check_models_catalogue(config: "Config", probe: bool) -> CheckResult:
     return CheckResult(name, OK, summary)
 
 
+def _caching_is_off_for(spec, model: str) -> bool:  # noqa: ANN001
+    """An explicit `prompt_caching = false` on a model that needs cache marks."""
+    from istota.llm.providers import kind_defaults
+
+    needs_marks = kind_defaults(spec.kind, spec.base_url).marks_cache_points(model)
+    return bool(model) and needs_marks and not spec.compat.marks_cache_points(model)
+
+
 def check_native_brain(config: "Config", probe: bool) -> CheckResult:
     """The native brain names a provider, and that provider has a key.
 
@@ -1304,6 +1312,17 @@ def check_native_brain(config: "Config", probe: bool) -> CheckResult:
         )
     variable = f"ISTOTA_PROVIDER_{spec.id.upper()}_API_KEY"
     if spec.inference_key:
+        if _caching_is_off_for(spec, brain.native.model):
+            in_legacy = any(row.source == "brain.native.prompt_caching" for row in legacy)
+            table = "[brain.native]" if in_legacy else f"[providers.{spec.id}]"
+            return CheckResult(
+                name,
+                WARN,
+                f"provider {spec.id!r} has a key, but prompt caching is switched off and "
+                f"{brain.native.model!r} caches only what a request marks, so every step of a "
+                f"task pays for the whole prompt again{legacy_note}",
+                remedy=f"Remove prompt_caching from {table}.",
+            )
         return CheckResult(name, OK, f"provider {spec.id!r} has a key{legacy_note}")
     holders = _native_key_holders(config, spec.id)
     if holders:

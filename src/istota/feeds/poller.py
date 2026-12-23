@@ -696,8 +696,8 @@ def _persist_poll(
         next_poll = _schedule(now, next_interval, jitter_fraction, rng)
         feeds_db.update_feed_fetch_state(
             conn, feed.id,
-            etag=feed.etag,
-            last_modified=feed.last_modified,
+            etag=feeds_db.UNCHANGED,
+            last_modified=feeds_db.UNCHANGED,
             # `last_fetched_at` is written back unchanged too, for the same
             # reason as the three above it: nothing was fetched. Advancing it
             # would have the feed assert a successful fetch that did not
@@ -727,8 +727,8 @@ def _persist_poll(
         next_poll = _schedule(now, next_interval, jitter_fraction, rng)
         feeds_db.update_feed_fetch_state(
             conn, feed.id,
-            etag=feed.etag,
-            last_modified=feed.last_modified,
+            etag=feeds_db.UNCHANGED,
+            last_modified=feeds_db.UNCHANGED,
             last_fetched_at=fetched_iso,
             last_error=result.error,
             error_count=feed.error_count + 1,
@@ -827,8 +827,12 @@ def _persist_poll(
         marker_at = fetched_iso
     feeds_db.update_feed_fetch_state(
         conn, feed.id,
-        etag=result.etag if not result.not_modified else feed.etag,
-        last_modified=result.last_modified if not result.not_modified else feed.last_modified,
+        # A 304 leaves them as stored, not as read when the run started: a
+        # settings save may have cleared them since, to have a full body read.
+        etag=feeds_db.UNCHANGED if result.not_modified else result.etag,
+        last_modified=(
+            feeds_db.UNCHANGED if result.not_modified else result.last_modified
+        ),
         last_fetched_at=fetched_iso,
         last_error=None,
         error_count=0,

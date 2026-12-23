@@ -132,9 +132,11 @@ describe('the setup API', () => {
     expect(error.message).toBe('The setup service answered 200.');
   });
 
-  it('reads the model suggestions out of their object, ids only', async () => {
-    fetchMock.mockResolvedValue(answer(200, { models: ['a/one', 7, 'b/two'] }));
-    expect(await getSetupModels()).toEqual(['a/one', 'b/two']);
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/setup/models');
+  it('reads one service’s models out of their object, dropping what has no id', async () => {
+    const one = { id: 'a/one', input_price: 0.019, output_price: 0.13 };
+    const two = { id: 'b/two', input_price: null, output_price: null };
+    fetchMock.mockResolvedValue(answer(200, { models: [one, 7, null, two] }));
+    expect(await getSetupModels('openrouter')).toEqual([one, two]);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/setup/models?provider=openrouter');
   });
 });

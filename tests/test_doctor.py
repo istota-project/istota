@@ -1117,6 +1117,35 @@ class TestNativeBrainCredential:
     def _run(self, config):
         return run_checks(config, only=("runtime.native_brain",))[0]
 
+    @pytest.mark.parametrize("model,setting,status", [
+        ("anthropic/claude-x", "prompt_caching = false", WARN),
+        ("anthropic/claude-x", "", OK),
+        ("deepseek/deepseek-x", "prompt_caching = false", OK),
+    ])
+    def test_caching_switched_off_on_a_model_that_needs_marks(self, tmp_path, model, setting, status):
+        from istota.config import load_config
+
+        path = tmp_path / "config.toml"
+        path.write_text(
+            f'[brain]\nkind = "native"\n[brain.native]\nprovider = "openrouter"\nmodel = "{model}"\n'
+            f'[providers.openrouter]\napi_key = "k"\n{setting}\n'
+        )
+        result = self._run(load_config(path))
+        assert result.status == status
+        assert ("prompt caching is switched off" in result.detail) == (status == WARN)
+
+    def test_the_caching_remedy_names_the_table_that_holds_it(self, tmp_path):
+        from istota.config import load_config
+
+        path = tmp_path / "config.toml"
+        path.write_text(
+            '[brain]\nkind = "native"\n[brain.native]\nmodel = "anthropic/claude-x"\napi_key = "k"\n'
+            'base_url = "https://openrouter.ai/api/v1"\nprompt_caching = false\n'
+        )
+        result = self._run(load_config(path))
+        assert result.status == WARN
+        assert result.remedy == "Remove prompt_caching from [brain.native]."
+
     @pytest.mark.parametrize(
         "brain_fields,status,named",
         [

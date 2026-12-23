@@ -384,6 +384,7 @@ def cmd_add(ctx: FeedsContext, url, title, category, poll_interval_minutes) -> N
             _output(_err(f"feed already exists: {url}"))
             return
 
+        title = feeds_db.given_title(title, url)
         cat_id = feeds_db.ensure_category(conn, category) if category else None
         source_type = detect_source_type(url)
         interval = _resolve_interval(conn, source_type, poll_interval_minutes)

@@ -2231,6 +2231,10 @@ class TestOneHourWritePricing:
     def test_5m_writes_keep_the_catalog_price(self, tmp_path, monkeypatch):
         assert self._run(tmp_path, monkeypatch, "5m").usage.cost_usd == 3.75
 
+    def test_1h_on_an_unmarked_model_keeps_the_catalog_price(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(MockProvider, "prompt_caching_for", lambda self, model: False, raising=False)
+        assert self._run(tmp_path, monkeypatch, "1h").usage.cost_usd == 3.75
+
     def test_1h_without_caching_keeps_the_catalog_price(self, tmp_path, monkeypatch):
         # No breakpoints, so no ttl on the wire: the write was not a 1h write.
         run = self._run(tmp_path, monkeypatch, "1h", caching=False)
