@@ -2,7 +2,7 @@
 sidebar_label: Search messages and records
 ---
 
-# How to search
+# How to search messages and records
 
 This guide shows you how to find a message, a note, a record or a transaction from anywhere in the web app.
 

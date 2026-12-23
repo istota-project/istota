@@ -9,17 +9,16 @@ You choose the model: Claude, with a subscription or an API key, or another one 
 Requests from all channels go through one queue:
 
 ```text
-Web chat ──────────┐
-Nextcloud Talk ────┤
-WhatsApp ──────────┤
-SMS ───────────────┤
-Email ─────────────┤
-TASKS.md ──────────┼──> durable task queue ──> prompt + relevant data ──> model
-CLI / REPL ────────┤                                  │              │
-Scheduled jobs ────┤                                  │              ├──> skills and connected services
-Heartbeat checks ──┘                                  │              ├──> records
-                                                      │              └──> answer
-                                                      └──> memory, files, room history
+Web chat ─────────┐
+Nextcloud Talk ───┤
+WhatsApp ─────────┤
+SMS ──────────────┤
+Email ────────────┤
+TASKS.md ─────────┼──> task queue ──> prompt ──> model
+CLI / REPL ───────┤                     │          ├──> skills and services
+Scheduled jobs ───┤                     │          ├──> records
+Briefings ────────┤                     │          └──> answer
+Assignments ──────┘                     └──> memory, files, room history
 ```
 
 ## Explore the documentation
@@ -42,6 +41,7 @@ How-to guides give the steps for one job. A few from each group:
 
 | Group | Guides |
 | --- | --- |
+| Install | [Check a new install](how-to/install/check-a-new-install.md), [move from the standalone install](how-to/install/move-from-the-standalone-install.md), [move from bare metal](how-to/install/move-from-bare-metal.md) |
 | Operate | [Manage the stack](how-to/operate/manage-the-stack.md), [update Istota](how-to/operate/update.md), [back it up](how-to/operate/back-up-the-stack.md), [recover a lost installation](how-to/operate/recover-a-lost-installation.md) |
 | Connect | [Choose a model provider](how-to/connect/choose-a-model-provider.md), [set up the bot's mailbox](how-to/connect/set-up-the-bot-mailbox.md), [connect WhatsApp](how-to/connect/connect-whatsapp-by-pairing.md), [connect a Nextcloud](how-to/connect/connect-nextcloud.md) |
 | Chat | [Use web chat](how-to/chat/use-web-chat.md), [share a room](how-to/chat/share-a-room.md) |

@@ -52,7 +52,7 @@ Between tasks the daemon looks after the install itself: it makes backups, delet
 
 ## What it keeps
 
-Besides the conversations, Istota keeps records of feeds, health, location, money and briefings. Each of these modules has pages in the web app and commands. You can open the records there, add to them and correct them without a model. With one, you can also ask about them in your own words, and one question can draw on several, such as a trip and what it cost.
+Besides the conversations, Istota keeps records of feeds, health, location, money and briefings. Each of these modules has pages in the web app and commands. You can use them there without a model. With one, you can also ask about them in your own words, and one question can draw on several, such as a trip and what it cost.
 
 The data is in SQLite databases and in plain files: Markdown, TOML, JSON, CSV, and Beancount for the ledgers. Other programs can read all of these.
 
@@ -62,7 +62,7 @@ Taken together with mail, a calendar and conversations, that is close to a compl
 
 Istota needs a model and a machine. The rest is your choice.
 
-- **Nextcloud** is optional. Without it, files are in a folder on the machine and people sign in by email. With it, the bot is an ordinary user of your Nextcloud: it uses the files that you share with it, the calendars, and Talk as a chat. Nextcloud is never part of the install.
+- **Nextcloud** is optional. Without it, files are in a folder on the machine and people sign in by email. [With or without Nextcloud](deployment.md#with-or-without-nextcloud) says what one adds.
 - **Each way to write to it** is optional: Talk, email, WhatsApp and SMS. Web chat is always there.
 - **Each module** (feeds, health, location, money, briefings) can be off for one person or for all. Each one keeps its data in a database per person.
 - **The browser**, the paired phone for WhatsApp and the development container are separate containers, started only when they are set up.

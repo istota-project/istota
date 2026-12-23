@@ -103,8 +103,8 @@ COUNT_WORDS = {
 #: The spelling is not the registry key: `istota_file` is only ever called
 #: "TASKS.md" in front of a reader and `talk` is "Nextcloud Talk".
 #:
-#: `None` is the delivery-only surface. `docs/index.md`'s list and diagram are
-#: both "ways you can talk to it", and `NtfyTransport.poll` returns `[]`
+#: `None` is the delivery-only surface. `docs/index.md`'s diagram shows the ways
+#: a request arrives, and `NtfyTransport.poll` returns `[]`
 #: unconditionally — nothing ever arrives that way, so the page is right to
 #: leave it out and this guard must not push it in.
 #:
@@ -193,11 +193,6 @@ class TestTheTransportInventory:
         mention of WhatsApp on the page before this was fixed was its nav link
         in the docs list, which says nothing about whether you can talk to it
         that way. Measured against `c68ed698` — file-wide green, diagram red.
-
-        The prose sentence above the diagram says the same thing in different
-        words ("the built-in web app", "the terminal REPL"), and is deliberately
-        not asserted on: a regex over prose fails on a rewording, and a guard
-        that cries wolf gets deleted.
 
         One-directional, like the override guard below: it walks the registered
         transports, so a *removed* one leaves a stale line in the diagram that

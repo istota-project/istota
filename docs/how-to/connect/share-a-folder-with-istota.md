@@ -1,5 +1,5 @@
 ---
-sidebar_label: Share a folder with Istota
+sidebar_label: Share a folder from your own cloud
 ---
 
 # How to share a folder from your own cloud

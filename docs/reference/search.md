@@ -56,4 +56,4 @@ There are no settings. Results are what you may read at that moment: whoever lea
 
 ## Used by
 
-- [How to search](../how-to/chat/search.md)
+- [How to search messages and records](../how-to/chat/search.md)
