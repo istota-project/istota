@@ -89,6 +89,9 @@ istota_rclone_remote: ""
 # filled by the operator. Empty keeps the redirect to the web UI.
 istota_site_dir: ""
 istota_zram_enabled: true
+# Debian's and Docker's security updates through unattended-upgrades, with no
+# automatic reboot. false where the estate patches the machine itself.
+istota_security_updates_enabled: true
 # Drop container traffic to istota_host_gateway_addr, except its DNS and the
 # TCP ports in istota_host_loopback_allow. The local VM's setting (Lima's
 # gateway is the Mac's loopback); an estate VM has no such address.
@@ -120,6 +123,7 @@ istota_host_env:
   ACME_SERVER: "{{ istota_acme_server }}"
   RCLONE_REMOTE: "{{ istota_rclone_remote }}"
   ZRAM_ENABLED: "{{ '1' if istota_zram_enabled | bool else '0' }}"
+  SECURITY_UPDATES_ENABLED: "{{ '1' if istota_security_updates_enabled | bool else '0' }}"
   HOST_LOOPBACK_BLOCK: "{{ '1' if istota_host_loopback_block | bool else '0' }}"
   HOST_GATEWAY_ADDR: "{{ istota_host_gateway_addr }}"
   HOST_LOOPBACK_ALLOW: "{{ istota_host_loopback_allow | join(' ') }}"

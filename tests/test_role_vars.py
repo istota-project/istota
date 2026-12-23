@@ -51,6 +51,7 @@ ACME_EMAIL=
 ACME_SERVER=
 RCLONE_REMOTE=nextcloud
 ZRAM_ENABLED=1
+SECURITY_UPDATES_ENABLED=0
 HOST_LOOPBACK_BLOCK=1
 HOST_GATEWAY_ADDR=192.168.5.2
 HOST_LOOPBACK_ALLOW=11434 1234
@@ -295,6 +296,15 @@ def test_a_site_dir_converts_to_its_own_variable():
     rendered = _render(_defaults() | result.vars)
     assert rendered["istota_host_env"]["SITE_DIR"] == "/srv/www/html"
     assert rendered["istota_host_env"]["ISTOTA_BROWSER_SUBNET"] == "10.77.3.0/24"
+
+
+@pytest.mark.parametrize("value,enabled", [("0", False), ("1", True), ("", True)])
+def test_a_security_updates_opt_out_converts_as_provision_reads_it(value, enabled):
+    host = HOST_ENV.replace("SECURITY_UPDATES_ENABLED=0", f"SECURITY_UPDATES_ENABLED={value}")
+    result = _convert(host_env=role_vars.parse_env(host, "host.env"))
+    assert result.vars["istota_security_updates_enabled"] is enabled
+    rendered = _render(_defaults() | result.vars)
+    assert rendered["istota_host_env"]["SECURITY_UPDATES_ENABLED"] == ("1" if enabled else "0")
 
 
 def test_an_unsigned_running_tag_is_reported():

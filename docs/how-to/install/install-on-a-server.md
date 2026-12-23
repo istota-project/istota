@@ -21,13 +21,7 @@ You need:
 
 **Close all other ports.** If your provider has a firewall outside the machine, let in only TCP 22 for SSH, 80 for the certificate check and 443 for setup and the web app. [Behind a proxy of your own](../operate/set-up-ingress-and-tls.md#behind-a-reverse-proxy), the web app is on the port that you give setup instead, and only the proxy has to reach it. `ufw` on the machine cannot do this for Istota, since [Docker's published ports go past it](https://docs.docker.com/engine/network/packet-filtering-firewalls/#docker-and-ufw).
 
-**Updates of the operating system are your job.** The installer adds the packages that Istota needs and does not update the rest of the system. It does not turn on automatic updates on a server, and `istota-stack update` updates Istota alone. If you use `unattended-upgrades`, Debian's own settings cover only Debian's packages. For Docker, put this in a file such as `/etc/apt/apt.conf.d/52docker-upgrades`:
-
-```
-Unattended-Upgrade::Origins-Pattern {
-    "o=Docker,l=Docker CE,a=${distro_codename},c=stable";
-};
-```
+**Automatic updates get turned on.** The installer sets up `unattended-upgrades` for Debian and Docker. If you update the machine some other way, read [Updates of the operating system](#updates-of-the-operating-system) first.
 
 ## Install
 
@@ -72,6 +66,27 @@ awk '{print $3, $4}' /srv/app/istota/allowed_signers | ssh-keygen -lf -
 ```
 
 [Release signing](../../reference/release-signing.md) says what the key protects.
+
+## Updates of the operating system
+
+The machine installs Debian's updates for its release, security updates included, and new versions of Docker by itself, once a day, through `unattended-upgrades`. An update of Docker restarts the stack. It is back after about a minute, and a task that was running is interrupted.
+
+This remains for you:
+
+- **Reboots.** The machine never reboots by itself, and a new kernel is used only after a reboot. `istota-stack update` says when one is due, and so does the file `/run/reboot-required`. Run `sudo reboot` when no important task is running. The stack starts again at boot.
+- **Istota's own updates.** Run [`sudo istota-stack update`](../operate/update.md).
+- **New Debian releases.** `unattended-upgrades` stays on Debian 13.
+
+If apt on the machine is already set not to run `unattended-upgrades`, for example with `sudo dpkg-reconfigure unattended-upgrades`, it stays off and nothing is changed. The same goes when you remove the package after the install.
+
+To have Istota leave automatic updates alone, set this and provision the machine:
+
+```bash
+sudo istota-stack host-env SECURITY_UPDATES_ENABLED=0
+sudo /srv/app/istota/src/host/provision.sh
+```
+
+That turns off what Istota had turned on. If the machine's image came with automatic updates of Debian, as Debian's cloud images do, those go on, and only Docker's stop. `sudo dpkg-reconfigure unattended-upgrades` turns those off too. With [Ansible](../operate/manage-a-vm-with-ansible.md), set `istota_security_updates_enabled: false`.
 
 ## Install another way
 

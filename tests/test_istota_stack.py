@@ -3081,6 +3081,38 @@ class TestReclaim:
         assert (leftovers["browser"] / "legacy-profile").is_dir()
 
 
+class TestAnUpdateSaysAReboot:
+    """Automatic updates never reboot (ISSUE-1439), so a new kernel waits for
+    somebody to do it, and an update is where somebody is looking."""
+
+    SAYS = "only after this machine restarts"
+
+    def _release(self, fx):
+        fx.commit("v0.1.0")
+        fx.tag("v0.1.0", key=fx.release_key)
+
+    def test_after_an_update_and_when_there_is_none(self, fx, tmp_path):
+        due = tmp_path / "reboot-required"
+        due.touch()
+        self._release(fx)
+        for _ in ("installs it", "already on it"):
+            result = fx.run("update", ISTOTA_REBOOT_REQUIRED=str(due))
+            assert result.returncode == 0, result.stdout + result.stderr
+            assert result.stdout.count(self.SAYS) == 1
+        assert "already on v0.1.0" in result.stdout and "on the Mac" not in result.stdout
+
+    def test_the_local_vm_is_restarted_from_the_mac(self, fx, tmp_path):
+        due = tmp_path / "reboot-required"
+        due.touch()
+        (fx.stack / "host.env").write_text("STORAGE=host-folder\nINGRESS=local\n")
+        assert "on the Mac, run `istota-stack stop`" in _source(fx, "reboot_hint", ISTOTA_REBOOT_REQUIRED=str(due)).stdout
+
+    def test_it_says_nothing_when_none_is_due(self, fx, tmp_path):
+        self._release(fx)
+        result = fx.run("update", ISTOTA_REBOOT_REQUIRED=str(tmp_path / "absent"))
+        assert result.returncode == 0 and self.SAYS not in result.stdout
+
+
 class TestExec:
     def test_every_exec_goes_through_the_drop(self, fx):
         result = fx.run("exec", "istota", "doctor")

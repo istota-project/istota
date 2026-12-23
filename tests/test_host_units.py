@@ -1291,6 +1291,7 @@ class TestTheOfflineRule:
         script = (
             "set -euo pipefail\napt_lists_fresh=\"\"\n"
             f"{_provision_function('package_installed')}\n"
+            f"{_provision_function('apt_wait')}\n"
             f"{_provision_function('apt_install')}\n"
             f"{calls_script}\n"
         )
@@ -1318,6 +1319,13 @@ class TestTheOfflineRule:
     def test_a_removed_package_with_its_config_left_is_missing(self, tmp_path):
         calls = self._run(tmp_path, "apt_install fuse3", {"fuse3": "config-files"})
         assert calls == ["apt-get update -qq", "apt-get install -y -qq --no-install-recommends fuse3"]
+
+    def test_a_failed_update_a_caller_tolerates_is_tried_again_by_the_next(self, tmp_path):
+        calls = self._run(tmp_path, (
+            f'apt-get() {{ echo "apt-get $*" >> {tmp_path}/calls; [ "$1" != update ] || [ -e {tmp_path}/ok ]; }}\n'
+            f'apt_install optional || touch {tmp_path}/ok\napt_install certbot'), {})
+        assert calls == ["apt-get update -qq", "apt-get update -qq",
+                         "apt-get install -y -qq --no-install-recommends certbot"]
 
     def test_a_new_apt_source_updates_again_before_the_next_install(self, tmp_path):
         calls = self._run(tmp_path, 'apt_install git\napt_lists_fresh=""\napt_install docker-ce', {})
@@ -1380,38 +1388,243 @@ class TestTheAptSnapshot:
         assert call < self.TEXT.index("\napt_install ")
 
 
-class TestUnattendedUpgrades:
-    """The local VM's root disk is never replaced and nobody runs its provision
-    by hand, so Debian's security updates reach it through unattended-upgrades.
-    The Debian 13 cloud image already ships the package, so on the appliance
-    this installs nothing and stays offline; the file makes sure it runs."""
+class TestSecurityUpdates:
+    """Debian's and Docker's updates through unattended-upgrades, on by default
+    on every machine (ISSUE-1439). provision.sh's own function against a stub
+    apt, whose configuration is the files in a directory read in name order,
+    a later value over an earlier one, as apt reads them."""
 
     TEXT = PROVISION.read_text() if PROVISION.exists() else ""
 
-    def test_the_local_vm_installs_and_enables_it(self):
-        block = self.TEXT.split('if [ "$(host_env INGRESS)" = "local" ]; then', 1)
-        assert len(block) == 2, "provision.sh has no INGRESS=local branch"
-        branch = block[1].split("\nfi\n", 1)[0]
-        assert re.search(r"^\s+apt_install unattended-upgrades$", branch, re.M)
-        assert "/etc/apt/apt.conf.d/20auto-upgrades" in branch
-        assert 'APT::Periodic::Update-Package-Lists "1";' in branch
-        assert 'APT::Periodic::Unattended-Upgrade "1";' in branch
+    ON = 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n'
+    OFF = 'APT::Periodic::Update-Package-Lists "0";\nAPT::Periodic::Unattended-Upgrade "0";\n'
+    #: What releases before ISSUE-1439 wrote where INGRESS=local, beside 20auto-upgrades.
+    OLD_DOCKER = (
+        'Unattended-Upgrade::Origins-Pattern {\n'
+        '        "o=Docker,l=Docker CE,a=${distro_codename},c=stable";\n};\n'
+    )
+    OURS = "00istota-auto-upgrades"
+    DOCKER = "51istota-docker-upgrades"
+    DEBIAN = "20auto-upgrades"
 
-    def test_only_there(self):
-        assert self.TEXT.count("apt_install unattended-upgrades") == 1
-        assert self.TEXT.count("20auto-upgrades") == 1
-        assert self.TEXT.count("Unattended-Upgrade::Origins-Pattern") == 1
+    @pytest.fixture
+    def host(self, tmp_path):
+        """A machine: its apt.conf.d, whether unattended-upgrades is there
+        (`package`: installed, config-files or nothing), and its timers."""
+        bindir, conf = tmp_path / "bin", tmp_path / "apt.conf.d"
+        bindir.mkdir()
+        conf.mkdir()
+        package, timer = tmp_path / "package", tmp_path / "timer"
+        package.write_text("")
+        timer.write_text("enabled")
+        # `apt-config dump --format %v%n KEY`
+        _stub(bindir, "apt-config", (
+            '[ "$1 $2 $3" = "dump --format %v%n" ] || exit 2\n'
+            f'cat {conf}/* 2>/dev/null | sed -n "s/^$4 \\"\\(.*\\)\\";$/\\1/p" | tail -n 1\n'
+        ))
+        _stub(bindir, "systemctl", (
+            '[ "$1" = is-enabled ] || exit 2\n'
+            f'state=$(cat {timer}); echo "$state"; [ "$state" = enabled ]\n'
+        ))
+        _stub(bindir, "dpkg-query", f'[ -s {package} ] || exit 1\ncat {package}\n')
+        script = "\n".join([
+            "set -euo pipefail",
+            'log() { echo "$*"; }', "HOST_ENV=host.env",
+            # The package's postinst writes its default where the file is missing.
+            f"apt_install() {{ echo \"install $*\"; [ ! -e {tmp_path}/no-candidate ] || return 100; "
+            f"[ \"$(cat {package})\" = installed ] || [ -e {conf}/{self.DEBIAN} ] || "
+            f"cp {tmp_path}/default {conf}/{self.DEBIAN}; echo installed > {package}; }}",
+            *(_provision_function(name) for name in (
+                "package_installed", "changed_file", "file_holds", "apt_periodic", "security_updates_refused", "security_updates")),
+            'security_updates "$1" "$2"',
+        ])
+        (tmp_path / "default").write_text(self.ON)
+
+        class Host:
+            dir = conf
+
+            def run(self, wanted: str = "") -> str:
+                result = subprocess.run(
+                    ["bash", "-c", script, "_", wanted, str(conf)], capture_output=True, text=True,
+                    timeout=30, env={"PATH": f"{bindir}:{os.environ['PATH']}"})
+                assert result.returncode == 0, result.stderr
+                return result.stdout
+
+            def files(self) -> dict[str, str]:
+                return {p.name: p.read_text() for p in sorted(conf.iterdir())}
+
+            def write(self, name: str, text: str) -> None:
+                (conf / name).write_text(text)
+
+            def on(self) -> str:
+                return subprocess.run(
+                    [str(bindir / "apt-config"), "dump", "--format", "%v%n", "APT::Periodic::Unattended-Upgrade"],
+                    capture_output=True, text=True, timeout=30).stdout.strip()
+
+            def set_package(self, state: str) -> None:
+                package.write_text(state)
+
+            def set_timer(self, state: str) -> None:
+                timer.write_text(state)
+
+            def no_candidate(self) -> None:
+                (tmp_path / "no-candidate").touch()
+
+        return Host()
+
+    def test_it_runs_for_every_ingress(self):
+        call = 'security_updates "$(host_env SECURITY_UPDATES_ENABLED)" /etc/apt/apt.conf.d'
+        assert len(re.findall(rf"^{re.escape(call)}$", self.TEXT, re.M)) == 1, "called once, inside no condition"
+        assert "SECURITY_UPDATES_ENABLED" in self.TEXT.split("set -euo pipefail", 1)[0]
+        assert "Automatic-Reboot" not in "\n".join(
+            line for line in self.TEXT.splitlines() if not line.lstrip().startswith("#"))
+
+    def test_a_bare_machine_gets_the_package_the_switch_and_dockers_origin(self, host):
+        out = host.run()
+        assert "install unattended-upgrades" in out
+        assert host.on() == "1"
+        assert set(host.files()) == {self.OURS, self.DEBIAN, self.DOCKER}
+        before = host.files()
+        host.run()
+        assert host.files() == before, "a second run changed something"
+
+    def test_an_image_that_ships_it_on_gets_only_dockers_origin(self, host):
+        """Debian's cloud image: the package installed and its default file."""
+        host.set_package("installed")
+        host.write(self.DEBIAN, self.ON)
+        host.run()
+        assert set(host.files()) == {self.DEBIAN, self.DOCKER}
+        host.run("0")
+        assert host.files() == {self.DEBIAN: self.ON}, "what the image had on is not istota's to turn off"
+
+    def test_opting_out_turns_off_what_an_earlier_run_turned_on(self, host):
+        host.run()
+        host.run("0")
+        assert host.on() == "0"
+        assert self.DOCKER not in host.files()
+        before = host.files()
+        host.run("0")
+        assert host.files() == before
+
+    def test_opting_back_in_turns_it_on_again(self, host):
+        host.run()
+        host.run("0")
+        host.run("1")
+        assert host.on() == "1" and self.DOCKER in host.files()
+
+    def test_opting_out_from_the_start_touches_nothing(self, host):
+        assert "install" not in host.run("0")
+        assert host.files() == {}
+
+    def test_a_release_that_wrote_debians_file_itself_is_opted_out_too(self, host):
+        """Before ISSUE-1439 the local VM's block wrote 20auto-upgrades, so
+        beside the Docker file of that release it is istota's."""
+        host.set_package("installed")
+        host.write(self.DEBIAN, self.ON)
+        host.write(self.DOCKER, self.OLD_DOCKER)
+        host.run("0")
+        assert host.on() == "0"
+        assert self.DOCKER not in host.files()
+
+    def test_an_operator_who_turns_it_on_after_opting_out_keeps_it(self, host):
+        host.run()
+        host.run("0")
+        host.write(self.DEBIAN, self.ON)
+        out = host.run("0")
+        assert host.on() == "1"
+        assert "still on" in out
+
+    @pytest.mark.parametrize("name,text", [
+        ("20auto-upgrades", OFF),
+        ("30local", 'APT::Periodic::Unattended-Upgrade "0";\n'),
+        ("99local", 'APT::Periodic::Enable "0";\n'),
+        ("99local", 'APT::Periodic::Update-Package-Lists "0";\n'),
+    ], ids=["dpkg-reconfigure", "a-file-of-their-own", "enable", "lists"])
+    @pytest.mark.parametrize("after_a_run", [False, True])
+    def test_an_operators_own_no_is_left_alone(self, host, name, text, after_a_run):
+        if after_a_run:
+            host.run()
+        host.write(name, text)
+        before = host.files()
+        out = host.run()
+        assert "install" not in out
+        assert len(out.splitlines()) == 1 and "APT::Periodic::" in out
+        assert host.files() == before
+
+    def test_an_opt_out_after_a_no_that_was_lifted_still_turns_it_off(self, host):
+        """The switch is the record that istota turned updates on, so a refusal
+        in between must not lose it."""
+        host.run()
+        host.set_timer("disabled")
+        host.run()
+        host.set_timer("enabled")
+        host.run()
+        host.run("0")
+        assert host.on() == "0"
+
+    def test_a_rollback_to_an_older_release_does_not_undo_an_opt_out(self, host):
+        host.run()
+        host.run("0")
+        host.write(self.DEBIAN, self.ON)
+        host.write(self.DOCKER, self.OLD_DOCKER)
+        host.run("0")
+        assert host.on() == "0" and self.DOCKER not in host.files()
+
+    @pytest.mark.parametrize("shipped", [False, True])
+    def test_a_package_the_operator_purged_after_a_run_is_not_put_back(self, host, shipped):
+        if shipped:
+            host.set_package("installed")
+            host.write(self.DEBIAN, self.ON)
+        host.run()
+        host.set_package("")
+        (host.dir / self.DEBIAN).unlink()
+        for _ in range(2):
+            out = host.run()
+            assert "install unattended" not in out and "removed" in out
+
+    @pytest.mark.parametrize("state", ["disabled", "masked"])
+    def test_a_timer_the_operator_turned_off_is_a_no(self, host, state):
+        host.set_timer(state)
+        out = host.run()
+        assert "apt-daily" in out and state in out
+        assert host.files() == {}
+
+    def test_a_timer_masked_until_the_next_boot_is_not(self, host):
+        """Set-up scripts mask it for as long as they run."""
+        host.set_timer("masked-runtime")
+        host.run()
+        assert host.on() == "1"
+
+    def test_a_package_the_operator_removed_is_not_put_back(self, host):
+        host.set_package("config-files")
+        out = host.run()
+        assert "install unattended" not in out and "removed" in out
+        assert host.files() == {}
+
+    def test_an_edited_file_of_ours_is_not_overwritten(self, host):
+        host.run()
+        host.write(self.DOCKER, "// no Docker here\n")
+        host.run()
+        assert host.files()[self.DOCKER] == "// no Docker here\n"
+        host.write(self.OURS, 'APT::Periodic::Unattended-Upgrade "7";\n')
+        host.run("0")
+        assert host.files()[self.OURS] == 'APT::Periodic::Unattended-Upgrade "7";\n'
+
+    def test_an_install_that_fails_does_not_fail_the_provision(self, host):
+        host.no_candidate()
+        for _ in range(2):
+            assert "WARNING" in host.run(), "the next run did not try again"
 
     # Docker's dists/trixie/Release, as fetched 2026-10-16: no Codename field,
     # so a pattern on n= (Debian's default form) would match nothing.
     DOCKER_RELEASE = {"o": "Docker", "l": "Docker CE", "a": "trixie", "c": "stable"}
 
-    def test_docker_engine_and_runc_are_upgraded_there_too(self):
+    def test_docker_engine_and_runc_are_upgraded_too(self, host):
         """The offline rule installs Docker once and never upgrades it, and
         Debian's default patterns name only Debian's own origins."""
-        branch = self.TEXT.split('if [ "$(host_env INGRESS)" = "local" ]; then', 1)[1].split("\nfi\n", 1)[0]
-        block = re.search(r"Unattended-Upgrade::Origins-Pattern \{\n(.*?)\n\};", branch, re.S)
-        assert block, "no Origins-Pattern drop-in on the local VM"
+        host.run()
+        block = re.search(r"Unattended-Upgrade::Origins-Pattern \{\n(.*?)\n\};", host.files()[self.DOCKER], re.S)
+        assert block
         patterns = re.findall(r'"([^"]+)";', block.group(1))
         assert patterns
 
@@ -1421,6 +1634,56 @@ class TestUnattendedUpgrades:
             return all(self.DOCKER_RELEASE.get(k) == v for k, v in fields.items())
 
         assert any(matches(p) for p in patterns), patterns
+
+
+class TestAptsLockIsWaitedFor:
+    """apt-daily and unattended-upgrades hold apt's locks for minutes at a time.
+    apt's own DPkg::Lock::Timeout covers neither the package lists' lock nor
+    dpkg and apt-mark, so provision.sh retries each of its commands itself."""
+
+    APT_LOCK = "E: Could not get lock /var/lib/apt/lists/lock. It is held by process 3657 (apt-get)"
+    DPKG_LOCK = "dpkg: error: dpkg frontend lock was locked by /usr/bin/python3.13 process with pid 3657"
+
+    def _run(self, tmp_path, message: str, failures: int, timeout: str = "60"):
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        calls = tmp_path / "calls"
+        calls.touch()
+        _stub(bindir, "sleep", "exit 0\n")
+        _stub(bindir, "apt-get", (
+            f'echo "$*" >> {calls}\n'
+            f'[ "$(wc -l < {calls})" -gt {failures} ] || {{ echo "{message}" >&2; exit 100; }}\n'
+        ))
+        script = "\n".join([
+            "set -euo pipefail", 'log() { echo "$*"; }', _provision_function("apt_wait"), "apt_wait apt-get update -qq",
+        ])
+        result = subprocess.run(
+            ["bash", "-c", script], capture_output=True, text=True, timeout=30,
+            env={"PATH": f"{bindir}:{os.environ['PATH']}", "ISTOTA_APT_LOCK_TIMEOUT": timeout})
+        return result, len(calls.read_text().splitlines())
+
+    @pytest.mark.parametrize("message", [APT_LOCK, DPKG_LOCK])
+    def test_a_held_lock_is_retried_until_it_is_free(self, tmp_path, message):
+        result, calls = self._run(tmp_path, message, 3)
+        assert result.returncode == 0, result.stderr
+        assert calls == 4
+        assert result.stdout.count("waiting") == 1
+
+    def test_the_wait_is_bounded(self, tmp_path):
+        result, calls = self._run(tmp_path, self.APT_LOCK, 1000, timeout="20")
+        assert result.returncode == 100
+        assert calls < 10 and self.APT_LOCK in result.stderr
+
+    def test_any_other_failure_is_reported_at_once(self, tmp_path):
+        result, calls = self._run(tmp_path, "E: Unable to locate package nope", 1000)
+        assert result.returncode == 100 and calls == 1
+        assert "Unable to locate package nope" in result.stderr
+
+    def test_every_command_that_takes_a_lock_goes_through_it(self):
+        lines = [line.strip() for line in PROVISION.read_text().splitlines() if not line.lstrip().startswith("#")]
+        bare = [line for line in lines
+                if re.search(r"(^|[;&|(]\s*)(apt-get (update|install)|dpkg -i|apt-mark)\b", line)]
+        assert bare == []
 
 
 class TestUpstreamRclone:
@@ -1475,6 +1738,7 @@ class TestUpstreamRclone:
             f'RCLONE_VERSION={pinned.group(1)}\n'
             f'RCLONE_SHA256_AMD64={sha}\nRCLONE_SHA256_ARM64={sha}\n'
             f'RCLONE_BIN={package_bin}\n'
+            f'{_provision_function("apt_wait")}\n'
             f'{function.group(0)}\n'
             'install_rclone\necho done\n'
         )
