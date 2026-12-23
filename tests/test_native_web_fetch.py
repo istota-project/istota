@@ -177,10 +177,12 @@ class TestValidateUrl:
         with pytest.raises(wf.WebFetchError):
             wf._validate_url("https://notexample.com/", p)
 
-    def test_block_hosts_suffix(self):
-        p = WebFetchPolicy(block_hosts=("evil.com",))
+    @pytest.mark.parametrize("entry", ["evil.com", " Evil.COM. "])
+    def test_block_hosts_suffix(self, entry):
+        p = WebFetchPolicy(block_hosts=("", entry))
         with pytest.raises(wf.WebFetchError):
             wf._validate_url("https://x.evil.com/", p)
+        assert wf._validate_url("https://notevil.com/", p)[1] == "notevil.com"
 
     def test_provenance_enforced(self):
         p = WebFetchPolicy(require_url_provenance=True)

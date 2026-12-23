@@ -55,6 +55,7 @@ from istota.mail.outbound_policy import (
 )
 from istota.sandbox.net_guard import normal_host
 from istota.sandbox.user_scope import paths_overlap, scoped_user_dir
+from istota.sandbox.vpn_route import VpnRoute
 from istota.webui.map_basemap import provider_names as map_provider_names
 
 if TYPE_CHECKING:
@@ -408,6 +409,14 @@ class VpnConfig:
                 "by city; use cities or relays"
             )
         return None
+
+    def route(self) -> VpnRoute:
+        """What the web reads ask per connection. Off is a route with no hosts.
+
+        `problem` plays no part: the listed hosts of a VPN that cannot start
+        must fail, not go out directly.
+        """
+        return VpnRoute(tuple(self.hosts)) if self.enabled else VpnRoute()
 
 
 @dataclass

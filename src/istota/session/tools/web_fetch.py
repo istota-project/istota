@@ -38,6 +38,7 @@ from istota.agent.tools import AgentTool, ToolResult
 from istota.lib.egress_log import append_refusal
 from istota.llm.types import TextContent, ToolParameter, ToolSchema
 from istota.sandbox.net_guard import ip_is_public as _ip_is_public
+from istota.sandbox.vpn_route import host_suffix_match
 from istota.lib.untrusted import frame_untrusted
 
 from .env import ToolEnv, WebFetchPolicy
@@ -107,14 +108,7 @@ def _host_suffix_match(host: str, suffixes) -> bool:
     ``example.com`` matches ``example.com`` and ``api.example.com`` but not
     ``notexample.com``.
     """
-    h = host.lower().rstrip(".")
-    for s in suffixes or ():
-        s = str(s).lower().strip().rstrip(".")
-        if not s:
-            continue
-        if h == s or h.endswith("." + s):
-            return True
-    return False
+    return host_suffix_match(host, suffixes)
 
 
 def _validate_url(
