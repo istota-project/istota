@@ -736,8 +736,12 @@ def _read_room_locations(config, *, actor_user_id, task_id, subject_user_id, now
 
         # One final transaction covers the entire aggregate. Earlier successful
         # reads cannot survive a stop committed while a later owner was read.
+        records_card = (map_card and subject_user_id is not None
+                        and any("error" not in snapshot for _, snapshot in collected))
         with db.get_db(config.db_path) as conn:
-            conn.execute("BEGIN")
+            # SQLite waits for another writer only before a transaction's first
+            # read, so one that will insert a card takes the lock up front.
+            conn.execute("BEGIN IMMEDIATE" if records_card else "BEGIN")
             final_now = datetime.now(timezone.utc)
             if _location_query_room(conn, config, actor_user_id, task_id) != terms:
                 raise RequestError("audience_changed")
@@ -750,7 +754,7 @@ def _read_room_locations(config, *, actor_user_id, task_id, subject_user_id, now
                 result = {"owner_user_id": grant["owner_user_id"], **snapshot}
                 if "error" not in snapshot:
                     result["expires_at"] = current["expires_at"]
-                    if map_card and subject_user_id is not None:
+                    if records_card:
                         _record_card(conn, config, task_id=task_id, actor_user_id=actor_user_id,
                                      room_token=terms[0], snapshot=result, grant_id=grant["id"])
                 results.append(result)

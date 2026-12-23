@@ -2,7 +2,10 @@
 
 import json
 import sqlite3
+import threading
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from unittest.mock import patch
 
 import pytest
@@ -202,6 +205,76 @@ def test_read_with_map_off_records_nothing(env):
                                         map_card=False)
     assert result["owner_user_id"] == "alice"
     assert _cards(config) == []
+
+
+@contextmanager
+def _writing(config):
+    """Another connection that holds the framework write lock until it commits."""
+    with closing(sqlite3.connect(config.db_path, isolation_level=None)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        yield writer
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_single_read_waits_for_another_writer_then_checks_the_grant(env, monkeypatch, stopped):
+    config, room = env
+    _grant(config, room)
+    ident = _running_turn(config, room, "bob")
+    wants_lock, outcome = threading.Event(), {}
+    get_db = db.get_db
+
+    def traced(statement):
+        if statement.startswith(("BEGIN IMMEDIATE", "INSERT")):
+            wants_lock.set()
+
+    @contextmanager
+    def traced_db(*args, **kwargs):
+        with get_db(*args, **kwargs) as conn:
+            conn.set_trace_callback(traced)
+            yield conn
+
+    def read():
+        try:
+            outcome["result"] = _read(config, ident)
+        except sharing.RequestError as exc:
+            outcome["error"] = str(exc)
+
+    reader = threading.Thread(target=read, daemon=True)
+    with _writing(config) as writer:
+        monkeypatch.setattr(db, "get_db", traced_db)
+        reader.start()
+        assert wants_lock.wait(20), "the read never asked for the write lock"
+        reader.join(0.5)
+        assert reader.is_alive(), f"the read did not wait for the lock: {outcome}"
+        if stopped:
+            writer.execute("UPDATE location_share_grants SET state='revoked'")
+        writer.execute("COMMIT")
+    reader.join(20)
+    if stopped:
+        assert outcome == {"result": {"error": "location_unavailable"}}
+        assert _cards(config) == []
+    else:
+        assert outcome["result"]["owner_user_id"] == "alice"
+        assert len(_cards(config)) == 1
+
+
+@pytest.mark.parametrize("case", ["map off", "everyone", "no fix"])
+def test_read_that_records_no_card_does_not_wait_for_a_writer(env, monkeypatch, case):
+    config, room = env
+    _grant(config, room)
+    ident = _running_turn(config, room, "bob")
+    options = dict(actor_user_id="bob", task_id=ident, now=datetime.now(timezone.utc))
+    if case == "no fix":
+        options["now"] += timedelta(hours=1)
+    monkeypatch.setattr(db, "get_db", partial(db.get_db, busy_timeout_ms=100))
+    with _writing(config):
+        if case == "everyone":
+            (result,) = sharing.read_room_locations(config, **options)["locations"]
+        else:
+            result = sharing.read_room_location(
+                config, subject_user_id="alice", map_card=case != "map off", **options)
+    assert result["owner_user_id"] == "alice"
+    assert (result.get("error") == "no_fresh_location") == (case == "no fix")
 
 
 # --- attaching on final delivery ---------------------------------------------

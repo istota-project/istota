@@ -472,7 +472,8 @@ def receiver(config, monkeypatch):
         resp = http.post("/webhooks/location?token=tok", json={"locations": [
             {"type": "Feature",
              "geometry": {"type": "Point", "coordinates": [where[1], where[0]]},
-             "properties": {"timestamp": _iso(when), "horizontal_accuracy": 5,
+             "properties": {"timestamp": when if isinstance(when, str) else _iso(when),
+                            "horizontal_accuracy": 5,
                             **({"client_id": cid[0]} if cid else {})}}
             for when, where, *cid in points
         ]})
@@ -567,9 +568,9 @@ async def test_points_held_on_the_phone_make_no_visit_across_the_deleted_time(
     later = [_now() + timedelta(minutes=m) for m in (2, 3)]
     receiver(*((t, HOME) for t in (
         *early, now - timedelta(minutes=40), now - timedelta(minutes=20), *later)))
-    expected = [
-        (_iso(early[0]), _iso(early[1]), 2), (_iso(later[0]), None, 2),
-    ]
+    # The two from before are stored and left to the reconciler.
+    assert _timestamps(path) == [_iso(t) for t in (*early, *later)]
+    expected = [(_iso(later[0]), None, 2)]
 
     def seen():
         return [(v["entered_at"], v["exited_at"], v["ping_count"]) for v in _visits(path)]
@@ -579,6 +580,119 @@ async def test_points_held_on_the_phone_make_no_visit_across_the_deleted_time(
     receiver((now - timedelta(minutes=80), HOME))
     assert seen() == expected
     assert location_current(path)["current_visit"]["ping_count"] == 2
+
+
+def _late(now, minutes=80):
+    """A point from before the deleted hour, whose stored text sorts after
+    every live one."""
+    return (now - timedelta(minutes=minutes)).astimezone(
+        timezone(timedelta(hours=9))).isoformat(timespec="seconds")
+
+
+@pytest.mark.parametrize("older", [(), (100, 90)])
+async def test_a_late_point_opens_no_visit_through_the_deleted_time(
+    client, config, receiver, older,
+):
+    """#1426: the delete left no state, and the late point started one."""
+    from istota.location.logic import location_current
+
+    path = _path(config)
+    with location_db.connect(path) as conn:
+        _home(conn)
+        conn.commit()
+    now = _now()
+    receiver(*((now - timedelta(minutes=m), HOME) for m in (*older, 50, 30, 10)))
+    await _delete(client, await _login(client), {"range": "hour"})
+    before = _visits(path)
+    assert len(before) == (1 if older else 0)
+
+    receiver((_late(now), HOME))
+
+    assert _late(now) in _timestamps(path)
+    assert location_current(path)["current_visit"] is None
+    assert _visits(path) == before
+
+    live = [_now() + timedelta(minutes=m) for m in (2, 3)]
+    receiver(*((t, HOME) for t in live))
+    assert [(v["entered_at"], v["exited_at"], v["ping_count"]) for v in _visits(path)] == [
+        *((v["entered_at"], v["exited_at"], v["ping_count"]) for v in before),
+        (_iso(live[0]), None, 2),
+    ]
+
+
+@pytest.mark.parametrize("older", [(), (100, 90)])
+async def test_a_late_point_does_not_split_the_running_visit(client, config, receiver, older):
+    """#1426: the next live point was taken to follow the late one."""
+    path = _path(config)
+    with location_db.connect(path) as conn:
+        _home(conn)
+        conn.commit()
+    now = _now()
+    receiver(*((now - timedelta(minutes=m), HOME) for m in (*older, 50, 30, 10)))
+    await _delete(client, await _login(client), {"range": "hour"})
+    before = len(_visits(path))
+    live = [_now() + timedelta(minutes=m) for m in (2, 3, 4)]
+    receiver(*((t, HOME) for t in live[:2]))
+    receiver((_late(now), HOME))
+    receiver((live[2], HOME))
+
+    [running] = _visits(path)[before:]
+    assert (running["entered_at"], running["exited_at"], running["ping_count"]) == (
+        _iso(live[0]), None, 3)
+
+
+async def test_late_points_get_their_visit_from_the_reconciler(client, config, receiver):
+    path = _path(config)
+    with location_db.connect(path) as conn:
+        _home(conn)
+        conn.commit()
+    now = _now()
+    await _delete(client, await _login(client), {"range": "hour"})
+    late = [now - timedelta(minutes=m) for m in (90, 80, 70)]
+    live = [_now() + timedelta(minutes=m) for m in (2, 3)]
+    receiver(*((t, HOME) for t in (*live, *late)))
+    with location_db.connect(path) as conn:
+        location_db.reconcile_visits(
+            conn, _iso(now - timedelta(days=1)), _iso(now + timedelta(days=1)))
+        conn.commit()
+    assert [(v["entered_at"], v["exited_at"], v["ping_count"]) for v in _visits(path)] == [
+        (_iso(late[0]), _iso(late[-1]), 3), (_iso(live[0]), None, 2),
+    ]
+
+
+@pytest.mark.parametrize("phone_elsewhere", [False, True])
+async def test_an_open_visit_known_after_the_day_only_from_an_import_is_closed(
+    client, config, receiver, phone_elsewhere,
+):
+    """A place drawn around an imported track takes its points. The tracker
+    never saw them, so it would leave the visit open for good, or end it
+    before it began."""
+    path = _path(config)
+    with location_db.connect(path) as conn:
+        place = _home(conn)
+        visit = location_db.open_visit(conn, place, "Library", "2025-06-10T20:00:00Z")
+        for ts in ("2025-06-10T20:00:00Z", "2025-06-11T08:00:00Z"):
+            _ping(conn, ts, place=place, visit=visit)
+        for ts in ("2025-06-12T09:00:00Z", "2025-06-12T09:10:00Z"):
+            _ping(conn, ts, place=place, source="garmin")
+        if phone_elsewhere:
+            _ping(conn, "2025-06-12T08:00:00Z", where=AWAY)
+        location_db.set_location_state(
+            conn, current_place_id=place, current_visit_id=visit, consecutive_count=0,
+            last_ping_place_id=place,
+            exit_started_at="2025-06-12T08:00:00Z" if phone_elsewhere else None,
+        )
+        conn.commit()
+    await _delete(
+        client, await _login(client), {"range": "days", "from": "2025-06-11", "to": "2025-06-11"},
+    )
+    now = _now()
+    receiver((now, AWAY), (now, HOME), (now + timedelta(minutes=1), HOME))
+    assert [(v["entered_at"], v["exited_at"]) for v in _visits(path)] == [
+        ("2025-06-10T20:00:00Z", "2025-06-10T20:00:00Z"),
+        ("2025-06-12T09:00:00Z", "2025-06-12T09:10:00Z"),
+        (_iso(now + timedelta(minutes=1)), None),
+    ]
 
 
 async def test_a_replayed_point_from_a_fast_clock_stays_deleted(client, config, receiver):

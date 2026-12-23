@@ -272,7 +272,12 @@ def _cut_visit(
     if visit["exited"] > chosen.high:
         seen = _points_at(conn, visit["place_id"], chosen.high, visit["exited"], end_too=True)
         if seen or not (is_open or deleted_some):
-            after = (seen[0][1] if seen else _iso(chosen.high), visit["exited_at"], len(seen))
+            until = visit["exited_at"]
+            if is_open and not _tracked_since(conn, chosen.high, visit["place_id"]):
+                # Known from imported points alone, which the live state never
+                # saw, so nothing would close the visit, or close it rightly.
+                until = seen[-1][1]
+            after = (seen[0][1] if seen else _iso(chosen.high), until, len(seen))
 
     kept = [part for part in (before, after) if part is not None]
     if not kept:
@@ -359,11 +364,13 @@ def _settle_state(conn: sqlite3.Connection, chosen: HistoryRange) -> None:
             conn.execute("UPDATE location_state SET exit_started_at = NULL")
 
 
-def _tracked_since(conn: sqlite3.Connection, low: float) -> bool:
-    """Whether a tracker point from ``low`` or later is left."""
+def _tracked_since(conn: sqlite3.Connection, low: float, place_id: int | None = None) -> bool:
+    """Whether a tracker point from ``low`` or later is left, at a place or anywhere."""
     if not math.isfinite(low):
         return False
     where, params = _between(low, math.inf)
+    if place_id is not None:
+        where, params = f"place_id = ? AND {where}", [place_id, *params]
     for row in conn.execute(
         f"SELECT timestamp FROM location_pings WHERE source = 'overland' AND {where}", params,
     ):
