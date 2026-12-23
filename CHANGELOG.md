@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Points a phone sends late no longer show a stay through the time you deleted.** After you deleted recent location history, such a point could start a current visit in the deleted time or split the one you were in.
 - **Setting up a checkout works on a Mac with a newer Python.** `scripts/setup.sh` ended in an error when uv chose Python 3.14 or later; a checkout now uses 3.12. The script also makes the database that a new config names, and its next steps name the current provider settings.
 - **An install without extras loads a config that has a user.** `istota init` and `istota doctor` ended in an error unless the `email` extra was installed. In a checkout, doctor's advice about a plugin now names `uv` and not `istota-stack`.
 - **Files shows which job runs a script when its path uses `$ISTOTA_USER_ID`.** The Scripts list found only paths with the user name written out, so a script run by the documented command was listed as "Not used by any job". It now finds both, for jobs and health checks.
