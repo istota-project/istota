@@ -53,7 +53,9 @@ if ! command -v uv &> /dev/null; then
     exit 1
 fi
 
-# Create virtual environment and install dependencies.
+# Create virtual environment and install dependencies. The Python is the one in
+# `.python-version`: a newer one has no wheel for some pinned packages, and
+# beancount's source build needs a bison that macOS does not have.
 #
 # Not a bare `uv sync`: that installs the base dependencies only, and the suite
 # needs eight of the optional groups (click from money, fastapi from location
@@ -75,24 +77,17 @@ fi
 echo "Installing dependencies..."
 uv sync --extra test
 
-# Create data directory
-mkdir -p data
-
-# Initialize database
-echo "Initializing database..."
-uv run python -c "
-from pathlib import Path
-import sys
-sys.path.insert(0, 'src')
-from istota.db import init_db
-init_db(Path('data/tasks.db'))
-print('Database initialized at data/tasks.db')
-"
-
 # Create config from example if it doesn't exist
 if [ ! -f "config/config.toml" ]; then
     cp config/config.example.toml config/config.toml
     echo "Created config/config.toml from example - please edit with your settings"
+    # Only for a config made here: `init` migrates the database a config names
+    # and writes to its workspace, and an existing one may name real ones.
+    echo "Initializing database..."
+    echo "  (workspace_path is not a folder yet, so a persona warning is expected)"
+    uv run istota -c config/config.toml init
+else
+    echo "Kept config/config.toml. If its database does not exist: uv run istota init"
 fi
 
 # Create temp directory
@@ -106,13 +101,17 @@ echo "actually want to run istota on, use install.sh — see"
 echo "docs/how-to/install/ for the ways to install a deployment."
 echo ""
 echo "Next steps:"
-echo "1. Edit config/config.toml (gitignored). At minimum a model backend:"
-echo "   the claude CLI logged in for the default, or [brain.native] with a"
-echo "   base_url and ISTOTA_BRAIN_NATIVE_API_KEY in your environment."
+echo "1. Edit config/config.toml (gitignored). Point workspace_path at a local"
+echo "   folder, and set up a model backend:"
+echo "   the claude CLI logged in for the default, or kind = \"native\" under"
+echo "   [brain] with a provider and a model under [brain.native], and that"
+echo "   provider's key in your environment. For provider = \"openrouter\" that is"
+echo "   ISTOTA_PROVIDER_OPENROUTER_API_KEY."
 echo "2. Run one task end to end:"
 echo "     uv run istota task 'What time is it?' -u testuser -x"
 echo "3. Run the whole thing locally — scheduler and web in one process:"
 echo "     uv run istota serve"
+echo "   docs/development/setup.md has the config it needs."
 echo ""
 echo "Verification. Python and web/ are independent; run the half you touched."
 echo "docs/development/testing.md says which tests to run, and"

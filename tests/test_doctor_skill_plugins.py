@@ -172,6 +172,46 @@ class TestTheEntryWarning:
         assert "skills.plugins.entry" not in results
 
 
+class TestTheRemedyFitsWhereItRuns:
+    """A checkout has no `plugins/src/` and no `istota-stack` (#1425)."""
+
+    @staticmethod
+    def _remedies(plugin_builder, monkeypatch, tmp_path) -> dict:
+        plugin_builder.installed(skill="kv")
+        bad = plugin_builder.installed(with_main=False, init_raises=True)
+        absent = tmp_path / "absent"
+        results = check_skill_plugins(Config(), True, wheel_dir=absent)
+        results += check_skill_plugin_imports(Config(), True)
+
+        def _broken(entry_points=None):
+            raise OSError("metadata unreadable")
+
+        monkeypatch.setattr("istota.skills._loader.discover_plugin_skills", _broken)
+        unreadable = check_skill_plugins(Config(), True, wheel_dir=absent)
+        found = {r.name: r.remedy for r in results if r.remedy}
+        found["unreadable"] = unreadable[0].remedy
+        assert set(found) == {
+            "skills.plugins.problems", "skills.plugins.entry",
+            f"skills.plugin_imports.{bad.skill}", "unreadable",
+        }
+        return found
+
+    def test_a_checkout_is_told_to_use_uv(self, plugin_builder, monkeypatch, tmp_path):
+        monkeypatch.setattr(doctor, "PLUGIN_WHEEL_DIR", tmp_path / "app" / "plugins" / "src")
+        for name, remedy in self._remedies(plugin_builder, monkeypatch, tmp_path).items():
+            assert "istota-stack" not in remedy, name
+            assert "plugins/src" not in remedy, name
+            assert "uv pip" in remedy, name
+
+    def test_the_image_is_told_to_sync(self, plugin_builder, monkeypatch, tmp_path):
+        # The image makes the parent; the stack's bind, and so `src`, may be absent.
+        (tmp_path / "app" / "plugins").mkdir(parents=True)
+        monkeypatch.setattr(doctor, "PLUGIN_WHEEL_DIR", tmp_path / "app" / "plugins" / "src")
+        for name, remedy in self._remedies(plugin_builder, monkeypatch, tmp_path).items():
+            assert "sync" in remedy, name
+            assert "uv pip" not in remedy, name
+
+
 class TestTheImportProbe:
     def test_none_installed_is_ok(self):
         result = check_skill_plugin_imports(Config(), True)
