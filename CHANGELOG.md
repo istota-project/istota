@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **The tax page no longer opens with a wall of account names.** Every account not counted as self-employment was listed above the estimate, which could fill several phone screens. The notice now says how many there are and names a few, income first, with the rest one tap away.
+- **The tax page fits a narrow phone.** Its cards ran past the right edge on phones around 360 pixels wide or less. They now stay inside the screen, and the breakdown puts each label above its figures where both do not fit on a line.
 - **An import you previewed and left can be finished.** Leaving the Import page before the last step meant uploading the file again. The page now lists such files as waiting, says how long each is kept, and lets you continue or discard them. Cancelling a preview that was meanwhile imported in another tab no longer undoes that import.
 - **Searching transactions finds what you type.** The text was read as a regular expression, so `Shop (downtown)` found nothing, a lone bracket ended in an error, and some patterns kept the server busy for two minutes. It is now matched as written, in any case, on the Transactions page and in global search.
 - **What was private to somebody who left a room stays out of the bot's memory of it.** When the first person in a room had added another and left, the nightly notes and automatic recall could use more of their earlier turns than the chat shows. Both now use only what the chat shows.

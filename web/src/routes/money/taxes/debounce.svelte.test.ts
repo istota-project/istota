@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
@@ -1033,5 +1035,24 @@ describe('the disclaimer', () => {
     expect(
       disclaimer.compareDocumentPosition(rates) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+});
+
+/* jsdom does no layout, so what keeps the cards inside a 320px screen is held
+   by the rules themselves. */
+describe('the tax page on a narrow phone', () => {
+  const source = readFileSync(join(process.cwd(), 'src/routes/money/taxes/+page.svelte'), 'utf8');
+
+  it('lets no child widen the column', () => {
+    const phone = source.match(/@media \(max-width: 640px\) \{([\s\S]*?)\n {2}\}/)?.[1] ?? '';
+    expect(phone).toMatch(/\.tax-layout \{\s*grid-template-columns: minmax\(0, 1fr\);/);
+    expect(source).toContain('grid-template-columns: 280px minmax(0, 1fr);');
+  });
+
+  it('puts a breakdown label above its figures where both do not fit', () => {
+    expect(source).toMatch(/\.breakdown-table \{[^}]*container-type: inline-size;/);
+    const narrow = source.match(/@container \(max-width: 18rem\) \{([\s\S]*?)\n {2}\}/)?.[1] ?? '';
+    expect(narrow).toMatch(/\.record-row \{\s*flex-wrap: wrap;/);
+    expect(narrow).toMatch(/\.record-row \.breakdown-label \{\s*flex-basis: 100%;/);
   });
 });
