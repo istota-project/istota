@@ -261,13 +261,17 @@ def _calendar_writable(props: dict) -> bool:
 def get_calendars_for_user(
     client: caldav.DAVClient,
     username: str,
+    *,
+    unreadable: list[str] | None = None,
 ) -> list[tuple[str, str, bool]]:
     """
     Get calendars owned by a specific user.
 
     Returns list of (name, url, writable) tuples for calendars where the
     DAV owner matches the given username. ``writable`` is what the
-    connecting account may do with the calendar.
+    connecting account may do with the calendar. A calendar whose properties
+    cannot be read is nobody's; its URL is added to ``unreadable``, for a
+    caller that must not take that for having no calendar.
     """
     principal = client.principal()
     calendars = principal.calendars()
@@ -276,6 +280,8 @@ def get_calendars_for_user(
     result = []
     for cal in calendars:
         props = _access_props(cal)
+        if not props and unreadable is not None:
+            unreadable.append(str(cal.url))
         if not _owned_by(props.get(_OWNER), username, principal_url):
             continue
         result.append((cal.name, str(cal.url), _calendar_writable(props)))
@@ -430,22 +436,24 @@ def _local_midnight(tz: str | None = None) -> datetime:
         return datetime(now.year, now.month, now.day)
 
 
+def local_day(tz: str | None, *, offset: int = 0) -> tuple[datetime, datetime]:
+    """Midnight to midnight of the day ``offset`` days from today in ``tz``."""
+    start = _local_midnight(tz) + timedelta(days=offset)
+    return start, start + timedelta(days=1)
+
+
 def get_today_events(
     client: caldav.DAVClient, calendar_url: str, tz: str | None = None
 ) -> list[CalendarEvent]:
     """Get today's events. Pass tz (e.g., 'America/Los_Angeles') for correct local date."""
-    today = _local_midnight(tz)
-    tomorrow = today + timedelta(days=1)
-    return get_events(client, calendar_url, today, tomorrow)
+    return get_events(client, calendar_url, *local_day(tz))
 
 
 def get_tomorrow_events(
     client: caldav.DAVClient, calendar_url: str, tz: str | None = None
 ) -> list[CalendarEvent]:
     """Get tomorrow's events. Pass tz (e.g., 'America/Los_Angeles') for correct local date."""
-    tomorrow = _local_midnight(tz) + timedelta(days=1)
-    day_after = tomorrow + timedelta(days=1)
-    return get_events(client, calendar_url, tomorrow, day_after)
+    return get_events(client, calendar_url, *local_day(tz, offset=1))
 
 
 def get_week_events(
@@ -1336,14 +1344,24 @@ def istota_events(user_id: str, start: datetime, end: datetime, tz: str | None) 
     context, _task = reach
 
     from istota import db
+
+    with db.get_db(context.db_path) as conn:
+        return istota_events_between(conn, user_id, start, end, tz)
+
+
+def istota_events_between(conn, user_id: str, start: datetime, end: datetime, tz: str | None) -> list[dict]:
+    """``user_id``'s confirmed events on Istota's own calendar in the window.
+
+    Asks no reach: the caller has settled whose calendar it is. The skill
+    comes through `istota_events`; a personal briefing passes its owner.
+    """
     from istota.sharing import events as istota_cal
 
     window_start = start.astimezone(_UTC)
     window_end = end.astimezone(_UTC)
     first_day = start.date()
     last_day = end.date()
-    with db.get_db(context.db_path) as conn:
-        rows = istota_cal.events_for_user(conn, user_id)
+    rows = istota_cal.events_for_user(conn, user_id)
     shown = []
     for event in rows:
         ends_at = event.dtend or event.dtstart

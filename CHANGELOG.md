@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The Calendar block of a briefing reads Istota's own calendar too.** An appointment made in chat was missing from it, and without a connected calendar the block never appeared. It now shows both, an event that was also mailed to you once, and if one of them cannot be read it shows the other and marks the block. Calendars added by address and invitations from others are still left out, and group and shared briefings read no more than before.
 - **The bot declines cookie banners that are in its way.** When a banner blocks a screenshot or a click, it now presses reject or "necessary only" once. It never accepts, subscribes or signs in to get past one, and tells you when a site gives no free way to say no.
 - **Caching is on for OpenRouter.** Claude models there, and some Qwen models, cache only what a request marks, and Istota sent marks only with `prompt_caching = true`, so every step of a task paid for the whole prompt. **Upgrade note:** an existing install without the key changes too. On those models a cache write costs 1.25 times the input price and a read about a tenth of it; `prompt_caching = false` under `[providers.openrouter]` turns the marks off.
 - **A new install on OpenRouter starts on a cheaper model.** Setup suggests `deepseek/deepseek-v4.1-flash-1214` instead of Claude Sonnet. A server of your own gets no suggestion, where the terminal used to offer a Claude model. An existing install keeps its model.

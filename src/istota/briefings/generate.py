@@ -315,7 +315,7 @@ def assemble_briefing_input(
             "sources": len(block.sources),
             "gathered": len(non_empty),
             "kinds": [g.kind for g in gathered],
-            "notes": [g.provenance for g in gathered if not g.ok],
+            "notes": [g.provenance for g in gathered if g.partial or not g.ok],
         }
         if not non_empty:
             continue  # omit an all-empty block — no empty header
@@ -326,7 +326,7 @@ def assemble_briefing_input(
             "render_mode": block.render_mode,
             "presentation": presentation_for_options(block.options),
             "source_count": len(gathered),
-            "source_status": "partial" if any(not g.ok for g in gathered) else "complete",
+            "source_status": "partial" if any(g.partial or not g.ok for g in gathered) else "complete",
         })
         rendered += 1
         lines.append("")
@@ -442,7 +442,7 @@ def assemble_group_input(definition, gathered):
         # Document block fields, as in the personal manifest; body_md None awaits synthesis.
         section = {"block_id": block.id, "title": block.title, "kind": "markdown", "body_md": None,
                    "presentation": presentation_for_options(block.options),
-                   "source_status": "partial" if any(not s.ok for s in block_sources) else "complete"}
+                   "source_status": "partial" if any(s.partial or not s.ok for s in block_sources) else "complete"}
         sections.append(section)
         if block.render_mode == "structured":
             section["body_md"] = _assemble_verbatim(sources)
