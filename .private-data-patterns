@@ -4,7 +4,8 @@
 # real name, hostname, account number or address. Literals that would themselves
 # be a leak go in .private-data-local (gitignored); see .private-data-local.example.
 #
-# One POSIX extended regex per line. `#` comments and blank lines are ignored.
+# One POSIX extended regex per line, matched with its case: without it, the
+# shapes match lockfile hashes and test keys. `#` comments and blank lines are ignored.
 # A line carrying the marker `private-data-ok` is exempt from every pattern.
 
 # Payment card

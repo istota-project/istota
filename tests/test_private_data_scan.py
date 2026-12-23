@@ -164,15 +164,15 @@ class TestBatchedScan:
         assert "lines.txt:1" in result.stdout
 
     @pytest.mark.requires_dac
-    def test_unreadable_file_is_skipped_not_counted(self, tmp_path):
+    def test_an_unreadable_file_stops_the_scan(self, tmp_path):
         target = write(tmp_path, "ssn: 123-45-6789\n")  # private-data-ok
         target.chmod(0o000)
         try:
             result = run_scan(target)
         finally:
             target.chmod(0o644)
-        assert result.returncode == 0, result.stdout
-        assert "0 file(s)" in result.stdout
+        assert result.returncode == 2, result.stdout
+        assert "clean" not in result.stdout
 
 
 class TestPatternClasses:

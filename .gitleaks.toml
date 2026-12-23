@@ -1,6 +1,6 @@
 # gitleaks configuration for istota.
 #
-# The pre-commit hook (.githooks/pre-commit) runs gitleaks over staged content;
+# The hooks in .githooks run gitleaks over staged content and the commit message;
 # this file extends the default ruleset with allowlists for the synthetic values
 # the test suite uses. Regenerate the noise baseline with:
 #

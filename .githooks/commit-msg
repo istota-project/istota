@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Commit-msg hook: scan the message for credentials and private data, as
+# pre-commit does for the content. git runs this for a merge commit too.
+#
+# Enabled, and released when a scanner is broken, the same way as pre-commit.
+
+set -uo pipefail
+
+# shellcheck source=.githooks/scans-lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/scans-lib.sh" || exit 1
+
+if [ ! -r "${1:-}" ]; then
+  echo "commit-msg: no message file to scan" >&2
+  exit 1
+fi
+
+message="$(mktemp)" || exit 1
+trap 'rm -f "$message"' EXIT
+
+# --- what git will keep of the file -----------------------------------------
+
+# git hands over the file as the editor left it, before its own cleanup. The
+# template's comments name files and branches, and under `commit -v` the whole
+# diff follows the scissors line, a removed private line included. Neither
+# reaches the commit.
+#
+# Without an editor git keeps the message's `#` lines, and says so by setting
+# GIT_EDITOR to `:`. A --cleanup given on the command line is not visible here;
+# only commit.cleanup is.
+strip_comments=1
+cut_at_scissors=1
+if [ "${GIT_EDITOR:-}" = ":" ]; then
+  strip_comments=0
+  cut_at_scissors=0  # commit.cleanup=scissors included: git does not cut there
+fi
+case "$(git config --get commit.cleanup 2>/dev/null)" in
+  strip) strip_comments=1 ;;
+  scissors) strip_comments=0 ;;
+  whitespace|verbatim) strip_comments=0 ;;
+esac
+
+# core.commentChar and core.commentString are one setting; the last one wins.
+comment="$(git config --get-regexp '^core\.comment(char|string)$' 2>/dev/null | tail -n 1)"
+comment="${comment#* }"
+comment="${comment:-#}"
+scissors=" ------------------------ >8 ------------------------"
+if [ "$comment" = "auto" ]; then
+  # git picked a character and does not say which. Scan the comments, then,
+  # rather than drop lines it may keep; the scissors line is still known.
+  strip_comments=0
+fi
+
+print_line() {
+  # Blanked rather than dropped, so a reported line number is the file's own.
+  if [ "$strip_comments" -eq 1 ] && [ "${1#"$comment"}" != "$1" ]; then
+    printf '\n'
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+print_what_git_keeps() {
+  local line next prefix
+  while IFS= read -r line || [ -n "$line" ]; do
+    prefix="${line%"$scissors"}"
+    if [ "$cut_at_scissors" -eq 1 ] && [ "$prefix" != "$line" ] \
+        && { [ "$prefix" = "$comment" ] \
+          || { [ "$comment" = "auto" ] && [ "${#prefix}" -eq 1 ]; }; }; then
+      # git's own line has its explanation under it, in a comment. The same line
+      # typed into a commit without -v cuts nothing, and what follows is kept.
+      next=""
+      IFS= read -r next
+      if [ "${next#"$prefix"}" != "$next" ]; then return 0; fi
+      print_line "$line" || return 1
+      line="$next"
+    fi
+    print_line "$line" || return 1
+  done
+}
+
+# In the C locale, as in the scanner: `read` in a UTF-8 one joins two lines after
+# a broken multibyte character, and here the second would go with the first.
+(LC_ALL=C; print_what_git_keeps) < "$1" > "$message" || exit 1
+
+message_file="${1##*/}"
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT" || exit 1
+
+status=0
+
+# --- 1. credentials ---------------------------------------------------------
+
+probe_gitleaks stdin
+if [ -n "$gitleaks_problem" ]; then
+  report_gitleaks_problem || status=1
+elif ! gitleaks stdin --no-banner -c .gitleaks.toml < "$message" >/dev/null 2>&1; then
+  # As in pre-commit: its output holds the secret, and a nonzero exit is a
+  # finding or gitleaks' own failure.
+  echo "  ERROR: gitleaks exited nonzero — a secret in the commit message, or"
+  echo "  gitleaks itself failed. See docs/development/secret-scanning.md"
+  status=1
+fi
+
+# --- 2. private data --------------------------------------------------------
+
+# An absolute core.hooksPath runs one checkout's hooks over every worktree, and
+# one on an older branch has a scanner with no message mode. Asked of the file,
+# as gitleaks is asked: its exit status would read as a finding.
+if [ ! -x scripts/check-private-data.sh ]; then
+  report_scanner_problem "is missing or not executable" || status=1
+elif ! grep -qF -- '--message)' scripts/check-private-data.sh; then
+  report_scanner_problem "is older than this hook and cannot scan a message" || status=1
+elif ! scripts/check-private-data.sh --message "$message"; then
+  status=1
+fi
+
+if [ "$status" -ne 0 ]; then
+  echo ""
+  echo "Commit aborted. The message is kept in the file that"
+  echo "  git rev-parse --git-path $message_file"
+  echo "names."
+fi
+
+exit "$status"
