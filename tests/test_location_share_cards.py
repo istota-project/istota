@@ -231,7 +231,7 @@ def test_answer_with_the_link_carries_the_card_in_the_stored_and_streamed_row(en
     with db.get_db(config.db_path) as conn:
         streamed = [r for r in db.list_room_events_since(conn, "bob", since_id=cursor)
                     if r["role"] == "assistant"]
-    (live,) = [app._cross_room_message_dict(r, "bob") for r in streamed]
+    (live,) = [app._cross_room_message_dict(r, "bob", hidden_traces=set()) for r in streamed]
     assert live["location_shares"] == [stored]
     history = app._chat_room_messages("bob", room, 50)
     messages = history["messages"] if isinstance(history, dict) else history
