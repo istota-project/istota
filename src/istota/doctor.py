@@ -8390,11 +8390,16 @@ PLUGIN_IMPORT_ENV = ("PATH", "HOME", "LANG", "PYTHONPATH")
 
 _PLUGIN_ITEM_CHARS = 120
 
-_PLUGIN_PROBLEM_REMEDY = (
-    "Fix the plugin, or remove its wheel from plugins/src/, then run "
-    "`istota-stack plugins sync`. clashes_with_bundled and duplicate_plugin "
-    "mean two packages claim one skill name: rename the entry point."
+_PLUGIN_CLASH_NOTE = (
+    "clashes_with_bundled and duplicate_plugin mean two packages claim one "
+    "skill name: rename the entry point."
 )
+
+
+def _plugin_remedy(stack: str, checkout: str) -> str:
+    """The advice for where this runs: the image makes ``/app/plugins``, synced
+    or not, and nothing else has it or an ``istota-stack`` to sync with."""
+    return stack if PLUGIN_WHEEL_DIR.parent.is_dir() else checkout
 
 
 def _plugin_text(value: object) -> str:
@@ -8479,8 +8484,10 @@ def check_skill_plugins(
         return [CheckResult(
             name, FAIL,
             f"the istota.skills entry points could not be read: {type(exc).__name__}: {_plugin_text(exc)}",
-            remedy="An installed distribution's metadata is unreadable. Remove the wheel "
-                   "from plugins/src/ and run `istota-stack plugins sync`.",
+            remedy="An installed distribution's metadata is unreadable. " + _plugin_remedy(
+                "Remove the wheel from plugins/src/ and run `istota-stack plugins sync`.",
+                "Remove the distribution with `uv pip uninstall`.",
+            ),
         )]
 
     results: list[CheckResult] = []
@@ -8498,7 +8505,12 @@ def check_skill_plugins(
         results.append(CheckResult(
             f"{name}.problems", FAIL,
             f"{len(problems)} installed plugin(s) not loaded: {'; '.join(shown)}",
-            remedy=_PLUGIN_PROBLEM_REMEDY,
+            remedy=_plugin_remedy(
+                "Fix the plugin, or remove its wheel from plugins/src/, then run "
+                "`istota-stack plugins sync`. ",
+                "Fix the plugin and install it again with `uv pip install -e <folder>`, "
+                "or remove it with `uv pip uninstall <distribution>`. ",
+            ) + _PLUGIN_CLASH_NOTE,
         ))
 
     if wheel_dir.is_dir():
@@ -8529,8 +8541,10 @@ def check_skill_plugins(
         results.append(CheckResult(
             f"{name}.entry", WARN,
             f"cli: true with no __main__.py, so the CLI cannot run: {'; '.join(no_main)}",
-            remedy="Add the bundled __main__.py template to the package, rebuild the wheel "
-                   "and run `istota-stack plugins sync`.",
+            remedy="Add the bundled __main__.py template to the package" + _plugin_remedy(
+                ", rebuild the wheel and run `istota-stack plugins sync`.",
+                " and install it again with `uv pip install -e <folder>`.",
+            ),
         ))
     return results
 
@@ -8590,8 +8604,13 @@ def check_skill_plugin_imports(config: "Config", probe: bool) -> CheckResult | l
             last = _plugin_text(lines[-1]) if lines else f"exit {ran.returncode}, no output"
             results.append(CheckResult(
                 result_name, WARN, f"import {module} failed: {last}",
-                remedy="A plugin is installed without dependencies and its package must import "
-                       "on what the image's venv holds. Fix the plugin and sync it again.",
+                remedy=_plugin_remedy(
+                    "A plugin is installed without dependencies and its package must import "
+                    "on what the image's venv holds. Fix the plugin and sync it again.",
+                    "Fix the plugin and install it again with `uv pip install -e <folder>`, "
+                    "or install the istota extra it needs. A server installs a plugin "
+                    "without its dependencies.",
+                ),
             ))
         else:
             results.append(CheckResult(result_name, OK, f"import {module} succeeded"))
