@@ -4,8 +4,7 @@ This guide shows you how to set up a checkout, run Istota from it, and try a who
 
 ## Prerequisites
 
-- Python 3.11 or later
-- [uv](https://docs.astral.sh/uv/)
+- [uv](https://docs.astral.sh/uv/). It uses Python 3.12, which `.python-version` names, and downloads it if you have none
 - `gitleaks` 8.19 or later, for the scan of each commit
 - Bash 4.4 or later as the first `bash` on your `PATH`, for the same scan. macOS has 3.2, so install one there with `brew install bash`
 - Node.js, if you change the web app or the documentation site
@@ -20,7 +19,7 @@ cd istota
 scripts/setup.sh
 ```
 
-The script switches on the [commit scan](#enable-the-pre-commit-scan), installs the packages with `uv sync --extra test`, makes an empty database at `data/tasks.db`, and copies `config/config.example.toml` to `config/config.toml` if you have none.
+The script switches on the [commit scan](#enable-the-pre-commit-scan) and installs the packages with `uv sync --extra test`. If you have no `config/config.toml`, it copies it from `config/config.example.toml` and makes its database, `data/istota.db`. It leaves a config that you already have alone, and its database too.
 
 The `test` extra is everything the test suite needs. A bare `uv sync` is not enough. To try the features with heavy packages by hand, use `uv sync --all-extras`. [Testing](testing.md#what-to-install) says what each costs.
 

@@ -30,7 +30,10 @@ from __future__ import annotations
 
 import ast
 import functools
+import importlib.metadata
+import json
 import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -207,6 +210,7 @@ RUNS_IN_AN_IMAGE = {
     "tests/image/browser_checkout.py": "docker/browser/requirements.txt",
     "tests/image/document_render_run.py": "docker/browser/requirements.txt",
     "tests/image/egress_guard_run.py": "docker/browser/requirements.txt",
+    "tests/image/page_signals_run.py": "docker/browser/requirements.txt",
     "tests/image/pdf_text_run.py": "docker/browser/requirements.txt",
 }
 
@@ -637,3 +641,113 @@ class TestTheLinuxRunnerInstallsTheDevGroupAndTheTestExtra:
         assert re.search(r"^uv sync --extra test\b", body, re.MULTILINE), (
             "scripts/setup.sh no longer installs the test extra"
         )
+
+
+def _optional_modules() -> frozenset[str]:
+    """Installed top-level modules that a bare `uv sync` would not install."""
+    base: set[str] = set()
+    pending = _requirement_names(_pyproject()["project"]["dependencies"])
+    while pending:
+        name = pending.pop()
+        if name in base:
+            continue
+        base.add(name)
+        try:
+            requires = importlib.metadata.requires(name) or []
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        pending |= _requirement_names([r for r in requires if "extra ==" not in r])
+    return frozenset(
+        module
+        for module, dists in importlib.metadata.packages_distributions().items()
+        if module != "istota" and not _requirement_names(dists) & base
+    )
+
+
+# Runs `istota` with the named modules absent, as the import system reports a
+# package that is not installed: `find_spec` answers None and an import raises.
+_BASE_INSTALL_CLI = """
+import json, sys
+from importlib.machinery import PathFinder
+
+absent = frozenset(json.loads(sys.argv.pop(1)))
+
+class BaseInstall:
+    @staticmethod
+    def find_spec(name, path=None, target=None):
+        if name.partition(".")[0] in absent:
+            return None
+        return PathFinder.find_spec(name, path, target)
+
+sys.meta_path[sys.meta_path.index(PathFinder)] = BaseInstall
+from istota.cli import main
+sys.exit(main())
+"""
+
+
+class TestABaseInstallLoadsAConfigWithAUser:
+    """#1425: a `[users.X]` table imports `push`, and through it every transport.
+
+    Everything an extra brings is blocked, not only the module that was
+    reported, so the next one at module scope on that path fails here too.
+    """
+
+    def _run(self, tmp_path, *command):
+        config = tmp_path / "config.toml"
+        config.write_text(
+            f'db_path = "{tmp_path}/data/istota.db"\n'
+            f'temp_dir = "{tmp_path}/tmp"\n'
+            "[security]\nsandbox_enabled = false\nskill_proxy_enabled = false\n"
+            '[users.alice]\ndisplay_name = "Alice"\n'
+        )
+        return subprocess.run(
+            [sys.executable, "-c", _BASE_INSTALL_CLI, json.dumps(sorted(_optional_modules())),
+             "-c", str(config), *command],
+            cwd=tmp_path, capture_output=True, text=True, timeout=120,
+        )
+
+    def test_the_blocked_set_is_the_extras(self):
+        blocked = _optional_modules()
+        assert {"imap_tools", "fastapi", "beancount", "vobject", "caldav"} <= blocked
+        assert not {"httpx", "click", "cryptography", "PIL", "yaml", "anyio"} & blocked
+
+    def test_init(self, tmp_path):
+        ran = self._run(tmp_path, "init")
+        assert ran.returncode == 0, ran.stderr
+        assert (tmp_path / "data" / "istota.db").is_file()
+
+    def test_doctor(self, tmp_path):
+        ran = self._run(tmp_path, "doctor", "--json")
+        assert "Traceback" not in ran.stderr, ran.stderr
+        assert "No module named" not in ran.stdout + ran.stderr
+        assert json.loads(ran.stdout)
+
+
+class TestACheckoutsPythonIsPinned:
+    """#1425: `requires-python` has no upper bound, and uv takes the newest."""
+
+    def test_the_pin_is_the_images_python(self):
+        pinned = (REPO_ROOT / ".python-version").read_text().strip()
+        for name in ("istota", "test"):
+            dockerfile = (REPO_ROOT / "docker" / name / "Dockerfile").read_text()
+            assert re.findall(r"^FROM python:(\d+\.\d+)-", dockerfile, re.MULTILINE) == [pinned]
+
+    def test_git_does_not_ignore_it(self):
+        ignored = (REPO_ROOT / ".gitignore").read_text().splitlines()
+        assert ".python-version" not in ignored
+
+
+class TestTheSetupScriptFitsTheConfig:
+    def test_the_database_is_the_one_the_config_names(self):
+        body = (REPO_ROOT / "scripts" / "setup.sh").read_text()
+        copied = body.index("cp config/config.example.toml config/config.toml")
+        assert copied < body.index("uv run istota -c config/config.toml init")
+        assert "tasks.db" not in body
+
+    def test_the_next_steps_name_the_provider_settings(self):
+        from istota.llm.providers import provider_key_variable
+
+        body = (REPO_ROOT / "scripts" / "setup.sh").read_text()
+        assert provider_key_variable("openrouter") in body
+        assert "ISTOTA_BRAIN_NATIVE_API_KEY" not in body
+        assert "base_url" not in body

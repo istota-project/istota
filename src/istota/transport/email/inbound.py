@@ -18,8 +18,6 @@ import uuid
 from dataclasses import dataclass, field
 from email.utils import parseaddr
 
-from imap_tools import AND, U
-
 from istota import confirmations, db
 from istota.rooms import veto as room_veto
 from ...config import CONFIRM_SENDER_MATCH_POLICIES, Config
@@ -1821,6 +1819,11 @@ def poll_emails(config: Config) -> list[int]:
         # assigned UID even when `n` is above it (RFC 3501), so a caught-up
         # poll gets one already-processed message back — the ledger check
         # below absorbs that.
+        #
+        # Imported here: loading a config with a user imports this module, and
+        # imap-tools is only in the `email` extra.
+        from imap_tools import AND, U
+
         return list_emails(
             folder=folder,
             limit=batch_size,
