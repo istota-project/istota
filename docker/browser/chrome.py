@@ -61,7 +61,6 @@ def migrate_legacy_profile(root):
                         entry, exc_info=True)
 
 
-EXTENSION_DIR = "/app/stealth-extension"
 _driver_thread_id = None
 
 # Serializes the Chrome OS-process lifecycle (launch/ensure/restart/recover/
@@ -455,7 +454,7 @@ def installed_version():
 
 
 def launch_chrome(inst):
-    """Launch Chrome directly with debugging port and stealth extension."""
+    """Launch Chrome directly with a debugging port."""
 
     chrome_path = _chrome_path()
     screen_w = int(os.environ.get("SCREEN_WIDTH", "1440"))
@@ -497,8 +496,6 @@ def launch_chrome(inst):
         "--disable-prompt-on-repost",
         "--disable-session-crashed-bubble",
         "--disable-print-preview",
-        f"--disable-extensions-except={EXTENSION_DIR}",
-        f"--load-extension={EXTENSION_DIR}",
         "about:blank",
     ]
 
