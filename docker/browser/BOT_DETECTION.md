@@ -49,7 +49,7 @@ Basic detection tests all passing.
 - **No CDP timezone override** — `timezone_id` param omitted to avoid `Emulation.setTimezoneOverride`. Timezone set natively via `ENV TZ=America/New_York` in Dockerfile + passed through entrypoint
 - **OS-level input via xdotool** — mouse movements and scrolling use `xdotool` (X11 events) instead of CDP `Input.dispatchMouseEvent`. X11 events are indistinguishable from real hardware input, defeating DataDome's screenX/pageX coordinate leak detection
 - **Native navigator properties** — no JS overrides for webdriver, plugins, mimeTypes, languages, platform, hardwareConcurrency, deviceMemory. All use Chrome's native values to avoid property descriptor detection
-- **Stealth init script** — remaining evasions for properties that can't be set natively (see sections below)
+- **No scripts injected into pages** — see [No stealth script](#no-stealth-script)
 - **Patchright source patches** (applied in Dockerfile):
   - `crPage.js`: renamed `injected-playwright-init-script-` → `x-init-` (removes "playwright" from injected `<script>` class names)
   - `crPage.js`: renamed `__playwright_utility_world__` → `__chrome_utility_world__` (removes "playwright" from CDP world name)
@@ -85,7 +85,7 @@ Pixelscan inspects property descriptors via `Object.getOwnPropertyDescriptor` to
 - **hardwareConcurrency** — Native host CPU count
 - **deviceMemory** — Native host RAM bucket (>=8GB hosts report 8)
 
-Worker patch (section 21) stripped to WebGL-only — navigator properties are consistent between main context and workers without any JS overrides.
+Navigator properties are consistent between main context and workers without any JS overrides.
 
 ### Worker Language Inconsistency — Fixed
 
@@ -95,40 +95,23 @@ Patchright's `locale="en-US"` uses CDP `Emulation.setLocaleOverride` which only 
 
 Two issues layered on top of each other:
 
-1. **Injected `<script>` DOM elements**: Patchright injects init scripts as `<script class="injected-playwright-init-script-{hex}">` elements. Detection scripts run before Patchright's `DOMContentLoaded` cleanup. **Fix:** Patched Patchright source to rename the class prefix, and added stealth section 20b with `MutationObserver` to remove elements immediately.
+1. **Injected `<script>` DOM elements**: Patchright injects init scripts as `<script class="injected-playwright-init-script-{hex}">` elements. Detection scripts run before Patchright's `DOMContentLoaded` cleanup. **Fix:** Patched Patchright source to rename the class prefix.
 
 2. **`Object.defineProperty` traps created detectable own properties**: Detection checks `"__pwInitScripts" in window`, not the value — any own property triggers detection. **Fix:** Removed traps, leaving only `delete`. With Patchright 1.50.0's route-based injection, these globals are never set in the main world.
 
-## Stealth Script Sections
+## No stealth script
 
-Init script (`_STEALTH_SCRIPT` in `browse_api.py`). Sections 1, 4, 5, 7, 8, 9 removed — native Chrome values used instead.
+Pages see Chrome's native values. An unpacked extension used to carry `stealth.js` (WebGL, screen, codec, worker and other overrides) and `autoconsent.js` (cookie banners). It was removed on 2026-12-23 because it was not running: branded Chrome dropped `--load-extension` in 137, and its log says `--disable-extensions-except is not allowed in Google Chrome, ignoring`.
 
-| # | Section | Status |
-|---|---------|--------|
-| 1 | navigator.webdriver | REMOVED — native via Patchright + `--disable-blink-features` |
-| 2 | window.chrome | Active — full chrome object with app, csi, loadTimes, runtime |
-| 3 | Permissions API | Active — notifications permission returns actual state |
-| 4 | Plugins & MimeTypes | REMOVED — real Chrome has 5 PDF plugins natively |
-| 5 | Languages | REMOVED — native via `--lang=en-US,en` flag |
-| 6 | navigator.vendor | Active — conditional, only if not already `'Google Inc.'` |
-| 7 | Platform | REMOVED — native `Linux x86_64` on Linux |
-| 8 | Hardware concurrency | REMOVED — native host CPU count |
-| 9 | Device memory | REMOVED — native host RAM bucket |
-| 10 | Network information | Active — 4g, 50ms RTT, 10Mbps |
-| 11 | WebGL vendor/renderer | Active — Intel UHD 630 (hides SwiftShader) |
-| 12 | Screen dimensions | Active — 1440x900, availHeight 875, screenX/Y fallback |
-| 13 | Broken image dimensions | Active — 16x16 for failed images |
-| 14 | Media codecs | Active — common video/audio codec support |
-| 15 | Iframe contentWindow | Active — copies `window.chrome` to srcdoc iframes |
-| 16 | console.debug | Active — marked as native |
-| 17 | Error stack traces | Active — strips playwright/puppeteer from stacks |
-| 18 | Notification constructor | Active — marked as native |
-| 19 | Battery API | Active — passthrough |
-| 20 | Playwright globals cleanup | Active — deletes `__pwInitScripts` etc. (no traps) |
-| 20b | Injected script DOM cleanup | Active — MutationObserver removes playwright script elements |
-| 21 | Worker WebGL consistency | Active — patches WebGL vendor/renderer in workers only |
+Measured on 158.0.8127.107 with the extension and without it, two runs each on fresh profiles:
 
-**Native function spoofing:** `_makeNative(fn, name)` + patched `Function.prototype.toString`.
+- A 46-part fingerprint read from the page's own context (native descriptors, WebGL, screen, codecs, canvas, audio, fonts, workers) was identical, apart from the measured connection speed. Injecting `stealth.js` by hand changed 12 parts, so the comparison would have seen it running.
+- `test_bot_detection.py` 21/21, `test_nytimes.py` 7/7, deviceandbrowserinfo, Sannysoft and CreepJS gave the same results.
+- The Cloudflare interstitial cleared after a press every time, and in 3 of 3 runs on the deployment's network with the extension gone. The Turnstile demo issued a token, and reCAPTCHA v3's demo scored 0.9, each in every run.
+
+Do not bring the script back to hide SwiftShader, which Sannysoft marks as failed, without measuring it. Its overrides are visible: `screen` and the image getters are plainly not native, a worker's patched `getParameter` shows its source, and `naturalWidth` on a broken image recursed until it threw.
+
+Nothing dismisses cookie banners now. Nothing did before the removal either.
 
 ## Container Configuration
 

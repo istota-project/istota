@@ -11,6 +11,7 @@ import logging
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 from istota.lib import sqlite_util
@@ -67,7 +68,8 @@ CREATE TABLE IF NOT EXISTS csv_imported_transactions (
 CREATE TABLE IF NOT EXISTS invoice_schedule_state (
     client_key TEXT PRIMARY KEY,
     last_reminder_at TEXT,
-    last_generation_at TEXT
+    last_generation_at TEXT,
+    last_empty_on TEXT          -- the last run that was due and found nothing to bill
 );
 
 CREATE TABLE IF NOT EXISTS invoice_overdue_notified (
@@ -372,6 +374,9 @@ def init_db(db_path: Path | str) -> None:
         )
         conn.commit()
         sqlite_util.add_columns(conn, "invoice_lines", {"line": "TEXT"}, commit=True)
+        sqlite_util.add_columns(
+            conn, "invoice_schedule_state", {"last_empty_on": "TEXT"}, commit=True,
+        )
         _migrate_store_source_columns(conn)
         # Portfolio schema family (runtime import: portfolio pulls in the
         # importers package, which must not load at db-module import time).
@@ -1212,6 +1217,7 @@ class InvoiceScheduleState:
     client_key: str
     last_reminder_at: str | None
     last_generation_at: str | None
+    last_empty_on: str | None = None
 
 
 def get_invoice_schedule_state(
@@ -1219,7 +1225,8 @@ def get_invoice_schedule_state(
     client_key: str,
 ) -> InvoiceScheduleState | None:
     cursor = conn.execute(
-        "SELECT client_key, last_reminder_at, last_generation_at FROM invoice_schedule_state WHERE client_key = ?",
+        "SELECT client_key, last_reminder_at, last_generation_at, last_empty_on "
+        "FROM invoice_schedule_state WHERE client_key = ?",
         (client_key,),
     )
     row = cursor.fetchone()
@@ -1229,6 +1236,7 @@ def get_invoice_schedule_state(
         client_key=row["client_key"],
         last_reminder_at=row["last_reminder_at"],
         last_generation_at=row["last_generation_at"],
+        last_empty_on=row["last_empty_on"],
     )
 
 
@@ -1251,6 +1259,17 @@ def set_invoice_schedule_generation(conn: sqlite3.Connection, client_key: str) -
         ON CONFLICT (client_key) DO UPDATE SET last_generation_at = datetime('now', 'localtime')
         """,
         (client_key,),
+    )
+
+
+def set_invoice_schedule_empty(conn: sqlite3.Connection, client_key: str, day: date) -> None:
+    """Record that the scheduled run of ``day`` found nothing to bill for this client."""
+    conn.execute(
+        """
+        INSERT INTO invoice_schedule_state (client_key, last_empty_on) VALUES (?, ?)
+        ON CONFLICT (client_key) DO UPDATE SET last_empty_on = excluded.last_empty_on
+        """,
+        (client_key, day.isoformat()),
     )
 
 
