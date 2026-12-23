@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A link to a file the bot made opens however the bot wrote its path.** Now and then the bot gave the file's full path on the server, and web chat showed your own file as "file unavailable: outside your workspace". Such a link now opens, and on WhatsApp such a picture is sent. Who may open a file is unchanged, and an answer already marked unavailable stays so.
 - **A briefing no longer repeats the stories of its last edition.** Each edition was meant to be written with the one before it at hand, but it was saved under the room and looked up under the briefing's name, so it was never found. It is now found from the second edition after the upgrade on.
 - **A new briefing opens its own page.** After Create, the settings page said "No briefings yet", or showed another briefing's settings under the new one's address, until a reload. It now opens the briefing you made, and an address that names no briefing of yours says so instead of opening another.
 - **Deleting a briefing deletes its blocks.** The dialog said so, but only the schedule went: the briefing stayed in the list and its name could not be used again. Both now go, whether you or an administrator deletes it, and past editions stay. A briefing left in your list by an earlier delete can be deleted from its menu.

@@ -192,6 +192,15 @@ class TestStagingTheCopy:
         with Image.open(path) as image:
             assert image.size == (40, 30)
 
+    def test_a_path_spelled_with_the_workspace_mount_is_staged(self, tmp_path):
+        """ISSUE-1422: a task sees its files below the mount."""
+        config = _config(tmp_path)
+        _png(_home(config) / "meme.png")
+
+        assert outbound_media.stage_image(
+            config, USER, str(_home(config) / "meme.png"),
+        ) is not None
+
     def test_a_jpeg_loses_its_exif_and_its_gps_fix(self, tmp_path):
         config = _config(tmp_path)
         _jpeg_with_gps(_home(config) / "photo.jpg")

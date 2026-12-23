@@ -286,7 +286,7 @@ The dispatch rules are in `.claude/rules/search.md`.
 | `DELETE /istota/api/chat/tasks/{id}/answer` · `/question` | Delete the half of a finished turn that has no message id, such as a failed or cancelled answer. The caller's own turn only (404 otherwise); 409 while it runs |
 | `/istota/api/chat/stream` · `/chat/events` | Room-level event stream and snapshot |
 | `/istota/api/chat/commands` | The `!command` catalogue for the composer |
-| `/istota/api/chat/files` | Files shared into chat |
+| `/istota/api/chat/files` | One file from a place the caller can open (`?path=`): their home, a linked folder, a current room's or group's folder. The path is the workspace path, `/Users/alice/report.csv`; one that begins with the workspace mount is read as the same file |
 | `/istota/api/chat/tasks/{id}/stream` | SSE stream of a task's events (tool use, text deltas) |
 | `/istota/api/chat/tasks/{id}/events` | Snapshot of a task's events |
 | `/istota/api/chat/tasks/{id}/confirm` · `/cancel` | Confirm / cancel a chat task. Confirm takes an optional `{"room": <token>}`; a relay question, room post or guest proposal needs the private room showing its preview |
