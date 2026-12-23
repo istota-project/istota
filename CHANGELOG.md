@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Searching transactions finds what you type.** The text was read as a regular expression, so `Shop (downtown)` found nothing, a lone bracket ended in an error, and some patterns kept the server busy for two minutes. It is now matched as written, in any case, on the Transactions page and in global search.
 - **What was private to somebody who left a room stays out of the bot's memory of it.** When the first person in a room had added another and left, the nightly notes and automatic recall could use more of their earlier turns than the chat shows. Both now use only what the chat shows.
 - **A credential asked for by one of its fields can be approved.** An assignment that asked for `portal_username` left a request nobody could approve. It now asks for the credential the field belongs to.
 - **The job form refuses a credential for a job that already has a room.** It said the job was saved, and then nothing asked for the credential. It now says why a job with a room asks for none. A refused address is no longer called a skill.

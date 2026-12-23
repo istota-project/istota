@@ -407,7 +407,8 @@ async def api_transactions(
 
     With no account, a ledger set to show transfers also lists each entry that
     has neither, as one row marked ``transfer``. ``transfers_hidden`` says the
-    ledger's setting left them out.
+    ledger's setting left them out. ``filter`` is plain text or ``#tag``;
+    ``account`` is a regular expression and ``exact_account`` a name.
     """
     from istota.money import config_store
     from istota.money.core.ledger import search_transactions
@@ -415,6 +416,14 @@ async def api_transactions(
     ledger_path = _resolve_user_ledger(user_ctx, ledger)
     if not ledger_path:
         return JSONResponse({"error": "ledger not found"}, status_code=404)
+    if account:
+        try:
+            re.compile(account)
+        except (re.error, OverflowError, RecursionError):
+            return JSONResponse(
+                {"status": "error", "error": "account is not a valid regular expression"},
+                status_code=400,
+            )
 
     def read():
         show_transfers = config_store.shows_transfers(

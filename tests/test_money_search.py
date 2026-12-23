@@ -36,7 +36,8 @@ def ledger(tmp_path):
     ({}, ["txn-refill", "txn-refill", "txn-pay", "txn-coffee"]),
     ({"filter": "Coffee"}, ["txn-refill", "txn-refill", "txn-coffee"]),
     ({"filter": "#work"}, ["txn-refill", "txn-refill"]),
-    ({"filter": "Coffee|Payment", "year": 2024}, ["txn-refill", "txn-refill", "txn-pay", "txn-coffee"]),
+    ({"filter": "coffee R", "year": 2024}, ["txn-refill", "txn-refill"]),
+    ({"filter": "Coffee|Payment"}, []),
     ({"account": "^Assets:", "filter": "Acme"}, ["txn-refill", "txn-coffee"]),
     ({"year": 2023}, []),
     ({"filter": "O'Reilly"}, []),
@@ -58,7 +59,49 @@ def test_extracted_query_preserves_route_rows(ledger, params, ids):
         assert after == {"status": "ok", "transactions": rows[1:2], "total": len(rows), "page": 2, "per_page": 1, "transfers_hidden": not params.get("account")}
         assert search_transactions(ledger, params.get("filter"), account=params.get("account"), year=params.get("year"), limit=1, offset=1) == rows[1:2]
         assert client.get("/transactions?ledger=missing").status_code == 404
-        assert client.get("/transactions?filter=[").status_code == 500
+        for pattern in ("[", "a{99999999999999999999}"):
+            refused = client.get("/transactions", params={"account": pattern})
+            assert refused.status_code == 400
+
+
+_LITERAL_PAYEES = {
+    "paren": "Shop (downtown)",
+    "bracket": "Half [open",
+    "quotes": """Joe's "Best" \\d+ Diner""",
+    "caret": "50% off! ^$ a.b*c",
+    "slow": "a" * 32,
+}
+
+
+@pytest.mark.parametrize("text,found", [
+    ("Shop (downtown)", ["paren"]),
+    ("shop (DOWN", ["paren"]),
+    ("(", ["paren"]),
+    ("[", ["bracket"]),
+    ("\\d+", ["quotes"]),
+    ("Joe's", ["quotes"]),
+    ("^$", ["caret"]),
+    ("a.b*c", ["caret"]),
+    (".*", []),
+    ("(a+)+$X", []),
+    ("""Joe's "best\" """.strip(), ["quotes"]),
+    ("two\nlines", []),
+    ("tail\\", []),
+])
+def test_typed_text_is_matched_literally(tmp_path, text, found):
+    from istota.money.core.ledger import search_transactions
+
+    path = tmp_path / "main.beancount"
+    path.write_text(
+        "2024-01-01 open Assets:Bank\n2024-01-01 open Expenses:Food\n\n" + "".join(
+            f'2024-02-01 * "{payee.replace(chr(92), chr(92) * 2).replace(chr(34), chr(92) + chr(34))}" "Lunch"\n'
+            f'  id: "{key}"\n  Expenses:Food   1.00 USD\n  Assets:Bank\n\n'
+            for key, payee in _LITERAL_PAYEES.items()
+        ),
+    )
+    # A pattern read as one would run for minutes on the slow payee.
+    rows = search_transactions(path, text, timeout=20)
+    assert [row["id"] for row in rows] == found
 
 
 def test_route_rows_carry_tags_as_a_list(ledger):

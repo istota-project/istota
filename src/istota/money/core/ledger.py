@@ -571,6 +571,8 @@ def search_transactions(
 ) -> list[dict]:
     """Read the same posting rows for the transactions page and global search.
 
+    ``text`` is found literally and without regard to case in the payee or the
+    narration; ``#tag`` matches a tag instead.
     ``account`` is a regular expression; ``exact_account`` is an account name
     and matches that account and its subtree only. ``tags`` is a list of tag
     names, empty for an untagged entry.
@@ -602,7 +604,7 @@ def search_transactions(
                 # No tag can hold a quote.
                 conditions.append("FALSE")
         else:
-            pattern = bql_regex(text)
+            pattern = bql_regex(re.escape(text))
             conditions.append(f"(payee ~ {pattern} OR narration ~ {pattern})")
     where = " WHERE " + " AND ".join(conditions)
     bql = (

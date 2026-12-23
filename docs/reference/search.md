@@ -32,7 +32,7 @@ Not searched: files of the workspace and their names, archived and hidden rooms,
 |---|---|
 | Chats, Feeds | From the beginning of a word. Phrases in quotes |
 | Memory | From the beginning of a word. Words in quotes are searched one by one |
-| Transactions | As the filter on the Transactions page: regular expressions and `#tag` |
+| Transactions | As the filter on the Transactions page: anywhere in the payee or description, or `#tag` |
 | Others | Anywhere in the text |
 
 - All words have to match. If nothing does, all sources but Transactions show partial matches and say so.

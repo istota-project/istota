@@ -50,7 +50,7 @@ def client(ledger: Path):
     ("Joe's", {"joes"}),
     ('"Best"', {"best"}),
     ('Al\'s "Grill"', {"grill"}),
-    ('s \\"G', {"grill"}),
+    ('s \\"G', set()),
 ])
 def test_transactions_filter_matches_text_holding_quotes(client, text, ids):
     rows = client.get("/transactions", params={"filter": text}).json()
