@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Setup asks which models to use.** A new step after the AI service, in the browser and the terminal, holds the main model and, if you want, another one for `fast`, `general` or `smart`, with the price the service lists. Continuing accepts the defaults. For `--yes` there are `--native-model-fast`, `--native-model-general` and `--native-model-smart`.
 
+- **`istota doctor` warns when the browser stops getting through Cloudflare.** Each failed check looked like one more blocked site, so nobody noticed for two weeks when it broke in December. The new check warns after five failures in a row on at least two sites. It names no site and no user, and the count starts again when the browser restarts.
+
 ### Changed
 
 - **The bot declines cookie banners that are in its way.** When a banner blocks a screenshot or a click, it now presses reject or "necessary only" once. It never accepts, subscribes or signs in to get past one, and tells you when a site gives no free way to say no.

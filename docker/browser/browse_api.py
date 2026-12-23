@@ -1131,6 +1131,95 @@ CHALLENGE_PRESS_COOLDOWN_S = 60
 CHALLENGE_SOLVE_BUDGET_S = max(0, BROWSE_WATCHDOG_DEADLINE_S - 35)
 
 
+#: Distinct sites kept from the current run of failed presses. Enough to tell
+#: one site that refuses from a browser that no longer gets through anywhere.
+PRESS_SITES_KEPT = 5
+
+# How this process's automatic presses ended, over every user: numbers and
+# times for /health, so a run of failures is visible to the operator (#1420).
+# Gone with the container. The sites exist only to be counted: held in memory,
+# never logged or answered, and forgotten at the next clear.
+_presses_lock = threading.Lock()
+_presses = {"cleared": 0, "failed": 0, "failed_in_a_row": 0,
+            "last_cleared_at": None, "last_failed_at": None}
+_failed_press_sites = set()
+
+
+def _press_site(url):
+    """The site a failed press is counted under, or "" for none.
+
+    The last two labels of the host, so www. and login. of one site are one.
+    Two sites under a shared suffix such as co.uk also become one, which can
+    only make the count too low.
+    """
+    try:
+        host = (urlsplit(url or "").hostname or "").rstrip(".")
+    except ValueError:
+        return ""
+    try:
+        ipaddress.ip_address(host)
+        return host
+    except ValueError:
+        return ".".join(host.split(".")[-2:])
+
+
+def _press_ended(page, cleared):
+    """Record how this request's press ended. Counted once the request is over,
+    since a clear can still turn out not to have held.
+
+    A clear needs a page that can be read: `detect_captcha` finds no challenge
+    on a tab that has died or on Chrome's own error page either, and a crash
+    must not end a run of failures. Such a press is not counted at all.
+    """
+    if cleared:
+        try:
+            page.inner_text("body")
+            alive = not _page_is_gone(page) and urlsplit(page.url).scheme in ("http", "https")
+        except Exception:
+            alive = False
+        if not alive:
+            return
+    try:
+        site = _press_site(page.url)
+    except Exception:
+        site = ""
+    request._press = (cleared, site)
+
+
+def _press_did_not_hold():
+    """A challenge is back on a page the press had cleared. Nothing was pressed
+    when the widget had passed by itself, and then nothing is counted."""
+    press = getattr(request, "_press", None)
+    if press is not None:
+        request._press = (False, press[1])
+
+
+@app.after_request
+def _count_press(response):
+    press = getattr(request, "_press", None)
+    if press is None:
+        return response
+    cleared, site = press
+    with _presses_lock:
+        if cleared:
+            _presses["cleared"] += 1
+            _presses["failed_in_a_row"] = 0
+            _presses["last_cleared_at"] = int(time.time())
+            _failed_press_sites.clear()
+        else:
+            _presses["failed"] += 1
+            _presses["failed_in_a_row"] += 1
+            _presses["last_failed_at"] = int(time.time())
+            if site and len(_failed_press_sites) < PRESS_SITES_KEPT:
+                _failed_press_sites.add(site)
+    return response
+
+
+def _press_counts():
+    with _presses_lock:
+        return {**_presses, "failed_sites": len(_failed_press_sites)}
+
+
 def _same_site(requested, landed):
     """Whether a cleared challenge left the page on the host that was asked for."""
     wanted = _document_url(requested)
@@ -1226,15 +1315,22 @@ def _solve_challenge(session_id, page, requested_url=None):
     try:
         if xdotool.wait_for_challenges(timeout_s=15, display=display):
             log.info("Challenge solve on %s: title still a challenge", session_id)
+            if did_press:
+                _press_ended(page, cleared=False)
             return blocked
         _challenge_settle_pause()
         still = browsing.detect_captcha(page)
     except Exception as e:
+        # Not counted: a page nobody could look at again says nothing about Cloudflare.
         log.warning("Challenge solve on %s: re-check failed: %s", session_id, e)
         return blocked
     if still:
         log.info("Challenge solve on %s: a challenge is still on the page", session_id)
+        if did_press:
+            _press_ended(page, cleared=False)
         return blocked
+    if did_press:
+        _press_ended(page, cleared=True)
     if requested_url and not _same_site(requested_url, page.url):
         raise NavigationMismatch(requested_url, page.url)
     # scripts/bump-chrome.sh accepts a Chrome on the pressed form of this line.
@@ -1468,6 +1564,7 @@ def browse():
         if browsing.detect_captcha(page):
             if solved is not None:
                 # Pressed once already; a second press starts it over.
+                _press_did_not_hold()
                 return _captcha_response(session_id, challenge_press="still_challenged")
             solved = _solve_challenge(session_id, page)
             if solved != CHALLENGE_CLEARED:
@@ -2271,6 +2368,7 @@ def render_page():
                     pass
             if browsing.detect_captcha(page):
                 if solved is not None:
+                    _press_did_not_hold()
                     return _captcha_response(session_id, challenge_press="still_challenged")
                 solved = _solve_challenge(session_id, page)
                 if solved != CHALLENGE_CLEARED:
@@ -4000,6 +4098,7 @@ def health():
         return jsonify(data)
     # Only to a token holder: which Chrome runs here says which bugs it has.
     data["chrome_version"] = chrome.installed_version()
+    data["challenge_presses"] = _press_counts()
     if request.args.get("v") == "1":
         data["instances"] = [
             {"user": inst.user_id, "slot": inst.slot, "last_used": inst.last_used,

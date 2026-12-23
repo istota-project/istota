@@ -88,6 +88,7 @@ A `skip` is not a pass. The forge checks skip when no forge token is configured,
 |---|---|
 | `browser.api_token` | The browser API accepts the token this process holds |
 | `browser.chrome_version` | Which Chrome the browser runs, and whether it has trailed a stable release for more than seven days. The version is pinned: `istota-stack update` installs a newer pin once a release has one |
+| `browser.challenge_presses` | Whether pressing Cloudflare's checkbox still gets the browser through. It warns when the last five presses or more all failed, on at least two sites. The browser counts its own presses and starts again when its container restarts, which the watchdog does once a day. The check presses nothing and names no site |
 
 ## Developer
 
