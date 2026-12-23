@@ -821,6 +821,31 @@ def ensure_category(conn: sqlite3.Connection, slug: str) -> int:
 # -- feeds --------------------------------------------------------------------
 
 
+def given_title(title: object, *urls: str) -> str | None:
+    """The title somebody gave a feed, or None for a blank or its own address.
+
+    A stored title is never replaced by a poll, so a stand-in for one must not
+    be stored: other readers' OPML, and our own export, repeat the URL there.
+    """
+    text = str(title or "").strip()
+    addresses = {normalize_feed_url(url) for url in urls}
+    if not text or normalize_feed_url(text) in addresses:
+        return None
+    return text
+
+
+def clear_feed_title(conn: sqlite3.Connection, feed_id: int) -> None:
+    """Forget a feed's title, so the next poll stores the feed's own.
+
+    The validators go with it: a 304 carries no title.
+    """
+    conn.execute(
+        "UPDATE feeds SET title = NULL, etag = NULL, last_modified = NULL "
+        "WHERE id = ?",
+        (feed_id,),
+    )
+
+
 def upsert_feed(
     conn: sqlite3.Connection,
     *,
@@ -833,6 +858,7 @@ def upsert_feed(
 ) -> int:
     """Insert or update a feed by URL. Returns the row id.
 
+    No title, or one :func:`given_title` refuses, leaves a stored one alone.
     Doesn't touch fetch state (etag, last_modified, error_count) — those are
     owned by the poller.
     """
@@ -852,8 +878,8 @@ def upsert_feed(
         RETURNING id
         """,
         (
-            url, title, safe_http_url(site_url), source_type, category_id,
-            poll_interval_minutes,
+            url, given_title(title, url), safe_http_url(site_url), source_type,
+            category_id, poll_interval_minutes,
         ),
     )
     return int(cur.fetchone()["id"])
@@ -1049,8 +1075,9 @@ def update_feed_fetch_state(
     conn: sqlite3.Connection,
     feed_id: int,
     *,
-    etag: str | None,
-    last_modified: str | None,
+    # `UNCHANGED` from every outcome that brought no new body.
+    etag: Any,
+    last_modified: Any,
     # `str | None` because the rate-limited path writes the feed's existing
     # value straight back, which is NULL on a feed that has never been fetched
     # — nothing was fetched, so the column must not start asserting otherwise.
@@ -1070,23 +1097,34 @@ def update_feed_fetch_state(
     last_items_seen_at: Any = UNCHANGED,
     poll_claimed_until: Any = UNCHANGED,
 ) -> None:
-    """Persist the outcome of a single poll attempt."""
+    """Persist the outcome of a single poll attempt.
+
+    ``discovered_title`` only fills an empty title: a stored one may be the
+    user's (ISSUE-1415), and nothing records which. ``site_url`` has no field
+    to edit, so it follows the feed.
+    """
     sets = [
-        "etag = ?",
-        "last_modified = ?",
         "last_fetched_at = ?",
         "last_error = ?",
         "error_count = ?",
         "next_poll_at = ?",
-        "title = COALESCE(?, title)",
+        # A title equal to the URL was never given by anybody (`given_title`).
+        "title = CASE WHEN TRIM(COALESCE(title, '')) IN ('', url) "
+        "THEN COALESCE(?, title) ELSE title END",
         "site_url = COALESCE(?, site_url)",
         "last_throttled_at = ?",
     ]
     params: list[Any] = [
-        etag, last_modified, last_fetched_at, last_error,
+        last_fetched_at, last_error,
         error_count, next_poll_at, discovered_title,
         discovered_site_url, last_throttled_at,
     ]
+    if etag is not UNCHANGED:
+        sets.append("etag = ?")
+        params.append(etag)
+    if last_modified is not UNCHANGED:
+        sets.append("last_modified = ?")
+        params.append(last_modified)
     if last_items_seen_at is not UNCHANGED:
         sets.append("last_items_seen_at = ?")
         params.append(last_items_seen_at)

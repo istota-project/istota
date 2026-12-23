@@ -116,6 +116,8 @@ def _import_outline(
             # dropped in silence.
             result.feeds_skipped += 1
             return
+        # Compared with the address as the file has it, before any rewriting.
+        title = feeds_db.given_title(title, xml_url)
         source_type = detect_source_type(rewritten)
 
         existing = feeds_db.get_feed_by_url(conn, rewritten)

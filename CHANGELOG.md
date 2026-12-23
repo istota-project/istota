@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The title you give a feed stays.** The first fetch replaced it with the feed's own, also after a rename or an OPML import. The feed's own title now only fills an empty one, and emptying the field brings it back. A title that was already replaced has to be entered again.
+- **A poll interval can be set for one feed on the settings page again.** Typing one in the subscription dialog was refused with an error.
 - **The question about your own held mail reaches you without Talk.** It went only where your alerts go, so with Talk off and nothing else set the mail expired without a word. It is now mailed to your own address, and says where to sign in and answer. The notice of an expired one no longer suggests trusting your own address.
 - **Deleting a room also takes it out of search.** Its conversations stayed in every member's search index, and the room's notes in its own, so the bot could still find them. They now go with the room, and what earlier deletions left is removed once a day where it can be identified. Facts and dated memories the bot made from a room stay.
 - **A dated memory you delete or correct is forgotten by search.** Its old text stayed in the search index, and a full reindex did not remove it. The index now follows the files once a day, for your memories and a room's, and at once with `istota-skill memory_search reindex`. While the workspace mount is gone nothing is taken for deleted; before this, that emptied `USER.md` and room notes from search until it was back.
