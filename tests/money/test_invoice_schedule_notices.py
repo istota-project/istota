@@ -182,6 +182,8 @@ def test_a_tax_refusal_goes_in_the_failure_notice(mock_pdf, setup):
     assert row["title"] == "Scheduled invoice for Acme Corp was not generated"
     assert "Acme Corp: Set this entity's VAT-UE number" in row["body"]
     assert "InvoicesRefused" not in row["body"]
+    with db.get_db(ctx.db_path) as conn:
+        assert db.get_invoice_schedule_state(conn, "acme") is None
     mock_pdf.assert_not_called()
 
 
@@ -576,3 +578,158 @@ class TestAVoidedInvoiceStillCountsItsMonth:
         self._void(ctx, self._issue(ctx, "create", "beta", "-s", "dev", "-q", "1"))
 
         assert len(self._scheduled(ctx)) == 1
+
+
+class TestAnEmptyScheduleDaySettlesTheMonth:
+    """ISSUE-1419: a client with nothing to bill on its day stayed due, so work
+    logged later in the month was billed the next morning."""
+
+    @pytest.fixture(autouse=True)
+    def _day_ten(self, setup):
+        _set_day(setup[1], 10)
+
+    def _scheduled(self, ctx, today, *args, exit_code=0):
+        """The daily run on ``today``: its new invoices and its whole answer."""
+        import json
+
+        class Clock(date):
+            @classmethod
+            def today(cls):
+                return today
+
+        with patch("istota.money.core.invoicing.generate_invoice_pdf"), \
+             patch("istota.notifications.delivery.send_notification", return_value=True), \
+             patch("istota.money.cli.date", Clock), \
+             patch("istota.money.core.invoicing.date", Clock):
+            result = _run(ctx, "run-scheduled", "--skip-monarch", "--skip-fx", *args)
+        assert result.exit_code == exit_code, result.output
+        out = json.loads(result.output)
+        return out.get("invoices", []), out
+
+    def _state(self, ctx):
+        with db.get_db(ctx.db_path) as conn:
+            return db.get_invoice_schedule_state(conn, "acme")
+
+    def test_the_next_invoice_bills_everything_since(self, setup):
+        config, ctx = setup
+        assert self._scheduled(ctx, date(2026, 1, 10))[0] == []
+        _add_work(ctx, date(2026, 1, 10), "1")
+        # A second run on the day, the next mornings and the month's last day.
+        for day in (10, 11, 21, 31):
+            assert self._scheduled(ctx, date(2026, 1, day))[0] == []
+            if day == 11:
+                _add_work(ctx, date(2026, 1, 20), "2")
+        _add_work(ctx, date(2026, 2, 3), "4")
+        assert self._scheduled(ctx, date(2026, 2, 9))[0] == []
+        [invoice] = self._scheduled(ctx, date(2026, 2, 10))[0]
+        assert invoice["total"] == 7 * 150.0
+        assert self._scheduled(ctx, date(2026, 2, 11))[0] == []
+        # Nobody was told about the empty day.
+        assert not [r for r in _rows(config) if r["dedup_key"].startswith("failed:")]
+
+    def test_a_day_the_server_was_off_leaves_the_month_open(self, setup):
+        _config, ctx = setup
+        assert self._scheduled(ctx, date(2026, 1, 9))[0] == []
+        _add_work(ctx, date(2026, 1, 12))
+        assert len(self._scheduled(ctx, date(2026, 1, 13))[0]) == 1
+
+    def test_the_first_look_after_a_missed_day_settles_the_month(self, setup):
+        _config, ctx = setup
+        assert self._scheduled(ctx, date(2026, 1, 15))[0] == []
+        _add_work(ctx, date(2026, 1, 20))
+        assert self._scheduled(ctx, date(2026, 1, 21))[0] == []
+
+    @pytest.mark.parametrize("broken", [
+        "istota.money.core.invoicing.generate_invoices_for_period",
+        "istota.money.db.set_invoice_schedule_empty",
+    ])
+    def test_a_failed_run_leaves_the_month_open(self, setup, broken):
+        config, ctx = setup
+        with patch(broken, side_effect=sqlite3.OperationalError("database is locked")):
+            self._scheduled(ctx, date(2026, 1, 10), exit_code=1)
+        [row] = [r for r in _rows(config) if r["dedup_key"].startswith("failed:")]
+        assert "tries again on its next run" in row["body"]
+        _add_work(ctx, date(2026, 1, 10))
+        assert len(self._scheduled(ctx, date(2026, 1, 11))[0]) == 1
+
+    def test_a_dry_run_settles_nothing(self, setup):
+        _config, ctx = setup
+        self._scheduled(ctx, date(2026, 1, 10), "--dry-run")
+        assert self._state(ctx) is None
+
+    def test_work_whose_service_is_missing_leaves_the_month_open(self, setup):
+        _config, ctx = setup
+        _add_work(ctx, date(2026, 1, 5))
+        cfg = config_store.load_invoicing(ctx.db_path)
+        assert config_store.delete_service(ctx.db_path, "dev")
+        assert self._scheduled(ctx, date(2026, 1, 10))[0] == []
+        config_store.save_invoicing(ctx.db_path, cfg)
+        assert len(self._scheduled(ctx, date(2026, 1, 11))[0]) == 1
+
+    def test_a_voided_free_amount_line_does_not_hold_the_month_open(self, setup):
+        _config, ctx = setup
+        with patch("istota.money.core.invoicing.generate_invoice_pdf"):
+            created = _run(ctx, "invoice", "create", "acme", "--item", "Licence 100")
+        assert created.exit_code == 0, created.output
+        assert _run(ctx, "invoice", "void", "INV-000001").exit_code == 0
+        assert self._scheduled(ctx, date(2026, 2, 10))[0] == []
+        _add_work(ctx, date(2026, 2, 20))
+        assert self._scheduled(ctx, date(2026, 2, 21))[0] == []
+        assert len(self._scheduled(ctx, date(2026, 3, 10))[0]) == 1
+
+    def test_work_logged_while_the_run_looks_leaves_the_month_open(self, setup):
+        _config, ctx = setup
+
+        def generate(**kwargs):
+            _add_work(ctx, date(2026, 1, 10))
+            return []
+
+        with patch("istota.money.core.invoicing.generate_invoices_for_period",
+                   side_effect=generate):
+            self._scheduled(ctx, date(2026, 1, 10))
+        assert len(self._scheduled(ctx, date(2026, 1, 11))[0]) == 1
+
+    def test_a_later_day_set_afterwards_is_still_to_come(self, setup):
+        _config, ctx = setup
+        self._scheduled(ctx, date(2026, 1, 10))
+        _add_work(ctx, date(2026, 1, 12))
+        _set_day(ctx, 20)
+        assert self._scheduled(ctx, date(2026, 1, 13))[0] == []
+        assert len(self._scheduled(ctx, date(2026, 1, 20))[0]) == 1
+        assert self._scheduled(ctx, date(2026, 1, 21))[0] == []
+
+    def test_an_earlier_day_or_a_schedule_set_again_opens_nothing(self, setup):
+        _config, ctx = setup
+        self._scheduled(ctx, date(2026, 1, 10))
+        _add_work(ctx, date(2026, 1, 12))
+        _set_day(ctx, 5, schedule="on-demand")
+        assert self._scheduled(ctx, date(2026, 1, 13))[0] == []
+        _set_day(ctx, 5, schedule="monthly")
+        assert self._scheduled(ctx, date(2026, 1, 14))[0] == []
+        assert len(self._scheduled(ctx, date(2026, 2, 5))[0]) == 1
+
+    def test_an_invoice_by_hand_is_not_held_back(self, setup):
+        _config, ctx = setup
+        self._scheduled(ctx, date(2026, 1, 10))
+        _add_work(ctx, date(2026, 1, 12))
+        with patch("istota.money.core.invoicing.generate_invoice_pdf"):
+            result = _run(ctx, "invoice", "generate", "-c", "acme")
+        assert result.exit_code == 0, result.output
+        assert "INV-000001" in result.output
+
+    def test_reminders_follow_the_settled_month(self, setup):
+        _config, ctx = setup
+        _set_day(ctx, 10, reminder_days=25)
+        self._scheduled(ctx, date(2026, 1, 10))
+        _add_work(ctx, date(2026, 1, 12))
+
+        def reminders(day):
+            with db.get_db(ctx.db_path) as conn:
+                conn.execute("UPDATE invoice_schedule_state SET last_reminder_at = NULL")
+                return [(r.generates_on, r.entry_count) for r in reminders_due(
+                    config_store.load_invoicing(ctx.db_path), conn, ctx.data_dir, day)]
+
+        assert reminders(date(2026, 1, 16)) == [(date(2026, 2, 10), 1)]
+        # The day moved to one still to come: that one is reminded of instead.
+        _set_day(ctx, 20)
+        assert reminders(date(2026, 1, 16)) == [(date(2026, 1, 20), 1)]

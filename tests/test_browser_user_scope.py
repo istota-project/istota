@@ -1038,6 +1038,45 @@ def test_instance_discovery_responds_during_browser_activity(api, operation_fail
         assert not worker.is_alive()
 
 
+CAPTURE_RECORD = {"offset": [0, 87], "window": {"x": 0, "y": 0, "w": 1440, "h": 900}}
+
+
+@pytest.fixture
+def challenge(api, monkeypatch):
+    state = {"presses": [], "title_after_press": None, "on_page": [False],
+             "real_detect_captcha": api.browsing.detect_captcha}
+    monkeypatch.setattr(api.visual, "build_capture", lambda *a, **kw: (dict(CAPTURE_RECORD), ""))
+    monkeypatch.setattr(
+        api.visual, "staleness",
+        lambda record, *a, **kw: None if record else ("no_capture", "no screenshot on record"),
+    )
+    monkeypatch.setattr(api.visual, "page_to_screen", lambda rec, x, y: (x, y + 87))
+    front = types.SimpleNamespace(ok=True, confirmed=True, code="confirmed", detail="")
+    monkeypatch.setattr(api.visual, "bring_to_front", lambda *a, **kw: front)
+    monkeypatch.setattr(api, "_capture_foreground", lambda page: front)
+    monkeypatch.setattr(api.xdotool, "clamp_to_screen", lambda x, y, **kw: (x, y))
+    monkeypatch.setattr(api, "_settle", lambda page, ms: None)
+    monkeypatch.setattr(api, "_challenge_settle_pause", lambda: None)
+    monkeypatch.setattr(
+        api.browsing, "cloudflare_checkbox_target",
+        lambda page: ((100, 200), api.browsing.CF_TARGET_UNSOLVED),
+    )
+
+    def click(x, y, **kw):
+        state["presses"].append((x, y))
+        return True
+
+    def on_page(page):
+        answers = state["on_page"]
+        return answers.pop(0) if len(answers) > 1 else answers[0]
+
+    monkeypatch.setattr(api.browsing, "human_click_at", click)
+    monkeypatch.setattr(api.xdotool, "wait_for_challenges", lambda **kw: state["title_after_press"])
+    monkeypatch.setattr(api.browsing, "detect_captcha", on_page)
+    monkeypatch.setattr(api, "_navigate_and_wait", lambda *a, **kw: "just a moment")
+    return state
+
+
 class TestTheChallengeIsPressedAtOnce:
     """ISSUE-562: a challenge is pressed by the endpoint that met it.
 
@@ -1046,42 +1085,6 @@ class TestTheChallengeIsPressedAtOnce:
     The seams patched here are below `_solve_challenge` and below the
     `click_challenge` arm it reuses, so the press path itself runs.
     """
-
-    RECORD = {"offset": [0, 87], "window": {"x": 0, "y": 0, "w": 1440, "h": 900}}
-
-    @pytest.fixture
-    def challenge(self, api, monkeypatch):
-        state = {"presses": [], "title_after_press": None, "on_page": [False]}
-        monkeypatch.setattr(api.visual, "build_capture", lambda *a, **kw: (dict(self.RECORD), ""))
-        monkeypatch.setattr(
-            api.visual, "staleness",
-            lambda record, *a, **kw: None if record else ("no_capture", "no screenshot on record"),
-        )
-        monkeypatch.setattr(api.visual, "page_to_screen", lambda rec, x, y: (x, y + 87))
-        front = types.SimpleNamespace(ok=True, confirmed=True, code="confirmed", detail="")
-        monkeypatch.setattr(api.visual, "bring_to_front", lambda *a, **kw: front)
-        monkeypatch.setattr(api, "_capture_foreground", lambda page: front)
-        monkeypatch.setattr(api.xdotool, "clamp_to_screen", lambda x, y, **kw: (x, y))
-        monkeypatch.setattr(api, "_settle", lambda page, ms: None)
-        monkeypatch.setattr(api, "_challenge_settle_pause", lambda: None)
-        monkeypatch.setattr(
-            api.browsing, "cloudflare_checkbox_target",
-            lambda page: ((100, 200), api.browsing.CF_TARGET_UNSOLVED),
-        )
-
-        def click(x, y, **kw):
-            state["presses"].append((x, y))
-            return True
-
-        def on_page(page):
-            answers = state["on_page"]
-            return answers.pop(0) if len(answers) > 1 else answers[0]
-
-        monkeypatch.setattr(api.browsing, "human_click_at", click)
-        monkeypatch.setattr(api.xdotool, "wait_for_challenges", lambda **kw: state["title_after_press"])
-        monkeypatch.setattr(api.browsing, "detect_captcha", on_page)
-        monkeypatch.setattr(api, "_navigate_and_wait", lambda *a, **kw: "just a moment")
-        return state
 
     @pytest.mark.parametrize("path", ["/render", "/browse"])
     def test_a_title_challenge_is_pressed_and_the_page_read(self, api, challenge, path):
@@ -1154,7 +1157,7 @@ class TestTheChallengeIsPressedAtOnce:
         monkeypatch.setattr(api, "_navigate_and_wait", lambda *a, **kw: None)
         sid = post(api, "/browse", url="https://example.com/", keep_session=True).json["session_id"]
         challenge["on_page"] = [True]
-        api._sessions[sid]["capture"] = dict(self.RECORD)
+        api._sessions[sid]["capture"] = dict(CAPTURE_RECORD)
         response = post(api, "/interact", session_id=sid, actions=[{"type": "click_challenge"}])
         assert response.json["status"] == "captcha"
         assert "challenge_press" not in response.json
@@ -1179,3 +1182,123 @@ class TestTheChallengeIsPressedAtOnce:
         assert response.json["status"] == "ok"
         assert response.json["challenge_solved"] is True
         assert len(challenge["presses"]) == 1
+
+
+class TestChallengePressesAreCounted:
+    """#1420: a run of failed presses is visible without naming whose, or where."""
+
+    @pytest.fixture
+    def visit(self, api, challenge, monkeypatch):
+        def navigate(page, url, **kw):
+            page.url = url
+            return "just a moment"
+
+        monkeypatch.setattr(api, "_navigate_and_wait", navigate)
+
+        def go(url="https://one.example/", *, stays=True, path="/render", user="alice"):
+            challenge["title_after_press"] = "just a moment" if stays else None
+            return post(api, path, user, url=url).json
+
+        return go
+
+    def _presses(self, api):
+        return api.app.test_client().get("/health", environ_overrides={
+            "istota.browser_api_token_matched": True}).json["challenge_presses"]
+
+    def test_nothing_pressed_yet(self, api):
+        assert self._presses(api) == {
+            "cleared": 0, "failed": 0, "failed_in_a_row": 0, "failed_sites": 0,
+            "last_cleared_at": None, "last_failed_at": None,
+        }
+
+    def test_a_run_of_failures_and_the_clear_that_ends_it(self, api, visit):
+        for url, user, path in [("https://one.example/a", "alice", "/render"),
+                                ("https://www.one.example/b", "alice", "/browse"),
+                                ("https://two.example/", "bob", "/render")]:
+            assert visit(url, user=user, path=path)["challenge_press"] == "still_challenged"
+        seen = self._presses(api)
+        assert (seen["failed"], seen["failed_in_a_row"], seen["failed_sites"]) == (3, 3, 2)
+        assert seen["last_failed_at"] and seen["last_cleared_at"] is None
+
+        assert visit(stays=False)["challenge_solved"] is True
+        seen = self._presses(api)
+        assert (seen["cleared"], seen["failed"], seen["failed_in_a_row"], seen["failed_sites"]) == (1, 3, 0, 0)
+        assert seen["last_cleared_at"]
+        assert api._failed_press_sites == set()
+
+    def test_a_press_that_was_not_made_changes_nothing(self, api, visit, monkeypatch):
+        visit()
+        before = self._presses(api)
+        monkeypatch.setattr(api, "CHALLENGE_SOLVE_BUDGET_S", -1)
+        assert visit()["challenge_press"] == "no_time"
+        monkeypatch.setattr(api, "CHALLENGE_SOLVE_BUDGET_S", 60)
+        for target, outcome in [(api.browsing.CF_TARGET_NONE, "no_challenge"),
+                                (api.browsing.CF_TARGET_SOLVED, "widget_solved_page_blocked")]:
+            monkeypatch.setattr(api.browsing, "cloudflare_checkbox_target", lambda page, t=target: (None, t))
+            assert visit()["challenge_press"] == outcome
+        # A widget that passed by itself says nothing about whether a press works.
+        assert visit(stays=False)["challenge_solved"] is True
+        assert self._presses(api) == before
+
+    def test_a_recent_press_left_alone_is_not_a_second_failure(self, api, visit):
+        sid = visit()["session_id"]
+        assert post(api, "/render", session_id=sid, url="https://one.example/").json["challenge_press"] == "recently_pressed"
+        assert self._presses(api)["failed"] == 1
+
+    def test_a_clear_that_did_not_hold_is_a_failure(self, api, visit, challenge):
+        """Clear by title, then a widget on the page: the answer is still_challenged."""
+        challenge["on_page"] = [False, True]
+        assert visit(stays=False)["challenge_press"] == "still_challenged"
+        seen = self._presses(api)
+        assert (seen["cleared"], seen["failed"], seen["failed_sites"]) == (0, 1, 1)
+
+    def test_a_clear_counts_when_the_page_behind_it_is_refused(self, api, visit, monkeypatch):
+        visit()
+        monkeypatch.setattr(api, "_same_site", lambda *a: False)
+        assert visit(stays=False)["error"] == "navigation_mismatch"
+        assert self._presses(api)["failed_in_a_row"] == 0
+
+    @pytest.mark.parametrize("state", ["closed", "crashed", "error page"])
+    def test_a_page_that_died_after_the_press_is_no_evidence(self, api, visit, challenge, monkeypatch, state):
+        """The real `detect_captcha` reads a dead page as "no challenge", so its
+        word alone would let a crash end a run of failures."""
+        visit()
+        before = self._presses(api)
+        monkeypatch.setattr(api.browsing, "detect_captcha", challenge["real_detect_captcha"])
+        page = api.pool.instance_for("alice").pw_context.new_page()
+
+        def die(**kw):
+            if state == "error page":
+                page.url = "chrome-error://chromewebdata/"
+                return
+            page.is_closed.return_value = state == "closed"
+            page.inner_text.side_effect = RuntimeError("Target crashed")
+
+        monkeypatch.setattr(api.xdotool, "wait_for_challenges", die)
+        post(api, "/render", url="https://two.example/")
+        assert self._presses(api) == before
+
+    def test_the_sites_kept_are_bounded_and_named_nowhere(self, api, visit, caplog):
+        caplog.set_level("DEBUG")
+        for n in range(api.PRESS_SITES_KEPT + 3):
+            visit(f"https://site{n}.example/")
+        assert len(api._failed_press_sites) == api.PRESS_SITES_KEPT
+        full = api.app.test_client().get("/health", environ_overrides={
+            "istota.browser_api_token_matched": True})
+        assert full.json["challenge_presses"]["failed_sites"] == api.PRESS_SITES_KEPT
+        assert "site1.example" not in full.text
+        assert "site1.example" not in caplog.text
+
+    def test_a_peer_without_the_token_is_told_nothing(self, api, visit):
+        visit()
+        assert "challenge_presses" not in api.app.test_client().get("/health").json
+
+    @pytest.mark.parametrize("url,site", [
+        ("https://www.example.com/a", "example.com"), ("https://login.example.com/", "example.com"),
+        ("https://example.com:8443/", "example.com"), ("http://192.0.2.7/", "192.0.2.7"),
+        ("http://[2001:db8::1]/", "2001:db8::1"), ("https://one.co.uk/", "co.uk"),
+        ("about:blank", ""), ("http://[bad", ""), (None, ""),
+    ])
+    def test_what_counts_as_one_site(self, api, url, site):
+        """Two hosts of one site are one; a shared suffix merges, which only undercounts."""
+        assert api._press_site(url) == site

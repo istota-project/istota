@@ -71,6 +71,9 @@ NEW_COLUMNS = {
     "import_accounts": {
         "currency": ("TEXT", 1, "''"),
     },
+    "invoice_schedule_state": {
+        "last_empty_on": ("TEXT", 0, None),
+    },
 }
 
 # What an existing row reads in each new column after the upgrade.
@@ -85,12 +88,14 @@ STORED_DEFAULTS = {
     },
     "invoicing_services": {name: "" for name in NEW_COLUMNS["invoicing_services"]},
     "import_accounts": {"currency": ""},
+    "invoice_schedule_state": {"last_empty_on": None},
 }
 
 SEEDED_TABLES = (
     "kv_store", "money_import_batches", "money_transactions", "money_bookings", "work_entries",
     "invoices", "invoice_lines", "invoicing_settings", "invoicing_companies",
     "invoicing_clients", "invoicing_services", "import_accounts", "import_account_ledgers",
+    "invoice_schedule_state",
 )
 
 _NOW = "2026-04-01T09:00:00+00:00"
@@ -196,6 +201,10 @@ def _seed(conn: sqlite3.Connection) -> None:
         " ('INV-000042', 'w1', 1, '{\"amount\": 480.0}'),"
         " ('INV-000042', 'w2', 1, '{\"amount\": 300.0}'),"
         " ('INV-000043', 'w3', 1, NULL)"
+    )
+    conn.execute(
+        "INSERT INTO invoice_schedule_state (client_key, last_reminder_at, last_generation_at)"
+        " VALUES ('client-a', '2026-03-02 08:00:00', '2026-03-05 08:00:00')"
     )
 
 
