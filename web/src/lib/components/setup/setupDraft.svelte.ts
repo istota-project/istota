@@ -24,6 +24,7 @@ import {
   type SetupModelInfo,
   type SetupSenderCheck,
 } from '$lib/api';
+import { formatUsdPrice } from '$lib/format';
 
 export const SETUP_STEPS = [
   { id: 'welcome', title: 'Welcome' },
@@ -127,17 +128,10 @@ export function listedModel(list: SetupModelInfo[], id: string): SetupModelInfo 
   return list.find((m) => m.id === id);
 }
 
-const PRICE = new Intl.NumberFormat('en-US', {
-  style: 'currency',
-  currency: 'USD',
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 3,
-});
-
 /** `$0.019 in, $0.13 out per million tokens`, or `''` with no price stated. */
 export function modelPrice(model: SetupModelInfo | undefined): string {
   if (!model || model.input_price === null || model.output_price === null) return '';
-  return `${PRICE.format(model.input_price)} in, ${PRICE.format(model.output_price)} out per million tokens`;
+  return `${formatUsdPrice(model.input_price)} in, ${formatUsdPrice(model.output_price)} out per million tokens`;
 }
 
 /**

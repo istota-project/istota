@@ -28,7 +28,7 @@ A point is imported only where your phone recorded nothing nearby at that time. 
 - Only running, trail running, walking and hiking are imported. Cycling is not.
 - A track makes no visits to places, and is never used when you [share your location](share-your-location.md).
 - **An old track may go away again soon.** The cleanup of old points looks at the date of the activity. With the usual year, a run from 11 months ago stays one month.
-- A track that is imported cannot be deleted by you. It goes with that cleanup. Disconnecting Garmin removes none.
+- Disconnecting Garmin removes no track. To delete one, delete that time under "Location history" in Location settings. It takes the points of your phone from the same time with it, and a later import does not bring the track back.
 
 ## Check that it worked
 

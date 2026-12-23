@@ -38,7 +38,7 @@ Two things cannot be taken back. What was said in a room stays there. And an app
 
 The larger question is not the room. It is the year of points on the server. They can be read there by the person who runs it, and if you ask the bot about them, the answer passes through the provider of the model. The pages also ask an outside service for the address of a stop that you have not named.
 
-That is the trade. You can make it smaller: name your places, choose the profile Places, or remove the tracker when you no longer use what it gives you.
+That is the trade. You can make it smaller: name your places, choose the profile Places, delete the days you do not want kept, or remove the tracker when you no longer use what it gives you.
 
 ## Related
 

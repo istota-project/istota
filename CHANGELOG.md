@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **You can delete your location history.** Location settings has a new card that says what is stored and deletes the last hour, 24 hours, 7 days, everything, or dates you choose. Visits in that time go too and saved places stay, and neither a late phone nor a Garmin import fills the time again. Backups keep the old points until they are replaced.
+
 - **Transfers can show on the Transactions page.** With no account selected, the page listed only income and expenses, so a transfer or card payment was missing with nothing to say so. Turn on "Show transfers in Transactions" on a ledger's settings page to list each one as a single row. While it is off, an empty list says transfers are hidden and links to the setting.
 
 - **Assignments and jobs without a room can use a stored credential.** They got none, whatever access you had given. Each can now ask for one by name, and you approve it, or add one yourself, under Credentials on its page. The approval is for that assignment or job alone, and ends with the assignment, with a change to the job's text, or with the credential.
