@@ -26,7 +26,12 @@ source istota/.venv/bin/activate
 istota --version
 ```
 
-The last command prints `istota` and a version number. From here on, stay in this terminal and in the folder `plugin-lesson`.
+The last command prints `istota` and a version number. From here on, stay in this terminal and in the folder `plugin-lesson`. If you ever lose the terminal, open another one and run these lines before you go on:
+
+```bash
+cd ~/plugin-lesson
+source istota/.venv/bin/activate
+```
 
 ## Write the package
 
@@ -199,13 +204,7 @@ istota init
 
 The answer begins with "Database initialized at" and names our folder.
 
-If you ever lose this terminal, open another one and run these lines before you go on:
-
-```bash
-cd ~/plugin-lesson
-source istota/.venv/bin/activate
-export ISTOTA_CONFIG_PATH="$PWD/istota/config/config.toml"
-```
+A new terminal now needs the `export` line of this block too, after the two lines from the beginning.
 
 ## Ask Istota what it sees
 
@@ -219,7 +218,7 @@ If it says `none installed`, or a line begins with `FAIL`, compare `pyproject.to
 
 ## Ask Istota to use it
 
-**There is no sandbox here.** On a server, the commands that the model starts are shut in. In this checkout they run with your own rights and can reach [every file that you can](../explanation/security.md), on a Mac and on Linux alike. So ask only what this page asks.
+**There is no sandbox here.** On a server, the commands that the model starts are shut in. In this checkout they run with your own rights, on a Mac and on Linux alike. They can reach every file that you can, the network, and [the key that you give in the next step](../explanation/security.md#what-istota-relies-on). So ask only what this page asks, and use a key made for this lesson, with a small limit on what it may spend.
 
 1. Give this terminal your key. Run the line, paste the key and press Enter. Nothing appears while you paste:
 
@@ -244,7 +243,7 @@ Many lines appear. Those with `INFO` and `WARNING` are Istota's log, and we can 
 
 Then comes the answer. It says 24 words and 12 seconds. The 12 is our own: that we read two words in a second is written only in our program.
 
-If there is an `error:` instead, it says what OpenRouter answered. With `HTTP 401` the key is wrong. Type `/exit` and begin again with the first step. If the JSON of our program is nowhere, send this:
+If there is an `error:` instead, look at what follows it. `HTTP 401` means that the key is wrong, and `Illegal header value` that nothing was pasted. For both, type `/exit` and begin again with the first step. Do the same if you lose the terminal from here on. If the JSON of our program is nowhere, send this:
 
 > Run istota-skill wordcount count on poem.txt and tell me the two numbers it prints.
 
@@ -260,12 +259,12 @@ Type `/exit` to leave the conversation.
 
 ## What you have now
 
-You have a skill of your own: a text that the model reads, and a program that gives the same answer each time. Any program that takes arguments and prints JSON can become a skill in this way.
+You have a skill of your own: a text that the model reads, and a program that gives the same answer each time. Any Python program that takes arguments, prints JSON and needs no library that Istota lacks can become a skill in this way.
 
 To undo what we did:
 
 - **The folder:** close this terminal, open a new one and run `rm -rf ~/plugin-lesson`. The checkout, the settings, the conversation and the plugin are all in that folder. To keep the plugin, first move `wordcount-plugin` somewhere else. uv keeps the libraries and the Python that it downloaded, for the next time that something needs them.
-- **The key:** it was only in the terminal that you closed. If you made it for this lesson, delete it at OpenRouter.
+- **The key:** delete it at OpenRouter. We wrote it into no file, but the commands of the model could read it.
 
 From here:
 

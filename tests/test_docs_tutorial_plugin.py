@@ -147,7 +147,7 @@ def test_the_change_at_the_end_gives_the_number_on_the_page(reader):
     assert source.count(f"{name} = {old}\n") == 1
     program.write_text(source.replace(f"{name} = {old}\n", f"{name} = {new}\n"), encoding="utf-8")
     seconds = json.loads(run_line(reader, count_line()).stdout)["seconds"]
-    assert f"the answer says {seconds} seconds" in lesson()
+    assert f"there is a {seconds} behind `seconds` in the JSON, and the answer says {seconds} seconds" in lesson()
 
 
 def test_the_settings_on_the_page_are_ones_the_config_reads(tmp_path, monkeypatch, caplog):
@@ -158,7 +158,8 @@ def test_the_settings_on_the_page_are_ones_the_config_reads(tmp_path, monkeypatc
     subprocess.run(["bash", "-c", written], cwd=tmp_path, check=True)
     with caplog.at_level(logging.WARNING):
         config = load_config(tmp_path / "istota" / "config" / "config.toml")
-    assert [r.message for r in caplog.records if "unknown" in r.message.lower()] == []
+    assert [r.message for r in caplog.records if "unrecognised" in r.message] == []
+    assert config.security.skill_proxy_enabled is False
     inside = (config.db_path, config.module_data_dir, config.temp_dir, config.workspace_path, config.skills_dir)
     assert all(Path(path).is_relative_to(tmp_path) for path in inside), inside
     assert (config.skills_dir.parent / "persona.md").relative_to(tmp_path / "istota") == Path("config/persona.md")
@@ -169,6 +170,15 @@ def test_the_settings_on_the_page_are_ones_the_config_reads(tmp_path, monkeypatc
     assert (config.brain.kind, config.brain.native.model) == ("native", defaults[provider])
     assert f"read -rs {provider_key_variable(provider)}\n" in bash("read -rs")
     assert f"export {provider_key_variable(provider)}\n" in bash("istota repl")
+
+
+def test_the_conversation_looks_as_the_lesson_says():
+    session = (ROOT / "src/istota/repl/session.py").read_text(encoding="utf-8")
+    terminal = (ROOT / "src/istota/repl/terminal.py").read_text(encoding="utf-8")
+    assert "It says `user=alice` and waits behind a `»`" in lesson()
+    assert 'user={user_id}' in session and 'input_fn("» ")' in session
+    assert "with `▸` stands for" in lesson() and "▸ {desc}" in terminal
+    assert "type `/exit`" in lesson() and "/exit, /quit" in session
 
 
 def test_the_commands_of_the_lesson_exist():
