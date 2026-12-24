@@ -2166,7 +2166,7 @@ stack_up() {
         [ "$vpn" = 1 ] || return "$status"
         # Compose stops at the first container that does not start, and the VPN's
         # must not cost the rest of the stack.
-        log "WARNING: the stack did not start with the VPN; starting it without. Reads of [vpn]'s hosts fail until \`istota-stack up\` starts it."
+        log "WARNING: the stack did not start with the VPN; starting it without. Reads meant for the VPN fail, until \`istota-stack vpn watch\` suspends it and they do what when_down says; \`istota-stack up\` tries it again."
         for arg in "${up_args[@]}"; do [ "$arg" = vpn ] || without_vpn+=("$arg"); done
         active="$(WITH_VPN=0 compose config --services)"
         WITH_VPN=0 compose "${without_vpn[@]}" || return $?
