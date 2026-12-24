@@ -1708,7 +1708,7 @@ refuse_older_checkout_on_pinned_browser_network() {
 # `down` nor `--remove-orphans` stops its container. One-off containers (setup,
 # apply) are left alone.
 stack_up() {
-    local active id service tag missing vpn=0 up_args=(up -d --remove-orphans)
+    local active id service tag missing arg status vpn=0 without_vpn=() up_args=(up -d --remove-orphans)
     if egress_held && ! egress_hold_table_present; then
         die "the stack is held (${EGRESS_HOLD_FILE}), but ${HELD_WITHOUT_TABLE}"
     fi
@@ -1743,7 +1743,16 @@ stack_up() {
         fi
     fi
     # Explicit: a caller on the left of `||` runs this with set -e off.
-    WITH_VPN="$vpn" compose "${up_args[@]}" || return $?
+    WITH_VPN="$vpn" compose "${up_args[@]}" || {
+        status=$?
+        [ "$vpn" = 1 ] || return "$status"
+        # Compose stops at the first container that does not start, and the VPN's
+        # must not cost the rest of the stack.
+        log "WARNING: the stack did not start with the VPN; starting it without. Reads of [vpn]'s hosts fail until \`istota-stack up\` starts it."
+        for arg in "${up_args[@]}"; do [ "$arg" = vpn ] || without_vpn+=("$arg"); done
+        active="$(WITH_VPN=0 compose config --services)"
+        WITH_VPN=0 compose "${without_vpn[@]}" || return $?
+    }
     docker ps -a --filter "label=com.docker.compose.project=${PROJECT}" --filter label=com.docker.compose.oneoff=False \
             --format '{{.ID}} {{.Label "com.docker.compose.service"}}' | while read -r id service; do
         [ -n "$id" ] || continue

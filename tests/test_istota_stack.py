@@ -4100,6 +4100,26 @@ class TestTheVpnOverlay:
         assert env["ISTOTA_VPN_ADDR"] == "172.29.0.3"
         assert not any(" pull " in c for c in vpn.fx.docker_calls())
 
+    def test_a_vpn_container_that_cannot_start_does_not_cost_the_stack(self, vpn):
+        stub = Path(vpn.fx.env["PATH"].split(":")[0]) / "docker"
+        stub.write_text(stub.read_text().replace(
+            '  *" compose "*" up -d "*) ',
+            '  *"docker-compose.vpn.yml"*" up -d "*) echo "Address already in use" >&2; exit 1 ;;\n'
+            '  *" compose "*" up -d "*) ', 1,
+        ))
+        result = vpn.fx.run("up")
+        assert result.returncode == 0, result.stderr
+        assert "did not start with the VPN" in result.stdout + result.stderr
+        ups = [call for call in vpn.fx.docker_calls() if " up -d " in f"{call} "]
+        assert [vpn.OVERLAY in call for call in ups] == [True, False]
+
+    def test_a_stack_that_cannot_start_at_all_still_fails(self, vpn):
+        stub = Path(vpn.fx.env["PATH"].split(":")[0]) / "docker"
+        stub.write_text(stub.read_text().replace(
+            '  *" compose "*" up -d "*) ', '  *" compose "*" up -d "*) exit 7 ;;\n  *" never "*) ', 1,
+        ))
+        assert vpn.fx.run("up").returncode == 7
+
     @pytest.mark.parametrize("config", ["", "[vpn]\nenabled = false\n", '[vpn]\nenabled = "true"\n'])
     def test_off_adds_nothing_and_says_nothing(self, vpn, config):
         vpn.config(config + 'hosts = ["example.com"]\n' if config else "")
