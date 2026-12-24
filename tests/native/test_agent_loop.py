@@ -29,6 +29,7 @@ from istota.llm.types import (
     UserMessage,
 )
 from istota.llm.provider import TextDelta
+from istota.session.tools import ToolEnv, make_bash_tool
 
 from ._mock_provider import MockProvider
 
@@ -639,6 +640,20 @@ class TestHooks:
         tr = [m for m in out if isinstance(m, ToolResultMessage)]
         assert len(tr) == 1
         assert tr[0].is_error is True
+
+    async def test_a_bash_call_without_a_description_still_runs(self, tmp_path):
+        tool = make_bash_tool(ToolEnv(cwd=tmp_path))
+        assert next(p for p in tool.schema.parameters if p.name == "description").required
+        provider = MockProvider([_tool_turn("Bash", {"command": "echo ran"}), _text_turn("ok")])
+        out = await run_agent_loop(
+            [UserMessage(content=[TextContent(text="go")])],
+            _ctx(tools=[tool]),
+            _config(provider),
+            _Sink(),
+        )
+        (tr,) = [m for m in out if isinstance(m, ToolResultMessage)]
+        assert tr.is_error is False
+        assert "ran" in tr.content[0].text
 
     async def test_a_null_for_an_optional_argument_never_reaches_the_tool(self):
         # A strict schema makes every optional key nullable, so a strict model

@@ -79,7 +79,7 @@ from istota.sandbox.peer_process import report_child_reaped
 from istota.sandbox.process_group import kill_group_if_live
 from istota.sandbox.shell_exec import on_daemon_path
 
-from .bash import BASH_SCHEMA
+from .bash import BASH_SCHEMA, prepare_bash_arguments
 from .bash_jobs import BASH_OUTPUT_SCHEMA, KILL_SHELL_SCHEMA
 from .files import (
     EDIT_SCHEMA,
@@ -110,9 +110,12 @@ _PROXIED: tuple[tuple[ToolSchema, str], ...] = (
 #: The names the tool server can run, which a ``hello`` may narrow with ``tools``.
 SANDBOXED_TOOL_NAMES: tuple[str, ...] = tuple(schema.name for schema, _ in _PROXIED)
 
-# Only Edit has one, and it is the *same object* the real tool passes, not a
-# second coercion shim. See `files.prepare_edit_arguments`.
-_PREPARE: dict[str, Callable[[dict], dict]] = {"Edit": prepare_edit_arguments}
+# Each is the *same object* the real tool passes, not a second coercion shim.
+# See `files.prepare_edit_arguments`.
+_PREPARE: dict[str, Callable[[dict], dict]] = {
+    "Edit": prepare_edit_arguments,
+    "Bash": prepare_bash_arguments,
+}
 
 # The failure text a signal-killed server produces must keep this prefix:
 # `scheduler._is_shutdown_collateral` is `_shutdown_requested and

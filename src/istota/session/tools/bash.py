@@ -22,6 +22,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from istota.agent.coercion import coerce_arguments
 from istota.agent.tools import AgentTool, ToolResult
 from istota.llm.types import TextContent, ToolParameter, ToolSchema
 from istota.sandbox.process_group import kill_group_if_live
@@ -82,7 +83,7 @@ BASH_SCHEMA = ToolSchema(
     ),
     parameters=[
         ToolParameter(name="command", type="string", description="The command to run."),
-        ToolParameter(name="description", type="string", description="5-10 word description.", required=False),
+        ToolParameter(name="description", type="string", description="5-10 word description."),
         ToolParameter(name="timeout", type="integer", description="Timeout in milliseconds.", required=False),
         ToolParameter(
             name="exclude_from_context",
@@ -102,6 +103,18 @@ BASH_SCHEMA = ToolSchema(
         ),
     ],
 )
+
+
+def prepare_bash_arguments(args: dict) -> dict:
+    """Coerce arg types, then fill a missing ``description`` with an empty one.
+
+    The schema lists it as required so the model writes one, but it is only a
+    progress label, and the required-key check would refuse the whole call.
+    """
+    out = coerce_arguments(args, BASH_SCHEMA)
+    if out.get("description") is None:
+        out["description"] = ""
+    return out
 
 
 async def spawn_shell(env: ToolEnv, command: str, *, stdin=None):
@@ -278,7 +291,12 @@ def make_bash_tool(env: ToolEnv, jobs=None) -> AgentTool:
             return ToolResult(content=[TextContent(text=stub)])
         return ToolResult(content=[TextContent(text=text)])
 
-    return AgentTool(schema=schema, execute=_execute, execution_mode="sequential")
+    return AgentTool(
+        schema=schema,
+        execute=_execute,
+        execution_mode="sequential",
+        prepare_arguments=prepare_bash_arguments,
+    )
 
 
 class _SpillWriter:
