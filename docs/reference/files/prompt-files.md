@@ -8,14 +8,14 @@ The files that give the bot its character and standing rules. All but `PERSONA.m
 
 | File | Holds | Switched with |
 |---|---|---|
-| `emissaries.md` | Principles that come before everything else | [`emissaries_enabled`](../configuration/core.md#top-level-settings) |
+| `emissaries.md` | What the bot is for and what it owes people. Comes before everything else | [`emissaries_enabled`](../configuration/core.md#top-level-settings) |
 | `worldview.md` | The positions the bot judges from | [`worldview_enabled`](../configuration/core.md#top-level-settings) |
-| `persona.md` | The shipped persona, used until there is a `PERSONA.md` | |
+| `persona.md` | The shipped persona, which is character and manner, used until there is a `PERSONA.md` | |
 | `PERSONA.md`, at the top of the [workspace](workspace.md) | The operator's persona, for every user and room | |
 | `guidelines/<source>.md` | How to write for one channel | |
 | `system-prompt.md` | A shorter system prompt | [`custom_system_prompt`](../configuration/models-and-brain.md#brain), off by default |
 
-The emissaries, the worldview and the persona are read in this order, and the earlier one wins where they conflict. They are left out of briefings, and of any task with a skill that has `exclude_persona: true`.
+The emissaries, the worldview and the persona are read in this order, and the earlier one wins where they conflict. They are left out of briefings, and of any task with a skill that has `exclude_persona: true`. How the bot writes is in none of them: that is the [`writing` skill](../skills.md), which gives way to all three and to the user's preferences.
 
 No task can open these files. The bot gets their text.
 

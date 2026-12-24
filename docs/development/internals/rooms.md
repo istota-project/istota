@@ -127,7 +127,7 @@ The audience does not change what a member's own turn may reach. It decides what
 
 ## What a task may reach
 
-`rooms.scopes.withheld_for_task` is the one derivation of what a task may not reach, read from the task's own row. A **scope** is a skill whose manifest says `shared_room: private` (the default for every skill), plus two synthetic scopes: `files` (the user's workspace and per-resource mounts) and `memory` (`USER.md`, dated and recalled memories, playbooks, knowledge facts, per-skill overlays). A skill marked `shared_room: safe` is never withheld; today that is `room`, `untrusted_input` and `sensitive_actions`.
+`rooms.scopes.withheld_for_task` is the one derivation of what a task may not reach, read from the task's own row. A **scope** is a skill whose manifest says `shared_room: private` (the default for every skill), plus two synthetic scopes: `files` (the user's workspace and per-resource mounts) and `memory` (`USER.md`, dated and recalled memories, playbooks, knowledge facts, per-skill overlays). A skill marked `shared_room: safe` is never withheld; today that is `editing`, `room`, `sensitive_actions`, `untrusted_input` and `writing`.
 
 | Task | Withheld |
 |---|---|

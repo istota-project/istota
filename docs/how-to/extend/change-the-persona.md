@@ -29,7 +29,7 @@ If you never edited the file, there is nothing to do: it is updated.
 
 If you did, yours is kept. The new text appears beside it as `PERSONA.md.shipped`, and `istota doctor` warns under `config.operator_persona`.
 
-1. Compare the two, and take over what you want.
+1. Compare the two, and take over what you want. If your copy still has a section on writing style, you can delete it: those rules are now in the `writing` skill, which every task loads, and a copy in the persona puts them in the prompt twice. Keep the lines that you changed, because the persona wins over the skill.
 2. Delete `PERSONA.md.shipped`. The warning ends.
 
 ## Go back to the shipped persona

@@ -12,7 +12,7 @@ The instructions are plain text, and the bot reads them as you would. They say w
 
 The program is there because the bot works in a sandbox. It has no database and no password there. When it wants your appointments, it calls the calendar program, which runs outside, has your access, and returns only the answer. The bot can use the calendar without ever holding the key to it. [About security](security.md) has more on that.
 
-Some skills have no program. `writing` is only advice.
+Some skills have no program. `writing`, which is always there, is only advice on how the bot should write. `editing` is advice too, and is loaded when the bot changes a text that somebody else wrote.
 
 ## Why the bot does not read them all
 

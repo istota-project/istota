@@ -137,7 +137,7 @@ A verb refusal logs nothing, since no grant could allow a verb.
 
 ## Public jobs
 
-A public job is the research posture applied to one job, approved or allowed by the setting. It keeps its user identity, its room and its delivery target. It has `browse`, `skills`, `untrusted_input` and `sensitive_actions`, and loses everything else. `sensitive_actions` is there because a public job can still ask for approval and wait for it in its room; research has no room and does without it.
+A public job is the research posture applied to one job, approved or allowed by the setting. It keeps its user identity, its room and its delivery target. It has `browse`, `skills`, `untrusted_input`, `writing` and `sensitive_actions`, and loses everything else. `sensitive_actions` is there because a public job can still ask for approval and wait for it in its room; research has no room and does without it.
 
 - It has no memory, no files, no vault and no conversation context, and its prompt names none of the user's email addresses. Its prompt keeps the user id and the user's timezone.
 - It has no notes of its own in its room. `Channels/<token>` is not bound and `CHANNEL.md` is not loaded, because in a private room that file is the user's notes.
