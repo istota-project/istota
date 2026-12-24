@@ -2,6 +2,7 @@
   import { base } from '$app/paths';
   import type { AdminVpnConnection } from '$lib/api';
   import { Alert, Button, EmptyState, Timestamp } from '@minot/ui';
+  import { VPN_PROVIDERS, vpnExit } from '$lib/vpn';
   import { Waypoints } from '@lucide/svelte';
   import CheckResult from './CheckResult.svelte';
   import ConnectionCard from './ConnectionCard.svelte';
@@ -19,18 +20,6 @@
 
   /** The card shows status; `[vpn]` is edited in Configuration. */
   const configureHref = `${base}/admin/config?section=vpn`;
-
-  const PROVIDERS: Record<string, string> = {
-    airvpn: 'AirVPN',
-    fastestvpn: 'FastestVPN',
-    ivpn: 'IVPN',
-    mullvad: 'Mullvad',
-    nordvpn: 'NordVPN',
-    protonvpn: 'Proton VPN',
-    surfshark: 'Surfshark',
-    windscribe: 'Windscribe',
-    custom: 'Another WireGuard server',
-  };
 
   const BADGE = {
     disabled: { variant: 'neutral', label: 'Off' },
@@ -51,15 +40,9 @@
     return check.status;
   });
 
-  let provider = $derived(PROVIDERS[connection.provider] ?? (connection.provider || 'Not set'));
+  let provider = $derived(VPN_PROVIDERS[connection.provider] ?? (connection.provider || 'Not set'));
 
-  // `relays` wins over the wider settings, and another server is its own exit.
-  let leavesFrom = $derived.by(() => {
-    if (connection.provider === 'custom') return connection.endpoint || 'Not set';
-    if (connection.relays.length > 0) return connection.relays.join(' or ');
-    const places = [connection.cities, connection.countries].filter((names) => names.length > 0);
-    return places.map((names) => names.join(' or ')).join(', ') || 'Any country';
-  });
+  let leavesFrom = $derived(vpnExit(connection));
 
   let missingKeys = $derived(connection.missing_keys.map((key) => `${key} key`).join(' and the '));
 
