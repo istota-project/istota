@@ -340,6 +340,22 @@ describe('a room switch', () => {
   });
 });
 
+describe('rows that grow twice in a row', () => {
+  it('follows the second growth when the first pin reports its scroll after it', async () => {
+    const list = await openRoomOne();
+    measure(list, 2400);
+    resize();
+    expect(list.scrollTop).toBe(2400);
+
+    // Two approval cards landing one after the other: by the time the scroll
+    // event of the first pin is read, the second has made the rows taller.
+    measure(list, 2800);
+    await fireEvent.scroll(list);
+    resize();
+    expect(list.scrollTop).toBe(2800);
+  });
+});
+
 describe('an older page', () => {
   it('restores the anchor only when it prepended into this transcript', async () => {
     const list = await openRoomOne();

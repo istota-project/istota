@@ -852,8 +852,14 @@
   // the bottom-pin effect re-run on scroll.
   let showJumpToLatest = $state(false);
 
+  // The offset the last pin left behind.
+  let pinnedTop = -1;
+
   function sampleAtBottom() {
     if (!listEl) return;
+    // The scroll event of a pin can arrive after the rows have grown again. The
+    // offset has not moved since, so nobody scrolled away from the bottom.
+    if (atBottom && listEl.scrollTop === pinnedTop) return;
     atBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight <= BOTTOM_THRESHOLD;
     showJumpToLatest = !atBottom;
   }
@@ -892,6 +898,7 @@
     // settle's last frame pins to the final height anyway.
     if (!repaint && settling) return;
     listEl.scrollTop = listEl.scrollHeight;
+    pinnedTop = listEl.scrollTop;
     if (!repaint || typeof requestAnimationFrame === 'undefined') return;
     // Until the last frame lands, a scroll event reports an offset the pin is
     // about to overwrite, so `onScroll` neither samples nor pages on it.
@@ -909,7 +916,10 @@
       if (maxTop <= 1) return settle(); // nothing to scroll, so nothing was jumped
       listEl.scrollTop = maxTop - 1;
       requestAnimationFrame(() => {
-        if (listEl && current()) listEl.scrollTop = listEl.scrollHeight;
+        if (listEl && current()) {
+          listEl.scrollTop = listEl.scrollHeight;
+          pinnedTop = listEl.scrollTop;
+        }
         settle();
       });
     });
