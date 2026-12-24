@@ -574,6 +574,11 @@ function createSession(): ChatSession {
   // The newest load of each room the server has answered, on screen or not, so
   // a late older answer does not go over a newer one in the cache.
   const answeredLoads = new Map<number, number>();
+  // The loads the server has not answered yet.
+  const loadsOut = new Set<{ load: number; roomId: number }>();
+  // A saved copy on screen that a refusal has to take down again, whichever of
+  // the room's loads is the one refused. `landed` is `landedLoad` at the paint.
+  let savedPaint: { roomId: number; landed: number; undo: () => void } | null = null;
   // The newest load, settled whichever way it went.
   let latestLoad: Promise<unknown> = Promise.resolve();
 
@@ -1849,6 +1854,7 @@ function createSession(): ChatSession {
   // paging state would say the conversation begins at the first of them.
   function stopActive({ keepPaging = false } = {}) {
     loadRefused.set(false);
+    if (!keepPaging) savedPaint = null; // else the rows stay up
     // Every way out of an aggregate pane comes through here (selectView,
     // selectRoom, teardown), so this is where the pane's seen ids go out.
     leaveSeenPane();
@@ -3552,6 +3558,17 @@ function createSession(): ChatSession {
       stashStrandedSends();
       paintRoomRows(rows, get(messages), roomToken);
       painted = true;
+      savedPaint = {
+        roomId,
+        landed: landedLoad,
+        undo: () => {
+          // The cached paint took the held rows onto the screen.
+          stashStrandedSends();
+          messages.set(before);
+          offlineTranscript.set(false);
+          loaded.set(wasLoaded);
+        },
+      };
       // No cursor: the stored one belongs to the page the rows were cut from,
       // so paging from it would skip what the cut dropped.
       oldestCursor = null;
@@ -3583,10 +3600,14 @@ function createSession(): ChatSession {
     }
 
     let hist: ChatHistory;
+    const out = { load, roomId };
+    loadsOut.add(out);
     try {
       hist = await fetching;
+      loadsOut.delete(out);
       answered = true;
     } catch (e) {
+      loadsOut.delete(out);
       if (tooLate()) return false;
       // Only a gap is tolerated here, and the connectivity store is what says
       // so — `apiFetch` has already reported this very request to it, so by
@@ -3602,17 +3623,15 @@ function createSession(): ChatSession {
         // whole of the difference — left up, it would be a 50-row tail with
         // paging disabled and no sign that anything had failed, which reads
         // as a complete conversation rather than as a broken load.
-        if (painted && !overtaken()) {
-          // The cached paint took the held rows onto the screen.
-          stashStrandedSends();
-          messages.set(before);
-          offlineTranscript.set(false);
-          loaded.set(wasLoaded);
+        // Not while a newer load of the room is still out: it decides.
+        if (![...loadsOut].some((o) => o.roomId === roomId && o.load > load)) {
+          if (savedPaint?.roomId === roomId && savedPaint.landed === landedLoad) savedPaint.undo();
+          savedPaint = null;
+          if (!quiet && !get(loaded)) loadRefused.set(true);
         }
-        // Not while a newer load of the room is still out.
-        if (!quiet && load === loadSeq && !get(loaded)) loadRefused.set(true);
         throw e;
       }
+      savedPaint = null; // it stays up
       offlineTranscript.set(true);
       // `loadOlder` is a fetch, so there is no older page to be had; a
       // spinner that can never resolve is worse than an absent affordance.
@@ -3639,6 +3658,7 @@ function createSession(): ChatSession {
     if (tooLate()) return false;
     landedLoad = load;
     landedRoom = roomId;
+    savedPaint = null;
     loadRefused.set(false);
     loaded.set(true);
     offlineTranscript.set(false);
@@ -4004,7 +4024,8 @@ function createSession(): ChatSession {
     roomCursorSeeded = true;
     const pane = get(view);
     if (pane !== 'room') {
-      if (reloadPane) await loadViewPage(pane);
+      // Without a cursor from before the page, it can lack a row this one is past.
+      if (reloadPane || !sent) await loadViewPage(pane);
     } else if (id != null && landedRoom === id && !sent) {
       const newest = get(messages).reduce((n, m) => Math.max(n, m.msgId ?? 0), 0);
       if (newest < roomCursor) await loadHistory(id).catch(unseed);

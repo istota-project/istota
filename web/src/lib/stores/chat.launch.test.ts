@@ -861,3 +861,68 @@ function queued(text: string, over: Record<string, unknown> = {}) {
     ...over,
   };
 }
+
+describe('two loads of one room, both refused', () => {
+  const refusal = () => new Error('500');
+
+  async function twoLoads() {
+    const s = await openSession();
+    await s.init({ userId: 'alice', room: 't1' });
+    db.readTranscript.mockImplementation(async (_u: string, t: string) =>
+      t === 't2' ? saved(2) : null,
+    );
+    const first = deferred<ChatHistory>();
+    const second = deferred<ChatHistory>();
+    api.getRoomMessages
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    const opening = s.selectRoom(2).catch(() => {});
+    await flush();
+    expect(texts(s)).toEqual(['saved 2']);
+    return { s, first, second, opening };
+  }
+
+  it.each([['the newer first'], ['the older first']])('says so with %s', async (order) => {
+    const { s, first, second, opening } = await twoLoads();
+    const again = s.reloadRoom();
+    const [one, other] = order === 'the newer first' ? [second, first] : [first, second];
+    one.reject(refusal());
+    await flush();
+    other.reject(refusal());
+    await Promise.all([opening, again]);
+    expect(texts(s)).toEqual([]);
+    expect(get(s.loadRefused)).toBe(true);
+  });
+
+  it('leaves the rows of a newer visit alone when the older is refused', async () => {
+    const { s, first, second, opening } = await twoLoads();
+    api.getRoomMessages.mockReset();
+    api.getRoomMessages.mockImplementation((id: number) =>
+      id === 2 ? second.promise : Promise.resolve(page(id)),
+    );
+    await s.selectRoom(1);
+    const back = s.selectRoom(2).catch(() => {});
+    await flush();
+    expect(texts(s)).toEqual(['saved 2']);
+
+    first.reject(refusal());
+    await opening;
+    expect(texts(s)).toEqual(['saved 2']);
+    expect(get(s.loadRefused)).toBe(false);
+
+    conn.setOnline(false);
+    second.reject(new Error('gone'));
+    await back;
+    expect(texts(s)).toEqual(['saved 2']);
+  });
+});
+
+it('reads a view again when the cursor only came after its page', async () => {
+  save('chat.view', 'all');
+  api.getRoomEvents
+    .mockRejectedValueOnce(new Error('500'))
+    .mockResolvedValue({ events: [], cursor: 50, gap: false });
+  const s = await openSession();
+  await s.init({ userId: 'alice' });
+  expect(api.getChatMessagesView).toHaveBeenCalledTimes(2);
+});
