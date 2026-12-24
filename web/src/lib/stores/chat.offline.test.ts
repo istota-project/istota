@@ -633,7 +633,8 @@ describe('chat store — a room load that answers late', () => {
   });
 
   it.each([
-    ['room 1', { 'chat.activeRoomId': 1 }, ['cached room 1']],
+    // As this session last had it, which is newer than the stored copy below.
+    ['room 1', { 'chat.activeRoomId': 1 }, ['room 1']],
     ['the All pane', { 'chat.view': 'all' }, []],
   ])('does not keep room 2 on screen when an offline return opens %s', async (_n, saved, want) => {
     const s = await openSession();

@@ -77,23 +77,29 @@ import {
 } from '$lib/stores/sendQueue';
 import { online, noteTransport } from '$lib/stores/connectivity';
 import {
-  appendTranscriptRows,
   deleteBlob,
-  deleteTranscript,
-  keepTranscripts,
   getBlob,
   pruneOffline,
   readConfig,
   readRooms,
-  readTranscript,
-  isUnstoredRow,
-  removeCachedUnstored,
-  removeCachedMessages,
   writeConfig,
   writeRooms,
-  writeTranscript,
 } from '$lib/offline/db';
 import { rememberLastUserId, seedUserId } from '$lib/offline/lastUser';
+// The only way to a saved transcript: these change the copy on the device and
+// the one in memory together.
+import {
+  collectRow,
+  dropHeldTranscripts,
+  forgetTranscript,
+  keepOnly,
+  readSaved,
+  removeMessages,
+  removeUnstored,
+  saveTranscript,
+  showRecent,
+  storeCollected,
+} from '$lib/offline/transcripts';
 import { normalizeExternalTurnDisplay } from '$lib/stores/externalTurns';
 import { isHiddenRoom, sortRoomsByActivity, touchRoomActivity } from '$lib/stores/roomOrder';
 import { applyNotificationCounts, invalidateNotificationCounts } from '$lib/stores/notifications';
@@ -1266,8 +1272,7 @@ function createSession(): ChatSession {
     // A load still out was asked for as the other user.
     landedLoad = loadSeq;
     landedRoom = null;
-    for (const pending of pendingCacheRows.values()) clearTimeout(pending.timer);
-    pendingCacheRows.clear();
+    dropHeldTranscripts();
     strandedSends.clear();
     sendQueue.clear();
     restoredCids.clear();
@@ -1314,7 +1319,7 @@ function createSession(): ChatSession {
   // ---- The offline read cache (ISSUE-202) ------------------------------
   //
   // What the server last said, per room, so the transcript paints with no
-  // connection at all. `offline/db.ts` holds the storage and its bounds; what
+  // connection at all. `offline/transcripts.ts` holds the copies; what
   // is here is when to read it, when to write it, and the one thing storage
   // cannot decide — which rows count as the same turn on the way in.
   //
@@ -1326,34 +1331,6 @@ function createSession(): ChatSession {
   // Nothing here is awaited on a render path and nothing here can throw — every
   // helper resolves, an unusable database reading as an empty cache — so a
   // storage failure costs the offline paint and nothing else.
-
-  /**
-   * How long a room's streamed frames are collected before they are written.
-   *
-   * A trailing debounce rather than a write per frame: a turn arrives as a
-   * burst (the user row, the assistant row running, the same row finished), and
-   * one transaction per burst is the difference between a write and a write
-   * storm on a room the user is not even looking at. Trailing rather than
-   * leading, because the last frame of a burst is the one worth having.
-   */
-  const CACHE_WRITE_DEBOUNCE_MS = 2000;
-  const pendingCacheRows = new Map<
-    string,
-    { rows: ChatRoomEvent[]; timer: ReturnType<typeof setTimeout> }
-  >();
-
-  /** Write one room's collected frames out, cancelling whatever is scheduled. */
-  function flushCachedRoom(token: string) {
-    const pending = pendingCacheRows.get(token);
-    if (!pending) return;
-    pendingCacheRows.delete(token);
-    clearTimeout(pending.timer);
-    void appendTranscriptRows(cacheUserId(), token, pending.rows);
-  }
-
-  function flushCachedRooms() {
-    for (const token of [...pendingCacheRows.keys()]) flushCachedRoom(token);
-  }
 
   /**
    * A wire row as it should be *stored*: a cached turn is never a live one.
@@ -1376,43 +1353,7 @@ function createSession(): ChatSession {
   function cacheStreamedRow(row: ChatRoomEvent) {
     const token = row.room_token;
     if (!storageUserId || !token) return;
-    const pending = pendingCacheRows.get(token);
-    if (pending) {
-      pending.rows.push(cacheableRow(row));
-      return;
-    }
-    pendingCacheRows.set(token, {
-      rows: [cacheableRow(row)],
-      timer: setTimeout(() => flushCachedRoom(token), CACHE_WRITE_DEBOUNCE_MS),
-    });
-  }
-
-  /**
-   * Take deleted messages out of the cache as well as off the screen.
-   *
-   * Including out of whatever is waiting to be written: a frame collected a
-   * moment ago can name a row the deletion has just removed, and letting the
-   * flush land after the removal would put it back until the room is next
-   * loaded in full.
-   */
-  function forgetCachedMessages(msgIds: number[]) {
-    if (!storageUserId || !msgIds.length) return;
-    const gone = new Set(msgIds);
-    for (const pending of pendingCacheRows.values()) {
-      pending.rows = pending.rows.filter(
-        (r) => typeof r.msg_id !== 'number' || !gone.has(r.msg_id),
-      );
-    }
-    void removeCachedMessages(cacheUserId(), msgIds);
-  }
-
-  /** The same for a row drawn from its task, which no deletion frame names. */
-  function forgetCachedUnstored(taskId: number, role: ChatMessage['role']) {
-    if (!storageUserId) return;
-    for (const pending of pendingCacheRows.values()) {
-      pending.rows = pending.rows.filter((r) => !isUnstoredRow(r, taskId, role));
-    }
-    void removeCachedUnstored(cacheUserId(), taskId, role);
+    collectRow(cacheUserId, token, cacheableRow(row));
   }
 
   /**
@@ -2121,7 +2062,7 @@ function createSession(): ChatSession {
    */
   function forgetUnlistedTranscripts(list: ChatRoom[]) {
     if (!Array.isArray(list) || !list.length) return;
-    void keepTranscripts(cacheUserId(), [...new Set([...list, ...get(rooms)].map((r) => r.token))]);
+    keepOnly(cacheUserId(), [...new Set([...list, ...get(rooms)].map((r) => r.token))]);
   }
 
   async function refreshRooms(timeoutMs = 0) {
@@ -2740,7 +2681,7 @@ function createSession(): ChatSession {
     messages.update((arr) => arr.filter((m) => m.msgId == null || !gone.has(m.msgId)));
     // A row deleted while online must not come back the next time the app
     // opens without a connection.
-    forgetCachedMessages(ids);
+    if (storageUserId) removeMessages(cacheUserId(), ids);
   }
 
   // Replay the frames held for the duration of a send, now that the turn's
@@ -3535,19 +3476,12 @@ function createSession(): ChatSession {
     if (load < (answeredLoads.get(roomId) ?? 0)) return;
     answeredLoads.set(roomId, load);
     if (roomTokenOf(roomId) !== roomToken) return;
-    // A room the server says is empty gives up its cached tail rather than
-    // storing an empty one: the entry would read as no cache on the way back
-    // out anyway, while still holding one of `MAX_CACHED_ROOMS` slots.
-    if (hist.messages.length) {
-      void writeTranscript(cacheUserId(), {
-        roomId,
-        roomToken,
-        messages: hist.messages.map(cacheableRow),
-        oldestCursor: hist.oldest_cursor ?? null,
-      });
-    } else {
-      void deleteTranscript(cacheUserId(), roomToken);
-    }
+    saveTranscript(cacheUserId(), {
+      roomId,
+      roomToken,
+      messages: hist.messages.map(cacheableRow),
+      oldestCursor: hist.oldest_cursor ?? null,
+    });
   }
 
   /**
@@ -3612,15 +3546,11 @@ function createSession(): ChatSession {
     // nothing left to say.
     let answered = false;
 
-    const paintSaved = async () => {
-      if (!roomToken || !empty) return;
-      const cached = await readTranscript(storageUserId, roomToken);
-      // The read is an await, so the room may have changed under it.
-      if (!cached || answered || tooLate() || overtaken()) return;
+    const paintSaved = (rows: ChatHistory['messages']) => {
       // Rows are read again at each paint: a send can have failed, or another
       // load can have brought one back, since this load began.
       stashStrandedSends();
-      paintRoomRows(cached.messages, get(messages), roomToken);
+      paintRoomRows(rows, get(messages), roomToken);
       painted = true;
       // No cursor: the stored one belongs to the page the rows were cut from,
       // so paging from it would skip what the cut dropped.
@@ -3636,7 +3566,21 @@ function createSession(): ChatSession {
       offlineTranscript.set(true);
       loaded.set(true);
     };
-    const saved = paintSaved();
+    const readAndPaint = async (token: string) => {
+      const cached = await readSaved(storageUserId, cacheUserId(), token);
+      // The read is an await, so the room may have changed under it.
+      if (!cached || answered || tooLate() || overtaken()) return;
+      paintSaved(cached);
+    };
+    // From memory before anything is awaited, so a switch back to a recent room
+    // draws no frame without its rows. What memory holds is newer than what the
+    // device does, an empty copy included.
+    const recent = showRecent(cacheUserId(), roomToken);
+    let saved: Promise<void> | undefined;
+    if (roomToken && empty) {
+      if (!recent) saved = readAndPaint(roomToken);
+      else if (recent.length) paintSaved(recent);
+    }
 
     let hist: ChatHistory;
     try {
@@ -3851,9 +3795,11 @@ function createSession(): ChatSession {
     try {
       if (typeof m.msgId === 'number') {
         await deleteChatMessage(m.msgId);
+        // The stream says so too, but the room may be left and opened by then.
+        if (storageUserId) removeMessages(cacheUserId(), [m.msgId]);
       } else {
         await deleteUnstoredChatRow(m.taskId!, m.role === 'user' ? 'question' : 'answer');
-        forgetCachedUnstored(m.taskId!, m.role);
+        if (storageUserId) removeUnstored(cacheUserId(), m.taskId!, m.role);
       }
       invalidateNavUnreadCounts();
     } catch (e) {
@@ -4449,7 +4395,7 @@ function createSession(): ChatSession {
             // discarded, which is what `drafts.ts` uses it for. Two seconds of
             // collected frames is small, but the app being killed while
             // backgrounded is exactly the case the cache exists to survive.
-            flushCachedRooms();
+            storeCollected(cacheUserId);
             return;
           }
           const away = hiddenSince == null ? 0 : Date.now() - hiddenSince;
@@ -4645,13 +4591,7 @@ function createSession(): ChatSession {
     // or another device's `remove` frame must not destroy it; a cache holds
     // what the server already has, so keeping it buys a stale copy of a room
     // that is off the list, and the room coming back refetches it in full.
-    // Whatever is still collected for it goes too, or the next flush would
-    // write the entry straight back — timer included, or it would outlive the
-    // session the teardown flush is there to clear.
-    const pending = pendingCacheRows.get(token);
-    if (pending) clearTimeout(pending.timer);
-    pendingCacheRows.delete(token);
-    void deleteTranscript(cacheUserId(), token);
+    forgetTranscript(cacheUserId(), token);
     // The *stored* copy deliberately stays. Two of this function's three
     // callers are recoverable — an archive is undone by unarchiving, and a
     // `remove` frame can be another device's edit — and dropping the key here
@@ -6550,7 +6490,7 @@ function createSession(): ChatSession {
     // a navigation away is exactly the moment the last two seconds of frames
     // are worth keeping, and leaving the timers armed would fire them into a
     // torn-down session.
-    flushCachedRooms();
+    storeCollected(cacheUserId);
     stopActive({ keepPaging: true });
     stopRoomStream();
     stopRoomsRefresh();

@@ -239,6 +239,31 @@ describe('a room switch', () => {
     expect(writes).toEqual([1200, 1200 - 300 - 1, 1200]);
   });
 
+  it('pins both paints of a room that comes from memory, with no empty render between', async () => {
+    const list = await openRoomOne();
+    // The reader had scrolled up in the room being left.
+    measure(list, 900);
+    list.scrollTop = 200;
+    await fireEvent.scroll(list);
+
+    const writes = recordWrites(list);
+    measure(list, 1200);
+    const held = rows(20);
+    session().activeRoomId.set(2);
+    session().messages.set(held);
+    session().offlineTranscript.set(true);
+    await settle();
+    runFrames();
+    expect(writes).toEqual([1200, 1200 - 300 - 1, 1200]);
+
+    writes.length = 0;
+    session().offlineTranscript.set(false);
+    session().messages.set([...held]);
+    await settle();
+    runFrames();
+    expect(writes).toEqual([1200, 1200 - 300 - 1, 1200]);
+  });
+
   it('keeps an explicit jump when a room-switch repaint is still queued', async () => {
     const list = await openRoomOne();
     await switchAndPaintCache(list);

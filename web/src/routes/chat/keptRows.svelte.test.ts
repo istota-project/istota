@@ -161,3 +161,65 @@ describe('the server page over the saved copy', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
   });
 });
+
+describe('a switch back to a room held in memory', () => {
+  it('goes from one room to the other with nothing between, and draws the rows once', async () => {
+    const second = { ...room, id: 2, token: 't2', name: 'Room 2' };
+    api.getChatRooms.mockResolvedValue({ rooms: [room, second] });
+    offline.readTranscript.mockResolvedValue(null);
+    const answers = new Map<number, (hist: ChatHistory) => void>();
+    api.getRoomMessages.mockImplementation(
+      (id: number) => new Promise<ChatHistory>((resolve) => answers.set(id, resolve)),
+    );
+    const answer = (id: number, messages: Row[]) =>
+      answers.get(id)!({
+        messages,
+        active_task: null,
+        active_tasks: [],
+        has_more: false,
+        oldest_cursor: null,
+        event_cursor: 100,
+        deletion_cursor: 0,
+      });
+    const open = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+
+    render(Harness, { component: Page, user: person });
+    await waitFor(() => expect(answers.has(1)).toBe(true));
+    answer(1, rows());
+    await waitFor(() => expect(screen.getByText('reply 3')).toBeInTheDocument());
+    await open('Room 2');
+    await waitFor(() => expect(answers.has(2)).toBe(true));
+    answer(2, [{ ...rows()[1], text: 'other room', segments: undefined, msg_id: 900 }]);
+    await waitFor(() => expect(screen.getByText('other room')).toBeInTheDocument());
+
+    answers.clear();
+    markdown.calls = [];
+    const list = document.querySelector('[role="log"]')!;
+    const placeholders: Node[] = [];
+    const watch = new MutationObserver((records) => {
+      for (const { addedNodes } of records) {
+        for (const node of addedNodes) {
+          if (node instanceof Element && node.matches('.chat-placeholder')) placeholders.push(node);
+        }
+      }
+    });
+    watch.observe(list, { childList: true, subtree: true });
+
+    await open('Room 1');
+    await tick();
+    expect(answers.has(1)).toBe(true); // asked, and not answered
+    expect(screen.getByText('reply 3')).toBeInTheDocument();
+    expect(screen.queryByText('other room')).toBeNull();
+    expect(screen.queryByText('Beginning of conversation')).toBeNull();
+    const drawn = [...document.querySelectorAll('[data-cid]')];
+    expect(drawn).toHaveLength(6);
+
+    answer(1, rows());
+    await waitFor(() => expect(screen.getByText('Beginning of conversation')).toBeInTheDocument());
+    await tick();
+    watch.disconnect();
+    expect(placeholders).toEqual([]);
+    expect([...document.querySelectorAll('[data-cid]')]).toEqual(drawn);
+    expect(markdown.calls.toSorted()).toEqual(['reply 1', 'reply 2', 'reply 3']);
+  });
+});

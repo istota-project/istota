@@ -1030,7 +1030,9 @@
     const msgs = $messages;
     // Content after a switch: pin with the repaint pass. The empty render the
     // switch passes through doesn't count — it has nothing to paint and no
-    // offset to lose. Nor does the cached tail `loadHistory` paints first: it
+    // offset to lose. A room held in memory has no such render: its rows arrive
+    // with the new `$activeRoomId`, and the effect above, declared first, has set
+    // the flag by the time this one reads it. Nor does the cached tail `loadHistory` paints first: it
     // gets the repaint pass too, but the server page replaces every row a
     // moment later, and that is the larger swap. Consumed there, the latch left
     // the server paint a plain pin, which iOS WebKit drops, and the room opened
