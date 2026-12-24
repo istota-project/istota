@@ -55,7 +55,7 @@ from istota.mail.outbound_policy import (
 )
 from istota.sandbox.net_guard import normal_host
 from istota.sandbox.user_scope import paths_overlap, scoped_user_dir
-from istota.sandbox.vpn_route import VpnRoute
+from istota.sandbox.vpn_route import ALL_HOSTS, DIRECT_MARK, VpnRoute
 from istota.webui.map_basemap import provider_names as map_provider_names
 
 if TYPE_CHECKING:
@@ -346,10 +346,11 @@ class BrowserConfig:
 
 @dataclass
 class VpnConfig:
-    """A WireGuard VPN that web reads of the listed hosts leave through (``[vpn]``).
+    """A WireGuard VPN that web reads leave through (``[vpn]``).
 
     The browser, WebFetch and RSS polling use it for ``hosts`` and their
-    subdomains and connect directly to everything else. The keys are stack
+    subdomains, or for every site with ``all_sites``, and connect directly to
+    everything else. The keys are stack
     secrets the daemon never sees, so :meth:`problem` cannot speak for them.
     """
     enabled: bool = False
@@ -357,6 +358,10 @@ class VpnConfig:
     provider: str = ""
     # Normalised as `net_guard.normal_host` does.
     hosts: list[str] = field(default_factory=list)
+    # Every public site, whatever `hosts` says.
+    all_sites: bool = False
+    # Read directly, with their subdomains. Wins over both settings above.
+    direct_hosts: list[str] = field(default_factory=list)
     # Where it leaves from. An empty list does not limit, and `relays` wins.
     countries: list[str] = field(default_factory=list)
     cities: list[str] = field(default_factory=list)
@@ -425,7 +430,10 @@ class VpnConfig:
         `problem` plays no part: the listed hosts of a VPN that cannot start
         must fail, not go out directly.
         """
-        return VpnRoute(tuple(self.hosts)) if self.enabled else VpnRoute()
+        through = [ALL_HOSTS] if self.all_sites else self.hosts
+        if not self.enabled or not through:
+            return VpnRoute()
+        return VpnRoute((*through, *(DIRECT_MARK + host for host in self.direct_hosts)))
 
 
 @dataclass
@@ -6455,6 +6463,7 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "email.thread_grant_idle_days": _thread_grant_idle_days,
     # Strict, so `istota-stack`'s own reader of this table has one rule to copy.
     "vpn.enabled": _only_boolean,
+    "vpn.all_sites": _only_boolean,
     "i18n.languages": _i18n_languages,
     "money.fx_sources": _fx_sources,
     "i18n.batch_size": _between(*I18N_BATCH_SIZE_RANGE),
@@ -6785,6 +6794,10 @@ _VPN_ENTRY_RULES: dict[str, tuple[Callable[[str], object], str]] = {
         lambda value: re.fullmatch(PRIVATE_HOST_PATTERN, value),
         "a host name alone, with no scheme, port, path or wildcard",
     ),
+    "direct_hosts": (
+        lambda value: re.fullmatch(PRIVATE_HOST_PATTERN, value),
+        "a host name alone, with no scheme, port, path or wildcard",
+    ),
     "countries": (_is_vpn_place, "letters, spaces, hyphens, apostrophes and full stops"),
     "cities": (_is_vpn_place, "letters, spaces, hyphens, apostrophes and full stops"),
     "relays": (
@@ -6811,7 +6824,7 @@ def _settle_vpn(config: Config, data: dict) -> None:
         kept: list[str] = []
         dropped: list[str] = []
         for entry in getattr(vpn, name):
-            value = normal_host(entry) if name == "hosts" else entry.strip()
+            value = normal_host(entry) if name in ("hosts", "direct_hosts") else entry.strip()
             if not is_valid(value):
                 dropped.append(entry)
             elif value not in kept:

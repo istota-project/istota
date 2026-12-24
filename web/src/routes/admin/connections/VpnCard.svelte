@@ -55,7 +55,7 @@
 <ConnectionCard
   testid="vpn-card"
   title={connection.label}
-  subtitle="Reads some websites from another address or country"
+  subtitle="Reads websites from another address or country"
   icon={Waypoints}
   badge={BADGE[standing]}
   actions={connection.status === 'disabled' ? undefined : actions}
@@ -114,15 +114,17 @@
 
     <div class="panel">
       <h3 class="micro-label">Websites that use it</h3>
-      {#if connection.hosts.length > 0}
-        <ul class="hosts list-reset hstack wrap">
-          {#each connection.hosts as host (host)}
-            <li class="code-chip">{host}</li>
-          {/each}
-        </ul>
+      {#if connection.all_sites}
+        <p>All websites</p>
+      {:else if connection.hosts.length > 0}
+        {@render sites(connection.hosts)}
         <p class="caption">And their subdomains. Every other website is read directly.</p>
       {:else}
         <p class="caption">None are listed, so nothing uses the VPN.</p>
+      {/if}
+      {#if connection.direct_hosts.length > 0 && (connection.all_sites || connection.hosts.length > 0)}
+        <p class="caption">Except these and their subdomains:</p>
+        {@render sites(connection.direct_hosts)}
       {/if}
     </div>
 
@@ -133,6 +135,14 @@
     {/if}
   {/if}
 </ConnectionCard>
+
+{#snippet sites(hosts: string[])}
+  <ul class="hosts list-reset hstack wrap">
+    {#each hosts as host (host)}
+      <li class="code-chip">{host}</li>
+    {/each}
+  </ul>
+{/snippet}
 
 {#snippet actions()}
   <Button variant="secondary" href={configureHref}>Configure</Button>

@@ -48,7 +48,9 @@ function connection(over: Partial<AdminVpnConnection> = {}): AdminVpnConnection 
     enabled: true,
     status: 'configured',
     provider: 'mullvad',
+    all_sites: false,
     hosts: ['example.org', 'example.net'],
+    direct_hosts: [],
     countries: ['Poland'],
     cities: [],
     relays: [],
@@ -159,6 +161,13 @@ describe('the VPN card', () => {
   it('says that nothing uses a VPN with no websites', async () => {
     const card = await mount({ hosts: [] });
     expect(card.getByText('None are listed, so nothing uses the VPN.')).toBeTruthy();
+  });
+
+  it('names the exceptions to all websites, and not the ignored list', async () => {
+    const card = await mount({ all_sites: true, direct_hosts: ['shop.example.com'] });
+    expect(card.getByText('All websites')).toBeTruthy();
+    expect(card.getByText('shop.example.com')).toBeTruthy();
+    expect(card.queryByText('example.org')).toBeNull();
   });
 
   it('shows an unknown key as unknown', async () => {

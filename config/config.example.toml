@@ -1497,8 +1497,9 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # ============================================================================
 # Sends what Istota reads from the listed sites through a WireGuard VPN, for
 # sites that refuse the server's own address or want a visitor from their
-# country. The browser, WebFetch and RSS feeds use it for these hosts and connect
-# directly to every other. While it is down, reads of a listed host fail. The
+# country, or what it reads from every site. The browser, WebFetch and RSS feeds
+# use it for these hosts and connect directly to every other; mail, chat and
+# models never use it. While it is down, reads of its sites fail. The
 # private key is a stack secret (istota_vpn_wireguard_private_key), never a value
 # in this file. A key that is in use elsewhere takes the tunnel from the other.
 # [vpn]
@@ -1506,7 +1507,10 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # provider = ""                   # airvpn, fastestvpn, ivpn, mullvad, nordvpn,
 #                                 #   protonvpn, surfshark, windscribe, or custom
 #                                 #   for any other WireGuard server
-# hosts = []                      # these and their subdomains, e.g. ["example.com"]
+# all_sites = false               # read every website through it
+# hosts = []                      # or only these and their subdomains, e.g.
+#                                 #   ["example.com"]
+# direct_hosts = []               # never through it, whatever is set above
 # countries = []                  # where it leaves from, e.g. ["Poland"]; not
 #                                 #   for windscribe, which is chosen by city
 # cities = []                     # narrows countries, e.g. ["Warsaw"]

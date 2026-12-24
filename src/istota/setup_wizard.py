@@ -663,7 +663,9 @@ class ContainerAnswers:
     # keys, all kept while it is off.
     vpn_enabled: bool = False
     vpn_provider: str = ""
+    vpn_all_sites: bool = False
     vpn_hosts: tuple[str, ...] = ()
+    vpn_direct_hosts: tuple[str, ...] = ()
     vpn_countries: tuple[str, ...] = ()
     vpn_cities: tuple[str, ...] = ()
     vpn_relays: tuple[str, ...] = ()
@@ -740,7 +742,8 @@ class ContainerAnswers:
 #: `[vpn]`'s settings beside `enabled`, in the order they are written. Each is
 #: the answers field of that name with `vpn_` before it.
 VPN_SETTINGS = (
-    "provider", "hosts", "countries", "cities", "relays", "address", "endpoint", "public_key",
+    "provider", "all_sites", "hosts", "direct_hosts", "countries", "cities", "relays",
+    "address", "endpoint", "public_key",
 )
 #: The answers field that holds each key, by its secret file.
 VPN_KEY_FIELDS = {
@@ -755,7 +758,7 @@ def vpn_table(a: ContainerAnswers) -> dict:
     for name in VPN_SETTINGS:
         value = getattr(a, f"vpn_{name}")
         if value:
-            table[name] = value if isinstance(value, str) else list(value)
+            table[name] = list(value) if isinstance(value, tuple) else value
     if not (a.vpn_enabled or table):
         return {}
     return {"enabled": a.vpn_enabled, **table}
@@ -1868,9 +1871,10 @@ WEB_SETUP_FIELDS: dict[str, type] = {
     "profiles": list,
     "vpn_enabled": bool,
     **{
-        f"vpn_{name}": list if name in ("hosts", "countries", "cities", "relays") else str
+        f"vpn_{name}": list if name in ("hosts", "direct_hosts", "countries", "cities", "relays") else str
         for name in VPN_SETTINGS
     },
+    "vpn_all_sites": bool,
     **{field_name: str for field_name in VPN_KEY_FIELDS.values()},
 }
 
@@ -2046,7 +2050,7 @@ def answers_from_payload(payload: dict, base: ContainerAnswers | None = None) ->
         value = values[field_name]
         if isinstance(value, list):
             value = tuple(entry.strip() for entry in value if entry.strip())
-        else:
+        elif isinstance(value, str):
             value = value.strip()
         setattr(a, field_name, value)
     # Only on a change, so an unchanged re-run writes back what it read.
@@ -2183,10 +2187,17 @@ VPN_EXPLANATION = (
 
 
 def _vpn_entries(raw: list[str] | str) -> tuple[str, ...]:
-    """A list answer, from commas or a repeated flag. `any` is no entry."""
+    """A list answer, from commas or a repeated flag. `any` and `none` are no entry."""
     text = raw if isinstance(raw, str) else ",".join(raw)
     entries = (entry.strip() for entry in text.split(","))
-    return tuple(entry for entry in entries if entry and entry.lower() != "any")
+    return tuple(entry for entry in entries if entry and entry.lower() not in ("any", "none"))
+
+
+def _set_vpn_hosts(a: ContainerAnswers, hosts: tuple[str, ...]) -> None:
+    """Take the websites answer. `all` is every website, and keeps the list."""
+    a.vpn_all_sites = any(host.lower() == "all" for host in hosts)
+    if not a.vpn_all_sites:
+        a.vpn_hosts = hosts
 
 
 def _set_vpn_exit(a: ContainerAnswers, *, countries=None, cities=None, relays=None) -> None:  # noqa: ANN001
@@ -2214,7 +2225,7 @@ def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noq
     lists = {
         name: None if given is None else _vpn_entries(given)
         for name, given in (
-            ("hosts", flag("vpn_host")), ("countries", flag("vpn_country")),
+            ("hosts", flag("vpn_host")), ("direct_hosts", flag("vpn_direct_host")), ("countries", flag("vpn_country")),
             ("cities", flag("vpn_city")), ("relays", flag("vpn_relay")),
         )
     }
@@ -2229,7 +2240,7 @@ def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noq
     elif interactive:
         for line in VPN_INTRO:
             out(line)
-        a.vpn_enabled = _ask_yes_no(input_fn, "Send some websites through a VPN?", a.vpn_enabled, out=out)
+        a.vpn_enabled = _ask_yes_no(input_fn, "Read websites through a VPN?", a.vpn_enabled, out=out)
         if not a.vpn_enabled:
             return
     if interactive:
@@ -2256,10 +2267,14 @@ def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noq
             current = getattr(a, field_name)
             is_list = isinstance(current, tuple)
             default = (", ".join(current) if is_list else current) or blank
+            if name == "hosts" and a.vpn_all_sites:
+                default = "all"
             raw = _ask(input_fn, prompt, default)
             if raw != default:
                 if name in ("countries", "cities"):
                     _set_vpn_exit(a, **{name: _vpn_entries(raw)})
+                elif name == "hosts":
+                    _set_vpn_hosts(a, _vpn_entries(raw))
                 else:
                     setattr(a, field_name, _vpn_entries(raw) if is_list else raw)
             refusal = next((e.message for e in _vpn_errors(a) if e.field == field_name), "")
@@ -2273,7 +2288,9 @@ def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noq
         if value is not None:
             setattr(a, f"vpn_{name}", value.strip())
     if lists["hosts"] is not None:
-        a.vpn_hosts = lists["hosts"]
+        _set_vpn_hosts(a, lists["hosts"])
+    if lists["direct_hosts"] is not None:
+        a.vpn_direct_hosts = lists["direct_hosts"]
     _set_vpn_exit(a, countries=lists["countries"], cities=lists["cities"], relays=lists["relays"])
 
     custom = a.vpn_provider == "custom"
@@ -2287,7 +2304,9 @@ def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noq
                 ask("public_key", "The server's public key, on its PublicKey line")
         if lists["hosts"] is None:
             out("  Which websites? Each covers its subdomains: example.com covers www.example.com.")
-            ask("hosts", "Websites to read through the VPN, separated by commas")
+            ask("hosts", "Websites to read through the VPN, separated by commas, or all")
+        if a.vpn_all_sites and lists["direct_hosts"] is None:
+            ask("direct_hosts", "Websites to read directly anyway, or none", blank="none")
         if not custom and all(lists[name] is None for name in ("countries", "cities", "relays")):
             if a.vpn_relays:
                 out(f"  It leaves from {', '.join(a.vpn_relays)} now. Enter keeps that, and another answer replaces it.")
@@ -2317,7 +2336,7 @@ def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noq
             a.vpn_enabled = False
             return
     _refuse_on(a, *(f"vpn_{name}" for name in VPN_SETTINGS), *VPN_KEY_FIELDS.values())
-    if not a.vpn_hosts:
+    if not (a.vpn_all_sites or a.vpn_hosts):
         out("  No website is listed, so nothing uses the VPN until you add one.")
     if not custom and not (a.vpn_countries or a.vpn_cities or a.vpn_relays):
         out("  With no country chosen, the VPN can leave from any country.")

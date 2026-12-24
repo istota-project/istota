@@ -21,7 +21,7 @@ reaches loopback. A granted name that resolves to the
 container's own network address would reach the API, which is why a grant is
 exact names chosen by the operator.
 
-`VPN_HOSTS` is `[vpn] hosts`: names whose connections go through the VPN
+`VPN_HOSTS` is `[vpn]`'s `VpnRoute.hosts`: names whose connections go through the VPN
 container's proxy (`lib/istota_vpn_route.py`), decided after the address check and
 once per connection. The proxy is given the checked address. When it cannot
 connect, the request fails; nothing here goes out directly instead.
@@ -498,8 +498,8 @@ async def _main():
         await serve("127.0.0.1", port, private_hosts=private_hosts, slots=slots, vpn=vpn) for port in ports
     ]
     log.info(
-        "listening on 127.0.0.1:%d-%d, %d private host(s) granted, %d host(s) through the VPN",
-        ports[0], ports[-1], len(private_hosts), len(vpn.hosts),
+        "listening on 127.0.0.1:%d-%d, %d private host(s) granted, through the VPN: %s",
+        ports[0], ports[-1], len(private_hosts), ", ".join(vpn.hosts) or "none",
     )
     await asyncio.gather(*(server.serve_forever() for server in servers))
 

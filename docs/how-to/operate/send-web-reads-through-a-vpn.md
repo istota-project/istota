@@ -4,7 +4,7 @@ sidebar_label: Send web reads through a VPN
 
 # How to send web reads through a VPN
 
-This guide shows you how to have the bot read the websites you list from another country, through a WireGuard VPN. Its browser, page fetches and RSS feeds use the VPN for those sites. Everything else, mail, chat and models included, leaves from the server's own address as before.
+This guide shows you how to have the bot read the websites you list from another country, through a WireGuard VPN. Its browser, page fetches and RSS feeds use the VPN for those sites, or for [every site](#read-every-site-through-it). Everything else, mail, chat and models included, leaves from the server's own address as before.
 
 You need an account with a VPN provider that offers WireGuard, or a WireGuard server of your own on a public address. Setup has the same questions on its VPN screen, so on a new install you can answer them there.
 
@@ -68,6 +68,17 @@ Endpoint = 192.0.2.10:51820
    ```
 
 3. Restart the stack: `sudo istota-stack down && sudo istota-stack up`
+
+## Read every site through it
+
+In Admin > Configuration, turn on `all_sites` in the `[vpn]` section. `hosts` is then ignored. To leave some sites out, list them in `direct_hosts`. Their subdomains are left out too.
+
+This covers what the bot reads from the web: its browser, page fetches and RSS feeds. Mail, chat, models, and the commands a task runs still leave from the server's own address. Expect these differences:
+
+- More sites refuse the bot or show it a CAPTCHA, because many turn away VPN addresses.
+- While the VPN is down, no site can be read, except those in `direct_hosts`.
+- Sites see a visitor from the VPN's country, and may change their language or prices.
+- A site that has only an IPv6 address cannot be read.
 
 ## Check that it works
 

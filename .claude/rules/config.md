@@ -78,7 +78,7 @@ One top-level table keyed by host, each value naming the consumers (`PRIVATE_HOS
 - **An exit list never fails open.** A `countries`, `cities` or `relays` that was written and kept no valid entry (a bare string included) is recorded in `emptied_exits` (`_NOT_CONFIGURATION`), and `problem()` refuses to start: an empty list means "any country". Skipped for `custom`, which has no exit to pick.
 - **A bad list entry is dropped (`discarded`, so it refuses a plan); a bad single value is kept** and named by `problem()`, with a `warning`. An IPv6 `address` is the exception and is dropped. `public_key` is never echoed, since a private key may have been pasted there.
 - `problem()` is the one answer to "can an enabled VPN start" from the config alone. It says nothing about the two key files, which the daemon never sees.
-- `route()` is what the web reads ask (`sandbox/vpn_route.py`). It has the hosts whenever `enabled` is true, `problem()` or not, so a misconfigured VPN fails them and never sends them out directly.
+- `route()` is what the web reads ask (`sandbox/vpn_route.py`). It has the hosts (`*` for `all_sites`, then `direct_hosts` each after a `!`; `istota-stack`'s `vpn_settings` prints the same list) whenever `enabled` is true, `problem()` or not, so a misconfigured VPN fails them and never sends them out directly.
 - `enabled` takes a real boolean only, unlike `coerce_bool`'s fields. `hosts` are stored through `net_guard.normal_host`, and `address` with its prefix, so a reader compares and exports them as they are.
 - None of its keys is in `RISKY_KEYS`: the table changes where a permitted request leaves from and permits nothing new.
 

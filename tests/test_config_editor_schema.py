@@ -70,7 +70,9 @@ class TestVpn:
     @pytest.mark.parametrize("name,declared,value,kind", [
         ("enabled", bool, False, "bool"),
         ("provider", str, "", "choice"),
+        ("all_sites", bool, False, "bool"),
         ("hosts", list[str], [], "list"),
+        ("direct_hosts", list[str], [], "list"),
         ("countries", list[str], [], "list"),
         ("cities", list[str], [], "list"),
         ("relays", list[str], [], "list"),

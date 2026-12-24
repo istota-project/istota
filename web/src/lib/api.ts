@@ -1538,7 +1538,10 @@ export interface AdminVpnConnection {
   enabled: boolean;
   status: 'disabled' | 'incomplete' | 'configured';
   provider: string;
+  all_sites: boolean;
   hosts: string[];
+  /** Read directly, whatever the two above say. */
+  direct_hosts: string[];
   countries: string[];
   cities: string[];
   relays: string[];

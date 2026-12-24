@@ -2461,6 +2461,7 @@ class TestVpn:
     @pytest.mark.parametrize("settings,said", [
         ({"countries": ["Germany"]}, "not in Germany"),
         ({"hosts": []}, "no site is set"),
+        ({"hosts": [], "direct_hosts": ["example.org"]}, "no site is set"),
         ({"countries": []}, "any country"),
     ])
     def test_warnings_keep_the_exit(self, check, settings, said):
@@ -2470,6 +2471,7 @@ class TestVpn:
 
     @pytest.mark.parametrize("settings", [
         {"countries": ["poland"]},
+        {"hosts": [], "all_sites": True},
         {"countries": ["Germany"], "relays": ["pl-waw-wg-101"]},
         {"countries": [], "cities": ["Warsaw"]},
         {"countries": [], "provider": "custom", "endpoint": "192.0.2.10:51820", "public_key": "A" * 43 + "="},

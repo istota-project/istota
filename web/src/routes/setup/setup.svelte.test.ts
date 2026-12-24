@@ -1484,6 +1484,22 @@ describe('the VPN screen', () => {
     expect(document.body.innerHTML).not.toContain(wgKey(17));
   });
 
+  it('reads every website through it, with exceptions', async () => {
+    await addVpn();
+    await chooseProvider('Mullvad');
+    await chooseFile(wgFile());
+    expect(screen.queryByLabelText(/^Websites to read without the VPN/)).toBeNull();
+    await fireEvent.click(screen.getByLabelText('Read every website through the VPN'));
+    expect(screen.queryByLabelText('Websites to read through the VPN')).toBeNull();
+    await fireEvent.input(await screen.findByLabelText(/^Websites to read without the VPN/), {
+      target: { value: 'example.net' },
+    });
+    await next();
+    await screen.findByRole('heading', { name: 'Review' });
+    expect(saved).toMatchObject({ vpn_all_sites: true, vpn_direct_hosts: ['example.net'] });
+    expect(reviewRow('vpn', 'Websites')).toBe('All, except example.net');
+  });
+
   it('takes the server too for another WireGuard server, and asks for no country', async () => {
     await addVpn();
     await chooseProvider('Another WireGuard server');
