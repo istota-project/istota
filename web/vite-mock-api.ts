@@ -1819,6 +1819,14 @@ function mockFinishedTurn(t: MockChatTask): { user: any; assistant: any } {
   };
 }
 
+// What the first page of a room says the stream starts from.
+function mockStreamCursors() {
+  return {
+    event_cursor: mockAggregateRows().reduce((n, m) => Math.max(n, m.msg_id), 0),
+    deletion_cursor: mockDeletionLog.reduce((n, d) => Math.max(n, d.id), 0),
+  };
+}
+
 // Flattened durable message rows across every room, for the aggregate views.
 function mockAggregateRows(): any[] {
   const now = Date.now();
@@ -2588,6 +2596,7 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
         active_tasks: [],
         has_more: false,
         oldest_cursor: null,
+        ...mockStreamCursors(),
       };
     }
     const q = new URL(`http://x${url}`).searchParams;
@@ -2652,6 +2661,8 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
       oldest_cursor: oldest
         ? { ts: new Date(oldest.createdAt).toISOString(), id: oldest.id }
         : null,
+      // Where the room stream starts from, on the first page only.
+      ...(before ? {} : mockStreamCursors()),
     };
   }
   if (msgMatch && method === 'POST') {

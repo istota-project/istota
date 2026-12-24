@@ -12145,6 +12145,11 @@ def _chat_room_messages(
     is returned only on the first load — an older page never carries an in-flight
     slot.
 
+    The first page also returns `event_cursor` and `deletion_cursor`, where the
+    room stream starts from. Both are read before the transcript: a row that
+    lands in between is delivered again and dropped by its `msg_id`, while a
+    cursor read afterwards would skip it.
+
     `until` expands one older page to the inclusive target cursor, capped at
     JUMP_MAX_ROWS durable rows. System rows share this cap and cursor, while
     their rendering still goes through the notes path below.
@@ -12175,6 +12180,10 @@ def _chat_room_messages(
     from istota import db
     from istota.rooms.scopes import is_email_thread_room
     with db.get_db(_config.db_path) as conn:
+        stream_cursors = {} if before is not None else {
+            "event_cursor": db.max_message_id(conn),
+            "deletion_cursor": db.max_message_deletion_id(conn),
+        }
         thread_room = is_email_thread_room(conn, token)
         # 1. Spine: durable turns, keyset-paginated. limit*2 because a turn is
         #    two rows (user + assistant); scheduled posts contribute one, so this
@@ -12544,6 +12553,7 @@ def _chat_room_messages(
         "active_tasks": active_tasks if before is None else [],
         # Paging metadata: older history exists, and the cursor to fetch it (raw
         # stored created_at + id — NOT the normalized display value).
+        **stream_cursors,
         "has_more": has_more,
         "oldest_cursor": oldest_cursor,
         "truncated": truncated,

@@ -581,3 +581,61 @@ def test_search_cursor_refills_a_system_note_inside_the_loaded_window(db_path):
                 (target["created_at"], target["msg_id"]))
     assert not band["truncated"]
     assert target["msg_id"] in {row.get("msg_id") for row in band["messages"]}
+
+
+@_needs_web
+class TestStreamCursorsOnTheFirstPage:
+    """The first page carries where the room stream starts from (ISSUE-1446)."""
+
+    def _seed(self, db_path):
+        with db.get_db(db_path) as conn:
+            db.register_room(conn, "tok", "u", origin="web")
+            _turn(conn, "tok", "q0", "a0", created_at=_ts(1))
+            _turn(conn, "tok", "q1", "a1", created_at=_ts(2))
+            gone = _system(conn, "tok", "a note", created_at=_ts(2))
+            assert db.delete_message(conn, gone, "u")
+
+    def test_the_first_page_names_both_cursors(self, db_path):
+        self._seed(db_path)
+        out = _loader(db_path)("u", "tok", 50)
+        with db.get_db(db_path) as conn:
+            assert out["event_cursor"] == db.max_message_id(conn) > 0
+            assert out["deletion_cursor"] == db.max_message_deletion_id(conn) > 0
+
+    def test_an_older_page_names_neither(self, db_path):
+        self._seed(db_path)
+        load = _loader(db_path)
+        cur = load("u", "tok", 1)["oldest_cursor"]
+        out = load("u", "tok", 1, (cur["ts"], cur["id"]))
+        assert out["messages"]
+        assert "event_cursor" not in out
+        assert "deletion_cursor" not in out
+
+    def test_a_row_committed_after_the_cursors_is_past_them(self, db_path, monkeypatch):
+        # The stream delivers everything past the cursor, so a row that lands
+        # between the two reads has to be past it, in the page or not.
+        self._seed(db_path)
+        load = _loader(db_path)
+        committed = {}
+        order = []
+
+        def commit_after(name):
+            real = getattr(db, name)
+
+            def read(conn):
+                value = real(conn)
+                order.append(name)
+                if name == "max_message_deletion_id":
+                    with db.get_db(db_path) as other:
+                        committed["id"] = _system(
+                            other, "tok", "landed in between", created_at=_ts(3))
+                return value
+
+            monkeypatch.setattr(db, name, read)
+
+        commit_after("max_message_id")
+        commit_after("max_message_deletion_id")
+        out = load("u", "tok", 50)
+        assert order == ["max_message_id", "max_message_deletion_id"]
+        assert out["event_cursor"] < committed["id"]
+        assert "landed in between" in [m["text"] for m in out["messages"]]

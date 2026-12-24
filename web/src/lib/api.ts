@@ -4594,6 +4594,10 @@ export interface ChatHistory {
   // RAW stored created_at (`YYYY-MM-DD HH:MM:SS`), never the display value —
   // the keyset breaks if it's round-tripped through a normalized timestamp.
   oldest_cursor?: { ts: string; id: number } | null;
+  // Where the room stream starts from, read by the server before the rows. On
+  // the first page only, and absent on a backend that predates them.
+  event_cursor?: number;
+  deletion_cursor?: number;
 }
 
 /**
