@@ -22,6 +22,7 @@
  */
 import { base } from '$app/paths';
 import { clearOffline } from './db';
+import { dropHeldTranscripts } from './transcripts';
 
 /** What each of the three steps managed. The caller reports the last one. */
 export interface ClearOfflineResult {
@@ -76,6 +77,7 @@ async function deleteCaches(): Promise<number> {
 }
 
 export async function clearOfflineData(): Promise<ClearOfflineResult> {
+  dropHeldTranscripts();
   const workers = await unregisterWorkers();
   const cacheCount = await deleteCaches();
   let database = false;

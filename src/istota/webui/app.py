@@ -11364,13 +11364,16 @@ def _assistant_message_dict(
         "role": "assistant", "text": text,
         "task_id": _row_get(row, "task_id") or _row_get(row, "id"),
         "status": status, "created_at": created_at,
-        "tools": _trace_tool_descriptions(trace, actions),
         "segments": _trace_segments(trace, actions, text, status=status),
         "duration_seconds": None if trace_hidden else _task_duration_seconds(
             _row_get(row, "started_at"), _row_get(row, "completed_at"),
         ),
         "model": None if trace_hidden else _row_get(row, "model_used") or None,
     }
+    # The segments carry the same descriptions; the client reads this list only
+    # without them.
+    if not out["segments"]:
+        out["tools"] = _trace_tool_descriptions(trace, actions)
     # Store-sourced rows carry the message's stable id + the requesting user's
     # star flag; aux (`tasks`-only) rows have neither — such turns aren't
     # starrable until mirrored to the durable store.
@@ -12172,6 +12175,11 @@ def _chat_room_messages(
     is returned only on the first load — an older page never carries an in-flight
     slot.
 
+    The first page also returns `event_cursor` and `deletion_cursor`, where the
+    room stream starts from. Both are read before the transcript: a row that
+    lands in between is delivered again and dropped by its `msg_id`, while a
+    cursor read afterwards would skip it.
+
     `until` expands one older page to the inclusive target cursor, capped at
     JUMP_MAX_ROWS durable rows. System rows share this cap and cursor, while
     their rendering still goes through the notes path below.
@@ -12202,6 +12210,10 @@ def _chat_room_messages(
     from istota import db
     from istota.rooms.scopes import is_email_thread_room
     with db.get_db(_config.db_path) as conn:
+        stream_cursors = {} if before is not None else {
+            "event_cursor": db.max_message_id(conn),
+            "deletion_cursor": db.max_message_deletion_id(conn),
+        }
         thread_room = is_email_thread_room(conn, token)
         # 1. Spine: durable turns, keyset-paginated. limit*2 because a turn is
         #    two rows (user + assistant); scheduled posts contribute one, so this
@@ -12278,12 +12290,14 @@ def _chat_room_messages(
             else:
                 # Empty-spine fallback (un-backfilled legacy / failed-only room):
                 # no spine to page, so keep today's behavior exactly — the most
-                # recent tasks window, no cursor offered.
+                # recent tasks window, no cursor offered. `limit * 2` here and
+                # for the notes below: a room of alerts has one row a turn, and a
+                # task older than this window is on no page.
                 task_rows = conn.execute(
                     _AUX_COLUMNS
                     + "WHERE " + _AUX_ROOM_SCOPE + " AND user_id = ? "
                     "ORDER BY turn_ts DESC, id DESC LIMIT ?",
-                    (token, token, username, limit),
+                    (token, token, username, limit * 2),
                 ).fetchall()
         else:
             before_ts, before_id = before
@@ -12322,11 +12336,11 @@ def _chat_room_messages(
         #    with a spine read them above, on its floor; an older page bands
         #    them into [page_lo, before) so they ride along with their turns.
         #    With no spine the cursor comes from the notes themselves, so that
-        #    first load keeps the newest-`limit` window.
+        #    first load keeps the newest-`limit * 2` window.
         if first_notes is not None:
             notes = first_notes
         elif before is None:
-            notes = db.list_system_messages(conn, token, limit)
+            notes = db.list_system_messages(conn, token, limit * 2)
         elif until is not None:
             floor = (msg_rows[-1]["created_at"], msg_rows[-1]["msg_id"]) if truncated else until
             notes = db.list_system_messages_in_band(
@@ -12571,6 +12585,7 @@ def _chat_room_messages(
         "active_tasks": active_tasks if before is None else [],
         # Paging metadata: older history exists, and the cursor to fetch it (raw
         # stored created_at + id — NOT the normalized display value).
+        **stream_cursors,
         "has_more": has_more,
         "oldest_cursor": oldest_cursor,
         "truncated": truncated,

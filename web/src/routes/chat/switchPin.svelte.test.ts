@@ -35,6 +35,7 @@ vi.mock('$lib/stores/chat', async () => {
     settledNetworkRequests: writable([]),
     externalTurnDisplay: writable('full'),
     readOnView: writable(false),
+    loadRefused: writable(false),
     offlineTranscript: writable(false),
     queuedCounts: writable({}),
   };
@@ -216,6 +217,53 @@ describe('a room switch', () => {
     expect(writes).toEqual([2400, 2400 - 300 - 1, 2400]);
   });
 
+  it('runs the repaint pass over a server page that changed no row', async () => {
+    // The store keeps every row it repeats, so the transcript's height is the
+    // cached tail's and no resize follows: this pass is the only pin there is.
+    const list = await openRoomOne();
+    session().activeRoomId.set(2);
+    session().messages.set([]);
+    await settle();
+    measure(list, 1200);
+    const kept = rows(20);
+    session().offlineTranscript.set(true);
+    session().messages.set(kept);
+    await settle();
+    runFrames();
+
+    const writes = recordWrites(list);
+    session().offlineTranscript.set(false);
+    session().messages.set([...kept]);
+    await settle();
+    runFrames();
+    expect(writes).toEqual([1200, 1200 - 300 - 1, 1200]);
+  });
+
+  it('pins both paints of a room that comes from memory, with no empty render between', async () => {
+    const list = await openRoomOne();
+    // The reader had scrolled up in the room being left.
+    measure(list, 900);
+    list.scrollTop = 200;
+    await fireEvent.scroll(list);
+
+    const writes = recordWrites(list);
+    measure(list, 1200);
+    const held = rows(20);
+    session().activeRoomId.set(2);
+    session().messages.set(held);
+    session().offlineTranscript.set(true);
+    await settle();
+    runFrames();
+    expect(writes).toEqual([1200, 1200 - 300 - 1, 1200]);
+
+    writes.length = 0;
+    session().offlineTranscript.set(false);
+    session().messages.set([...held]);
+    await settle();
+    runFrames();
+    expect(writes).toEqual([1200, 1200 - 300 - 1, 1200]);
+  });
+
   it('keeps an explicit jump when a room-switch repaint is still queued', async () => {
     const list = await openRoomOne();
     await switchAndPaintCache(list);
@@ -289,6 +337,22 @@ describe('a room switch', () => {
 
     resize();
     expect(list.scrollTop).toBe(600);
+  });
+});
+
+describe('rows that grow twice in a row', () => {
+  it('follows the second growth when the first pin reports its scroll after it', async () => {
+    const list = await openRoomOne();
+    measure(list, 2400);
+    resize();
+    expect(list.scrollTop).toBe(2400);
+
+    // Two approval cards landing one after the other: by the time the scroll
+    // event of the first pin is read, the second has made the rows taller.
+    measure(list, 2800);
+    await fireEvent.scroll(list);
+    resize();
+    expect(list.scrollTop).toBe(2800);
   });
 });
 

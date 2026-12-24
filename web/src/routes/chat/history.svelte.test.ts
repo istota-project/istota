@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, cleanup, waitFor, fireEvent, screen, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { get, type Writable } from 'svelte/store';
 import { __history } from '../../../vitest-stubs/app-navigation';
 
@@ -22,6 +23,7 @@ vi.mock('$lib/stores/chat', async () => {
     settledNetworkRequests: writable([]),
     externalTurnDisplay: writable('full'),
     readOnView: writable(false),
+    loadRefused: writable(false),
     offlineTranscript: writable(false),
     queuedCounts: writable({}),
   };
@@ -207,8 +209,11 @@ describe('chat selection history', () => {
     'drops invalid task id %s while restoring the room',
     async (task) => {
       __history.reset(`/istota/chat/?room=room-b&task=${task}&view=unread`);
+      session.init = vi.fn(async () => session.activeRoomId.set(2));
       renderPage();
-      await waitFor(() => expect(session.selectRoomByToken).toHaveBeenCalledWith('room-b'));
+      await waitFor(() => expect(get(session.activeRoomId)).toBe(2));
+      expect(session.init).toHaveBeenCalledWith({ userId: 'alice', room: 'room-b', view: null });
+      await waitFor(() => expect(currentUrl()).toContain('room=room-b'));
       expect(session.jumpToTask).not.toHaveBeenCalled();
       expect(get(session.view)).toBe('room');
     },
@@ -308,6 +313,118 @@ describe('chat selection history', () => {
     expect(get(session.activeRoomId)).toBe(1);
     expect(currentUrl()).toBe('/istota/chat/?room=room-a');
     expect(__history.entries).toHaveLength(1);
+  });
+});
+
+describe('what the page tells init', () => {
+  it('names a room the list does not have yet, and opens nothing itself', async () => {
+    __history.reset('/istota/chat/?room=room-b');
+    session.rooms.set([]);
+    session.activeRoomId.set(null);
+    session.init = vi.fn(async () => {
+      session.rooms.set(rooms);
+      session.activeRoomId.set(2);
+    });
+    renderPage();
+    await waitFor(() => expect(session.init).toHaveBeenCalled());
+    expect(session.init).toHaveBeenCalledWith({ userId: 'alice', room: 'room-b', view: null });
+    await tick();
+    expect(session.selectRoomByToken).not.toHaveBeenCalled();
+    expect(currentUrl()).toBe('/istota/chat/?room=room-b');
+  });
+
+  it('names a view, and does not load it a second time', async () => {
+    __history.reset('/istota/chat/?view=unread');
+    session.init = vi.fn(async () => {
+      session.view.set('unread');
+      session.activeRoomId.set(null);
+    });
+    renderPage();
+    await waitFor(() => expect(session.init).toHaveBeenCalled());
+    expect(session.init).toHaveBeenCalledWith({ userId: 'alice', room: null, view: 'unread' });
+    await tick();
+    expect(session.selectView).not.toHaveBeenCalled();
+    expect(currentUrl()).toBe('/istota/chat/?view=unread');
+  });
+
+  it('confirms nobody from a remembered identity', async () => {
+    render(Harness, { component: Page, user: person, live: false });
+    await waitFor(() => expect(session.init).toHaveBeenCalled());
+    expect(session.init).toHaveBeenCalledWith({ userId: null, room: null, view: null });
+  });
+});
+
+describe('a room the server refused to load', () => {
+  const stores = getChatSession() as unknown as Record<string, Writable<boolean>>;
+  const text = "This room's messages could not be loaded.";
+
+  afterEach(() => {
+    stores.loadRefused.set(false);
+    stores.loaded.set(true);
+  });
+
+  it('says so in place of the loading state, and asks again', async () => {
+    const reloadRoom = vi.fn(async () => stores.loadRefused.set(false));
+    (session as unknown as { reloadRoom: unknown }).reloadRoom = reloadRoom;
+    stores.loaded.set(false);
+    stores.loadRefused.set(true);
+    renderPage();
+    await waitFor(() => expect(screen.getByText(text)).toBeInTheDocument());
+    expect(screen.queryByText('Loading messages…')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(reloadRoom).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(text)).toBeNull();
+    expect(screen.getByText('Loading messages…')).toBeInTheDocument();
+  });
+
+  it('says so above a message waiting to be sent', async () => {
+    stores.loaded.set(false);
+    stores.loadRefused.set(true);
+    session.messages.set([
+      { cid: 1, role: 'user', text: 'later', segments: [], streaming: false },
+    ] as unknown as ChatMessage[]);
+    renderPage();
+    await waitFor(() => expect(screen.getByText('later')).toBeInTheDocument());
+    expect(screen.getByText(text)).toBeInTheDocument();
+  });
+});
+
+describe('a room that is still loading', () => {
+  const stores = getChatSession() as unknown as Record<string, Writable<boolean>>;
+  const message = { cid: 1, role: 'user', text: 'hello', segments: [], streaming: false };
+
+  afterEach(() => {
+    stores.loaded.set(true);
+    stores.offlineTranscript.set(false);
+    stores.hasMore.set(false);
+  });
+
+  it('shows the placeholder, and the empty prompt only once it is answered for', async () => {
+    stores.loaded.set(false);
+    renderPage();
+    await waitFor(() => expect(currentUrl()).toContain('room=room-a'));
+    expect(screen.getByText('Loading messages…')).toBeInTheDocument();
+    expect(screen.queryByText(/Ask anything in/)).toBeNull();
+    stores.loaded.set(true);
+    await waitFor(() => expect(screen.getByText(/Ask anything in/)).toBeInTheDocument());
+    expect(screen.queryByText('Loading messages…')).toBeNull();
+  });
+
+  it('shows rows as they come, and the beginning only when the server said so', async () => {
+    stores.loaded.set(false);
+    session.messages.set([message as unknown as ChatMessage]);
+    renderPage();
+    // A message sent into a room whose load is still out.
+    await waitFor(() => expect(screen.getByText('hello')).toBeInTheDocument());
+    expect(screen.queryByText('Beginning of conversation')).toBeNull();
+    // The saved copy.
+    stores.offlineTranscript.set(true);
+    stores.loaded.set(true);
+    await waitFor(() => expect(screen.getByText('hello')).toBeInTheDocument());
+    expect(screen.queryByText('Beginning of conversation')).toBeNull();
+    // The server's page, with nothing older.
+    stores.offlineTranscript.set(false);
+    await waitFor(() => expect(screen.getByText('Beginning of conversation')).toBeInTheDocument());
   });
 });
 

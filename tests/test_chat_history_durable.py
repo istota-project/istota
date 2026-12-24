@@ -313,8 +313,24 @@ class TestTranscriptSurvivesRetention:
         assert segs[0]["text"] == "📄 Reading file"
         assert segs[1]["text"] == "Let me check the data."
         assert segs[3]["text"] == "Cancelled by user"
-        # The tool strip is populated too.
-        assert asst["tools"] == ["📄 Reading file", "⚙️ Fetch results"]
+        # The steps are in the segments, so they are not sent a second time.
+        assert "tools" not in asst
+
+    def test_a_row_without_segments_keeps_its_tools(self, db_path):
+        # A trace with nothing to draw and no answer leaves `segments` empty,
+        # and the client then reads the flat list.
+        with db.get_db(db_path) as conn:
+            db.register_room(conn, "tok", "u", origin="web")
+            t = _task(conn, "tok", "run the thing", None, status="cancelled", source_type="web")
+            conn.execute(
+                "UPDATE tasks SET actions_taken = ?, execution_trace = '[]' WHERE id = ?",
+                (json.dumps(["Reading file"]), t),
+            )
+            db.store_turn_message(conn, "tok", role="user", body="run the thing", task_id=t, origin_surface="web")
+        out = self._loader(db_path)("u", "tok", 50)
+        asst = [m for m in out["messages"] if m["role"] == "assistant"][0]
+        assert asst["segments"] == []
+        assert asst["tools"] == ["Reading file"]
 
     def test_failed_task_renders_trace_on_reload(self, db_path):
         # ISSUE-183: a failed task's intermediate output must survive reload,

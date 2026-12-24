@@ -4413,13 +4413,13 @@ export interface ChatHistoryMessage {
   // On a parked question: the action its declared ask named (#1345).
   approval_action?: string;
   created_at: string;
-  // Finished task-backed turns carry their tool-use descriptions (in order)
-  // and wall-clock duration so the action strip + timing persist across
-  // reloads (ISSUE-122).
+  // The tool-use descriptions (in order) of a finished turn with no
+  // `segments`; a row that has those does not repeat its steps here. Rows
+  // cached from an older server carry both.
   tools?: string[];
   // Ordered, interleaved segment list (`text` / `tool`) for a finished turn,
   // derived server-side from the execution trace, so history reconstructs the
-  // same interleaved layout as the live stream. `tools` is kept as a fallback.
+  // same interleaved layout as the live stream. `tools` is the fallback.
   // A `gate` is the question a task parked on, with how it was answered
   // (ISSUE-592); `outcome` is absent while it is still open.
   segments?: {
@@ -4603,6 +4603,10 @@ export interface ChatHistory {
   // RAW stored created_at (`YYYY-MM-DD HH:MM:SS`), never the display value —
   // the keyset breaks if it's round-tripped through a normalized timestamp.
   oldest_cursor?: { ts: string; id: number } | null;
+  // Where the room stream starts from, read by the server before the rows. On
+  // the first page only, and absent on a backend that predates them.
+  event_cursor?: number;
+  deletion_cursor?: number;
 }
 
 /**
@@ -5217,6 +5221,14 @@ async function saveRoomFile(
   return resp.json();
 }
 
+/**
+ * How many turns a room's page asks for. The server reads two stored rows per
+ * turn, so the first page is `CACHE_MESSAGES_PER_ROOM` rows: the saved copy and
+ * the page that lands over it are then the same rows.
+ */
+const FIRST_PAGE_TURNS = 25;
+const OLDER_PAGE_TURNS = 50;
+
 export function getRoomMessages(
   id: number,
   opts: {
@@ -5226,7 +5238,7 @@ export function getRoomMessages(
     timeoutMs?: number;
   } = {},
 ): Promise<ChatHistory> {
-  const limit = opts.limit ?? 50;
+  const limit = opts.limit ?? (opts.before ? OLDER_PAGE_TURNS : FIRST_PAGE_TURNS);
   const params = new URLSearchParams({ limit: String(limit) });
   // Both cursor params travel together (the backend rejects a half-cursor) and
   // `before.ts` is the raw stored created_at, passed back verbatim.

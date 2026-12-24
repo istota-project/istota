@@ -32,6 +32,7 @@
  */
 import { loadSetting, saveSetting } from '@minot/ui/ui/persisted';
 import { shellAtLeast } from '$lib/platform/native';
+import { dropHeldTranscripts } from './transcripts';
 
 export const LAST_USER_KEY = 'chat.lastUserId';
 
@@ -46,8 +47,14 @@ export function rememberLastUserId(userId: string | null): void {
   saveSetting(LAST_USER_KEY, userId ?? null);
 }
 
-/** Forget it — the 401 path that ends a session. */
+/**
+ * Forget it — the 401 path that ends a session, and signing out.
+ *
+ * The transcripts held in memory go with it: a browser can bring this page back
+ * as it was left, and every place that ends a session comes through here.
+ */
 export function forgetLastUserId(): void {
+  dropHeldTranscripts();
   saveSetting(LAST_USER_KEY, null);
 }
 

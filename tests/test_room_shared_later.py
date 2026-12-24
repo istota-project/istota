@@ -35,7 +35,10 @@ from istota.transport.talk.inbound import _sync_talk_roster
 
 UNSHOWN = "UNSHOWN-SECRET"
 ACTIONS = json.dumps([f"Read /Users/alice/{UNSHOWN}.md"])
-TRACE = json.dumps([{"type": "text", "text": f"trace {UNSHOWN}"}])
+TRACE = json.dumps([
+    {"type": "tool", "text": f"Read /Users/alice/{UNSHOWN}.md"},
+    {"type": "text", "text": f"trace {UNSHOWN}"},
+])
 
 
 @pytest.fixture
