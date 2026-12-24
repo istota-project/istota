@@ -2,7 +2,7 @@
   import { base } from '$app/paths';
   import type { AdminVpnConnection } from '$lib/api';
   import { Alert, Button, EmptyState, Timestamp } from '@minot/ui';
-  import { VPN_PARTS, VPN_PROVIDERS, vpnExit, vpnParts } from '$lib/vpn';
+  import { VPN_PARTS, VPN_PROVIDERS, VPN_WHEN_DOWN, vpnExit, vpnParts } from '$lib/vpn';
   import { Waypoints } from '@lucide/svelte';
   import CheckResult from './CheckResult.svelte';
   import ConnectionCard from './ConnectionCard.svelte';
@@ -24,6 +24,8 @@
   const BADGE = {
     disabled: { variant: 'neutral', label: 'Off' },
     incomplete: { variant: 'warn', label: 'Setup incomplete' },
+    suspended: { variant: 'warn', label: 'Suspended' },
+    failing: { variant: 'warn', label: 'Not connected' },
     unchecked: { variant: 'neutral', label: 'Not checked' },
     old: { variant: 'neutral', label: 'Not checked recently' },
     ok: { variant: 'success', label: 'Working' },
@@ -32,9 +34,16 @@
   } as const;
 
   let check = $derived(connection.check);
+  let outage = $derived(connection.suspension);
+  let outageReason = $derived(outage?.reason.replace(/\.$/, '') ?? '');
+  // The server stops counting at 20.
+  let serversTried = $derived(
+    outage && outage.servers_tried >= 20 ? '20 or more' : outage?.servers_tried || 'None',
+  );
   // Only a recent passing check says the VPN works; complete settings do not.
   let standing = $derived.by((): keyof typeof BADGE => {
     if (connection.status !== 'configured') return connection.status;
+    if (outage?.phase === 'failing') return 'failing';
     if (check === null || check.status === 'skip') return 'unchecked';
     if (check.status === 'ok' && check.stale) return 'old';
     return check.status;
@@ -88,7 +97,61 @@
           {/if}
         </div>
       </Alert>
+    {:else if connection.status === 'suspended' && outage}
+      <Alert appearance="inline" variant="warn" class="wide">
+        <div class="problem" data-testid="vpn-outage">
+          <p>The VPN is suspended: {outageReason}.</p>
+          {#if outage.direct}
+            <p>
+              The websites that use it are read directly, from this server's own address, until it
+              is back.
+            </p>
+          {:else}
+            <p>Reads of the websites that use it are blocked until it is back.</p>
+          {/if}
+        </div>
+      </Alert>
+      <div class="panel" data-testid="vpn-next-try">
+        <h3 class="micro-label">Outage</h3>
+        <dl class="kv">
+          <dt>Down since</dt>
+          <dd><Timestamp value={outage.since} format="datetime" /></dd>
+          <dt>Servers tried</dt>
+          <dd>{serversTried}</dd>
+          <dt>Next try</dt>
+          <dd>
+            <Timestamp
+              value={outage.next_retry_at}
+              format="datetime"
+              empty="Once the problem is corrected"
+            />
+          </dd>
+        </dl>
+        <p class="caption">
+          {#if outage.next_retry_at}
+            To try it now, run <code>istota-stack vpn resume</code> on the VM.
+          {:else}
+            After correcting it, <code>istota-stack vpn resume</code> on the VM tries it at once.
+          {/if}
+        </p>
+      </div>
     {:else}
+      {#if outage}
+        <Alert appearance="inline" variant="warn" class="wide">
+          <div class="problem" data-testid="vpn-outage">
+            <p>
+              The VPN is down: {outageReason}. First noticed <Timestamp
+                value={outage.since}
+                format="relative"
+              />.
+            </p>
+            <p>
+              The server restarts it, and suspends it if that does not help. Until then, reads of
+              the websites that use it fail.
+            </p>
+          </div>
+        </Alert>
+      {/if}
       <div class="panel" data-testid="vpn-check">
         <h3 class="micro-label">{standing === 'ok' ? 'Current exit' : 'Last check'}</h3>
         <CheckResult
@@ -114,6 +177,8 @@
         <dd>{vpnParts(connection.uses) || 'Nothing'}</dd>
         <dt>{connection.provider === 'custom' ? 'Server' : 'Leave from'}</dt>
         <dd>{leavesFrom}</dd>
+        <dt>If it stays down</dt>
+        <dd>{VPN_WHEN_DOWN[connection.when_down] ?? connection.when_down}</dd>
         <dt>Private key</dt>
         <dd>{keyLabel(connection.key_set)}</dd>
         {#if connection.preshared_key_set || connection.missing_keys.includes('preshared')}

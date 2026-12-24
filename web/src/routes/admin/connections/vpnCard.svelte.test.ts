@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, cleanup, screen, waitFor, fireEvent, within } from '@testing-library/svelte';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
 
-import type { AdminNextcloudCheck, AdminVpnConnection } from '$lib/api';
+import type { AdminNextcloudCheck, AdminVpnConnection, AdminVpnOutage } from '$lib/api';
 
 /**
  * The VPN card on `/admin/connections`: status only.
@@ -52,6 +52,8 @@ function connection(over: Partial<AdminVpnConnection> = {}): AdminVpnConnection 
     all_sites: false,
     hosts: ['example.org', 'example.net'],
     direct_hosts: [],
+    when_down: 'direct',
+    suspension: null,
     countries: ['Poland'],
     cities: [],
     relays: [],
@@ -61,6 +63,18 @@ function connection(over: Partial<AdminVpnConnection> = {}): AdminVpnConnection 
     key_set: true,
     preshared_key_set: false,
     check: check(),
+    ...over,
+  };
+}
+
+function outage(over: Partial<AdminVpnOutage> = {}): AdminVpnOutage {
+  return {
+    phase: 'suspended',
+    direct: true,
+    since: new Date(Date.now() - 23 * 60_000).toISOString(),
+    reason: 'no server connected',
+    servers_tried: 7,
+    next_retry_at: '2026-12-24T09:10:00Z',
     ...over,
   };
 }
@@ -193,6 +207,82 @@ describe('the VPN card', () => {
 
   it('shows an unknown key as unknown', async () => {
     expect(setting(await mount({ key_set: null }), 'Private key')).toBe('Unknown');
+  });
+
+  it.each([
+    ['direct', 'Read websites directly (fail open)'],
+    ['block', 'Block those reads (fail closed)'],
+  ])('says what %s does when the VPN stays down', async (when_down, label) => {
+    expect(setting(await mount({ when_down }), 'If it stays down')).toBe(label);
+  });
+
+  it('says that a suspended VPN lets its websites be read directly', async () => {
+    const card = await mount({ status: 'suspended', suspension: outage() });
+    expect(card.getByText('Suspended')).toBeTruthy();
+    expect(card.queryByText('Working')).toBeNull();
+    const said = card.getByTestId('vpn-outage');
+    expect(said).toHaveTextContent('The VPN is suspended: no server connected.');
+    expect(said).toHaveTextContent("read directly, from this server's own address");
+    expect(said).not.toHaveTextContent('blocked');
+    expect(setting(card, 'Servers tried')).toBe('7');
+    const next = card.getByText('Next try').nextElementSibling?.querySelector('time');
+    expect(next?.getAttribute('datetime')).toBe('2026-12-24T09:10:00Z');
+    expect(card.getByText('istota-stack vpn resume')).toBeTruthy();
+    // The last exit is from before the outage.
+    expect(card.queryByTestId('vpn-check')).toBeNull();
+    expect(card.queryByRole('button', { name: 'Check now' })).toBeNull();
+    expect(setting(card, 'Provider')).toBe('Mullvad');
+  });
+
+  it('says that a suspended VPN blocks its reads when it is set to', async () => {
+    const card = await mount({
+      status: 'suspended',
+      when_down: 'block',
+      suspension: outage({ direct: false, servers_tried: 20 }),
+    });
+    const said = card.getByTestId('vpn-outage');
+    expect(said).toHaveTextContent('are blocked until it is back');
+    expect(said).not.toHaveTextContent('directly');
+    expect(setting(card, 'Servers tried')).toBe('20 or more');
+  });
+
+  it('waits for a correction when a setting is the cause', async () => {
+    const card = await mount({
+      status: 'suspended',
+      problem: '[vpn] address is not set',
+      suspension: outage({
+        reason: '[vpn] address is not set.',
+        servers_tried: 0,
+        next_retry_at: '',
+      }),
+    });
+    expect(card.getByTestId('vpn-outage')).toHaveTextContent('address is not set. The websites');
+    expect(setting(card, 'Next try')).toBe('Once the problem is corrected');
+    expect(setting(card, 'Servers tried')).toBe('None');
+    expect(card.queryByText('Setup incomplete')).toBeNull();
+    expect(card.queryByTestId('vpn-problem')).toBeNull();
+  });
+
+  it('shows a reason as text', async () => {
+    const reason = '<img src=x> [a](https://example.org)';
+    const card = await mount({ status: 'suspended', suspension: outage({ reason }) });
+    const said = card.getByTestId('vpn-outage');
+    expect(said).toHaveTextContent(reason);
+    expect(said.querySelector('img, a')).toBeNull();
+  });
+
+  it('says that a VPN that is down is being restarted, over an earlier passing check', async () => {
+    const card = await mount({
+      suspension: outage({ phase: 'failing', direct: false, servers_tried: 0, next_retry_at: '' }),
+    });
+    expect(card.getByText('Not connected')).toBeTruthy();
+    expect(card.queryByText('Working')).toBeNull();
+    const said = card.getByTestId('vpn-outage');
+    expect(said).toHaveTextContent('The VPN is down: no server connected. First noticed 23m ago.');
+    expect(said).toHaveTextContent('reads of the websites that use it fail');
+    expect(card.getByText('Last check')).toBeTruthy();
+    expect(card.queryByText('Current exit')).toBeNull();
+    expect(card.getByRole('button', { name: 'Check now' })).toBeTruthy();
   });
 
   it('is an empty state while the VPN is off', async () => {

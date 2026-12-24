@@ -21,6 +21,8 @@ from httpx import ASGITransport, AsyncClient, AsyncHTTPTransport, HTTPTransport
 
 from istota import db, doctor
 from istota.config import Config, SiteConfig, UserConfig, VpnConfig, WebConfig
+from istota.sandbox import vpn_route
+from tests.support.vpn_state import StateFile
 
 INDEX = "/istota/api/admin/connections"
 KEY = base64.b64encode(b"never-shown" + bytes(21)).decode()
@@ -128,6 +130,8 @@ async def test_the_configured_facts_and_the_exact_shape(index):
         "all_sites": False,
         "hosts": ["example.org"],
         "direct_hosts": [],
+        "when_down": "direct",
+        "suspension": None,
         "countries": ["Poland"],
         "cities": ["Warsaw"],
         "relays": [],
@@ -262,3 +266,59 @@ async def test_a_key_pasted_as_the_server_is_not_sent(index, config):
     response = await index()
     assert vpn_entry(response)["status"] == "incomplete"
     assert key not in response.text
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    monkeypatch.setattr(vpn_route, "STATE_FILE", str(tmp_path / "state.json"))
+    return StateFile(tmp_path / "state.json")
+
+
+async def test_what_reads_do_while_it_is_down(config, index):
+    config.vpn.when_down = "block"
+    assert vpn_entry(await index())["when_down"] == "block"
+
+
+async def test_a_suspension_is_the_status(host, config, index):
+    host.write(direct=False, servers=["192.0.2.10", "192.0.2.11"])
+    entry = vpn_entry(await index())
+    assert entry["status"] == "suspended"
+    assert entry["suspension"] == {
+        "phase": "suspended",
+        "direct": False,
+        "since": "2026-12-24T09:00:00Z",
+        "reason": "no server connected",
+        "servers_tried": 2,
+        "next_retry_at": "2026-12-24T09:10:00Z",
+    }
+
+
+async def test_a_suspension_outranks_the_settings_that_caused_it(host, config, index):
+    """The reason names what is wrong, and only it says what reads do now."""
+    config.vpn.address = ""
+    host.write(reason="[vpn] address is not set", next_retry_at="")
+    entry = vpn_entry(await index())
+    assert (entry["status"], entry["suspension"]["next_retry_at"]) == ("suspended", "")
+    assert entry["problem"] == config.vpn.problem()
+
+
+async def test_an_outage_that_is_not_a_suspension_keeps_the_status(host, index):
+    host.write(phase="failing", direct=False, suspended_at="", next_retry_at="")
+    entry = vpn_entry(await index())
+    assert (entry["status"], entry["suspension"]["phase"]) == ("configured", "failing")
+
+
+@pytest.mark.parametrize("settings", [{"enabled": False}, {"uses": []}, {"hosts": []}])
+async def test_a_vpn_that_is_not_used_has_no_outage(host, config, index, settings):
+    host.write()
+    for name, value in settings.items():
+        setattr(config.vpn, name, value)
+    entry = vpn_entry(await index())
+    assert entry["suspension"] is None and entry["status"] != "suspended"
+
+
+async def test_the_reason_is_redacted(host, config, index):
+    host.write(reason=f"ERROR saw {config.web.session_secret_key} and {KEY}")
+    response = await index()
+    assert vpn_entry(response)["suspension"]["reason"] == "ERROR saw [redacted] and (a key)"
+    assert KEY not in response.text
