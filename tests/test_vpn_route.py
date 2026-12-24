@@ -21,6 +21,17 @@ ROUTE = VpnRoute(("example.gov", "example.org", "192.0.2.7", "2.8"))
 
 
 class TestApplies:
+    @pytest.mark.parametrize("host", ["www.ex\xadample.gov", "www.ex\xaample.gov", "www.example\u3002gov"])
+    def test_a_spelling_the_resolver_folds_into_a_listed_name(self, host):
+        assert host.encode("idna") == b"www.example.gov"
+        assert ROUTE.applies(host, True) is True
+
+    def test_a_listed_punycode_name_written_out(self):
+        assert VpnRoute(("xn--bcher-kva.example",)).applies("b\xfccher.example", True) is True
+
+    def test_a_name_the_resolver_refuses_is_no_error(self):
+        assert ROUTE.applies("\xfc" * 80 + ".example", True) is False
+
     @pytest.mark.parametrize("host", [
         "example.gov", "www.example.gov", "a.b.example.gov", "example.org", "192.0.2.7",
     ])

@@ -47,6 +47,18 @@ def host_suffix_match(host: str, suffixes) -> bool:
     return False
 
 
+def _resolved_name(host: str) -> str:
+    """The name `getaddrinfo` looks up for ``host``, which it puts through Python's
+    ``idna`` codec: that drops or folds characters, so a spelling the suffix match
+    does not know can still be a listed site."""
+    if host.isascii():
+        return host
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return host
+
+
 @dataclass(frozen=True)
 class VpnRoute:
     """The hosts read through the VPN, and its proxy. No hosts when the VPN is off."""
@@ -66,7 +78,7 @@ class VpnRoute:
         try:
             ipaddress.ip_address(host)
         except ValueError:
-            return host_suffix_match(host, self.hosts)
+            return host_suffix_match(_resolved_name(host), self.hosts)
         return host in self.hosts
 
 

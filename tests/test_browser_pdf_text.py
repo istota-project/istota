@@ -507,6 +507,19 @@ class TestTheVpn:
         assert direct == [stub.address]
         assert server.seen[0][1]["Host"] == "www.listed.example"
 
+    def test_a_redirect_cannot_spell_its_way_past_the_vpn(self, pdf_text, server, vpn, direct):
+        """The resolver drops the soft hyphen, so this is the listed host."""
+        spelled = "http://www.listed\xad.example/b.pdf"
+        server.routes["/a.pdf"] = _send(status=302, headers={"Location": spelled})
+        stub, route = vpn(reply=b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+        names = {"pdf.test": ["127.0.0.1"], "www.listed\xad.example": [self.PUBLIC]}
+        _body, failure = pdf_text.fetch(
+            server.url("/a.pdf"), deadline=_later(), vpn=route,
+            resolve=lambda host, port: names.get(host, []), private_hosts=("pdf.test",),
+        )
+        assert failure.reason == "pdf_vpn_unavailable"
+        assert (self.PUBLIC, 80) not in direct and stub.address in direct
+
     def test_https_starts_tls_with_the_name_inside_the_tunnel(self, pdf_text, vpn, direct):
         stub, route = vpn()
         context = MagicMock()
