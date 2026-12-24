@@ -103,6 +103,7 @@ import sys
 import tempfile
 import time
 import zlib
+from collections.abc import Iterator
 from datetime import date as _date
 from datetime import timedelta
 from pathlib import Path
@@ -507,7 +508,7 @@ def _destination_is_under_mount(dest: Path, mount: Path) -> bool:
     The comparison is :func:`~istota.sandbox.user_scope.is_within`, which is lexical —
     the discipline that module's docstring asks each caller to choose for its
     own boundary. ``mount`` arrives resolved from
-    :func:`_destination_is_durable`, which resolves it once and then uses that
+    :func:`_destination_problem`, which resolves it once and then uses that
     one value for this test *and* for ``os.path.ismount``. Resolving here
     instead would split them, and the two answers disagree in a way that is not
     obvious: ``posixpath.ismount`` short-circuits to False for a symlink ("a
@@ -545,17 +546,7 @@ def _destination_is_durable(config) -> bool:
     dest = backup_destination(config)
     if dest is None:
         return False
-    mount = getattr(config, "workspace_mount_path", None)
-    if not mount:
-        return True
-    # Resolved once, then used for both the containment test and the liveness
-    # test — see _destination_is_under_mount for why splitting them breaks a
-    # symlinked mount path. An unresolvable mount falls back to the raw
-    # spelling, which keeps both halves consistent with each other.
-    resolved_mount = _resolve_or_none(mount) or Path(mount)
-    if not _destination_is_under_mount(dest, resolved_mount):
-        return True
-    problem = _mount_problem(config, resolved_mount)
+    problem = _destination_problem(config, dest)
     if problem:
         logger.error(
             "db_backup skipped: backup destination %s is under the workspace mount, "
@@ -563,6 +554,21 @@ def _destination_is_durable(config) -> bool:
         )
         return False
     return True
+
+
+def _destination_problem(config, dest: Path) -> str | None:
+    """Why the mount ``dest`` is under is not there now, or None."""
+    mount = getattr(config, "workspace_mount_path", None)
+    if not mount:
+        return None
+    # Resolved once, then used for both the containment test and the liveness
+    # test — see _destination_is_under_mount for why splitting them breaks a
+    # symlinked mount path. An unresolvable mount falls back to the raw
+    # spelling, which keeps both halves consistent with each other.
+    resolved_mount = _resolve_or_none(mount) or Path(mount)
+    if not _destination_is_under_mount(dest, resolved_mount):
+        return None
+    return _mount_problem(config, resolved_mount)
 
 
 def _mount_problem(config, resolved_mount: Path) -> str | None:
@@ -1140,11 +1146,14 @@ def _sweep_stale_staging(parent: Path) -> None:
 
 
 def _good_db_relpaths(dated_dir: Path) -> set[str]:
-    """Relative paths (POSIX) of the non-suspect snapshots under a dated dir,
+    return set(_iter_good_db_relpaths(dated_dir))
+
+
+def _iter_good_db_relpaths(dated_dir: Path) -> Iterator[str]:
+    """Yield the relative paths (POSIX) of the non-suspect snapshots under a dated dir,
     ``<rel>.gz.age``, ``<rel>.gz`` and a plain ``<rel>`` all named ``rel``. No
     snapshot's name starts with a dot: those are upload staging files, and the
     ``._`` files a macOS tar adds beside each member."""
-    out: set[str] = set()
     for p in dated_dir.rglob("*"):
         if p.name.startswith("."):
             continue
@@ -1156,22 +1165,26 @@ def _good_db_relpaths(dated_dir: Path) -> set[str]:
         if not rel.endswith(".db"):
             continue
         if p.is_file():
-            out.add(rel)
-    return out
+            yield rel
 
 
-def snapshot_count(config) -> int:
+def snapshot_count(config) -> int | None:
     """How many dated dirs hold at least one good snapshot; 0 when there is no
-    destination or it cannot be read. A run creates its dated dir before
+    destination, None when it cannot be read or its mount is gone, which leaves
+    an empty mountpoint that would count as zero. A run creates its dated dir before
     snapshotting, so a run where every DB failed leaves an empty one that must
-    not count. For the admin dashboard: never raises, never writes."""
+    not count. Stops at the first good snapshot in each dir, since every
+    directory below it is another listing on the mount. For the admin
+    dashboard: never raises, never writes."""
     root = backup_destination(config)
     if root is None:
         return 0
     try:
-        return sum(1 for d in _dated_dirs(root) if _good_db_relpaths(d))
+        if _destination_problem(config, root):
+            return None
+        return sum(1 for d in _dated_dirs(root) if any(_iter_good_db_relpaths(d)))
     except OSError:
-        return 0
+        return None
 
 
 def _prune_old_snapshots(root: Path, keep: int) -> None:

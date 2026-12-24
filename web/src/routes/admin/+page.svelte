@@ -5,11 +5,14 @@
     AVATAR_ACCEPT,
     AuthError,
     deleteBotAvatar,
+    getAdminBackupCount,
     getAdminStats,
+    getAdminSubscription,
     uploadBotAvatar,
     type AdminStats,
     type AdminStatsUser,
     type AdminStatsUserSource,
+    type AdminSubscription,
     type AdminSubscriptionSpend,
   } from '$lib/api';
   import {
@@ -45,6 +48,8 @@
   let stats: AdminStats | null = $state(null);
   let loading = $state(true);
   let error = $state('');
+  let subscription = $state<AdminSubscription | undefined>();
+  let backupCount = $state<number | null>(null);
 
   const REFRESH_MS = 60_000;
   usePolling(refresh, REFRESH_MS);
@@ -93,7 +98,19 @@
     }
   }
 
+  /* The page draws on `getAdminStats` alone. The other two can take seconds, one
+     a network request and one a listing on the mount, and fill in when they
+     land. A request that fails keeps the last reading, and the count shows as
+     missing until one arrives. */
   async function refresh() {
+    void getAdminSubscription().then(
+      (reading) => (subscription = reading),
+      () => {},
+    );
+    void getAdminBackupCount().then(
+      (count) => (backupCount = count),
+      () => {},
+    );
     try {
       stats = await getAdminStats();
       error = '';
@@ -432,7 +449,7 @@
             <dd>{formatBytes(stats.storage.db_size_bytes)}</dd>
             <dt>Backups</dt>
             <dd>
-              {formatNumber(stats.storage.backups_count)}
+              {backupCount === null ? '—' : formatNumber(backupCount)}
               <span class="muted"
                 >· last <Timestamp
                   value={stats.storage.last_backup}
@@ -726,8 +743,8 @@
            server shapes deploy. That note was permanent on those hosts and named
            nothing anyone could do. `runtime.subscription_usage` carries the reason
            now, as a SKIP. -->
-        {#if stats.subscription && (stats.subscription.windows ?? []).length > 0}
-          {@const sub = stats.subscription}
+        {#if subscription && (subscription.windows ?? []).length > 0}
+          {@const sub = subscription}
           <Card title="Claude Code subscription">
             <!-- Extra usage is a tile in this grid rather than a footer line
                  under it, so the card reads as one row of meters the way the

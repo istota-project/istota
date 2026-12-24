@@ -483,9 +483,6 @@ export interface AdminStats {
   };
   modules: Record<string, Record<string, unknown>>;
   usage: AdminStatsUsage;
-  /** Absent unless there is a card to draw: Claude Code is the brain or the
-   *  fallback, and the endpoint returned windows. See `_admin_subscription_section`. */
-  subscription?: AdminSubscription;
   tasks: {
     total: number;
     last_24h: number;
@@ -504,7 +501,6 @@ export interface AdminStats {
   };
   storage: {
     db_size_bytes: number;
-    backups_count: number;
     last_backup: string | null;
     nextcloud_configured: boolean;
     nextcloud_mount_healthy: boolean;
@@ -542,6 +538,19 @@ export interface AdminStats {
 
 export async function getAdminStats(): Promise<AdminStats> {
   return apiFetch<AdminStats>('/admin/stats');
+}
+
+/** Undefined unless there is a card to draw: Claude Code is the brain or the
+ *  fallback, and the endpoint returned windows. See `_admin_subscription_section`. */
+export async function getAdminSubscription(): Promise<AdminSubscription | undefined> {
+  const { subscription } = await apiFetch<{ subscription?: AdminSubscription }>(
+    '/admin/stats/subscription',
+  );
+  return subscription;
+}
+
+export async function getAdminBackupCount(): Promise<number> {
+  return (await apiFetch<{ count: number }>('/admin/stats/backups')).count;
 }
 
 export interface AdminScheduledJobs {
