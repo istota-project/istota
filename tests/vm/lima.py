@@ -1268,6 +1268,94 @@ done
 """)
 
 
+#: `wireguard_peer`'s two ends of the link, on a documentation range no egress rule drops.
+WG_HOST, WG_PEER, WG_PORT = "203.0.113.1", "203.0.113.2", 51820
+
+
+class WireguardPeer:
+    """A VPN server on the VM that works and can be made to die (`wireguard_peer`)."""
+
+    netns = "istota-wgpeer"
+
+    def __init__(self, vm: Vm, private_key: str, server_public_key: str) -> None:
+        self.vm = vm
+        self.private_key = private_key
+        self.server_public_key = server_public_key
+
+    def _iptables(self, rules: list[str]) -> None:
+        self.vm.run("\n".join(f"ip netns exec {self.netns} iptables -w 5 {rule}" for rule in rules))
+
+    def kill(self) -> None:
+        """It answers nothing from here on, as a server that went away."""
+        self._iptables([f"-I INPUT 1 -p udp --dport {WG_PORT} -j DROP", f"-I OUTPUT 1 -p udp --sport {WG_PORT} -j DROP"])
+
+    def revive(self) -> None:
+        self._iptables([f"-D INPUT -p udp --dport {WG_PORT} -j DROP", f"-D OUTPUT -p udp --sport {WG_PORT} -j DROP"])
+
+    def count(self, addresses: list[str]) -> None:
+        """Count the packets the tunnel carries to these addresses' port 443."""
+        self._iptables([f"-A FORWARD -i wg0 -d {address} -p tcp --dport 443 -m comment --comment counted"
+                        for address in addresses])
+
+    def counted(self) -> int:
+        return int(self.vm.out(
+            f"ip netns exec {self.netns} iptables -w 5 -xnvL FORWARD | awk '/counted/ {{ n += $1 }} END {{ print n + 0 }}'"))
+
+
+@contextlib.contextmanager
+def wireguard_peer(vm: Vm, client_address: str):
+    """A WireGuard server in a network namespace, which takes `client_address` and
+    forwards what comes out of the tunnel to the internet through the VM.
+
+    Its keys are made here and die with it. `wg` is unpacked into the scratch
+    directory, so no package is installed on the VM.
+    """
+    ns = WireguardPeer.netns
+    wg = f"{SCRATCH}/wireguard-tools/usr/bin/wg"
+    keys = f"{SCRATCH}/wireguard-keys"
+    down = f"""
+ip netns del {ns} 2>/dev/null || true
+ip link del vwgp0 2>/dev/null || true
+for rule in "DOCKER-USER -i vwgp0 -j ACCEPT" "DOCKER-USER -o vwgp0 -j ACCEPT" \\
+        "POSTROUTING -t nat -s {WG_PEER}/32 ! -o vwgp0 -j MASQUERADE"; do
+    while iptables -w 5 -D $rule 2>/dev/null; do :; done
+done
+rm -rf {keys}
+"""
+    vm.run(f"""{down}
+if [ ! -x {wg} ]; then
+    rm -rf {SCRATCH}/wireguard-tools; install -d {SCRATCH}/wireguard-tools; cd {SCRATCH}/wireguard-tools
+    apt-get download -q wireguard-tools >/dev/null 2>&1 || {{ apt-get update -q >/dev/null; apt-get download -q wireguard-tools >/dev/null; }}
+    dpkg-deb -x wireguard-tools_*.deb .
+fi
+install -d -m 0700 {keys}
+(umask 077; {wg} genkey > {keys}/server; {wg} genkey > {keys}/client)
+ip netns add {ns}
+ip link add vwgp0 type veth peer name vwgp1
+ip link set vwgp1 netns {ns}
+ip addr add {WG_HOST}/30 dev vwgp0
+ip link set vwgp0 up
+ip netns exec {ns} bash -euc '
+    ip link set lo up
+    ip addr add {WG_PEER}/30 dev vwgp1; ip link set vwgp1 up
+    ip route add default via {WG_HOST}
+    sysctl -qw net.ipv4.ip_forward=1
+    ip link add wg0 type wireguard
+    {wg} set wg0 listen-port {WG_PORT} private-key {keys}/server \\
+        peer "$({wg} pubkey < {keys}/client)" allowed-ips {client_address}
+    ip link set wg0 up
+    ip route add {client_address} dev wg0
+    iptables -w 5 -t nat -A POSTROUTING -o vwgp1 -j MASQUERADE'
+iptables -w 5 -I DOCKER-USER -i vwgp0 -j ACCEPT
+iptables -w 5 -I DOCKER-USER -o vwgp0 -j ACCEPT
+iptables -w 5 -t nat -I POSTROUTING -s {WG_PEER}/32 ! -o vwgp0 -j MASQUERADE
+""")
+    try:
+        yield WireguardPeer(vm, vm.out(f"cat {keys}/client"), vm.out(f"{wg} pubkey < {keys}/server"))
+    finally:
+        vm.run(down)
+
+
 def ensure_proxied_namespaces(vm: Vm) -> None:
     """A bridge holding LISTEN_ADDR, with an upstream and an outsider namespace on it."""
     vm.run(f"""
