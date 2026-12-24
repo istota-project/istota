@@ -484,6 +484,24 @@ class TestFirstLoadInvariants:
         assert out["has_more"] is False
         assert out["oldest_cursor"] is None
 
+    @pytest.mark.parametrize("notes_only", [True, False])
+    def test_empty_spine_room_fills_a_page_of_rows(self, db_path, notes_only):
+        """The client asks for 25 turns and expects 50 rows. A room of alerts
+        would give half that, and older task-only turns have no cursor."""
+        with db.get_db(db_path) as conn:
+            db.register_room(conn, "tok", "u", origin="web")
+            for i in range(8):
+                if notes_only:
+                    _system(conn, "tok", f"alert {i}", created_at=_ts(i))
+                else:
+                    _turn(conn, "tok", f"q{i}", "a", created_at=_ts(i), spine=False)
+        out = _loader(db_path)("u", "tok", 3)
+        if notes_only:
+            assert [m["text"] for m in out["messages"]] == [f"alert {i}" for i in range(2, 8)]
+            assert out["has_more"] is True
+        else:
+            assert _user_texts(out) == [f"q{i}" for i in range(2, 8)]
+
     def test_active_task_only_on_first_load(self, db_path):
         with db.get_db(db_path) as conn:
             db.register_room(conn, "tok", "u", origin="talk")
@@ -550,7 +568,7 @@ class TestUntilBand:
             db.register_room(conn, "tok", "u", origin="web")
             ids = [_system(conn, "tok", str(i), created_at=_ts(0)) for i in range(12)]
         load = _loader(db_path)
-        head = load("u", "tok", 2)
+        head = load("u", "tok", 1)
         assert head["oldest_cursor"] == {"ts": _ts(0), "id": ids[-2]}
         assert head["has_more"] is True
         out = load("u", "tok", 2, (_ts(0), ids[-2]), (_ts(0), ids[1]))

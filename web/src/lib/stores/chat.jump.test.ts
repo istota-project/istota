@@ -266,7 +266,7 @@ describe('chat store — jump-to-response', () => {
     },
   );
 
-  it('keeps the five-page bound without a cursor', async () => {
+  it('keeps the six-page bound without a cursor', async () => {
     api.getChatRooms.mockResolvedValue({ rooms: [room(1)] });
     api.getRoomMessages.mockResolvedValue(
       page([asstTurn(2, 'recent')], {
@@ -278,7 +278,7 @@ describe('chat store — jump-to-response', () => {
     await s.init();
     api.getRoomMessages.mockClear();
     expect(await s.jumpToMsgId('t1', 999)).toBe(false);
-    expect(api.getRoomMessages).toHaveBeenCalledTimes(5);
+    expect(api.getRoomMessages).toHaveBeenCalledTimes(6);
   });
   it.each(['missing', 'failed'])(
     'reports a %s cursor jump without paging again',

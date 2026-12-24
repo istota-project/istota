@@ -12260,12 +12260,14 @@ def _chat_room_messages(
             else:
                 # Empty-spine fallback (un-backfilled legacy / failed-only room):
                 # no spine to page, so keep today's behavior exactly — the most
-                # recent tasks window, no cursor offered.
+                # recent tasks window, no cursor offered. `limit * 2` here and
+                # for the notes below: a room of alerts has one row a turn, and a
+                # task older than this window is on no page.
                 task_rows = conn.execute(
                     _AUX_COLUMNS
                     + "WHERE " + _AUX_ROOM_SCOPE + " AND user_id = ? "
                     "ORDER BY turn_ts DESC, id DESC LIMIT ?",
-                    (token, token, username, limit),
+                    (token, token, username, limit * 2),
                 ).fetchall()
         else:
             before_ts, before_id = before
@@ -12304,11 +12306,11 @@ def _chat_room_messages(
         #    with a spine read them above, on its floor; an older page bands
         #    them into [page_lo, before) so they ride along with their turns.
         #    With no spine the cursor comes from the notes themselves, so that
-        #    first load keeps the newest-`limit` window.
+        #    first load keeps the newest-`limit * 2` window.
         if first_notes is not None:
             notes = first_notes
         elif before is None:
-            notes = db.list_system_messages(conn, token, limit)
+            notes = db.list_system_messages(conn, token, limit * 2)
         elif until is not None:
             floor = (msg_rows[-1]["created_at"], msg_rows[-1]["msg_id"]) if truncated else until
             notes = db.list_system_messages_in_band(

@@ -52,9 +52,10 @@ export const STORE_BLOBS = 'blobs';
 /**
  * How much of one room is kept.
  *
- * One page, which is `getRoomMessages`'s own default — so a cached room paints
- * exactly what opening it online would have painted, and there is no second
- * notion of "a transcript" for the offline case to get wrong. The cache is a
+ * As many rows as the first page of `getRoomMessages` brings (25 turns, two rows
+ * each), so a cached room paints what opening it online would have painted, and
+ * the server's page over it changes only what is new. A page with alerts or
+ * failed turns between its rows can be longer. The cache is a
  * tail sized to pick up the thread, not offline history: paging older is a
  * fetch, and offline it is refused rather than half-served.
  */

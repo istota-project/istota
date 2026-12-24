@@ -5212,6 +5212,14 @@ async function saveRoomFile(
   return resp.json();
 }
 
+/**
+ * How many turns a room's page asks for. The server reads two stored rows per
+ * turn, so the first page is `CACHE_MESSAGES_PER_ROOM` rows: the saved copy and
+ * the page that lands over it are then the same rows.
+ */
+const FIRST_PAGE_TURNS = 25;
+const OLDER_PAGE_TURNS = 50;
+
 export function getRoomMessages(
   id: number,
   opts: {
@@ -5221,7 +5229,7 @@ export function getRoomMessages(
     timeoutMs?: number;
   } = {},
 ): Promise<ChatHistory> {
-  const limit = opts.limit ?? 50;
+  const limit = opts.limit ?? (opts.before ? OLDER_PAGE_TURNS : FIRST_PAGE_TURNS);
   const params = new URLSearchParams({ limit: String(limit) });
   // Both cursor params travel together (the backend rejects a half-cursor) and
   // `before.ts` is the raw stored created_at, passed back verbatim.

@@ -4748,7 +4748,7 @@ function createSession(): ChatSession {
     return any ? any.cid : null;
   }
 
-  const JUMP_MAX_PAGES = 5;
+  const JUMP_MAX_PAGES = 6;
 
   function findCidByMsgId(msgId: number): number | null {
     return get(messages).find((m) => m.msgId === msgId)?.cid ?? null;
