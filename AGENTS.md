@@ -166,6 +166,7 @@ src/istota/
 │   ├── forge_cli.py      # The `gh` / `glab` wrapper: deny policy + server-side token injection → sandbox.md
 │   ├── guarded_http.py   # HTTP to a host somebody else chose: a request pinned to a checked address, and a guarded send with per-hop redirect checks → sandbox.md
 │   ├── net_guard.py      # Whether an address is public: the SSRF rule shared by WebFetch and the wordpress skill → leaf-modules.md
+│   ├── vpn_exit.py       # The address web reads leave from, asked directly or through the `[vpn]` proxy: doctor's `runtime.vpn` and `istota-stack vpn` → sandbox.md
 │   ├── vpn_route.py      # Which web reads go through the `[vpn]` proxy, and the CONNECT that asks it; vendored into the browser image → leaf-modules.md
 │   └── vpn_transport.py  # The httpx transports WebFetch and the RSS poller reach those hosts with → sandbox.md
 ├── credentials/          # Secrets and the credential vault

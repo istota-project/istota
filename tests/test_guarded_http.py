@@ -547,7 +547,8 @@ class TestTheVpn:
 
 
 def test_only_the_rss_poller_uses_the_vpn():
-    """Calendars, shares, wordpress and the *arr clients stay direct."""
+    """Calendars, shares, wordpress and the *arr clients stay direct. `vpn_exit`
+    asks where the VPN leaves from, and reads nothing for a user."""
     source = Path(guarded_http.__file__).parents[1]
     callers = {
         str(path.relative_to(source)): path.read_text()
@@ -555,4 +556,5 @@ def test_only_the_rss_poller_uses_the_vpn():
         and re.search(r"guarded_http\.(new_client|guarded_send|guarded_stream)\(", path.read_text())
     }
     assert "sharing/ics.py" in callers
-    assert [name for name, text in callers.items() if re.search(r"\bvpn\b", text)] == ["feeds/poller.py"]
+    assert sorted(name for name, text in callers.items() if re.search(r"\bvpn\b", text)) == [
+        "feeds/poller.py", "sandbox/vpn_exit.py"]
