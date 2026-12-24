@@ -27,6 +27,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from tests.support.connect_proxy import ACCEPTED, UNAVAILABLE, ConnectProxy
+from tests.support.vpn_state import StateFile
 from tests.test_browser_user_scope import api, post  # noqa: F401 - the Flask fixture
 
 BROWSER = Path(__file__).resolve().parents[1] / "docker" / "browser"
@@ -519,6 +520,37 @@ class TestTheVpn:
         )
         assert failure.reason == "pdf_vpn_unavailable"
         assert (self.PUBLIC, 80) not in direct and stub.address in direct
+
+    def test_it_follows_the_hosts_state(self, pdf_text, vpn, direct, monkeypatch, tmp_path):
+        host = StateFile(tmp_path / "state.json")
+        monkeypatch.setattr(sys.modules["lib.istota_vpn_route"], "STATE_FILE", str(host.path))
+        stub, route = vpn(reply=UNAVAILABLE)
+        opened = pdf_text.socket.create_connection
+
+        def nothing_public(address, *args, **kwargs):
+            if address[0] == self.PUBLIC:
+                direct.append(address)
+                raise ConnectionRefusedError
+            return opened(address, *args, **kwargs)
+
+        monkeypatch.setattr(pdf_text.socket, "create_connection", nothing_public)
+
+        def way():
+            direct.clear()
+            _body, failure = pdf_text.fetch(
+                "http://www.listed.example/a.pdf", deadline=_later(), vpn=route, **self._names(self.PUBLIC))
+            return failure.reason, list(direct)
+
+        through = ("pdf_vpn_unavailable", [stub.address])
+        assert way() == through
+        host.write()
+        assert way() == ("pdf_fetch_failed", [(self.PUBLIC, 80)])
+        host.write(direct=False)
+        assert way() == through
+        host.write()
+        assert way() == ("pdf_fetch_failed", [(self.PUBLIC, 80)])
+        host.remove()
+        assert way() == through
 
     def test_https_starts_tls_with_the_name_inside_the_tunnel(self, pdf_text, vpn, direct):
         stub, route = vpn()

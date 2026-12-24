@@ -93,6 +93,20 @@ All users' browsers share one container and one system user. Code that escapes C
 
 Chrome is pinned to a version that was tested against a live Cloudflare challenge, because a new release can stop the browser getting through one. The cost is that security fixes in newer releases wait until the pin moves. `istota doctor` warns once a newer stable release has been out for more than seven days.
 
+## The VPN for web reads
+
+An install can read chosen websites through a VPN, so that they see the VPN's address and country and not the server's. This is mostly about sites that refuse a server, or want a visitor from another country. A VPN goes down, though, and then something has to give.
+
+**By default the sites are then read directly.** This is called failing open. A server at the provider that dies, or a key that expires, would otherwise stop every read of those sites until somebody notices, and that is all reading when every site goes through the VPN. For a site that is only listed because it works better that way, a direct read is better than none.
+
+**What that gives away is the server's own address.** While the VPN is suspended, the listed sites see where the server is, and can connect it with the visits before. It takes no attack, only an outage. A wrong key or a wrong setting has the same effect as a dead server, also when the VPN is new. If a site must not learn the address, choose to block instead. The price is that reads of it fail for as long as the outage lasts.
+
+**It is not the first failure that opens it.** Istota restarts the VPN a few times before it suspends it, and in those minutes reads fail with either choice. So a short break leaks nothing. Only the machine can suspend the VPN: the containers read that state and cannot write it, and when it is missing or damaged, reads go through the VPN or not at all.
+
+**The way back is not exact.** Once the VPN is back, new connections go through it. The browser may still answer a page from its cache, or use a direct connection that it has open.
+
+**The check runs outside the daemon**, on a timer of the machine. If that timer stops, the VPN is not suspended, reads of its sites fail while it is down, and nobody is alerted.
+
 ## The development container
 
 A [devbox](../reference/stack.md#devboxes) is a container where one user's builds and tests run. A build runs code that strangers published, and needs hosts that nobody can list in advance. So the devbox is open where the sandbox is closed, and is kept apart in other ways.
@@ -169,6 +183,7 @@ These risks remain on an install that is set up as intended:
 - A person's own chat turn can be steered by a page it reads, and can then send data that the turn holds to a public address.
 - A scheduled job that can write its owner's `CRON.md` can put what it holds into the text of a new public job, which may then send it anywhere. `[security] scheduled_job_max_unapproved = "limited"` closes that way. It does not close the next: rewriting a job that already has a host or a skill approved keeps that approval.
 - Users of one install share a browser container, and an escape from Chrome reaches all of their signed-in sites.
+- With a VPN for web reads, its sites see the server's own address while the VPN is suspended, unless you choose to block those reads.
 - A devbox is root and open internet for whatever a build runs. Its firewall stops ordinary programs only.
 - The daemon itself reads all users' data, and so can any skill plugin you add. The limits here are on what the model can make it do.
 - Admins of an install, and anyone with root on its machine, can read everything on it. On a Mac, that is any program that runs as you.

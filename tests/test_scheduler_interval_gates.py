@@ -100,6 +100,8 @@ EXPECTED_BINDINGS: list[tuple[str, str | None]] = [
     ("doctor-request", None),
     # Added after the baseline extraction: the admin Browsers page's snapshot.
     ("browser-instances", None),
+    # The VPN's suspension notices (vpn-failover spec), a fixed minute's look.
+    ("vpn-suspension", None),
     # Added after the baseline extraction: model discovery (model-catalogue
     # spec, Stage 4), a fixed 15-minute look; each provider's TTL decides.
     ("model-catalogue", None),
@@ -163,6 +165,7 @@ EXPECTED_BACKGROUND = {
     "db-health",
     "doctor",
     "browser-instances",
+    "vpn-suspension",
     "model-catalogue",
     "worktree-reap",
     "sandbox-cache-sweep",

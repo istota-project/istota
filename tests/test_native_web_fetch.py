@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import socket
 import time
 from pathlib import Path
@@ -24,9 +25,12 @@ from istota.session.tools import (
 )
 from istota.session.tools import web_fetch as wf
 from istota.lib.untrusted import MARKER_REDACTION
+from istota.brain import _web_fetch_mcp
+from istota.sandbox import vpn_route
 from istota.sandbox.vpn_route import VpnRoute
 from tests.support.connect_proxy import UNAVAILABLE, ConnectProxy
 from tests.support.feed_server import FeedServer
+from tests.support.vpn_state import StateFile
 
 
 # --------------------------------------------------------------------------- #
@@ -845,6 +849,41 @@ class TestTheVpn:
         assert not is_error
         assert routed == [
             ("plain.example", False), ("www.listed.example", True), ("plain.example", False)]
+
+    @pytest.mark.parametrize("brain", ["native", "cli"])
+    def test_it_follows_the_hosts_state(self, monkeypatch, tmp_path, brain):
+        """One tool, as one task holds it. The CLI's is built in a child process
+        from a file, so what crosses must not say how the VPN was at the start."""
+        host = StateFile(tmp_path / "state.json")
+        monkeypatch.setattr(vpn_route, "STATE_FILE", str(host.path))
+        _install_resolver(monkeypatch, {"www.listed.example": self.PUBLIC})
+        routed = []
+
+        def handler(request):
+            routed.append(bool(request.extensions.get("istota_vpn")))
+            return httpx.Response(200, headers={"content-type": "text/plain"}, content=b"page")
+
+        _install_transport(monkeypatch, handler)
+        policy = WebFetchPolicy(vpn_hosts=("listed.example",))
+        if brain == "cli":
+            crossed = _web_fetch_mcp.config_document(policy, cwd=tmp_path, url_corpus=None, gate=None)
+            policy = _web_fetch_mcp.policy_from_document(json.loads(json.dumps(crossed)))
+        tool = make_web_fetch_tool(ToolEnv(cwd=tmp_path, web_fetch=policy))
+
+        def way():
+            routed.clear()
+            asyncio.run(tool.execute("call-1", {"url": "https://www.listed.example/"}, None, None))
+            return routed
+
+        assert way() == [True]
+        host.write()
+        assert way() == [False]
+        host.write(direct=False)
+        assert way() == [True]
+        host.write()
+        assert way() == [False]
+        host.remove()
+        assert way() == [True]
 
     def test_a_dead_tunnel_is_named_and_not_bypassed(self, monkeypatch, vpn):
         stub = vpn(reply=UNAVAILABLE)

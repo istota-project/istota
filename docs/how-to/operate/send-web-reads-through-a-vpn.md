@@ -76,7 +76,7 @@ In Admin > Configuration, turn on `all_sites` in the `[vpn]` section. `hosts` is
 This covers what the bot reads from the web: its browser, page fetches and feeds, Tumblr and Are.na included. Mail, chat, models, and the commands a task runs still leave from the server's own address. Expect these differences:
 
 - More sites refuse the bot or show it a CAPTCHA, because many turn away VPN addresses.
-- While the VPN is down, no site can be read, except those in `direct_hosts`.
+- When the VPN goes down, no site can be read at first, except those in `direct_hosts`. If it stays down, [your choice](#choose-what-happens-when-it-stays-down) counts for every site.
 - Sites see a visitor from the VPN's country, and may change their language or prices.
 - A site that has only an IPv6 address cannot be read.
 
@@ -93,6 +93,17 @@ In Admin > Configuration, set `uses` in the `[vpn]` section to one or more of th
 What you leave out reads every site from the server's own address, the ones in `hosts` included. All three are on when `uses` is not set. With none on, nothing uses the VPN.
 
 If a site or a feed turns the VPN's address away, you can also keep it off the VPN by name, in `direct_hosts`. For Tumblr that is `tumblr.com`, and for Are.na `are.na`.
+
+## Choose what happens when it stays down
+
+In Admin > Configuration, set `when_down` in the `[vpn]` section:
+
+- `direct`, the default, if it matters more that the sites are read. The bot then reads them from the server's own address, which they see.
+- `block` if these sites must never see the server's own address. Reads of them then fail until the VPN is back.
+
+[About Istota's security](../../explanation/security.md#the-vpn-for-web-reads) says what each one gives away.
+
+If you do not use Nextcloud Talk, also choose where alerts go. In Settings > Delivery, set "Send alerts to" to somewhere you will see them, such as web chat or email. Without that, the message that the VPN is suspended reaches nobody.
 
 ## Check that it works
 
@@ -114,7 +125,7 @@ To move to another server in the same country:
 sudo istota-stack vpn rotate
 ```
 
-It prints the old and the new exit. The server is picked at random, so it can be the same one. Run it again for another. A new address can sign the browser out of sites.
+It prints the old and the new exit. It refuses while the VPN is [suspended](#bring-it-back-after-an-outage). The server is picked at random, so it can be the same one. Run it again for another. A new address can sign the browser out of sites.
 
 To use another country, change `countries` in Admin > Configuration. You can also narrow it with `cities`. This prints your provider's countries and cities, spelled as the settings need them. Some are not what you might expect, such as `UK` and `USA`:
 
@@ -132,15 +143,33 @@ If you stop using the VPN for good, remove the key on the same page, and delete 
 
 ## If the sites cannot be read
 
-While the VPN is down, reads of its sites fail. They are never sent from the server's own address instead. `sudo istota-stack vpn status` shows what is wrong:
+In the first minutes of an outage, reads of the VPN's sites fail, also with `when_down = "direct"`. The machine restarts the VPN by itself, up to three times. If that does not help, it suspends the VPN and sends each admin an alert. In a test where the provider's server stopped answering, that took about eight minutes, three of them before the VPN noticed.
+
+`sudo istota-stack vpn status` shows what is wrong:
 
 | It shows | Do this |
 | --- | --- |
+| `state:      down since` a time | Wait a few minutes. It is being restarted |
+| `state:      suspended since` a time, with a reason | [Bring it back](#bring-it-back-after-an-outage) |
 | `container:  none`, with a reason | Correct what the reason names |
 | `restarting`, with an error that a country, city or hostname is not valid | Correct it. The error lists the names that are |
 | `running, starting` | Wait half a minute and look again |
 | `running, unhealthy`, or `exit:       not known` | Check that the key and the address come from the same file, that the provider is the right one, and that no other machine uses the key |
 | `held` | The stack is kept off the network. `sudo istota-stack hold off` ends that |
+
+## Bring it back after an outage
+
+A suspended VPN is tried again by itself, first after 5 minutes and later once an hour. If a setting or a key is missing, it waits until you correct that. You get a second message when it is back in use.
+
+To try it at once:
+
+```bash
+sudo istota-stack vpn resume
+```
+
+If it does not connect, the command prints the last errors, and the table above says what to do about them.
+
+If the sites were read directly in the meantime, the bot's browser can go on for a while without the VPN after it is back: a page can come from its cache, or over a connection that it still has open.
 
 ## Related
 

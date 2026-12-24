@@ -239,6 +239,7 @@ Which connection goes through the VPN's proxy. `VpnRoute(hosts, proxy).applies(h
 
 - **CONNECT names the checked address, never the host.** The proxy would resolve a name again, to an address nobody checked. `connect_request` raises `ValueError` on anything but IPv4.
 - **No caller falls back to a direct connection**, and `VpnConfig.route(part)` lists the hosts whenever `enabled` is true and the part is in `uses`, whatever `problem()` says, so a VPN that cannot start fails them.
+- **The one way out is the host's own word** (spec: vpn-failover). `applies` ends with `reads_go_direct(STATE_FILE)`, asked only for a connection the VPN would otherwise take: `/run/istota-vpn/state.json` with `version` 1, `phase` `suspended` and `direct` true sends it out directly. A file that is missing, a link, not a regular file, over 64 KiB or malformed says no, so a damaged one never lets a read out. It is read at each connection and nothing keeps the answer, so a caller must not either. `follows_state=False` is for `vpn_exit`, which asks about the VPN itself.
 - `host_suffix_match` lives here because the browser image cannot import `web_fetch`, whose `_host_suffix_match` calls it for `allow_hosts` and `block_hosts`: a change to it changes that policy too.
 
 stdlib-only leaf that imports nothing from istota, vendored byte for byte as `docker/browser/lib/istota_vpn_route.py`.

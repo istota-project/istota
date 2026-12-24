@@ -1,7 +1,8 @@
 """Which address web reads leave from, asked of a public service.
 
 Doctor's `runtime.vpn` reads it directly and through the VPN's proxy, and
-`istota-stack vpn` runs this file in the daemon's container for the second. The
+`istota-stack vpn` runs this file in the daemon's container for the second, and
+with ``--watch`` for whether the VPN is what fails. The
 service is Mullvad's, and it answers for any address, whoever the provider is;
 for a Mullvad exit it names the relay too.
 
@@ -23,6 +24,7 @@ import json
 import re
 import socket
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from istota.sandbox import guarded_http, net_guard
@@ -43,6 +45,9 @@ REASONS = {
     "not_asked": f"{EXIT_HOST} has no public IPv4 address to ask",
 }
 
+# The reasons that can be the VPN's own fault.
+_NOT_THROUGH = ("unreachable", "no_tunnel")
+
 
 @dataclass(frozen=True)
 class Exit:
@@ -62,11 +67,14 @@ class Reading:
     reason: str = ""
 
 
+def one_line(text: str, limit: int) -> str:
+    """Somebody else's text as one printable line of at most ``limit`` characters."""
+    printable = "".join(c if c.isprintable() else " " for c in text[:1000])
+    return " ".join(printable.split())[:limit].rstrip()
+
+
 def _text(value: object) -> str:
-    if not isinstance(value, str):
-        return ""
-    printable = "".join(c if c.isprintable() else " " for c in value[:1000])
-    return " ".join(printable.split())[:_MAX_TEXT].rstrip()
+    return one_line(value, _MAX_TEXT) if isinstance(value, str) else ""
 
 
 def parse_answer(body: bytes) -> Exit | None:
@@ -104,7 +112,7 @@ def read_exit(proxy: tuple[str, int] | None = None) -> Reading:
     if proxy is not None:
         if not _proxy_answers(proxy):
             return Reading(None, "unreachable")
-        route = VpnRoute((EXIT_HOST,), proxy)
+        route = VpnRoute((EXIT_HOST,), proxy, follows_state=False)
     connected = False
 
     def trace(event: str, _info: dict) -> None:
@@ -131,8 +139,29 @@ def read_exit(proxy: tuple[str, int] | None = None) -> Reading:
     return Reading(found) if found is not None else Reading(None, "no_answer")
 
 
-def main() -> int:
-    """For `istota-stack vpn`: the exit as KEY=VALUE lines, or ``reason=`` and 1."""
+def is_down(through: Reading, direct: Reading) -> bool:
+    """Whether the VPN is what fails: nothing gets through the proxy, and the same
+    service answers a direct read. Otherwise the fault may be the service's, or this
+    server's own connection."""
+    return through.reason in _NOT_THROUGH and direct.exit is not None
+
+
+def watch_verdict() -> str:
+    """Whether the VPN is ``down`` (`is_down`), ``up`` or ``unknown``."""
+    through = read_exit(VpnRoute().proxy)
+    if through.exit is not None:
+        return "up"
+    if through.reason in _NOT_THROUGH and is_down(through, read_exit()):
+        return "down"
+    return "unknown"
+
+
+def main(argv: Sequence[str] = ()) -> int:
+    """For `istota-stack vpn`: the exit as KEY=VALUE lines, or ``reason=`` and 1.
+    ``--watch`` prints `watch_verdict` as ``verdict=``."""
+    if list(argv) == ["--watch"]:
+        print(f"verdict={watch_verdict()}")
+        return 0
     reading = read_exit(VpnRoute().proxy)
     if reading.exit is None:
         print(f"reason={REASONS[reading.reason]}")
@@ -147,4 +176,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

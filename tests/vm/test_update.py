@@ -14,6 +14,8 @@ only `--unsigned` installs it), and the case reads the result off the VM:
 - the host's own `istota-stack` is the new ref's, and `.provisioned` matches
   the inputs: the update ran the new checkout's `provision.sh` by `exec`, over
   the very script bash was reading the update from;
+- the VPN's watch, taken off the host before the update as on an install older
+  than it, is back: its timer runs and the readers have the state directory;
 - `istota-stack rollback` returns to the signed release, through the older
   image's schema check, and the stack is healthy on it;
 - the rollback ran the release checkout's `provision.sh` too, so the host's own
@@ -60,7 +62,7 @@ def _restore(vm: lima.Vm, release: str) -> None:
         if not vm.ok(f"{lima.STACK_COMMAND} rollback", timeout=1800) or \
                 lima.env_value(vm, ENV, "ISTOTA_TAG") != release:
             vm.run(f"{lima.STACK_COMMAND} update {shlex.quote(release)}", timeout=lima.BUILD_TIMEOUT)
-    if not _provisioned(vm):
+    if not _provisioned(vm) or not vm.ok("systemctl is-active -q istota-vpn-watch.timer"):
         vm.run(f"{lima.STACK}/src/host/provision.sh", timeout=1800)
     lima.wait_healthy(vm)
 
@@ -78,6 +80,9 @@ def update(local_stack, release):
     ref = lima.next_ref(release)
     command = lima.stack_command(vm, control)
     daemon_before = lima.container(vm, "daemon")
+    vm.run(f"systemctl disable --now istota-vpn-watch.timer && rm -r {lima.STACK}/vpn "
+           "/etc/systemd/system/istota-vpn-watch.service /etc/systemd/system/istota-vpn-watch.timer && "
+           "systemctl daemon-reload")
     try:
         result = vm.run(f"{command} update --unsigned {shlex.quote(ref)}", check=False, timeout=lima.BUILD_TIMEOUT)
         yield Update(release.tag, ref, result.returncode, result.stdout + result.stderr, daemon_before)
@@ -120,6 +125,16 @@ class TestAnUpdateToAnotherRef:
             # grep would otherwise print "binary file matches" instead of the line.
             line = vm.out(f"journalctl CONTAINER_NAME={name} -n1 -o export | grep -a '^SYSLOG_IDENTIFIER=' || true")
             assert line == f"SYSLOG_IDENTIFIER={name}", service
+
+    def test_a_host_without_the_vpns_watch_gets_it(self, local_stack, update):
+        vm = local_stack
+        assert vm.out("systemctl is-enabled istota-vpn-watch.timer; systemctl is-active istota-vpn-watch.timer") \
+            == "enabled\nactive", _describe(update)
+        assert vm.out(f"stat -c '%a %U' {lima.STACK}/vpn") == "755 root"
+        for service in ("daemon", "web", "browser"):
+            mounts = vm.out(f"docker exec {lima.container(vm, service)} cat /proc/mounts").splitlines()
+            options = [row.split()[3].split(",") for row in mounts if row.split()[1] == "/run/istota-vpn"]
+            assert len(options) == 1 and "ro" in options[0], service
 
     def test_the_previous_tags_image_is_kept(self, local_stack, update):
         assert local_stack.ok(f"docker image inspect {lima.IMAGE}:{update.release} >/dev/null")

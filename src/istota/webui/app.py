@@ -8404,11 +8404,14 @@ def _vpn_connection_payload(config: Config) -> dict:
     """The `[vpn]` settings, and what the daemon last found of the tunnel.
 
     Asks the VPN nothing. ``status`` is about the settings alone: whether the
-    VPN works, and where it leaves from, is ``check``. Never a key, only
-    whether each is set, null where the stack did not say.
+    VPN works, and where it leaves from, is ``check``. The exception is
+    ``suspended``, which the host's state file says; ``suspension`` has what that
+    file holds of any outage. Never a key, only whether each is set, null where the
+    stack did not say.
     """
     from istota import doctor
     from istota.config import without_wireguard_keys
+    from istota.sandbox import vpn_state
     from istota.webui.admin_config_view import _vpn_secret
 
     def key_set(variable: str) -> bool | None:
@@ -8424,8 +8427,11 @@ def _vpn_connection_payload(config: Config) -> dict:
     missing = [name for name, (variable, is_set) in keys.items()
                if variable in needed and is_set is False]
     problem = vpn.problem()
+    outage = vpn_state.read_state() if vpn.in_use() else None
     if not vpn.enabled:
         status = "disabled"
+    elif outage is not None and outage.suspended:
+        status = "suspended"
     elif problem or missing:
         status = "incomplete"
     else:
@@ -8440,6 +8446,7 @@ def _vpn_connection_payload(config: Config) -> dict:
         "all_sites": bool(vpn.all_sites),
         "hosts": list(vpn.hosts),
         "direct_hosts": list(vpn.direct_hosts),
+        "when_down": vpn.when_down,
         "countries": list(vpn.countries),
         "cities": list(vpn.cities),
         "relays": list(vpn.relays),
@@ -8448,6 +8455,14 @@ def _vpn_connection_payload(config: Config) -> dict:
         "missing_keys": missing,
         "key_set": keys["private"][1],
         "preshared_key_set": keys["preshared"][1],
+        "suspension": None if outage is None else {
+            "phase": outage.phase,
+            "direct": outage.direct,
+            "since": outage.since,
+            "reason": doctor._redact(outage.reason, doctor.config_secrets(config)),
+            "servers_tried": len(outage.servers),
+            "next_retry_at": outage.next_retry_at,
+        },
         "check": _recorded_checks(config, "runtime.vpn", card="vpn").get("runtime.vpn"),
     }
 

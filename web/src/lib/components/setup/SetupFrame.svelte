@@ -125,8 +125,8 @@
     .setup-footer {
       position: sticky;
       bottom: 0;
-      margin-inline: calc(-1 * var(--space-4));
-      padding: var(--space-3) var(--space-4) max(var(--space-4), var(--safe-bottom));
+      margin-inline: calc(-1 * var(--space-3));
+      padding: var(--space-3) var(--space-3) max(var(--space-4), var(--safe-bottom));
       background: var(--surface-base);
       border-top: 1px solid var(--border-subtle);
     }

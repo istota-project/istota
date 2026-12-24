@@ -3944,6 +3944,7 @@ class TestTheVpnVerb:
             "exit from:  cities Warsaw; countries Poland",
             "used by:    browser, web_fetch, feeds",
             "sites:      example.com, example.org",
+            "if it fails: its sites are read directly, from this server's own address (fail open)",
             "container:  healthy",
             "exit:       198.51.100.7, Warsaw, Poland, Example Hosting, relay pl-waw-wg-101",
         ]
@@ -4107,6 +4108,550 @@ class TestTheVpnVerb:
         (call,) = [c for c in vpn.fx.docker_calls() if "vpn_exit" in c]
         assert call.endswith("exec -T daemon istota-drop /app/.venv/bin/python -P -m istota.sandbox.vpn_exit")
         assert (REPO / "src" / "istota" / "sandbox" / "vpn_exit.py").is_file()
+
+
+class _WatchedVpn(_VpnStack):
+    """A `vpn` whose one container has a state: a start gives it `after_start`, a
+    stop ends it. The state file is `path`, made by the script alone."""
+
+    ARMS = (
+        '  *" ps -q --filter "*"com.docker.compose.service=daemon "*)\n'
+        '    [ -z "${STUB_DOCKER_DOWN:-}" ] || exit 1\n'
+        '    echo "${STUB_DAEMON-daemon1}"; exit 0 ;;\n'
+        '  *" restart vpn1 "|*" start vpn1 ") cat "$STUB_VPN/after-start" > "$STUB_VPN/now"; exit 0 ;;\n'
+        '  *" stop vpn1 ") [ -z "${STUB_STOP_FAILS:-}" ] || exit 1\n'
+        '    echo "exited unhealthy 0" > "$STUB_VPN/now"; exit 0 ;;\n'
+        '  *" inspect "*RestartCount*) cat "$STUB_VPN/now"; exit 0 ;;\n'
+        '  *" logs "*) cat "$STUB_VPN/logs" >&2; exit 0 ;;\n'
+        '  *" istota.sandbox.vpn_exit --watch ")\n'
+        '    echo "verdict=${STUB_VERDICT:-down}"; exit 0 ;;\n'
+    )
+    HEALTHY, DEAD, CRASHING = "running healthy 0", "running unhealthy 0", "restarting unhealthy 4"
+    LOGS = "".join(
+        f"2026-12-24T09:00:{n:02}Z INFO [wireguard] Connecting to 192.0.2.{10 + n % 3}:51820\n" for n in range(9)
+    ) + "2026-12-24T09:01:00Z WARN [vpn] restarting VPN because it failed to pass the healthcheck\n"
+
+    def __init__(self, fx: Fixture) -> None:
+        super().__init__(fx)
+        stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
+        stub.write_text(stub.read_text().replace('case "$args" in\n', 'case "$args" in\n' + self.ARMS, 1))
+        self.container = fx.root / "vpn-container"
+        self.container.mkdir()
+        self.path = fx.stack / "vpn" / "state.json"
+        self.path.parent.mkdir()
+        self.now(self.DEAD)
+        self.after_start(self.DEAD)
+        self.logs(self.LOGS)
+        fx.env.update(STUB_VPN=str(self.container), STUB_VPN_CONTAINER="vpn1", ISTOTA_VPN_ROTATE_WAIT="0")
+
+    def now(self, text: str) -> None:
+        (self.container / "now").write_text(text + "\n")
+
+    def after_start(self, text: str) -> None:
+        (self.container / "after-start").write_text(text + "\n")
+
+    def logs(self, text: str) -> None:
+        (self.container / "logs").write_text(text)
+
+    def watch(self, times: int = 1, **env: str) -> str:
+        """What that many runs of the timer print."""
+        output = ""
+        for _ in range(times):
+            result = self.fx.run("vpn", "watch", **env)
+            assert result.returncode == 0, result.stdout + result.stderr
+            output += result.stdout + result.stderr
+        return output
+
+    def state(self) -> dict:
+        """What the script wrote, which the daemon's reader has to accept."""
+        from istota.sandbox.vpn_state import read_state
+
+        written, read = json.loads(self.path.read_text()), read_state(str(self.path))
+        assert read is not None, written
+        for name in ("phase", "direct", "id", "since", "suspended_at", "misses", "attempts", "next_retry_at"):
+            assert getattr(read, name) == written[name]
+        return written
+
+    def change(self, **fields) -> None:
+        self.path.write_text(json.dumps({**self.state(), **fields}))
+
+    def acts(self) -> list[str]:
+        """What was done to the container, forgetting what came before."""
+        acts = [c for c in self.fx.docker_calls() if re.fullmatch(r"(re)?start vpn1|stop vpn1", c)]
+        self.fx.calls.unlink(missing_ok=True)
+        return acts
+
+    def minutes_to_retry(self) -> int:
+        from datetime import datetime, timezone
+
+        due = datetime.fromisoformat(self.state()["next_retry_at"])
+        return round((due - datetime.now(timezone.utc)).total_seconds() / 60)
+
+    def reads_direct(self) -> bool:
+        from istota.sandbox.vpn_route import reads_go_direct
+
+        return reads_go_direct(str(self.path))
+
+
+@pytest.fixture
+def watched(fx) -> _WatchedVpn:
+    return _WatchedVpn(fx)
+
+
+class TestTheVpnWatch:
+    """`vpn watch`, one run a minute: when the tunnel is dead it restarts the
+    container three times, then suspends the VPN and says what reads do
+    (spec: vpn-failover)."""
+
+    PAST = "2026-01-01T00:00:00Z"
+    REFUSED = "2026-12-24T09:00:03Z ERROR VPN settings: the country specified is not valid: polandia\n"
+
+    def _suspended(self, watched, **env) -> None:
+        watched.watch(4, **env)
+        assert watched.state()["phase"] == "suspended"
+        watched.acts()
+
+    def test_a_working_vpn_costs_no_lock_and_no_request(self, watched):
+        watched.now(watched.HEALTHY)
+        held = HeldLock(watched.fx.stack / ".stack.lock", "update")
+        try:
+            assert watched.watch() == ""
+        finally:
+            held.release()
+        assert not any("exec" in call for call in watched.fx.docker_calls())
+        assert not watched.path.exists()
+
+    def test_a_dead_server_is_replaced_by_the_first_restart(self, watched):
+        assert watched.watch() == ""
+        assert (watched.state()["phase"], watched.state()["misses"]) == ("failing", 1)
+        assert watched.acts() == []
+        assert not watched.reads_direct()
+        watched.after_start(watched.HEALTHY)
+        output = watched.watch()
+        assert watched.acts() == ["restart vpn1"]
+        assert not watched.path.exists()
+        assert len(output.splitlines()) == 1 and "WARNING" not in output
+        assert watched.watch() == ""
+
+    @pytest.mark.parametrize("extra,direct,said", [
+        ("", True, "read directly"), ('when_down = "block"\n', False, "refused"),
+    ])
+    def test_three_failed_restarts_suspend_it(self, watched, extra, direct, said):
+        from tests.support.vpn_state import state as example
+
+        watched.config(watched.CONFIG + extra)
+        output = watched.watch(3)
+        assert output == "" and not watched.reads_direct()
+        assert watched.acts() == ["restart vpn1"] * 2
+        output = watched.watch()
+        assert watched.acts() == ["restart vpn1", "stop vpn1"]
+        assert output.count("WARNING") == 1
+        assert "3 servers" in output and "no server connected" in output and said in output
+        state = watched.state()
+        assert set(state) == set(example())
+        assert (state["version"], state["phase"], state["direct"]) == (1, "suspended", direct)
+        assert (state["misses"], state["attempts"], state["retries"]) == (4, 3, 0)
+        assert state["servers"] == ["192.0.2.10", "192.0.2.11", "192.0.2.12"]
+        assert re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{6}", state["id"])
+        assert state["since"] <= state["suspended_at"]
+        assert watched.minutes_to_retry() == 5
+        assert watched.reads_direct() is direct
+        assert stat.S_IMODE(watched.path.stat().st_mode) == 0o644
+        assert [p.name for p in watched.path.parent.iterdir()] == ["state.json"]
+        # Later runs say it once and do nothing until the retry is due.
+        assert watched.watch(2) == ""
+        assert watched.acts() == []
+        assert watched.state() == state
+
+    @pytest.mark.parametrize("count,said", [(0, "0 servers"), (1, "1 server"), (30, "at least 20 servers")])
+    def test_the_warning_counts_the_servers(self, watched, count, said):
+        watched.logs("".join(f"2026-12-24T09:00:00Z INFO [wireguard] Connecting to 192.0.2.{n}:51820\n"
+                             for n in range(1, count + 1)))
+        assert f"({said} tried)" in watched.watch(4)
+
+    def test_the_logs_are_read_from_the_first_miss_on(self, watched):
+        watched.watch()
+        since = watched.state()["since"]
+        watched.watch(3)
+        assert f"logs --since {since} vpn1" in watched.fx.docker_calls()
+
+    @pytest.mark.parametrize("why", ["unknown", "up", "nonsense", "held", "lock", "no daemon"])
+    @pytest.mark.parametrize("outage", [False, True])
+    def test_what_says_nothing_about_the_vpn_changes_nothing(self, watched, why, outage):
+        if outage:
+            watched.watch(2)
+        before = watched.path.read_bytes() if outage else None
+        watched.acts()
+        env, held = {}, None
+        if why == "held":
+            (watched.fx.stack / ".egress-hold").write_text("1\n")
+            env["ISTOTA_EGRESS_HOLD_BIN"] = str(watched.fx.root / "nowhere")
+        elif why == "lock":
+            held = HeldLock(watched.fx.stack / ".stack.lock", "update")
+        elif why == "no daemon":
+            env["STUB_DAEMON"] = ""
+        else:
+            env["STUB_VERDICT"] = why
+        try:
+            assert watched.watch(3, **env) == ""
+        finally:
+            if held:
+                held.release()
+        assert watched.acts() == []
+        assert (watched.path.read_bytes() if outage else None) == before
+        assert watched.path.exists() is outage
+
+    def test_a_retry_waits_while_the_stack_is_held(self, watched):
+        self._suspended(watched)
+        watched.change(next_retry_at=self.PAST)
+        (watched.fx.stack / ".egress-hold").write_text("1\n")
+        assert watched.watch(ISTOTA_EGRESS_HOLD_BIN=str(watched.fx.root / "nowhere")) == ""
+        assert watched.acts() == [] and watched.reads_direct()
+
+    def test_docker_not_answering_is_a_failed_run(self, watched):
+        result = watched.fx.run("vpn", "watch", STUB_DOCKER_DOWN="1")
+        assert result.returncode == 1 and "docker" in result.stderr
+
+    def test_a_state_it_cannot_write_is_a_failed_run(self, watched):
+        shutil.rmtree(watched.path.parent)
+        result = watched.fx.run("vpn", "watch")
+        assert result.returncode == 1 and "state.json" in result.stderr
+
+    @pytest.mark.parametrize("why,said", [("key", "is empty"), ("crash", "polandia")])
+    def test_settings_that_cannot_work_suspend_it_at_once(self, watched, why, said):
+        if why == "key":
+            watched.secret(watched.KEY, "")
+        else:
+            watched.now(watched.CRASHING)
+            watched.logs(self.REFUSED + "2026-12-24T09:00:04Z WARN something else\n")
+        output = watched.watch()
+        assert output.count("WARNING") == 1 and said in output
+        assert watched.reads_direct()
+        assert said in watched.state()["reason"]
+        assert watched.acts() == ["stop vpn1"]
+        if why == "key":
+            assert watched.state()["next_retry_at"] == ""
+        else:
+            assert watched.minutes_to_retry() == 60
+        assert watched.watch(2) == "" and watched.acts() == []
+        if why == "key":
+            watched.secret(watched.KEY, "another")
+        else:
+            watched.config(watched.CONFIG.replace("Poland", "Norway"))
+        watched.watch()
+        assert (watched.state()["phase"], watched.state()["misses"]) == ("failing", 1)
+        assert not watched.reads_direct()
+
+    def test_an_error_that_was_not_the_settings_does_not_suspend_it_for_ever(self, watched):
+        watched.now(watched.CRASHING)
+        watched.after_start(watched.CRASHING)
+        watched.logs("2026-12-24T09:00:03Z ERROR [wireguard] cannot allocate memory\n")
+        watched.watch()
+        watched.change(next_retry_at=self.PAST)
+        watched.watch()
+        assert {"start vpn1", "restart vpn1"} & set(watched.acts())
+        assert watched.minutes_to_retry() == 60
+        watched.after_start(watched.HEALTHY)
+        watched.change(next_retry_at=self.PAST)
+        watched.watch()
+        assert not watched.path.exists() and not watched.reads_direct()
+
+    def test_a_few_restarts_without_an_error_are_not_a_settings_failure(self, watched):
+        watched.now("running unhealthy 4")
+        watched.watch()
+        assert watched.state()["phase"] == "failing"
+
+    def test_a_machine_that_gets_its_device_back_is_retried(self, watched):
+        self._suspend_without_tun(watched)
+        assert watched.watch(ISTOTA_VPN_TUN_DEVICE="/nonexistent/tun") == ""
+        assert watched.acts() == []
+        watched.after_start(watched.HEALTHY)
+        watched.watch()
+        assert watched.acts() == ["start vpn1"] and not watched.path.exists()
+
+    def _suspend_without_tun(self, watched):
+        watched.watch(ISTOTA_VPN_TUN_DEVICE="/nonexistent/tun")
+        assert "/nonexistent/tun" in watched.state()["reason"]
+        watched.acts()
+
+    def test_without_a_container_it_says_to_run_up(self, watched):
+        output = watched.watch(4, STUB_VPN_CONTAINER="")
+        assert output.count("WARNING") == 1 and "istota-stack up" in watched.state()["reason"]
+        assert watched.acts() == [] and watched.reads_direct()
+        watched.change(next_retry_at=self.PAST)
+        assert watched.watch(STUB_VPN_CONTAINER="") == ""
+        assert watched.minutes_to_retry() == 10
+        # `up` started one.
+        watched.now(watched.HEALTHY)
+        watched.watch()
+        assert not watched.path.exists()
+
+    def test_the_delay_grows_to_an_hour(self, watched):
+        self._suspended(watched)
+        delays = [watched.minutes_to_retry()]
+        for _ in range(5):
+            watched.change(next_retry_at=self.PAST)
+            assert watched.watch() == ""
+            assert watched.acts() == ["start vpn1", "stop vpn1"]
+            assert watched.reads_direct()
+            delays.append(watched.minutes_to_retry())
+        assert delays == [5, 10, 20, 40, 60, 60]
+
+    def test_a_retry_restarts_a_container_an_up_has_started(self, watched):
+        self._suspended(watched)
+        watched.now("running starting 0")
+        watched.change(next_retry_at=self.PAST)
+        watched.watch()
+        assert watched.acts() == ["restart vpn1", "stop vpn1"]
+
+    @pytest.mark.parametrize("how", ["retry", "by itself"])
+    def test_it_comes_back(self, watched, how):
+        self._suspended(watched)
+        if how == "retry":
+            watched.after_start(watched.HEALTHY)
+            watched.change(next_retry_at=self.PAST)
+        else:
+            watched.now(watched.HEALTHY)
+        output = watched.watch()
+        assert len(output.splitlines()) == 1 and "WARNING" not in output
+        assert not watched.path.exists() and not watched.reads_direct()
+
+    def test_a_clock_that_was_set_back_does_not_put_a_retry_off(self, watched):
+        self._suspended(watched)
+        watched.change(next_retry_at="2099-01-01T00:00:00Z")
+        watched.watch()
+        assert "start vpn1" in watched.acts()
+
+    def test_a_run_cut_short_after_the_third_restart_still_suspends(self, watched):
+        watched.watch(3)
+        watched.change(attempts=3)
+        watched.acts()
+        assert "WARNING" in watched.watch()
+        assert watched.acts() == ["stop vpn1"]
+
+    def test_a_container_that_does_not_stop_is_suspended_all_the_same(self, watched):
+        assert "did not stop" in watched.watch(4, STUB_STOP_FAILS="1")
+        assert watched.reads_direct()
+
+    @pytest.mark.parametrize("first,then", [("direct", "block"), ("block", "direct")])
+    @pytest.mark.parametrize("verb", ["watch", "up"])
+    def test_a_changed_when_down_reaches_a_suspension(self, watched, first, then, verb):
+        """The `up` of a config apply does not leave it to the next minute."""
+        watched.config(watched.CONFIG + f'when_down = "{first}"\n')
+        self._suspended(watched)
+        assert watched.reads_direct() is (first == "direct")
+        before = watched.state()
+        watched.config(watched.CONFIG + f'when_down = "{then}"\n')
+        result = watched.fx.run(*(["vpn", "watch"] if verb == "watch" else ["up"]))
+        assert result.returncode == 0, result.stderr
+        assert watched.state() == {**before, "direct": then == "direct"}
+        assert watched.reads_direct() is (then == "direct")
+
+    @pytest.mark.parametrize("change", ["off", "no uses", "no sites", "no config", "country", "key", "damaged"])
+    @pytest.mark.parametrize("verb", ["watch", "up", "resume"])
+    def test_no_suspension_outlives_the_settings_it_was_for(self, watched, change, verb):
+        self._suspended(watched)
+        if change == "off":
+            watched.config(watched.CONFIG.replace("enabled = true", "enabled = false"))
+        elif change == "no uses":
+            watched.config(watched.CONFIG + "uses = []\n")
+        elif change == "no sites":
+            watched.config(watched.CONFIG.replace('["example.com"]', "[]"))
+        elif change == "no config":
+            watched.config("[vpn\n")
+        elif change == "country":
+            watched.config(watched.CONFIG.replace("Poland", "Norway"))
+        elif change == "key":
+            watched.secret(watched.KEY, "another")
+        else:
+            watched.path.write_text(watched.path.read_text()[:-4])
+        result = watched.fx.run(*{"watch": ("vpn", "watch"), "up": ("up",), "resume": ("vpn", "resume")}[verb])
+        assert result.returncode == 0, result.stderr
+        assert not watched.reads_direct()
+        if watched.path.exists():
+            assert verb == "watch" and watched.state()["misses"] == 1
+            assert change in ("country", "key", "damaged")
+
+    def test_turned_off_during_a_long_update_it_is_cleared_at_once(self, watched):
+        self._suspended(watched)
+        watched.config("")
+        held = HeldLock(watched.fx.stack / ".stack.lock", "update")
+        try:
+            assert watched.watch() == ""
+        finally:
+            held.release()
+        assert not watched.path.exists() and watched.fx.docker_calls() == []
+
+    @pytest.mark.parametrize("change", ['uses = ["feeds"]\n', 'direct_hosts = ["cdn.example.com"]\n'])
+    def test_what_the_vpn_is_for_is_not_a_setting_of_the_tunnel(self, watched, change):
+        self._suspended(watched)
+        before = watched.state()
+        watched.config(watched.CONFIG + change)
+        watched.watch()
+        assert watched.state() == before
+
+    @pytest.mark.parametrize("log", [
+        "ERROR wireguard: SENTINEL-KEY is refused", "ERROR settings: Private key: xL4...ps=",
+        "ERROR \\033[31mred\\u202e " + "x" * 2000,
+    ])
+    def test_no_key_and_nothing_unprintable_is_in_the_state(self, watched, log):
+        watched.secret(watched.KEY, "SENTINEL-KEY\n")
+        watched.now(watched.CRASHING)
+        watched.logs(f"2026-12-24T09:00:03Z {log}\n".encode().decode("unicode_escape"))
+        output = watched.watch()
+        text = watched.path.read_text()
+        assert "SENTINEL" not in text + output and "xL4" not in text + output
+        reason = watched.state()["reason"]
+        assert reason.isprintable() and 0 < len(reason) <= 300
+        assert watched.reads_direct()
+
+    def test_at_most_twenty_servers_are_kept(self, watched):
+        watched.logs("".join(
+            f"2026-12-24T09:00:00Z INFO [wireguard] Connecting to 192.0.2.{n}:51820\n" for n in range(1, 60)
+        ) + "2026-12-24T09:00:00Z INFO [wireguard] Connecting to 999.0.2.1:51820\n"
+            "2026-12-24T09:00:00Z INFO [wireguard] Connecting to example.com:51820\n")
+        self._suspended(watched)
+        assert watched.state()["servers"] == [f"192.0.2.{n}" for n in range(1, 21)]
+
+    @pytest.mark.parametrize("verb", ["setup --web", "config-apply"])
+    def test_a_verb_that_never_waits_waits_for_the_watch(self, fx, tmp_path, verb):
+        """Nobody started the watch, so nobody can be told to run this again later."""
+        held = HeldLock(fx.stack / ".stack.lock", "vpn watch")
+        try:
+            run = subprocess.Popen(
+                ["bash", str(SCRIPT), *verb.split()], text=True, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                env={**fx.env, "ISTOTA_CONFIG_APPLY_RUN_DIR": str(tmp_path)},
+            )
+            first = run.stdout.readline()
+        finally:
+            held.release()
+        rest, _ = run.communicate(timeout=60)
+        assert "waiting for `istota-stack vpn watch`" in first
+        assert "run this again once" not in rest and "still holds" not in rest
+
+    def test_a_verb_that_never_waits_gives_way_to_what_follows_the_watch(self, fx):
+        lock = fx.stack / ".stack.lock"
+        held = HeldLock(lock, "vpn watch")
+        try:
+            run = subprocess.Popen(
+                ["bash", str(SCRIPT), "setup", "--web"], text=True, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=fx.env,
+            )
+            assert "waiting for `istota-stack vpn watch`" in run.stdout.readline()
+            # An update that was in line has the lock now.
+            lock.write_text("update\n")
+            rest, _ = run.communicate(timeout=30)
+        finally:
+            held.release()
+        assert run.returncode != 0 and "istota-stack update" in rest
+
+
+class TestVpnResume:
+    """`vpn resume` retries a suspension at once, and `vpn rotate` gives way to it."""
+
+    @pytest.fixture
+    def suspended(self, watched):
+        watched.watch(4)
+        watched.change(retries=3)
+        watched.acts()
+        return watched
+
+    def test_it_brings_the_vpn_back(self, suspended):
+        suspended.after_start(suspended.HEALTHY)
+        result = suspended.fx.run("vpn", "resume")
+        assert result.returncode == 0, result.stderr
+        assert suspended.acts() == ["start vpn1"]
+        assert not suspended.path.exists()
+
+    def test_one_that_came_back_by_itself_is_not_restarted(self, suspended):
+        suspended.now(suspended.HEALTHY)
+        assert suspended.fx.run("vpn", "resume").returncode == 0
+        assert suspended.acts() == [] and not suspended.path.exists()
+
+    def test_one_that_stays_down_stays_suspended(self, suspended):
+        before = suspended.state()
+        result = suspended.fx.run("vpn", "resume")
+        assert result.returncode == 1
+        assert "failed to pass the healthcheck" in result.stderr
+        assert suspended.acts() == ["start vpn1", "stop vpn1"]
+        assert suspended.minutes_to_retry() == 5
+        assert suspended.state() == {**before, "retries": 0, "next_retry_at": suspended.state()["next_retry_at"]}
+
+    def test_settings_that_still_cannot_work_are_named(self, watched):
+        watched.secret(watched.KEY, "")
+        watched.watch()
+        watched.acts()
+        before = watched.state()
+        result = watched.fx.run("vpn", "resume")
+        assert result.returncode == 1 and "is empty" in result.stderr
+        assert watched.acts() == [] and watched.state() == before
+
+    def test_refused_settings_are_tried_once_an_hour(self, watched):
+        watched.now(watched.CRASHING)
+        watched.after_start(watched.CRASHING)
+        watched.logs(TestTheVpnWatch.REFUSED)
+        watched.watch()
+        result = watched.fx.run("vpn", "resume")
+        assert result.returncode == 1 and "polandia" in result.stderr
+        assert watched.minutes_to_retry() == 60
+
+    def test_with_nothing_suspended_it_does_nothing(self, watched):
+        for runs in (0, 1):
+            watched.watch(runs)
+            result = watched.fx.run("vpn", "resume")
+            assert result.returncode == 0 and "not suspended" in result.stdout
+        assert watched.acts() == []
+        assert watched.state()["misses"] == 1
+
+    @pytest.mark.parametrize("why,said", [("held", "hold off"), ("container", "istota-stack up"), ("lock", "update")])
+    def test_what_it_cannot_do_changes_nothing(self, suspended, why, said):
+        before, env, held = suspended.state(), {}, None
+        if why == "held":
+            (suspended.fx.stack / ".egress-hold").write_text("1\n")
+            env["ISTOTA_EGRESS_HOLD_BIN"] = str(suspended.fx.root / "nowhere")
+        elif why == "container":
+            env["STUB_VPN_CONTAINER"] = ""
+        else:
+            env["ISTOTA_STACK_LOCK_WAIT"] = "0"
+            held = HeldLock(suspended.fx.stack / ".stack.lock", "update")
+        try:
+            result = suspended.fx.run("vpn", "resume", **env)
+        finally:
+            if held:
+                held.release()
+        assert result.returncode == 1 and said in result.stderr
+        assert suspended.acts() == [] and suspended.state() == before
+
+    def test_rotate_names_it(self, suspended):
+        result = suspended.fx.run("vpn", "rotate")
+        assert result.returncode == 1 and "istota-stack vpn resume" in result.stderr
+        assert suspended.acts() == []
+
+    def test_a_first_miss_does_not_stop_a_rotate(self, watched):
+        watched.watch()
+        watched.after_start(watched.HEALTHY)
+        assert watched.fx.run("vpn", "rotate").returncode == 0
+        assert watched.acts() == ["restart vpn1"]
+
+    @pytest.mark.parametrize("extra,if_it_fails,state", [
+        ("", "fail open", "read directly"), ('when_down = "block"\n', "fail closed", "refused"),
+    ])
+    def test_status_says_it(self, watched, extra, if_it_fails, state):
+        watched.config(watched.CONFIG + extra)
+
+        def line(label):
+            shown = watched.fx.run("vpn", "status").stdout.splitlines()
+            return next((entry for entry in shown if entry.startswith(label)), "")
+
+        assert if_it_fails in line("if it fails:")
+        assert line("state:") == ""
+        watched.watch()
+        assert "1 failed check" in line("state:")
+        watched.watch(3)
+        shown = line("state:")
+        assert "suspended since" in shown and "no server connected" in shown and state in shown
+        assert watched.state()["next_retry_at"] in shown and "vpn resume" in shown
 
 
 class TestTheVpnOverlay:
@@ -4431,6 +4976,15 @@ class TestTheVpnReader:
         "uses-an-empty-string": f'[vpn]\n{BASE}hosts = ["a.example"]\nuses = ""\n',
         "uses-other-types": f'[vpn]\n{BASE}hosts = ["a.example"]\nuses = [true, []]\n',
         "uses-with-no-provider": '[vpn]\nenabled = true\nhosts = ["a.example"]\nuses = ["web_fetch"]\n',
+        "when-down-direct": f'[vpn]\n{BASE}when_down = "direct"\n',
+        "when-down-block": f'[vpn]\n{BASE}when_down = " block "\n',
+        "when-down-unknown": f'[vpn]\n{BASE}when_down = "closed"\n',
+        "when-down-capital": f'[vpn]\n{BASE}when_down = "Direct"\n',
+        "when-down-empty": f'[vpn]\n{BASE}when_down = ""\n',
+        "when-down-a-number": f"[vpn]\n{BASE}when_down = 0\n",
+        "when-down-a-boolean": f"[vpn]\n{BASE}when_down = false\n",
+        "when-down-a-list": f'[vpn]\n{BASE}when_down = ["direct"]\n',
+        "when-down-with-no-provider": '[vpn]\nenabled = true\nwhen_down = "block"\n',
         "places": f"""[vpn]\n{BASE}countries = ["Côte d'Ivoire", " Poland ", "Poland"]\ncities = ["St. John's", "Łódź"]\n""",
         "places-some-bad": f'[vpn]\n{BASE}countries = ["Poland", "Pol,and", "A=B", "$X", "-", "Pol\\nand"]\n',
         "countries-all-bad": f'[vpn]\n{BASE}countries = ["P0land"]\n',
@@ -4490,9 +5044,10 @@ class TestTheVpnReader:
         assert read["hosts"] == ",".join(vpn.route("browser").hosts)
         assert read["sites"] == ",".join(vpn.sites())
         assert read["uses"] == ",".join(vpn.uses)
+        assert read["when_down"] == vpn.when_down
         assert bool(read.get("problem")) == (vpn.problem() is not None), (read, vpn.problem())
         if vpn.problem():
-            assert set(read) == {"enabled", "uses", "sites", "hosts", "problem"}
+            assert set(read) == {"enabled", "uses", "when_down", "sites", "hosts", "problem"}
             return
         assert read["provider"] == vpn.provider
         assert read["address"] == vpn.address
@@ -4512,7 +5067,7 @@ class TestTheVpnReader:
         """Two readers refusing everything would agree as well."""
         answers = {name: self._read(fx, document) for name, document in self.DOCUMENTS.items()}
         assert answers["good"] == {
-            "enabled": "1", "uses": "browser,web_fetch,feeds", "sites": "example.com",
+            "enabled": "1", "uses": "browser,web_fetch,feeds", "when_down": "direct", "sites": "example.com",
             "hosts": "example.com", "provider": "mullvad",
             "address": "10.64.0.2/32", "countries": "Poland", "cities": "",
         }
@@ -4521,6 +5076,8 @@ class TestTheVpnReader:
         assert answers["uses-none"]["uses"] == answers["uses-none"]["hosts"] == ""
         assert answers["uses-one"]["hosts"] == "" and answers["uses-one"]["sites"] == "a.example"
         assert answers["uses-all-unknown"]["hosts"] == "a.example"
+        assert answers["when-down-direct"]["when_down"] == "direct"
+        assert answers["when-down-unknown"]["when_down"] == "block"
         assert answers["places"]["cities"] == "St. John's,Łódź"
 
     def test_every_provider_the_loader_knows(self, fx):
@@ -5519,7 +6076,7 @@ class TestTheStackLock:
         ("update",), ("rollback",), ("setup",), ("apply",), ("import-bare-metal",),
         ("restore",), ("import-standalone",), ("retire-bare-metal",), ("put-files",),
         ("localize-workspace",), ("up",), ("down",), ("host-env", "STORAGE=local"),
-        ("push-key", "create"), ("push-key", "import"), ("plugins", "sync"),
+        ("push-key", "create"), ("push-key", "import"), ("plugins", "sync"), ("vpn", "resume"),
     ])
     def test_every_writing_verb_is_locked(self, fx, args):
         before = (fx.stack / "host.env").read_text()
@@ -6094,6 +6651,58 @@ class TestTheConfigApplyComposeFile:
         from istota.config_editor import applier
 
         assert applier.DEFAULT_REQUESTS_DIR == "/data/requests"
+
+
+class TestTheVpnStateComposeFile:
+    """What the host says of the VPN reaches the readers through a bind that
+    docker-compose.vpn-state.yml alone has, and istota-stack adds."""
+
+    PROBE = 'docker() { echo "state=${ISTOTA_VPN_STATE_DIR-unset} $*"; }; compose ps'
+    OVERLAY = REPO / "docker" / "docker-compose.vpn-state.yml"
+
+    def test_it_is_added_only_when_the_directory_exists(self, fx):
+        shutil.copy(self.OVERLAY, fx.src / "docker")
+        without = _source(fx, self.PROBE)
+        assert without.returncode == 0, without.stderr
+        assert "vpn-state.yml" not in without.stdout and "state=unset" in without.stdout
+
+        (fx.stack / "vpn").mkdir()
+        with_dir = _source(fx, self.PROBE)
+        assert with_dir.returncode == 0, with_dir.stderr
+        assert f"-f {fx.src}/docker/docker-compose.vpn-state.yml" in with_dir.stdout
+        assert f"state={fx.stack}/vpn " in with_dir.stdout
+
+    def test_a_checkout_without_the_file_is_not_given_it(self, fx):
+        """A rollback to a release from before it."""
+        (fx.stack / "vpn").mkdir()
+        result = _source(fx, self.PROBE)
+        assert result.returncode == 0, result.stderr
+        assert "vpn-state" not in result.stdout and "state=unset" in result.stdout
+
+    def test_it_does_not_wait_for_the_vpn_to_be_on(self, fx):
+        """Turning the VPN on must not be what recreates the daemon."""
+        shutil.copy(self.OVERLAY, fx.src / "docker")
+        (fx.stack / "vpn").mkdir()
+        result = _source(fx, self.PROBE)
+        assert "vpn-state.yml" in result.stdout and "docker-compose.vpn.yml" not in result.stdout
+
+    def test_the_directory_is_bound_read_only_where_the_readers_look(self):
+        import yaml
+
+        from istota.sandbox.vpn_route import STATE_FILE
+
+        services = yaml.safe_load(self.OVERLAY.read_text())["services"]
+        assert set(services) == {"daemon", "web", "browser"}
+        for name, service in services.items():
+            assert service == {"volumes": [
+                "${ISTOTA_VPN_STATE_DIR:?istota-stack sets ISTOTA_VPN_STATE_DIR}"
+                f":{Path(STATE_FILE).parent}:ro"]}, name
+
+    def test_no_other_compose_file_names_it(self):
+        for path in sorted((REPO / "docker").glob("docker-compose*.yml")):
+            if path != self.OVERLAY:
+                assert "istota-vpn:" not in path.read_text(), path.name
+                assert "ISTOTA_VPN_STATE_DIR" not in path.read_text(), path.name
 
 
 class TestTheRcloneRcComposeFile:

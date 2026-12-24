@@ -1945,7 +1945,7 @@ class TestTheVpn:
 
     def test_every_setting_reaches_the_loader(self, tmp_path, monkeypatch):
         a = ContainerAnswers(user_id="alice", **{
-            **_MULLVAD, "vpn_uses": ("feeds",), "vpn_relays": ("pl-waw-wg-101",), "vpn_endpoint": "192.0.2.10:51820",
+            **_MULLVAD, "vpn_uses": ("feeds",), "vpn_when_down": "block", "vpn_relays": ("pl-waw-wg-101",), "vpn_endpoint": "192.0.2.10:51820",
             "vpn_public_key": _VPN_PEER,
         })
         vpn = _load(tmp_path, render_container_config(a, inline_credentials=True), monkeypatch).vpn
@@ -2077,6 +2077,31 @@ class TestTheVpn:
         self._rerun(flags, vpn_use=["all"])
         assert "uses" not in self._table(flags)
 
+    def test_what_reads_do_when_it_stays_down_is_asked_for(self, tmp_path, monkeypatch):
+        answers = {"through a VPN?": "y", "VPN provider": "mullvad", "Address line": "10.64.0.2/32",
+                   "Websites to read through": "example.com", "Country": "Poland", "browser container": "n"}
+        keys = {"PrivateKey": _VPN_KEY}
+        prompts, said = self._asked(tmp_path / "asked", {**answers, "VPN stays down": "block"}, keys)
+        assert self._table(tmp_path / "asked")["when_down"] == "block"
+        assert any("VPN stays down" in p and p.endswith("[direct]: ") for p in prompts)
+        assert any("fail open" in line for line in said) and any("fail closed" in line for line in said)
+
+        monkeypatch.setenv("ISTOTA_VPN_WIREGUARD_PRIVATE_KEY", _VPN_KEY)
+        flags = tmp_path / "flags"
+        self._rerun(flags, user="alice", vpn_when_down="block", **self._FLAGS)
+        assert self._table(flags) == self._table(tmp_path / "asked")
+        prompts, _said = self._asked(flags, {})
+        assert any("VPN stays down" in p and p.endswith("[block]: ") for p in prompts)
+        assert self._table(flags)["when_down"] == "block"
+        # The default is not written, as an unset key is the same.
+        self._rerun(flags, vpn_when_down="direct")
+        assert "when_down" not in self._table(flags)
+
+    def test_the_default_for_a_dead_vpn_is_the_loader_s(self):
+        from istota.config import VpnConfig
+
+        assert ContainerAnswers(user_id="alice").vpn_when_down == VpnConfig().when_down
+
     def test_a_wrong_answer_is_asked_again(self, tmp_path):
         addresses = iter(["nonsense", "10.64.0.2/32"])
         said: list[str] = []
@@ -2112,6 +2137,8 @@ class TestTheVpn:
         (dict(vpn_address=""), "vpn_address", "address is not set"),
         (dict(vpn_address="fd00::2/128"), "vpn_address", "IPv6"),
         (dict(vpn_uses=("browser", "calendar")), "vpn_uses", "calendar"),
+        (dict(vpn_when_down="closed"), "vpn_when_down", "direct or block"),
+        (dict(vpn_when_down=""), "vpn_when_down", "direct or block"),
         (dict(vpn_hosts=("example.com", "https://example.org/")), "vpn_hosts", "https://example.org/"),
         (dict(vpn_countries=("P0land",)), "vpn_countries", "P0land"),
         (dict(vpn_cities=("Warsaw;",)), "vpn_cities", "Warsaw;"),
@@ -2136,6 +2163,7 @@ class TestTheVpn:
             ({"vpn_provider": "nobody"}, "not a known provider"),
             ({"vpn_host": ["https://example.org/"]}, "host name alone"),
             ({"vpn_use": ["calendar"]}, "browser, web_fetch or feeds"),
+            ({"vpn_when_down": "closed"}, "direct or block"),
             ({"vpn_provider": "windscribe"}, "windscribe"),
         ):
             with pytest.raises(setup_wizard.SetupError, match=match):
@@ -2245,7 +2273,7 @@ class TestTheVpn:
         seen = []
         monkeypatch.setattr(setup_wizard, "run_setup", lambda args, **_kw: seen.append(args) or 0)
         argv = ["istota", "setup", "--yes", "--vpn-provider", "custom", "--vpn-address", "a",
-                "--vpn-endpoint", "e", "--vpn-public-key", "p"]
+                "--vpn-endpoint", "e", "--vpn-public-key", "p", "--vpn-when-down", "block"]
         for name in ("use", "host", "direct-host", "country", "city", "relay"):
             argv += [f"--vpn-{name}", "one", f"--vpn-{name}", "two"]
         monkeypatch.setattr(sys, "argv", argv)
@@ -2257,7 +2285,7 @@ class TestTheVpn:
         assert seen[0].no_vpn is False
         assert {n for n in vars(seen[0]) if "vpn" in n} == {
             "vpn_provider", "vpn_address", "vpn_endpoint", "vpn_public_key", "no_vpn",
-            "vpn_use", "vpn_host", "vpn_direct_host", "vpn_country", "vpn_city", "vpn_relay",
+            "vpn_use", "vpn_when_down", "vpn_host", "vpn_direct_host", "vpn_country", "vpn_city", "vpn_relay",
         }
 
 

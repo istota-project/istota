@@ -2150,7 +2150,8 @@ class TestTheVpnScreen:
         {**_CUSTOM, "vpn_preshared_key": _VPN_PSK},
         {**_VPN, "vpn_uses": ["feeds"]},
         {**_VPN, "vpn_uses": []},
-    ], ids=["named", "airvpn", "custom", "one part", "no part"])
+        {**_VPN, "vpn_when_down": "block"},
+    ], ids=["named", "airvpn", "custom", "one part", "no part", "fail closed"])
     def test_finish_writes_what_the_terminals_answers_write(self, unlocked, dirs, tmp_path, pinned, vpn):
         _app, client = unlocked
         _draft(client, **READY, **vpn)
@@ -2178,6 +2179,8 @@ class TestTheVpnScreen:
         ({"vpn_address": "fd00::2/128"}, "vpn_address"),
         ({"vpn_uses": ["calendar"]}, "vpn_uses"),
         ({"vpn_uses": "feeds"}, "vpn_uses"),
+        ({"vpn_when_down": "closed"}, "vpn_when_down"),
+        ({"vpn_when_down": ["block"]}, "vpn_when_down"),
         ({"vpn_hosts": ["https://example.org/"]}, "vpn_hosts"),
         ({"vpn_hosts": "example.org"}, "vpn_hosts"),
         ({"vpn_countries": ["P0land"]}, "vpn_countries"),

@@ -31,7 +31,7 @@ Run it as root on the machine. On a Mac, [the Mac's own `istota-stack`](istota-s
 | `down` | Stops it |
 | `hold` | Keeps the containers off the network, or lets them back on |
 | `logs` | Prints the logs with secrets taken out |
-| `vpn` | Shows the VPN for web reads, or moves it to another server. See [The VPN for web reads](#the-vpn-for-web-reads) |
+| `vpn` | Shows the VPN for web reads, moves it to another server, checks it, or ends its suspension. See [The VPN for web reads](#the-vpn-for-web-reads) |
 | `exec` | Runs a command in the daemon's container |
 | `compose` | Runs `docker compose` with the stack's files and settings |
 | `host-env` | Prints or sets a value of `host.env` |
@@ -62,9 +62,9 @@ Run it as root on the machine. On a Mac, [the Mac's own `istota-stack`](istota-s
 
 ## One at a time
 
-A verb that changes something takes a lock. A second one waits up to ten minutes, and then fails and names the verb that holds it. `setup --web` does not wait. `config-apply` ends quietly and tries again later.
+A verb that changes something takes a lock. A second one waits up to ten minutes, and then fails and names the verb that holds it. `setup --web` does not wait. `config-apply` ends quietly and tries again later. Both do wait for `vpn watch`, which a timer starts. `vpn watch` itself takes the lock only during an outage of the VPN, and does nothing that minute if another verb holds it.
 
-These take no lock: `latest-tag`, `check-image`, `release-key`, `setup-code`, `setup-cancel`, `logs`, `exec`, `compose`, `stage`, `unstage`, `browser-grant-addresses`, `local-layers --status`, `plugins status`, and `hold`, `host-env KEY` and `reclaim` when they only print.
+These take no lock: `latest-tag`, `check-image`, `release-key`, `setup-code`, `setup-cancel`, `logs`, `exec`, `compose`, `stage`, `unstage`, `browser-grant-addresses`, `local-layers --status`, `plugins status`, `vpn status`, and `hold`, `host-env KEY` and `reclaim` when they only print.
 
 ## Update and rollback
 
@@ -188,6 +188,8 @@ istota-stack logs [--since 30m|24h|7d]
 istota-stack hold [on|off]
 istota-stack vpn status
 istota-stack vpn rotate
+istota-stack vpn watch
+istota-stack vpn resume
 istota-stack browser-grant-addresses
 ```
 
@@ -211,11 +213,27 @@ istota-stack browser-grant-addresses
 
 ### The VPN for web reads
 
-`vpn status` prints whether [`[vpn]`](../configuration/core.md#vpn) is on, the provider, where the exit should be, what uses it, the sites it is for, the state of its container, and the current exit with its address, city, country and hosting company. When the container is not healthy, it adds the container's last errors. A container that restarts again and again usually has a country, city or relay that the provider does not list. The command changes nothing.
+`vpn status` prints whether [`[vpn]`](../configuration/core.md#vpn) is on, the provider, where the exit should be, what uses it, the sites it is for, what their reads do if it fails, the state of its container, and the current exit with its address, city, country and hosting company. When the container is not healthy, it adds the container's last errors. During an outage a `state:` line says since when the VPN is down, or since when it is suspended, why, what reads of its sites do now and when it is tried again. A container that restarts again and again usually has a country, city or relay that the provider does not list. The command changes nothing and exits 0 whatever it finds.
 
-`vpn rotate` restarts the container, waits up to 60 seconds for the connection, and prints the old and the new exit. Reads of the VPN's sites fail until it is up again. The new server is a random one that matches the settings, so it stays in the configured country and can be the same one, which the command then says. When the settings name one relay or a `custom` server, it restarts nothing. It exits 1 when the VPN is off, cannot start, has no container or is held, and when the connection does not come up in time. Another address can end sign-ins and Cloudflare clearances of open browser sessions.
+`vpn rotate` restarts the container, waits up to 60 seconds for the connection, and prints the old and the new exit. Reads of the VPN's sites fail until it is up again. The new server is a random one that matches the settings, so it stays in the configured country and can be the same one, which the command then says. When the settings name one relay or a `custom` server, it restarts nothing. It exits 1 when the VPN is off, suspended, cannot start, has no container or is held, and when the connection does not come up in time. Another address can end sign-ins and Cloudflare clearances of open browser sessions.
 
-Both ask `am.i.mullvad.net` for the exit, whichever provider is used.
+`vpn watch` is one check of the VPN. `istota-vpn-watch.timer` runs it every minute. It does nothing while the VPN is off, nothing uses it, it has no sites, the daemon is not running, or [the hold](#what-hold-blocks) is on.
+
+| What it finds | What it does |
+|---|---|
+| The container is healthy | Nothing. If there was an outage, it ends it |
+| Nothing gets through the VPN, and the machine's own connection works | Counts a failed check |
+| Nothing gets through either way | Counts nothing |
+| A second failed check in a row | Restarts the container, once in each run, and waits up to 60 seconds for it |
+| Still down after three restarts | Suspends the VPN: stops the container and writes a warning to the journal |
+| Settings that cannot work, such as a missing key or a country the provider does not list | Suspends the VPN without the three restarts |
+| A suspended VPN whose next try is due | Starts the container. If it connects, the suspension ends |
+
+While the VPN is suspended, reads of its sites do what [`when_down`](../configuration/core.md#vpn) says. It is tried again after 5, 10, 20 and 40 minutes, and then every hour. With a missing setting or key it is tried again once that is corrected. When the container itself reports an error and exits, as it does for a country the provider does not list, it is tried again every hour, and at once when a setting of the VPN changes. A change of `when_down` takes effect during a suspension, and `up` ends one when other settings of the VPN changed. `vpn watch` exits 0 whatever it finds, and 1 only when the check itself could not run.
+
+`vpn resume` tries a suspended VPN at once and waits up to 60 seconds for the connection. If it does not connect, the VPN stays suspended, the container's last errors are printed, and the waits between tries begin again at 5 minutes. It exits 1 then, and when the VPN is held, cannot start or has no container. When the VPN is not suspended, it says so and exits 0.
+
+All four ask `am.i.mullvad.net`, whichever provider is used: for the exit, and `vpn watch` for whether anything gets through. `vpn watch` asks nothing while the container is healthy.
 
 ### What logs prints and redacts
 

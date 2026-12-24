@@ -18,11 +18,12 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 from zoneinfo import ZoneInfo
 
 from croniter import croniter
@@ -135,6 +136,7 @@ from .config import (
     BriefingConfig,
     Config,
     SchedulerConfig,
+    config_from_document,
     load_config,
     refresh_user_profiles_if_changed,
     servarr_daemon_keyed_env,
@@ -206,6 +208,9 @@ from .transport.ingest import describe_attachment_only_message
 from .transport.routing import private_phone_room
 from .transport.route_checks import RouteRefused, refuse_unjoined_rooms
 from .storage import BOT_USER_BASE, ensure_user_directories_v2, ensure_workspace_roots
+
+if TYPE_CHECKING:
+    from istota.sandbox.vpn_state import VpnState
 
 # Deferred-op handlers were extracted to a sibling module; re-export the
 # names so existing tests and call-sites that import them from this module
@@ -7914,13 +7919,15 @@ def _alert_doctor_failures(config: Config, failures: list, *, context: str) -> N
         lines.append(f"- {result.name}: {result.detail}")
         if result.remedy:
             lines.append(f"  {result.remedy}")
-    message = "\n".join(lines)
+    _alert_each(config, recipients, "\n".join(lines), name="doctor")
 
+
+def _alert_each(config: Config, recipients: list[str], message: str, *, name: str) -> None:
     for user_id in recipients:
         try:
             _send_operator_alert(config, user_id, message)
         except Exception as exc:  # noqa: BLE001 - the alert path must not take the daemon down
-            logger.error("doctor_alert_send_failed user=%s err=%s", user_id, exc)
+            logger.error("%s_alert_send_failed user=%s err=%s", name, user_id, exc)
 
 
 def run_startup_checks(config: Config) -> list:
@@ -8053,6 +8060,96 @@ def _check_doctor_locked(
     state["failing"] = failing_names
     doctor.record_report(config, results, request_id=request_id)
     return results
+
+
+VPN_WATCH_NAMESPACE = "_vpn_watch"
+_VPN_ANNOUNCED_KEY = "announced"
+
+
+def _vpn_turned_off(config: Config) -> bool:
+    """Whether nothing uses `[vpn]`, by this process or by the file since it
+    started: the host goes by the file, before the restart that brings it here.
+    True for a file that cannot be read, which the host takes for a VPN that is off."""
+    if not config.vpn.in_use():
+        return True
+    if config.config_path is None:
+        return False
+    try:
+        with open(config.config_path, "rb") as file:
+            vpn = tomllib.load(file).get("vpn", {})
+        return not config_from_document({"vpn": vpn}).vpn.in_use()
+    except (OSError, ValueError):
+        return True
+
+
+def _vpn_suspended_message(config: Config, state: "VpnState") -> str:
+    from istota import doctor
+    from istota.sandbox import vpn_state
+
+    reason = doctor._redact(state.reason, doctor.config_secrets(config)).rstrip(".")
+    count = len(state.servers)
+    tried = "1 server was tried" if count == 1 else f"{count or 'No'} servers were tried"
+    if count >= vpn_state.MAX_SERVERS:
+        tried = f"At least {tried}"
+    return "\n".join([
+        f"{config.bot_name}: the VPN is suspended: {reason}. {tried}.",
+        "",
+        vpn_state.reads_now(state),
+        vpn_state.next_try(state),
+    ])
+
+
+def check_vpn_suspension(config: Config) -> None:
+    """Tell the admins when the host suspends the VPN, and when that ends.
+
+    The host has no channel of its own, so this reads its state file. The outage
+    last announced is kept in the database, so a restart repeats nothing, and is
+    written before the message goes out: one that cannot be sent is logged and
+    not tried again every minute, nor is one that a stop of the daemon cut off.
+    Never raises.
+    """
+    try:
+        _check_vpn_suspension(config)
+    except Exception as exc:  # noqa: BLE001 - a notice must not take the daemon down
+        logger.error("vpn_suspension_check_failed err=%s", exc, exc_info=True)
+
+
+def _check_vpn_suspension(config: Config) -> None:
+    from istota.sandbox import vpn_state
+
+    with db.get_db(config.db_path) as conn:
+        row = db.shared_kv_get(conn, VPN_WATCH_NAMESPACE, _VPN_ANNOUNCED_KEY)
+    announced = row["value"] if row else ""
+    state = vpn_state.read_state()
+    suspended = state is not None and state.suspended and config.vpn.in_use()
+    # Without the directory, and with a file that cannot be read, nothing says
+    # that the outage is over.
+    over = announced and vpn_state.watched() and (
+        state.id != announced if state is not None else not vpn_state.present()
+    )
+    if not over and not (suspended and state.id != announced):
+        return
+
+    messages = []
+    if over and not _vpn_turned_off(config):
+        messages.append(
+            f"{config.bot_name}: the VPN is back in use. "
+            "The websites that use it are read through it again."
+        )
+    if suspended:
+        messages.append(_vpn_suspended_message(config, state))
+    with db.get_db(config.db_path) as conn:
+        if suspended:
+            db.shared_kv_set(conn, VPN_WATCH_NAMESPACE, _VPN_ANNOUNCED_KEY, state.id, "daemon")
+        else:
+            db.shared_kv_delete(conn, VPN_WATCH_NAMESPACE, _VPN_ANNOUNCED_KEY)
+    recipients = _doctor_alert_recipients(config)
+    if messages and not recipients:
+        logger.warning(
+            "vpn_alert_undeliverable reason=no admin users configured (set ISTOTA_ADMINS_FILE)"
+        )
+    for message in messages:
+        _alert_each(config, recipients, message, name="vpn")
 
 
 def check_browser_instances(config: Config) -> None:
@@ -12105,6 +12202,9 @@ def build_interval_gates(
     def _browser_instances(now: float) -> None:
         check_browser_instances(config)
 
+    def _vpn_suspension(now: float) -> None:
+        check_vpn_suspension(config)
+
     def _model_catalogue(now: float) -> None:
         from .llm import discovery
 
@@ -12537,6 +12637,15 @@ def build_interval_gates(
             enabled=lambda c: c.browser.enabled,
             background=True,
             overlap_expected=True,
+        ),
+        # What `istota-stack vpn watch` wrote about an outage, as a notice. One
+        # small file and one read; a thread because a notice is sent from it. On
+        # with the VPN off as well, to forget an outage it had announced.
+        IntervalGate(
+            name="vpn-suspension",
+            run=_vpn_suspension,
+            fixed_interval=60,
+            background=True,
         ),
         # Each `discover = true` provider's model list, refreshed when its cache
         # is older than the provider's TTL; this is only the look's cadence.

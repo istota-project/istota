@@ -62,6 +62,7 @@ Each periodic check is one `IntervalGate` row in `build_interval_gates` (`schedu
 | `doctor` | `doctor_check_interval` (1h) | background |
 | `doctor-request` (a run the admin Health pane asked for) | 1s | loop |
 | `browser-instances` | 15s; `[browser] enabled` | background |
+| `vpn-suspension` | 60s | background |
 | `model-catalogue` | 900s | background |
 | `worktree-reap` | `worktree_reap_interval` (6h) | background |
 | `sandbox-cache-sweep` | `sandbox_cache_sweep_interval` (6h) | background |

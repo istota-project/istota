@@ -5297,7 +5297,10 @@ const MOCK_CONNECTIONS_EMPTY = process.env.VITE_MOCK_CONNECTIONS === 'empty';
 /**
  * `VITE_MOCK_VPN` picks the VPN card's state: `working` (the default), `off`,
  * `incomplete`, `unchecked` (Check now then finds it working), `stale`,
- * `failed`, `warning`, `nohosts`, `all`, `custom`, `feedsonly` or `unused`. Unset, it follows
+ * `failed`, `warning`, `nohosts`, `all`, `custom`, `feedsonly`, `unused`, or an
+ * outage: `failing`, `suspended-direct`, `suspended-block`, `suspended-settings`
+ * (a setting is the cause, so no next try) or `suspended-long` (a long reason and
+ * 20 servers). Unset, it follows
  * `VITE_MOCK_CONNECTIONS`: `failed` with `problems`, `off` with `empty`.
  */
 const MOCK_VPN_STATE =
@@ -5324,6 +5327,7 @@ const MOCK_VPN_SETTINGS = {
     : ['example.org', 'travel.example.com', 'alerts.example.net'],
   all_sites: MOCK_VPN_STATE === 'all',
   direct_hosts: MOCK_VPN_STATE === 'all' ? ['shop.example.com'] : ([] as string[]),
+  when_down: MOCK_VPN_STATE === 'suspended-block' ? 'block' : 'direct',
   countries: ['off', 'custom'].includes(MOCK_VPN_STATE) ? [] : ['Poland'],
   cities: [] as string[],
   relays: [] as string[],
@@ -5479,6 +5483,7 @@ function mockAdminConfigBase() {
           f('all_sites', MOCK_VPN_SETTINGS.all_sites, 'bool'),
           f('hosts', MOCK_VPN_SETTINGS.hosts, 'list'),
           f('direct_hosts', MOCK_VPN_SETTINGS.direct_hosts, 'list'),
+          f('when_down', MOCK_VPN_SETTINGS.when_down, 'str'),
           f('countries', MOCK_VPN_SETTINGS.countries, 'list'),
           f('cities', MOCK_VPN_SETTINGS.cities, 'list'),
           f('relays', MOCK_VPN_SETTINGS.relays, 'list'),
@@ -5605,6 +5610,7 @@ const MOCK_CHOICES: Record<string, string[]> = {
   'web.token_storage': ['encrypted', 'plaintext'],
   'brain.kind': ['claude_code', 'native'],
   'brain.fallback': ['', 'claude_code', 'native'],
+  'vpn.when_down': ['direct', 'block'],
 };
 const MOCK_MULTI: Record<string, string[]> = {
   'vpn.uses': ['browser', 'web_fetch', 'feeds'],
@@ -6274,6 +6280,51 @@ function mockCheck(status: 'ok' | 'warn' | 'fail', detail: string, remedy = '', 
   };
 }
 
+/** What the host's state file says of an outage, or null in normal use. */
+function mockVpnSuspension() {
+  if (MOCK_VPN_STATE !== 'failing' && !MOCK_VPN_STATE.startsWith('suspended-')) return null;
+  const minutes = (n: number) =>
+    new Date(Date.now() + n * 60_000).toISOString().replace(/\.\d+Z$/, 'Z');
+  const suspended = {
+    phase: 'suspended',
+    direct: MOCK_VPN_SETTINGS.when_down === 'direct',
+    since: minutes(-23),
+    reason: 'no server connected',
+    servers_tried: 7,
+    next_retry_at: minutes(8),
+  };
+  switch (MOCK_VPN_STATE) {
+    case 'failing':
+      return {
+        ...suspended,
+        phase: 'failing',
+        direct: false,
+        since: minutes(-3),
+        servers_tried: 0,
+        next_retry_at: '',
+      };
+    case 'suspended-settings':
+      return {
+        ...suspended,
+        reason: 'the secret file istota_vpn_wireguard_private_key is empty',
+        servers_tried: 0,
+        next_retry_at: '',
+      };
+    case 'suspended-long':
+      return {
+        ...suspended,
+        reason:
+          'ERROR VPN settings: provider settings: server selection: the country specified is not ' +
+          'valid: value is not one of the possible choices: value Polnd, choices available are ' +
+          'Albania, Australia, Austria, Belgium, Brazil, Bulgaria, Canada, Chile, Colombia, ' +
+          'Croatia, Cyprus, Czech Republic, Denmark, Estonia, Finl',
+        servers_tried: 20,
+      };
+    default:
+      return suspended;
+  }
+}
+
 function mockVpnCheck() {
   const exit = "the VPN's exit is 192.0.2.7 in Warsaw, Poland, through the relay pl-waw-wg-101";
   switch (MOCK_VPN_STATE) {
@@ -6460,15 +6511,23 @@ function mockAdminConnections() {
         status:
           MOCK_VPN_STATE === 'off'
             ? 'disabled'
-            : MOCK_VPN_STATE === 'incomplete'
-              ? 'incomplete'
-              : 'configured',
+            : MOCK_VPN_STATE.startsWith('suspended-')
+              ? 'suspended'
+              : MOCK_VPN_STATE === 'incomplete'
+                ? 'incomplete'
+                : 'configured',
+        suspension: mockVpnSuspension(),
         problem:
           MOCK_VPN_STATE === 'incomplete'
             ? "[vpn] address is not set (the IPv4 address in the provider's WireGuard config)"
             : null,
-        missing_keys: MOCK_VPN_STATE === 'incomplete' ? ['private', 'preshared'] : [],
-        key_set: !['off', 'incomplete'].includes(MOCK_VPN_STATE),
+        missing_keys:
+          MOCK_VPN_STATE === 'incomplete'
+            ? ['private', 'preshared']
+            : MOCK_VPN_STATE === 'suspended-settings'
+              ? ['private']
+              : [],
+        key_set: !['off', 'incomplete', 'suspended-settings'].includes(MOCK_VPN_STATE),
         preshared_key_set: false,
         check: mockVpnCheck(),
       },

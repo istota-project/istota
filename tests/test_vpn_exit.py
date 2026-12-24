@@ -11,10 +11,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import pytest
 
-from istota.sandbox import net_guard, vpn_exit
+from istota.sandbox import net_guard, vpn_exit, vpn_route
 from istota.sandbox.vpn_exit import Exit, Reading, parse_answer, read_exit
 from testbed import certs
 from tests.support.connect_proxy import UNAVAILABLE, ConnectProxy
+from tests.support.vpn_state import StateFile
 
 PUBLIC = "93.184.216.34"
 ANSWER = {
@@ -73,6 +74,17 @@ def test_the_exit_is_read_through_the_proxy_over_ipv4(service, proxy):
     stub = proxy(service.port)
     assert read_exit(stub.address) == Reading(WARSAW)
     # The first is the look at whether the proxy is there, which asks for nothing.
+    assert stub.asked == [f"{PUBLIC}:443"]
+
+
+def test_a_suspended_vpn_is_still_asked_about_itself(service, proxy, monkeypatch, tmp_path):
+    """Read directly, the server's own address would be called the exit."""
+    host = StateFile(tmp_path / "state.json")
+    host.write()
+    monkeypatch.setattr(vpn_route, "STATE_FILE", str(host.path))
+    assert vpn_route.VpnRoute((vpn_exit.EXIT_HOST,)).applies(vpn_exit.EXIT_HOST, True) is False
+    stub = proxy(service.port)
+    assert read_exit(stub.address) == Reading(WARSAW)
     assert stub.asked == [f"{PUBLIC}:443"]
 
 
@@ -147,3 +159,28 @@ def test_what_istota_stack_reads(monkeypatch, capsys):
     monkeypatch.setattr(vpn_exit, "read_exit", lambda proxy: Reading(None, "no_tunnel"))
     assert vpn_exit.main() == 1
     assert capsys.readouterr().out.startswith("reason=")
+
+
+@pytest.mark.parametrize("through,direct,verdict", [
+    (Reading(WARSAW), Reading(WARSAW), "up"),
+    (Reading(None, "unreachable"), Reading(WARSAW), "down"),
+    (Reading(None, "no_tunnel"), Reading(WARSAW), "down"),
+    (Reading(None, "no_tunnel"), Reading(None, "no_answer"), "unknown"),
+    (Reading(None, "unreachable"), Reading(None, "not_asked"), "unknown"),
+    (Reading(None, "no_answer"), Reading(WARSAW), "unknown"),
+    (Reading(None, "not_asked"), Reading(WARSAW), "unknown"),
+])
+def test_the_verdict_for_the_watch(monkeypatch, capsys, through, direct, verdict):
+    monkeypatch.setattr(vpn_exit, "read_exit", lambda proxy=None: direct if proxy is None else through)
+    assert vpn_exit.main(["--watch"]) == 0
+    assert capsys.readouterr().out == f"verdict={verdict}\n"
+
+
+def test_the_verdict_during_a_suspension_is_the_proxys(service, proxy, monkeypatch, tmp_path):
+    host = StateFile(tmp_path / "state.json")
+    host.write()
+    monkeypatch.setattr(vpn_route, "STATE_FILE", str(host.path))
+    stub = proxy(service.port)
+    monkeypatch.setattr(vpn_exit, "VpnRoute", lambda *args, **kw: vpn_route.VpnRoute(
+        *(args or ((),)), **({"proxy": stub.address} if not args else kw)))
+    assert vpn_exit.watch_verdict() == "up"

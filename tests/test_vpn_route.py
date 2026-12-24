@@ -2,6 +2,8 @@
 
 import ast
 import ipaddress
+import json
+import os
 import sys
 from pathlib import Path
 
@@ -14,8 +16,10 @@ from istota.sandbox.vpn_route import (
     VpnRoute,
     connect_accepted,
     connect_request,
+    reads_go_direct,
     vpn_addresses,
 )
+from tests.support.vpn_state import StateFile, state
 
 ROUTE = VpnRoute(("example.gov", "example.org", "192.0.2.7", "2.8"))
 
@@ -75,6 +79,110 @@ class TestApplies:
 
     def test_the_proxy_is_the_vpn_container(self):
         assert ROUTE.proxy == VPN_PROXY == ("vpn", 8888)
+
+
+class TestReadsGoDirect:
+    """One shape says yes. Whatever else is there, the read goes to the VPN."""
+
+    @pytest.fixture
+    def path(self, tmp_path):
+        return tmp_path / "state.json"
+
+    def test_a_suspension_that_lets_reads_out(self, path):
+        path.write_text(json.dumps(state()))
+        assert reads_go_direct(str(path)) is True
+
+    def test_only_three_fields_decide(self, path):
+        path.write_text('{"version": 1, "phase": "suspended", "direct": true}')
+        assert reads_go_direct(str(path)) is True
+
+    @pytest.mark.parametrize("change", [
+        {"direct": False}, {"direct": 1}, {"direct": "true"}, {"direct": None},
+        {"phase": "failing"}, {"phase": "Suspended"}, {"phase": ["suspended"]},
+        {"version": 2}, {"version": "1"}, {"version": True}, {"version": 1.0},
+    ], ids=str)
+    def test_any_other_value_does_not(self, path, change):
+        path.write_text(json.dumps(state(**change)))
+        assert reads_go_direct(str(path)) is False
+
+    @pytest.mark.parametrize("missing", ["version", "phase", "direct"])
+    def test_a_missing_field_does_not(self, path, missing):
+        path.write_text(json.dumps({k: v for k, v in state().items() if k != missing}))
+        assert reads_go_direct(str(path)) is False
+
+    @pytest.mark.parametrize("body", [
+        b"", b"[]", b"null", b"true", b'"suspended"', json.dumps(state()).encode()[:-1],
+        b"[" * 60_000, b"\xff\xfe{}", b"1" * 5000,
+    ], ids=["empty", "list", "null", "true", "text", "cut off", "nested", "not text", "long number"])
+    def test_a_malformed_file_does_not(self, path, body):
+        path.write_bytes(body)
+        assert reads_go_direct(str(path)) is False
+
+    def test_an_oversize_file_does_not(self, path):
+        text = json.dumps(state())
+        path.write_text(text.ljust(64 * 1024))
+        assert reads_go_direct(str(path)) is True
+        path.write_text(text.ljust(64 * 1024 + 1))
+        assert reads_go_direct(str(path)) is False
+
+    def test_no_file_does_not(self, path):
+        assert reads_go_direct(str(path)) is False
+        assert reads_go_direct(str(path / "below")) is False
+
+    def test_a_link_to_a_good_file_does_not(self, path, tmp_path):
+        (tmp_path / "real.json").write_text(json.dumps(state()))
+        path.symlink_to(tmp_path / "real.json")
+        assert reads_go_direct(str(path)) is False
+
+    def test_a_directory_does_not(self, path):
+        path.mkdir()
+        assert reads_go_direct(str(path)) is False
+
+    def test_a_fifo_neither_does_nor_waits(self, path):
+        os.mkfifo(path)
+        assert reads_go_direct(str(path)) is False
+
+    @pytest.mark.requires_dac
+    def test_an_unreadable_file_does_not(self, path):
+        path.write_text(json.dumps(state()))
+        path.chmod(0)
+        assert reads_go_direct(str(path)) is False
+
+
+class TestFollowingTheState:
+    @pytest.fixture
+    def host(self, tmp_path, monkeypatch):
+        file = StateFile(tmp_path / "state.json")
+        monkeypatch.setattr(vpn_route, "STATE_FILE", str(file.path))
+        return file
+
+    def test_one_route_changes_its_answer_when_the_file_does(self, host):
+        assert ROUTE.applies("example.gov", True) is True
+        host.write(phase="failing", direct=False)
+        assert ROUTE.applies("example.gov", True) is True
+        host.write()
+        assert ROUTE.applies("example.gov", True) is False
+        host.write(direct=False)
+        assert ROUTE.applies("example.gov", True) is True
+        host.write()
+        assert ROUTE.applies("example.gov", True) is False
+        host.remove()
+        assert ROUTE.applies("example.gov", True) is True
+
+    def test_every_site_follows_it(self, host):
+        host.write()
+        assert VpnRoute(("*",)).applies("example.com", True) is False
+
+    def test_a_route_may_ignore_it(self, host):
+        host.write()
+        assert VpnRoute(("example.gov",), follows_state=False).applies("example.gov", True) is True
+
+    def test_it_never_sends_a_host_through(self, host, monkeypatch):
+        """The file is read only for a connection the VPN would otherwise take."""
+        monkeypatch.setattr(vpn_route, "reads_go_direct", lambda path: pytest.fail("read"))
+        assert ROUTE.applies("example.com", True) is False
+        assert ROUTE.applies("example.gov", False) is False
+        assert VpnRoute(("*", "!example.gov")).applies("example.gov", True) is False
 
 
 class TestConfigRoute:

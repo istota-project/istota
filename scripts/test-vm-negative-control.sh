@@ -22,7 +22,7 @@
 #              every-cred-volume-everywhere (row 11), exec-socket-symlink (row 11),
 #              browser-on-default-network, no-browser-firewall (row 17),
 #              browser-uid-unhardened (#902), no-vm-reach-rule (#903),
-#              no-vpn-firewall, vpn-control-open (the VPN for web reads),
+#              no-vpn-firewall, vpn-control-open, vpn-state-unbound (the VPN for web reads),
 #              update-without-up, update-without-reprovision (istota-stack update),
 #              rollback-without-reprovision (istota-stack rollback)
 #              config-apply-not-triggered (the web config editor's host applier)
@@ -148,6 +148,12 @@ control no-vpn-firewall \
 control vpn-control-open \
     "the VPN container without its roles file, so its control server takes a stop from anyone" \
     "$N::TestTheVpnContainersReach::test_the_browser_cannot_stop_it_through_its_proxy"
+
+control vpn-state-unbound \
+    "the stack without docker-compose.vpn-state.yml: the host suspends the VPN and no reader learns of it" \
+    "$N::TestAVpnThatStaysDown::test_every_reader_sees_the_state_and_cannot_change_it" \
+    "$N::TestAVpnThatStaysDown::test_the_browser_reads_the_listed_site_directly" \
+    "$N::TestAVpnThatStaysDown::test_webfetch_reads_the_listed_site_directly"
 
 control config-apply-not-triggered \
     "the config editor's applier with istota-config-apply.path and .timer disabled: still pending at the threshold" \

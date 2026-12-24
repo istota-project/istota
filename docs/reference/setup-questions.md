@@ -20,7 +20,7 @@ The screens, in order:
 | Nextcloud | Keep files on this server, or use your Nextcloud. With a Nextcloud: its address, the bot's username and app password, your own Nextcloud username, whether to chat in Talk, and whether the workspace is in the bot's Nextcloud files or on the server. On a Mac, the workspace is the Mac folder. |
 | Email and calendar | Optional. For email: the bot's address, password and incoming mail server, and optionally the server's authserv-id, the outgoing server and the sending address. For a calendar, when there is no Nextcloud: a CalDAV address, username and password. |
 | Features | Which of Money, Health, Feeds and Briefings are on, and whether the bot can browse the web. All are on to begin with. |
-| VPN | Optional, and off to begin with. Your provider, or another WireGuard server; its WireGuard file; what uses the VPN, of the browser, page fetches and feeds; the websites to read through the [VPN](configuration/core.md#vpn), or every website and the ones to leave out; and the country it leaves from, or the city with Windscribe. Under more options: a city, and exact servers. Another WireGuard server is asked for its address, port and public key instead of a country. |
+| VPN | Optional, and off to begin with. Your provider, or another WireGuard server; its WireGuard file; what uses the VPN, of the browser, page fetches and feeds; the websites to read through the [VPN](configuration/core.md#vpn), or every website and the ones to leave out; what those reads do if the VPN stays down; and the country it leaves from, or the city with Windscribe. Under more options: a city, and exact servers. Another WireGuard server is asked for its address, port and public key instead of a country. |
 | Review | Every answer. Passwords and keys are shown only as set or not set. |
 
 The main model starts as `deepseek/deepseek-v4.1-flash-1214` with OpenRouter, and as the newest Claude Sonnet with an Anthropic key. The service can change its prices, and the setup goes on without them when it cannot fetch them. [Models](models.md) says what uses which.
@@ -72,6 +72,7 @@ The questions, in order. Each has a flag, so that `--yes` can run without a term
 | What uses it: `browser`, `web_fetch`, `feeds`, or `all` or `none` | `--vpn-use` | with the VPN |
 | Websites to read through it, or `all` | `--vpn-host` | with the VPN |
 | Websites to read directly anyway | `--vpn-direct-host` | with `all` |
+| What those reads do if the VPN stays down: `direct`, the default, or `block`. See [`when_down`](configuration/core.md#vpn) | `--vpn-when-down` | with the VPN |
 | Country it leaves from. With `windscribe`, the city | `--vpn-country`, `--vpn-city` | with a named provider |
 | Exact servers, instead of a country | `--vpn-relay` | no |
 | The WireGuard private key, and the preshared key if there is one | none | with the VPN |

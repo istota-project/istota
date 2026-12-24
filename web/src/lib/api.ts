@@ -1530,13 +1530,29 @@ export interface AdminServarrConnection {
   defaults: Partial<Record<ServarrApp, Record<string, string>>>;
 }
 
-/** The VPN some web reads leave through. `status` is about the settings; whether
- *  it works, and its current exit, is `check`. Never carries a key. */
+/** An outage of the VPN, as the server recorded it. */
+export interface AdminVpnOutage {
+  /** Restarts are still being tried while it is `failing`. */
+  phase: 'failing' | 'suspended';
+  /** Whether the websites that use it are read directly now. Only when suspended. */
+  direct: boolean;
+  since: string;
+  /** Can hold text the VPN's own software wrote. */
+  reason: string;
+  /** Counted up to 20. */
+  servers_tried: number;
+  /** Empty when the settings are the cause, and while it is `failing`. */
+  next_retry_at: string;
+}
+
+/** The VPN some web reads leave through. `status` is about the settings, but for
+ *  `suspended`; whether it works, and its current exit, is `check`. Never carries
+ *  a key. */
 export interface AdminVpnConnection {
   id: 'vpn';
   label: string;
   enabled: boolean;
-  status: 'disabled' | 'incomplete' | 'configured';
+  status: 'disabled' | 'suspended' | 'incomplete' | 'configured';
   provider: string;
   /** Of `VPN_PARTS` in `$lib/vpn`; the others read every website directly. */
   uses: string[];
@@ -1544,6 +1560,10 @@ export interface AdminVpnConnection {
   hosts: string[];
   /** Read directly, whatever the two above say. */
   direct_hosts: string[];
+  /** Of `VPN_WHEN_DOWN` in `$lib/vpn`. */
+  when_down: string;
+  /** Null while the VPN is in normal use. */
+  suspension: AdminVpnOutage | null;
   countries: string[];
   cities: string[];
   relays: string[];

@@ -93,6 +93,10 @@
 #   istota-stack vpn rotate     restart the VPN's container for another relay within the
 #                               same settings, and print the old and the new exit; does
 #                               nothing when the settings leave only one server
+#   istota-stack vpn watch      one check of the VPN (istota-vpn-watch.timer, every minute):
+#                               restart it when it is down, suspend it when that does not
+#                               help, and retry it with a growing delay
+#   istota-stack vpn resume     retry a suspended VPN now; exits 1 when it stays down
 #   istota-stack exec <cmd...>  run a command in the daemon container as uid 10001
 #   istota-stack compose <...>  docker compose, with this stack's files and settings
 #   istota-stack host-env KEY | KEY=VALUE...
@@ -120,6 +124,7 @@
 #   compose.devbox.yml   the devbox services, rendered by `istota devbox compose-file`
 #   secrets/          one file per credential, 0400, owned by uid 10001
 #   requests/         the web config editor's trigger, uid 10001's, bound into web alone
+#   vpn/state.json    how long the VPN has been down, and whether its sites are read directly
 #   .stack.lock       held by every verb that writes; names the verb holding it
 #   certs/ letsencrypt/ acme/   nginx's certificate sources and the ACME webroot
 #
@@ -395,6 +400,19 @@ take_stack_lock() {
     printf '%s\n' "$verb" > "$STACK_LOCK"
 }
 
+# take_stack_lock --try for a verb that never waits behind an operator's command:
+# it does wait for a `vpn watch`, which a timer started and which ends by itself.
+take_stack_lock_past_watch() {
+    local said="" deadline=$(( SECONDS + STACK_LOCK_WAIT ))
+    until take_stack_lock "$1" --try; do
+        # Asked each time: an operator's command may be next in line.
+        [ "$(lock_holder)" = "vpn watch" ] && [ "$SECONDS" -lt "$deadline" ] || return 1
+        [ -n "$said" ] || log "waiting for \`istota-stack vpn watch\` to finish"
+        said=1
+        sleep 1
+    done
+}
+
 refuse_busy_setup_web() {
     local holder
     holder="$(lock_holder)"
@@ -496,6 +514,14 @@ compose() {
     if [ -d "$PLUGINS_INSTALLED" ] && [ -f "${SRC}/docker/${PLUGINS_OVERLAY}" ]; then
         files+=(-f "${SRC}/docker/${PLUGINS_OVERLAY}")
         plugins="$PLUGINS_DIR"
+    fi
+    # Where root says the VPN is suspended, read-only into the services that read
+    # its sites, by the same rule. Not only while the VPN is on: turning it on
+    # would then recreate them.
+    local vpn_state=""
+    if [ -d "${STACK}/vpn" ] && [ -f "${SRC}/docker/docker-compose.vpn-state.yml" ]; then
+        files+=(-f "${SRC}/docker/docker-compose.vpn-state.yml")
+        vpn_state="${STACK}/vpn"
     fi
     # The rclone mount's rc, into the daemon alone, where provision.sh made
     # it for the Nextcloud mount and the checkout has the file (#939).
@@ -624,6 +650,7 @@ compose() {
         fi
         if [ -n "$requests" ]; then export ISTOTA_REQUESTS_DIR="$requests"; fi
         if [ -n "$plugins" ]; then export ISTOTA_PLUGINS_DIR="$plugins"; fi
+        if [ -n "$vpn_state" ]; then export ISTOTA_VPN_STATE_DIR="$vpn_state"; fi
         if [ -n "$rclone_rc" ]; then
             export ISTOTA_RCLONE_RC_DIR="${STACK}/rclone-rc" ISTOTA_RCLONE_RC_ENV="${STACK}/rclone-rc.env"
         fi
@@ -1291,6 +1318,7 @@ PROVIDERS = (
     "windscribe", "custom",
 )
 PARTS = ("browser", "web_fetch", "feeds")
+WHEN_DOWN = ("direct", "block")
 # Root reading a file uid 10001 writes: no link followed, and no FIFO to hang on.
 fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
 if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -1334,6 +1362,10 @@ if sites:
 uses = entries("uses", str.strip, lambda v: v in PARTS)
 if not uses and table.get("uses") != []:
     uses = PARTS
+# Unset is "direct". Anything else that is not one of the words is "block".
+when_down = (as_text(table.get("when_down", "direct")) or "").strip()
+if when_down not in WHEN_DOWN:
+    when_down = "block"
 exits = {
     "countries": entries("countries", str.strip, is_place),
     "cities": entries("cities", str.strip, is_place),
@@ -1382,6 +1414,7 @@ def problem():
 
 print("enabled=1")
 print("uses=" + ",".join(uses))
+print("when_down=" + when_down)
 print("sites=" + ",".join(sites))
 # The browser's own list, which it gets as VPN_HOSTS.
 print("hosts=" + (",".join(sites) if "browser" in uses else ""))
@@ -1443,12 +1476,17 @@ vpn_can_start() {
         fi
     fi
     [ -n "$reason" ] || return 0
-    log "WARNING: [vpn] is enabled and does not start: ${reason}. Everything else starts, and every read meant for the VPN fails."
+    log "WARNING: [vpn] is enabled and does not start: ${reason}. Everything else starts, and reads meant for the VPN fail, until \`istota-stack vpn watch\` suspends it and they do what when_down says."
     return 1
 }
 
-# Seconds `vpn rotate` waits for the tunnel. The variable is the tests'.
+# Seconds a start of the container is given to connect. The variable is the tests'.
 VPN_ROTATE_WAIT="${ISTOTA_VPN_ROTATE_WAIT:-60}"
+
+vpn_ask() {
+    stack_exec /app/.venv/bin/python -P -m istota.sandbox.vpn_exit "$@" </dev/null 2>/dev/null \
+        | LC_ALL=C tr -d '\000-\011\013-\037\177'
+}
 
 # The exit, asked through the proxy from the daemon's container, which is on the
 # VPN's network and has a Python: `address=` and `exit=` lines, or `reason=` and
@@ -1459,8 +1497,7 @@ vpn_exit() {
         echo "reason=the daemon's container, which asks for it, does not run"
         return 1
     fi
-    answer="$(stack_exec /app/.venv/bin/python -P -m istota.sandbox.vpn_exit </dev/null 2>/dev/null \
-        | LC_ALL=C tr -d '\000-\011\013-\037\177')" || true
+    answer="$(vpn_ask)" || true
     case "$answer" in
         address=*$'\n'exit=*) printf '%s\n' "$answer" ;;
         reason=*) printf '%s\n' "$answer"; return 1 ;;
@@ -1476,14 +1513,25 @@ vpn_container_state() {
         "$1" 2>/dev/null || echo "unknown none 0"
 }
 
+# Whether container $1 is connected within VPN_ROTATE_WAIT seconds.
+vpn_wait_healthy() {
+    local state health _restarts deadline=$(( SECONDS + VPN_ROTATE_WAIT ))
+    while :; do
+        read -r state health _restarts <<<"$(vpn_container_state "$1")"
+        if [ "$state" = running ] && [ "$health" = healthy ]; then return 0; fi
+        [ "$SECONDS" -lt "$deadline" ] || return 1
+        sleep 2
+    done
+}
+
 # The last distinct warnings and errors, and nothing else: at each start gluetun
 # prints its settings, in which a key shows its first and last characters. A line
 # is long enough for the country names it lists, and what it says of its own
-# shutdown at a restart is not a problem.
+# shutdown at a restart is not a problem. `vpn_last_problems ID [SINCE [LEVELS]]`.
 vpn_last_problems() {
-    { docker logs --tail 400 "$1" 2>&1 || true; } \
+    { docker logs --tail 400 ${2:+--since "$2"} "$1" 2>&1 || true; } \
         | LC_ALL=C sed $'s/\x1b\\[[0-9;]*m//g' | LC_ALL=C tr -d '\000-\011\013-\037\177' \
-        | LC_ALL=C sed -nE 's/^[0-9TZ:.+-]+ (ERROR|WARN) /\1 /p' \
+        | LC_ALL=C sed -nE "s/^[0-9TZ:.+-]+ (${3:-ERROR|WARN}) /\\1 /p" \
         | LC_ALL=C sed -E '/shutdown timed out|Shutdown failed|Caught OS signal/d' \
         | cut -c1-1200 | awk '!seen[$0]++' | tail -n 3
 }
@@ -1524,6 +1572,12 @@ cmd_vpn_status() {
     uses="${uses//,/, }"
     echo "used by:    ${uses:-nothing, so every website is read directly}"
     echo "sites:      ${sites:-none}" | sed -e 's/\*/all/' -e 's/,!/, except /' -e 's/,!/, /g' -e 's/,\([^ ]\)/, \1/g'
+    if [ "$(vpn_field "$settings" when_down)" = direct ]; then
+        echo "if it fails: its sites are read directly, from this server's own address (fail open)"
+    else
+        echo "if it fails: reads of its sites are refused (fail closed)"
+    fi
+    vpn_outage_line
     if egress_held; then
         echo "held:       the stack is off the network (\`istota-stack hold\`), the VPN with it"
     fi
@@ -1552,9 +1606,11 @@ cmd_vpn_status() {
 }
 
 cmd_vpn_rotate() {
-    local settings reason relays id before after was state health _restarts deadline
+    local settings reason relays id before after was state health _restarts
     settings="$(vpn_settings)"
     [ "$(vpn_field "$settings" enabled)" = 1 ] || die "[vpn] is off, so there is no exit to change."
+    [ "$(vpn_field "$(vpn_state read)" phase)" != suspended ] \
+        || die "the VPN is suspended, since it did not come up: \`istota-stack vpn resume\` tries it again now."
     reason="$(vpn_left_out "$settings")"
     [ -z "$reason" ] || die "the VPN cannot start: ${reason}."
     relays="$(vpn_field "$settings" relays)"
@@ -1575,16 +1631,11 @@ cmd_vpn_rotate() {
     fi
     log "restarting the VPN; reads of its sites fail until it is up again"
     docker restart "$id" >/dev/null || die "the VPN's container did not restart."
-    deadline=$(( SECONDS + VPN_ROTATE_WAIT ))
-    while :; do
+    if ! vpn_wait_healthy "$id"; then
         read -r state health _restarts <<<"$(vpn_container_state "$id")"
-        if [ "$state" = running ] && [ "$health" = healthy ]; then break; fi
-        if [ "$SECONDS" -ge "$deadline" ]; then
-            vpn_last_problems "$id" >&2
-            die "the VPN was not up after ${VPN_ROTATE_WAIT} seconds (${state}, ${health}), and it goes on trying: \`istota-stack vpn status\` says how it is. The exit was ${was}."
-        fi
-        sleep 2
-    done
+        vpn_last_problems "$id" >&2
+        die "the VPN was not up after ${VPN_ROTATE_WAIT} seconds (${state}, ${health}), and it goes on trying: \`istota-stack vpn status\` says how it is. The exit was ${was}."
+    fi
     echo "old exit: ${was}"
     if ! after="$(vpn_exit)"; then
         echo "new exit: not known: $(vpn_field "$after" reason)"
@@ -1596,11 +1647,370 @@ cmd_vpn_rotate() {
     fi
 }
 
+# --- a VPN that is down ------------------------------------------------------
+
+# Where reads learn what to do while the VPN is down (`vpn_route.reads_go_direct`);
+# this script is the one writer. No file means the VPN is in normal use.
+VPN_STATE="${STACK}/vpn/state.json"
+VPN_MISSES=2
+VPN_ATTEMPTS=3
+
+# vpn_state read                 the outage as KEY=VALUE lines, nothing for no file or a
+#                                damaged one; `due=1` when a retry is
+# vpn_state settings SETTINGS    a digest of vpn_settings' lines, without those that
+#                                say what the VPN is for, and of the key files' sizes and times
+# vpn_state write KEY=VALUE...   change the outage, or begin one. `retry` is first, later,
+#                                hourly or never, and sets when.
+vpn_state() {
+    python3 -I -X utf8 - "$VPN_STATE" "${SECRETS_DIR}/${VPN_KEY}" "${SECRETS_DIR}/${VPN_PRESHARED_KEY}" "$@" <<'PY'
+import datetime, hashlib, ipaddress, json, os, re, secrets, stat, sys
+path, *keys = sys.argv[1:4]
+command, given = sys.argv[4], sys.argv[5:]
+now = datetime.datetime.now(datetime.timezone.utc)
+TEXTS = ("id", "since", "suspended_at", "reason", "next_retry_at", "settings")
+COUNTS = ("misses", "attempts", "retries")
+LIMIT = 64 * 1024
+
+def contents(name):
+    """A regular file's bytes, no link followed; None without one."""
+    try:
+        with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+            return f.read(LIMIT) if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else None
+    except OSError:
+        return None
+
+def stamp(when):
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+def moment(text):
+    return datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+
+def load():
+    try:
+        state = json.loads(contents(path) or b"")
+        assert type(state["version"]) is int and state["version"] == 1
+        assert state["phase"] in ("failing", "suspended") and type(state["direct"]) is bool
+        assert all(type(state[n]) is str for n in TEXTS) and moment(state["since"])
+        assert all(type(state[n]) is int and 0 <= state[n] < 10**6 for n in COUNTS)
+        assert all(type(s) is str for s in state["servers"])
+        return state
+    except (ValueError, KeyError, TypeError, AssertionError, RecursionError):
+        return None
+
+def due(state):
+    if not state["next_retry_at"]:
+        return False
+    try:
+        wait = moment(state["next_retry_at"]) - now
+    except ValueError:
+        return True
+    # More than the longest delay is a clock that was set back.
+    return not datetime.timedelta(0) < wait <= datetime.timedelta(hours=1)
+
+def as_reason(text):
+    """Text gluetun may have written: nothing unprintable, and no key, whole or as it shows one."""
+    for key in filter(None, ((contents(name) or b"").decode(errors="replace").strip() for name in keys)):
+        text = text.replace(key, "***")
+    text = re.sub(r"\S*\.\.\.\S*", "***", "".join(c if c.isprintable() else " " for c in text))
+    return " ".join(text.split())[:300].rstrip()
+
+def servers(text):
+    found = []
+    for address in text.split(","):
+        try:
+            found.append(str(ipaddress.IPv4Address(address)))
+        except ValueError:
+            continue
+    return found[:20]
+
+if command == "settings":
+    lines = [l for l in given[0].splitlines() if not l.startswith(("when_down=", "uses=", "sites=", "hosts="))]
+    for name in keys:
+        try:
+            info = os.lstat(name)
+            # An `up` makes a missing secret file, empty, which changes no setting.
+            lines.append(f"{info.st_size} {info.st_mtime_ns}" if info.st_size else "-")
+        except OSError:
+            lines.append("-")
+    print(hashlib.sha256("\n".join(lines).encode(errors="replace")).hexdigest())
+elif command == "read":
+    state = load()
+    if state:
+        for name in ("phase", *TEXTS, *COUNTS):
+            print(f"{name}={state[name]}")
+        print(f"direct={int(state['direct'])}\ntried={len(state['servers'])}\ndue={int(due(state))}")
+elif command == "write":
+    state = load() or {
+        "version": 1, "phase": "failing", "direct": False,
+        "id": now.strftime("%Y%m%dT%H%M%SZ-") + secrets.token_hex(3), "since": stamp(now),
+        "suspended_at": "", "reason": "", "servers": [], "misses": 0, "attempts": 0, "retries": 0,
+        "next_retry_at": "", "settings": "",
+    }
+    for name, value in (pair.split("=", 1) for pair in given):
+        if name in COUNTS:
+            state[name] = int(value)
+        elif name == "servers":
+            state[name] = servers(value)
+        elif name == "direct":
+            state[name] = value == "1"
+        elif name == "reason":
+            state[name] = as_reason(value)
+        elif name == "retry":
+            state["retries"] = state["retries"] + 1 if value == "later" else 0
+            delay = datetime.timedelta(minutes=60 if value == "hourly" else min(5 * 2 ** min(state["retries"], 9), 60))
+            state["next_retry_at"] = "" if value == "never" else stamp(now + delay)
+        else:
+            state[name] = value
+    if state["phase"] == "suspended":
+        state["suspended_at"] = state["suspended_at"] or stamp(now)
+    else:
+        state["direct"] = False
+    # Under the stack lock, so one name serves every write, and a run cut short
+    # leaves nothing the next does not replace.
+    new = path + ".new"
+    try:
+        with open(new, "w", encoding="ascii") as f:
+            json.dump(state, f)
+            os.fchmod(f.fileno(), 0o644)
+        os.replace(new, path)
+    except OSError as exc:
+        sys.exit(f"[istota-stack] could not write {path}: {exc.strerror}")
+PY
+}
+
+vpn_state_there() { [ -e "$VPN_STATE" ] || [ -L "$VPN_STATE" ]; }
+
+vpn_state_clear() { rm -f "$VPN_STATE" || die "could not remove ${VPN_STATE}, which says how [vpn]'s sites are read."; }
+
+# Whether anything is read through the VPN, by vpn_settings' lines.
+vpn_is_used() {
+    [ "$(vpn_field "$1" enabled)" = 1 ] && [ -n "$(vpn_field "$1" uses)" ] && [ -n "$(vpn_field "$1" sites)" ]
+}
+
+# 1 when reads go out directly during a suspension.
+vpn_goes_direct() { if [ "$(vpn_field "$1" when_down)" = direct ]; then echo 1; else echo 0; fi; }
+
+# Bring the state in line with vpn_settings' lines: gone when it is damaged or was
+# about other settings, and with today's when_down. A state that cannot be
+# corrected is removed, since its `direct` may be what is wrong.
+vpn_state_settle() {
+    local settings="$1" outage direct
+    vpn_state_there || return 0
+    if vpn_is_used "$settings"; then
+        outage="$(vpn_state read)" || outage=""
+        if [ -n "$outage" ] && [ "$(vpn_field "$outage" settings)" = "$(vpn_state settings "$settings")" ]; then
+            [ "$(vpn_field "$outage" phase)" = suspended ] || return 0
+            direct="$(vpn_goes_direct "$settings")"
+            if [ "$(vpn_field "$outage" direct)" = "$direct" ] || vpn_state write "direct=${direct}"; then return 0; fi
+        fi
+    fi
+    vpn_state_clear
+}
+
+# `vpn status`: the outage, when there is one.
+vpn_outage_line() {
+    local outage next misses reads="reads of its sites are refused"
+    outage="$(vpn_state read)"
+    case "$(vpn_field "$outage" phase)" in
+        failing)
+            misses="$(vpn_field "$outage" misses)"
+            echo "state:      down since $(vpn_field "$outage" since), after ${misses} failed check$([ "$misses" = 1 ] || echo s)" ;;
+        suspended)
+            [ "$(vpn_field "$outage" direct)" != 1 ] || reads="its sites are read directly"
+            next="$(vpn_field "$outage" next_retry_at)"
+            if [ -n "$next" ]; then next="tried again at ${next}, or now"; else next="tried again once that is corrected, or"; fi
+            echo "state:      suspended since $(vpn_field "$outage" suspended_at): $(vpn_field "$outage" reason); ${reads}; ${next} with \`istota-stack vpn resume\`" ;;
+    esac
+}
+
+# Why trying again soon cannot help, or nothing: `vpn_left_out`'s reason, or the last
+# error of a container that keeps exiting, as gluetun does on a setting it refuses.
+# The error has to be a recent one, since Docker keeps the count and the log.
+vpn_refused() {
+    local settings="$1" id="$2" reason _state _health restarts
+    reason="$(vpn_left_out "$settings")"
+    if [ -z "$reason" ] && [ -n "$id" ]; then
+        read -r _state _health restarts <<<"$(vpn_container_state "$id")"
+        [ "$restarts" -lt 2 ] || reason="$(vpn_last_problems "$id" 5m ERROR | tail -n 1)"
+    fi
+    echo "$reason"
+}
+
+# When a VPN with vpn_refused's reason is tried again. What the stack checks itself is
+# looked at every minute, so no time is set. An error of gluetun's need not be about
+# a setting, and with fail open a VPN never tried again is one that stays open.
+vpn_refused_retry() {
+    case "$1" in "ERROR "*) echo hourly ;; *) echo never ;; esac
+}
+
+vpn_down_reason() {
+    if [ -n "$1" ]; then echo "no server connected"; else echo "it has no container, which \`istota-stack up\` starts"; fi
+}
+
+# The servers container $1 tried since $2, joined by commas.
+vpn_servers_tried() {
+    [ -n "$1" ] || return 0
+    { docker logs --since "$2" "$1" 2>&1 || true; } \
+        | LC_ALL=C sed $'s/\x1b\\[[0-9;]*m//g' \
+        | LC_ALL=C sed -nE 's/^[0-9TZ:.+-]+ INFO .*Connecting to ([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+):[0-9]+[[:space:]]*$/\1/p' \
+        | awk '!seen[$0]++' | paste -sd , -
+}
+
+vpn_recovered() {
+    vpn_state_clear
+    log "the VPN is up, and its sites are read through it"
+}
+
+# The state before the container: from here on reads do what when_down says.
+vpn_suspend() {
+    local settings="$1" id="$2" reason="$3" retry="$4" outage tried reads
+    outage="$(vpn_state read)"
+    vpn_state write phase=suspended "direct=$(vpn_goes_direct "$settings")" "reason=${reason}" "retry=${retry}" \
+        "servers=$(vpn_servers_tried "$id" "$(vpn_field "$outage" since)")" || exit 1
+    outage="$(vpn_state read)"
+    tried="$(vpn_field "$outage" tried)"
+    case "$tried" in 1) tried="1 server" ;; 20) tried="at least 20 servers" ;; *) tried="${tried} servers" ;; esac
+    reads="Reads of its sites are refused until it is back."
+    [ "$(vpn_field "$outage" direct)" != 1 ] || reads="Its sites are read directly, from this server's own address, until it is back."
+    log "WARNING: the VPN is suspended: $(vpn_field "$outage" reason) (${tried} tried). ${reads} \`istota-stack vpn status\` says when it is tried again."
+    [ -z "$id" ] || docker stop "$id" >/dev/null 2>&1 \
+        || log "WARNING: the VPN's container did not stop, and goes on trying to connect."
+}
+
+# One try at a suspended VPN. When it fails, `later` doubles the delay and `first`
+# begins it again; for settings that cannot work vpn_refused_retry decides.
+vpn_retry() {
+    local settings="$1" id="$2" retry="$3" verb=start state _rest reason
+    if [ -n "$id" ]; then
+        read -r state _rest <<<"$(vpn_container_state "$id")"
+        case "$state" in running|restarting) verb=restart ;; esac
+        if docker "$verb" "$id" >/dev/null 2>&1 && vpn_wait_healthy "$id"; then
+            vpn_recovered
+            return 0
+        fi
+    fi
+    reason="$(vpn_refused "$settings" "$id")"
+    if [ -n "$reason" ]; then retry="$(vpn_refused_retry "$reason")"; else reason="$(vpn_down_reason "$id")"; fi
+    vpn_state write "retry=${retry}" "reason=${reason}" || exit 1
+    [ -z "$id" ] || docker stop "$id" >/dev/null 2>&1 \
+        || log "the VPN's container did not stop, and goes on trying to connect."
+    return 1
+}
+
+# Whether a suspended VPN is to be tried now. One with no time set waits until the
+# stack's own check of its settings, and of the machine, finds nothing.
+vpn_retry_due() {
+    local settings="$1" outage="$2"
+    [ "$(vpn_field "$outage" due)" != 1 ] || return 0
+    [ -z "$(vpn_field "$outage" next_retry_at)" ] || return 1
+    [ -z "$(vpn_left_out "$settings")" ]
+}
+
+# Whether there is anything to do about the VPN: used, on a stack that runs and is
+# not held, and not healthy or with a state left from when it was not.
+vpn_watch_needed() {
+    local settings daemon id state health _restarts
+    settings="$(vpn_settings)"
+    if ! vpn_is_used "$settings"; then
+        # Without the lock, which an update may hold for long: removing it lets no read out.
+        ! vpn_state_there || vpn_state_clear
+        return 1
+    fi
+    daemon="$(docker ps -q --filter "label=com.docker.compose.project=${PROJECT}" \
+        --filter "label=com.docker.compose.service=$(main_service)" \
+        --filter label=com.docker.compose.oneoff=False --filter status=running 2>/dev/null)" \
+        || die "docker does not answer, so the VPN was not checked."
+    [ -n "$daemon" ] || return 1
+    ! egress_held || return 1
+    ! vpn_state_there || return 0
+    id="$(vpn_containers | head -n 1)"
+    [ -n "$id" ] || return 0
+    read -r state health _restarts <<<"$(vpn_container_state "$id")"
+    [ "$state" != running ] || [ "$health" != healthy ]
+}
+
+# One check, from istota-vpn-watch.timer. Quiet unless something changes, and it
+# exits 0 whatever it finds: a failed unit means the check itself did not work.
+cmd_vpn_watch() {
+    local settings id state health _restarts outage reason misses attempts
+    vpn_watch_needed || return 0
+    take_stack_lock "vpn watch" --try || return 0
+    # The verb that held the lock until now may have changed any of it.
+    vpn_watch_needed || return 0
+    settings="$(vpn_settings)"
+    vpn_state_settle "$settings"
+    outage="$(vpn_state read)"
+    id="$(vpn_containers | head -n 1)"
+    if [ -n "$id" ]; then
+        read -r state health _restarts <<<"$(vpn_container_state "$id")"
+        if [ "$state" = running ] && [ "$health" = healthy ]; then
+            [ -z "$outage" ] || vpn_recovered
+            return 0
+        fi
+    fi
+    if [ "$(vpn_field "$outage" phase)" = suspended ]; then
+        ! vpn_retry_due "$settings" "$outage" || vpn_retry "$settings" "$id" later || true
+        return 0
+    fi
+    misses=$(( $(vpn_field "$outage" misses) + 1 ))
+    attempts=$(( $(vpn_field "$outage" attempts) + 0 ))
+    reason="$(vpn_refused "$settings" "$id")"
+    if [ -n "$reason" ]; then
+        vpn_state write "misses=${misses}" "settings=$(vpn_state settings "$settings")" || exit 1
+        vpn_suspend "$settings" "$id" "$reason" "$(vpn_refused_retry "$reason")"
+        return 0
+    fi
+    # The proxy is dead and a direct read of the same service is not. Anything else
+    # may be the service or this machine's own connection.
+    [ "$(vpn_ask --watch || true)" = "verdict=down" ] || return 0
+    reason="$(vpn_down_reason "$id")"
+    # The attempt is counted before it is made, so a run that is killed during one
+    # does not repeat it for ever.
+    if [ "$misses" -ge "$VPN_MISSES" ] && [ "$attempts" -lt "$VPN_ATTEMPTS" ]; then
+        attempts=$(( attempts + 1 ))
+        vpn_state write "misses=${misses}" "attempts=${attempts}" "reason=${reason}" || exit 1
+        if [ -n "$id" ] && docker restart "$id" >/dev/null 2>&1 && vpn_wait_healthy "$id"; then
+            vpn_recovered
+            return 0
+        fi
+    else
+        vpn_state write "misses=${misses}" "reason=${reason}" "settings=$(vpn_state settings "$settings")" || exit 1
+    fi
+    [ "$attempts" -lt "$VPN_ATTEMPTS" ] || vpn_suspend "$settings" "$id" "$reason" first
+}
+
+cmd_vpn_resume() {
+    local settings reason id state health _restarts
+    settings="$(vpn_settings)"
+    vpn_state_settle "$settings"
+    if [ "$(vpn_field "$(vpn_state read)" phase)" != suspended ]; then
+        log "the VPN is not suspended, so there is nothing to resume: \`istota-stack vpn status\` says how it is."
+        return 0
+    fi
+    ! egress_held || die "the stack is held off the network, the VPN with it: \`istota-stack hold off\` first."
+    reason="$(vpn_left_out "$settings")"
+    [ -z "$reason" ] || die "the VPN cannot start: ${reason}. It stays suspended."
+    id="$(vpn_containers | head -n 1)"
+    [ -n "$id" ] || die "there is no VPN container to start: \`istota-stack up\` starts it, or says why it cannot. The VPN stays suspended."
+    read -r state health _restarts <<<"$(vpn_container_state "$id")"
+    if [ "$state" = running ] && [ "$health" = healthy ]; then
+        vpn_recovered
+        return 0
+    fi
+    log "starting the VPN, and giving it up to ${VPN_ROTATE_WAIT} seconds to connect"
+    if ! vpn_retry "$settings" "$id" first; then
+        vpn_last_problems "$id" >&2
+        die "the VPN was not up after ${VPN_ROTATE_WAIT} seconds, and stays suspended: \`istota-stack vpn status\` says when it is tried again."
+    fi
+}
+
 cmd_vpn() {
     [ "$#" -eq 1 ] || { usage >&2; exit 64; }
     case "$1" in
         status) cmd_vpn_status ;;
         rotate) cmd_vpn_rotate ;;
+        watch) cmd_vpn_watch ;;
+        resume) cmd_vpn_resume ;;
         *) usage >&2; exit 64 ;;
     esac
 }
@@ -1742,6 +2152,8 @@ stack_up() {
     # A changed browser grant need not wait for the timer. Not a child of
     # this: that unit asks this script for the addresses, and takes no lock to do it.
     systemctl start --no-block istota-browser-grants.service 2>/dev/null || true
+    # A config change starts here, and the daemon it starts reads the state at once.
+    if vpn_state_there; then vpn_state_settle "$(vpn_settings)"; fi
     # Decided once, for the service list and the `up` alike. Left out, a running
     # vpn container is an orphan to this `up`, which removes it.
     if vpn_can_start; then vpn=1; fi
@@ -1765,7 +2177,7 @@ stack_up() {
         [ "$vpn" = 1 ] || return "$status"
         # Compose stops at the first container that does not start, and the VPN's
         # must not cost the rest of the stack.
-        log "WARNING: the stack did not start with the VPN; starting it without. Reads of [vpn]'s hosts fail until \`istota-stack up\` starts it."
+        log "WARNING: the stack did not start with the VPN; starting it without. Reads meant for the VPN fail, until \`istota-stack vpn watch\` suspends it and they do what when_down says; \`istota-stack up\` tries it again."
         for arg in "${up_args[@]}"; do [ "$arg" = vpn ] || without_vpn+=("$arg"); done
         active="$(WITH_VPN=0 compose config --services)"
         WITH_VPN=0 compose "${without_vpn[@]}" || return $?
@@ -4418,7 +4830,7 @@ cmd_config_apply() {
     # The timer runs from first boot, before setup has written anything.
     [ -f "${CONFIG_DIR}/config.toml" ] || return 0
     config_apply_idle && return 0
-    if ! take_stack_lock config-apply --try; then
+    if ! take_stack_lock_past_watch config-apply; then
         log "config-apply: \`istota-stack $(lock_holder)\` holds the stack lock; the next trigger or the timer retries"
         return 0
     fi
@@ -5346,7 +5758,7 @@ main() {
     case "$command" in
         setup)
             case " $* " in
-                *" --web "*) take_stack_lock "setup --web" --try || refuse_busy_setup_web ;;
+                *" --web "*) take_stack_lock_past_watch "setup --web" || refuse_busy_setup_web ;;
                 *) take_stack_lock setup ;;
             esac ;;
         # `up` run by release_stack_up already holds the lock: descriptor 9 is
@@ -5379,8 +5791,9 @@ main() {
         # status is a read.
         plugins)
             [ "${1:-}" != sync ] || take_stack_lock "plugins sync" ;;
+        # watch takes it itself, without waiting, and only during an outage.
         vpn)
-            [ "${1:-}" != rotate ] || take_stack_lock "vpn rotate" ;;
+            case "${1:-}" in rotate|resume) take_stack_lock "vpn $1" ;; esac ;;
     esac
     case "$command" in
         update) cmd_update "$@" ;;

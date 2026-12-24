@@ -721,6 +721,10 @@ install -d -m 0700 -o "$ISTOTA_UID" -g "$ISTOTA_UID" "${STACK}/requests"
 # one-shot writes. installed/ is what makes istota-stack add docker-compose.plugins.yml.
 install -d -m 0755 -o root -g root "${STACK}/plugins" "${STACK}/plugins/src"
 install -d -m 0755 -o "$ISTOTA_UID" -g "$ISTOTA_UID" "${STACK}/plugins/installed"
+# Where istota-stack, as root, says the VPN is suspended. 0755: the browser reads
+# it as a uid of its own. Its existence is what makes istota-stack add
+# docker-compose.vpn-state.yml.
+install -d -m 0755 -o root -g root "${STACK}/vpn"
 [ -f "${STACK}/.env" ] || install -m 0644 /dev/null "${STACK}/.env"
 
 # The checkout istota-stack builds from. Cloned from the checkout this script
@@ -763,7 +767,7 @@ for unit in istota-stack.service istota-devbox-egress.service istota-egress-hold
         istota-browser-watchdog.service istota-browser-watchdog.timer \
         istota-certbot.service istota-certbot.timer mount-nextcloud.service \
         istota-config-apply.service istota-config-apply.path istota-config-apply.timer \
-        istota-setup.service; do
+        istota-vpn-watch.service istota-vpn-watch.timer istota-setup.service; do
     if [ "$unit" = mount-nextcloud.service ] && [ -n "$bare_metal_mount" ]; then
         continue
     fi
@@ -864,6 +868,11 @@ systemctl enable --now istota-browser-grants.timer >/dev/null
 # The path unit runs istota-stack config-apply when the web writes a request;
 # the timer is the backstop. Before setup, config-apply exits at once.
 systemctl enable --now istota-config-apply.path istota-config-apply.timer >/dev/null
+
+# --- The VPN's watch ---------------------------------------------------------
+# Whatever [vpn] says, which can change without a provision: a check with the VPN
+# off reads config.toml and ends.
+systemctl enable --now istota-vpn-watch.timer >/dev/null
 
 # --- Browser watchdog, when the browser profile is on ------------------------
 if grep -Eq '^COMPOSE_PROFILES=.*\bbrowser\b' "${STACK}/.env"; then

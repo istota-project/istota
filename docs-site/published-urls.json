@@ -790,7 +790,8 @@
     "the-master-key-and-backups",
     "choices-about-encryption",
     "what-stays-open",
-    "read-next"
+    "read-next",
+    "the-vpn-for-web-reads"
   ],
   "/explanation/shared-rooms/": [
     "whose-assistant-it-is",
@@ -1989,7 +1990,11 @@
     "change-where-it-leaves-from",
     "turn-it-off",
     "if-the-sites-cannot-be-read",
-    "related"
+    "related",
+    "read-every-site-through-it",
+    "choose-what-uses-it",
+    "choose-what-happens-when-it-stays-down",
+    "bring-it-back-after-an-outage"
   ],
   "/how-to/operate/set-up-ingress-and-tls/": [
     "change-how-the-stack-is-reached",

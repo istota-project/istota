@@ -1854,7 +1854,14 @@ def check_vpn(config: "Config", probe: bool) -> CheckResult:
     The container and the keys are out of this process's sight, so it asks
     `istota-stack` for the keys (two variables) and the proxy for the rest. A
     FAIL never means that listed hosts are read directly: they fail.
+
+    Where the host watches the VPN (`vpn_state.watched`), a VPN that is down is a
+    WARN: the scheduler tells the admins once the host suspends it, and a FAIL
+    here would tell them again.
     """
+    from istota.sandbox import vpn_exit, vpn_state
+    from istota.sandbox.vpn_route import VPN_PROXY
+
     name = "runtime.vpn"
     vpn = config.vpn
     if not vpn.enabled:
@@ -1865,10 +1872,24 @@ def check_vpn(config: "Config", probe: bool) -> CheckResult:
             name, WARN, "the VPN is on and nothing uses it, so every website is read directly",
             remedy="Name what uses it in [vpn] uses, or set enabled = false.",
         )
+    held = os.environ.get(EGRESS_HOLD_ENV, "").strip() == "1"
+    outage = vpn_state.read_state()
+    # On a held stack nothing goes out, whatever the suspension says.
+    if outage is not None and outage.suspended and vpn.in_use() and not held:
+        return CheckResult(
+            name, WARN, f"the VPN is suspended: {outage.reason.rstrip('.')}. {vpn_state.reads_now(outage)}",
+            remedy=vpn_state.next_try(outage),
+        )
+
+    def down(detail: str, remedy: str) -> CheckResult:
+        if vpn_state.watched() and vpn.in_use():
+            return CheckResult(name, WARN, f"{detail}. The host checks the VPN every minute", remedy=remedy)
+        return CheckResult(name, FAIL, detail, remedy=remedy)
+
     problem = vpn.problem()
     if problem:
-        return CheckResult(
-            name, FAIL, f"the VPN is on and cannot start, so reads of its sites fail: {problem}",
+        return down(
+            f"the VPN is on and cannot start, so reads of its sites fail: {problem}",
             remedy="Correct [vpn] on Admin > Configuration, or set enabled = false.",
         )
     missing = [
@@ -1878,8 +1899,7 @@ def check_vpn(config: "Config", probe: bool) -> CheckResult:
     if missing:
         if _non_daemon_env_markers():
             return CheckResult(name, SKIP, "a task's environment does not say whether the VPN's keys are set")
-        return CheckResult(
-            name, FAIL,
+        return down(
             f"the VPN is on and has no key, so reads of its sites fail: {' and '.join(missing)} not set",
             remedy="Set the key on Admin > Configuration, or in that file under secrets/ "
                    "followed by `istota-stack up`.",
@@ -1909,20 +1929,17 @@ def check_vpn(config: "Config", probe: bool) -> CheckResult:
         if concerns:
             return answer("the tunnel was not probed")
         return CheckResult(name, SKIP, "the tunnel was not probed")
-    if os.environ.get(EGRESS_HOLD_ENV, "").strip() == "1":
+    if held:
         return CheckResult(
             name, WARN, "the stack is held off the network (istota-stack hold), the VPN with it, "
             "so reads of its sites fail",
             remedy="`istota-stack hold off` on the VM lifts the hold.",
         )
 
-    from istota.sandbox import vpn_exit
-    from istota.sandbox.vpn_route import VPN_PROXY
-
     through = vpn_exit.read_exit(VPN_PROXY)
     if through.reason == "unreachable":
-        return CheckResult(
-            name, FAIL, f"{vpn_exit.REASONS[through.reason]}, so reads of its sites fail",
+        return down(
+            f"{vpn_exit.REASONS[through.reason]}, so reads of its sites fail",
             remedy=_VPN_DOWN_REMEDY,
         )
     if through.reason == "not_asked":
@@ -1939,15 +1956,15 @@ def check_vpn(config: "Config", probe: bool) -> CheckResult:
         )
     direct = vpn_exit.read_exit()
     if through.exit is None:
-        if direct.exit is None:
+        if not vpn_exit.is_down(through, direct):
             return CheckResult(
                 name, WARN, f"the exit is not known: {vpn_exit.EXIT_HOST} was not reached through the VPN, "
                 "nor directly",
                 remedy="That service or this server's own connection may be down. Run the check again later, "
                        "and `istota-stack vpn status` on the VM for the VPN's own state.",
             )
-        return CheckResult(
-            name, FAIL, f"{vpn_exit.REASONS[through.reason]}, which answers directly: the tunnel is down, "
+        return down(
+            f"{vpn_exit.REASONS[through.reason]}, which answers directly: the tunnel is down, "
             "and reads of its sites fail",
             remedy=_VPN_DOWN_REMEDY,
         )
