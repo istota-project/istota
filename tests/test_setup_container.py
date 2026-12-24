@@ -1945,7 +1945,7 @@ class TestTheVpn:
 
     def test_every_setting_reaches_the_loader(self, tmp_path, monkeypatch):
         a = ContainerAnswers(user_id="alice", **{
-            **_MULLVAD, "vpn_relays": ("pl-waw-wg-101",), "vpn_endpoint": "192.0.2.10:51820",
+            **_MULLVAD, "vpn_uses": ("feeds",), "vpn_relays": ("pl-waw-wg-101",), "vpn_endpoint": "192.0.2.10:51820",
             "vpn_public_key": _VPN_PEER,
         })
         vpn = _load(tmp_path, render_container_config(a, inline_credentials=True), monkeypatch).vpn
@@ -2052,6 +2052,31 @@ class TestTheVpn:
         assert table["hosts"] == ["example.com"]
         assert not table.get("all_sites") and not table.get("direct_hosts")
 
+    def test_the_parts_that_use_it_are_asked_for(self, tmp_path, monkeypatch):
+        answers = {"through a VPN?": "y", "VPN provider": "mullvad", "Address line": "10.64.0.2/32",
+                   "Websites to read through": "example.com", "Country": "Poland", "browser container": "n"}
+        keys = {"PrivateKey": _VPN_KEY}
+        prompts, said = self._asked(tmp_path / "asked", {**answers, "What uses the VPN": "browser, feeds"}, keys)
+        assert self._table(tmp_path / "asked")["uses"] == ["browser", "feeds"]
+        assert any("What uses the VPN" in p and p.endswith("[all]: ") for p in prompts)
+        assert any("reads directly" in line for line in said)
+
+        monkeypatch.setenv("ISTOTA_VPN_WIREGUARD_PRIVATE_KEY", _VPN_KEY)
+        flags = tmp_path / "flags"
+        self._rerun(flags, user="alice", vpn_use=["browser", "feeds"], **self._FLAGS)
+        assert self._table(flags) == self._table(tmp_path / "asked")
+        self._rerun(flags)
+        assert self._table(flags)["uses"] == ["browser", "feeds"]
+        # None is written out, since a config without the key means every part.
+        said = self._rerun(flags, vpn_use=["none"])
+        assert self._table(flags)["uses"] == []
+        assert any("Nothing uses the VPN" in line for line in said)
+        prompts, _said = self._asked(flags, {})
+        assert any("What uses the VPN" in p and p.endswith("[none]: ") for p in prompts)
+        assert self._table(flags)["uses"] == []
+        self._rerun(flags, vpn_use=["all"])
+        assert "uses" not in self._table(flags)
+
     def test_a_wrong_answer_is_asked_again(self, tmp_path):
         addresses = iter(["nonsense", "10.64.0.2/32"])
         said: list[str] = []
@@ -2086,6 +2111,7 @@ class TestTheVpn:
         (dict(vpn_provider="nobody"), "vpn_provider", "not a known provider"),
         (dict(vpn_address=""), "vpn_address", "address is not set"),
         (dict(vpn_address="fd00::2/128"), "vpn_address", "IPv6"),
+        (dict(vpn_uses=("browser", "calendar")), "vpn_uses", "calendar"),
         (dict(vpn_hosts=("example.com", "https://example.org/")), "vpn_hosts", "https://example.org/"),
         (dict(vpn_countries=("P0land",)), "vpn_countries", "P0land"),
         (dict(vpn_cities=("Warsaw;",)), "vpn_cities", "Warsaw;"),
@@ -2109,6 +2135,7 @@ class TestTheVpn:
         for change, match in (
             ({"vpn_provider": "nobody"}, "not a known provider"),
             ({"vpn_host": ["https://example.org/"]}, "host name alone"),
+            ({"vpn_use": ["calendar"]}, "browser, web_fetch or feeds"),
             ({"vpn_provider": "windscribe"}, "windscribe"),
         ):
             with pytest.raises(setup_wizard.SetupError, match=match):
@@ -2219,7 +2246,7 @@ class TestTheVpn:
         monkeypatch.setattr(setup_wizard, "run_setup", lambda args, **_kw: seen.append(args) or 0)
         argv = ["istota", "setup", "--yes", "--vpn-provider", "custom", "--vpn-address", "a",
                 "--vpn-endpoint", "e", "--vpn-public-key", "p"]
-        for name in ("host", "direct-host", "country", "city", "relay"):
+        for name in ("use", "host", "direct-host", "country", "city", "relay"):
             argv += [f"--vpn-{name}", "one", f"--vpn-{name}", "two"]
         monkeypatch.setattr(sys, "argv", argv)
         try:
@@ -2230,7 +2257,7 @@ class TestTheVpn:
         assert seen[0].no_vpn is False
         assert {n for n in vars(seen[0]) if "vpn" in n} == {
             "vpn_provider", "vpn_address", "vpn_endpoint", "vpn_public_key", "no_vpn",
-            "vpn_host", "vpn_direct_host", "vpn_country", "vpn_city", "vpn_relay",
+            "vpn_use", "vpn_host", "vpn_direct_host", "vpn_country", "vpn_city", "vpn_relay",
         }
 
 

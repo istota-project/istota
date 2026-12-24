@@ -121,7 +121,7 @@ These set the [browser watchdog](stack.md#the-health-verdict-and-the-watchdog). 
 | `CERTS_DIR`, `ACME_WEBROOT` | nginx's certificates (`letsencrypt/` with `TLS_CERT_SOURCE=acme`, else `certs/`) and the ACME webroot |
 | `ISTOTA_SITE_DIR` | `host.env`'s `SITE_DIR`, when nginx may serve it |
 | `BROWSER_PRIVATE_HOSTS` | The private hosts that `[private_hosts]` opens to the browser. Empty means none |
-| `VPN_HOSTS` | The sites of [`[vpn]`](configuration/core.md#vpn), for the browser: its `hosts`, or `*` for `all_sites`, then each of its `direct_hosts` after a `!`. Set while the VPN is enabled, even if it could not start. Empty means none |
+| `VPN_HOSTS` | The sites of [`[vpn]`](configuration/core.md#vpn), for the browser: its `hosts`, or `*` for `all_sites`, then each of its `direct_hosts` after a `!`. Set while the VPN is enabled, even if it could not start. Empty means none, also when `uses` leaves out the browser |
 | `ISTOTA_VPN_KEY_SET`, `ISTOTA_VPN_PRESHARED_KEY_SET` | `1` when that VPN key's [credential file](stack.md#credential-files) holds a key, else `0` |
 | `ISTOTA_VPN_ADDR` | The VPN container's address on the browser network, its `.3` |
 | `ISTOTA_VPN_PROVIDER`, `ISTOTA_VPN_ADDRESS`, `ISTOTA_VPN_RELAYS`, `ISTOTA_VPN_COUNTRIES`, `ISTOTA_VPN_CITIES`, `ISTOTA_VPN_ENDPOINT_IP`, `ISTOTA_VPN_ENDPOINT_PORT`, `ISTOTA_VPN_PUBLIC_KEY` | The settings of `[vpn]`, for the VPN container. One that does not apply is empty, and all are when the settings have an error |

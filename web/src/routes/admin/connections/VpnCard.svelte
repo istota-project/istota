@@ -2,7 +2,7 @@
   import { base } from '$app/paths';
   import type { AdminVpnConnection } from '$lib/api';
   import { Alert, Button, EmptyState, Timestamp } from '@minot/ui';
-  import { VPN_PROVIDERS, vpnExit } from '$lib/vpn';
+  import { VPN_PARTS, VPN_PROVIDERS, vpnExit, vpnParts } from '$lib/vpn';
   import { Waypoints } from '@lucide/svelte';
   import CheckResult from './CheckResult.svelte';
   import ConnectionCard from './ConnectionCard.svelte';
@@ -44,6 +44,11 @@
 
   let leavesFrom = $derived(vpnExit(connection));
 
+  let unused = $derived(connection.uses.length === 0);
+  let direct = $derived(
+    vpnParts(Object.keys(VPN_PARTS).filter((part) => !connection.uses.includes(part))),
+  );
+
   let missingKeys = $derived(connection.missing_keys.map((key) => `${key} key`).join(' and the '));
 
   function keyLabel(isSet: boolean | null): string {
@@ -70,7 +75,11 @@
     {#if connection.status === 'incomplete'}
       <Alert appearance="inline" variant="warn" class="wide">
         <div class="problem" data-testid="vpn-problem">
-          <p>The VPN cannot start, so reads of the websites that use it fail.</p>
+          {#if unused}
+            <p>The VPN cannot start. Nothing uses it, so every website is read directly.</p>
+          {:else}
+            <p>The VPN cannot start, so reads of the websites that use it fail.</p>
+          {/if}
           {#if connection.problem}
             <p>{connection.problem}</p>
           {/if}
@@ -101,6 +110,8 @@
       <dl class="kv">
         <dt>Provider</dt>
         <dd>{provider}</dd>
+        <dt>Used by</dt>
+        <dd>{vpnParts(connection.uses) || 'Nothing'}</dd>
         <dt>{connection.provider === 'custom' ? 'Server' : 'Leave from'}</dt>
         <dd>{leavesFrom}</dd>
         <dt>Private key</dt>
@@ -114,7 +125,9 @@
 
     <div class="panel">
       <h3 class="micro-label">Websites that use it</h3>
-      {#if connection.all_sites}
+      {#if unused}
+        <p class="caption">Nothing uses the VPN, so every website is read directly.</p>
+      {:else if connection.all_sites}
         <p>All websites</p>
       {:else if connection.hosts.length > 0}
         {@render sites(connection.hosts)}
@@ -122,9 +135,12 @@
       {:else}
         <p class="caption">None are listed, so nothing uses the VPN.</p>
       {/if}
-      {#if connection.direct_hosts.length > 0 && (connection.all_sites || connection.hosts.length > 0)}
+      {#if !unused && connection.direct_hosts.length > 0 && (connection.all_sites || connection.hosts.length > 0)}
         <p class="caption">Except these and their subdomains:</p>
         {@render sites(connection.direct_hosts)}
+      {/if}
+      {#if !unused && direct && (connection.all_sites || connection.hosts.length > 0)}
+        <p class="caption">Read directly for: {direct}.</p>
       {/if}
     </div>
 

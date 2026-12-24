@@ -5936,6 +5936,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--vpn-address", help="The IPv4 address on the Address line of the provider's WireGuard file",
     )
     setup_parser.add_argument(
+        "--vpn-use", action="append",
+        help="What reads through the VPN: browser, web_fetch or feeds; all or none (repeatable)",
+    )
+    setup_parser.add_argument(
         "--vpn-host", action="append",
         help="A website to read through the VPN, with its subdomains; all for every website (repeatable)",
     )

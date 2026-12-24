@@ -1,6 +1,6 @@
 """Tests for the Tumblr API v2 provider.
 
-Network is stubbed at ``requests.get``; these exercise NPF block walking
+Network is stubbed at ``requests.Session.get``; these exercise NPF block walking
 and the within-post image de-duplication (ISSUE-162): a reblog carries the
 same photo in both the post's own ``content`` and the reblog ``trail``, so
 a naive walk lists it twice.
@@ -26,16 +26,16 @@ class _StubResponse:
 
 @pytest.fixture
 def stub_get(monkeypatch):
-    """Patch ``requests.get`` in the provider; return a setter for the body."""
+    """Patch ``requests.Session.get`` in the provider; return a setter for the body."""
     captured: dict = {}
 
     def _install(payload: dict):
-        def _get(url, params=None, timeout=None):
+        def _get(self, url, params=None, timeout=None):
             captured["url"] = url
             captured["params"] = params
             return _StubResponse(payload)
 
-        monkeypatch.setattr(tumblr_provider.requests, "get", _get)
+        monkeypatch.setattr(tumblr_provider.requests.Session, "get", _get)
         return captured
 
     return _install

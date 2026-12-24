@@ -1477,11 +1477,34 @@ describe('the VPN screen', () => {
       vpn_countries: ['Poland'],
     });
     expect(reviewRow('vpn', 'Provider')).toBe('Mullvad');
+    expect(reviewRow('vpn', 'Used by')).toBe('Browser, Page fetches, Feeds');
     expect(reviewRow('vpn', 'Websites')).toBe('example.com, example.org, example.net');
     expect(reviewRow('vpn', 'Leaves from')).toBe('Poland');
     expect(reviewRow('vpn', 'Private key')).toBe('set');
     expect(reviewRow('vpn', 'Preshared key')).toBe('not set');
     expect(document.body.innerHTML).not.toContain(wgKey(17));
+  });
+
+  it('starts with every part using it, and saves the ones left ticked', async () => {
+    await addVpn({ vpn_provider: 'mullvad' });
+    const boxes = ['Browser', 'Page fetches', 'Feeds'].map((name) => screen.getByLabelText(name));
+    for (const box of boxes) expect(box).toBeChecked();
+    await fireEvent.click(boxes[0]);
+    await next();
+    await screen.findByRole('heading', { name: 'Review' });
+    expect(saved).toMatchObject({ vpn_uses: ['web_fetch', 'feeds'] });
+    expect(reviewRow('vpn', 'Used by')).toBe('Page fetches, Feeds');
+  });
+
+  it('warns when nothing is left to use it, and saves an empty list', async () => {
+    await addVpn({ vpn_provider: 'mullvad', vpn_uses: ['feeds'] });
+    expect(screen.getByLabelText('Browser')).not.toBeChecked();
+    await fireEvent.click(screen.getByLabelText('Feeds'));
+    expect(screen.getByText(/every website is read directly/)).toBeInTheDocument();
+    await next();
+    await screen.findByRole('heading', { name: 'Review' });
+    expect(saved).toMatchObject({ vpn_uses: [] });
+    expect(reviewRow('vpn', 'Used by')).toBe('Nothing');
   });
 
   it('reads every website through it, with exceptions', async () => {

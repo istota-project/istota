@@ -1859,6 +1859,12 @@ def check_vpn(config: "Config", probe: bool) -> CheckResult:
     vpn = config.vpn
     if not vpn.enabled:
         return CheckResult(name, OK, "the VPN is off, and web reads leave from this server's own address")
+    if not vpn.uses:
+        # Nothing fails with it, so its own state is no reason for an alert.
+        return CheckResult(
+            name, WARN, "the VPN is on and nothing uses it, so every website is read directly",
+            remedy="Name what uses it in [vpn] uses, or set enabled = false.",
+        )
     problem = vpn.problem()
     if problem:
         return CheckResult(
@@ -1880,7 +1886,7 @@ def check_vpn(config: "Config", probe: bool) -> CheckResult:
         )
 
     concerns: list[tuple[str, str]] = []
-    if not vpn.route().hosts:
+    if not vpn.sites():
         concerns.append((
             "no site is set to use the VPN",
             "List the sites in [vpn] hosts, or set all_sites = true.",
@@ -1911,8 +1917,9 @@ def check_vpn(config: "Config", probe: bool) -> CheckResult:
         )
 
     from istota.sandbox import vpn_exit
+    from istota.sandbox.vpn_route import VPN_PROXY
 
-    through = vpn_exit.read_exit(vpn.route().proxy)
+    through = vpn_exit.read_exit(VPN_PROXY)
     if through.reason == "unreachable":
         return CheckResult(
             name, FAIL, f"{vpn_exit.REASONS[through.reason]}, so reads of its sites fail",

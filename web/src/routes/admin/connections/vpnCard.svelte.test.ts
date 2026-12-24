@@ -48,6 +48,7 @@ function connection(over: Partial<AdminVpnConnection> = {}): AdminVpnConnection 
     enabled: true,
     status: 'configured',
     provider: 'mullvad',
+    uses: ['browser', 'web_fetch', 'feeds'],
     all_sites: false,
     hosts: ['example.org', 'example.net'],
     direct_hosts: [],
@@ -94,6 +95,7 @@ describe('the VPN card', () => {
     expect(result).toHaveTextContent(EXIT);
     expect(result).toHaveTextContent('checked 12m ago');
     expect(setting(card, 'Provider')).toBe('Mullvad');
+    expect(setting(card, 'Used by')).toBe('Browser, Page fetches, Feeds');
     expect(setting(card, 'Leave from')).toBe('Poland');
     expect(setting(card, 'Private key')).toBe('Set');
     expect(setting(card, 'Preshared key')).toBeUndefined();
@@ -111,6 +113,25 @@ describe('the VPN card', () => {
     [{ provider: 'custom', endpoint: '192.0.2.10:51820' }, 'Server', '192.0.2.10:51820'],
   ])('says where %j leaves from', async (over, label, value) => {
     expect(setting(await mount(over), label)).toBe(value);
+  });
+
+  it('names what reads the listed websites directly', async () => {
+    const card = await mount({ uses: ['feeds'] });
+    expect(setting(card, 'Used by')).toBe('Feeds');
+    expect(card.getByText('Read directly for: Browser, Page fetches.')).toBeTruthy();
+    cleanup();
+    expect((await mount()).queryByText(/Read directly for/)).toBeNull();
+  });
+
+  it('lists no websites when nothing uses the VPN', async () => {
+    const card = await mount({ uses: [], direct_hosts: ['shop.example.com'] });
+    expect(setting(card, 'Used by')).toBe('Nothing');
+    expect(card.getByText(/Nothing uses the VPN/)).toBeTruthy();
+    expect(card.queryByText('example.org')).toBeNull();
+    expect(card.queryByText('shop.example.com')).toBeNull();
+    cleanup();
+    const broken = await mount({ uses: [], status: 'incomplete', problem: 'no address' });
+    expect(broken.getByTestId('vpn-problem')).not.toHaveTextContent('fail');
   });
 
   it('says plainly that a restart left it unchecked, and never calls it working', async () => {

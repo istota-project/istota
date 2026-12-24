@@ -344,18 +344,24 @@ class BrowserConfig:
     private_hosts: list[str] = field(default_factory=list)
 
 
+# The parts of Istota that can read the web through the VPN. `istota-stack` has
+# its own copy, held to this one by `TestTheVpnReader`.
+VPN_PARTS: tuple[str, ...] = ("browser", "web_fetch", "feeds")
+
+
 @dataclass
 class VpnConfig:
     """A WireGuard VPN that web reads leave through (``[vpn]``).
 
-    The browser, WebFetch and RSS polling use it for ``hosts`` and their
-    subdomains, or for every site with ``all_sites``, and connect directly to
-    everything else. The keys are stack
+    The parts in ``uses`` read ``hosts`` and their subdomains through it, or
+    every site with ``all_sites``. Every other read is direct. The keys are stack
     secrets the daemon never sees, so :meth:`problem` cannot speak for them.
     """
     enabled: bool = False
     # One of `VPN_PROVIDERS`. An unknown name is kept, and is a `problem`.
     provider: str = ""
+    # Of `VPN_PARTS`. Empty is none of them.
+    uses: list[str] = field(default_factory=lambda: list(VPN_PARTS))
     # Normalised as `net_guard.normal_host` does.
     hosts: list[str] = field(default_factory=list)
     # Every public site, whatever `hosts` says.
@@ -424,16 +430,25 @@ class VpnConfig:
             )
         return None
 
-    def route(self) -> VpnRoute:
-        """What the web reads ask per connection. Off is a route with no hosts.
+    def sites(self) -> tuple[str, ...]:
+        """The sites the VPN is for, as `VpnRoute.hosts` has them."""
+        through = [ALL_HOSTS] if self.all_sites else self.hosts
+        if not through:
+            return ()
+        return (*through, *(DIRECT_MARK + host for host in self.direct_hosts))
+
+    def route(self, part: str) -> VpnRoute:
+        """What one of `VPN_PARTS` asks per connection. Off, or not in ``uses``,
+        is a route with no hosts.
 
         `problem` plays no part: the listed hosts of a VPN that cannot start
         must fail, not go out directly.
         """
-        through = [ALL_HOSTS] if self.all_sites else self.hosts
-        if not self.enabled or not through:
+        if part not in VPN_PARTS:
+            raise ValueError(f"unknown part {part!r} (one of: {', '.join(VPN_PARTS)})")
+        if not self.enabled or part not in self.uses:
             return VpnRoute()
-        return VpnRoute((*through, *(DIRECT_MARK + host for host in self.direct_hosts)))
+        return VpnRoute(self.sites())
 
 
 @dataclass
@@ -6548,6 +6563,7 @@ the code checking them cannot disagree.
 MULTI_CHOICES: dict[tuple[str, ...], Callable[[], tuple[str, ...]]] = {
     ("web", "auth"): lambda: WEB_AUTH_METHODS,
     ("brain", "room_selectable"): lambda: BRAIN_KINDS,
+    ("vpn", "uses"): lambda: VPN_PARTS,
     ("experimental", "features"): lambda: tuple(_known_features()),
 }
 """List fields whose elements come from a vocabulary, by path.
@@ -6790,6 +6806,10 @@ def _is_vpn_place(value: str) -> bool:
 
 
 _VPN_ENTRY_RULES: dict[str, tuple[Callable[[str], object], str]] = {
+    "uses": (
+        lambda value: value in VPN_PARTS,
+        f"{', '.join(VPN_PARTS[:-1])} or {VPN_PARTS[-1]}",
+    ),
     "hosts": (
         lambda value: re.fullmatch(PRIVATE_HOST_PATTERN, value),
         "a host name alone, with no scheme, port, path or wildcard",
@@ -6811,8 +6831,9 @@ def _settle_vpn(config: Config, data: dict) -> None:
     """Drop the bad entries of ``[vpn]``'s lists and say what cannot work.
 
     A list that had content and kept none of it goes into ``emptied_exits``,
-    whether the walk dropped it (a bare string, say) or this did. An invalid
-    single value is kept, so the admin page shows what was written and
+    whether the walk dropped it (a bare string, say) or this did. ``uses`` in
+    that state is every part again: as none, a typing mistake would send every
+    read out directly. An invalid single value is kept, so the admin page shows what was written and
     ``VpnConfig.problem`` names it.
     """
     vpn = config.vpn
@@ -6836,6 +6857,8 @@ def _settle_vpn(config: Config, data: dict) -> None:
                 "[vpn] %s: ignoring %s; an entry is %s",
                 name, without_wireguard_keys(", ".join(repr(entry) for entry in dropped)), accepted,
             )
+    if not vpn.uses and table.get("uses") != []:
+        vpn.uses = list(VPN_PARTS)
     vpn.emptied_exits = tuple(
         name for name in VPN_EXIT_KEYS
         if table.get(name) not in (None, [], "") and not getattr(vpn, name)

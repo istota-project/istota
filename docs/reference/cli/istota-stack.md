@@ -211,7 +211,7 @@ istota-stack browser-grant-addresses
 
 ### The VPN for web reads
 
-`vpn status` prints whether [`[vpn]`](../configuration/core.md#vpn) is on, the provider, where the exit should be, the sites that use it, the state of its container, and the current exit with its address, city, country and hosting company. When the container is not healthy, it adds the container's last errors. A container that restarts again and again usually has a country, city or relay that the provider does not list. The command changes nothing.
+`vpn status` prints whether [`[vpn]`](../configuration/core.md#vpn) is on, the provider, where the exit should be, what uses it, the sites it is for, the state of its container, and the current exit with its address, city, country and hosting company. When the container is not healthy, it adds the container's last errors. A container that restarts again and again usually has a country, city or relay that the provider does not list. The command changes nothing.
 
 `vpn rotate` restarts the container, waits up to 60 seconds for the connection, and prints the old and the new exit. Reads of the VPN's sites fail until it is up again. The new server is a random one that matches the settings, so it stays in the configured country and can be the same one, which the command then says. When the settings name one relay or a `custom` server, it restarts nothing. It exits 1 when the VPN is off, cannot start, has no container or is held, and when the connection does not come up in time. Another address can end sign-ins and Cloudflare clearances of open browser sessions.
 

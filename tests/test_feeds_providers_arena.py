@@ -1,6 +1,6 @@
 """Tests for the Are.na v3 API provider.
 
-Network is stubbed at ``httpx.get``. Payload fixtures are trimmed copies of
+Network is stubbed at ``guarded_http.guarded_send``. Payload fixtures are trimmed copies of
 real ``GET /v3/channels/{slug}/contents`` responses.
 
 The behaviour under test is mostly "no block type renders blank". Before the
@@ -12,6 +12,7 @@ no title copy, no body and no image, and painted an empty card.
 from __future__ import annotations
 
 import re
+from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import pytest
 
@@ -32,17 +33,18 @@ class _StubResponse:
 
 @pytest.fixture
 def stub_get(monkeypatch):
-    """Patch ``httpx.get`` in the provider; return a call-capture dict."""
+    """Patch the provider's guarded request; return a call-capture dict."""
     captured: dict = {}
 
     def _install(*blocks: dict):
-        def _get(url, params=None, headers=None, timeout=None):
-            captured["url"] = url
-            captured["params"] = params
+        def _send(client, method, url, *, headers=None, **kwargs):
+            parts = urlsplit(url)
+            captured["url"] = urlunsplit(parts._replace(query=""))
+            captured["params"] = dict(parse_qsl(parts.query))
             captured["headers"] = headers
             return _StubResponse({"data": list(blocks), "meta": {}})
 
-        monkeypatch.setattr(arena_provider.httpx, "get", _get)
+        monkeypatch.setattr(arena_provider.guarded_http, "guarded_send", _send)
         return captured
 
     return _install
@@ -106,7 +108,7 @@ class TestRequest:
 
         arena_provider.fetch("c", limit=500)
 
-        assert cap["params"]["per"] == 100
+        assert cap["params"]["per"] == "100"
 
     def test_sends_a_user_agent(self, stub_get):
         cap = stub_get(_block("Text", content=_rich("hi")))
@@ -581,17 +583,15 @@ class TestNeverBlank:
 
 @pytest.fixture
 def stub_raw(monkeypatch):
-    """Patch ``httpx.get`` with a payload passed through verbatim.
+    """Answer the guarded request with a payload passed through verbatim.
 
     The ``stub_get`` fixture above always wraps its blocks in a well-formed
     ``{"data": [...]}``, which is exactly the shape under test here.
     """
 
     def _install(payload):
-        def _get(url, params=None, headers=None, timeout=None):
-            return _StubResponse(payload)
-
-        monkeypatch.setattr(arena_provider.httpx, "get", _get)
+        monkeypatch.setattr(
+            arena_provider.guarded_http, "guarded_send", lambda *a, **kw: _StubResponse(payload))
 
     return _install
 

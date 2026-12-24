@@ -124,6 +124,7 @@ async def test_the_configured_facts_and_the_exact_shape(index):
         "enabled": True,
         "status": "configured",
         "provider": "mullvad",
+        "uses": ["browser", "web_fetch", "feeds"],
         "all_sites": False,
         "hosts": ["example.org"],
         "direct_hosts": [],
@@ -145,6 +146,11 @@ async def test_off_is_disabled_and_keeps_the_settings(config, index):
     assert (entry["enabled"], entry["status"]) == (False, "disabled")
     assert entry["provider"] == "mullvad"
     assert entry["missing_keys"] == []
+
+
+async def test_the_parts_that_use_it(config, index):
+    config.vpn.uses = ["feeds"]
+    assert vpn_entry(await index())["uses"] == ["feeds"]
 
 
 async def test_a_problem_is_incomplete(config, index):

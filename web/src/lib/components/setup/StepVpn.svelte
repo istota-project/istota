@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Alert, Button, Checkbox, Field, Input, SecretField, Select, TextArea } from '@minot/ui';
   import { formatList, parseList } from '@minot/ui/ui/parse';
-  import { VPN_PROVIDERS } from '$lib/vpn';
+  import { VPN_PARTS, VPN_PROVIDERS } from '$lib/vpn';
   import ConnectionCard from './ConnectionCard.svelte';
   import SetupMore from './SetupMore.svelte';
   import type { SetupDraftStore } from './setupDraft.svelte';
@@ -24,6 +24,8 @@
   const provider = $derived(draft.text('vpn_provider'));
   const providerName = $derived(VPN_PROVIDERS[provider] ?? '');
   const custom = $derived(provider === 'custom');
+  // Unanswered is every part, as it is for a config without the key.
+  const uses = $derived(draft.has('vpn_uses') ? draft.list('vpn_uses') : Object.keys(VPN_PARTS));
   const allSites = $derived(draft.flag('vpn_all_sites', false));
 
   // The boxes' own text: the draft holds the entries, and a half-typed comma
@@ -82,6 +84,13 @@
     if (next === 'custom' || next === 'windscribe') setPlaces('vpn_countries', '');
     draft.set('vpn_provider', next);
     fileError = filled = '';
+  }
+
+  function setUse(part: string, used: boolean) {
+    draft.set(
+      'vpn_uses',
+      Object.keys(VPN_PARTS).filter((name) => (name === part ? used : uses.includes(name))),
+    );
   }
 
   function setHosts(field: string, text: string) {
@@ -266,6 +275,25 @@
       {/if}
 
       <Field
+        label="What uses the VPN"
+        description="Anything left out reads every website directly, the ones below included."
+        warning={uses.length
+          ? undefined
+          : 'Nothing uses the VPN, so every website is read directly.'}
+        error={errors.vpn_uses}
+      >
+        <div class="parts">
+          {#each Object.entries(VPN_PARTS) as [part, { label, description }] (part)}
+            <Checkbox
+              {label}
+              {description}
+              checked={uses.includes(part)}
+              onchange={(used) => setUse(part, used)}
+            />
+          {/each}
+        </div>
+      </Field>
+      <Field
         label="Read every website through the VPN"
         description="More websites may refuse {botName} or show a CAPTCHA, and none can be read while the VPN is down."
         error={errors.vpn_all_sites}
@@ -277,7 +305,7 @@
         <Field
           label="Websites to read through the VPN"
           description="One per line. Each covers its subdomains: example.com covers www.example.com."
-          warning={draft.list('vpn_hosts').length
+          warning={draft.list('vpn_hosts').length || !uses.length
             ? undefined
             : 'Nothing uses the VPN until a website is listed.'}
           error={errors.vpn_hosts}
@@ -397,6 +425,12 @@
 <style>
   p {
     margin: 0;
+  }
+
+  .parts {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
   }
 
   .file-actions {

@@ -18,6 +18,8 @@ import requests
 
 from istota.feeds.models import FeedRateLimited, FetchedItem, retry_after_from_headers
 from istota.feeds.sanitize import dedupe_image_variants
+from istota.sandbox import vpn_session
+from istota.sandbox.vpn_route import VpnRoute
 
 
 PROVIDER_NAME = "tumblr"
@@ -38,13 +40,16 @@ def _without_url(exc: requests.RequestException) -> requests.RequestException:
     return type(exc)(message)
 
 
-def fetch(identifier: str, *, api_key: str = "", limit: int = 50) -> list[FetchedItem]:
+def fetch(
+    identifier: str, *, api_key: str = "", limit: int = 50, vpn: VpnRoute = VpnRoute(),
+) -> list[FetchedItem]:
     """Fetch recent posts from a Tumblr blog.
 
     Args:
         identifier: Blog name (e.g. ``"nemfrog"`` for ``nemfrog.tumblr.com``).
         api_key: Tumblr API key. Falls back to ``TUMBLR_API_KEY`` env var.
         limit: Max posts to fetch (Tumblr caps at 50 per call).
+        vpn: The hosts read through the VPN, or not at all.
     """
     key = api_key or os.environ.get("TUMBLR_API_KEY", "")
     if not key:
@@ -66,7 +71,8 @@ def fetch(identifier: str, *, api_key: str = "", limit: int = 50) -> list[Fetche
     params = {"api_key": key, "limit": limit, "npf": "true"}
 
     try:
-        resp = requests.get(url, params=params, timeout=30.0)
+        with vpn_session.new_session(vpn) as session:
+            resp = session.get(url, params=params, timeout=30.0)
     except requests.RequestException as exc:
         raise _without_url(exc) from None
     # Same treatment as Are.na: a 429 carries the server's own answer in a

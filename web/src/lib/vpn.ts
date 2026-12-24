@@ -13,6 +13,19 @@ export const VPN_PROVIDERS: Record<string, string> = {
   custom: 'Another WireGuard server',
 };
 
+/** What can use the VPN, by its name in `[vpn] uses`. The ids are `VPN_PARTS` in
+ *  `config.py`, held equal by `setupDraft.test.ts`. */
+export const VPN_PARTS: Record<string, { label: string; description: string }> = {
+  browser: { label: 'Browser', description: 'Pages and PDFs opened in the browser.' },
+  web_fetch: { label: 'Page fetches', description: 'Pages read without the browser.' },
+  feeds: { label: 'Feeds', description: 'RSS and Atom feeds, Tumblr and Are.na.' },
+};
+
+/** The parts in one line. Empty when nothing uses the VPN. */
+export function vpnParts(uses: string[]): string {
+  return uses.map((part) => VPN_PARTS[part]?.label ?? part).join(', ');
+}
+
 export interface VpnExit {
   provider: string;
   endpoint: string;

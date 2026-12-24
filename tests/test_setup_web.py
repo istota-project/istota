@@ -2148,7 +2148,9 @@ class TestTheVpnScreen:
         {**_VPN, "vpn_cities": ["Warsaw"]},
         {**_VPN, "vpn_provider": "airvpn", "vpn_preshared_key": _VPN_PSK, "vpn_relays": ["server-1"]},
         {**_CUSTOM, "vpn_preshared_key": _VPN_PSK},
-    ], ids=["named", "airvpn", "custom"])
+        {**_VPN, "vpn_uses": ["feeds"]},
+        {**_VPN, "vpn_uses": []},
+    ], ids=["named", "airvpn", "custom", "one part", "no part"])
     def test_finish_writes_what_the_terminals_answers_write(self, unlocked, dirs, tmp_path, pinned, vpn):
         _app, client = unlocked
         _draft(client, **READY, **vpn)
@@ -2174,6 +2176,8 @@ class TestTheVpnScreen:
         ({"vpn_provider": "nobody"}, "vpn_provider"),
         ({"vpn_address": ""}, "vpn_address"),
         ({"vpn_address": "fd00::2/128"}, "vpn_address"),
+        ({"vpn_uses": ["calendar"]}, "vpn_uses"),
+        ({"vpn_uses": "feeds"}, "vpn_uses"),
         ({"vpn_hosts": ["https://example.org/"]}, "vpn_hosts"),
         ({"vpn_hosts": "example.org"}, "vpn_hosts"),
         ({"vpn_countries": ["P0land"]}, "vpn_countries"),

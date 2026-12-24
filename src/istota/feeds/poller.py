@@ -112,8 +112,7 @@ _REFUSAL_MESSAGES = {
 }
 
 #: What counts as no answer at all, for `FetchResult.unreachable`: the guard's
-#: two codes for the RSS fetch, and the same two failures out of the Are.na
-#: (httpx) and Tumblr (requests) clients.
+#: two codes, and the same two failures out of the Tumblr client (requests).
 _UNREACHABLE_CODES = frozenset({"connection_failed", "timeout"})
 _UNREACHABLE_ERRORS = (
     httpx.ConnectError,
@@ -173,18 +172,18 @@ def poll_feed(
     """Fetch one feed, dispatching by source_type.
 
     ``http_get`` is the RSS-fetch hook — defaults to the guarded fetch, which
-    reads ``private_hosts`` and ``vpn``. Tests inject a stub. Tumblr and Are.na providers
-    manage their own HTTP.
+    reads ``private_hosts``. Tests inject a stub. The Tumblr and Are.na
+    providers manage their own HTTP. All three read ``vpn``.
     """
     source = feed.source_type or detect_source_type(feed.url)
     try:
         if source == "tumblr":
             ident = provider_identifier(feed.url)
-            items = tumblr_provider.fetch(ident, api_key=tumblr_api_key)
+            items = tumblr_provider.fetch(ident, api_key=tumblr_api_key, vpn=vpn)
             return FetchResult(feed_url=feed.url, items=items)
         if source == "arena":
             ident = provider_identifier(feed.url)
-            items = arena_provider.fetch(ident)
+            items = arena_provider.fetch(ident, vpn=vpn)
             return FetchResult(feed_url=feed.url, items=items)
         return _poll_rss(feed, http_get=http_get, private_hosts=private_hosts, vpn=vpn)
     except guarded_http.GuardRefused as exc:

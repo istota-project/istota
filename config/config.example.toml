@@ -1507,6 +1507,9 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # provider = ""                   # airvpn, fastestvpn, ivpn, mullvad, nordvpn,
 #                                 #   protonvpn, surfshark, windscribe, or custom
 #                                 #   for any other WireGuard server
+# uses = ["browser", "web_fetch", "feeds"]  # what reads through it; [] is
+#                                 #   nothing. What is left out reads every site
+#                                 #   directly, the ones in hosts included
 # all_sites = false               # read every website through it
 # hosts = []                      # or only these and their subdomains, e.g.
 #                                 #   ["example.com"]

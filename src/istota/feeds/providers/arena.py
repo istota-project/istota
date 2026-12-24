@@ -22,12 +22,14 @@ from __future__ import annotations
 import html
 import logging
 from datetime import datetime, timezone
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import httpx
 
 from istota.feeds.models import FeedRateLimited, FetchedItem, retry_after_from_headers
 from istota.feeds.sanitize import html_to_text, sanitize_html
+from istota.sandbox import guarded_http
+from istota.sandbox.vpn_route import VpnRoute
 
 
 logger = logging.getLogger("istota.feeds.providers.arena")
@@ -41,6 +43,10 @@ ARENA_CHANNEL_URL = "https://www.are.na/channel/{slug}"
 
 USER_AGENT = "istota-feeds/0.1 (+https://github.com/istota-project/istota)"
 
+TIMEOUT_SECONDS = 30.0
+DEADLINE_SECONDS = 90.0
+MAX_BYTES = 16 * 1024 * 1024
+
 # The API rejects a larger page with a 400.
 MAX_PER_PAGE = 100
 
@@ -49,12 +55,15 @@ MAX_PER_PAGE = 100
 SORT_NEWEST_FIRST = "position_desc"
 
 
-def fetch(identifier: str, *, limit: int = 50) -> list[FetchedItem]:
+def fetch(
+    identifier: str, *, limit: int = 50, vpn: VpnRoute = VpnRoute(),
+) -> list[FetchedItem]:
     """Fetch recent blocks from an Are.na channel.
 
     Args:
         identifier: Channel slug (e.g. ``"my-channel"``).
         limit: Max blocks to fetch (the API caps a page at 100).
+        vpn: The hosts read through the VPN, or not at all.
     """
     slug = (identifier or "").strip()
     if not slug:
@@ -67,18 +76,22 @@ def fetch(identifier: str, *, limit: int = 50) -> list[FetchedItem]:
     per = max(1, min(int(limit), MAX_PER_PAGE))
     # Quoted, never interpolated raw. The slug is user-typed and reaches the
     # path unescaped otherwise, where `..` walks up the API and a `?` retargets
-    # the request — and that second one fails *silently*, because `params=`
-    # replaces the query, so the poll gets a 200 carrying the channel object
+    # the request, so the poll gets a 200 carrying the channel object
     # instead of its contents. `safe=""` leaves a real slug untouched: `quote`
     # never encodes letters, digits or `_.-~`.
-    url = f"{ARENA_API_BASE}/{quote(slug, safe='')}/contents"
+    query = urlencode({"per": per, "sort": SORT_NEWEST_FIRST})
+    url = f"{ARENA_API_BASE}/{quote(slug, safe='')}/contents?{query}"
 
-    resp = httpx.get(
-        url,
-        params={"per": per, "sort": SORT_NEWEST_FIRST},
-        headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
-        timeout=30.0,
-    )
+    with guarded_http.new_client(timeout=TIMEOUT_SECONDS, vpn=vpn) as client:
+        resp = guarded_http.guarded_send(
+            client, "GET", url,
+            private_hosts=(),
+            max_bytes=MAX_BYTES,
+            timeout=TIMEOUT_SECONDS,
+            deadline_seconds=DEADLINE_SECONDS,
+            headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+            vpn=vpn,
+        )
     # 429 before raise_for_status: the generic HTTPStatusError keeps the
     # message text and drops the headers, so the server's own answer to "when
     # may I come back" was being thrown away and the channel took the ordinary
@@ -94,6 +107,8 @@ def fetch(identifier: str, *, limit: int = 50) -> list[FetchedItem]:
             retry_after_from_headers(getattr(resp, "headers", {}) or {}),
             host=ARENA_HOST,
         )
+    # The error names the URL, and the guard's request has the address in it.
+    resp.request = httpx.Request("GET", url)
     resp.raise_for_status()
     payload = resp.json()
 

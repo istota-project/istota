@@ -2564,6 +2564,31 @@ class TestVpnConfig:
         assert (vpn.provider, vpn.address, vpn.endpoint, vpn.public_key) == ("", "", "", "")
         assert vpn.hosts == vpn.countries == vpn.cities == vpn.relays == []
         assert vpn.problem() is None
+        assert vpn.uses == ["browser", "web_fetch", "feeds"]
+
+    @pytest.mark.parametrize("raw,kept", [
+        ('["feeds"]', ["feeds"]),
+        ('[" browser ", "feeds", "feeds"]', ["browser", "feeds"]),
+        ("[]", []),
+    ])
+    def test_uses_names_the_parts_and_an_empty_list_is_none_of_them(self, tmp_path, raw, kept):
+        vpn, problems = self._load(tmp_path, self.NAMED + f"uses = {raw}\n")
+        assert vpn.uses == kept and problems == []
+        assert vpn.problem() is None
+
+    def test_an_unknown_part_is_refused_by_name(self, tmp_path):
+        vpn, problems = self._load(tmp_path, self.NAMED + 'uses = ["browser", "calendar"]\n')
+        assert vpn.uses == ["browser"]
+        ((kind, name, message),) = problems
+        assert (kind, name) == ("discarded", "uses")
+        assert "'calendar'" in message and "browser, web_fetch or feeds" in message
+
+    @pytest.mark.parametrize("raw", ['["browsr"]', '[""]', "[true]", "[[]]", '"browser"', '""', "0", "true"])
+    def test_a_list_with_no_valid_part_is_every_part_and_never_none(self, tmp_path, raw):
+        """Read as none, a typing mistake would send every read out directly."""
+        vpn, problems = self._load(tmp_path, self.NAMED + f"uses = {raw}\n")
+        assert vpn.uses == ["browser", "web_fetch", "feeds"]
+        assert ("discarded", "uses") in [(kind, name) for kind, name, _ in problems]
 
     def test_a_named_provider_with_a_country_loads_clean(self, tmp_path):
         vpn, problems = self._load(
@@ -2641,14 +2666,14 @@ class TestVpnConfig:
         assert "address" in vpn.problem()
 
     @pytest.mark.parametrize("name", [
-        "provider", "address", "endpoint", "hosts", "countries", "cities", "relays",
+        "provider", "address", "endpoint", "uses", "hosts", "countries", "cities", "relays",
     ])
     def test_a_key_in_the_wrong_field_is_repeated_nowhere(self, tmp_path, caplog, name):
         import json
 
         body = {"provider": "custom" if name == "endpoint" else "mullvad", "address": "10.64.0.2/32"}
         key = "k" * 43 + "="
-        body[name] = [key] if name in ("hosts", "countries", "cities", "relays") else key
+        body[name] = [key] if name in ("uses", "hosts", "countries", "cities", "relays") else key
         vpn, problems = self._load(
             tmp_path, "enabled = true\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in body.items()),
         )

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from istota import apply as apply_module
-from istota.config import PRIVATE_HOST_CONSUMERS, VPN_PROVIDERS, Config, UserConfig
+from istota.config import PRIVATE_HOST_CONSUMERS, VPN_PARTS, VPN_PROVIDERS, Config, UserConfig
 from istota.config_editor import check, schema
 
 
@@ -70,6 +70,7 @@ class TestVpn:
     @pytest.mark.parametrize("name,declared,value,kind", [
         ("enabled", bool, False, "bool"),
         ("provider", str, "", "choice"),
+        ("uses", list[str], list(VPN_PARTS), "multi_choice"),
         ("all_sites", bool, False, "bool"),
         ("hosts", list[str], [], "list"),
         ("direct_hosts", list[str], [], "list"),
@@ -87,6 +88,9 @@ class TestVpn:
     def test_the_provider_choices_are_the_loader_s_and_unset(self):
         assert schema.choices_for(("vpn", "provider")) == ("", *VPN_PROVIDERS)
         assert "custom" in VPN_PROVIDERS
+
+    def test_the_parts_offered_are_the_loader_s(self):
+        assert schema.multi_choices_for(("vpn", "uses")) == VPN_PARTS
 
     def test_what_the_loader_records_is_not_editable(self):
         assert schema.read_only_reason(("vpn", "emptied_exits"))
