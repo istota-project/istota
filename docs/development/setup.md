@@ -88,7 +88,7 @@ Create `config/config.toml` from `config/config.example.toml` and fill in what y
 ## Run
 
 ```bash
-# Execute a single task
+# Execute a single task, for a user your config names
 uv run istota task "Hello" -u alice -x
 
 # Show the assembled prompt without a model

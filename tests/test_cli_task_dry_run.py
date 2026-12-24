@@ -15,6 +15,7 @@ from __future__ import annotations
 import pytest
 
 from istota import cli, db
+from istota.config import UserConfig
 from istota.executor import (
     DRY_RUN_PROMPT_HEADER,
     PROMPT_SYSTEM_LABEL,
@@ -48,7 +49,7 @@ def cli_env(monkeypatch, make_config, db_path):
     ``make_config`` and the ``db_path`` fixture both use ``tmp_path/test.db``,
     so requesting both gives a config whose ``db_path`` has a real schema.
     """
-    config = make_config()
+    config = make_config(users={"alice": UserConfig()})
     assert config.db_path == db_path
     monkeypatch.setattr(cli, "load_config", lambda path=None: config)
 

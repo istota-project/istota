@@ -471,8 +471,9 @@ class TestTheProducer:
     `tasks.user_id` is `TEXT NOT NULL` — which SQLite satisfies with `''`. Every
     network-facing producer gates on membership in `config.users`, and the
     subtask path pins the id to the parent row, so nothing an inbound message
-    reaches could write one; what could is `istota task -u`, `istota repl -u`,
-    `execute_task_interactive` and the omitted argument itself.
+    reaches could write one; what could was `istota task -u` and `istota repl -u`
+    (which now gate on membership too), `execute_task_interactive` and the
+    omitted argument itself.
     """
 
     @pytest.fixture

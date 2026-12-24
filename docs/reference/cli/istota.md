@@ -93,7 +93,7 @@ istota task "PROMPT" -u USER --dry-run       # print the prompt it would send
 
 | Option | Effect |
 |---|---|
-| `-u USER`, `--user USER` | Whose task it is. Without it, `testuser` |
+| `-u USER`, `--user USER` | Whose task it is. Required, and a name that is not a configured user exits 1 |
 | `-x`, `--execute` | Runs it here and prints the answer. Exits 1 when the task fails |
 | `--dry-run` | Puts the prompt together and prints it. No task is created and no model is called |
 | `-t TOKEN`, `--conversation-token TOKEN` | The room, with its messages as context |
@@ -173,7 +173,7 @@ A session in the terminal. Each line is a task, run in this process, and the ans
 
 | Option | Effect |
 |---|---|
-| `-u USER`, `--user USER` | Who you are. Without it, the only user, or the admin |
+| `-u USER`, `--user USER` | Who you are. Without it, the only user, or the admin. A name that is not a configured user exits 1 |
 | `-t TOKEN`, `--token TOKEN` | Continues a conversation. Letters, digits, `-` and `_` only |
 | `--workspace` | The working directory: `cwd` (the default) is the one you are in, `standard` the user's temporary directory, or a path |
 | `--model`, `--effort` | For the turns of this session |

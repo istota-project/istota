@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`istota task` no longer accepts a user who does not exist.** Without `-u` it ran as `testuser`, and a mistyped name was taken as typed, so the task ran and was billed under a name nobody has. It now needs `-u`, and like `istota repl` it refuses a name that is not a configured user. **Upgrade note:** a script that calls `istota task` without `-u` stops working until you add it.
 - **A chat room no longer shows another room's messages.** On a slow connection, the answer for a room you had just left could replace the one you had opened, and offline a room could keep the last one's messages. What you typed went to the room named at the top, not the one you were reading. A room you leave before it loads also stays unread now.
 - **A step that arrives late no longer shows below the answer.** On a poor connection a finished turn could show its answer and then a second activity bar with the last step in it. Late steps and notices now go above the answer, where they happened.
 - **The activity list no longer shows raw shell code.** When the model ran a command without describing it, chat showed the first characters of the command, which looked like a fault. It now says "Running a command", and the model is told a description is required. A call that still leaves it out runs as before.
