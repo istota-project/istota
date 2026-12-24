@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.connect_proxy import ACCEPTED, UNAVAILABLE, ConnectProxy
+
 BROWSER = Path(__file__).resolve().parents[1] / "docker" / "browser"
 PUBLIC = "93.184.216.34"
 
@@ -23,7 +25,7 @@ PUBLIC = "93.184.216.34"
 @pytest.fixture
 def proxy_module(monkeypatch):
     monkeypatch.syspath_prepend(str(BROWSER))
-    for name in ("lib", "lib.istota_net_guard"):
+    for name in ("lib", "lib.istota_net_guard", "lib.istota_vpn_route"):
         monkeypatch.delitem(sys.modules, name, raising=False)
     spec = importlib.util.spec_from_file_location("_egress_proxy", BROWSER / "egress_proxy.py")
     module = importlib.util.module_from_spec(spec)
@@ -79,7 +81,7 @@ def run_proxy(proxy_module, upstream):
     """Start the proxy; ``dns`` maps a name to the addresses it resolves to."""
     started = []
 
-    def start(dns, private_hosts=(), far_port=None, fails=None):
+    def start(dns, private_hosts=(), far_port=None, fails=None, vpn=None):
         connected = []
 
         def resolve(host, port):
@@ -94,6 +96,7 @@ def run_proxy(proxy_module, upstream):
                 raise error
             return await asyncio.open_connection("127.0.0.1", far_port or upstream.port)
 
+        options = {} if vpn is None else {"vpn": vpn}
         loop = asyncio.new_event_loop()
         ready = threading.Event()
         box = {}
@@ -101,6 +104,7 @@ def run_proxy(proxy_module, upstream):
         async def main():
             box["server"] = await proxy_module.serve(
                 "127.0.0.1", 0, private_hosts=private_hosts, resolve=resolve, connect=connect,
+                **options,
             )
             ready.set()
 
@@ -460,6 +464,137 @@ class TestWhyItCouldNotConnect:
         assert self._cause(proxy_module, monkeypatch, port, "gone.example", 443) is None
 
 
+class TestTheVpn:
+    """A listed host is reached through the VPN's proxy, or not at all."""
+
+    OTHER = "93.184.216.35"
+
+    @pytest.fixture(autouse=True)
+    def mark(self, monkeypatch):
+        monkeypatch.setenv("BROWSER_REFUSAL_MARK", "per-start-mark")
+
+    @pytest.fixture
+    def vpn(self, proxy_module):
+        """Start a stub VPN proxy; answers it and the route that uses it."""
+        running = []
+
+        def start(far_port=None, **options):
+            stub = ConnectProxy(far_port, **options)
+            running.append(stub)
+            return stub, proxy_module.VpnRoute(("listed.example",), stub.address)
+
+        yield start
+        for stub in running:
+            stub.close()
+
+    _cause = staticmethod(TestWhyItCouldNotConnect._cause)
+
+    @pytest.mark.parametrize("name", ["listed.example", "www.listed.example", "WWW.Listed.example."])
+    def test_a_listed_host_arrives_there_as_the_checked_address(self, run_proxy, upstream, vpn, name):
+        stub, route = vpn(upstream.port)
+        port, connected = run_proxy({name: [PUBLIC], name.lower(): [PUBLIC]}, vpn=route)
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall(_connect_request(f"{name}:443"))
+            assert sock.recv(4096).startswith(b"HTTP/1.1 200")
+            sock.sendall(b"inside the tunnel\r\n\r\n")
+            assert sock.recv(4096).startswith(b"HTTP/1.1 200 OK")
+        assert stub.heads == [f"CONNECT {PUBLIC}:443 HTTP/1.1\r\nHost: {PUBLIC}:443\r\n\r\n".encode()]
+        assert connected == []
+        assert upstream.received == [b"inside the tunnel\r\n\r\n"]
+
+    def test_plain_http_goes_through_it_too(self, run_proxy, upstream, vpn):
+        stub, route = vpn(upstream.port)
+        port, connected = run_proxy({"listed.example": [PUBLIC]}, vpn=route)
+        reply = _ask(port, b"GET http://listed.example/a HTTP/1.1\r\nHost: listed.example\r\n\r\n")
+        assert reply.endswith(b"ok")
+        assert stub.asked == [f"{PUBLIC}:80"]
+        assert upstream.received[0].startswith(b"GET /a HTTP/1.1\r\n")
+        assert connected == []
+
+    def test_an_unlisted_host_does_not_arrive_there(self, run_proxy, upstream, vpn):
+        stub, route = vpn(upstream.port)
+        port, connected = run_proxy({"notlisted.example": [PUBLIC]}, vpn=route)
+        assert _ask(port, _connect_request("notlisted.example:443")).startswith(b"HTTP/1.1 200")
+        assert connected == [(PUBLIC, 443)]
+        assert stub.heads == []
+
+    def test_a_private_address_is_refused_before_it_sees_anything(self, run_proxy, vpn):
+        stub, route = vpn()
+        port, connected = run_proxy({"listed.example": [PUBLIC, "10.0.0.5"]}, vpn=route)
+        assert _ask(port, _connect_request("listed.example:443")).startswith(b"HTTP/1.1 403")
+        assert stub.heads == [] and connected == []
+
+    def test_a_granted_private_address_is_reached_directly(self, run_proxy, vpn):
+        stub, route = vpn()
+        port, connected = run_proxy(
+            {"listed.example": ["10.0.0.5"]}, private_hosts=["listed.example"], vpn=route,
+        )
+        assert _ask(port, _connect_request("listed.example:443")).startswith(b"HTTP/1.1 200")
+        assert connected == [("10.0.0.5", 443)] and stub.heads == []
+
+    @pytest.mark.parametrize("reply", [
+        UNAVAILABLE,
+        b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\n",  # closed before the head ended
+        b"HTTP/1.1 200 OK\r\nX: " + b"x" * 9000 + b"\r\n\r\n",
+        b"",
+    ], ids=["503", "407", "cut off", "too long", "closed"])
+    def test_a_refusal_is_named_and_nothing_goes_out_directly(
+        self, run_proxy, proxy_module, monkeypatch, vpn, reply,
+    ):
+        stub, route = vpn(reply=reply)
+        port, connected = run_proxy({"listed.example": [PUBLIC]}, vpn=route)
+        assert _ask(port, _connect_request("listed.example:443")).startswith(b"HTTP/1.1 502")
+        assert self._cause(proxy_module, monkeypatch, port, "listed.example", 443) == "vpn_unavailable"
+        assert stub.asked == [f"{PUBLIC}:443"]
+        assert connected == []
+
+    @pytest.mark.parametrize("where", ["closed port", "no such name"])
+    def test_a_missing_container_is_named_at_once(self, run_proxy, proxy_module, monkeypatch, where):
+        with socket.create_server(("127.0.0.1", 0)) as spare:
+            address = spare.getsockname()
+        if where == "no such name":
+            address = ("vpn.invalid", 8888)
+        route = proxy_module.VpnRoute(("listed.example",), address)
+        port, connected = run_proxy({"listed.example": [PUBLIC]}, vpn=route)
+        assert _ask(port, _connect_request("listed.example:443")).startswith(b"HTTP/1.1 502")
+        assert self._cause(proxy_module, monkeypatch, port, "listed.example", 443) == "vpn_unavailable"
+        assert connected == []
+
+    def test_a_host_with_no_ipv4_address(self, run_proxy, proxy_module, monkeypatch, vpn):
+        stub, route = vpn()
+        port, connected = run_proxy({"listed.example": ["2606:4700::1111"]}, vpn=route)
+        assert _ask(port, _connect_request("listed.example:443")).startswith(b"HTTP/1.1 502")
+        assert self._cause(proxy_module, monkeypatch, port, "listed.example", 443) == "vpn_no_ipv4"
+        assert stub.heads == [] and connected == []
+
+    def test_an_address_that_never_answers_leaves_time_for_the_next(
+        self, run_proxy, proxy_module, monkeypatch, upstream, vpn,
+    ):
+        monkeypatch.setattr(proxy_module, "CONNECT_TIMEOUT_S", 1)
+        stub, route = vpn(upstream.port, replies={PUBLIC: None})
+        port, _ = run_proxy({"listed.example": ["2606:4700::1111", PUBLIC, self.OTHER]}, vpn=route)
+        assert _ask(port, _connect_request("listed.example:443")).startswith(b"HTTP/1.1 200")
+        assert stub.asked == [f"{PUBLIC}:443", f"{self.OTHER}:443"]
+        assert self._cause(proxy_module, monkeypatch, port, "listed.example", 443) is None
+
+    def test_one_timeout_covers_every_address(self, run_proxy, proxy_module, monkeypatch, vpn):
+        monkeypatch.setattr(proxy_module, "CONNECT_TIMEOUT_S", 0.6)
+        stub, route = vpn(reply=None)
+        port, connected = run_proxy({"listed.example": [PUBLIC, self.OTHER, "93.184.216.36"]}, vpn=route)
+        started = time.monotonic()
+        assert _ask(port, _connect_request("listed.example:443")).startswith(b"HTTP/1.1 502")
+        assert time.monotonic() - started < 1.5
+        assert len(stub.heads) == 3 and connected == []
+        assert self._cause(proxy_module, monkeypatch, port, "listed.example", 443) == "vpn_unavailable"
+
+    def test_what_the_site_sent_with_the_reply_is_kept(self, run_proxy, vpn):
+        _stub, route = vpn(reply=ACCEPTED + b"220 the site speaks first\r\n")
+        port, _ = run_proxy({"listed.example": [PUBLIC]}, vpn=route)
+        reply = _ask(port, _connect_request("listed.example:443"))
+        assert reply == b"HTTP/1.1 200 Connection Established\r\n\r\n220 the site speaks first\r\n"
+
+
 class TestThePdfReaderTakesTheSameGrant:
     def test_a_listed_name_on_loopback_is_refused(self, proxy_module, monkeypatch):
         import pdf_text
@@ -477,13 +612,20 @@ class TestThePdfReaderTakesTheSameGrant:
             "http://wiki.corp/a.pdf", resolve=lambda host, port: ["10.0.0.5"],
             private_hosts=["wiki.corp"], deny_address=proxy_module.is_loopback,
         )
-        assert target[3] == "10.0.0.5"
+        assert target[3] == ["10.0.0.5"]
 
 
 class TestConfiguration:
     def test_private_hosts_from_the_environment(self, proxy_module):
-        assert proxy_module.private_hosts_from(" wiki.corp, Git.Corp ,,") == ["wiki.corp", "Git.Corp"]
-        assert proxy_module.private_hosts_from("") == []
+        assert proxy_module.hosts_from(" wiki.corp, Git.Corp ,,") == ["wiki.corp", "Git.Corp"]
+        assert proxy_module.hosts_from("") == []
+
+    def test_the_vpns_hosts_from_the_environment(self, proxy_module, monkeypatch):
+        monkeypatch.setenv("VPN_HOSTS", "listed.example,example.org")
+        assert proxy_module.vpn_route() == proxy_module.VpnRoute(("listed.example", "example.org"))
+        assert proxy_module.vpn_route().proxy == ("vpn", 8888)
+        monkeypatch.setenv("VPN_HOSTS", "")
+        assert proxy_module.vpn_route().hosts == ()
 
     def test_chrome_flags_leave_nothing_outside_the_proxy(self, proxy_module):
         flags = proxy_module.chrome_args()

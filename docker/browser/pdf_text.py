@@ -23,8 +23,9 @@ afterwards is not followed), no redirect is followed blind (each hop is checked
 again, at most `MAX_REDIRECTS`), and the body is read in chunks against
 `MAX_PDF_BYTES`, after gzip or deflate is undone under the same cap. Any other
 content encoding is refused. The cookies are the tab's for each hop's URL
-(`context.cookies`), and none it sets are kept. It leaves directly rather than
-through `egress_proxy.py`, applying that proxy's rule and grant itself.
+(`context.cookies`), and none it sets are kept. It does not go through
+`egress_proxy.py` and applies that proxy's rule and grant itself, and its VPN
+route: a hop to a `[vpn]` host goes through the VPN's proxy or fails.
 
 Residual: this is a second GET, not the document Chrome showed, so a PDF that
 answered a POST, or a single-use link, may not come back.
@@ -46,6 +47,7 @@ Nothing here logs a URL, a cookie, the text or an exception's message.
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
 import logging
 import signal
@@ -59,7 +61,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
-from lib.istota_net_guard import checked_addresses
+from lib.istota_net_guard import checked_addresses, first_non_public, normal_host
+from lib.istota_vpn_route import (
+    MAX_REPLY_HEAD_BYTES, VpnRoute, connect_accepted, connect_request, vpn_addresses,
+)
 
 log = logging.getLogger(__name__)
 
@@ -111,6 +116,8 @@ MESSAGES = {
     "pdf_fetch_refused": "The page is a PDF, and fetching it was refused: it is not a public http(s) address, or it redirected to one that is not.",
     "pdf_not_fetchable": "The page is a PDF the page made itself (a blob: or data: address), which cannot be fetched again.",
     "pdf_fetch_failed": "The page is a PDF, and fetching its bytes failed.",
+    "pdf_vpn_unavailable": "The page is a PDF, and fetching its bytes through the VPN failed: the VPN is down, or the site did not answer through it.",
+    "pdf_vpn_no_ipv4": "The page is a PDF on a host reached through the VPN, which has no IPv4 address, and the VPN carries IPv4 only.",
     "pdf_fetch_status": "The page is a PDF, and the server refused the fetch of its bytes.",
     "pdf_too_large": f"The page is a PDF larger than {MAX_PDF_BYTES // (1024 * 1024)} MiB, which is not read.",
     "pdf_not_pdf": "The page showed a PDF, but what the server returned on a second request is not a PDF.",
@@ -179,31 +186,78 @@ class _Refused(Exception):
         self.detail = detail or {}
 
 
-class _PinnedHTTPConnection(http.client.HTTPConnection):
-    """Connects to the checked address; the Host header keeps the name."""
+def _open_via_vpn(proxy, address, port, deadline):
+    """A socket to ``address:port`` through the VPN's proxy, or an OSError."""
+    sock = socket.create_connection(proxy, max(0.01, deadline - time.monotonic()))
+    try:
+        sock.sendall(connect_request(address, port))
+        head = b""
+        # A byte at a time: what follows the head is the site's, for http.client to read.
+        while not head.endswith(b"\r\n\r\n"):
+            sock.settimeout(max(0.01, deadline - time.monotonic()))
+            byte = sock.recv(1)
+            if not byte or len(head) >= MAX_REPLY_HEAD_BYTES or time.monotonic() > deadline:
+                raise ConnectionError("the VPN proxy gave no answer")
+            head += byte
+        if not connect_accepted(head):
+            raise ConnectionError("the VPN proxy opened no tunnel")
+    except BaseException:
+        sock.close()
+        raise
+    return sock
 
-    def __init__(self, host, port, address, timeout):
+
+def _open_socket(addresses, port, timeout, vpn_proxy):
+    """The connection to a checked address, through ``vpn_proxy`` when there is one.
+
+    Through the VPN every IPv4 address is tried, each with an equal share of what
+    is left of the one ``timeout``.
+    """
+    if vpn_proxy is None:
+        return socket.create_connection((addresses[0], port), timeout)
+    deadline = time.monotonic() + timeout
+    for index, address in enumerate(addresses):
+        now = time.monotonic()
+        try:
+            sock = _open_via_vpn(vpn_proxy, address, port, now + (deadline - now) / (len(addresses) - index))
+        except OSError as error:
+            log.info("pdf fetch through the VPN failed: %s", type(error).__name__)
+            continue
+        sock.settimeout(timeout)
+        return sock
+    raise _Refused("pdf_vpn_unavailable")
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """Connects to a checked address; the Host header keeps the name."""
+
+    def __init__(self, host, port, addresses, timeout, vpn_proxy):
         super().__init__(host, port, timeout=timeout)
-        self._address = address
+        self._way = (addresses, vpn_proxy)
 
     def connect(self):
-        self.sock = socket.create_connection((self._address, self.port), self.timeout)
+        addresses, vpn_proxy = self._way
+        self.sock = _open_socket(addresses, self.port, self.timeout, vpn_proxy)
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     """The same, with TLS verified against the name, not the address."""
 
-    def __init__(self, host, port, address, timeout, context):
+    def __init__(self, host, port, addresses, timeout, vpn_proxy, context):
         super().__init__(host, port, timeout=timeout, context=context)
-        self._address = address
+        self._way = (addresses, vpn_proxy)
 
     def connect(self):
-        sock = socket.create_connection((self._address, self.port), self.timeout)
+        addresses, vpn_proxy = self._way
+        sock = _open_socket(addresses, self.port, self.timeout, vpn_proxy)
         self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
-def _target(url, *, resolve, private_hosts, deny_address=None):
-    """`(scheme, host, port, address, path)` for a fetchable URL, or raise _Refused."""
+def _target(url, *, resolve, private_hosts, deny_address=None, vpn=VpnRoute()):
+    """`(scheme, host, port, addresses, path, vpn_proxy)` for a fetchable URL, or raise _Refused.
+
+    `vpn_proxy` is None for a host reached directly.
+    """
     try:
         parts = urlsplit(url)
         port = parts.port
@@ -226,10 +280,16 @@ def _target(url, *, resolve, private_hosts, deny_address=None):
         raise _Refused("pdf_fetch_failed")
     if deny_address is not None and any(deny_address(address) for address in addresses):
         raise _Refused("pdf_fetch_refused")
+    vpn_proxy = None
+    if vpn.applies(normal_host(parts.hostname), first_non_public(map(ipaddress.ip_address, addresses)) is None):
+        vpn_proxy = vpn.proxy
+        addresses = vpn_addresses(addresses)
+        if not addresses:
+            raise _Refused("pdf_vpn_no_ipv4")
     path = parts.path or "/"
     if parts.query:
         path += "?" + parts.query
-    return scheme, parts.hostname, port, addresses[0], path
+    return scheme, parts.hostname, port, addresses, path, vpn_proxy
 
 
 def _read_capped(response, deadline):
@@ -284,18 +344,19 @@ def _cookie_header(cookies_for, url):
 
 
 def fetch(url, *, deadline, user_agent=None, cookies_for=None,
-          resolve=None, private_hosts=(), deny_address=None, tls_context=None):
+          resolve=None, private_hosts=(), deny_address=None, tls_context=None,
+          vpn=VpnRoute()):
     """The document's bytes as `(bytes, None)`, or `(None, PdfFailure)`.
 
     `resolve` and `private_hosts` are the net guard's, and `deny_address` refuses
-    an address even for a listed name; production passes the proxy's grant and
-    its loopback rule. `cookies_for(url)` answers Playwright's cookie dicts for a URL.
+    an address even for a listed name; production passes the proxy's grant,
+    its loopback rule and its VPN route. `cookies_for(url)` answers Playwright's cookie dicts for a URL.
     """
     target = url
     try:
         for _hop in range(MAX_REDIRECTS + 1):
-            scheme, host, port, address, path = _target(
-                target, resolve=resolve, private_hosts=private_hosts, deny_address=deny_address,
+            scheme, host, port, addresses, path, vpn_proxy = _target(
+                target, resolve=resolve, private_hosts=private_hosts, deny_address=deny_address, vpn=vpn,
             )
             remaining = deadline - time.monotonic()
             if remaining < MIN_FETCH_S:
@@ -303,11 +364,11 @@ def fetch(url, *, deadline, user_agent=None, cookies_for=None,
             timeout = min(FETCH_TIMEOUT_S, remaining)
             if scheme == "https":
                 connection = _PinnedHTTPSConnection(
-                    host, port, address, timeout,
+                    host, port, addresses, timeout, vpn_proxy,
                     tls_context or ssl.create_default_context(),
                 )
             else:
-                connection = _PinnedHTTPConnection(host, port, address, timeout)
+                connection = _PinnedHTTPConnection(host, port, addresses, timeout, vpn_proxy)
             headers = {
                 "Accept": "application/pdf,*/*;q=0.8",
                 "Accept-Encoding": "gzip, deflate",

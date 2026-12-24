@@ -1527,6 +1527,7 @@ def _read_pdf(page, data, session_id):
         pdf_url, deadline=_pdf_deadline(), user_agent=user_agent,
         cookies_for=lambda url: page.context.cookies([url]),
         private_hosts=egress_proxy.granted_hosts(), deny_address=egress_proxy.is_loopback,
+        vpn=egress_proxy.vpn_route(),
     )
     if isinstance(pdf, pdf_text.PdfFailure):
         return _scrub_extracted(pdf_text.failure_response(pdf), _credential_values, mask), None

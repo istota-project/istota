@@ -21,6 +21,11 @@ reaches loopback. A granted name that resolves to the
 container's own network address would reach the API, which is why a grant is
 exact names chosen by the operator.
 
+`VPN_HOSTS` is `[vpn] hosts`: names whose connections go through the VPN
+container's proxy (`lib/istota_vpn_route.py`), decided after the address check and
+once per connection. The proxy is given the checked address. When it cannot
+connect, the request fails; nothing here goes out directly instead.
+
 This is not a sandbox. Code that escapes Chrome's sandbox could open its own
 sockets; only a firewall outside the container stops that.
 TLS is tunnelled untouched, so a site sees Chrome's own fingerprint.
@@ -45,7 +50,10 @@ import socket
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from lib.istota_net_guard import checked_addresses
+from lib.istota_net_guard import checked_addresses, first_non_public, normal_host
+from lib.istota_vpn_route import (
+    MAX_REPLY_HEAD_BYTES, VpnRoute, connect_accepted, connect_request, vpn_addresses,
+)
 
 log = logging.getLogger("egress_proxy")
 
@@ -76,8 +84,15 @@ CONNECT_TIMEOUT = "connect_timeout"
 CONNECTION_REFUSED = "connection_refused"
 UNREACHABLE = "unreachable"
 PRIVATE_ADDRESS = "private_address_refused"
+VPN_UNAVAILABLE = "vpn_unavailable"
+VPN_NO_IPV4 = "vpn_no_ipv4"
 # With several addresses, the first of these any of them gave is the answer.
-CAUSES = (CONNECT_TIMEOUT, CONNECTION_REFUSED, UNREACHABLE, DNS_FAILURE, PRIVATE_ADDRESS)
+# `failure_cause` drops a word that is not here, and browse_api then repeats the
+# navigation for nothing.
+CAUSES = (
+    CONNECT_TIMEOUT, CONNECTION_REFUSED, UNREACHABLE, DNS_FAILURE, PRIVATE_ADDRESS,
+    VPN_UNAVAILABLE, VPN_NO_IPV4,
+)
 
 # Origin-form, which Chrome never sends a proxy, so no page can ask it.
 CAUSE_PATH = "/failure-cause"
@@ -97,12 +112,16 @@ def refusal_mark():
     return os.environ.get("BROWSER_REFUSAL_MARK", "")
 
 
-def private_hosts_from(value):
+def hosts_from(value):
     return [name.strip() for name in (value or "").split(",") if name.strip()]
 
 
 def granted_hosts():
-    return private_hosts_from(os.environ.get("BROWSER_PRIVATE_HOSTS", ""))
+    return hosts_from(os.environ.get("BROWSER_PRIVATE_HOSTS", ""))
+
+
+def vpn_route():
+    return VpnRoute(tuple(hosts_from(os.environ.get("VPN_HOSTS", ""))))
 
 
 def is_up(timeout=1):
@@ -333,7 +352,45 @@ async def _open_checked(addresses, port, connect, remember):
     return None, cause
 
 
-async def _handle(reader, writer, *, private_hosts, resolve, connect, slots, failures):
+async def _open_via_vpn(proxy, address, port):
+    """Streams to ``address:port`` through the VPN's proxy, or an OSError."""
+    reader, writer = await asyncio.open_connection(*proxy)
+    try:
+        writer.write(connect_request(address, port))
+        await writer.drain()
+        # Leaves what follows the head, which is the site's, in the reader.
+        head = await reader.readuntil(b"\r\n\r\n")
+        if len(head) > MAX_REPLY_HEAD_BYTES or not connect_accepted(head):
+            raise ConnectionError("the VPN proxy opened no tunnel")
+    except (asyncio.IncompleteReadError, asyncio.LimitOverrunError) as error:
+        writer.close()
+        raise ConnectionError("the VPN proxy gave no answer") from error
+    except BaseException:
+        writer.close()
+        raise
+    return reader, writer
+
+
+async def _open_checked_via_vpn(addresses, port, proxy, remember):
+    """`_open_checked` through the VPN's proxy, one CONNECT_TIMEOUT_S for them all.
+
+    Each address gets an equal share of the time left, so one that never answers
+    does not use up the next one's.
+    """
+    addresses = vpn_addresses(addresses)
+    if not addresses:
+        return None, VPN_NO_IPV4
+    deadline = time.monotonic() + CONNECT_TIMEOUT_S
+    for index, address in enumerate(addresses):
+        share = (deadline - time.monotonic()) / (len(addresses) - index)
+        try:
+            return await asyncio.wait_for(_open_via_vpn(proxy, address, port), share), None
+        except (OSError, asyncio.TimeoutError):
+            remember(VPN_UNAVAILABLE)
+    return None, VPN_UNAVAILABLE
+
+
+async def _handle(reader, writer, *, private_hosts, resolve, connect, slots, failures, vpn):
     upstream_writer = None
     try:
         if slots.locked():
@@ -389,7 +446,10 @@ async def _handle(reader, writer, *, private_hosts, resolve, connect, slots, fai
             if not addresses:
                 await bad_gateway(DNS_FAILURE)
                 return
-            opened, cause = await _open_checked(addresses, port, connect, remember)
+            if vpn.applies(normal_host(host), first_non_public(map(ipaddress.ip_address, addresses)) is None):
+                opened, cause = await _open_checked_via_vpn(addresses, port, vpn.proxy, remember)
+            else:
+                opened, cause = await _open_checked(addresses, port, connect, remember)
             if opened is None:
                 await bad_gateway(cause)
                 return
@@ -415,13 +475,14 @@ async def _open_connection(address, port):
     return await asyncio.open_connection(address, port)
 
 
-async def serve(host, port, *, private_hosts=(), resolve=None, connect=_open_connection, slots=None):
+async def serve(host, port, *, private_hosts=(), resolve=None, connect=_open_connection, slots=None,
+                vpn=VpnRoute()):
     slots = slots or asyncio.Semaphore(MAX_CONNECTIONS)
     failures = OrderedDict()  # (host, port) -> (when, cause), oldest first
 
     async def handler(reader, writer):
         await _handle(reader, writer, private_hosts=private_hosts, resolve=resolve,
-                      connect=connect, slots=slots, failures=failures)
+                      connect=connect, slots=slots, failures=failures, vpn=vpn)
 
     return await asyncio.start_server(handler, host, port, limit=MAX_HEAD_BYTES)
 
@@ -429,11 +490,17 @@ async def serve(host, port, *, private_hosts=(), resolve=None, connect=_open_con
 async def _main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     private_hosts = granted_hosts()
+    vpn = vpn_route()
     # One limit over every instance, as when they shared a port.
     slots = asyncio.Semaphore(MAX_CONNECTIONS)
     ports = range(PROXY_PORT, PROXY_PORT + max(1, int(os.environ.get("BROWSER_MAX_INSTANCES", "2"))))
-    servers = [await serve("127.0.0.1", port, private_hosts=private_hosts, slots=slots) for port in ports]
-    log.info("listening on 127.0.0.1:%d-%d, %d private host(s) granted", ports[0], ports[-1], len(private_hosts))
+    servers = [
+        await serve("127.0.0.1", port, private_hosts=private_hosts, slots=slots, vpn=vpn) for port in ports
+    ]
+    log.info(
+        "listening on 127.0.0.1:%d-%d, %d private host(s) granted, %d host(s) through the VPN",
+        ports[0], ports[-1], len(private_hosts), len(vpn.hosts),
+    )
     await asyncio.gather(*(server.serve_forever() for server in servers))
 
 

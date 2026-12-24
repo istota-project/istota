@@ -247,6 +247,8 @@ When a page cannot be loaded, the answer is `navigation_failed` with a `reason`:
 |---|---|
 | `dns_failure` | The name did not resolve |
 | `connect_timeout`, `connection_refused`, `unreachable` | No connection to the host. A site that drops this server's traffic looks the same as one that is down |
+| `vpn_unavailable` | The host is one of [`[vpn] hosts`](configuration/core.md#vpn), and no connection could be made through the VPN: it is down, or the site did not accept. Nothing is tried without it |
+| `vpn_no_ipv4` | The host is one of `[vpn] hosts` and has no IPv4 address. The VPN carries IPv4 only |
 | `private_address_refused` | An https address on a private network that no grant opens. Over plain http the error itself is `private_address_refused` |
 | `http_error` | The site answered `http_status` with no page. A 407 comes from the site: the proxy never sends one |
 | `ERR_...` | Chrome's own code for anything else |
