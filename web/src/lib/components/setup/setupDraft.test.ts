@@ -12,6 +12,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { VPN_PROVIDERS } from '$lib/vpn';
 import {
   SETUP_STEPS,
   deriveUsername,
@@ -44,6 +45,16 @@ function serverRerunSkipped(): string[] {
   expect(match).not.toBeNull();
   return [...match![1].matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
 }
+
+describe('the VPN providers', () => {
+  it('are the ones the server accepts, in its order', () => {
+    const source = readFileSync(resolve(SETUP_APP, '../../config.py'), 'utf-8');
+    const match = source.match(/^VPN_PROVIDERS: tuple\[str, \.\.\.\] = \(([^)]*)\)/m);
+    expect(match).not.toBeNull();
+    const ids = [...match![1].matchAll(/"([a-z]+)"/g)].map((m) => m[1]);
+    expect(Object.keys(VPN_PROVIDERS)).toEqual(ids);
+  });
+});
 
 describe('setup steps', () => {
   it('are the server’s steps, in the server’s order', () => {

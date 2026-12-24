@@ -25,6 +25,7 @@
   import StepNextcloud from '$lib/components/setup/StepNextcloud.svelte';
   import StepConnections from '$lib/components/setup/StepConnections.svelte';
   import StepFeatures from '$lib/components/setup/StepFeatures.svelte';
+  import StepVpn from '$lib/components/setup/StepVpn.svelte';
   import StepReview from '$lib/components/setup/StepReview.svelte';
   import StepFinishing from '$lib/components/setup/StepFinishing.svelte';
   import {
@@ -393,6 +394,8 @@
         modules={setup?.modules_available}
         memoryMib={setup?.memory_total_mib}
       />
+    {:else if step === 'vpn'}
+      <StepVpn bind:this={stepRef} {draft} {errors} {botName} />
     {:else}
       <StepReview
         {draft}

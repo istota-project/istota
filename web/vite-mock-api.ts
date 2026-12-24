@@ -8271,12 +8271,42 @@ const MOCK_SETUP_CREDENTIALS = new Set([
   'anthropic_listing_key',
   'imap_password',
   'caldav_password',
+  'vpn_private_key',
+  'vpn_preshared_key',
   'password',
 ]);
+/**
+ * `VITE_MOCK_SETUP_PHASE=configured` serves the page a finished server shows.
+ * `rerun` serves Change setup over an install whose VPN is on but has no
+ * private key, so Finish on Review goes back to the VPN screen.
+ */
+const MOCK_SETUP_RERUN = process.env.VITE_MOCK_SETUP_PHASE === 'rerun';
 const mockSetup = {
   unlocked: false,
   finished: false,
-  draft: {} as Record<string, unknown>,
+  draft: (MOCK_SETUP_RERUN
+    ? {
+        bot_name: 'Istota',
+        display_name: 'Alex Moreau',
+        user_id: 'alex',
+        user_email: 'alex@example.com',
+        timezone: 'Europe/Paris',
+        ingress: 'local',
+        hostname: 'localhost:5173',
+        storage: 'local',
+        brain_kind: 'native',
+        native_base_url: 'https://api.anthropic.com/v1',
+        native_model: 'claude-sonnet-4-6',
+        native_api_key: 'mock',
+        profiles: ['browser'],
+        vpn_enabled: true,
+        vpn_provider: 'mullvad',
+        vpn_address: '10.64.0.2/32',
+        vpn_hosts: ['example.org', 'travel.example.com'],
+        vpn_countries: ['Poland'],
+        vpn_private_key: '',
+      }
+    : {}) as Record<string, unknown>,
 };
 
 function mockSetupDraft() {
@@ -8317,7 +8347,11 @@ function mockSetupErrors(step: string): { field: string; message: string }[] {
     if (!text('user_id'))
       errors.push({ field: 'user_id', message: 'Enter your own Nextcloud username.' });
   }
-  if ((step === 'account' || step === 'review') && text('password').length < 12)
+  if (
+    !MOCK_SETUP_RERUN &&
+    (step === 'account' || step === 'review') &&
+    text('password').length < 12
+  )
     errors.push({ field: 'password', message: 'Use at least 12 characters.' });
   if (
     (step === 'model' || step === 'review') &&
@@ -8339,6 +8373,47 @@ function mockSetupErrors(step: string): { field: string; message: string }[] {
     errors.push({
       field: 'claude_code_oauth_token',
       message: 'Paste the token that `claude setup-token` printed.',
+    });
+  if ((step === 'vpn' || step === 'review') && d.vpn_enabled) errors.push(...mockVpnErrors(d));
+  return errors;
+}
+
+/** The commoner of the server's VPN refusals, in its words (`_WEB_MESSAGES`). */
+function mockVpnErrors(d: Record<string, unknown>): { field: string; message: string }[] {
+  if (!d.vpn_provider) return [{ field: 'vpn_provider', message: 'Choose your VPN provider.' }];
+  const errors: { field: string; message: string }[] = [];
+  if (!/^[\d.]+(\/\d+)?$/.test(String(d.vpn_address ?? '')))
+    errors.push({
+      field: 'vpn_address',
+      message: "Enter one IPv4 address from the file's Address line, like 10.64.0.2/32.",
+    });
+  if (((d.vpn_hosts as string[] | undefined) ?? []).some((host) => /[/:]/.test(host)))
+    errors.push({
+      field: 'vpn_hosts',
+      message: 'Enter website names only, like example.com, without https:// or a page address.',
+    });
+  if (d.vpn_provider === 'custom') {
+    if (!/^[\d.]+:\d+$/.test(String(d.vpn_endpoint ?? '')))
+      errors.push({
+        field: 'vpn_endpoint',
+        message:
+          "Enter the server's IPv4 address and port, like 192.0.2.10:51820. A name can't be used here.",
+      });
+    if (!d.vpn_public_key)
+      errors.push({
+        field: 'vpn_public_key',
+        message: "Enter the server's key from the file's PublicKey line.",
+      });
+  }
+  if (!d.vpn_private_key)
+    errors.push({
+      field: 'vpn_private_key',
+      message: "Enter the key from the file's PrivateKey line.",
+    });
+  if (d.vpn_provider === 'airvpn' && !d.vpn_preshared_key)
+    errors.push({
+      field: 'vpn_preshared_key',
+      message: "AirVPN needs the key from the file's PresharedKey line too.",
     });
   return errors;
 }
@@ -8855,6 +8930,7 @@ const setupHandler: MockHandler = ({ url, method, body }) => {
     if (process.env.VITE_MOCK_SETUP_PHASE === 'configured') return { phase: 'configured' };
     return {
       phase: mockSetup.finished ? 'finishing' : mockSetup.unlocked ? 'open' : 'locked',
+      ...(MOCK_SETUP_RERUN ? { rerun: true, user_id: 'alex' } : {}),
       local: true,
       host: 'localhost:5173',
       modules_available: [
@@ -8970,7 +9046,11 @@ const setupHandler: MockHandler = ({ url, method, body }) => {
         __status: 400,
         error: 'invalid',
         message: 'Some answers need fixing before setup can finish.',
-        step: errors[0].field === 'password' ? 'account' : 'welcome',
+        step: errors[0].field.startsWith('vpn_')
+          ? 'vpn'
+          : errors[0].field === 'password'
+            ? 'account'
+            : 'welcome',
         fields: errors,
       };
     mockSetup.finished = true;

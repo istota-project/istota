@@ -43,6 +43,8 @@ const CREDENTIALS = new Set([
   'nextcloud_app_password',
   'imap_password',
   'caldav_password',
+  'vpn_private_key',
+  'vpn_preshared_key',
 ]);
 
 function state(phase: SetupState['phase']): SetupState {
@@ -235,7 +237,7 @@ describe('the step in the address', () => {
     render(Page);
 
     expect(await screen.findByRole('heading', { name: 'AI service' })).toBeInTheDocument();
-    expect(screen.getAllByText(/Step 3 of 9/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Step 3 of 10/).length).toBeGreaterThan(0);
   });
 
   it('falls back to the first step for a step it does not know', async () => {
@@ -1332,7 +1334,7 @@ describe('the Features screen', () => {
     expect(screen.queryByText(/GB of memory/)).toBeNull();
 
     await next();
-    expect(await screen.findByRole('heading', { name: 'Review' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'VPN' })).toBeInTheDocument();
     expect(saved).toMatchObject({
       feeds_enabled: true,
       money_enabled: true,
@@ -1346,7 +1348,7 @@ describe('the Features screen', () => {
     await fireEvent.click(screen.getByLabelText(/^Money/));
     await next();
 
-    expect(await screen.findByRole('heading', { name: 'Review' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'VPN' })).toBeInTheDocument();
     expect(saved).toMatchObject({ money_enabled: false, profiles: [] });
   });
 
@@ -1401,6 +1403,201 @@ function reviewRow(step: string, label: string): string {
   const dt = [...(group?.querySelectorAll('dt') ?? [])].find((d) => d.textContent === label);
   return dt?.nextElementSibling?.textContent ?? '';
 }
+
+// Built here because the secret scan refuses a literal key.
+const wgKey = (byte: number) => btoa(String.fromCharCode(byte).repeat(32));
+const wgFile = (extra = '') =>
+  `[Interface]\nPrivateKey = ${wgKey(17)}\nAddress = 10.64.0.2/32, 2001:db8::2/128\n` +
+  `[Peer]\nPublicKey = ${wgKey(51)}\nEndpoint = 192.0.2.10:51820\n${extra}`;
+
+describe('the VPN screen', () => {
+  async function addVpn(draft: SetupDraft = {}) {
+    vi.mocked(getSetupDraft).mockResolvedValue({ draft });
+    saved = { ...draft };
+    await openAt('vpn');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Add' }));
+  }
+
+  async function chooseProvider(name: string) {
+    const trigger = await screen.findByLabelText('VPN provider');
+    await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
+    await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
+    await fireEvent.click(trigger);
+    const option = await screen.findByRole('option', { name });
+    await fireEvent.pointerUp(option, { pointerType: 'mouse', button: 0 });
+    await fireEvent.click(option);
+    await waitFor(() => expect(trigger).toHaveTextContent(name));
+  }
+
+  async function chooseFile(text: string, name = 'server.conf') {
+    await fireEvent.change(screen.getByLabelText('Choose a WireGuard file'), {
+      target: { files: [new File([text], name)] },
+    });
+  }
+
+  const vpnSaved = () =>
+    Object.fromEntries(Object.entries(saved).filter(([field]) => field.startsWith('vpn_')));
+
+  it('is passed with one click, and saves nothing', async () => {
+    await openAt('vpn');
+    expect(await screen.findByText(/Most installs don't need this/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('VPN provider')).toBeNull();
+
+    await next();
+    expect(await screen.findByRole('heading', { name: 'Review' })).toBeInTheDocument();
+    expect(vpnSaved()).toEqual({});
+    expect(reviewRow('vpn', 'VPN')).toBe('Not used');
+  });
+
+  it('fills the address and key from a file, and sends nothing else of it', async () => {
+    await addVpn();
+    await chooseProvider('Mullvad');
+    await chooseFile(wgFile());
+
+    expect(await screen.findByText(/Filled in the address and the key/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Address')).toHaveValue('10.64.0.2/32');
+    expect(screen.getByLabelText(/^Private key/)).toHaveAttribute('type', 'password');
+    expect(screen.queryByLabelText('Server')).toBeNull();
+
+    await fireEvent.input(screen.getByLabelText('Websites to read through the VPN'), {
+      target: { value: 'example.com\n\nexample.org, example.net' },
+    });
+    await fireEvent.input(screen.getByLabelText('Country it leaves from'), {
+      target: { value: 'Poland, ' },
+    });
+    await next();
+    await screen.findByRole('heading', { name: 'Review' });
+    expect(vpnSaved()).toEqual({
+      vpn_enabled: true,
+      vpn_provider: 'mullvad',
+      vpn_address: '10.64.0.2/32',
+      vpn_private_key: wgKey(17),
+      vpn_preshared_key: '',
+      vpn_hosts: ['example.com', 'example.org', 'example.net'],
+      vpn_countries: ['Poland'],
+    });
+    expect(reviewRow('vpn', 'Provider')).toBe('Mullvad');
+    expect(reviewRow('vpn', 'Websites')).toBe('example.com, example.org, example.net');
+    expect(reviewRow('vpn', 'Leaves from')).toBe('Poland');
+    expect(reviewRow('vpn', 'Private key')).toBe('set');
+    expect(reviewRow('vpn', 'Preshared key')).toBe('not set');
+    expect(document.body.innerHTML).not.toContain(wgKey(17));
+  });
+
+  it('takes the server too for another WireGuard server, and asks for no country', async () => {
+    await addVpn();
+    await chooseProvider('Another WireGuard server');
+    await chooseFile(wgFile(`PresharedKey = ${wgKey(34)}\n`));
+
+    await waitFor(() => expect(screen.getByLabelText('Server')).toHaveValue('192.0.2.10:51820'));
+    expect(screen.getByLabelText("Server's public key")).toHaveValue(wgKey(51));
+    expect(screen.queryByLabelText('Country it leaves from')).toBeNull();
+    expect(screen.queryByText('More options')).toBeNull();
+    await next();
+    await screen.findByRole('heading', { name: 'Review' });
+    expect(saved).toMatchObject({ vpn_preshared_key: wgKey(34), vpn_public_key: wgKey(51) });
+    expect(reviewRow('vpn', 'Leaves from')).toBe('192.0.2.10:51820');
+  });
+
+  it('says to unpack a zip and leaves the fields alone', async () => {
+    await addVpn({ vpn_provider: 'mullvad', vpn_address: '10.64.0.7/32' });
+    await chooseFile('anything', 'mullvad_wireguard.zip');
+    expect(await screen.findByText(/Unpack it/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Address')).toHaveValue('10.64.0.7/32');
+  });
+
+  it('reads pasted text on Next, and stays on text it cannot use', async () => {
+    await addVpn({ vpn_provider: 'mullvad' });
+    const box = screen.getByLabelText('WireGuard file');
+    await fireEvent.input(box, { target: { value: 'hello' } });
+    await next();
+    expect(await screen.findByText(/That is not a WireGuard file/)).toBeInTheDocument();
+    expect(putSetupDraft).not.toHaveBeenCalled();
+
+    await fireEvent.input(box, { target: { value: wgFile() } });
+    await next();
+    await screen.findByRole('heading', { name: 'Review' });
+    expect(saved).toMatchObject({ vpn_address: '10.64.0.2/32', vpn_private_key: wgKey(17) });
+  });
+
+  it('asks Windscribe for a city in place of a country', async () => {
+    await addVpn({ vpn_provider: 'windscribe' });
+    expect(screen.getByLabelText('City it leaves from')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Country it leaves from')).toBeNull();
+    expect(screen.getByText(/With no city here/)).toBeInTheDocument();
+  });
+
+  it('forgets the old account when another provider is chosen', async () => {
+    await addVpn({
+      vpn_provider: 'mullvad',
+      vpn_address: '10.64.0.2/32',
+      vpn_private_key: { set: true },
+      vpn_preshared_key: { set: true },
+      vpn_relays: ['pl-waw-wg-101'],
+      vpn_countries: ['Poland'],
+      vpn_hosts: ['example.com'],
+    });
+    expect(screen.getByLabelText('Exact servers (optional)')).toHaveValue('pl-waw-wg-101');
+    await chooseProvider('IVPN');
+
+    expect(screen.getByLabelText('Address')).toHaveValue('');
+    // Typed and then emptied again, the old key does not come back.
+    await type(/^Private key/, 'x');
+    await type(/^Private key/, '');
+    await next();
+    await screen.findByRole('heading', { name: 'Review' });
+    expect(saved).toMatchObject({
+      vpn_provider: 'ivpn',
+      vpn_address: '',
+      vpn_private_key: '',
+      vpn_preshared_key: '',
+      vpn_relays: [],
+      vpn_countries: ['Poland'],
+      vpn_hosts: ['example.com'],
+    });
+  });
+
+  it('shows a stored key as set and keeps it, and Remove keeps the settings', async () => {
+    const draft: SetupDraft = {
+      vpn_enabled: true,
+      vpn_provider: 'mullvad',
+      vpn_address: '10.64.0.2/32',
+      vpn_private_key: { set: true },
+      vpn_hosts: ['example.com'],
+    };
+    vi.mocked(getSetupDraft).mockResolvedValue({ draft });
+    await openAt('vpn');
+    const key = await screen.findByLabelText(/^Private key/);
+    expect(key).toHaveValue('');
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    await next();
+    await screen.findByRole('heading', { name: 'Review' });
+    expect(vi.mocked(putSetupDraft).mock.calls).toEqual([[{ vpn_enabled: false }]]);
+  });
+
+  it('opens on the field a refused Finish names, a folded one included', async () => {
+    vi.mocked(finishSetup).mockRejectedValue(
+      new SetupApiError(
+        400,
+        'invalid',
+        'Some answers need fixing before setup can finish.',
+        [{ field: 'vpn_countries', message: 'Windscribe lists cities.', step: 'vpn' }],
+        'vpn',
+      ),
+    );
+    await fireEvent.click(
+      await openReview({
+        ...ANSWERED,
+        vpn_enabled: true,
+        vpn_provider: 'windscribe',
+        vpn_countries: ['Poland'],
+      }),
+    );
+    expect(await screen.findByRole('heading', { name: 'VPN' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Country it leaves from')).toHaveValue('Poland');
+    expect(screen.getByText('Windscribe lists cities.')).toBeInTheDocument();
+  });
+});
 
 describe('the Review screen', () => {
   it('shows every answer by screen, credentials as set', async () => {
@@ -1636,7 +1833,7 @@ describe('a re-run over a configured stack', () => {
     await openRerun('welcome');
 
     expect(await screen.findByRole('heading', { name: 'Change setup' })).toBeInTheDocument();
-    expect(screen.getAllByText(/Step 1 of 8/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Step 1 of 9/).length).toBeGreaterThan(0);
     await next();
     expect(await screen.findByRole('heading', { name: 'AI service' })).toBeInTheDocument();
     expect(currentUrl()).toBe('/setup/?step=model');
@@ -1717,7 +1914,7 @@ describe('a re-run over a configured stack', () => {
 
     await fireEvent.click(browser);
     await next();
-    await screen.findByRole('heading', { name: 'Review' });
+    await screen.findByRole('heading', { name: 'VPN' });
     expect(saved).toMatchObject({ feeds_enabled: true, money_enabled: false, profiles: [] });
   });
 

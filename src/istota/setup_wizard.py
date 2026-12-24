@@ -772,11 +772,16 @@ def set_vpn_provider(a: ContainerAnswers, provider: str) -> None:
         a.vpn_address = a.vpn_endpoint = a.vpn_public_key = ""
         a.vpn_private_key = a.vpn_preshared_key = ""
         a.vpn_relays = ()
-    if provider == "custom":
-        a.vpn_countries = a.vpn_cities = a.vpn_relays = ()
-    elif provider == "windscribe":
-        a.vpn_countries = ()
     a.vpn_provider = provider
+    _drop_unused_vpn_exit(a)
+
+
+def _drop_unused_vpn_exit(a: ContainerAnswers) -> None:
+    """Forget the exit settings the VPN's provider has no use for."""
+    if a.vpn_provider == "custom":
+        a.vpn_countries = a.vpn_cities = a.vpn_relays = ()
+    elif a.vpn_provider == "windscribe":
+        a.vpn_countries = ()
 
 
 def native_provider_choice(a: ContainerAnswers) -> tuple[str, str, str]:
@@ -1865,6 +1870,12 @@ WEB_SETUP_FIELDS: dict[str, type] = {
     "caldav_password": str,
     **{field_name: bool for field_name, _module, _question in _OPT_OUT_MODULES},
     "profiles": list,
+    "vpn_enabled": bool,
+    **{
+        f"vpn_{name}": list if name in ("hosts", "countries", "cities", "relays") else str
+        for name in VPN_SETTINGS
+    },
+    **{field_name: str for field_name in VPN_KEY_FIELDS.values()},
 }
 
 
@@ -2027,6 +2038,25 @@ def answers_from_payload(payload: dict, base: ContainerAnswers | None = None) ->
         errors.append(FieldError("profiles", f"The web setup does not offer {offered}."))
     a.profiles = tuple(profiles)
 
+    a.vpn_enabled = flag("vpn_enabled", False)
+    before = a.vpn_provider
+    # The provider first: another one forgets the base's keys and address, and
+    # what the page sent for the new one goes on top.
+    if "vpn_provider" in values:
+        set_vpn_provider(a, values["vpn_provider"])
+    for field_name in (*(f"vpn_{name}" for name in VPN_SETTINGS[1:]), *VPN_KEY_FIELDS.values()):
+        if field_name not in values:
+            continue
+        value = values[field_name]
+        if isinstance(value, list):
+            value = tuple(entry.strip() for entry in value if entry.strip())
+        else:
+            value = value.strip()
+        setattr(a, field_name, value)
+    # Only on a change, so an unchanged re-run writes back what it read.
+    if a.vpn_provider != before:
+        _drop_unused_vpn_exit(a)
+
     if errors:
         raise PayloadError(errors, a)
     return a
@@ -2079,7 +2109,12 @@ def payload_from_answers(a: ContainerAnswers) -> dict:
         "caldav_password": a.caldav_password,
         **{field_name: getattr(a, field_name) for field_name, _module, _question in _OPT_OUT_MODULES},
         "profiles": list(a.profiles),
+        "vpn_enabled": a.vpn_enabled,
+        **{field_name: getattr(a, field_name) for field_name in VPN_KEY_FIELDS.values()},
     }
+    for name in VPN_SETTINGS:
+        value = getattr(a, f"vpn_{name}")
+        payload[f"vpn_{name}"] = list(value) if isinstance(value, tuple) else value
     assert payload.keys() == WEB_SETUP_FIELDS.keys()
     return payload
 
@@ -2871,7 +2906,12 @@ def write_container_setup(
     _carry_forward_browser_vnc_password(a, secrets_dir)
 
     # Read before the config that says so is replaced.
-    replaced_keys = VPN_KEY_FIELDS if _vpn_keys_of_another_provider(a, config_path) else ()
+    replaced_keys = tuple(VPN_KEY_FIELDS) if _vpn_keys_of_another_provider(a, config_path) else ()
+    if secrets_dir is not None and a.vpn_private_key:
+        key_file, preshared_file = VPN_KEY_FIELDS
+        stored = _read_secret_file(secrets_dir / key_file)
+        if stored and stored != a.vpn_private_key:
+            replaced_keys = (*replaced_keys, preshared_file)
 
     config_path.parent.mkdir(parents=True, exist_ok=True)
     inline = secrets_dir is None
@@ -2898,7 +2938,8 @@ def write_container_setup(
             # An empty answer on a re-run is a credential this run was not
             # given, not one to delete: keep what a previous run wrote. The
             # keys of a VPN provider that was replaced are of no use to the
-            # new one, and a stale preshared key stops its tunnel.
+            # new one, and a stale preshared key stops its tunnel; so does one
+            # left beside another private key.
             if not value and name not in replaced_keys and _read_secret_file(path):
                 out(f"  Keeping the existing {name}; delete the file to remove it.")
                 continue

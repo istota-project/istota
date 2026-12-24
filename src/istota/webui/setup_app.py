@@ -81,6 +81,7 @@ CREDENTIAL_FIELDS = frozenset({
     "anthropic_listing_key",
     "imap_password",
     "caldav_password",
+    *setup_wizard.VPN_KEY_FIELDS.values(),
     PASSWORD_FIELD,
 })
 DRAFT_FIELDS = frozenset(setup_wizard.WEB_SETUP_FIELDS) | {PASSWORD_FIELD}
@@ -108,6 +109,10 @@ SETUP_STEPS: dict[str, tuple[str, ...]] = {
         "authserv_id", "caldav_url", "caldav_username", "caldav_password",
     ),
     "features": (*_MODULE_FIELDS, "profiles"),
+    "vpn": (
+        "vpn_enabled", *(f"vpn_{name}" for name in setup_wizard.VPN_SETTINGS),
+        *setup_wizard.VPN_KEY_FIELDS.values(),
+    ),
 }
 SETUP_STEPS["review"] = tuple(dict.fromkeys(f for fields in SETUP_STEPS.values() for f in fields))
 
@@ -139,13 +144,15 @@ _RERUN_UNPARSEABLE = (
     "`istota-stack setup --force`."
 )
 #: A re-run's stored credential, by the field holding the host it was stored
-#: for. A changed host drops it from the draft (`_drop_moved_credentials`).
+#: for, or the VPN provider. A changed one drops it from the draft
+#: (`_drop_moved_credentials`).
 # The SMTP password falls back to the IMAP one, so either host moves it.
 _CREDENTIAL_HOSTS: dict[str, tuple[str, ...]] = {
     "nextcloud_app_password": ("nextcloud_url",),
     "imap_password": ("imap_host", "smtp_host"),
     "caldav_password": ("caldav_url",),
     "native_api_key": ("native_base_url",),
+    **{key: ("vpn_provider",) for key in setup_wizard.VPN_KEY_FIELDS.values()},
 }
 _CODE_REFUSED = (
     "That setup code is not valid, or it has already been used. To get a new one, "
@@ -435,6 +442,17 @@ _WEB_MESSAGES: dict[str, str] = {
     "authserv_id": "Enter only the name before the first semicolon, like mx.example.com.",
     "caldav_password": "Enter the calendar's password.",
     "profiles": "Choose from the features listed.",
+    "vpn_enabled": "Choose whether to use a VPN.",
+    "vpn_provider": "Choose your VPN provider.",
+    "vpn_address": "Enter one IPv4 address from the file's Address line, like 10.64.0.2/32.",
+    "vpn_endpoint": "Enter the server's IPv4 address and port, like 192.0.2.10:51820. A name can't be used here.",
+    "vpn_public_key": "Enter the server's key from the file's PublicKey line.",
+    "vpn_private_key": "Enter the key from the file's PrivateKey line.",
+    "vpn_preshared_key": "AirVPN needs the key from the file's PresharedKey line too.",
+    "vpn_hosts": "Enter website names only, like example.com, without https:// or a page address.",
+    "vpn_countries": "Enter country names in English, like Poland.",
+    "vpn_cities": "Enter city names, like Warsaw.",
+    "vpn_relays": "Enter server names as your provider writes them, using letters, digits, dots and hyphens.",
 }
 _WEB_MESSAGE_FALLBACK = "This answer can't be used. Check it and try again."
 
@@ -449,6 +467,8 @@ def _web_message(error: FieldError, a: setup_wizard.ContainerAnswers | None) -> 
         return "Enter your own Nextcloud username."
     if a is not None and error.field == "tls_cert_source" and a.ingress == "direct":
         return "A self-signed certificate works only behind a proxy you run."
+    if a is not None and error.field == "vpn_countries" and a.vpn_provider == "windscribe":
+        return "Windscribe's servers are listed by city. Empty this field and enter a city."
     return _WEB_MESSAGES.get(error.field, _WEB_MESSAGE_FALLBACK)
 
 
@@ -466,6 +486,23 @@ def _subscription_errors(a: setup_wizard.ContainerAnswers) -> list[FieldError]:
             "claude_code_oauth_token", "Paste the token that `claude setup-token` printed.",
         )]
     return []
+
+
+def _vpn_key_errors(a: setup_wizard.ContainerAnswers) -> list[FieldError]:
+    """Refuse a VPN key that is not one, such as a whole line pasted in.
+
+    The web's own rule: the loader never sees the keys, and with no Test
+    button nothing else would say so before the stack is running.
+    """
+    from istota.config import _is_wireguard_key  # noqa: PLC0415
+
+    if not a.vpn_enabled:
+        return []
+    return [
+        FieldError(name, f"That isn't a whole key. Copy only what follows “{line} =” in the file.")
+        for name, line in (("vpn_private_key", "PrivateKey"), ("vpn_preshared_key", "PresharedKey"))
+        if getattr(a, name) and not _is_wireguard_key(getattr(a, name))
+    ]
 
 
 def _same_host(value: object) -> str:
@@ -506,7 +543,8 @@ def _moved_credential_errors(state: SetupState, a: setup_wizard.ContainerAnswers
         "nextcloud_app_password": a.uses_nextcloud,
         "imap_password": a.email_enabled,
         "native_api_key": a.brain_kind == "native",
-        # The shared validator already asks for a calendar's password.
+        # The shared validator already asks for a calendar's password, and for
+        # the VPN's keys.
         "caldav_password": False,
     }
     return [
@@ -576,7 +614,7 @@ def draft_errors(
         errors.extend(_plain(exc.errors, a))
     if a is not None:
         refused = {e.field for e in errors}
-        web_rules = [*_address_errors(a), *_subscription_errors(a)]
+        web_rules = [*_address_errors(a), *_subscription_errors(a), *_vpn_key_errors(a)]
         if state.rerun:
             web_rules += [
                 *_rerun_username_errors(a, state.existing_user), *_moved_credential_errors(state, a),

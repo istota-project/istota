@@ -20,11 +20,14 @@ The screens, in order:
 | Nextcloud | Keep files on this server, or use your Nextcloud. With a Nextcloud: its address, the bot's username and app password, your own Nextcloud username, whether to chat in Talk, and whether the workspace is in the bot's Nextcloud files or on the server. On a Mac, the workspace is the Mac folder. |
 | Email and calendar | Optional. For email: the bot's address, password and incoming mail server, and optionally the server's authserv-id, the outgoing server and the sending address. For a calendar, when there is no Nextcloud: a CalDAV address, username and password. |
 | Features | Which of Money, Health, Feeds and Briefings are on, and whether the bot can browse the web. All are on to begin with. |
+| VPN | Optional, and off to begin with. Your provider, or another WireGuard server; its WireGuard file; the websites to read through the [VPN](configuration/core.md#vpn); and the country it leaves from, or the city with Windscribe. Under more options: a city, and exact servers. Another WireGuard server is asked for its address, port and public key instead of a country. |
 | Review | Every answer. Passwords and keys are shown only as set or not set. |
 
 The main model starts as `deepseek/deepseek-v4.1-flash-1214` with OpenRouter, and as the newest Claude Sonnet with an Anthropic key. The service can change its prices, and the setup goes on without them when it cannot fetch them. [Models](models.md) says what uses which.
 
-A Test button checks an API key, the web address, Nextcloud, email and the calendar before anything is saved. A Claude token cannot be tested there; it is first used after setup.
+A Test button checks an API key, the web address, Nextcloud, email and the calendar before anything is saved. A Claude token cannot be tested there; it is first used after setup. The VPN cannot be tested either: after setup, **Admin > Connections** shows whether it works.
+
+The browser reads the WireGuard file on your own computer and fills in the address and the keys from it. Only those values are sent to the server, and the file is not. You can also type them. With a named provider the server in the file is not used, because the country decides the server. A provider's zip has to be unpacked first, and one of its files chosen.
 
 The browser does not ask about WhatsApp, the Talk signaling server, the developer skill, devboxes, signing in with Nextcloud, a model endpoint of your own, the folder the workspace has in the bot's Nextcloud files, or sharing bot folders back to users. Those are set in `config.toml` or with the terminal setup.
 
