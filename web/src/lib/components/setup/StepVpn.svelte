@@ -300,7 +300,7 @@
       </Field>
       <Field
         label="Read every website through the VPN"
-        description="More websites may refuse {botName} or show a CAPTCHA, and none can be read while the VPN is down."
+        description="More websites may refuse {botName} or show a CAPTCHA."
         error={errors.vpn_all_sites}
         checkbox
       >
@@ -348,7 +348,7 @@
 
       <Field
         label="If the VPN stays down"
-        description="Reading directly uses this server's own address. Your choice is only saved for now: in this version those reads fail while the VPN is down."
+        description="Reading directly shows those websites this server's own address."
         error={errors.vpn_when_down}
       >
         <Select
@@ -451,6 +451,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
+    padding-bottom: var(--space-1);
   }
 
   .file-actions {

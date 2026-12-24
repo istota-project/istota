@@ -24,7 +24,7 @@ export const VPN_PARTS: Record<string, { label: string; description: string }> =
 /** What reads do while the VPN stays down, by its value in `[vpn] when_down`. The
  *  ids are `VPN_WHEN_DOWN` in `config.py`, held equal by `setupDraft.test.ts`. */
 export const VPN_WHEN_DOWN: Record<string, string> = {
-  direct: 'Read sites directly (fail open)',
+  direct: 'Read websites directly (fail open)',
   block: 'Block those reads (fail closed)',
 };
 

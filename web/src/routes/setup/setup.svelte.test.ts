@@ -1512,12 +1512,12 @@ describe('the VPN screen', () => {
   it('asks what reads do when it stays down, and saves only a change', async () => {
     await addVpn({ vpn_provider: 'mullvad' });
     expect(screen.getByLabelText('If the VPN stays down')).toHaveTextContent(
-      'Read sites directly (fail open)',
+      'Read websites directly (fail open)',
     );
     await next();
     await screen.findByRole('heading', { name: 'Review' });
     expect(saved).not.toHaveProperty('vpn_when_down');
-    expect(reviewRow('vpn', 'If it stays down')).toBe('Read sites directly (fail open)');
+    expect(reviewRow('vpn', 'If it stays down')).toBe('Read websites directly (fail open)');
     cleanup();
 
     await addVpn({ vpn_provider: 'mullvad' });
