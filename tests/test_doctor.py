@@ -25,6 +25,7 @@ import pytest
 
 from istota import doctor
 from istota.config import VpnConfig
+from istota.sandbox import vpn_route
 from istota.sandbox.vpn_exit import Exit, Reading
 from istota.usage import subscription as subscription_usage
 from istota.credentials import store as secrets_store
@@ -45,6 +46,7 @@ from istota.doctor import (
     render_text,
     run_checks,
 )
+from tests.support.vpn_state import StateFile
 
 
 def _fake_bin(path, output="", exit_code=0):
@@ -2494,6 +2496,56 @@ class TestVpn:
         monkeypatch.setenv("ISTOTA_EGRESS_HOLD", "1")
         result = check(through=None, direct=None)
         assert result.status == WARN and "hold off" in result.remedy
+
+    @pytest.fixture
+    def host(self, tmp_path, monkeypatch):
+        """A stack whose host checks the VPN every minute."""
+        monkeypatch.setattr(vpn_route, "STATE_FILE", str(tmp_path / "vpn" / "state.json"))
+        (tmp_path / "vpn").mkdir()
+        return StateFile(tmp_path / "vpn" / "state.json")
+
+    @pytest.mark.parametrize("asked", [
+        {"provider": ""},
+        {"provider": "airvpn"},
+        {"through": Reading(None, "unreachable")},
+        {"through": Reading(None, "no_tunnel")},
+    ])
+    def test_a_vpn_the_host_watches_is_a_warning_when_it_is_down(self, check, host, asked):
+        """The host's suspension is what tells the admins, once."""
+        result = check(**asked)
+        assert result.status == WARN
+        assert "sites fail" in result.detail and "checks the VPN every minute" in result.detail
+        # The host leaves a VPN with no websites alone.
+        if "through" not in asked:
+            assert check(**asked, hosts=[]).status == FAIL
+
+    def test_a_failing_vpn_is_still_asked(self, check, host):
+        host.write(phase="failing", direct=False)
+        assert check().status == OK
+        assert check(through=self.DOWN).status == WARN
+
+    def test_a_watched_vpn_that_leaves_from_home_still_fails(self, check, host):
+        assert check(through=self.HOME, countries=["Finland"]).status == FAIL
+
+    @pytest.mark.parametrize("probe", [True, False])
+    @pytest.mark.parametrize("direct,said", [(True, "read directly"), (False, "are blocked")])
+    def test_a_suspension_is_a_warning_and_asks_nothing(self, check, host, direct, said, probe):
+        host.write(direct=direct, reason="no server connected")
+        result = check(through=None, direct=None, probe=probe)
+        assert result.status == WARN
+        assert "suspended: no server connected" in result.detail and said in result.detail
+        assert "2026-12-24 09:10 UTC" in result.remedy and "istota-stack vpn resume" in result.remedy
+
+    def test_a_suspension_for_its_settings_waits_for_a_correction(self, check, host):
+        host.write(reason="[vpn] provider is not set", next_retry_at="")
+        result = check(provider="", through=None, direct=None)
+        assert result.status == WARN and "provider is not set" in result.detail
+        assert "once that is corrected" in result.remedy
+
+    def test_a_held_stack_outranks_a_suspension(self, check, host, monkeypatch):
+        host.write()
+        monkeypatch.setenv("ISTOTA_EGRESS_HOLD", "1")
+        assert "hold off" in check(through=None, direct=None).remedy
 
     def test_the_hourly_sweep_asks_and_the_boot_run_does_not(self):
         """The VPN's container starts beside the daemon."""

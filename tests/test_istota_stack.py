@@ -4163,7 +4163,14 @@ class _WatchedVpn(_VpnStack):
         return output
 
     def state(self) -> dict:
-        return json.loads(self.path.read_text())
+        """What the script wrote, which the daemon's reader has to accept."""
+        from istota.sandbox.vpn_state import read_state
+
+        written, read = json.loads(self.path.read_text()), read_state(str(self.path))
+        assert read is not None, written
+        for name in ("phase", "direct", "id", "since", "suspended_at", "misses", "attempts", "next_retry_at"):
+            assert getattr(read, name) == written[name]
+        return written
 
     def change(self, **fields) -> None:
         self.path.write_text(json.dumps({**self.state(), **fields}))

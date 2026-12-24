@@ -225,6 +225,12 @@ One request is one address. A caller with several loops over `connect_shares`, w
 
 `read_exit(proxy=None)` asks `https://am.i.mullvad.net/json` which address it sees, directly or through the VPN's proxy, as a `Reading`: an `Exit` or the reason there is none. Doctor's `runtime.vpn` and `istota-stack vpn` (its `main`) are the callers. It sends through `guarded_http`, whose one `vpn_unavailable` covers a tunnel that never opened and a site that went quiet, so an httpcore trace says whether the connection opened: `no_tunnel` is the VPN's fault, `no_answer` the service's. Its route does not follow the state file (`follows_state=False`), or a suspended VPN would be read directly and the server's own address called its exit. Both reads use IPv4, since a direct read over IPv6 would never equal the exit. The answer is untrusted text that reaches an alert and root's terminal: 64 KiB, printable characters only, 80 per field, the relay by pattern, and only the address required.
 
+`watch_verdict()` (`--watch`) is what `istota-stack vpn watch` asks. Its rule, `is_down(through, direct)`, is the one copy, and doctor uses it.
+
+## sandbox/vpn_state.py
+
+The full reader of the host's `/run/istota-vpn/state.json` (spec: vpn-failover), for doctor's `runtime.vpn`, the scheduler's notices and the Connections card. `read_state()` gives a frozen `VpnState`, or None for no file and for anything the host does not write; `present()` tells those two apart, and `watched()` says whether the directory is bound, so whether a host checks this VPN at all. It opens through `confined.open_regular` and reads at most 64 KiB. **It decides no read**: that is `vpn_route.reads_go_direct`, which is vendored and has its own short open. `reason` can hold a line gluetun logged, so it is one printable line of at most 300 characters with WireGuard keys cut out, and each caller redacts it with the config's secrets and renders it as text. An empty `next_retry_at` means the settings are the cause and nothing is tried until they are corrected. `reads_now` and `next_try` are the sentences doctor and the notices share. `tests/test_istota_stack.py::_WatchedVpn.state` reads every state the script writes through it.
+
 ## sandbox/shell_exec.py
 
 `shell_argv(command)` with `pipefail`, for callers trusting exit status: native Bash, CRON `command:` rows (auto-disable), heartbeat `shell-command` (cf. ISSUE-307). `bash` is named, not probed; fallback `/bin/sh -c`, logged once. An interpreter swap: bash sources `$BASH_ENV` (refused by `executor.build_clean_env`).

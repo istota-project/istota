@@ -443,6 +443,10 @@ class VpnConfig:
             return ()
         return (*through, *(DIRECT_MARK + host for host in self.direct_hosts))
 
+    def in_use(self) -> bool:
+        """Whether any read is meant for the VPN. The host watches it only then."""
+        return bool(self.enabled and self.uses and self.sites())
+
     def route(self, part: str) -> VpnRoute:
         """What one of `VPN_PARTS` asks per connection. Off, or not in ``uses``,
         is a route with no hosts.

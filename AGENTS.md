@@ -168,6 +168,7 @@ src/istota/
 │   ├── net_guard.py      # Whether an address is public: the SSRF rule shared by WebFetch and the wordpress skill → leaf-modules.md
 │   ├── vpn_exit.py       # The address web reads leave from, asked directly or through the `[vpn]` proxy: doctor's `runtime.vpn` and `istota-stack vpn` → sandbox.md
 │   ├── vpn_route.py      # Which web reads go through the `[vpn]` proxy, and the CONNECT that asks it; vendored into the browser image → leaf-modules.md
+│   ├── vpn_state.py      # What the host recorded of a VPN outage, for doctor, the admins' notices and the Connections card → sandbox.md
 │   ├── vpn_session.py    # The same for `requests`, which Tumblr's API needs → sandbox.md
 │   └── vpn_transport.py  # The httpx transports WebFetch, the RSS poller and Are.na reach those hosts with → sandbox.md
 ├── credentials/          # Secrets and the credential vault

@@ -45,6 +45,9 @@ REASONS = {
     "not_asked": f"{EXIT_HOST} has no public IPv4 address to ask",
 }
 
+# The reasons that can be the VPN's own fault.
+_NOT_THROUGH = ("unreachable", "no_tunnel")
+
 
 @dataclass(frozen=True)
 class Exit:
@@ -64,11 +67,14 @@ class Reading:
     reason: str = ""
 
 
+def one_line(text: str, limit: int) -> str:
+    """Somebody else's text as one printable line of at most ``limit`` characters."""
+    printable = "".join(c if c.isprintable() else " " for c in text[:1000])
+    return " ".join(printable.split())[:limit].rstrip()
+
+
 def _text(value: object) -> str:
-    if not isinstance(value, str):
-        return ""
-    printable = "".join(c if c.isprintable() else " " for c in value[:1000])
-    return " ".join(printable.split())[:_MAX_TEXT].rstrip()
+    return one_line(value, _MAX_TEXT) if isinstance(value, str) else ""
 
 
 def parse_answer(body: bytes) -> Exit | None:
@@ -133,16 +139,19 @@ def read_exit(proxy: tuple[str, int] | None = None) -> Reading:
     return Reading(found) if found is not None else Reading(None, "no_answer")
 
 
-def watch_verdict() -> str:
-    """Whether the VPN is ``down``, ``up`` or ``unknown``.
+def is_down(through: Reading, direct: Reading) -> bool:
+    """Whether the VPN is what fails: nothing gets through the proxy, and the same
+    service answers a direct read. Otherwise the fault may be the service's, or this
+    server's own connection."""
+    return through.reason in _NOT_THROUGH and direct.exit is not None
 
-    Down takes both: nothing gets through the proxy, and the same service answers
-    a direct read. Otherwise the fault may be the service's, or this server's own
-    connection."""
+
+def watch_verdict() -> str:
+    """Whether the VPN is ``down`` (`is_down`), ``up`` or ``unknown``."""
     through = read_exit(VpnRoute().proxy)
     if through.exit is not None:
         return "up"
-    if through.reason in ("unreachable", "no_tunnel") and read_exit().exit is not None:
+    if through.reason in _NOT_THROUGH and is_down(through, read_exit()):
         return "down"
     return "unknown"
 
