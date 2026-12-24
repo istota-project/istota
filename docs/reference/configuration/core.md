@@ -207,7 +207,7 @@ An internal site for Chrome is a `browser` grant in [`[private_hosts]`](#private
 
 ## `[vpn]`
 
-A WireGuard VPN for reading web pages. What `uses` names reaches the hosts listed here, or every host with `all_sites`, through it, and every other host directly. Mail, chat, models and all other services never use it. While the VPN is down or cannot start, a read of a host that uses it fails and does not go out directly instead.
+A WireGuard VPN for reading web pages. What `uses` names reaches the hosts listed here, or every host with `all_sites`, through it, and every other host directly. Mail, chat, models and all other services never use it. When the VPN fails, reads of its hosts fail too, until it is back or [suspended](../cli/istota-stack.md#the-vpn-for-web-reads). While it is suspended, they do what `when_down` says.
 
 ```toml
 [vpn]
@@ -226,7 +226,7 @@ address = "10.64.0.2/32"
 | `hosts` | `[]` | Sites to read through the VPN. Each entry covers its subdomains too. An IP address covers only itself |
 | `all_sites` | `false` | Read every website through the VPN, whatever `hosts` says. A host on a private address is still reached directly |
 | `direct_hosts` | `[]` | Sites never read through the VPN, with their subdomains. Wins over `hosts` and `all_sites` |
-| `when_down` | `"direct"` | What reads of the VPN's sites do if the VPN stays down. `"direct"` reads them from the server's own address (fail open). `"block"` refuses them (fail closed). The setting is saved but not acted on yet: those reads fail with either value |
+| `when_down` | `"direct"` | What reads of the VPN's sites do while the VPN is suspended. `"direct"` reads them from the server's own address (fail open). `"block"` refuses them (fail closed) |
 | `countries` | `[]` | Countries the VPN may leave from, by their English names. Not possible with `windscribe`, whose servers are listed by city |
 | `cities` | `[]` | Cities it may leave from. With `countries` set, a server must match both |
 | `relays` | `[]` | Exact servers of the provider, such as `"pl-waw-wg-101"`. `countries` and `cities` are then ignored |
@@ -239,9 +239,10 @@ address = "10.64.0.2/32"
 - An invalid entry in a list is dropped with a warning, and `istota apply` and Admin > Configuration refuse the change. If nothing valid is left in `countries`, `cities` or `relays`, the VPN does not start, because an empty list would mean any country. If nothing valid is left in `uses`, everything uses the VPN, as when `uses` is not set. Any other value of `when_down` is read as `"block"`.
 - Site lists apply to the address a read goes to. Tumblr and Are.na are read from `api.tumblr.com` and `api.are.na`, so `tumblr.com` and `are.na` in `hosts` or `direct_hosts` cover them.
 - The private key is not a setting. It is the [credential file](../stack.md#credential-files) `istota_vpn_wireguard_private_key`. A provider's preshared key goes in `istota_vpn_wireguard_preshared_key`, and `airvpn` needs one. Another provider needs a new private key, and the old preshared key emptied, since one left behind stops the new tunnel.
-- An enabled VPN that cannot start stops nothing else. `istota-stack up` prints the reason and starts the rest.
+- An enabled VPN that cannot start stops nothing else. `istota-stack up` prints the reason and starts the rest, and the VPN is suspended within a few minutes.
+- The machine checks the VPN every minute, restarts it when it is down, and suspends it when that does not help. Each admin gets an [alert](../delivery-routing.md) when it is suspended and another when it is back in use.
 - All sites leave from the same country. There is one VPN connection.
-- Admin > Connections shows these settings and the result of the last check: whether the VPN works, and the address, city and country it leaves from. The daemon checks it every hour, for the first time a few minutes after a restart. "Check now" on the card checks it at once.
+- Admin > Connections shows these settings and the result of the last check: whether the VPN works, and the address, city and country it leaves from. The daemon checks it every hour, for the first time a few minutes after a restart. "Check now" on the card checks it at once. While the VPN is suspended, the card shows the reason, what reads of its sites do, how many servers were tried and the time of the next try instead.
 
 ## `[caldav]`
 

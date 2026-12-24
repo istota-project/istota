@@ -247,8 +247,8 @@ When a page cannot be loaded, the answer is `navigation_failed` with a `reason`:
 |---|---|
 | `dns_failure` | The name did not resolve |
 | `connect_timeout`, `connection_refused`, `unreachable` | No connection to the host. A site that drops this server's traffic looks the same as one that is down |
-| `vpn_unavailable` | The host is one of [`[vpn] hosts`](configuration/core.md#vpn), and no connection could be made through the VPN: it is down, or the site did not accept. Nothing is tried without it |
-| `vpn_no_ipv4` | The host is one of `[vpn] hosts` and has no IPv4 address. The VPN carries IPv4 only |
+| `vpn_unavailable` | The host is read through the [VPN](configuration/core.md#vpn), and no connection could be made through it: it is down, or the site did not accept. It is not tried directly. While the VPN is suspended this comes with `when_down = "block"` only |
+| `vpn_no_ipv4` | The host is read through the VPN and has no IPv4 address. The VPN carries IPv4 only |
 | `private_address_refused` | An https address on a private network that no grant opens. Over plain http the error itself is `private_address_refused` |
 | `http_error` | The site answered `http_status` with no page. A 407 comes from the site: the proxy never sends one |
 | `ERR_...` | Chrome's own code for anything else |
@@ -269,6 +269,8 @@ The browser has the fixed address `172.29.0.2`. `ISTOTA_BROWSER_SUBNET` in `host
 With [`[vpn]`](configuration/core.md#vpn) on, one more container, `vpn`, holds the WireGuard connection. The browser and the daemon reach the listed sites through it, for what `uses` names. It has the address `172.29.0.3`, or the `.3` of `ISTOTA_BROWSER_SUBNET`. Turned off, it is removed.
 
 `istota-stack vpn status` shows its state and the current exit, and `istota-stack vpn rotate` [moves to another server](cli/istota-stack.md#the-vpn-for-web-reads). `istota doctor --only runtime.vpn` checks the connection, as the daemon does every hour.
+
+`istota-vpn-watch.timer` on the machine looks at the container every minute, restarts it when nothing gets through, and stops it when that does not help. The VPN is then [suspended](cli/istota-stack.md#the-vpn-for-web-reads), and `[vpn] when_down` decides what reads of its sites do. An outage is recorded in `/srv/app/istota/vpn/state.json`, which only the machine writes and the daemon, the web service and the browser can read. When that file is damaged, those reads go through the VPN or fail.
 
 ### Console and API access
 

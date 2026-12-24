@@ -66,8 +66,8 @@ The row of the feed shows when it was last read. If it shows "err:", point at it
 |---|---|
 | "The feed's address is not an http or https URL on a public host." | The address does not start with `http://` or `https://`, or it is on a private network. See [above](#follow-a-feed-on-your-own-network) |
 | "Could not connect to the feed's host.", "The feed took too long to answer." | A typing error in the host's name, or a server that is down. Istota tries again, less often each time |
-| "Could not read the feed through the VPN." | The host is one of [`[vpn] hosts`](../../reference/configuration/core.md#vpn), and the VPN is down or the host did not answer through it. It is never read without the VPN. To read it directly, put it in `direct_hosts`, or [take feeds off the VPN](../operate/send-web-reads-through-a-vpn.md#choose-what-uses-it). Istota tries again, less often each time |
-| "The feed's host has no IPv4 address, and the VPN carries IPv4 only." | Take the host out of `[vpn] hosts`, or put it in `direct_hosts`, to read it directly |
+| "Could not read the feed through the VPN." | The host is read through the [VPN](../../reference/configuration/core.md#vpn), and the VPN is down or the host did not answer through it. If the VPN stays down, the operator's `when_down` decides whether it is read directly. To always read it directly, put it in `direct_hosts`, or [take feeds off the VPN](../operate/send-web-reads-through-a-vpn.md#choose-what-uses-it). Istota tries again, less often each time |
+| "The feed's host has no IPv4 address, and the VPN carries IPv4 only." | Put the host in `direct_hosts` to read it directly |
 | An HTTP status such as 404 | The address is wrong or the feed is gone. **If you change the address of a feed, it counts as a new one:** when you save, the old posts are deleted, the starred ones too |
 
 "Refresh all now" has all feeds read within some minutes. No error and no posts has two usual reasons. The address may lead to a normal page and not to a feed. Or the site asked Istota to wait, which it does for up to six hours.

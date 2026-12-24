@@ -72,7 +72,7 @@ The questions, in order. Each has a flag, so that `--yes` can run without a term
 | What uses it: `browser`, `web_fetch`, `feeds`, or `all` or `none` | `--vpn-use` | with the VPN |
 | Websites to read through it, or `all` | `--vpn-host` | with the VPN |
 | Websites to read directly anyway | `--vpn-direct-host` | with `all` |
-| What those reads do if the VPN stays down: `direct`, the default, or `block`. Saved only; see [`when_down`](configuration/core.md#vpn) | `--vpn-when-down` | with the VPN |
+| What those reads do if the VPN stays down: `direct`, the default, or `block`. See [`when_down`](configuration/core.md#vpn) | `--vpn-when-down` | with the VPN |
 | Country it leaves from. With `windscribe`, the city | `--vpn-country`, `--vpn-city` | with a named provider |
 | Exact servers, instead of a country | `--vpn-relay` | no |
 | The WireGuard private key, and the preshared key if there is one | none | with the VPN |

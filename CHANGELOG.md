@@ -9,7 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Chosen websites can be read through a VPN.** Some websites refuse a server's address or visitors from another country, and Istota could read them from its own address only. You can now connect a WireGuard VPN, in setup or under Admin > Configuration, and choose the country and the websites: a list, or all of them with exceptions. You also choose what uses it, of the browser, page fetches and feeds, Tumblr and Are.na included. Mail, chat and models stay direct, and while the VPN is down its websites fail rather than being read from your own address. Admin > Connections shows whether it works and where it leaves from.
+- **Chosen websites can be read through a VPN.** Some websites refuse a server's address or visitors from another country, and Istota could read them from its own address only. You can now connect a WireGuard VPN, in setup or under Admin > Configuration, and choose the country and the websites: a list, or all of them with exceptions. You also choose what uses it, of the browser, page fetches and feeds, Tumblr and Are.na included. Mail, chat and models stay direct. Admin > Connections shows whether it works and where it leaves from.
+
+- **A VPN that stays down no longer stops web reads.** **Upgrade note:** an install that already uses the VPN changes with this update: once the VPN has been down for some minutes, its websites are read from the server's own address. To have those reads fail as before, set `when_down = "block"` under `[vpn]`. Istota checks the VPN every minute, restarts it when it is down, tells the admins when it gives up and when it is back, and keeps trying; `istota-stack vpn resume` tries at once.
 
 - **There is a guide for custom skills without code.** The docs sent anyone with their own skill in mind to a guide for writing a program, though a plugin can be instructions alone. The new guide makes one from three small files, and the Extend section of the docs now begins with a page that says which way fits what you want. The plugin guide also shows a command that calls a service.
 

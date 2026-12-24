@@ -1499,7 +1499,8 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # sites that refuse the server's own address or want a visitor from their
 # country, or what it reads from every site. The browser, WebFetch and RSS feeds
 # use it for these hosts and connect directly to every other; mail, chat and
-# models never use it. While it is down, reads of its sites fail. The
+# models never use it. When it goes down, reads of its sites fail until it is back
+# or, after a few minutes, suspended; when_down says what they do then. The
 # private key is a stack secret (istota_vpn_wireguard_private_key), never a value
 # in this file. A key that is in use elsewhere takes the tunnel from the other.
 # [vpn]
