@@ -4124,19 +4124,16 @@ def _iso_z(dt: datetime) -> str:
 def _gather_admin_stats() -> dict:
     """Aggregate read-only system stats for the admin dashboard.
 
-    Single payload — every section is best-effort: a failure in one
-    sub-aggregator is captured as an error string rather than failing the
-    whole request.
+    Every section is best-effort: a failure in one sub-aggregator is captured
+    as an error string rather than failing the whole request.
+
+    The dashboard draws nothing until this answers, so it reads local disk
+    only. What has to leave it, the snapshot tree on the mount and the plan
+    limits over the network, has an endpoint of its own below.
     """
     from istota import db
 
-    # Read the global once. `_reload_config` rebinds it wholesale on SIGHUP, and
-    # the subscription section below takes the deployment's own config: whether
-    # the poll is enabled at all, and which directory the shared cache file
-    # lives in. A payload built against two configs is the hazard the doctor
-    # route snapshots against for the same reason.
-    config = _config
-    db_path = config.db_path
+    db_path = _config.db_path
     now = datetime.now(timezone.utc)
 
     payload: dict = {
@@ -4168,32 +4165,46 @@ def _gather_admin_stats() -> dict:
         logger.exception("admin stats DB aggregation failed")
         payload["error"] = str(exc)
 
-    payload["modules"] = _admin_modules_section()
+    try:
+        with db.get_db_if_present(db_path) as conn:
+            payload["modules"] = _admin_modules_section(conn)
+    except sqlite3.Error:
+        logger.exception("admin module stats failed")
     payload["chat"] = _admin_chat_section()
     payload["models"] = _admin_models_section()
     payload["brain_status"] = _admin_brain_status_section()
-    # Best-effort like every other section, and with more reason than most: this
-    # one can make a network request. A failure is an error string in the
-    # payload, not a 500 on the whole dashboard. It is off the event loop only
-    # because the endpoint dispatches `_gather_admin_stats` through
-    # `asyncio.to_thread` — without that, a slow fetch would stall every other
-    # request in the process. Note what that does *not* buy: the thread comes
-    # from the loop's shared default executor, and `subscription_usage`'s
-    # timeout is urllib's per-socket-operation one rather than a deadline on the
-    # request, so a server dripping bytes holds a pool thread for longer than
-    # the configured seconds.
+    return payload
+
+
+def _gather_admin_subscription() -> dict:
+    """The plan limits, apart from the main payload because reading them can be
+    a network request.
+
+    Off the event loop only because the endpoint dispatches this through
+    `asyncio.to_thread`. The thread comes from the loop's shared default
+    executor, and `subscription_usage`'s timeout is urllib's
+    per-socket-operation one rather than a deadline on the request, so a server
+    dripping bytes holds a pool thread for longer than the configured seconds.
+    """
+    # Read the global once: `_reload_config` rebinds it wholesale on SIGHUP.
+    config = _config
     try:
         # Omitted entirely rather than sent as null when there is no card to
-        # draw — Claude Code is not in play here, or the reading could not be
-        # obtained. The frontend's `{#if stats.subscription}` is the only gate
-        # it needs, and an absent key cannot be mistaken for a failed one.
-        section = _admin_subscription_section(config, now)
-        if section is not None:
-            payload["subscription"] = section
-    except Exception as exc:  # noqa: BLE001 — never fail the stats payload
+        # draw: Claude Code is not in play here, or the reading could not be
+        # obtained. An absent key cannot be mistaken for a failed one.
+        section = _admin_subscription_section(config, datetime.now(timezone.utc))
+    except Exception as exc:  # noqa: BLE001 — a failed reading is an answer
         logger.exception("admin subscription section failed")
-        payload["subscription"] = {"error": str(exc)}
-    return payload
+        return {"subscription": {"error": str(exc)}}
+    return {} if section is None else {"subscription": section}
+
+
+def _gather_admin_backups() -> dict:
+    """How many dated snapshots there are, apart from the main payload because
+    the tree is on the mount, where a cold listing took seconds."""
+    from istota.maintenance import db_backup
+
+    return {"count": db_backup.snapshot_count(_config)}
 
 
 def _admin_chat_section() -> dict:
@@ -4602,11 +4613,9 @@ def _admin_storage_section(db_path: Path) -> dict:
                 mount_healthy = Path(_config.workspace_path).is_dir()
         except OSError:
             mount_healthy = False
-    backups_count, last_backup = _db_backup_summary(_config)
     return {
         "db_size_bytes": db_size,
-        "backups_count": backups_count,
-        "last_backup": last_backup,
+        "last_backup": _last_backup_iso(_config),
         # Whether a Nextcloud server is configured at all; the frontend hides
         # the row on an install with none.
         "nextcloud_configured": bool(_config and _config.nextcloud_enabled),
@@ -4626,22 +4635,20 @@ def _admin_storage_section(db_path: Path) -> dict:
     }
 
 
-def _db_backup_summary(config) -> tuple[int, str | None]:
-    """Dated snapshot count and last successful run (ISO Z), read through
-    ``maintenance.db_backup``'s own destination and last-run record."""
+def _last_backup_iso(config) -> str | None:
+    """The last successful backup run (ISO Z), from ``maintenance.db_backup``'s
+    own last-run record, which is on local disk."""
     if config is None:
-        return 0, None
+        return None
     from istota.maintenance import db_backup
 
-    count = db_backup.snapshot_count(config)
     last_run = db_backup.last_backup_time(config)
     if last_run <= 0:
-        return count, None
+        return None
     try:
-        iso = datetime.fromtimestamp(last_run, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return datetime.fromtimestamp(last_run, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     except (OverflowError, OSError, ValueError):
-        return count, None
-    return count, iso
+        return None
 
 
 # "Is a person doing something". Not ``executor._INTERACTIVE_SOURCE_TYPES`` or
@@ -5231,8 +5238,13 @@ def _admin_tasks_section(conn: sqlite3.Connection, now: datetime) -> dict:
     }
 
 
-def _admin_modules_section() -> dict:
-    """Per-module health snapshot. Each sub-aggregator is best-effort."""
+def _admin_modules_section(framework_conn: sqlite3.Connection | None = None) -> dict:
+    """Per-module health snapshot. Each sub-aggregator is best-effort.
+
+    ``framework_conn`` is threaded into every module-enabled check: each opens
+    the framework database otherwise, one parse of its whole schema per user
+    and module.
+    """
     modules: dict = {}
     if not _config:
         return modules
@@ -5240,30 +5252,30 @@ def _admin_modules_section() -> dict:
     # feeds + money keep bespoke aggregators: feeds carries richer
     # unreachable/resolve-error status semantics, money has no SQLite to count
     # (beancount files). The remaining SQLite-backed modules share one driver.
-    feeds = _admin_module_feeds()
+    feeds = _admin_module_feeds(framework_conn)
     if feeds is not None:
         modules["feeds"] = feeds
 
-    money = _admin_module_money()
+    money = _admin_module_money(framework_conn)
     if money is not None:
         modules["money"] = money
 
     for spec in _MODULE_DB_STATS:
-        stats = _aggregate_module_db(spec)
+        stats = _aggregate_module_db(spec, framework_conn)
         if stats is not None:
             modules[spec.name] = stats
 
     return modules
 
 
-def _admin_module_feeds() -> dict | None:
+def _admin_module_feeds(framework_conn: sqlite3.Connection | None = None) -> dict | None:
     # Count users with the feeds module enabled even if we can't resolve
     # their workspace (e.g. ``workspace_path`` unset on docker-compose
     # deploys). Returning ``None`` would silently hide a configured-but-
     # unreachable subsystem from admins.
     configured = sum(
         1 for uid in _config.users
-        if _config.is_module_enabled(uid, "feeds")
+        if _config.is_module_enabled(uid, "feeds", conn=framework_conn)
     )
     if not configured:
         return None
@@ -5283,7 +5295,9 @@ def _admin_module_feeds() -> dict | None:
 
     for user_id in _config.users:
         try:
-            ctx = resolve_for_user(user_id, _config)
+            ctx = resolve_for_user(
+                user_id, _config, conn=framework_conn, read_credentials=False,
+            )
         except UserNotFoundError:
             continue
         except Exception:
@@ -5332,10 +5346,10 @@ def _admin_module_feeds() -> dict | None:
     return out
 
 
-def _admin_module_money() -> dict | None:
+def _admin_module_money(framework_conn: sqlite3.Connection | None = None) -> dict | None:
     users_with = sum(
         1 for uid in _config.users
-        if _config.is_module_enabled(uid, "money")
+        if _config.is_module_enabled(uid, "money", conn=framework_conn)
     )
     if not users_with:
         return None
@@ -5405,7 +5419,9 @@ _MODULE_DB_STATS: tuple[_ModuleDbStats, ...] = (
 )
 
 
-def _aggregate_module_db(spec: _ModuleDbStats) -> dict | None:
+def _aggregate_module_db(
+    spec: _ModuleDbStats, framework_conn: sqlite3.Connection | None = None,
+) -> dict | None:
     """Shared driver for a per-user SQLite-backed module's admin snapshot.
 
     Returns ``None`` (module hidden) when no user has it enabled; otherwise a
@@ -5419,7 +5435,7 @@ def _aggregate_module_db(spec: _ModuleDbStats) -> dict | None:
         logger.exception("%s module loader import failed", spec.name)
         return None
 
-    users = list_users(_config)
+    users = list_users(_config, conn=framework_conn)
     if not users:
         return None
 
@@ -5431,7 +5447,7 @@ def _aggregate_module_db(spec: _ModuleDbStats) -> dict | None:
     latest: str | None = None
     for uid in users:
         try:
-            ctx = resolve_for_user(uid, _config)
+            ctx = resolve_for_user(uid, _config, conn=framework_conn)
             if not ctx.db_path.exists():
                 continue
             with connect(ctx.db_path) as conn:
@@ -5452,8 +5468,18 @@ def _aggregate_module_db(spec: _ModuleDbStats) -> dict | None:
 
 @api_router.get("/admin/stats")
 async def admin_stats(_: dict = Depends(_require_admin)):
-    """Single payload backing the admin dashboard. Read-only."""
+    """What the admin dashboard draws first. Read-only."""
     return await asyncio.to_thread(_gather_admin_stats)
+
+
+@api_router.get("/admin/stats/subscription")
+async def admin_stats_subscription(_: dict = Depends(_require_admin)):
+    return await asyncio.to_thread(_gather_admin_subscription)
+
+
+@api_router.get("/admin/stats/backups")
+async def admin_stats_backups(_: dict = Depends(_require_admin)):
+    return await asyncio.to_thread(_gather_admin_backups)
 
 
 # ---- Admin scheduled jobs ----

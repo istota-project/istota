@@ -103,6 +103,7 @@ import sys
 import tempfile
 import time
 import zlib
+from collections.abc import Iterator
 from datetime import date as _date
 from datetime import timedelta
 from pathlib import Path
@@ -1140,11 +1141,14 @@ def _sweep_stale_staging(parent: Path) -> None:
 
 
 def _good_db_relpaths(dated_dir: Path) -> set[str]:
-    """Relative paths (POSIX) of the non-suspect snapshots under a dated dir,
+    return set(_iter_good_db_relpaths(dated_dir))
+
+
+def _iter_good_db_relpaths(dated_dir: Path) -> Iterator[str]:
+    """Yield the relative paths (POSIX) of the non-suspect snapshots under a dated dir,
     ``<rel>.gz.age``, ``<rel>.gz`` and a plain ``<rel>`` all named ``rel``. No
     snapshot's name starts with a dot: those are upload staging files, and the
     ``._`` files a macOS tar adds beside each member."""
-    out: set[str] = set()
     for p in dated_dir.rglob("*"):
         if p.name.startswith("."):
             continue
@@ -1156,20 +1160,21 @@ def _good_db_relpaths(dated_dir: Path) -> set[str]:
         if not rel.endswith(".db"):
             continue
         if p.is_file():
-            out.add(rel)
-    return out
+            yield rel
 
 
 def snapshot_count(config) -> int:
     """How many dated dirs hold at least one good snapshot; 0 when there is no
     destination or it cannot be read. A run creates its dated dir before
     snapshotting, so a run where every DB failed leaves an empty one that must
-    not count. For the admin dashboard: never raises, never writes."""
+    not count. Stops at the first good snapshot in each dir, since every
+    directory below it is another listing on the mount. For the admin
+    dashboard: never raises, never writes."""
     root = backup_destination(config)
     if root is None:
         return 0
     try:
-        return sum(1 for d in _dated_dirs(root) if _good_db_relpaths(d))
+        return sum(1 for d in _dated_dirs(root) if any(_iter_good_db_relpaths(d)))
     except OSError:
         return 0
 

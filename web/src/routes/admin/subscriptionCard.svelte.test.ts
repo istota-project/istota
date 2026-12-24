@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
 import { render, cleanup, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
 
 import type { AdminStats, AdminSubscription } from '$lib/api';
 
@@ -38,7 +39,7 @@ await fillApiDouble(api, {
   avatarUrl: vi.fn(() => 'about:blank'),
 });
 
-import { getAdminStats } from '$lib/api';
+import { getAdminBackupCount, getAdminStats, getAdminSubscription } from '$lib/api';
 import type { User } from '$lib/api';
 import Page from './+page.svelte';
 import Harness from '$lib/currentUserHarness.test.svelte';
@@ -83,9 +84,9 @@ const usageTotals = () => ({
   context_rows: 0,
 });
 
-/** The smallest payload the page will render, with the section under test on
- *  it. Every other section is present and empty — the page reads them all. */
-function stats(subscription: AdminSubscription | undefined): AdminStats {
+/** The smallest payload the page will render. Every section is present and
+ *  empty, since the page reads them all. */
+function stats(): AdminStats {
   return {
     system: {
       version: '0.0.0-test',
@@ -99,7 +100,6 @@ function stats(subscription: AdminSubscription | undefined): AdminStats {
     scheduler: { jobs_total: 0, jobs_active: 0, jobs_paused: 0, jobs: [], last_errors: [] },
     modules: {},
     usage: { totals_24h: usageTotals(), totals_30d: usageTotals() },
-    subscription,
     tasks: {
       total: 0,
       last_24h: 0,
@@ -116,7 +116,6 @@ function stats(subscription: AdminSubscription | undefined): AdminStats {
     },
     storage: {
       db_size_bytes: 0,
-      backups_count: 0,
       last_backup: null,
       nextcloud_configured: false,
       nextcloud_mount_healthy: false,
@@ -159,7 +158,8 @@ const populated = (over: Partial<AdminSubscription> = {}): AdminSubscription => 
 
 /** Render the page with one subscription payload and wait for the card. */
 async function show(subscription: AdminSubscription) {
-  vi.mocked(getAdminStats).mockResolvedValue(stats(subscription));
+  vi.mocked(getAdminStats).mockResolvedValue(stats());
+  vi.mocked(getAdminSubscription).mockResolvedValue(subscription);
   const { container } = renderPage();
   await screen.findByText('Claude Code subscription');
   return container;
@@ -177,9 +177,13 @@ async function show(subscription: AdminSubscription) {
  * absence assertion is usually made vacuous.
  */
 async function showAbsent(subscription: AdminSubscription | undefined) {
-  vi.mocked(getAdminStats).mockResolvedValue(stats(subscription));
+  vi.mocked(getAdminStats).mockResolvedValue(stats());
+  vi.mocked(getAdminSubscription).mockResolvedValue(subscription);
   const { container } = renderPage();
   await screen.findByText('Auto-refreshes every 60s.');
+  // The reading lands on its own request, so an absence means nothing until it has.
+  await vi.mocked(getAdminSubscription).mock.results[0].value;
+  await tick();
   return container;
 }
 
@@ -234,6 +238,8 @@ const tileText = (el: HTMLElement, label: string): string => {
 
 beforeEach(() => {
   vi.mocked(getAdminStats).mockReset();
+  vi.mocked(getAdminSubscription).mockReset();
+  vi.mocked(getAdminBackupCount).mockReset().mockResolvedValue(3);
 });
 
 describe('the subscription card — populated', () => {
@@ -404,7 +410,7 @@ describe('the subscription card — absent', () => {
   it('draws no card for a section-level exception, and says nothing', async () => {
     // The only windowless payload the server can still emit: the stats
     // endpoint's outer catch writes `{error: str(exc)}` with no other key
-    // (`web_app.py`, `payload["subscription"] = {"error": str(exc)}`). The
+    // (`_gather_admin_subscription`). The
     // superseded test covered this shape too, asserting the card rendered the
     // reason and fell back to "unreported reason" where `str(exc)` was empty.
     // There is no note to fall back in now, so what is pinned instead is the
@@ -425,6 +431,39 @@ describe('the subscription card — absent', () => {
     const el = await showAbsent(populated({ windows: [], error: 'the endpoint named no window' }));
 
     expect(findCard(el)).toBeNull();
+  });
+});
+
+describe('the page before its slow reads', () => {
+  it('draws without the plan limits or the backup count, then fills both in', async () => {
+    let landLimits!: (reading: AdminSubscription) => void;
+    let landCount!: (count: number) => void;
+    vi.mocked(getAdminStats).mockResolvedValue(stats());
+    vi.mocked(getAdminSubscription).mockReturnValue(new Promise((r) => (landLimits = r)));
+    vi.mocked(getAdminBackupCount).mockReturnValue(new Promise((r) => (landCount = r)));
+    const { container } = renderPage();
+
+    await screen.findByText('Task activity');
+    expect(findCard(container)).toBeNull();
+    const backups = () =>
+      screen.getByText('Backups').nextElementSibling!.textContent!.replace(/\s+/g, ' ').trim();
+    expect(backups()).toMatch(/^— · last/);
+
+    landCount(14);
+    landLimits(populated());
+    await screen.findByText('Claude Code subscription');
+    expect(backups()).toMatch(/^14 · last/);
+  });
+
+  it('draws when both slow reads fail', async () => {
+    vi.mocked(getAdminStats).mockResolvedValue(stats());
+    vi.mocked(getAdminSubscription).mockRejectedValue(new Error('timed out'));
+    vi.mocked(getAdminBackupCount).mockRejectedValue(new Error('mount is down'));
+    const { container } = renderPage();
+
+    await screen.findByText('Task activity');
+    expect(findCard(container)).toBeNull();
+    expect(container.textContent).not.toContain('mount is down');
   });
 });
 

@@ -10,7 +10,13 @@ import type { AdminModelProvider, AdminStats, User } from '$lib/api';
 
 vi.mock('$lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('$lib/api')>();
-  return { ...actual, getAdminStats: vi.fn(), avatarUrl: vi.fn(() => 'about:blank') };
+  return {
+    ...actual,
+    getAdminStats: vi.fn(),
+    getAdminSubscription: vi.fn(async () => undefined),
+    getAdminBackupCount: vi.fn(async () => 0),
+    avatarUrl: vi.fn(() => 'about:blank'),
+  };
 });
 
 import { getAdminStats } from '$lib/api';
@@ -66,7 +72,6 @@ function stats(providers: AdminModelProvider[]): AdminStats {
     },
     storage: {
       db_size_bytes: 0,
-      backups_count: 0,
       last_backup: null,
       nextcloud_configured: false,
       nextcloud_mount_healthy: true,
