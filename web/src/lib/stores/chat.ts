@@ -339,6 +339,9 @@ export interface ChatSession {
   messages: Writable<ChatMessage[]>;
   status: Writable<ChatStatus>;
   activeTaskId: Writable<number | null>;
+  // Whether the open room or pane has been answered for: by the server, by its
+  // saved copy, or offline by there being neither. False while its load is out,
+  // when an empty `messages` says nothing about the room.
   loaded: Writable<boolean>;
   // Cross-room aggregate views: 'room' renders the active room's live
   // transcript; the other three render a read-only stream across all member
@@ -505,6 +508,9 @@ function createSession(): ChatSession {
   // by `sendTurn` the moment it has one. See `cancel`.
   let cancelRequested = false;
   const loaded = writable(false);
+  // Whether an `init` has got to its end. Not `loaded`, which a saved copy sets
+  // while `init` is still waiting on the network.
+  let initFinished = false;
   // Which pane the transcript renders: the active room, or a cross-room
   // aggregate view (All / Unread / Starred). Aggregate views are read-only
   // reading surfaces — no composer, no SSE; re-entering refreshes. The
@@ -1847,7 +1853,10 @@ function createSession(): ChatSession {
 
   // Halt the active stream and drop the queue without advancing — for room
   // switches and unmount. Remounting/reselecting resumes from history.
-  function stopActive() {
+  //
+  // `keepPaging` is for a caller that leaves the rows on screen: cleared, their
+  // paging state would say the conversation begins at the first of them.
+  function stopActive({ keepPaging = false } = {}) {
     // Every way out of an aggregate pane comes through here (selectView,
     // selectRoom, teardown), so this is where the pane's seen ids go out.
     leaveSeenPane();
@@ -1856,7 +1865,12 @@ function createSession(): ChatSession {
       activeStream = null;
     }
     streamQueue = [];
-    resetPaging();
+    if (keepPaging) {
+      olderPages.invalidate();
+      loadingOlder.set(false);
+    } else {
+      resetPaging();
+    }
     status.set('idle');
     activeTaskId.set(null);
     cancelRequested = false;
@@ -1876,6 +1890,13 @@ function createSession(): ChatSession {
     pendingSend = null;
   }
 
+  /** The last room is gone: nothing is selected and nothing will load. */
+  function showNoRoom() {
+    activeRoomId.set(null);
+    messages.set([]);
+    loaded.set(true);
+  }
+
   // Set a single room's unread badge locally (optimistic clears + merge).
   function setRoomUnread(id: number, n: number) {
     rooms.update((r) => r.map((x) => (x.id === id ? { ...x, unread_count: n } : x)));
@@ -1888,6 +1909,8 @@ function createSession(): ChatSession {
   function markActiveRead(roomId: number) {
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
     setRoomUnread(roomId, 0);
+    // A saved copy can lack the very messages this would mark read.
+    if (landedRoom !== roomId) return;
     markRoomRead(roomId)
       .then(() => {
         invalidateNavUnreadCounts();
@@ -2037,13 +2060,11 @@ function createSession(): ChatSession {
    * an archived or hidden one gave up its transcript in `forgetRoom` already.
    * Only the cache goes: queued and draft text stays, as it does there. The
    * server never answers with no rooms at all, so an empty list is not believed.
+   * A room added since the list was fetched is kept too.
    */
   function forgetUnlistedTranscripts(list: ChatRoom[]) {
     if (!Array.isArray(list) || !list.length) return;
-    void keepTranscripts(
-      cacheUserId(),
-      list.map((r) => r.token),
-    );
+    void keepTranscripts(cacheUserId(), [...new Set([...list, ...get(rooms)].map((r) => r.token))]);
   }
 
   async function refreshRooms(timeoutMs = 0) {
@@ -2706,10 +2727,7 @@ function createSession(): ChatSession {
       if (get(activeRoomId) === id) {
         const remaining = get(rooms);
         if (remaining[0]) void selectRoom(remaining[0].id);
-        else {
-          activeRoomId.set(null);
-          messages.set([]);
-        }
+        else showNoRoom();
       }
       return;
     }
@@ -2823,7 +2841,7 @@ function createSession(): ChatSession {
       let reloaded = true;
       if (!opts.metadataOnly) {
         if (v === 'room' && rid != null) {
-          stopActive();
+          stopActive({ keepPaging: true });
           reloaded = await loadHistory(rid, RECOVERY_FETCH_TIMEOUT_MS);
         } else if (v !== 'room') {
           await loadViewPage(v);
@@ -3131,7 +3149,7 @@ function createSession(): ChatSession {
     // same transcript this would rebuild, and two `messages.set` passes racing
     // each other is a scrambled room; the drain at the foot of `init` is what
     // covers a connection that returned during it.
-    if (!get(loaded)) return;
+    if (!initFinished) return;
     // Everything below runs after an await, and `teardown` cannot recall a
     // call already suspended in one — so the same check `init` makes is taken
     // here, without superseding the init it rides on. Without it a page left
@@ -3444,15 +3462,10 @@ function createSession(): ChatSession {
       load <= landedLoad || roomId !== get(activeRoomId) || get(view) !== 'room';
     // Another load of this room landed since: what is on screen is its answer.
     const overtaken = () => landedLoad !== landedBefore;
-    // Issued before the cache is read, so the cached paint happens *while* the
-    // request is in flight rather than after it. Online that makes the cache a
-    // first frame the fetch replaces; offline it is the only frame there is.
+    // The request and the cache read race, and the first to answer paints.
+    // Online the cache is a first frame the fetch replaces; offline it is the
+    // only frame there is.
     const fetching = getRoomMessages(roomId, { timeoutMs });
-    // The `await` that handles this rejection is several statements below, and
-    // a promise that rejects with nothing attached in the meantime is an
-    // unhandled rejection — which offline is the ordinary case, not the rare
-    // one.
-    fetching.catch(() => {});
     // A reload of the room already on screen (a stream recovery) still has its
     // client-only rows in `messages`; one reached via a room switch has them in
     // the holding map. Stashing first puts both cases in one place, so the
@@ -3466,33 +3479,42 @@ function createSession(): ChatSession {
     // room that has nothing in it, which is every path the user can see it on:
     // a room switch clears first, and `init()` clears another room's rows.
     const empty = !before.some((m) => !isClientOnly(m));
+    const wasLoaded = get(loaded);
     let painted = false;
+    // The server has answered, with a page or a refusal, so the saved copy has
+    // nothing left to say.
+    let answered = false;
 
-    if (roomToken && empty) {
+    const paintSaved = async () => {
+      if (!roomToken || !empty) return;
       const cached = await readTranscript(storageUserId, roomToken);
       // The read is an await, so the room may have changed under it.
-      if (cached && !tooLate() && !overtaken()) {
-        // Rows are read again at each paint: a send can have failed, or another
-        // load can have brought one back, since this load began.
-        stashStrandedSends();
-        paintRoomRows(cached.messages, get(messages), roomToken);
-        painted = true;
-        oldestCursor = cached.oldestCursor;
-        hasMore.set(false);
-        loadingOlder.set(false);
-        // Set here rather than only on the failure below, because it is true
-        // here: what is on screen is the cache. The window between this and
-        // the fetch resolving is a frame on a good connection and the whole
-        // request on a stalled one, and for its duration `hasMore: false`
-        // would otherwise let the page state that a cached tail is the start
-        // of the conversation.
-        offlineTranscript.set(true);
-      }
-    }
+      if (!cached || answered || tooLate() || overtaken()) return;
+      // Rows are read again at each paint: a send can have failed, or another
+      // load can have brought one back, since this load began.
+      stashStrandedSends();
+      paintRoomRows(cached.messages, get(messages), roomToken);
+      painted = true;
+      // No cursor: the stored one belongs to the page the rows were cut from,
+      // so paging from it would skip what the cut dropped.
+      oldestCursor = null;
+      hasMore.set(false);
+      loadingOlder.set(false);
+      // Set here rather than only on the failure below, because it is true
+      // here: what is on screen is the cache. The window between this and
+      // the fetch resolving is a frame on a good connection and the whole
+      // request on a stalled one, and for its duration `hasMore: false`
+      // would otherwise let the page state that a cached tail is the start
+      // of the conversation.
+      offlineTranscript.set(true);
+      loaded.set(true);
+    };
+    const saved = paintSaved();
 
     let hist: ChatHistory;
     try {
       hist = await fetching;
+      answered = true;
     } catch (e) {
       if (tooLate()) return false;
       // Only a gap is tolerated here, and the connectivity store is what says
@@ -3502,6 +3524,7 @@ function createSession(): ChatSession {
       // reporting a server error as "you are offline" would put the banner up
       // on a working connection and leave the user waiting for it to clear.
       if (get(online)) {
+        answered = true;
         // A server that answered with a failure is not an outage, so this is
         // the pre-cache behaviour: the caller's error path, over the
         // transcript that was there before. Undoing the cached paint is the
@@ -3513,6 +3536,7 @@ function createSession(): ChatSession {
           stashStrandedSends();
           messages.set(before);
           offlineTranscript.set(false);
+          loaded.set(wasLoaded);
         }
         throw e;
       }
@@ -3521,6 +3545,11 @@ function createSession(): ChatSession {
       // spinner that can never resolve is worse than an absent affordance.
       hasMore.set(false);
       loadingOlder.set(false);
+      // The saved copy is the only answer left. The read is bounded, and the
+      // room may be left or reloaded during it.
+      await saved;
+      if (tooLate()) return false;
+      loaded.set(true);
       // Nothing cached for this room, and nothing on screen either — but the
       // queued and failed rows are still this room's, and they are the ones
       // carrying the actions the user has offline. An empty room with its
@@ -3536,6 +3565,7 @@ function createSession(): ChatSession {
     if (tooLate()) return false;
     landedLoad = load;
     landedRoom = roomId;
+    loaded.set(true);
     offlineTranscript.set(false);
     stashStrandedSends();
     const cidByTask = paintRoomRows(hist.messages, get(messages), roomToken);
@@ -3621,9 +3651,11 @@ function createSession(): ChatSession {
       hasMore.set(!!hist.has_more);
       olderPages.invalidate();
       loadingOlder.set(false);
+      loaded.set(true);
       if (opts.entry && readsTopDown && next.length) scrollToCid(next[0].cid, 'start');
     } catch {
       if (get(view) !== v) return;
+      loaded.set(true);
       // The aggregate panes are deliberately not cached — they are a cross-room
       // query the client cannot reproduce from per-room tails — so offline they
       // are empty, and that is the answer rather than a failure. The banner
@@ -3650,6 +3682,7 @@ function createSession(): ChatSession {
     saveSetting('chat.view', v);
     activeRoomId.set(null);
     messages.set([]);
+    loaded.set(false);
     await loadViewPage(v, { entry: true });
   }
 
@@ -3833,11 +3866,15 @@ function createSession(): ChatSession {
   }
 
   /** Take the last mount's rows off the screen, unless they are the selection
-   * about to open. Offline nothing else would replace them (ISSUE-1445). */
+   * about to open. Offline nothing else would replace them (ISSUE-1445). With
+   * nothing left to show, the selection is loading until it is answered for. */
   function clearOtherRows(nextView: 'room' | ChatView, nextRoomId: number | null) {
-    if (get(view) === nextView && get(activeRoomId) === nextRoomId) return;
-    stashStrandedSends();
-    messages.set([]);
+    if (get(view) !== nextView || get(activeRoomId) !== nextRoomId) {
+      stashStrandedSends();
+      messages.set([]);
+      resetPaging();
+    }
+    if (!get(messages).length) loaded.set(false);
   }
 
   async function init() {
@@ -3898,7 +3935,7 @@ function createSession(): ChatSession {
       // Before the cached reads below, so a wrong guess is corrected while
       // nothing has been painted from it *this* time round — what it drops is
       // what an earlier offline load left in memory.
-      if (live) settleSeededUser(live);
+      if (live && settleSeededUser(live)) loaded.set(false);
       // The cached config stands in for a fetch that did not answer, which is
       // only reachable on a remount: the id it is keyed by comes from a config
       // read, so a session that has never had one has nothing to look this up
@@ -3949,30 +3986,32 @@ function createSession(): ChatSession {
       // instead of leaving the transcript with no branch to take.
       externalTurnDisplay.set(normalizeExternalTurnDisplay(cfg?.external_turn_display));
       readOnView.set(cfg?.chat_read_on_view === true);
-      // Same shape as the transcript below: ask, paint whatever is stored
-      // while the answer is on its way, then reconcile. The room list is what
+      // Same race as the transcript below: ask, paint whatever is stored if it
+      // comes first, then reconcile. The room list is what
       // the sidebar renders *and* what the transcript cache is read through —
       // a cached tail is keyed by token, and the token comes from here — so
       // with no room list there is no offline anything.
       const fetchingRooms = getChatRooms();
-      fetchingRooms.catch(() => {});
-      const cachedRooms = await readRooms(storageUserId);
-      if (superseded()) return;
-      if (cachedRooms?.length) rooms.set(sortRoomsByActivity(cachedRooms));
+      let listed = false;
+      const paintSavedRooms = async () => {
+        const cached = await readRooms(storageUserId);
+        if (listed || superseded() || !cached?.length) return false;
+        rooms.set(sortRoomsByActivity(cached));
+        return true;
+      };
+      const savedRooms = paintSavedRooms();
       let list: ChatRoom[];
       try {
         list = (await fetchingRooms).rooms;
+        listed = true;
         void writeRooms(cacheUserId(), list);
-        // Only when the server has just said who this is: the list is the
-        // session's, and a remembered id may be somebody else's cache.
-        if (live) forgetUnlistedTranscripts(list);
       } catch (e) {
         // Offline with a cached list, the rest of `init` is worth running: the
         // queue restores, the last room paints from its own cache, and the
         // stream machinery starts and reconnects on its own when the
         // connection comes back. Anything else is a real failure and still
         // reaches the notice below.
-        if (get(online) || !cachedRooms?.length) throw e;
+        if (get(online) || !(await savedRooms)) throw e;
         list = get(rooms);
       }
       if (superseded()) return;
@@ -4028,7 +4067,8 @@ function createSession(): ChatSession {
         clearOtherRows('room', target?.id ?? null);
         view.set('room');
         activeRoomId.set(target?.id ?? null);
-        if (target) {
+        if (!target) loaded.set(true);
+        else {
           setRoomUnread(target.id, 0);
           await loadHistory(target.id);
           if (superseded()) return;
@@ -4042,7 +4082,11 @@ function createSession(): ChatSession {
           }
         }
       }
-      loaded.set(true);
+      initFinished = true;
+      // Only when the server has just said who this is: the list is the
+      // session's, and a remembered id may be somebody else's cache. After the
+      // first paint for the reason below.
+      if (live && listed) forgetUnlistedTranscripts(list);
       // Collect what has aged out, after the first paint rather than before
       // it. An expired entry costs storage and not correctness — every read
       // refuses one anyway — so this is work nobody is waiting on, and it
@@ -4115,6 +4159,8 @@ function createSession(): ChatSession {
     saveSetting('chat.activeRoomId', id);
     setRoomUnread(id, 0); // optimistic — chip vanishes immediately on click
     messages.set([]);
+    loaded.set(false);
+    landedRoom = null; // an answer from an earlier visit is not this one's
     await loadHistory(id);
     if (get(activeRoomId) !== id || landedRoom !== id) return;
     markRoomRead(id)
@@ -4303,10 +4349,7 @@ function createSession(): ChatSession {
     if (get(activeRoomId) === id) {
       const remaining = get(rooms);
       if (remaining[0]) await selectRoom(remaining[0].id);
-      else {
-        activeRoomId.set(null);
-        messages.set([]);
-      }
+      else showNoRoom();
     }
   }
 
@@ -4337,10 +4380,7 @@ function createSession(): ChatSession {
     if (get(activeRoomId) === id) {
       const remaining = get(rooms);
       if (remaining[0]) await selectRoom(remaining[0].id);
-      else {
-        activeRoomId.set(null);
-        messages.set([]);
-      }
+      else showNoRoom();
     }
   }
 
@@ -6171,7 +6211,7 @@ function createSession(): ChatSession {
     // are worth keeping, and leaving the timers armed would fire them into a
     // torn-down session.
     flushCachedRooms();
-    stopActive();
+    stopActive({ keepPaging: true });
     stopRoomStream();
     stopRoomsRefresh();
     // Drop the cached command/alias catalogue so a fresh session refetches it.

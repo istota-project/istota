@@ -311,6 +311,45 @@ describe('chat selection history', () => {
   });
 });
 
+describe('a room that is still loading', () => {
+  const stores = getChatSession() as unknown as Record<string, Writable<boolean>>;
+  const message = { cid: 1, role: 'user', text: 'hello', segments: [], streaming: false };
+
+  afterEach(() => {
+    stores.loaded.set(true);
+    stores.offlineTranscript.set(false);
+    stores.hasMore.set(false);
+  });
+
+  it('shows the placeholder, and the empty prompt only once it is answered for', async () => {
+    stores.loaded.set(false);
+    renderPage();
+    await waitFor(() => expect(currentUrl()).toContain('room=room-a'));
+    expect(screen.getByText('Loading messages…')).toBeInTheDocument();
+    expect(screen.queryByText(/Ask anything in/)).toBeNull();
+    stores.loaded.set(true);
+    await waitFor(() => expect(screen.getByText(/Ask anything in/)).toBeInTheDocument());
+    expect(screen.queryByText('Loading messages…')).toBeNull();
+  });
+
+  it('shows rows as they come, and the beginning only when the server said so', async () => {
+    stores.loaded.set(false);
+    session.messages.set([message as unknown as ChatMessage]);
+    renderPage();
+    // A message sent into a room whose load is still out.
+    await waitFor(() => expect(screen.getByText('hello')).toBeInTheDocument());
+    expect(screen.queryByText('Beginning of conversation')).toBeNull();
+    // The saved copy.
+    stores.offlineTranscript.set(true);
+    stores.loaded.set(true);
+    await waitFor(() => expect(screen.getByText('hello')).toBeInTheDocument());
+    expect(screen.queryByText('Beginning of conversation')).toBeNull();
+    // The server's page, with nothing older.
+    stores.offlineTranscript.set(false);
+    await waitFor(() => expect(screen.getByText('Beginning of conversation')).toBeInTheDocument());
+  });
+});
+
 describe('chat jump history', () => {
   it('pushes citations as message jumps and replays them on Forward', async () => {
     session.messages.set([

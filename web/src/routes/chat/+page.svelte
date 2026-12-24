@@ -1777,7 +1777,9 @@
         onpointerup={onListPointerUp}
         onpointercancel={() => (tapStart = null)}
       >
-        {#if !$loaded}
+        <!-- Rows show whenever there are any. Without them, the pane is loading
+             until the room is answered for, and only then empty. -->
+        {#if $messages.length === 0 && !$loaded}
           <div class="chat-placeholder"><LoadingOctopus label="Loading messages…" /></div>
         {:else if $messages.length === 0}
           <div class="chat-placeholder">
@@ -1823,7 +1825,7 @@
           <div class="transcript" bind:this={transcriptEl}>
             {#if $loadingOlder}
               <div class="older-status" role="status">Loading older messages…</div>
-            {:else if !$hasMore && !$offlineTranscript}
+            {:else if $loaded && !$hasMore && !$offlineTranscript}
               <div class="older-status begin">Beginning of conversation</div>
             {/if}
             {#each $messages as message, i (message.cid)}
@@ -1901,10 +1903,10 @@
              exactly the composer's worth of space. Without it the empty
              scroller has no scroll range and `height: 100%` centres in the
              scrollport. -->
-        {#if $loaded && $messages.length > 0}
+        {#if $messages.length > 0}
           <div class="composer-reserve" aria-hidden="true"></div>
         {/if}
-        {#if !inViewMode && $loaded && $messages.length > 0}
+        {#if !inViewMode && $messages.length > 0}
           <!-- Fade layer, sized to the composer band it sits behind: content
                scrolling into that band dissolves into the pane fill instead of
                running under the pill at full strength. It is a child of the
