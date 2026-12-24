@@ -41,7 +41,7 @@ Endpoint = 192.0.2.10:51820
    | `countries` | The country to leave from, by its English name, such as `Poland` |
 
 3. At the end of the section, set the WireGuard private key to the `PrivateKey` value. Do not take `PublicKey`, which looks the same.
-4. If the file has a `PresharedKey` line, set the WireGuard preshared key to its value.
+4. If the file has a `PresharedKey` line, set the WireGuard preshared key to its value. If it has none and a preshared key is set from an earlier provider, clear it, or the VPN does not connect.
 5. [Review and apply](change-configuration-from-the-web.md). The stack restarts, which takes about half a minute and closes open browser sessions.
 
 **If your provider is not in [the list](../../reference/configuration/core.md#vpn)**, or the server is your own, set `provider` to `custom`, `endpoint` to the file's `Endpoint` and `public_key` to its `PublicKey`, and leave `countries` empty. The endpoint has to be an IP address.

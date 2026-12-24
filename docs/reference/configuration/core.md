@@ -227,13 +227,13 @@ address = "10.64.0.2/32"
 | `cities` | `[]` | Cities it may leave from. With `countries` set, a server must match both |
 | `relays` | `[]` | Exact servers of the provider, such as `"pl-waw-wg-101"`. `countries` and `cities` are then ignored |
 | `address` | `""` | The IPv4 address on the `Address` line of the provider's WireGuard configuration. Leave out the IPv6 address beside it |
-| `endpoint` | `""` | For `custom` only: the server, as an IPv4 address and port, such as `"192.0.2.10:51820"`. A host name is not accepted |
+| `endpoint` | `""` | For `custom` only: the server, as an IPv4 address and port, such as `"192.0.2.10:51820"`. A host name is not accepted, and a server on a private address cannot be reached |
 | `public_key` | `""` | For `custom` only: the server's public key |
 
 - With several servers to choose from, one is picked at random each time the VPN starts. With `countries`, `cities` and `relays` all empty, it can be in any country. [`istota-stack vpn rotate`](../cli/istota-stack.md#the-vpn-for-web-reads) picks again.
 - With `custom` the exit is that one server, and `countries`, `cities` and `relays` are ignored.
 - An invalid entry in a list is dropped with a warning, and `istota apply` and Admin > Configuration refuse the change. If nothing valid is left in `countries`, `cities` or `relays`, the VPN does not start, because an empty list would mean any country.
-- The private key is not a setting. It is the [credential file](../stack.md#credential-files) `istota_vpn_wireguard_private_key`. A provider's preshared key goes in `istota_vpn_wireguard_preshared_key`, and `airvpn` needs one.
+- The private key is not a setting. It is the [credential file](../stack.md#credential-files) `istota_vpn_wireguard_private_key`. A provider's preshared key goes in `istota_vpn_wireguard_preshared_key`, and `airvpn` needs one. Another provider needs a new private key, and the old preshared key emptied, since one left behind stops the new tunnel.
 - An enabled VPN that cannot start stops nothing else. `istota-stack up` prints the reason and starts the rest.
 - All sites leave from the same country. There is one VPN connection.
 - Admin > Connections shows these settings and the result of the last check: whether the VPN works, and the address, city and country it leaves from. The daemon checks it every hour, for the first time a few minutes after a restart. "Check now" on the card checks it at once.
