@@ -474,8 +474,8 @@ class TestSubscriptionSection:
     ):
         """Disabled, no credential and a dead fetch with no cache behind it.
 
-        All three return `None`, so `_gather_admin_stats` omits the key and the
-        card is absent. This used to emit `available: false` with the reason, so
+        All three return `None`, so `_gather_admin_subscription` omits the key and
+        the card is absent. This used to emit `available: false` with the reason, so
         an operator who expected the reading learned why it was missing — right
         while a missing reading meant something was wrong. It is not right on the
         deployment shapes that run: the endpoint does not serve the long-lived

@@ -1491,6 +1491,16 @@ class TestCompressedSnapshots:
         snapshots.compress_tree(_root(tmp_path) / "2026-07-11")
         assert db_backup.snapshot_count(cfg) == 2
 
+    def test_a_count_that_cannot_be_read_is_none_and_not_zero(self, tmp_path, monkeypatch):
+        cfg, _path = self._seeded(tmp_path)
+        db_backup.backup_databases(cfg, today="2026-07-11")
+
+        def _dead(_root):
+            raise OSError("Transport endpoint is not connected")
+
+        monkeypatch.setattr(db_backup, "_dated_dirs", _dead)
+        assert db_backup.snapshot_count(cfg) is None
+
     def test_a_killed_dry_runs_copy_is_swept_from_staging(self, tmp_path):
         cfg, _path = self._seeded(tmp_path)
         staging = cfg.db_path.parent / ".backup-staging"

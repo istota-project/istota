@@ -1,6 +1,7 @@
 """Tests for istota.webui.app — authenticated web interface."""
 
 import json
+import os
 import re
 import sqlite3
 from pathlib import Path
@@ -1688,9 +1689,35 @@ class TestAdminStats:
             resp = await client.get("/istota/api/admin/stats/backups", cookies=cookies)
             assert resp.json() == {"count": 0}
 
-    async def test_admin_stats_waits_on_nothing_slow(self, tmp_path, monkeypatch):
-        """The first payload reads neither the backup tree, which is on the
-        mount, nor the plan limits, which are a network request, and opens the
+    async def test_admin_stats_backups_with_the_mount_gone_is_no_answer(self, tmp_path):
+        """A lost mount leaves an empty mountpoint behind, which would count as
+        zero and put "0 backups" over the page's last good figure."""
+        config = self._config_with_admin(tmp_path)
+        config.workspace_mount_path = config.workspace_path
+        config.workspace_path.mkdir(parents=True, exist_ok=True)
+        app = _patch_app(config)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="https://example.com") as client:
+            cookies = await self._login(client, "alice")
+            resp = await client.get("/istota/api/admin/stats/backups", cookies=cookies)
+            assert resp.status_code == 503
+
+    def test_admin_stats_says_when_the_module_figures_failed(self, tmp_path):
+        import istota.webui.app as mod
+
+        config = self._config_with_admin(tmp_path)
+        _patch_app(config)
+        with patch.object(
+            mod, "_admin_modules_section",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            payload = mod._gather_admin_stats()
+        assert payload["modules"] == {}
+        assert payload["error"] == "database is locked"
+
+    def test_admin_stats_waits_on_nothing_slow(self, tmp_path, monkeypatch):
+        """The first payload looks at nothing below the workspace mount, makes
+        no request for the plan limits, decrypts nothing, and opens the
         framework database a fixed number of times however many users there are.
         """
         from istota.credentials import store
@@ -1723,8 +1750,23 @@ class TestAdminStats:
                 opened.append(str(target))
             return real_connect(target, *args, **kwargs)
 
+        config.workspace_mount_path = config.workspace_path
+        below_mount = f"{config.workspace_path}{os.sep}"
+        touched: list[str] = []
+
+        def _watch(name):
+            real = getattr(os, name)
+
+            def _call(path=".", *args, **kwargs):
+                if str(path).startswith(below_mount):
+                    touched.append(f"{name} {path}")
+                return real(path, *args, **kwargs)
+            monkeypatch.setattr(os, name, _call)
+
         import istota.webui.app as mod
         _patch_app(config)
+        for name in ("stat", "lstat", "open", "listdir", "scandir"):
+            _watch(name)
         with patch.object(sqlite3, "connect", _spy):
             payload = mod._gather_admin_stats()
 
@@ -1733,6 +1775,7 @@ class TestAdminStats:
         assert payload["modules"]["feeds"]["users_resolved"] == len(config.users) - 1
         assert payload["modules"]["health"]["users_configured"] == len(config.users)
         assert called == []
+        assert touched == []
         assert len(opened) <= 3
 
     @pytest.mark.parametrize("path", ["backups", "subscription"])

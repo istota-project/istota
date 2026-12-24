@@ -4127,9 +4127,9 @@ def _gather_admin_stats() -> dict:
     Every section is best-effort: a failure in one sub-aggregator is captured
     as an error string rather than failing the whole request.
 
-    The dashboard draws nothing until this answers, so it reads local disk
-    only. What has to leave it, the snapshot tree on the mount and the plan
-    limits over the network, has an endpoint of its own below.
+    The dashboard draws nothing until this answers, so it reads nothing below
+    the workspace mount and makes no request. The snapshot tree on the mount
+    and the plan limits have endpoints of their own below.
     """
     from istota import db
 
@@ -4168,8 +4168,9 @@ def _gather_admin_stats() -> dict:
     try:
         with db.get_db_if_present(db_path) as conn:
             payload["modules"] = _admin_modules_section(conn)
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
         logger.exception("admin module stats failed")
+        payload.setdefault("error", str(exc))
     payload["chat"] = _admin_chat_section()
     payload["models"] = _admin_models_section()
     payload["brain_status"] = _admin_brain_status_section()
@@ -4201,10 +4202,14 @@ def _gather_admin_subscription() -> dict:
 
 def _gather_admin_backups() -> dict:
     """How many dated snapshots there are, apart from the main payload because
-    the tree is on the mount, where a cold listing took seconds."""
+    the tree is on the mount, where a cold listing took seconds. A count that
+    cannot be read is a 503, so the page keeps the figure it has."""
     from istota.maintenance import db_backup
 
-    return {"count": db_backup.snapshot_count(_config)}
+    count = db_backup.snapshot_count(_config)
+    if count is None:
+        raise HTTPException(status_code=503, detail="The backup folder cannot be read now.")
+    return {"count": count}
 
 
 def _admin_chat_section() -> dict:
@@ -5243,7 +5248,9 @@ def _admin_modules_section(framework_conn: sqlite3.Connection | None = None) -> 
 
     ``framework_conn`` is threaded into every module-enabled check: each opens
     the framework database otherwise, one parse of its whole schema per user
-    and module.
+    and module. The figures take each database path from
+    ``Config.module_db_path`` rather than a module's ``resolve_for_user``, which
+    walks the user's folder on the mount and, for feeds, decrypts a credential.
     """
     modules: dict = {}
     if not _config:
@@ -5273,10 +5280,11 @@ def _admin_module_feeds(framework_conn: sqlite3.Connection | None = None) -> dic
     # their workspace (e.g. ``workspace_path`` unset on docker-compose
     # deploys). Returning ``None`` would silently hide a configured-but-
     # unreachable subsystem from admins.
-    configured = sum(
-        1 for uid in _config.users
+    enabled = [
+        uid for uid in _config.users
         if _config.is_module_enabled(uid, "feeds", conn=framework_conn)
-    )
+    ]
+    configured = len(enabled)
     if not configured:
         return None
 
@@ -5286,21 +5294,17 @@ def _admin_module_feeds(framework_conn: sqlite3.Connection | None = None) -> dic
     users_resolved = 0
     resolve_errors = 0
     try:
-        _, resolve_for_user, connect, UserNotFoundError = _module_loader("feeds")
+        _, _, connect, _ = _module_loader("feeds")
     except Exception:  # pragma: no cover
         return {
             "users_configured": configured,
             "status": "unreachable",
         }
 
-    for user_id in _config.users:
+    for user_id in enabled if _config.workspace_path else []:
         try:
-            ctx = resolve_for_user(
-                user_id, _config, conn=framework_conn, read_credentials=False,
-            )
-        except UserNotFoundError:
-            continue
-        except Exception:
+            db_path = _config.module_db_path(user_id, "feeds")
+        except ValueError:
             logger.exception("feeds resolve failed for %s", user_id)
             resolve_errors += 1
             continue
@@ -5308,10 +5312,10 @@ def _admin_module_feeds(framework_conn: sqlite3.Connection | None = None) -> dic
         # Opening creates the file, so without this a read-only dashboard load
         # mints an empty DB for a user who has never polled a feed. The sibling
         # driver `_aggregate_module_db` skips the same case.
-        if not ctx.db_path.exists():
+        if not db_path.exists():
             continue
         try:
-            with connect(ctx.db_path) as conn:
+            with connect(db_path) as conn:
                 feeds_total += conn.execute("SELECT COUNT(*) AS n FROM feeds").fetchone()["n"]
                 entries_total += conn.execute("SELECT COUNT(*) AS n FROM feed_entries").fetchone()["n"]
                 entries_unread += conn.execute(
@@ -5363,12 +5367,11 @@ class _ModuleDbStats:
     Only three things vary between modules: the ``COUNT(*)`` queries, the
     timestamp queries feeding a single "last activity" field, and the module
     handle. The driver (`_aggregate_module_db`) supplies the shared loop:
-    enumerate enabled users, resolve + connect each user's DB, sum the counts,
-    take the max timestamp, and skip a broken DB without blanking the row.
+    enumerate enabled users, connect to each user's DB, sum the counts, take
+    the max timestamp, and skip a broken DB without blanking the row.
 
-    The module must expose the standard loader protocol — ``list_users`` /
-    ``resolve_for_user`` / a ``connect`` context manager / ``UserNotFoundError``
-    and a context object with ``.db_path`` (see `_module_loader`).
+    The module must expose ``list_users`` and a ``connect`` context manager
+    through `_module_loader`.
 
     - ``counts``: ``(output_field, "SELECT COUNT(*) AS n FROM …")`` pairs.
     - ``timestamp_field`` / ``timestamp_queries``: the queries (each aliasing
@@ -5426,11 +5429,11 @@ def _aggregate_module_db(
 
     Returns ``None`` (module hidden) when no user has it enabled; otherwise a
     dict of ``users_configured`` + the spec's counts + its single timestamp
-    field. Per-user try/except so one broken DB doesn't blank the row; an
-    unresolvable user (e.g. no mount) is skipped quietly.
+    field. Per-user try/except so one broken DB doesn't blank the row; with no
+    workspace configured no database is read.
     """
     try:
-        list_users, resolve_for_user, connect, not_found = _module_loader(spec.name)
+        list_users, _, connect, _ = _module_loader(spec.name)
     except Exception:  # pragma: no cover - module import failure
         logger.exception("%s module loader import failed", spec.name)
         return None
@@ -5445,12 +5448,12 @@ def _aggregate_module_db(
     out[spec.timestamp_field] = None
 
     latest: str | None = None
-    for uid in users:
+    for uid in users if _config.workspace_path else []:
         try:
-            ctx = resolve_for_user(uid, _config, conn=framework_conn)
-            if not ctx.db_path.exists():
+            db_path = _config.module_db_path(uid, spec.name)
+            if not db_path.exists():
                 continue
-            with connect(ctx.db_path) as conn:
+            with connect(db_path) as conn:
                 for field, sql in spec.counts:
                     out[field] += conn.execute(sql).fetchone()["n"]
                 for query in spec.timestamp_queries:
@@ -5458,8 +5461,6 @@ def _aggregate_module_db(
                     ts = row["ts"] if row else None
                     if ts and (latest is None or ts > latest):
                         latest = ts
-        except not_found:
-            continue
         except Exception:
             logger.exception("%s module stats failed for user=%s", spec.name, uid)
     out[spec.timestamp_field] = _iso_utc(latest)

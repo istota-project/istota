@@ -68,7 +68,6 @@ def resolve_for_user(
     istota_config,
     *,
     conn: sqlite3.Connection | None = None,
-    read_credentials: bool = True,
 ) -> FeedsContext:
     """Build a feeds context for ``user_id``.
 
@@ -76,20 +75,16 @@ def resolve_for_user(
     root is always ``{nextcloud_mount}/{get_user_bot_path(...)}``.
 
     Pass ``conn`` to reuse an existing framework-DB connection for the
-    module-enabled check (hot scheduler loops). ``read_credentials=False``
-    leaves the Tumblr key empty, for a caller that only reads the database:
-    decrypting it derives the master key again for every user.
+    module-enabled check (hot scheduler loops).
     """
     workspace = module_loader.resolve_module_workspace(
         istota_config, user_id,
         module=MODULE, conn=conn, error=UserNotFoundError,
     )
 
-    tumblr_api_key = ""
-    if read_credentials:
-        tumblr_api_key = _read_credential(
-            istota_config, user_id, MODULE, "tumblr_api_key", "TUMBLR_API_KEY",
-        )
+    tumblr_api_key = _read_credential(
+        istota_config, user_id, MODULE, "tumblr_api_key", "TUMBLR_API_KEY",
+    )
 
     return synthesize_feeds_context(
         user_id,
