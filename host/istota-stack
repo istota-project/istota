@@ -1857,10 +1857,10 @@ vpn_suspend() {
         "servers=$(vpn_servers_tried "$id" "$(vpn_field "$outage" since)")" || exit 1
     outage="$(vpn_state read)"
     tried="$(vpn_field "$outage" tried)"
-    [ "$tried" -lt 20 ] || tried="at least 20"
+    case "$tried" in 1) tried="1 server" ;; 20) tried="at least 20 servers" ;; *) tried="${tried} servers" ;; esac
     reads="Reads of its sites are refused until it is back."
     [ "$(vpn_field "$outage" direct)" != 1 ] || reads="Its sites are read directly, from this server's own address, until it is back."
-    log "WARNING: the VPN is suspended: $(vpn_field "$outage" reason) (${tried} servers tried). ${reads} \`istota-stack vpn status\` says when it is tried again."
+    log "WARNING: the VPN is suspended: $(vpn_field "$outage" reason) (${tried} tried). ${reads} \`istota-stack vpn status\` says when it is tried again."
     [ -z "$id" ] || docker stop "$id" >/dev/null 2>&1 \
         || log "WARNING: the VPN's container did not stop, and goes on trying to connect."
 }

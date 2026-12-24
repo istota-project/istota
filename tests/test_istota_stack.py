@@ -4263,6 +4263,12 @@ class TestTheVpnWatch:
         assert watched.acts() == []
         assert watched.state() == state
 
+    @pytest.mark.parametrize("count,said", [(0, "0 servers"), (1, "1 server"), (30, "at least 20 servers")])
+    def test_the_warning_counts_the_servers(self, watched, count, said):
+        watched.logs("".join(f"2026-12-24T09:00:00Z INFO [wireguard] Connecting to 192.0.2.{n}:51820\n"
+                             for n in range(1, count + 1)))
+        assert f"({said} tried)" in watched.watch(4)
+
     def test_the_logs_are_read_from_the_first_miss_on(self, watched):
         watched.watch()
         since = watched.state()["since"]
