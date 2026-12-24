@@ -6274,7 +6274,7 @@ function mockVpnCheck() {
     case 'failed':
       return mockCheck(
         'fail',
-        "the VPN's proxy takes no connection, so reads of its sites fail",
+        'the VPN is not running or does not answer, so reads of its sites fail',
         "Run `istota-stack vpn status` on the VM: it says whether the VPN's container runs and " +
           'what it last logged. A container that keeps restarting usually has a country, city or ' +
           'relay in [vpn] that the provider does not list.',

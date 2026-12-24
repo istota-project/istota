@@ -37,8 +37,8 @@ _MAX_TEXT = 80
 _RELAY = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
 
 REASONS = {
-    "unreachable": "the VPN's proxy takes no connection",
-    "no_tunnel": f"the VPN's proxy opened no connection to {EXIT_HOST}",
+    "unreachable": "the VPN is not running or does not answer",
+    "no_tunnel": f"the VPN did not connect to {EXIT_HOST}",
     "no_answer": f"{EXIT_HOST} gave no usable answer",
     "not_asked": f"{EXIT_HOST} has no public IPv4 address to ask",
 }

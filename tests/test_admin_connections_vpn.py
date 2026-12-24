@@ -214,7 +214,7 @@ async def test_the_last_check_is_attached_and_redacted(config, index):
 
 
 async def test_a_failed_check_leaves_the_settings_configured(config, index):
-    _record(config, [_row("fail", "the VPN's proxy takes no connection")])
+    _record(config, [_row("fail", "the VPN is not running or does not answer")])
     entry = vpn_entry(await index())
     assert (entry["status"], entry["check"]["status"]) == ("configured", "fail")
 

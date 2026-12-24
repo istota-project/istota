@@ -1917,12 +1917,12 @@ def check_vpn(config: "Config", probe: bool) -> CheckResult:
         )
     if through.reason == "not_asked":
         return CheckResult(
-            name, WARN, f"the VPN's proxy runs, and its exit is not known: {vpn_exit.REASONS[through.reason]}",
+            name, WARN, f"the VPN runs, and its exit is not known: {vpn_exit.REASONS[through.reason]}",
             remedy="Check that this server can resolve names, then run the check again.",
         )
     if through.reason == "no_answer":
         return CheckResult(
-            name, WARN, "the VPN's proxy opened a connection, and its exit is not known: "
+            name, WARN, "the VPN opened a connection, and its exit is not known: "
             f"{vpn_exit.REASONS[through.reason]}",
             remedy="That service may be down. Run the check again later; if it stays, "
                    "`istota-stack vpn status` on the VM shows the VPN's own state.",
