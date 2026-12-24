@@ -624,6 +624,9 @@ class TestConfiguration:
         monkeypatch.setenv("VPN_HOSTS", "listed.example,example.org")
         assert proxy_module.vpn_route() == proxy_module.VpnRoute(("listed.example", "example.org"))
         assert proxy_module.vpn_route().proxy == ("vpn", 8888)
+        monkeypatch.setenv("VPN_HOSTS", "*,!bank.example")
+        assert proxy_module.vpn_route().applies("example.com", True) is True
+        assert proxy_module.vpn_route().applies("www.bank.example", True) is False
         monkeypatch.setenv("VPN_HOSTS", "")
         assert proxy_module.vpn_route().hosts == ()
 

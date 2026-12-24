@@ -207,7 +207,7 @@ An internal site for Chrome is a `browser` grant in [`[private_hosts]`](#private
 
 ## `[vpn]`
 
-A WireGuard VPN for reading web pages. The browser, WebFetch and RSS feeds reach the hosts listed here through it, and every other host directly. Mail, chat, models and all other services never use it. While the VPN is down or cannot start, a read of a listed host fails and does not go out directly instead.
+A WireGuard VPN for reading web pages. The browser, WebFetch and RSS feeds reach the hosts listed here, or every host with `all_sites`, through it, and every other host directly. Mail, chat, models and all other services never use it. While the VPN is down or cannot start, a read of a host that uses it fails and does not go out directly instead.
 
 ```toml
 [vpn]
@@ -223,6 +223,8 @@ address = "10.64.0.2/32"
 | `enabled` | `false` | Use the VPN. Only `true` without quotes turns it on. The other settings are kept while it is off |
 | `provider` | `""` | `"airvpn"`, `"fastestvpn"`, `"ivpn"`, `"mullvad"`, `"nordvpn"`, `"protonvpn"`, `"surfshark"` or `"windscribe"`, or `"custom"` for any other WireGuard server. An enabled VPN needs one |
 | `hosts` | `[]` | Sites to read through the VPN. Each entry covers its subdomains too. An IP address covers only itself |
+| `all_sites` | `false` | Read every website through the VPN, whatever `hosts` says. A host on a private address is still reached directly |
+| `direct_hosts` | `[]` | Sites never read through the VPN, with their subdomains. Wins over `hosts` and `all_sites` |
 | `countries` | `[]` | Countries the VPN may leave from, by their English names. Not possible with `windscribe`, whose servers are listed by city |
 | `cities` | `[]` | Cities it may leave from. With `countries` set, a server must match both |
 | `relays` | `[]` | Exact servers of the provider, such as `"pl-waw-wg-101"`. `countries` and `cities` are then ignored |

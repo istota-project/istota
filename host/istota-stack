@@ -1322,7 +1322,13 @@ def single(name):
 def is_place(value):
     return any(c.isalpha() for c in value) and all(c.isalpha() or c in " -'." for c in value)
 
-hosts = entries("hosts", lambda v: v.strip().lower().rstrip("."), lambda v: re.fullmatch(HOST, v))
+def host_names(name):
+    return entries(name, lambda v: v.strip().lower().rstrip("."), lambda v: re.fullmatch(HOST, v))
+
+# As `VpnConfig.route()` gives them: "*" is every site, "!" one read directly.
+hosts = ["*"] if table.get("all_sites") is True else host_names("hosts")
+if hosts:
+    hosts += ["!" + name for name in host_names("direct_hosts")]
 exits = {
     "countries": entries("countries", str.strip, is_place),
     "cities": entries("cities", str.strip, is_place),
@@ -1506,7 +1512,7 @@ cmd_vpn_status() {
         echo "provider:   $(vpn_field "$settings" provider)"
         echo "exit from:  $(vpn_exit_wanted "$settings")"
     fi
-    echo "sites:      ${hosts:-none}" | sed 's/,/, /g'
+    echo "sites:      ${hosts:-none}" | sed -e 's/\*/all/' -e 's/,!/, except /' -e 's/,!/, /g' -e 's/,\([^ ]\)/, \1/g'
     if egress_held; then
         echo "held:       the stack is off the network (\`istota-stack hold\`), the VPN with it"
     fi

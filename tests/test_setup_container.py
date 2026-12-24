@@ -1758,6 +1758,8 @@ _FIRST_RUNS = [
         _LOCAL_TOKEN, **{**_MULLVAD, "vpn_relays": ("pl-waw-wg-101", "pl-waw-wg-102")})),
     ("vpn-no-sites-no-exit", dict(
         _LOCAL_TOKEN, **{**_MULLVAD, "vpn_hosts": (), "vpn_countries": (), "vpn_cities": ()})),
+    ("vpn-all-sites", dict(
+        _LOCAL_TOKEN, **{**_MULLVAD, "vpn_all_sites": True, "vpn_direct_hosts": ("bank.example",)})),
     ("vpn-airvpn", dict(_LOCAL_TOKEN, **{**_MULLVAD, "vpn_provider": "airvpn", "vpn_preshared_key": _VPN_PSK})),
     ("vpn-windscribe-by-city", dict(
         _LOCAL_TOKEN, **{**_MULLVAD, "vpn_provider": "windscribe", "vpn_countries": ()})),
@@ -2030,6 +2032,26 @@ class TestTheVpn:
         assert self._table(tmp_path)["cities"] == ["Warsaw"]
         assert not any("Country" in p for p in prompts)
 
+    def test_all_is_every_website_with_the_ones_to_leave_out(self, tmp_path, monkeypatch):
+        self._asked(
+            tmp_path / "asked",
+            {"through a VPN?": "y", "VPN provider": "mullvad", "Address line": "10.64.0.2/32",
+             "or all": "All", "directly anyway": "bank.example", "Country": "Poland", "browser container": "n"},
+            {"PrivateKey": _VPN_KEY},
+        )
+        table = self._table(tmp_path / "asked")
+        assert table["all_sites"] is True and table["direct_hosts"] == ["bank.example"]
+        assert "hosts" not in table
+
+        monkeypatch.setenv("ISTOTA_VPN_WIREGUARD_PRIVATE_KEY", _VPN_KEY)
+        self._rerun(tmp_path / "flags", user="alice",
+                    **{**self._FLAGS, "vpn_host": ["all"], "vpn_direct_host": ["bank.example"]})
+        assert self._table(tmp_path / "flags") == table
+        self._rerun(tmp_path / "flags", vpn_host=["example.com"], vpn_direct_host=["none"])
+        table = self._table(tmp_path / "flags")
+        assert table["hosts"] == ["example.com"]
+        assert not table.get("all_sites") and not table.get("direct_hosts")
+
     def test_a_wrong_answer_is_asked_again(self, tmp_path):
         addresses = iter(["nonsense", "10.64.0.2/32"])
         said: list[str] = []
@@ -2037,7 +2059,7 @@ class TestTheVpn:
         def answer(prompt: str) -> str:
             if "Address line" in prompt:
                 return next(addresses)
-            return {"First": "alice", "Send ": "y", "VPN p": "mullvad"}.get(prompt[:5], "")
+            return {"First": "alice", "Read ": "y", "VPN p": "mullvad"}.get(prompt[:5], "")
 
         setup_wizard.run_setup(
             _bare_args(tmp_path, yes=False), input_fn=answer,
@@ -2197,7 +2219,7 @@ class TestTheVpn:
         monkeypatch.setattr(setup_wizard, "run_setup", lambda args, **_kw: seen.append(args) or 0)
         argv = ["istota", "setup", "--yes", "--vpn-provider", "custom", "--vpn-address", "a",
                 "--vpn-endpoint", "e", "--vpn-public-key", "p"]
-        for name in ("host", "country", "city", "relay"):
+        for name in ("host", "direct-host", "country", "city", "relay"):
             argv += [f"--vpn-{name}", "one", f"--vpn-{name}", "two"]
         monkeypatch.setattr(sys, "argv", argv)
         try:
@@ -2208,7 +2230,7 @@ class TestTheVpn:
         assert seen[0].no_vpn is False
         assert {n for n in vars(seen[0]) if "vpn" in n} == {
             "vpn_provider", "vpn_address", "vpn_endpoint", "vpn_public_key", "no_vpn",
-            "vpn_host", "vpn_country", "vpn_city", "vpn_relay",
+            "vpn_host", "vpn_direct_host", "vpn_country", "vpn_city", "vpn_relay",
         }
 
 

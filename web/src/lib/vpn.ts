@@ -21,6 +21,12 @@ export interface VpnExit {
   countries: string[];
 }
 
+/** The websites that use the VPN, in one line. Empty when none do. */
+export function vpnWebsites(allSites: boolean, hosts: string[], direct: string[]): string {
+  const through = allSites ? 'All' : hosts.join(', ');
+  return through && direct.length ? `${through}, except ${direct.join(', ')}` : through;
+}
+
 /** `relays` wins over the wider settings, and another server is its own exit. */
 export function vpnExit(vpn: VpnExit): string {
   if (vpn.provider === 'custom') return vpn.endpoint || 'Not set';

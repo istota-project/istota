@@ -5929,7 +5929,7 @@ def build_parser() -> argparse.ArgumentParser:
     # Its two keys, like every credential, are never options.
     setup_parser.add_argument(
         "--vpn-provider",
-        help="Read some websites through a VPN: the WireGuard provider, or custom for "
+        help="Read websites through a VPN: the WireGuard provider, or custom for "
              "any other server; turns the VPN on",
     )
     setup_parser.add_argument(
@@ -5937,7 +5937,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     setup_parser.add_argument(
         "--vpn-host", action="append",
-        help="A website to read through the VPN, with its subdomains (repeatable)",
+        help="A website to read through the VPN, with its subdomains; all for every website (repeatable)",
+    )
+    setup_parser.add_argument(
+        "--vpn-direct-host", action="append",
+        help="A website to read without the VPN, with its subdomains (repeatable)",
     )
     setup_parser.add_argument(
         "--vpn-country", action="append",

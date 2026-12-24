@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Alert, Button, Field, Input, SecretField, Select, TextArea } from '@minot/ui';
+  import { Alert, Button, Checkbox, Field, Input, SecretField, Select, TextArea } from '@minot/ui';
   import { formatList, parseList } from '@minot/ui/ui/parse';
   import { VPN_PROVIDERS } from '$lib/vpn';
   import ConnectionCard from './ConnectionCard.svelte';
@@ -24,11 +24,15 @@
   const provider = $derived(draft.text('vpn_provider'));
   const providerName = $derived(VPN_PROVIDERS[provider] ?? '');
   const custom = $derived(provider === 'custom');
+  const allSites = $derived(draft.flag('vpn_all_sites', false));
 
   // The boxes' own text: the draft holds the entries, and a half-typed comma
   // or a new line is not one yet.
-  function websites(): string {
-    return draft.list('vpn_hosts').join('\n');
+  function websites(): Record<string, string> {
+    return {
+      vpn_hosts: draft.list('vpn_hosts').join('\n'),
+      vpn_direct_hosts: draft.list('vpn_direct_hosts').join('\n'),
+    };
   }
   function exits(): Record<string, string> {
     return {
@@ -80,9 +84,9 @@
     fileError = filled = '';
   }
 
-  function setHosts(text: string) {
-    hosts = text;
-    draft.set('vpn_hosts', parseList(text.replace(/[\s,]+/g, '\n'), { separator: '\n' }));
+  function setHosts(field: string, text: string) {
+    hosts[field] = text;
+    draft.set(field, parseList(text.replace(/[\s,]+/g, '\n'), { separator: '\n' }));
   }
 
   function setPlaces(field: string, text: string) {
@@ -133,13 +137,13 @@
 <div class="vstack">
   <p>
     Most installs don't need this. Some websites turn away servers, or visitors from other
-    countries. {botName} can read those through a VPN you have an account with. Everything else still
-    connects directly.
+    countries. {botName} can read those, or every website, through a VPN you have an account with. Mail,
+    chat and AI models still connect directly.
   </p>
 
   <ConnectionCard
-    title="Use a VPN for some websites"
-    description="{botName} reads only the websites you list through it."
+    title="Read websites through a VPN"
+    description="Only the websites you list, or all of them."
     added={on}
     onAdd={() => draft.set('vpn_enabled', true)}
     onRemove={() => draft.set('vpn_enabled', false)}
@@ -262,24 +266,52 @@
       {/if}
 
       <Field
-        label="Websites to read through the VPN"
-        description="One per line. Each covers its subdomains: example.com covers www.example.com."
-        warning={draft.list('vpn_hosts').length
-          ? undefined
-          : 'Nothing uses the VPN until a website is listed.'}
-        error={errors.vpn_hosts}
+        label="Read every website through the VPN"
+        description="More websites may refuse {botName} or show a CAPTCHA, and none can be read while the VPN is down."
+        error={errors.vpn_all_sites}
+        checkbox
       >
-        <TextArea
-          value={hosts}
-          rows={3}
-          monospace
-          autocapitalize="none"
-          spellcheck={false}
-          placeholder="example.com"
-          invalid={!!errors.vpn_hosts}
-          oninput={(e: Event) => setHosts(input(e))}
-        />
+        <Checkbox checked={allSites} onchange={(all) => draft.set('vpn_all_sites', all)} />
       </Field>
+      {#if !allSites || errors.vpn_hosts}
+        <Field
+          label="Websites to read through the VPN"
+          description="One per line. Each covers its subdomains: example.com covers www.example.com."
+          warning={draft.list('vpn_hosts').length
+            ? undefined
+            : 'Nothing uses the VPN until a website is listed.'}
+          error={errors.vpn_hosts}
+        >
+          <TextArea
+            value={hosts.vpn_hosts}
+            rows={3}
+            monospace
+            autocapitalize="none"
+            spellcheck={false}
+            placeholder="example.com"
+            invalid={!!errors.vpn_hosts}
+            oninput={(e: Event) => setHosts('vpn_hosts', input(e))}
+          />
+        </Field>
+      {/if}
+      {#if allSites || hosts.vpn_direct_hosts || errors.vpn_direct_hosts}
+        <Field
+          label="Websites to read without the VPN (optional)"
+          description="One per line, with their subdomains."
+          error={errors.vpn_direct_hosts}
+        >
+          <TextArea
+            value={hosts.vpn_direct_hosts}
+            rows={3}
+            monospace
+            autocapitalize="none"
+            spellcheck={false}
+            placeholder="example.com"
+            invalid={!!errors.vpn_direct_hosts}
+            oninput={(e: Event) => setHosts('vpn_direct_hosts', input(e))}
+          />
+        </Field>
+      {/if}
 
       {#if askCountry}
         <Field

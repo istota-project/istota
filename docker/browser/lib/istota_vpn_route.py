@@ -25,6 +25,12 @@ from dataclasses import dataclass
 # The service and port in `docker/docker-compose.vpn.yml`.
 VPN_PROXY = ("vpn", 8888)
 
+# `VpnRoute.hosts` entries that are no host name, so the one list that crosses to
+# the browser image and WebFetch's policy says everything: every host, and a host
+# read directly whatever else is listed.
+ALL_HOSTS = "*"
+DIRECT_MARK = "!"
+
 # How much of a reply head a caller reads while looking for its blank line.
 MAX_REPLY_HEAD_BYTES = 8 * 1024
 
@@ -59,9 +65,21 @@ def _resolved_name(host: str) -> str:
         return host
 
 
+def _is_listed(host: str, entries) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return host_suffix_match(_resolved_name(host), entries)
+    return host in entries
+
+
 @dataclass(frozen=True)
 class VpnRoute:
-    """The hosts read through the VPN, and its proxy. No hosts when the VPN is off."""
+    """The hosts read through the VPN, and its proxy. No hosts when the VPN is off.
+
+    ``ALL_HOSTS`` among them is every host. An entry after ``DIRECT_MARK``, with
+    its subdomains, is read directly, and wins over the rest.
+    """
 
     hosts: tuple[str, ...] = ()
     proxy: tuple[str, int] = VPN_PROXY
@@ -75,11 +93,11 @@ class VpnRoute:
         """
         if not public:
             return False
-        try:
-            ipaddress.ip_address(host)
-        except ValueError:
-            return host_suffix_match(_resolved_name(host), self.hosts)
-        return host in self.hosts
+        through = [entry for entry in self.hosts if not entry.startswith(DIRECT_MARK)]
+        direct = [entry[len(DIRECT_MARK):] for entry in self.hosts if entry.startswith(DIRECT_MARK)]
+        if _is_listed(host, direct):
+            return False
+        return ALL_HOSTS in through or _is_listed(host, through)
 
 
 def vpn_addresses(addresses) -> list[str]:

@@ -1880,8 +1880,11 @@ def check_vpn(config: "Config", probe: bool) -> CheckResult:
         )
 
     concerns: list[tuple[str, str]] = []
-    if not vpn.hosts:
-        concerns.append(("no site is set to use the VPN", "List the sites in [vpn] hosts."))
+    if not vpn.route().hosts:
+        concerns.append((
+            "no site is set to use the VPN",
+            "List the sites in [vpn] hosts, or set all_sites = true.",
+        ))
     if vpn.provider != "custom" and not (vpn.countries or vpn.cities or vpn.relays):
         concerns.append((
             "the exit can be in any country, because no country, city or relay is set",

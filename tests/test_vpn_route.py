@@ -55,6 +55,24 @@ class TestApplies:
     def test_no_hosts_routes_nothing(self):
         assert VpnRoute().applies("example.gov", True) is False
 
+    @pytest.mark.parametrize("host,public,through", [
+        ("example.com", True, True),
+        ("192.0.2.9", True, True),
+        ("bank.example", True, False),
+        ("www.bank.example", True, False),
+        ("www.b\xadank.example", True, False),
+        ("notbank.example", True, True),
+        ("192.0.2.7", True, False),
+        ("wiki.example.internal", False, False),
+    ])
+    def test_every_host_but_the_direct_ones(self, host, public, through):
+        assert VpnRoute(("*", "!bank.example", "!192.0.2.7")).applies(host, public) is through
+
+    def test_a_direct_host_wins_over_a_listed_parent(self):
+        route = VpnRoute(("example.gov", "!cdn.example.gov"))
+        assert route.applies("www.example.gov", True) is True
+        assert route.applies("a.cdn.example.gov", True) is False
+
     def test_the_proxy_is_the_vpn_container(self):
         assert ROUTE.proxy == VPN_PROXY == ("vpn", 8888)
 
@@ -69,6 +87,13 @@ class TestConfigRoute:
         )
         assert vpn.problem() is None
         assert vpn.route() == VpnRoute(("example.gov",))
+
+    def test_all_sites_with_the_direct_ones(self):
+        vpn = VpnConfig(enabled=True, all_sites=True, hosts=["example.gov"], direct_hosts=["bank.example"])
+        assert vpn.route() == VpnRoute(("*", "!bank.example"))
+
+    def test_direct_hosts_alone_route_nothing(self):
+        assert VpnConfig(enabled=True, direct_hosts=["bank.example"]).route() == VpnRoute()
 
     def test_a_misconfigured_vpn_still_routes_its_hosts(self):
         """They must fail at the missing VPN, not go out directly."""

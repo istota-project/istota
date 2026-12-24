@@ -5297,7 +5297,7 @@ const MOCK_CONNECTIONS_EMPTY = process.env.VITE_MOCK_CONNECTIONS === 'empty';
 /**
  * `VITE_MOCK_VPN` picks the VPN card's state: `working` (the default), `off`,
  * `incomplete`, `unchecked` (Check now then finds it working), `stale`,
- * `failed`, `warning`, `nohosts` or `custom`. Unset, it follows
+ * `failed`, `warning`, `nohosts`, `all` or `custom`. Unset, it follows
  * `VITE_MOCK_CONNECTIONS`: `failed` with `problems`, `off` with `empty`.
  */
 const MOCK_VPN_STATE =
@@ -5316,6 +5316,8 @@ const MOCK_VPN_SETTINGS = {
   hosts: ['off', 'nohosts'].includes(MOCK_VPN_STATE)
     ? []
     : ['example.org', 'travel.example.com', 'alerts.example.net'],
+  all_sites: MOCK_VPN_STATE === 'all',
+  direct_hosts: MOCK_VPN_STATE === 'all' ? ['shop.example.com'] : ([] as string[]),
   countries: ['off', 'custom'].includes(MOCK_VPN_STATE) ? [] : ['Poland'],
   cities: [] as string[],
   relays: [] as string[],
@@ -5467,7 +5469,9 @@ function mockAdminConfigBase() {
         fields: [
           f('enabled', MOCK_VPN_SETTINGS.enabled, 'bool'),
           f('provider', MOCK_VPN_SETTINGS.provider, 'str'),
+          f('all_sites', MOCK_VPN_SETTINGS.all_sites, 'bool'),
           f('hosts', MOCK_VPN_SETTINGS.hosts, 'list'),
+          f('direct_hosts', MOCK_VPN_SETTINGS.direct_hosts, 'list'),
           f('countries', MOCK_VPN_SETTINGS.countries, 'list'),
           f('cities', MOCK_VPN_SETTINGS.cities, 'list'),
           f('relays', MOCK_VPN_SETTINGS.relays, 'list'),

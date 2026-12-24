@@ -3947,6 +3947,15 @@ class TestTheVpnVerb:
             "exit:       198.51.100.7, Warsaw, Poland, Example Hosting, relay pl-waw-wg-101",
         ]
 
+    @pytest.mark.parametrize("extra,sites", [
+        ("all_sites = true\n", "all"),
+        ('all_sites = true\ndirect_hosts = ["a.example", "b.example"]\n', "all, except a.example, b.example"),
+        ('direct_hosts = ["cdn.example.com"]\n', "example.com, except cdn.example.com"),
+    ])
+    def test_status_says_which_sites(self, vpn, extra, sites):
+        vpn.config(vpn.CONFIG + extra)
+        assert f"sites:      {sites}" in self._run(vpn, "status").stdout.splitlines()
+
     def test_status_while_off_asks_docker_nothing(self, vpn):
         vpn.config("[vpn]\nenabled = false\n")
         result = self._run(vpn, "status")
@@ -4392,6 +4401,12 @@ class TestTheVpnReader:
         ),
         "hosts-of-other-types": f'[vpn]\n{BASE}hosts = ["a.example", 7, 1.5, true, ["b.example"], {{c = 1}}]\n',
         "hosts-a-string": f'[vpn]\n{BASE}hosts = "a.example"\n',
+        "all-sites": f'[vpn]\n{BASE}all_sites = true\nhosts = ["a.example"]\ndirect_hosts = [" B.Example. ", "*", "!c.example"]\n',
+        "all-sites-a-string": f'[vpn]\n{BASE}all_sites = "true"\nhosts = ["a.example"]\n',
+        "all-sites-a-number": f'[vpn]\n{BASE}all_sites = 1\n',
+        "direct-beside-hosts": f'[vpn]\n{BASE}hosts = ["a.example"]\ndirect_hosts = ["cdn.a.example"]\n',
+        "direct-alone": f'[vpn]\n{BASE}direct_hosts = ["a.example"]\n',
+        "hosts-with-the-marks": f'[vpn]\n{BASE}hosts = ["*", "!a.example"]\n',
         "places": f"""[vpn]\n{BASE}countries = ["Côte d'Ivoire", " Poland ", "Poland"]\ncities = ["St. John's", "Łódź"]\n""",
         "places-some-bad": f'[vpn]\n{BASE}countries = ["Poland", "Pol,and", "A=B", "$X", "-", "Pol\\nand"]\n',
         "countries-all-bad": f'[vpn]\n{BASE}countries = ["P0land"]\n',
@@ -4448,7 +4463,7 @@ class TestTheVpnReader:
         if not vpn.enabled:
             assert read == {}
             return
-        assert read["hosts"] == ",".join(vpn.hosts) == ",".join(vpn.route().hosts)
+        assert read["hosts"] == ",".join(vpn.route().hosts)
         assert bool(read.get("problem")) == (vpn.problem() is not None), (read, vpn.problem())
         if vpn.problem():
             assert set(read) == {"enabled", "hosts", "problem"}
