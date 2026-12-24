@@ -15766,6 +15766,10 @@ const handlers: MockHandler[] = [
         created_at: new Date().toISOString(),
       },
     ];
+    // The vaccination card lists every dose, so one document has many attachments.
+    for (const dose of immunizations.slice(1)) {
+      documentLinks.push({ document_id: 2, entity_type: 'immunization', entity_id: dose.id });
+    }
 
     interface Medication {
       id: number;

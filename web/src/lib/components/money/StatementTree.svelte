@@ -64,7 +64,7 @@
 
 <div class="tree-section" class:has-converted={currency}>
   {#if currency && visibleNodes.length > 0}
-    <div class="record-header caption tree-header">
+    <div class="record-header micro-label tree-header">
       <span class="tree-header-name">Account</span>
       <span class="num">Amount</span>
       <span class="num tree-converted">In {currency}</span>

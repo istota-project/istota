@@ -92,6 +92,10 @@
   let refreshing = $state(false);
   let loadError = $state('');
   let documents = $state<HealthDocument[]>([]);
+
+  /** Attachments a row shows before it folds the rest into "+N more". */
+  const SHOWN_LINKS = 3;
+  let unfolded = $state<Record<number, boolean>>({});
   // Which of the walks ran out of pages before it ran out of records, one
   // flag each. On `documents` it means the header must not state a total and
   // the unattached count is a count of what is loaded rather than of what
@@ -441,6 +445,7 @@
       </thead>
       <tbody role="rowgroup">
         {#each rows as doc (doc.id)}
+          {@const attachments = links(doc)}
           <tr
             role="row"
             data-document-id={doc.id}
@@ -468,7 +473,7 @@
             <td class="added-column card-hidden"><Timestamp value={doc.created_at} /></td>
             <td class="links-column">
               <div class="links">
-                {#each links(doc) as link (`${link.entity_type}:${link.entity_id}`)}
+                {#each unfolded[doc.id] ? attachments : attachments.slice(0, SHOWN_LINKS) as link (`${link.entity_type}:${link.entity_id}`)}
                   <span
                     class="link-chip"
                     data-kind={link.entity_type}
@@ -485,7 +490,20 @@
                     >
                   </span>
                 {/each}
-                {#if links(doc).length === 0}
+                {#if attachments.length > SHOWN_LINKS}
+                  {@const hidden = attachments.length - SHOWN_LINKS}
+                  <button
+                    type="button"
+                    class="links-more link-action touch-target"
+                    aria-expanded={!!unfolded[doc.id]}
+                    aria-label={unfolded[doc.id]
+                      ? undefined
+                      : `Show ${hidden} more attachment${hidden === 1 ? '' : 's'}`}
+                    onclick={() => (unfolded = { ...unfolded, [doc.id]: !unfolded[doc.id] })}
+                    >{unfolded[doc.id] ? 'Show less' : `+${hidden} more`}</button
+                  >
+                {/if}
+                {#if attachments.length === 0}
                   <button
                     type="button"
                     class="attach touch-target"
@@ -605,9 +623,10 @@
   }
 
   /* As a table the rows are grids, so every row shares one set of column
-     tracks and rows come out equal in height. Below 40rem the table family's
-     card layout takes over (.table--cards), which is why this sits in the
-     wide half of the same container query. */
+     tracks. The floor is a row with a note, so rows stay level with or
+     without one, and a row with many attachments grows alone. Below 40rem the
+     table family's card layout takes over (.table--cards), which is why this
+     sits in the wide half of the same container query. */
   @container (width > 40rem) {
     .documents-grid,
     .documents-grid thead {
@@ -615,7 +634,7 @@
     }
     .documents-grid tbody {
       display: grid;
-      grid-auto-rows: 1fr;
+      grid-auto-rows: minmax(3.75rem, auto);
     }
     .documents-grid tr {
       display: grid;
@@ -640,6 +659,10 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-1);
+  }
+
+  .links-more {
+    font-size: var(--text-xs);
   }
 
   .link-chip {

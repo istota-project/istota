@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **One health document with many attachments no longer spaces out the whole list.** A vaccination record attached to every shot made each row on Health › Documents as tall as its own, so the page looked almost empty. Each row now takes its own height, and more than three attachments fold behind "+N more".
 - **A page the browser cannot load says why.** A host that was down, a name that does not exist and a site that refused us all gave the same `navigation_mismatch`. The answer is now `navigation_failed` with a reason, such as `dns_failure`, `connect_timeout` or `http_error` with the status, and a briefing names it for a source it lost. A dead host is no longer tried twice, and a page that redirects by script to one is no longer returned as if it had loaded.
 - **The tax page no longer opens with a wall of account names.** Every account not counted as self-employment was listed above the estimate, which could fill several phone screens. The notice now says how many there are and names a few, income first, with the rest one tap away.
 - **The tax page fits a narrow phone.** Its cards ran past the right edge on phones around 360 pixels wide or less. They now stay inside the screen, and the breakdown puts each label above its figures where both do not fit on a line.

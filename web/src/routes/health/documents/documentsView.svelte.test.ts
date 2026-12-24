@@ -23,6 +23,7 @@
  * record, and every visible outcome — the chip going, the table reloading —
  * would look identical.
  */
+import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 
@@ -208,6 +209,44 @@ describe('the Documents view', () => {
     // the server says — including any link the request changed as a side
     // effect of a dedup.
     await waitFor(() => expect(vi.mocked(listDocuments)).toHaveBeenCalledTimes(2));
+  });
+
+  it('folds the attachments past the third behind a count, and unfolds them in place', async () => {
+    const doses: DocumentLink[] = Array.from({ length: 33 }, (_, i) => ({
+      entity_type: 'immunization',
+      entity_id: i + 1,
+      label: `Dose ${i + 1}`,
+    }));
+    vi.mocked(listDocuments).mockResolvedValue({
+      documents: [doc(3, 'vaccination-record.pdf', doses), attached],
+    });
+    render(Page);
+    await waitFor(() => expect(screen.getByText('vaccination-record.pdf')).toBeTruthy());
+    const row = screen.getByText('vaccination-record.pdf').closest('tr') as HTMLElement;
+    const other = screen.getByText('discharge.pdf').closest('tr') as HTMLElement;
+
+    expect(within(row).getAllByLabelText(/^Detach from/)).toHaveLength(3);
+    const more = within(row).getByRole('button', { name: 'Show 30 more attachments' });
+    expect(more.textContent?.trim()).toBe('+30 more');
+    expect(within(other).queryByRole('button', { name: /more attachment/ })).toBeNull();
+
+    await fireEvent.click(more);
+    expect(within(row).getAllByLabelText(/^Detach from/)).toHaveLength(33);
+
+    // The same button folds them again, so focus is not lost on either press.
+    expect(more.getAttribute('aria-expanded')).toBe('true');
+    expect(within(row).getByRole('button', { name: 'Show less' })).toBe(more);
+    await fireEvent.click(more);
+    expect(within(row).getAllByLabelText(/^Detach from/)).toHaveLength(3);
+  });
+
+  it('lets each row take its own height', () => {
+    // jsdom lays nothing out, so this reads the rule: `1fr` rows are all as
+    // tall as the tallest, which one much-attached document made a screenful.
+    const source = readFileSync('src/routes/health/documents/+page.svelte', 'utf8');
+    expect(source).toMatch(
+      /\.documents-grid tbody \{\s*display: grid;\s*grid-auto-rows: minmax\([^,]+, auto\);/,
+    );
   });
 
   it('filters to the documents nothing points at', async () => {
