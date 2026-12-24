@@ -443,6 +443,14 @@ function nextNoticeId(): string {
   return `n${++_noticeSegSeq}`;
 }
 
+/** Where the run's next segment goes. That is the end, or above the stored
+ * answer: the room stream can bring the answer while the task stream lags, and
+ * whatever the task stream still has happened before it (ISSUE-1448). */
+function runEnd(m: ChatMessage): number {
+  const end = m.segments.length;
+  return m.storedAnswer && m.segments[end - 1]?.kind === 'text' ? end - 1 : end;
+}
+
 /** The last segment if it is an open (unsettled) text segment; otherwise push a
  * fresh open text segment and return it. Only called from the `text_delta`
  * branch, so a tool-first turn never gets an empty leading text segment. */
@@ -454,15 +462,16 @@ export function openTextSegment(m: ChatMessage): Extract<Segment, { kind: 'text'
   return seg;
 }
 
-/** The last segment if it is an open (unsettled) thinking segment; otherwise
- * push a fresh open thinking segment and return it. Mirrors openTextSegment —
+/** The run's last segment if it is an open (unsettled) thinking segment; otherwise
+ * add a fresh open thinking segment and return it. Mirrors openTextSegment —
  * only called from the `thinking` branch, so a turn with no thinking never gets
  * an empty leading thinking segment. */
 export function openThinkingSegment(m: ChatMessage): Extract<Segment, { kind: 'thinking' }> {
-  const last = m.segments[m.segments.length - 1];
+  const end = runEnd(m);
+  const last = m.segments[end - 1];
   if (last && last.kind === 'thinking' && !last.settled) return last;
   const seg = { kind: 'thinking' as const, id: nextThinkId(), text: '', settled: false };
-  m.segments.push(seg);
+  m.segments.splice(end, 0, seg);
   return seg;
 }
 
@@ -470,7 +479,7 @@ export function openThinkingSegment(m: ChatMessage): Extract<Segment, { kind: 't
  * after this block (a tool, or the answer), so it was lead-in, not the answer."
  * A no-op when the last segment isn't an open text/thinking block. */
 export function settleOpenBlock(m: ChatMessage): void {
-  const last = m.segments[m.segments.length - 1];
+  const last = m.segments[runEnd(m) - 1];
   if (last && (last.kind === 'text' || last.kind === 'thinking') && !last.settled) {
     last.settled = true;
   }
@@ -481,7 +490,7 @@ export function settleOpenBlock(m: ChatMessage): void {
  * text opens (and vice-versa) without disturbing an open block of the other
  * kind. */
 function settleOpenOfKind(m: ChatMessage, kind: 'text' | 'thinking'): void {
-  const last = m.segments[m.segments.length - 1];
+  const last = m.segments[runEnd(m) - 1];
   if (last && last.kind === kind && !last.settled) last.settled = true;
 }
 
@@ -537,10 +546,11 @@ export function adoptStoredAnswer(m: ChatMessage, text: string): void {
  * gate (the canonical prompt replacing the streamed one, as `result` replaces
  * the streamed answer); otherwise the gate is appended. */
 function placeGate(m: ChatMessage, prompt: string, outcome?: GateOutcome): void {
-  const last = m.segments[m.segments.length - 1];
+  const end = runEnd(m);
+  const last = m.segments[end - 1];
   const gate: Segment = { kind: 'gate', id: nextTextId(), text: prompt, outcome };
-  if (last && last.kind === 'text' && !last.settled) m.segments[m.segments.length - 1] = gate;
-  else m.segments.push(gate);
+  if (last && last.kind === 'text' && !last.settled) m.segments[end - 1] = gate;
+  else m.segments.splice(end, 0, gate);
 }
 
 /** Record how the open question was answered, on the last gate in the turn.
@@ -781,7 +791,7 @@ export function applyEvent(m: ChatMessage, kind: string, payload: Record<string,
       // Settle whatever was streaming: the notice interrupts the turn, and an
       // open text block that resumed after it would read as one paragraph.
       settleOpenBlock(m);
-      m.segments.push({ kind: 'notice', id: nextNoticeId(), text });
+      m.segments.splice(runEnd(m), 0, { kind: 'notice', id: nextNoticeId(), text });
       // `m.progress` is deliberately LEFT ALONE. The fallback run is the long
       // part of the wait, and the notice is a static sentence — clearing the
       // ack verb here would take away the turn's only live cue at exactly the
@@ -802,7 +812,7 @@ export function applyEvent(m: ChatMessage, kind: string, payload: Record<string,
       // empty/non-string id as missing and synthesize a positional one.
       const raw = payload.tool_call_id;
       const id = typeof raw === 'string' && raw ? raw : `t${toolCount}`;
-      m.segments.push({
+      m.segments.splice(runEnd(m), 0, {
         kind: 'tool',
         id,
         tool: {

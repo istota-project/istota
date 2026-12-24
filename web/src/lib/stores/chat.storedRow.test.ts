@@ -12,6 +12,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
 import { get } from 'svelte/store';
 import type { ChatRoom, ChatHistory } from '$lib/api';
+import { renderGroups } from './segments';
 
 const api = vi.hoisted(() => ({}) as ApiDouble);
 vi.mock('$lib/api', () => api);
@@ -191,6 +192,67 @@ describe('chat store — a followed turn is the stored row', () => {
     expect(turns).toHaveLength(1);
     expect(turns[0].text).toBe('the stored body');
     s.teardown();
+  });
+
+  describe('when the task stream lags behind the stored answer', () => {
+    const step = (id: string) => ({
+      kind: 'tool_start',
+      payload: { tool_call_id: id, tool_name: 'Bash', description: id },
+    });
+    const finish = [
+      { kind: 'result', payload: { truncated: false } },
+      { kind: 'done', payload: { stop_reason: 'completed', msg_id: 11 } },
+    ];
+
+    /** The turn after `early` events, the stored answer, then `late` ones. */
+    async function lagged(early: Parameters<typeof taskEvents>[0], late: typeof early) {
+      const s = await following();
+      taskEvents(early);
+      await vi.advanceTimersByTimeAsync(2000);
+      queueRoomEvents([row(11, { text: 'the answer', task_id: 77, status: 'completed' })], 11);
+      await vi.advanceTimersByTimeAsync(2000);
+      taskEvents([...early, ...late, ...finish]);
+      await vi.advanceTimersByTimeAsync(4000);
+      const [turn] = turnsFor(s);
+      s.teardown();
+      expect(turn.text).toBe('the answer');
+      expect(turn.streaming).toBe(false);
+      return turn;
+    }
+
+    const drawn = (turn: Awaited<ReturnType<typeof lagged>>) =>
+      renderGroups(turn).map((g) => (g.kind === 'activity' ? g.steps.length : g.kind));
+
+    it('puts a late step and notice above the answer', async () => {
+      const turn = await lagged(
+        [step('a'), step('b')],
+        [step('c'), { kind: 'brain_fallback', payload: { text: 'Switched model.' } }],
+      );
+      expect(drawn(turn)).toEqual([3, 'notice', 'prose']);
+    });
+
+    it('keeps late reasoning above the answer, and the step after it', async () => {
+      const turn = await lagged(
+        [step('a')],
+        [
+          { kind: 'thinking', payload: { text: 'one ' } },
+          { kind: 'thinking', payload: { text: 'two' } },
+          step('b'),
+        ],
+      );
+      expect(drawn(turn)).toEqual([2, 'prose']);
+      expect(turn.segments.map((g) => g.kind)).toEqual(['tool', 'thinking', 'tool', 'text']);
+      expect(turn.segments[1]).toMatchObject({ text: 'one two', settled: true });
+      expect(turn.segments[3]).toMatchObject({ settled: false });
+    });
+
+    it('does not put an approved question in place of the answer', async () => {
+      const turn = await lagged(
+        [],
+        [{ kind: 'confirmed', payload: { prompt: 'Shall I send it?' } }, step('a')],
+      );
+      expect(drawn(turn)).toEqual(['gate', 1, 'prose']);
+    });
   });
 
   it('keeps an ordinary answer whose done carries its row', async () => {
