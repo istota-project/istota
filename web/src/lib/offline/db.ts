@@ -650,18 +650,18 @@ export async function keepTranscripts(userId: string | null, tokens: string[]): 
     [STORE_TRANSCRIPTS],
     'readwrite',
     (tx) => {
-      const cursoring = tx.objectStore(STORE_TRANSCRIPTS).openCursor();
+      const store = tx.objectStore(STORE_TRANSCRIPTS);
+      // The keys alone: a value is a whole room's rows, and there are up to
+      // `MAX_CACHED_ROOMS` of them to clone.
+      const cursoring = store.openKeyCursor();
       cursoring.onsuccess = () => {
         const cursor = cursoring.result;
         if (!cursor) return;
-        // Matched on the record's own token, as in `removeCachedRows`.
-        const token = (cursor.value as Partial<CachedTranscript> | undefined)?.roomToken;
-        if (
-          typeof token === 'string' &&
-          String(cursor.key) === `${prefix}${token}` &&
-          !kept.has(token)
-        ) {
-          cursor.delete();
+        const key = String(cursor.key);
+        const token = key.slice(prefix.length);
+        // A second infix is another user's key, whose id starts with this prefix.
+        if (key.startsWith(prefix) && !token.includes(KEY_INFIX) && !kept.has(token)) {
+          store.delete(cursor.primaryKey);
         }
         cursor.continue();
       };
