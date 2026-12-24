@@ -436,6 +436,441 @@ describe('chat store — the offline read cache', () => {
   });
 });
 
+describe('chat store — a room load that answers late', () => {
+  type Load = ReturnType<typeof deferred<ChatHistory>> & { roomId: number };
+  let loads: Load[] = [];
+  let sessions: ChatSession[] = [];
+
+  /** Torn down in `afterEach`, or a failed test's listeners reach the next. */
+  async function openSession() {
+    const s = await freshSession();
+    sessions.push(s);
+    return s;
+  }
+
+  /** Every room load from here on waits for the test to answer it. */
+  function holdLoads() {
+    loads = [];
+    api.getRoomMessages.mockImplementation((roomId: number) => {
+      const load = { ...deferred<ChatHistory>(), roomId };
+      loads.push(load);
+      return load.promise;
+    });
+  }
+
+  const roomHistory = (id: number, over: Partial<ChatHistory> = {}): ChatHistory =>
+    history([row(id * 100, `room ${id}`, { room_token: `t${id}` })], over);
+
+  /** Room `id` with an older page behind it and task 77 running. */
+  const busyHistory = (id: number): ChatHistory => ({
+    ...roomHistory(id, {
+      has_more: true,
+      oldest_cursor: { ts: '2026-08-30 09:00:00', id: 1 },
+      active_tasks: [{ id: 77, status: 'running' }],
+    }),
+  });
+
+  const texts = (s: ChatSession) => get(s.messages).map((m) => m.text);
+  const flush = () => vi.advanceTimersByTimeAsync(0);
+  const cachedTokens = () => db.writeTranscript.mock.calls.map((c) => c[1].roomToken);
+
+  /** Hidden for over a minute, which `recoverStream` answers with a reload. */
+  async function returnFromBackground() {
+    const show = (state: string) => {
+      Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    show('hidden');
+    await vi.advanceTimersByTimeAsync(90_000);
+    show('visible');
+    await flush();
+  }
+
+  /** Only room `id` is on screen, idle, with nothing older to page to. */
+  function expectQuietRoom(s: ChatSession, id: number) {
+    expect(get(s.activeRoomId)).toBe(id);
+    expect(texts(s)).toEqual([`room ${id}`]);
+    expect(get(s.hasMore)).toBe(false);
+    expect(get(s.activeTaskId)).toBeNull();
+    expect(get(s.status)).toBe('idle');
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    for (const bag of [api, db]) {
+      Object.values(bag).forEach((v) => {
+        if (typeof v === 'function' && 'mockReset' in v) (v as any).mockReset();
+      });
+    }
+    conn.setOnline(true);
+    persisted.store.clear();
+    Object.values(notices).forEach((v) => v.mockReset());
+    api.getChatConfig.mockResolvedValue({ client_poll_interval_ms: 1500, user_id: 'alice' });
+    api.getChatRooms.mockResolvedValue({ rooms: [room(1), room(2), room(3)] });
+    api.getRoomMessages.mockImplementation(async (id: number) => roomHistory(id));
+    api.getRoomEvents.mockResolvedValue({ events: [], cursor: 0, gap: false });
+    api.getChatMessagesView.mockResolvedValue(history([row(900, 'all rooms')]));
+    api.markRoomRead.mockResolvedValue({ ok: true, last_read_message_id: 0 });
+    api.chatRoomStreamUrl.mockReturnValue('/stream');
+    api.chatStreamUrl.mockReturnValue('/task-stream');
+    api.getTaskEvents.mockResolvedValue({ events: [] });
+    db.readTranscript.mockResolvedValue(null);
+    db.readRooms.mockResolvedValue(null);
+    db.readConfig.mockResolvedValue(null);
+    (globalThis as any).EventSource = undefined;
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+  });
+
+  afterEach(() => {
+    sessions.forEach((s) => s.teardown());
+    sessions = [];
+    vi.useRealTimers();
+  });
+
+  it('keeps the room switched to when the one before it answers', async () => {
+    const s = await openSession();
+    await s.init();
+    holdLoads();
+    const second = s.selectRoom(2);
+    const third = s.selectRoom(3);
+    loads[1].resolve(roomHistory(3));
+    await third;
+    db.writeTranscript.mockClear();
+    loads[0].resolve(busyHistory(2));
+    await second;
+    await flush();
+
+    expectQuietRoom(s, 3);
+    expect(cachedTokens()).toEqual(['t2']);
+    // Nobody has seen what room 2 answered with.
+    expect(api.markRoomRead.mock.calls.map((c: unknown[]) => c[0])).toEqual([1, 3]);
+  });
+
+  it('keeps the room switched to when a recovery reload answers', async () => {
+    const s = await openSession();
+    await s.init();
+    await flush();
+    holdLoads();
+    await returnFromBackground();
+    expect(loads.map((l) => l.roomId)).toEqual([1]);
+    const second = s.selectRoom(2);
+    loads[1].resolve(roomHistory(2));
+    await second;
+    db.writeTranscript.mockClear();
+    loads[0].resolve(busyHistory(1));
+    await flush();
+
+    expectQuietRoom(s, 2);
+    expect(cachedTokens()).toEqual(['t1']);
+  });
+
+  it('keeps the room picked while launch was loading the saved one', async () => {
+    holdLoads();
+    const s = await openSession();
+    const running = s.init();
+    await flush();
+    expect(loads.map((l) => l.roomId)).toEqual([1]);
+    const second = s.selectRoom(2);
+    loads[1].resolve(roomHistory(2));
+    await second;
+    db.writeTranscript.mockClear();
+    loads[0].resolve(busyHistory(1));
+    await running;
+    await flush();
+
+    expectQuietRoom(s, 2);
+    expect(get(s.loaded)).toBe(true);
+    expect(cachedTokens()).toEqual(['t1']);
+    expect(api.markRoomRead.mock.calls.map((c: unknown[]) => c[0])).toEqual([2]);
+  });
+
+  it('keeps an aggregate pane when the room before it answers', async () => {
+    const s = await openSession();
+    await s.init();
+    holdLoads();
+    const second = s.selectRoom(2);
+    await s.selectView('all');
+    db.writeTranscript.mockClear();
+    loads[0].resolve(busyHistory(2));
+    await second;
+    await flush();
+
+    expect(get(s.view)).toBe('all');
+    expect(texts(s)).toEqual(['all rooms']);
+    expect(get(s.hasMore)).toBe(false);
+    expect(get(s.activeTaskId)).toBeNull();
+    expect(cachedTokens()).toEqual(['t2']);
+  });
+
+  it('keeps the room switched to when the one before it fails offline', async () => {
+    const s = await openSession();
+    await s.init();
+    holdLoads();
+    const third = s.selectRoom(3);
+    const second = s.selectRoom(2);
+    loads[1].resolve(roomHistory(2, { has_more: true }));
+    await second;
+    conn.setOnline(false);
+    loads[0].reject(new Error('Failed to fetch'));
+    await third;
+
+    expect(texts(s)).toEqual(['room 2']);
+    expect(get(s.hasMore)).toBe(true);
+    expect(get(s.offlineTranscript)).toBe(false);
+  });
+
+  it('says nothing about a server failure in a room already left', async () => {
+    const s = await openSession();
+    await s.init();
+    holdLoads();
+    const second = s.selectRoom(2);
+    const third = s.selectRoom(3);
+    loads[1].resolve(roomHistory(3));
+    await third;
+    loads[0].reject(new Error('API error: 500'));
+    await expect(second).resolves.toBeUndefined();
+    expectQuietRoom(s, 3);
+  });
+
+  it.each([
+    ['room 1', { 'chat.activeRoomId': 1 }, ['cached room 1']],
+    ['the All pane', { 'chat.view': 'all' }, []],
+  ])('does not keep room 2 on screen when an offline return opens %s', async (_n, saved, want) => {
+    const s = await openSession();
+    await s.init();
+    await s.selectRoom(2);
+    s.teardown();
+
+    conn.setOnline(false);
+    const gone = new Error('Failed to fetch');
+    api.getChatRooms.mockRejectedValue(gone);
+    api.getRoomMessages.mockRejectedValue(gone);
+    api.getChatMessagesView.mockRejectedValue(gone);
+    db.readRooms.mockResolvedValue([room(1), room(2), room(3)]);
+    db.readTranscript.mockImplementation(async (_user: string, token: string) =>
+      token === 't1'
+        ? {
+            roomId: 1,
+            roomToken: 't1',
+            messages: [row(100, 'cached room 1')],
+            oldestCursor: null,
+            savedAt: Date.now(),
+          }
+        : null,
+    );
+    for (const [key, value] of Object.entries(saved)) {
+      persisted.store.set(key, JSON.stringify(value));
+    }
+    await s.init();
+
+    expect(texts(s)).toEqual(want);
+    expect(get(s.hasMore)).toBe(false);
+    expect(get(s.activeTaskId)).toBeNull();
+  });
+
+  it('paints nothing and follows nothing once the page is left', async () => {
+    const s = await openSession();
+    await s.init();
+    holdLoads();
+    const second = s.selectRoom(2);
+    s.teardown();
+    loads[0].resolve(busyHistory(2));
+    await second;
+    expect(texts(s)).toEqual([]);
+    expect(get(s.activeTaskId)).toBeNull();
+    expect(cachedTokens()).toContain('t2');
+    expect(api.markRoomRead).not.toHaveBeenCalledWith(2);
+  });
+
+  it('does not cache a late answer for a room that was deleted', async () => {
+    const s = await openSession();
+    await s.init();
+    holdLoads();
+    const second = s.selectRoom(2);
+    api.deleteChatRoom.mockResolvedValue({ ok: true });
+    const deleted = s.deleteRoom(2);
+    await flush();
+    loads[1].resolve(roomHistory(1));
+    await deleted;
+    db.writeTranscript.mockClear();
+    loads[0].resolve(roomHistory(2));
+    await second;
+    expect(texts(s)).toEqual(['room 1']);
+    expect(db.writeTranscript).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unsent message when a load fails after painting the cache', async () => {
+    const s = await openSession();
+    await s.init();
+    api.sendChatMessage.mockResolvedValue({ ok: false, status: 500, failure: 'server' });
+    await s.send('not sent');
+    expect(texts(s)).toContain('not sent');
+    await s.selectRoom(2);
+    db.readTranscript.mockResolvedValue({
+      roomId: 1,
+      roomToken: 't1',
+      messages: [row(100, 'cached room 1')],
+      oldestCursor: null,
+      savedAt: Date.now(),
+    });
+    api.getRoomMessages.mockRejectedValueOnce(new Error('API error: 500'));
+    await expect(s.selectRoom(1)).rejects.toThrow('API error: 500');
+    await s.selectRoom(2);
+    await s.selectRoom(1);
+    expect(texts(s)).toEqual(['room 1', 'not sent']);
+  });
+
+  it.each([
+    ['answers', true, null, ['room 2', 'not sent']],
+    ['fails offline with nothing cached', false, null, ['not sent']],
+    ['fails offline over the cache', false, 'cached room 2', ['cached room 2', 'not sent']],
+  ])('keeps a send that failed while the room was loading when it %s', async (...args) => {
+    const [, online, cachedText, want] = args;
+    const s = await openSession();
+    await s.init();
+    holdLoads();
+    const cache = deferred<unknown>();
+    db.readTranscript.mockReturnValue(cache.promise);
+    const second = s.selectRoom(2);
+    api.sendChatMessage.mockResolvedValue({ ok: false, status: 500, failure: 'server' });
+    await s.send('not sent');
+    cache.resolve(
+      cachedText && {
+        roomId: 2,
+        roomToken: 't2',
+        messages: [row(200, cachedText, { room_token: 't2' })],
+        oldestCursor: null,
+        savedAt: Date.now(),
+      },
+    );
+    await flush();
+    conn.setOnline(online);
+    if (online) loads[0].resolve(roomHistory(2));
+    else loads[0].reject(new Error('Failed to fetch'));
+    await second;
+    expect(texts(s)).toEqual(want);
+  });
+
+  it('does not mark a room read on an answer from an earlier visit', async () => {
+    const s = await openSession();
+    await s.init();
+    holdLoads();
+    const first = s.selectRoom(2);
+    const third = s.selectRoom(3);
+    loads[1].resolve(roomHistory(3));
+    await third;
+    const again = s.selectRoom(2);
+    loads[0].resolve(roomHistory(2));
+    await first;
+    expect(api.markRoomRead).not.toHaveBeenCalledWith(2);
+    loads[2].resolve(roomHistory(2));
+    await again;
+    expect(api.markRoomRead).toHaveBeenCalledWith(2);
+  });
+
+  it('reports no missing message for a jump the user walked away from', async () => {
+    const s = await openSession();
+    await s.init();
+    holdLoads();
+    const jump = s.jumpToMsgId('t2', 999);
+    const third = s.selectRoom(3);
+    loads[1].resolve(roomHistory(3));
+    await third;
+    loads[0].resolve(roomHistory(2));
+    await expect(jump).resolves.toBe(false);
+    expect(notices.notifyError).not.toHaveBeenCalled();
+  });
+
+  it('says nothing about an aggregate pane that fails after it was left', async () => {
+    const s = await openSession();
+    await s.init();
+    const page = deferred<ChatHistory>();
+    api.getChatMessagesView.mockReturnValue(page.promise);
+    const all = s.selectView('all');
+    await s.selectRoom(2);
+    page.reject(new Error('API error: 500'));
+    await all;
+    expect(notices.notifyError).not.toHaveBeenCalled();
+    expect(texts(s)).toEqual(['room 2']);
+  });
+
+  describe('two loads of the same room', () => {
+    /** Room 2 opened, then reloaded by a recovery before it answered. */
+    async function openThenRecover() {
+      const s = await openSession();
+      await s.init();
+      await flush();
+      holdLoads();
+      const opened = s.selectRoom(2);
+      await returnFromBackground();
+      expect(loads.map((l) => l.roomId)).toEqual([2, 2]);
+      return { s, opened };
+    }
+
+    it('drops the older answer once the newer one is on screen', async () => {
+      const { s, opened } = await openThenRecover();
+      loads[1].resolve(roomHistory(2));
+      await flush();
+      db.writeTranscript.mockClear();
+      loads[0].resolve({ ...busyHistory(2), messages: [row(150, 'older', { room_token: 't2' })] });
+      await opened;
+      await flush();
+      expectQuietRoom(s, 2);
+      expect(db.writeTranscript).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a server error', true],
+      ['a timeout', false],
+    ])('keeps the first answer when the reload ends in %s', async (_name, online) => {
+      const { s, opened } = await openThenRecover();
+      loads[0].resolve(roomHistory(2));
+      await opened;
+      expect(texts(s)).toEqual(['room 2']);
+      conn.setOnline(online);
+      loads[1].reject(new Error('failed'));
+      await flush();
+      expect(texts(s)).toEqual(['room 2']);
+    });
+
+    it('still takes the first answer after the reload has failed', async () => {
+      const { s, opened } = await openThenRecover();
+      loads[1].reject(new Error('API error: 500'));
+      await flush();
+      loads[0].resolve(busyHistory(2));
+      await opened;
+      expect(texts(s)[0]).toBe('room 2');
+      expect(get(s.hasMore)).toBe(true);
+      expect(get(s.activeTaskId)).toBe(77);
+    });
+
+    it('marks the room read when only the reload was shown', async () => {
+      const { s, opened } = await openThenRecover();
+      loads[1].resolve(roomHistory(2));
+      await flush();
+      loads[0].resolve(roomHistory(2));
+      await opened;
+      expect(texts(s)).toEqual(['room 2']);
+      expect(api.markRoomRead).toHaveBeenCalledWith(2);
+    });
+
+    it('streams a running turn into the row the reload drew', async () => {
+      const { s, opened } = await openThenRecover();
+      loads[0].resolve(busyHistory(2));
+      await opened;
+      loads[1].resolve(busyHistory(2));
+      await flush();
+      api.getTaskEvents.mockResolvedValue({
+        events: [{ seq: 1, kind: 'text_delta', payload: { text: 'still going' } }],
+      });
+      await vi.advanceTimersByTimeAsync(2000);
+      const turns = get(s.messages).filter((m) => m.taskId === 77);
+      expect(turns).toHaveLength(1);
+      expect(turns[0].segments).toMatchObject([{ kind: 'text', text: 'still going' }]);
+    });
+  });
+});
+
 describe('chat store — cache write-through from the room stream', () => {
   beforeEach(() => {
     for (const bag of [api, db]) {
