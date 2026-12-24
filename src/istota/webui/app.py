@@ -11337,13 +11337,16 @@ def _assistant_message_dict(
         "role": "assistant", "text": text,
         "task_id": _row_get(row, "task_id") or _row_get(row, "id"),
         "status": status, "created_at": created_at,
-        "tools": _trace_tool_descriptions(trace, actions),
         "segments": _trace_segments(trace, actions, text, status=status),
         "duration_seconds": None if trace_hidden else _task_duration_seconds(
             _row_get(row, "started_at"), _row_get(row, "completed_at"),
         ),
         "model": None if trace_hidden else _row_get(row, "model_used") or None,
     }
+    # The segments carry the same descriptions; the client reads this list only
+    # without them.
+    if not out["segments"]:
+        out["tools"] = _trace_tool_descriptions(trace, actions)
     # Store-sourced rows carry the message's stable id + the requesting user's
     # star flag; aux (`tasks`-only) rows have neither — such turns aren't
     # starrable until mirrored to the durable store.

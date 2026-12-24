@@ -4404,13 +4404,13 @@ export interface ChatHistoryMessage {
   // On a parked question: the action its declared ask named (#1345).
   approval_action?: string;
   created_at: string;
-  // Finished task-backed turns carry their tool-use descriptions (in order)
-  // and wall-clock duration so the action strip + timing persist across
-  // reloads (ISSUE-122).
+  // The tool-use descriptions (in order) of a finished turn with no
+  // `segments`; a row that has those does not repeat its steps here. Rows
+  // cached from an older server carry both.
   tools?: string[];
   // Ordered, interleaved segment list (`text` / `tool`) for a finished turn,
   // derived server-side from the execution trace, so history reconstructs the
-  // same interleaved layout as the live stream. `tools` is kept as a fallback.
+  // same interleaved layout as the live stream. `tools` is the fallback.
   // A `gate` is the question a task parked on, with how it was answered
   // (ISSUE-592); `outcome` is absent while it is still open.
   segments?: {

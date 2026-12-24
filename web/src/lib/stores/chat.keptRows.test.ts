@@ -208,6 +208,25 @@ describe('the server page over the saved copy', () => {
     s.teardown();
   });
 
+  it('redraws once a row an older server stored with both step lists', async () => {
+    const old = answer(1, { tools: ['looked'] });
+    const { s, before, after } = await overSaved([user(1), old], [user(1), answer(1)]);
+    expect(after[0]).toBe(before[0]);
+    expect(after[1].cid).toBe(before[1].cid);
+    expect(before[1].segments.map((g) => g.kind)).toEqual(['tool', 'text']);
+    expect(after[1].segments.map((g) => g.kind)).toEqual(['tool', 'text']);
+    const again = await reload(s, [user(1), answer(1)]);
+    expect(again[1]).toBe(after[1]);
+    s.teardown();
+  });
+
+  it('draws the steps of a row with `tools` and no segments', async () => {
+    const bare = answer(1, { text: '', segments: [], tools: ['looked', 'wrote'] });
+    const { s, after } = await overSaved([user(1), bare], [user(1), bare]);
+    expect(after[1].segments.map((g) => g.kind)).toEqual(['tool', 'tool']);
+    s.teardown();
+  });
+
   it('draws the finished answer over a turn saved in flight', async () => {
     // `cacheableRow` took the status off before it was stored.
     const running: Row = { role: 'assistant', text: '', task_id: 2, created_at: stamp(2) };

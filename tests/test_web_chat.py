@@ -1336,8 +1336,7 @@ class TestChatMessagesApi:
             if m["role"] == "assistant" and m.get("task_id") == tid
         )
         assert assistant["text"] == "done!"
-        # Tool descriptions persist (in order) so the action strip can rebuild.
-        assert assistant["tools"] == ["Read config.toml", "Grep for foo"]
+        assert "tools" not in assistant  # the segments below carry the steps
         assert assistant["duration_seconds"] == 7.0
         # Ordered, interleaved segments reconstruct the live layout: tool, the
         # mid-turn narration, tool, then the canonical answer as a trailing text.

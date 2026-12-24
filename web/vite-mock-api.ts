@@ -1755,11 +1755,6 @@ function mockFinishedTurn(t: MockChatTask): { user: any; assistant: any } {
   const evs = mockTaskEvents(t);
   const ev = evs.find((e) => e.kind === 'result');
   const result = (ev?.payload as any).text as string;
-  // Mirror the backend: a finished turn carries its tool trace + duration so
-  // the action strip + timing persist on reload (ISSUE-122).
-  const tools = evs
-    .filter((e) => e.kind === 'tool_start')
-    .map((e) => (e.payload as any).description as string);
   // Ordered segments rebuilt from the event timeline (mirrors the backend
   // `_trace_segments`): consecutive text_deltas collapse into one text
   // segment, tool_starts become tool segments, and the canonical result
@@ -1809,7 +1804,6 @@ function mockFinishedTurn(t: MockChatTask): { user: any; assistant: any } {
       task_id: t.id,
       status: 'completed',
       created_at: new Date(t.createdAt).toISOString(),
-      tools,
       segments,
       duration_seconds: (done?.payload as any)?.duration_seconds ?? null,
       model: (done?.payload as any)?.model ?? null,
@@ -2634,7 +2628,7 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
     for (const t of tasks) {
       if (now - t.createdAt >= mockTaskDoneMs(t)) {
         // Finished turn: the shared builder carries msg_id/starred (and the
-        // full segments/tools shape) so history matches the backend payload.
+        // segments shape) so history matches the backend payload.
         const turn = mockFinishedTurn(t);
         for (const m of [turn.user, turn.assistant]) {
           if (!mockDeletedMsgIds.has(m.msg_id)) messages.push(m);
