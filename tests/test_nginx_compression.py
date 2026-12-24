@@ -1,7 +1,7 @@
 """Which of the stack's nginx locations compress, and what.
 
 Compression is switched on per location, so one carrying a credential in its
-URL or body (a secret link, a sign-in call, the calendar feed) is uncompressed
+URL or body (a secret link, a sign-in call, the credential export) is uncompressed
 unless somebody adds it to `COMPRESSED` here. A length that varies with what
 else is in a compressed body can give away a secret in it.
 
@@ -19,14 +19,14 @@ REPO = Path(__file__).resolve().parent.parent
 NGINX = REPO / "docker" / "nginx"
 TEMPLATE = NGINX / "istota.conf.template"
 
-COMPRESSED = {"/istota/", "/istota/api/chat/"}
+COMPRESSED = {"/istota/api/chat/"}
 
 
 def _directives(text: str) -> str:
     return "\n".join(line for line in text.splitlines() if not line.strip().startswith("#"))
 
 
-def test_only_the_web_ui_and_chat_compress():
+def test_only_chat_compresses():
     locations = _locations(_directives(TEMPLATE.read_text()))
     assert {name for name, body in locations.items() if "gzip on;" in body} == COMPRESSED
 
