@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the VPN for web reads every minute
+
+[Timer]
+# Half a minute from the browser watchdog's.
+OnCalendar=*-*-* *:*:30
+AccuracySec=5s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -2349,8 +2349,8 @@ def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noq
             ask("direct_hosts", "Websites to read directly anyway, or none", blank="none")
         if texts["when_down"] is None:
             out("  If the VPN stays down, its websites can be read directly, with this server's own")
-            out("  address (direct, fail open), or not at all (block, fail closed). The answer is only")
-            out("  saved for now: in this version those reads fail while the VPN is down.")
+            out("  address (direct, fail open), or not at all (block, fail closed). Istota tries the")
+            out("  VPN again by itself either way.")
             ask("when_down", "What to do while the VPN stays down: direct or block")
         if not custom and all(lists[name] is None for name in ("countries", "cities", "relays")):
             if a.vpn_relays:

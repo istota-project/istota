@@ -5950,7 +5950,7 @@ def build_parser() -> argparse.ArgumentParser:
     setup_parser.add_argument(
         "--vpn-when-down",
         help="What reads of those websites do if the VPN stays down: direct (the default, fail open) "
-             "or block (fail closed). Saved only: in this version they always fail",
+             "or block (fail closed)",
     )
     setup_parser.add_argument(
         "--vpn-country", action="append",

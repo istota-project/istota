@@ -1,7 +1,8 @@
 """Which address web reads leave from, asked of a public service.
 
 Doctor's `runtime.vpn` reads it directly and through the VPN's proxy, and
-`istota-stack vpn` runs this file in the daemon's container for the second. The
+`istota-stack vpn` runs this file in the daemon's container for the second, and
+with ``--watch`` for whether the VPN is what fails. The
 service is Mullvad's, and it answers for any address, whoever the provider is;
 for a Mullvad exit it names the relay too.
 
@@ -23,6 +24,7 @@ import json
 import re
 import socket
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from istota.sandbox import guarded_http, net_guard
@@ -131,8 +133,26 @@ def read_exit(proxy: tuple[str, int] | None = None) -> Reading:
     return Reading(found) if found is not None else Reading(None, "no_answer")
 
 
-def main() -> int:
-    """For `istota-stack vpn`: the exit as KEY=VALUE lines, or ``reason=`` and 1."""
+def watch_verdict() -> str:
+    """Whether the VPN is ``down``, ``up`` or ``unknown``.
+
+    Down takes both: nothing gets through the proxy, and the same service answers
+    a direct read. Otherwise the fault may be the service's, or this server's own
+    connection."""
+    through = read_exit(VpnRoute().proxy)
+    if through.exit is not None:
+        return "up"
+    if through.reason in ("unreachable", "no_tunnel") and read_exit().exit is not None:
+        return "down"
+    return "unknown"
+
+
+def main(argv: Sequence[str] = ()) -> int:
+    """For `istota-stack vpn`: the exit as KEY=VALUE lines, or ``reason=`` and 1.
+    ``--watch`` prints `watch_verdict` as ``verdict=``."""
+    if list(argv) == ["--watch"]:
+        print(f"verdict={watch_verdict()}")
+        return 0
     reading = read_exit(VpnRoute().proxy)
     if reading.exit is None:
         print(f"reason={REASONS[reading.reason]}")
@@ -147,4 +167,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

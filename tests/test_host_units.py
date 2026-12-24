@@ -1084,7 +1084,8 @@ class TestProvision:
                      "istota-browser-watchdog.service", "istota-browser-watchdog.timer",
                      "istota-certbot.service", "istota-certbot.timer", "mount-nextcloud.service",
                      "istota-config-apply.service", "istota-config-apply.path",
-                     "istota-config-apply.timer", "istota-setup.service"):
+                     "istota-config-apply.timer", "istota-setup.service",
+                     "istota-vpn-watch.service", "istota-vpn-watch.timer"):
             assert (HOST / name).is_file(), name
             assert name in self.TEXT, name
         for script in ("istota-stack", "istota-devbox-egress.sh", "istota-egress-hold.sh",
@@ -2433,6 +2434,42 @@ class TestTheConfigApplier:
     def test_provision_makes_the_requests_directory_uid_10001s(self):
         assert ('install -d -m 0700 -o "$ISTOTA_UID" -g "$ISTOTA_UID" "${STACK}/requests"'
                 in self.TEXT)
+
+
+class TestTheVpnWatch:
+    """Once a minute, `istota-stack vpn watch`."""
+
+    TEXT = PROVISION.read_text() if PROVISION.exists() else ""
+
+    def test_the_service_runs_one_check(self):
+        unit = _unit(HOST / "istota-vpn-watch.service")
+        assert unit["Service"]["Type"] == "oneshot"
+        assert unit["Service"]["ExecStart"] == "/usr/local/sbin/istota-stack vpn watch"
+        assert "istota-stack.service" in unit["Unit"]["After"]
+        assert "docker.service" in unit["Unit"]["Requires"]
+        assert "RemainAfterExit" not in unit["Service"] and "Install" not in unit
+
+    def test_it_ends_before_a_verb_waiting_for_the_lock_gives_up(self):
+        wait = int(re.search(r'^STACK_LOCK_WAIT="\$\{ISTOTA_STACK_LOCK_WAIT:-(\d+)\}"$',
+                             (HOST / "istota-stack").read_text(), re.M).group(1))
+        minutes = re.fullmatch(r"(\d+)min", _unit(HOST / "istota-vpn-watch.service")["Service"]["TimeoutStartSec"])
+        assert int(minutes.group(1)) * 60 < wait
+
+    def test_a_release_without_the_verb_does_not_run_it(self):
+        """A rollback leaves the unit installed beside an istota-stack that has no `vpn watch`."""
+        condition = _unit(HOST / "istota-vpn-watch.service")["Unit"]["ConditionPathExists"]
+        assert condition == f"{STACK_DIR}/src/host/istota-vpn-watch.service"
+
+    def test_the_timer_runs_every_minute(self):
+        unit = _unit(HOST / "istota-vpn-watch.timer")
+        assert re.fullmatch(r"\*-\*-\* \*:\*:\d\d", unit["Timer"]["OnCalendar"])
+        assert unit["Install"]["WantedBy"] == "timers.target"
+
+    def test_provision_installs_both_and_enables_the_timer(self):
+        loop = self.TEXT.split("for unit in istota-stack.service", 1)[1].split("; do", 1)[0]
+        assert "istota-vpn-watch.service" in loop and "istota-vpn-watch.timer" in loop
+        enable = re.search(r"^systemctl enable --now istota-vpn-watch\.timer\b", self.TEXT, re.M)
+        assert enable and enable.start() > self.TEXT.rindex("systemctl daemon-reload")
 
 
 def test_provision_makes_the_vpn_state_directory_roots():

@@ -1,0 +1,14 @@
+[Unit]
+Description=Check the VPN for web reads (one check)
+Documentation=file:///srv/app/istota/src/docs/reference/cli/istota-stack.md
+Requires=docker.service
+After=docker.service istota-stack.service
+# A rollback leaves this unit beside an istota-stack without the verb.
+ConditionPathExists=/srv/app/istota/src/host/istota-vpn-watch.service
+
+[Service]
+Type=oneshot
+# A check waits a minute for the VPN to connect. A hung one must not hold the
+# stack lock for as long as another command waits for it, which is ten.
+TimeoutStartSec=5min
+ExecStart=/usr/local/sbin/istota-stack vpn watch
