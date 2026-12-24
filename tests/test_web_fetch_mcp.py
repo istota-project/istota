@@ -118,6 +118,7 @@ class TestTheConfigDocument:
             allow_http=True, allowed_ports=(443, 8443), user_agent="TestAgent/2",
             allow_hosts=("example.org",), block_hosts=("bad.example",),
             extra_blocked_cidrs=("8.8.8.0/24",), require_url_provenance=True,
+            vpn_hosts=("listed.example",),
         )
         path = _write_config(tmp_path, policy, url_corpus=frozenset({"https://example.org/a"}))
         document = web_mcp.read_config(str(path))

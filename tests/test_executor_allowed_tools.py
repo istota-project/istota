@@ -454,6 +454,14 @@ class TestAPersonalBriefingHasNoTools:
         assert "CLAUDE_CODE_OAUTH_TOKEN" not in req.env
         assert req.harness.cli_env.get("CLAUDE_CODE_OAUTH_TOKEN") == "the-cli-credential"
 
+    def test_a_tasks_request_carries_the_vpns_hosts_for_either_brain(self, tmp_path):
+        config = self._config(tmp_path)
+        config.vpn.enabled = True
+        config.vpn.hosts = ["listed.example"]
+        req = self._request(tmp_path, config, "scheduled")
+        assert req.vpn.hosts == ("listed.example",)
+        assert req.harness.web_fetch.vpn_hosts == ("listed.example",)
+
     def test_a_native_fallback_to_the_cli_reuses_a_request_with_no_harness(
         self, tmp_path, monkeypatch,
     ):

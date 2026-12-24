@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import socket
+import time
 from pathlib import Path
 
 import httpx
@@ -23,6 +24,9 @@ from istota.session.tools import (
 )
 from istota.session.tools import web_fetch as wf
 from istota.lib.untrusted import MARKER_REDACTION
+from istota.sandbox.vpn_route import VpnRoute
+from tests.support.connect_proxy import UNAVAILABLE, ConnectProxy
+from tests.support.feed_server import FeedServer
 
 
 # --------------------------------------------------------------------------- #
@@ -776,3 +780,100 @@ class TestTheFetchedHeaderIsBounded:
         text = res.content[0].text
         assert len(text) < 500
         assert text.splitlines()[-1].startswith("[non-text content: ")
+
+
+class TestTheVpn:
+    """A hop to one of the policy's `vpn_hosts` goes through the proxy, or fails.
+
+    These open real sockets: the stub proxy relays to a server on loopback.
+    """
+
+    PUBLIC = "93.184.216.34"
+    OTHER = "93.184.216.35"
+
+    @pytest.fixture
+    def far(self):
+        server = FeedServer()
+        yield server
+        server.close()
+
+    @pytest.fixture
+    def vpn(self, monkeypatch):
+        running = []
+
+        def start(far_port=None, **options):
+            stub = ConnectProxy(far_port, **options)
+            running.append(stub)
+            monkeypatch.setattr(wf, "VpnRoute", lambda hosts: VpnRoute(hosts, stub.address))
+            return stub
+
+        yield start
+        for stub in running:
+            stub.close()
+
+    def _fetch(self, url, **policy):
+        policy.setdefault("vpn_hosts", ("listed.example",))
+        env = ToolEnv(cwd=Path("/tmp"), web_fetch=WebFetchPolicy(allow_http=True, **policy))
+        result = _run_tool(env, url)
+        return result.is_error, result.content[0].text
+
+    def test_the_proxy_is_asked_for_the_checked_address(self, monkeypatch, far, vpn):
+        far.routes["/a"] = (200, {"Content-Type": "text/plain"}, b"through the tunnel")
+        stub = vpn(far.port)
+        _install_resolver(monkeypatch, {"www.listed.example": self.PUBLIC})
+        is_error, text = self._fetch("http://www.listed.example/a")
+        assert not is_error and "through the tunnel" in text
+        assert stub.asked == [f"{self.PUBLIC}:80"]
+
+    def test_each_redirect_hop_is_decided_on_its_own(self, monkeypatch):
+        """Which requests carry the mark, over httpx's mock transport."""
+        _install_resolver(monkeypatch, {
+            "plain.example": self.PUBLIC, "www.listed.example": self.PUBLIC})
+        routed = []
+
+        def handler(request):
+            routed.append((request.headers["host"], bool(request.extensions.get("istota_vpn"))))
+            onward = {"plain.example": "https://www.listed.example/b"}.get(request.headers["host"])
+            if len(routed) == 2:
+                onward = "https://plain.example/c"
+            if len(routed) < 3:
+                return httpx.Response(302, headers={"location": onward})
+            return httpx.Response(200, headers={"content-type": "text/plain"}, content=b"end")
+
+        _install_transport(monkeypatch, handler)
+        is_error, _text = self._fetch("https://plain.example/a")
+        assert not is_error
+        assert routed == [
+            ("plain.example", False), ("www.listed.example", True), ("plain.example", False)]
+
+    def test_a_dead_tunnel_is_named_and_not_bypassed(self, monkeypatch, vpn):
+        stub = vpn(reply=UNAVAILABLE)
+        _install_resolver(monkeypatch, {"www.listed.example": self.PUBLIC})
+        assert self._fetch("http://www.listed.example/a") == (
+            True, "WebFetch: could not reach www.listed.example through the VPN.")
+        assert stub.asked == [f"{self.PUBLIC}:80"]
+
+    def test_a_host_with_no_ipv4_address(self, monkeypatch, vpn):
+        stub = vpn()
+        _install_resolver(monkeypatch, {"www.listed.example": "2606:4700::1111"})
+        is_error, text = self._fetch("http://www.listed.example/a")
+        assert is_error and "IPv4 only" in text
+        assert stub.heads == []
+
+    def test_addresses_share_the_time(self, monkeypatch, far, vpn):
+        far.routes["/a"] = (200, {"Content-Type": "text/plain"}, b"second")
+        stub = vpn(far.port, replies={self.PUBLIC: None})
+        _install_resolver(monkeypatch, {
+            "www.listed.example": ["2606:4700::1111", self.PUBLIC, self.OTHER]})
+        started = time.monotonic()
+        is_error, text = self._fetch("http://www.listed.example/a", timeout_seconds=1.0)
+        assert not is_error and "second" in text
+        assert stub.asked == [f"{self.PUBLIC}:80", f"{self.OTHER}:80"]
+        assert time.monotonic() - started < 3
+
+    def test_a_private_address_is_refused_before_the_proxy(self, monkeypatch, vpn):
+        stub = vpn()
+        _install_resolver(monkeypatch, {"www.listed.example": "10.0.0.5"})
+        is_error, text = self._fetch("http://www.listed.example/a")
+        assert is_error and "private or reserved" in text
+        assert stub.heads == []

@@ -4360,7 +4360,8 @@ def harness_web_fetch_policy(
     from .session.tools import web_fetch_policy_for_task
 
     return web_fetch_policy_for_task(
-        config.brain.native.web_fetch, egress_hosts, refusal_log=refusal_log, subject=subject,
+        config.brain.native.web_fetch, egress_hosts, vpn=config.vpn.route(),
+        refusal_log=refusal_log, subject=subject,
     )
 
 
@@ -10501,6 +10502,7 @@ def execute_task(
             egress_hosts=_reach.egress_hosts,
             egress_log=_egress_log,
             egress_subject=_reach.egress_subject,
+            vpn=config.vpn.route(),
             # Non-sandbox path (Mac/dev/Docker): the REPL points the brain's
             # working directory at the launch dir directly. No blocklist here —
             # without bwrap the process already runs with the user's own FS
