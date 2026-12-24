@@ -19,9 +19,11 @@ import pytest
 
 from istota.feeds.models import FeedRecord
 from istota.feeds.poller import poll_feed
+from istota.sandbox import guarded_http, vpn_route, vpn_session
 from istota.sandbox.vpn_route import VpnRoute
 from testbed import certs
 from tests.support.connect_proxy import ACCEPTED, UNAVAILABLE, ConnectProxy
+from tests.support.vpn_state import StateFile
 
 PUBLIC = "93.184.216.34"
 KEY = "SEKRIT-KEY-123"
@@ -29,9 +31,11 @@ FEEDS = {
     "tumblr": ("https://someblog.tumblr.com", "api.tumblr.com"),
     "arena": ("arena:some-channel", "api.are.na"),
 }
+SOURCES = {**FEEDS, "rss": ("https://feeds.example/rss", "feeds.example")}
 ANSWERS = {
     "api.tumblr.com": {"response": {"posts": [{"id": 1, "summary": "A post"}]}},
     "api.are.na": {"data": [{"id": 1, "type": "Text", "title": "A block"}]},
+    "feeds.example": b"<rss><channel><title>F</title><item><guid>1</guid><title>A</title></item></channel></rss>",
 }
 LISTED = ("tumblr.com", "are.na")
 UNREAD = "Could not read the feed through the VPN."
@@ -44,10 +48,12 @@ def source(request):
 
 @pytest.fixture
 def net(monkeypatch):
-    """Every name has the address in `address`; a direct connection is recorded and refused."""
+    """Every name has the address in `address`. A direct connection is recorded and
+    refused, or reaches the port in `far`."""
 
     class Net:
         address = PUBLIC
+        far = None
         direct: list = []
 
     seen = Net()
@@ -64,6 +70,8 @@ def net(monkeypatch):
     def watched(self, address):
         if address[0] != "127.0.0.1":
             seen.direct.append(address[:2])
+            if seen.far is not None:
+                return connect(self, ("127.0.0.1", seen.far))
             raise ConnectionRefusedError("a direct connection")
         return connect(self, address)
 
@@ -81,6 +89,8 @@ def api(tmp_path, monkeypatch):
     crt, key = certs.generate_self_signed(tmp_path / "cert", sans=tuple(ANSWERS))
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
         def log_message(self, *args):
             pass
 
@@ -88,11 +98,13 @@ def api(tmp_path, monkeypatch):
             host = self.headers["Host"]
             self.server.seen.append((host, self.path))
             status, headers, body = self.server.reply or (200, {}, ANSWERS.get(host, {}))
+            payload = body if isinstance(body, bytes) else json.dumps(body).encode()
             self.send_response(status)
+            self.send_header("Content-Length", str(len(payload)))
             for name, value in headers.items():
                 self.send_header(name, value)
             self.end_headers()
-            self.wfile.write(json.dumps(body).encode())
+            self.wfile.write(payload)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.seen, server.reply = [], None
@@ -123,13 +135,13 @@ def proxy():
         stub.close()
 
 
-def _poll(source, hosts, address=("127.0.0.1", 1)):
+def _poll(source, hosts, address=("127.0.0.1", 1), *, route=None):
     feed = FeedRecord(
-        id=1, url=FEEDS[source][0], title=None, site_url=None, category_id=None, source_type=source,
+        id=1, url=SOURCES[source][0], title=None, site_url=None, category_id=None, source_type=source,
         etag=None, last_modified=None, last_fetched_at=None, last_error=None, error_count=0,
         poll_interval_minutes=30, next_poll_at=None,
     )
-    return poll_feed(feed, tumblr_api_key=KEY, vpn=VpnRoute(tuple(hosts), tuple(address)))
+    return poll_feed(feed, tumblr_api_key=KEY, vpn=route or VpnRoute(tuple(hosts), tuple(address)))
 
 
 @pytest.mark.parametrize("hosts", [LISTED, ("*",)], ids=["listed", "all"])
@@ -218,3 +230,74 @@ def test_each_hop_of_a_tumblr_redirect_is_asked_about(net, api, proxy, target, h
     result = _poll("tumblr", hosts, stub.address)
     assert result.error and KEY not in result.error
     assert stub.asked == asked and net.direct == direct
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    file = StateFile(tmp_path / "state.json")
+    monkeypatch.setattr(vpn_route, "STATE_FILE", str(file.path))
+    return file
+
+
+@pytest.mark.parametrize("name", sorted(SOURCES))
+def test_a_poll_follows_the_hosts_state(name, net, api, proxy, host):
+    net.far = api.port
+    stub = proxy(api.port)
+    route = VpnRoute(("*",), stub.address)
+
+    def way():
+        through, direct = len(stub.asked), len(net.direct)
+        result = _poll(name, (), route=route)
+        assert result.error is None and [item.guid for item in result.items] == ["1"]
+        return stub.asked[through:], net.direct[direct:]
+
+    vpn, directly = ([f"{PUBLIC}:443"], []), ([], [(PUBLIC, 443)])
+    assert way() == vpn
+    host.write()
+    assert way() == directly
+    host.write(direct=False)
+    assert way() == vpn
+    host.write()
+    assert way() == directly
+    host.remove()
+    assert way() == vpn
+
+
+@pytest.mark.parametrize("name", sorted(SOURCES))
+def test_a_suspended_vpn_that_blocks_reads_fails_them(name, net, host):
+    host.write(direct=False)
+    result = _poll(name, ("*",))
+    assert (result.error, result.vpn_failed, net.direct) == (UNREAD, True, [])
+
+
+@pytest.mark.parametrize("kind", ["guarded_http", "vpn_session"])
+def test_a_kept_connection_does_not_outlive_the_state(kind, net, api, proxy, host):
+    """A client keeps its idle direct connection, which must not serve the next
+    read once the VPN is back."""
+    net.far = api.port
+    stub = proxy(api.port)
+    route = VpnRoute(("*",), stub.address)
+    url = "https://api.are.na/"
+    if kind == "vpn_session":
+        client = vpn_session.new_session(route)
+
+        def read():
+            return client.get(url, timeout=5)
+    else:
+        client = guarded_http.new_client(timeout=5, vpn=route)
+
+        def read():
+            return guarded_http.guarded_send(
+                client, "GET", url, private_hosts=(), max_bytes=4096, timeout=5,
+                deadline_seconds=10, vpn=route)
+
+    with client:
+        host.write()
+        assert [read().status_code, read().status_code] == [200, 200]
+        assert (len(net.direct), stub.asked) == (1, []), "the connection was kept"
+        host.remove()
+        assert read().status_code == 200
+        assert (len(net.direct), len(stub.asked)) == (1, 1)
+        host.write()
+        assert read().status_code == 200
+        assert len(stub.asked) == 1

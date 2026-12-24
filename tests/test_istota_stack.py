@@ -6108,6 +6108,58 @@ class TestTheConfigApplyComposeFile:
         assert applier.DEFAULT_REQUESTS_DIR == "/data/requests"
 
 
+class TestTheVpnStateComposeFile:
+    """What the host says of the VPN reaches the readers through a bind that
+    docker-compose.vpn-state.yml alone has, and istota-stack adds."""
+
+    PROBE = 'docker() { echo "state=${ISTOTA_VPN_STATE_DIR-unset} $*"; }; compose ps'
+    OVERLAY = REPO / "docker" / "docker-compose.vpn-state.yml"
+
+    def test_it_is_added_only_when_the_directory_exists(self, fx):
+        shutil.copy(self.OVERLAY, fx.src / "docker")
+        without = _source(fx, self.PROBE)
+        assert without.returncode == 0, without.stderr
+        assert "vpn-state.yml" not in without.stdout and "state=unset" in without.stdout
+
+        (fx.stack / "vpn").mkdir()
+        with_dir = _source(fx, self.PROBE)
+        assert with_dir.returncode == 0, with_dir.stderr
+        assert f"-f {fx.src}/docker/docker-compose.vpn-state.yml" in with_dir.stdout
+        assert f"state={fx.stack}/vpn " in with_dir.stdout
+
+    def test_a_checkout_without_the_file_is_not_given_it(self, fx):
+        """A rollback to a release from before it."""
+        (fx.stack / "vpn").mkdir()
+        result = _source(fx, self.PROBE)
+        assert result.returncode == 0, result.stderr
+        assert "vpn-state" not in result.stdout and "state=unset" in result.stdout
+
+    def test_it_does_not_wait_for_the_vpn_to_be_on(self, fx):
+        """Turning the VPN on must not be what recreates the daemon."""
+        shutil.copy(self.OVERLAY, fx.src / "docker")
+        (fx.stack / "vpn").mkdir()
+        result = _source(fx, self.PROBE)
+        assert "vpn-state.yml" in result.stdout and "docker-compose.vpn.yml" not in result.stdout
+
+    def test_the_directory_is_bound_read_only_where_the_readers_look(self):
+        import yaml
+
+        from istota.sandbox.vpn_route import STATE_FILE
+
+        services = yaml.safe_load(self.OVERLAY.read_text())["services"]
+        assert set(services) == {"daemon", "web", "browser"}
+        for name, service in services.items():
+            assert service == {"volumes": [
+                "${ISTOTA_VPN_STATE_DIR:?istota-stack sets ISTOTA_VPN_STATE_DIR}"
+                f":{Path(STATE_FILE).parent}:ro"]}, name
+
+    def test_no_other_compose_file_names_it(self):
+        for path in sorted((REPO / "docker").glob("docker-compose*.yml")):
+            if path != self.OVERLAY:
+                assert "istota-vpn:" not in path.read_text(), path.name
+                assert "ISTOTA_VPN_STATE_DIR" not in path.read_text(), path.name
+
+
 class TestTheRcloneRcComposeFile:
     """#939. The mount's rc reaches the daemon only from
     docker-compose.rclone-rc.yml, which istota-stack adds only for the Nextcloud

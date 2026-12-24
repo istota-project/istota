@@ -2435,6 +2435,12 @@ class TestTheConfigApplier:
                 in self.TEXT)
 
 
+def test_provision_makes_the_vpn_state_directory_roots():
+    """Read by 10001 and by the browser's own uid; written by root alone."""
+    layout = PROVISION.read_text().split("# --- /srv/app/istota ---", 1)[1].split("\n# ---", 1)[0]
+    assert '\ninstall -d -m 0755 -o root -g root "${STACK}/vpn"\n' in layout
+
+
 class TestThePluginsLayout:
     """Skill plugins (spec: external-skill-packages, Stage 5): `plugins/src/`
     holds wheels only root writes, since root hashes them; `plugins/installed/`

@@ -497,6 +497,14 @@ compose() {
         files+=(-f "${SRC}/docker/${PLUGINS_OVERLAY}")
         plugins="$PLUGINS_DIR"
     fi
+    # Where root says the VPN is suspended, read-only into the services that read
+    # its sites, by the same rule. Not only while the VPN is on: turning it on
+    # would then recreate them.
+    local vpn_state=""
+    if [ -d "${STACK}/vpn" ] && [ -f "${SRC}/docker/docker-compose.vpn-state.yml" ]; then
+        files+=(-f "${SRC}/docker/docker-compose.vpn-state.yml")
+        vpn_state="${STACK}/vpn"
+    fi
     # The rclone mount's rc, into the daemon alone, where provision.sh made
     # it for the Nextcloud mount and the checkout has the file (#939).
     local rclone_rc=""
@@ -624,6 +632,7 @@ compose() {
         fi
         if [ -n "$requests" ]; then export ISTOTA_REQUESTS_DIR="$requests"; fi
         if [ -n "$plugins" ]; then export ISTOTA_PLUGINS_DIR="$plugins"; fi
+        if [ -n "$vpn_state" ]; then export ISTOTA_VPN_STATE_DIR="$vpn_state"; fi
         if [ -n "$rclone_rc" ]; then
             export ISTOTA_RCLONE_RC_DIR="${STACK}/rclone-rc" ISTOTA_RCLONE_RC_ENV="${STACK}/rclone-rc.env"
         fi

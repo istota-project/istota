@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from tests.support.connect_proxy import ACCEPTED, UNAVAILABLE, ConnectProxy
+from tests.support.vpn_state import StateFile
 
 BROWSER = Path(__file__).resolve().parents[1] / "docker" / "browser"
 PUBLIC = "93.184.216.34"
@@ -593,6 +594,34 @@ class TestTheVpn:
         port, _ = run_proxy({"listed.example": [PUBLIC]}, vpn=route)
         reply = _ask(port, _connect_request("listed.example:443"))
         assert reply == b"HTTP/1.1 200 Connection Established\r\n\r\n220 the site speaks first\r\n"
+
+    def test_a_running_proxy_follows_the_hosts_state(
+        self, run_proxy, proxy_module, monkeypatch, tmp_path, vpn,
+    ):
+        host = StateFile(tmp_path / "state.json")
+        monkeypatch.setattr(sys.modules["lib.istota_vpn_route"], "STATE_FILE", str(host.path))
+        # Not `upstream`, which takes one connection.
+        with socket.create_server(("127.0.0.1", 0)) as far:
+            stub, route = vpn(far.getsockname()[1])
+            port, connected = run_proxy(
+                {"listed.example": [PUBLIC]}, far_port=far.getsockname()[1], vpn=route)
+
+            def way():
+                through, direct = len(stub.heads), len(connected)
+                with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                    sock.sendall(_connect_request("listed.example:443"))
+                    assert sock.recv(4096).startswith(b"HTTP/1.1 200")
+                return len(stub.heads) - through, len(connected) - direct
+
+            assert way() == (1, 0)
+            host.write()
+            assert way() == (0, 1)
+            host.write(direct=False)
+            assert way() == (1, 0)
+            host.write()
+            assert way() == (0, 1)
+            host.remove()
+            assert way() == (1, 0)
 
 
 class TestThePdfReaderTakesTheSameGrant:

@@ -721,6 +721,10 @@ install -d -m 0700 -o "$ISTOTA_UID" -g "$ISTOTA_UID" "${STACK}/requests"
 # one-shot writes. installed/ is what makes istota-stack add docker-compose.plugins.yml.
 install -d -m 0755 -o root -g root "${STACK}/plugins" "${STACK}/plugins/src"
 install -d -m 0755 -o "$ISTOTA_UID" -g "$ISTOTA_UID" "${STACK}/plugins/installed"
+# Where istota-stack, as root, says the VPN is suspended. 0755: the browser reads
+# it as a uid of its own. Its existence is what makes istota-stack add
+# docker-compose.vpn-state.yml.
+install -d -m 0755 -o root -g root "${STACK}/vpn"
 [ -f "${STACK}/.env" ] || install -m 0644 /dev/null "${STACK}/.env"
 
 # The checkout istota-stack builds from. Cloned from the checkout this script

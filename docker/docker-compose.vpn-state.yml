@@ -1,0 +1,21 @@
+# What the host says of the VPN, where the readers of its sites look.
+#
+# istota-stack adds this file with -f when /srv/app/istota/vpn exists, which
+# provision.sh creates, and exports ISTOTA_VPN_STATE_DIR for it, whether or not
+# `[vpn]` is on. Root on the host is the only writer of state.json in there. A
+# read of a VPN site goes out directly only while that file says so
+# (`istota.sandbox.vpn_route.reads_go_direct`), so a stack without this file
+# never does. The directory is bound, not the file: the host replaces the file
+# by a rename, and a bind of the file would keep showing the old one. The
+# browser reads it as a uid of its own, so both are readable by everyone, and
+# neither holds a secret.
+services:
+  daemon:
+    volumes:
+      - ${ISTOTA_VPN_STATE_DIR:?istota-stack sets ISTOTA_VPN_STATE_DIR}:/run/istota-vpn:ro
+  web:
+    volumes:
+      - ${ISTOTA_VPN_STATE_DIR:?istota-stack sets ISTOTA_VPN_STATE_DIR}:/run/istota-vpn:ro
+  browser:
+    volumes:
+      - ${ISTOTA_VPN_STATE_DIR:?istota-stack sets ISTOTA_VPN_STATE_DIR}:/run/istota-vpn:ro

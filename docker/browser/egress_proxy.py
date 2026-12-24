@@ -24,7 +24,8 @@ exact names chosen by the operator.
 `VPN_HOSTS` is `[vpn]`'s `VpnRoute.hosts`: names whose connections go through the VPN
 container's proxy (`lib/istota_vpn_route.py`), decided after the address check and
 once per connection. The proxy is given the checked address. When it cannot
-connect, the request fails; nothing here goes out directly instead.
+connect, the request fails; nothing here goes out directly instead, unless the
+host has suspended the VPN and lets its sites be read so (`reads_go_direct` there).
 
 This is not a sandbox. Code that escapes Chrome's sandbox could open its own
 sockets; only a firewall outside the container stops that.

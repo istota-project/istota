@@ -104,7 +104,7 @@ def read_exit(proxy: tuple[str, int] | None = None) -> Reading:
     if proxy is not None:
         if not _proxy_answers(proxy):
             return Reading(None, "unreachable")
-        route = VpnRoute((EXIT_HOST,), proxy)
+        route = VpnRoute((EXIT_HOST,), proxy, follows_state=False)
     connected = False
 
     def trace(event: str, _info: dict) -> None:
