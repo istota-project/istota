@@ -372,39 +372,44 @@ class VpnConfig:
 
     def problem(self) -> str | None:
         """Why an enabled VPN cannot start, or None. None as well while it is off."""
+        found = self.problem_and_key()
+        return found[1] if found else None
+
+    def problem_and_key(self) -> tuple[str, str] | None:
+        """``problem``'s answer after the ``[vpn]`` key it is about."""
         if not self.enabled:
             return None
         if not self.provider:
-            return f"[vpn] provider is not set (one of: {', '.join(VPN_PROVIDERS)})"
+            return "provider", f"[vpn] provider is not set (one of: {', '.join(VPN_PROVIDERS)})"
         if self.provider not in VPN_PROVIDERS:
-            return (
+            return "provider", (
                 f"[vpn] provider {self.provider!r} is not a known provider "
                 f"(one of: {', '.join(VPN_PROVIDERS)})"
             )
         if not self.address:
-            return "[vpn] address is not set (the IPv4 address in the provider's WireGuard config)"
+            return "address", "[vpn] address is not set (the IPv4 address in the provider's WireGuard config)"
         if _ipv4_interface(self.address) is None:
-            return (
+            return "address", (
                 f"[vpn] address {self.address!r} is not one IPv4 address, "
                 'such as "10.64.0.2/32"'
             )
         if self.provider == "custom":
             if not _is_ipv4_endpoint(self.endpoint):
-                return (
+                return "endpoint", (
                     f"[vpn] endpoint {self.endpoint!r} is not an IPv4 address and port, "
                     'such as "192.0.2.10:51820", which provider "custom" needs'
                 )
             if not _is_wireguard_key(self.public_key):
                 # The value is left out: it may be a private key pasted by mistake.
-                return (
+                return "public_key", (
                     "[vpn] public_key is not a WireGuard public key (32 bytes of base64), "
                     'which provider "custom" needs'
                 )
             return None
         if self.emptied_exits:
-            return f"[vpn] {' and '.join(self.emptied_exits)} has no valid entry"
+            return self.emptied_exits[0], f"[vpn] {' and '.join(self.emptied_exits)} has no valid entry"
         if self.provider == "windscribe" and self.countries and not self.relays:
-            return (
+            return "countries", (
                 "[vpn] countries cannot be used with windscribe, whose servers are listed "
                 "by city; use cities or relays"
             )
