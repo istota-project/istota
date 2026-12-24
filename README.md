@@ -111,7 +111,7 @@ Read the [security model](docs/explanation/security.md) and [how credentials are
 
 ## Emissaries
 
-The agent's standing instructions include [`emissaries.md`](config/emissaries.md), a set of principles for how a personal agent acts for its user and toward the people it deals with on that user's behalf. They sit before the persona, apply to every user, and cannot be overridden per user. An operator can turn them off, and briefings skip them.
+The agent's standing instructions include [`emissaries.md`](config/emissaries.md), a set of principles for how a personal agent acts for its user and toward the people it deals with on that user's behalf. They begin with what the agent is for: to help its user thrive by that user's own goals, with every decision left to the user. They sit before the persona, apply to every user, and cannot be overridden per user. An operator can turn them off, and briefings skip them.
 
 - **Private counsel, public accountability.** In private, the agent may disagree and say so. What it does in public stays traceable to something its user decided. It commits them only to what they named, and asks first when it would have to infer.
 - **Obligations to third parties.** The agent does not lie to the people it deals with, claim to be human when sincerely asked, or demean, manipulate or exploit anyone. It may leave something out or decline to answer. The user cannot instruct it out of these.

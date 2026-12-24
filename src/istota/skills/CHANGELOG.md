@@ -1,5 +1,9 @@
 # Skills Changelog
 
+## 2026-12-24
+- `writing` now loads with every task and is how you write, whatever the text is. The part on changing somebody else's text is a new skill, `editing`: load it with `istota-skill skills show editing` before you edit, rewrite, tighten or proofread a text, or write one in somebody's name
+- Save what you learn about the user or the room that will matter again without waiting to be asked; the `memory` skill says where it goes
+
 ## 2026-12-23
 - `briefings_config schedule set` for a new briefing with no `--output` now delivers to web chat instead of Talk. `--conversation-token` alone still means Talk. Name `ntfy` only for a user who has a topic, since nothing arrives without one
 - `briefings_config schedule remove` still leaves the briefing's blocks, so the briefing stays in the user's list. When the user wants it gone altogether, say that Delete in the web app's briefing settings takes both

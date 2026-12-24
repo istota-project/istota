@@ -47,7 +47,7 @@ logger = logging.getLogger("istota.prompts.persona")
 PERSONA_FILENAME = "PERSONA.md"
 SHIPPED_SUFFIX = ".shipped"
 RETIRED_SUFFIX = ".retired"
-#: The shipped file is about 6 KB; this bounds a runaway edit.
+#: The shipped file is about 3 KB; this bounds a runaway edit.
 PERSONA_MAX_BYTES = 64 * 1024
 
 KV_NAMESPACE = "_operator_persona"
@@ -82,6 +82,7 @@ def persona_digest(text: str) -> str:
 #: the shipped persona changes; ``tests/test_persona.py`` fails until you do.
 #: Never remove one: an older version is what an unedited copy may still hold.
 SHIPPED_PERSONA_DIGESTS: frozenset[str] = frozenset({
+    "751bb4e8cdeaac470fc1065d052e70a8f1a80b92f45c706b4a2ca4dcd9afa19a",  # ISSUE-1449
     "3f8635bfd18f8a3294e53dc1907f4195bb4d3688f643cc8e2615a4334b3b1b84",  # 39c8221a
     "7112b68b8a0334fbb06d4cd1d262ea9b1c8f3f361b04041be850ee3327065a5e",  # 322d2187
     "e74d7fb452601886dec062c778eac21e47285d3f2d029f6a9cd2948eab6271ed",  # 71ea941b

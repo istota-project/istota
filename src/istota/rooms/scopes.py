@@ -197,8 +197,9 @@ class Reach:
 BRIEFING_RESEARCH_SOURCE_TYPES = frozenset({"group_briefing_research", "shared_block_research"})
 
 #: All research and a public job keep. `browse` is what they are for, `skills` opens
-#: its body and `untrusted_input` is its companion.
-PUBLIC_KEPT_SKILLS = frozenset({"browse", "skills", "untrusted_input"})
+#: its body and `untrusted_input` is its companion. `writing` is advice with no
+#: program, and people read what both write.
+PUBLIC_KEPT_SKILLS = frozenset({"browse", "skills", "untrusted_input", "writing"})
 
 #: A public job also keeps `sensitive_actions`: it keeps its room, so it can park,
 #: and that skill's `ask` verb can only add a park. Research has no room.
