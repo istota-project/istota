@@ -1,7 +1,14 @@
 <script lang="ts">
   import type { SetupModelDefaults, SetupSenderCheck } from '$lib/api';
   import { Button } from '@minot/ui';
-  import { VPN_PARTS, VPN_PROVIDERS, vpnExit, vpnParts, vpnWebsites } from '$lib/vpn';
+  import {
+    VPN_PARTS,
+    VPN_PROVIDERS,
+    VPN_WHEN_DOWN,
+    vpnExit,
+    vpnParts,
+    vpnWebsites,
+  } from '$lib/vpn';
   import {
     BROWSER_PROFILE,
     MODEL_TIERS,
@@ -196,6 +203,12 @@
               draft.list('vpn_hosts'),
               draft.list('vpn_direct_hosts'),
             ) || 'None yet',
+        },
+        {
+          label: 'If it stays down',
+          value:
+            VPN_WHEN_DOWN[draft.has('vpn_when_down') ? draft.text('vpn_when_down') : 'direct'] ??
+            'Not chosen',
         },
         {
           label: 'Leaves from',

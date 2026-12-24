@@ -21,6 +21,13 @@ export const VPN_PARTS: Record<string, { label: string; description: string }> =
   feeds: { label: 'Feeds', description: 'RSS and Atom feeds, Tumblr and Are.na.' },
 };
 
+/** What reads do while the VPN stays down, by its value in `[vpn] when_down`. The
+ *  ids are `VPN_WHEN_DOWN` in `config.py`, held equal by `setupDraft.test.ts`. */
+export const VPN_WHEN_DOWN: Record<string, string> = {
+  direct: 'Read sites directly (fail open)',
+  block: 'Block those reads (fail closed)',
+};
+
 /** The parts in one line. Empty when nothing uses the VPN. */
 export function vpnParts(uses: string[]): string {
   return uses.map((part) => VPN_PARTS[part]?.label ?? part).join(', ');

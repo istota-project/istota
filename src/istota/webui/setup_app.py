@@ -453,6 +453,7 @@ _WEB_MESSAGES: dict[str, str] = {
     "vpn_all_sites": "Choose which websites use the VPN.",
     "vpn_direct_hosts": "Enter website names only, like example.com, without https:// or a page address.",
     "vpn_hosts": "Enter website names only, like example.com, without https:// or a page address.",
+    "vpn_when_down": "Choose one of the two answers.",
     "vpn_countries": "Enter country names in English, like Poland.",
     "vpn_cities": "Enter city names, like Warsaw.",
     "vpn_relays": "Enter server names as your provider writes them, using letters, digits, dots and hyphens.",

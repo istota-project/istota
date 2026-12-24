@@ -5324,6 +5324,7 @@ const MOCK_VPN_SETTINGS = {
     : ['example.org', 'travel.example.com', 'alerts.example.net'],
   all_sites: MOCK_VPN_STATE === 'all',
   direct_hosts: MOCK_VPN_STATE === 'all' ? ['shop.example.com'] : ([] as string[]),
+  when_down: 'direct',
   countries: ['off', 'custom'].includes(MOCK_VPN_STATE) ? [] : ['Poland'],
   cities: [] as string[],
   relays: [] as string[],
@@ -5479,6 +5480,7 @@ function mockAdminConfigBase() {
           f('all_sites', MOCK_VPN_SETTINGS.all_sites, 'bool'),
           f('hosts', MOCK_VPN_SETTINGS.hosts, 'list'),
           f('direct_hosts', MOCK_VPN_SETTINGS.direct_hosts, 'list'),
+          f('when_down', MOCK_VPN_SETTINGS.when_down, 'str'),
           f('countries', MOCK_VPN_SETTINGS.countries, 'list'),
           f('cities', MOCK_VPN_SETTINGS.cities, 'list'),
           f('relays', MOCK_VPN_SETTINGS.relays, 'list'),
@@ -5605,6 +5607,7 @@ const MOCK_CHOICES: Record<string, string[]> = {
   'web.token_storage': ['encrypted', 'plaintext'],
   'brain.kind': ['claude_code', 'native'],
   'brain.fallback': ['', 'claude_code', 'native'],
+  'vpn.when_down': ['direct', 'block'],
 };
 const MOCK_MULTI: Record<string, string[]> = {
   'vpn.uses': ['browser', 'web_fetch', 'feeds'],

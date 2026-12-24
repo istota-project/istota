@@ -5948,6 +5948,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="A website to read without the VPN, with its subdomains (repeatable)",
     )
     setup_parser.add_argument(
+        "--vpn-when-down",
+        help="What reads of those websites do if the VPN stays down: direct (the default, fail open) "
+             "or block (fail closed). Saved only: in this version they always fail",
+    )
+    setup_parser.add_argument(
         "--vpn-country", action="append",
         help="A country the VPN may leave from, by its English name; any for no limit (repeatable)",
     )

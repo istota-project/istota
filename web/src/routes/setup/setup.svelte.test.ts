@@ -1418,8 +1418,10 @@ describe('the VPN screen', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Add' }));
   }
 
-  async function chooseProvider(name: string) {
-    const trigger = await screen.findByLabelText('VPN provider');
+  const chooseProvider = (name: string) => choose('VPN provider', name);
+
+  async function choose(field: string, name: string) {
+    const trigger = await screen.findByLabelText(field);
     await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
     await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
     await fireEvent.click(trigger);
@@ -1505,6 +1507,25 @@ describe('the VPN screen', () => {
     await screen.findByRole('heading', { name: 'Review' });
     expect(saved).toMatchObject({ vpn_uses: [] });
     expect(reviewRow('vpn', 'Used by')).toBe('Nothing');
+  });
+
+  it('asks what reads do when it stays down, and saves only a change', async () => {
+    await addVpn({ vpn_provider: 'mullvad' });
+    expect(screen.getByLabelText('If the VPN stays down')).toHaveTextContent(
+      'Read sites directly (fail open)',
+    );
+    await next();
+    await screen.findByRole('heading', { name: 'Review' });
+    expect(saved).not.toHaveProperty('vpn_when_down');
+    expect(reviewRow('vpn', 'If it stays down')).toBe('Read sites directly (fail open)');
+    cleanup();
+
+    await addVpn({ vpn_provider: 'mullvad' });
+    await choose('If the VPN stays down', 'Block those reads (fail closed)');
+    await next();
+    await screen.findByRole('heading', { name: 'Review' });
+    expect(saved).toMatchObject({ vpn_when_down: 'block' });
+    expect(reviewRow('vpn', 'If it stays down')).toBe('Block those reads (fail closed)');
   });
 
   it('reads every website through it, with exceptions', async () => {

@@ -2565,6 +2565,7 @@ class TestVpnConfig:
         assert vpn.hosts == vpn.countries == vpn.cities == vpn.relays == []
         assert vpn.problem() is None
         assert vpn.uses == ["browser", "web_fetch", "feeds"]
+        assert vpn.when_down == "direct"
 
     @pytest.mark.parametrize("raw,kept", [
         ('["feeds"]', ["feeds"]),
@@ -2589,6 +2590,21 @@ class TestVpnConfig:
         vpn, problems = self._load(tmp_path, self.NAMED + f"uses = {raw}\n")
         assert vpn.uses == ["browser", "web_fetch", "feeds"]
         assert ("discarded", "uses") in [(kind, name) for kind, name, _ in problems]
+
+    @pytest.mark.parametrize("raw,kept", [('"direct"', "direct"), ('"block"', "block"), ('" block "', "block")])
+    def test_when_down_takes_its_two_words(self, tmp_path, raw, kept):
+        vpn, problems = self._load(tmp_path, self.NAMED + f"when_down = {raw}\n")
+        assert vpn.when_down == kept and problems == []
+
+    @pytest.mark.parametrize("raw", ['"closed"', '"Direct"', '""', "0", "true", "false", '["direct"]'])
+    def test_any_other_when_down_is_block(self, tmp_path, caplog, raw):
+        """Read as the default, a typing mistake would send reads out directly."""
+        vpn, problems = self._load(tmp_path, self.NAMED + f"when_down = {raw}\n")
+        assert vpn.when_down == "block"
+        assert problems[-1][:2] == ("discarded", "when_down")
+        assert "direct or block" in problems[-1][2]
+        assert any(r.levelname == "WARNING" and "when_down" in r.getMessage() for r in caplog.records)
+        assert vpn.problem() is None
 
     def test_a_named_provider_with_a_country_loads_clean(self, tmp_path):
         vpn, problems = self._load(
@@ -2666,7 +2682,7 @@ class TestVpnConfig:
         assert "address" in vpn.problem()
 
     @pytest.mark.parametrize("name", [
-        "provider", "address", "endpoint", "uses", "hosts", "countries", "cities", "relays",
+        "provider", "address", "endpoint", "uses", "when_down", "hosts", "countries", "cities", "relays",
     ])
     def test_a_key_in_the_wrong_field_is_repeated_nowhere(self, tmp_path, caplog, name):
         import json

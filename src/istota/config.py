@@ -348,6 +348,10 @@ class BrowserConfig:
 # its own copy, held to this one by `TestTheVpnReader`.
 VPN_PARTS: tuple[str, ...] = ("browser", "web_fetch", "feeds")
 
+#: What reads of the VPN's sites are to do while the host has the VPN
+#: suspended: go out from this server's own address, or fail.
+VPN_WHEN_DOWN: tuple[str, ...] = ("direct", "block")
+
 
 @dataclass
 class VpnConfig:
@@ -368,6 +372,8 @@ class VpnConfig:
     all_sites: bool = False
     # Read directly, with their subdomains. Wins over both settings above.
     direct_hosts: list[str] = field(default_factory=list)
+    # One of `VPN_WHEN_DOWN`. Unset is "direct", and an invalid value "block".
+    when_down: str = "direct"
     # Where it leaves from. An empty list does not limit, and `relays` wins.
     countries: list[str] = field(default_factory=list)
     cities: list[str] = field(default_factory=list)
@@ -6548,6 +6554,7 @@ FIELD_CHOICES: dict[tuple[str, ...], tuple[str, ...]] = {
     ("brain", "fallback"): BRAIN_KINDS + ("",),
     # Empty is a value here: not set, which only an enabled VPN minds.
     ("vpn", "provider"): ("",) + VPN_PROVIDERS,
+    ("vpn", "when_down"): VPN_WHEN_DOWN,
     ("speech_gate", "mode"): SPEECH_GATE_MODES,
     ("web", "map", "provider"): map_provider_names(),
     ("logging", "output"): LOGGING_OUTPUTS,
@@ -6833,8 +6840,9 @@ def _settle_vpn(config: Config, data: dict) -> None:
     A list that had content and kept none of it goes into ``emptied_exits``,
     whether the walk dropped it (a bare string, say) or this did. ``uses`` in
     that state is every part again: as none, a typing mistake would send every
-    read out directly. An invalid single value is kept, so the admin page shows what was written and
-    ``VpnConfig.problem`` names it.
+    read out directly. ``when_down`` is ``block`` for the same reason when what
+    was written is not one of its words. Any other invalid single value is kept, so the admin page
+    shows what was written and ``VpnConfig.problem`` names it.
     """
     vpn = config.vpn
     table = data.get("vpn")
@@ -6859,6 +6867,16 @@ def _settle_vpn(config: Config, data: dict) -> None:
             )
     if not vpn.uses and table.get("uses") != []:
         vpn.uses = list(VPN_PARTS)
+    # From the raw table: the walk leaves the default for a value of another type.
+    written = table.get("when_down", vpn.when_down)
+    vpn.when_down = written.strip() if isinstance(written, str) else ""
+    if vpn.when_down not in VPN_WHEN_DOWN:
+        vpn.when_down = "block"
+        report_problem(
+            "discarded", ("vpn", "when_down"),
+            "[vpn] when_down: %s is not %s; using block",
+            without_wireguard_keys(repr(written)), " or ".join(VPN_WHEN_DOWN),
+        )
     vpn.emptied_exits = tuple(
         name for name in VPN_EXIT_KEYS
         if table.get(name) not in (None, [], "") and not getattr(vpn, name)

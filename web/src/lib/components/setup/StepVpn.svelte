@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Alert, Button, Checkbox, Field, Input, SecretField, Select, TextArea } from '@minot/ui';
   import { formatList, parseList } from '@minot/ui/ui/parse';
-  import { VPN_PARTS, VPN_PROVIDERS } from '$lib/vpn';
+  import { VPN_PARTS, VPN_PROVIDERS, VPN_WHEN_DOWN } from '$lib/vpn';
   import ConnectionCard from './ConnectionCard.svelte';
   import SetupMore from './SetupMore.svelte';
   import type { SetupDraftStore } from './setupDraft.svelte';
@@ -16,6 +16,11 @@
   let { draft, errors, botName }: Props = $props();
 
   const PROVIDER_OPTIONS = Object.entries(VPN_PROVIDERS).map(([value, label]) => ({
+    value,
+    label,
+  }));
+
+  const WHEN_DOWN_OPTIONS = Object.entries(VPN_WHEN_DOWN).map(([value, label]) => ({
     value,
     label,
   }));
@@ -340,6 +345,21 @@
           />
         </Field>
       {/if}
+
+      <Field
+        label="If the VPN stays down"
+        description="Reading directly uses this server's own address. Your choice is only saved for now: in this version those reads fail while the VPN is down."
+        error={errors.vpn_when_down}
+      >
+        <Select
+          fullWidth
+          size="md"
+          value={draft.has('vpn_when_down') ? draft.text('vpn_when_down') : 'direct'}
+          options={WHEN_DOWN_OPTIONS}
+          placeholder="Choose one"
+          onValueChange={(choice) => draft.set('vpn_when_down', choice)}
+        />
+      </Field>
 
       {#if askCountry}
         <Field

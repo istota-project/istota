@@ -1514,6 +1514,10 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # hosts = []                      # or only these and their subdomains, e.g.
 #                                 #   ["example.com"]
 # direct_hosts = []               # never through it, whatever is set above
+# when_down = "direct"            # its sites while the VPN stays down: "direct"
+#                                 #   reads them from this server's own address
+#                                 #   (fail open), "block" refuses (fail closed).
+#                                 #   Not acted on yet: those reads always fail
 # countries = []                  # where it leaves from, e.g. ["Poland"]; not
 #                                 #   for windscribe, which is chosen by city
 # cities = []                     # narrows countries, e.g. ["Warsaw"]

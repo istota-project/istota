@@ -1291,6 +1291,7 @@ PROVIDERS = (
     "windscribe", "custom",
 )
 PARTS = ("browser", "web_fetch", "feeds")
+WHEN_DOWN = ("direct", "block")
 # Root reading a file uid 10001 writes: no link followed, and no FIFO to hang on.
 fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
 if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -1334,6 +1335,10 @@ if sites:
 uses = entries("uses", str.strip, lambda v: v in PARTS)
 if not uses and table.get("uses") != []:
     uses = PARTS
+# Unset is "direct". Anything else that is not one of the words is "block".
+when_down = (as_text(table.get("when_down", "direct")) or "").strip()
+if when_down not in WHEN_DOWN:
+    when_down = "block"
 exits = {
     "countries": entries("countries", str.strip, is_place),
     "cities": entries("cities", str.strip, is_place),
@@ -1382,6 +1387,7 @@ def problem():
 
 print("enabled=1")
 print("uses=" + ",".join(uses))
+print("when_down=" + when_down)
 print("sites=" + ",".join(sites))
 # The browser's own list, which it gets as VPN_HOSTS.
 print("hosts=" + (",".join(sites) if "browser" in uses else ""))

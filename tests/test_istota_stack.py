@@ -4431,6 +4431,15 @@ class TestTheVpnReader:
         "uses-an-empty-string": f'[vpn]\n{BASE}hosts = ["a.example"]\nuses = ""\n',
         "uses-other-types": f'[vpn]\n{BASE}hosts = ["a.example"]\nuses = [true, []]\n',
         "uses-with-no-provider": '[vpn]\nenabled = true\nhosts = ["a.example"]\nuses = ["web_fetch"]\n',
+        "when-down-direct": f'[vpn]\n{BASE}when_down = "direct"\n',
+        "when-down-block": f'[vpn]\n{BASE}when_down = " block "\n',
+        "when-down-unknown": f'[vpn]\n{BASE}when_down = "closed"\n',
+        "when-down-capital": f'[vpn]\n{BASE}when_down = "Direct"\n',
+        "when-down-empty": f'[vpn]\n{BASE}when_down = ""\n',
+        "when-down-a-number": f"[vpn]\n{BASE}when_down = 0\n",
+        "when-down-a-boolean": f"[vpn]\n{BASE}when_down = false\n",
+        "when-down-a-list": f'[vpn]\n{BASE}when_down = ["direct"]\n',
+        "when-down-with-no-provider": '[vpn]\nenabled = true\nwhen_down = "block"\n',
         "places": f"""[vpn]\n{BASE}countries = ["Côte d'Ivoire", " Poland ", "Poland"]\ncities = ["St. John's", "Łódź"]\n""",
         "places-some-bad": f'[vpn]\n{BASE}countries = ["Poland", "Pol,and", "A=B", "$X", "-", "Pol\\nand"]\n',
         "countries-all-bad": f'[vpn]\n{BASE}countries = ["P0land"]\n',
@@ -4490,9 +4499,10 @@ class TestTheVpnReader:
         assert read["hosts"] == ",".join(vpn.route("browser").hosts)
         assert read["sites"] == ",".join(vpn.sites())
         assert read["uses"] == ",".join(vpn.uses)
+        assert read["when_down"] == vpn.when_down
         assert bool(read.get("problem")) == (vpn.problem() is not None), (read, vpn.problem())
         if vpn.problem():
-            assert set(read) == {"enabled", "uses", "sites", "hosts", "problem"}
+            assert set(read) == {"enabled", "uses", "when_down", "sites", "hosts", "problem"}
             return
         assert read["provider"] == vpn.provider
         assert read["address"] == vpn.address
@@ -4512,7 +4522,7 @@ class TestTheVpnReader:
         """Two readers refusing everything would agree as well."""
         answers = {name: self._read(fx, document) for name, document in self.DOCUMENTS.items()}
         assert answers["good"] == {
-            "enabled": "1", "uses": "browser,web_fetch,feeds", "sites": "example.com",
+            "enabled": "1", "uses": "browser,web_fetch,feeds", "when_down": "direct", "sites": "example.com",
             "hosts": "example.com", "provider": "mullvad",
             "address": "10.64.0.2/32", "countries": "Poland", "cities": "",
         }
@@ -4521,6 +4531,8 @@ class TestTheVpnReader:
         assert answers["uses-none"]["uses"] == answers["uses-none"]["hosts"] == ""
         assert answers["uses-one"]["hosts"] == "" and answers["uses-one"]["sites"] == "a.example"
         assert answers["uses-all-unknown"]["hosts"] == "a.example"
+        assert answers["when-down-direct"]["when_down"] == "direct"
+        assert answers["when-down-unknown"]["when_down"] == "block"
         assert answers["places"]["cities"] == "St. John's,Łódź"
 
     def test_every_provider_the_loader_knows(self, fx):

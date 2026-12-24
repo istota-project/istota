@@ -667,6 +667,7 @@ class ContainerAnswers:
     vpn_all_sites: bool = False
     vpn_hosts: tuple[str, ...] = ()
     vpn_direct_hosts: tuple[str, ...] = ()
+    vpn_when_down: str = "direct"
     vpn_countries: tuple[str, ...] = ()
     vpn_cities: tuple[str, ...] = ()
     vpn_relays: tuple[str, ...] = ()
@@ -743,8 +744,8 @@ class ContainerAnswers:
 #: `[vpn]`'s settings beside `enabled`, in the order they are written. Each is
 #: the answers field of that name with `vpn_` before it.
 VPN_SETTINGS = (
-    "provider", "uses", "all_sites", "hosts", "direct_hosts", "countries", "cities", "relays",
-    "address", "endpoint", "public_key",
+    "provider", "uses", "all_sites", "hosts", "direct_hosts", "when_down",
+    "countries", "cities", "relays", "address", "endpoint", "public_key",
 )
 #: The answers field that holds each key, by its secret file.
 VPN_KEY_FIELDS = {
@@ -762,12 +763,18 @@ def _vpn_parts() -> tuple[str, ...]:
 def vpn_table(a: ContainerAnswers) -> dict:
     """`[vpn]` for these answers, empty when nothing about a VPN was answered.
 
-    ``uses`` is the one setting that is written empty, and not when it is every
-    part: a config without the key means all of them."""
+    ``uses`` and ``when_down`` have a default that is not empty. Each is left out
+    when it is that default, and written otherwise, empty included."""
     table: dict = {}
     for name in VPN_SETTINGS:
         value = getattr(a, f"vpn_{name}")
-        if set(value) != set(_vpn_parts()) if name == "uses" else value:
+        if name == "uses":
+            written = set(value) != set(_vpn_parts())
+        elif name == "when_down":
+            written = value != ContainerAnswers.vpn_when_down
+        else:
+            written = bool(value)
+        if written:
             table[name] = list(value) if isinstance(value, tuple) else value
     if not (a.vpn_enabled or table):
         return {}
@@ -2243,7 +2250,7 @@ def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noq
     from .config import VPN_PROVIDERS  # noqa: PLC0415 - keep the import graph lean
 
     provider = flag("vpn_provider")
-    texts = {name: flag(f"vpn_{name}") for name in ("address", "endpoint", "public_key")}
+    texts = {name: flag(f"vpn_{name}") for name in ("address", "endpoint", "public_key", "when_down")}
     lists = {
         name: None if given is None else _vpn_entries(given)
         for name, given in (
@@ -2340,6 +2347,11 @@ def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noq
             ask("hosts", "Websites to read through the VPN, separated by commas, or all")
         if a.vpn_all_sites and lists["direct_hosts"] is None:
             ask("direct_hosts", "Websites to read directly anyway, or none", blank="none")
+        if texts["when_down"] is None:
+            out("  If the VPN stays down, its websites can be read directly, with this server's own")
+            out("  address (direct, fail open), or not at all (block, fail closed). The answer is only")
+            out("  saved for now: in this version those reads fail while the VPN is down.")
+            ask("when_down", "What to do while the VPN stays down: direct or block")
         if not custom and all(lists[name] is None for name in ("countries", "cities", "relays")):
             if a.vpn_relays:
                 out(f"  It leaves from {', '.join(a.vpn_relays)} now. Enter keeps that, and another answer replaces it.")
