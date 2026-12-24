@@ -234,11 +234,11 @@ describe('chat store — live room stream', () => {
     s.teardown();
   });
 
-  it('seeds the cursor before reading history, not after', async () => {
+  it('reads history again after a cursor the page did not bring', async () => {
     // Capture-before-reload: a row committed between the two reads must be
-    // re-delivered by the stream and dropped by the msg_id dedup. Seeding
-    // afterwards puts it below the cursor AND outside the rendered page — and
-    // the markRoomRead that follows consumes it, so it isn't even unread.
+    // re-delivered by the stream and dropped by the msg_id dedup. A cursor
+    // read afterwards puts it below the cursor AND outside the rendered page,
+    // so against a server that sends no cursor the page is read once more.
     const order: string[] = [];
     api.getChatRooms.mockResolvedValue({ rooms: [room(1)] });
     api.getRoomEvents.mockImplementation(async () => {
@@ -251,7 +251,8 @@ describe('chat store — live room stream', () => {
     });
     const s = await freshSession();
     await s.init();
-    expect(order.slice(0, 2)).toEqual(['cursor', 'history']);
+    expect(order.slice(0, 3)).toEqual(['history', 'cursor', 'history']);
+    expect(api.markRoomRead).toHaveBeenCalledTimes(1);
     s.teardown();
   });
 

@@ -856,10 +856,11 @@ describe('chat store — a room load that answers late', () => {
       await flush();
       const second = s.selectRoom(2);
       loads[0].resolve(roomHistory(1));
-      await running;
+      await flush();
       expect(get(s.loaded)).toBe(false);
       loads[1].resolve(roomHistory(2));
       await second;
+      await running;
       expect(get(s.loaded)).toBe(true);
     });
 

@@ -15,6 +15,7 @@
     Users,
     PowerOff,
     EyeOff,
+    TriangleAlert,
   } from '@lucide/svelte';
   import PhoneSurfaceIcon from '$lib/components/chat/PhoneSurfaceIcon.svelte';
   import ViewFilters from '$lib/components/ViewFilters.svelte';
@@ -85,6 +86,7 @@
     messages,
     status,
     loaded,
+    loadRefused,
     hasMore,
     loadingOlder,
     offlineTranscript,
@@ -105,6 +107,8 @@
     | { kind: 'view'; view: ChatView }
     | { kind: 'empty' };
   let selectionReady = $state(false);
+  // While the URL is read for `init`, which has the list to check a room against.
+  let trustUrlRoom = false;
 
   async function applyChatSelection(selection: ChatSelection): Promise<void> {
     if (selection.kind === 'empty') return;
@@ -137,7 +141,7 @@
     },
     decode(params) {
       if (params.room) {
-        if (!get(rooms).some((room) => room.token === params.room)) return null;
+        if (!trustUrlRoom && !get(rooms).some((room) => room.token === params.room)) return null;
         const selection: ChatSelection = { kind: 'room', room: params.room };
         const task = Number(params.task);
         const msg = Number(params.msg);
@@ -768,11 +772,24 @@
   }
 
   onMount(() => {
-    session.init().then(() => {
-      const selection = chatSel.current();
-      if (selection) void applyChatSelection(selection);
-      selectionReady = true;
-    });
+    trustUrlRoom = true;
+    const opening = chatSel.current();
+    trustUrlRoom = false;
+    session
+      .init({
+        userId: identity.live ? identity.user.username : null,
+        room: opening?.kind === 'room' ? opening.room : null,
+        view: opening?.kind === 'view' ? opening.view : null,
+      })
+      .then(() => {
+        // `init` opened the room or view itself. A task or message named in it
+        // is still to be found.
+        const selection = chatSel.current();
+        if (selection?.kind === 'room' && (selection.task ?? selection.msg) !== undefined) {
+          void applyChatSelection(selection);
+        }
+        selectionReady = true;
+      });
   });
 
   // Being offline, said once, in the notice band.
@@ -1472,6 +1489,12 @@
   }
 </script>
 
+{#snippet refusedLoad()}
+  <Icon icon={TriangleAlert} size="xl" />
+  <p role="alert">This room's messages could not be loaded.</p>
+  <Button onclick={() => session.reloadRoom()}>Try again</Button>
+{/snippet}
+
 {#snippet roomOffNotice(off: RoomOffView)}
   <!-- The room's current state, as the transcript's last row rather than a
        banner over it: nothing is recorded while the room is off, so this is
@@ -1780,7 +1803,13 @@
         <!-- Rows show whenever there are any. Without them, the pane is loading
              until the room is answered for, and only then empty. -->
         {#if $messages.length === 0 && !$loaded}
-          <div class="chat-placeholder"><LoadingOctopus label="Loading messages…" /></div>
+          <div class="chat-placeholder">
+            {#if $loadRefused}
+              {@render refusedLoad()}
+            {:else}
+              <LoadingOctopus label="Loading messages…" />
+            {/if}
+          </div>
         {:else if $messages.length === 0}
           <div class="chat-placeholder">
             {#if $view === 'unread'}
@@ -1823,7 +1852,10 @@
           <!-- Older-history affordance (B3): a spinner while a page loads, a
 				     quiet marker once the start of the conversation is reached. -->
           <div class="transcript" bind:this={transcriptEl}>
-            {#if $loadingOlder}
+            {#if $loadRefused}
+              <!-- Only messages waiting to be sent are on screen. -->
+              <div class="chat-placeholder beside-rows">{@render refusedLoad()}</div>
+            {:else if $loadingOlder}
               <div class="older-status" role="status">Loading older messages…</div>
             {:else if $loaded && !$hasMore && !$offlineTranscript}
               <div class="older-status begin">Beginning of conversation</div>
@@ -2239,6 +2271,10 @@
 	     set their own larger type on the `<p>` below. */
     font-size: var(--text-sm);
     text-align: center;
+  }
+  .chat-placeholder.beside-rows {
+    height: auto;
+    padding-block: var(--space-6);
   }
   .chat-placeholder p {
     margin: 0.2rem 0 0;
