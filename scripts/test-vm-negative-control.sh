@@ -22,6 +22,7 @@
 #              every-cred-volume-everywhere (row 11), exec-socket-symlink (row 11),
 #              browser-on-default-network, no-browser-firewall (row 17),
 #              browser-uid-unhardened (#902), no-vm-reach-rule (#903),
+#              no-vpn-firewall, vpn-control-open (the VPN for web reads),
 #              update-without-up, update-without-reprovision (istota-stack update),
 #              rollback-without-reprovision (istota-stack rollback)
 #              config-apply-not-triggered (the web config editor's host applier)
@@ -137,6 +138,16 @@ control browser-uid-unhardened \
     "$VM/test_browser.py::TestWhatChromesUserCanReach::test_chromes_user_cannot_read_the_api_process" \
     "$VM/test_browser.py::TestWhatChromesUserCanReach::test_websockify_serves_chromes_user_no_link_out_of_its_web_root" \
     "$VM/test_browser.py::TestWhatChromesUserCanReach::test_chromes_user_cannot_edit_what_the_api_runs"
+
+N="$VM/test_vpn.py"
+control no-vpn-firewall \
+    "the VM without the firewall rules for the VPN container" \
+    "$N::TestTheVpnContainersReach::test_it_opens_nothing_on_the_network_it_shares" \
+    "$N::TestTheVpnContainersReach::test_its_proxy_connects_the_browser_to_no_private_address" \
+    "$N::TestTheVpnContainersReach::test_the_browser_reaches_the_proxy_and_no_other_port"
+control vpn-control-open \
+    "the VPN container without its roles file, so its control server takes a stop from anyone" \
+    "$N::TestTheVpnContainersReach::test_the_browser_cannot_stop_it_through_its_proxy"
 
 control config-apply-not-triggered \
     "the config editor's applier with istota-config-apply.path and .timer disabled: still pending at the threshold" \

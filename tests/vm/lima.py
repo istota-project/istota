@@ -1254,6 +1254,20 @@ done
 """)
 
 
+def remove_vpn_rules(vm: Vm) -> None:
+    """The VPN's DOCKER-USER rules gone, and its address out of the INPUT set:
+    `no-vpn-firewall` (`tests/vm/test_vpn.py`)."""
+    vm.run("""
+iptables -w 5 -S DOCKER-USER | { grep -F 'istota-vpn:' || true; } | sed 's/^-A /-D /' | while read -r rule; do
+    eval "iptables -w 5 ${rule}"
+done
+iptables -w 5 -S INPUT | { grep -F 'istota-vm-reach:' || true; } | { grep -F -- '.3/32 ' || true; } \\
+    | sed 's/^-A /-D /' | while read -r rule; do
+    eval "iptables -w 5 ${rule}"
+done
+""")
+
+
 def ensure_proxied_namespaces(vm: Vm) -> None:
     """A bridge holding LISTEN_ADDR, with an upstream and an outsider namespace on it."""
     vm.run(f"""

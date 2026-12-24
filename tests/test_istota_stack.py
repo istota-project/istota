@@ -4147,6 +4147,17 @@ class TestTheVpnOverlay:
         assert reason in output
         assert seen["VPN_HOSTS"] == "example.com"
 
+    def test_gluetuns_control_server_takes_nothing_but_a_version_request(self):
+        """Its proxy connects to its own loopback, so the browser's container can ask it."""
+        import tomllib
+
+        import yaml
+
+        doc = yaml.safe_load((REPO / "docker" / _VpnStack.OVERLAY).read_text())
+        mounted = {c["target"]: c["source"] for c in doc["services"]["vpn"]["configs"]}
+        roles = tomllib.loads(doc["configs"][mounted["/gluetun/auth/config.toml"]]["content"])["roles"]
+        assert [role["routes"] for role in roles] == [["GET /v1/version"]]
+
     def test_the_image_is_pulled_before_the_up_when_it_is_missing(self, vpn):
         _result, call, _env = vpn.up(STUB_MISSING_IMAGES=vpn.image())
         assert vpn.OVERLAY in call

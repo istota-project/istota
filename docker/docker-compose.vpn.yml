@@ -25,6 +25,9 @@ services:
     secrets:
       - istota_vpn_wireguard_private_key
       - istota_vpn_wireguard_preshared_key
+    configs:
+      - source: vpn_control_roles
+        target: /gluetun/auth/config.toml
     environment:
       VPN_TYPE: wireguard
       VPN_SERVICE_PROVIDER: ${ISTOTA_VPN_PROVIDER:-}
@@ -59,3 +62,14 @@ services:
       driver: ${ISTOTA_LOG_DRIVER:-json-file}
       options:
         tag: "{{.Name}}"
+
+# gluetun's control server is on its loopback, which its own proxy connects to for
+# whoever asks. Without a roles file it lets anyone stop the VPN; with one, every
+# route no role names answers 401. No tunnel setting or key is readable either way.
+configs:
+  vpn_control_roles:
+    content: |
+      [[roles]]
+      name = "version"
+      auth = "none"
+      routes = ["GET /v1/version"]
