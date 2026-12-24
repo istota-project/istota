@@ -246,8 +246,8 @@ class FeedsContext:
     unreliable in that case.
 
     ``private_hosts`` is what ``[private_hosts]`` grants to ``feeds``: the only
-    hosts an RSS fetch may reach on a non-public address. ``vpn`` is the hosts it
-    reads through the VPN.
+    hosts an RSS fetch may reach on a non-public address. ``vpn`` is the hosts
+    every kind of feed is read through the VPN from.
     """
     user_id: str
     data_dir: Path

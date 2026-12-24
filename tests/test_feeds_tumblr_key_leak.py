@@ -49,10 +49,10 @@ def _full_url(url, params):
 
 
 def test_tumblr_404_keeps_the_key_out_of_the_error_and_the_log(monkeypatch, caplog):
-    def fake_get(url, params=None, timeout=None):
+    def fake_get(self, url, params=None, timeout=None):
         return _Resp(_full_url(url, params), 404)
 
-    monkeypatch.setattr("istota.feeds.providers.tumblr.requests.get", fake_get)
+    monkeypatch.setattr("istota.feeds.providers.tumblr.requests.Session.get", fake_get)
     with caplog.at_level(logging.DEBUG):
         result = poller.poll_feed(_record("https://goneblog.tumblr.com", "tumblr"), tumblr_api_key=KEY)
     assert result.error and KEY not in result.error
@@ -68,10 +68,10 @@ def test_tumblr_404_keeps_the_key_out_of_the_error_and_the_log(monkeypatch, capl
     (requests.TooManyRedirects, False),
 ])
 def test_tumblr_request_errors_keep_the_key_out(monkeypatch, caplog, exc_type, unreachable):
-    def fake_get(url, params=None, timeout=None):
+    def fake_get(self, url, params=None, timeout=None):
         raise exc_type(f"Max retries exceeded with url: {_full_url(url, params)}")
 
-    monkeypatch.setattr("istota.feeds.providers.tumblr.requests.get", fake_get)
+    monkeypatch.setattr("istota.feeds.providers.tumblr.requests.Session.get", fake_get)
     with caplog.at_level(logging.DEBUG):
         result = poller.poll_feed(_record("https://someblog.tumblr.com", "tumblr"), tumblr_api_key=KEY)
     assert result.error and KEY not in result.error
@@ -84,10 +84,10 @@ def test_tumblr_unreadable_body_keeps_the_key_out(monkeypatch):
         def json(self):
             raise requests.JSONDecodeError(f"bad body from {self.url}", "", 0)
 
-    def fake_get(url, params=None, timeout=None):
+    def fake_get(self, url, params=None, timeout=None):
         return _BadJson(_full_url(url, params), 200)
 
-    monkeypatch.setattr("istota.feeds.providers.tumblr.requests.get", fake_get)
+    monkeypatch.setattr("istota.feeds.providers.tumblr.requests.Session.get", fake_get)
     result = poller.poll_feed(_record("https://someblog.tumblr.com", "tumblr"), tumblr_api_key=KEY)
     assert result.error and KEY not in result.error
 

@@ -546,7 +546,7 @@ class TestTheVpn:
             assert isinstance(client._transport, httpx.HTTPTransport)
 
 
-def test_only_the_rss_poller_uses_the_vpn():
+def test_only_the_feeds_use_the_vpn():
     """Calendars, shares, wordpress and the *arr clients stay direct. `vpn_exit`
     asks where the VPN leaves from, and reads nothing for a user."""
     source = Path(guarded_http.__file__).parents[1]
@@ -557,4 +557,4 @@ def test_only_the_rss_poller_uses_the_vpn():
     }
     assert "sharing/ics.py" in callers
     assert sorted(name for name, text in callers.items() if re.search(r"\bvpn\b", text)) == [
-        "feeds/poller.py", "sandbox/vpn_exit.py"]
+        "feeds/poller.py", "feeds/providers/arena.py", "sandbox/vpn_exit.py"]

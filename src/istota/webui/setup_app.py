@@ -449,6 +449,7 @@ _WEB_MESSAGES: dict[str, str] = {
     "vpn_public_key": "Enter the server's key from the file's PublicKey line.",
     "vpn_private_key": "Enter the key from the file's PrivateKey line.",
     "vpn_preshared_key": "AirVPN needs the key from the file's PresharedKey line too.",
+    "vpn_uses": "Choose from the parts listed.",
     "vpn_all_sites": "Choose which websites use the VPN.",
     "vpn_direct_hosts": "Enter website names only, like example.com, without https:// or a page address.",
     "vpn_hosts": "Enter website names only, like example.com, without https:// or a page address.",

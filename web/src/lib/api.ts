@@ -1538,6 +1538,8 @@ export interface AdminVpnConnection {
   enabled: boolean;
   status: 'disabled' | 'incomplete' | 'configured';
   provider: string;
+  /** Of `VPN_PARTS` in `$lib/vpn`; the others read every website directly. */
+  uses: string[];
   all_sites: boolean;
   hosts: string[];
   /** Read directly, whatever the two above say. */

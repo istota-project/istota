@@ -226,8 +226,12 @@ class TestBothBrains:
         assert config.vpn.problem()
         harness = harness_web_fetch_policy(config, ["WebFetch"], egress_hosts=egress_hosts)
         native = self._native_policy(
-            self._request(tmp_path, egress_hosts=egress_hosts, vpn=config.vpn.route()))
+            self._request(tmp_path, egress_hosts=egress_hosts, vpn=config.vpn.route("web_fetch")))
         assert harness.vpn_hosts == native.vpn_hosts == ("listed.example",)
+        config.vpn.uses = ["browser", "feeds"]
+        assert harness_web_fetch_policy(config, ["WebFetch"]).vpn_hosts == ()
+        config.vpn.uses = ["web_fetch"]
+        assert harness_web_fetch_policy(config, ["WebFetch"]).vpn_hosts == ("listed.example",)
         config.vpn.enabled = False
         assert harness_web_fetch_policy(config, ["WebFetch"]).vpn_hosts == ()
 

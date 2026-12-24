@@ -3942,6 +3942,7 @@ class TestTheVpnVerb:
             "VPN:        on",
             "provider:   mullvad",
             "exit from:  cities Warsaw; countries Poland",
+            "used by:    browser, web_fetch, feeds",
             "sites:      example.com, example.org",
             "container:  healthy",
             "exit:       198.51.100.7, Warsaw, Poland, Example Hosting, relay pl-waw-wg-101",
@@ -3955,6 +3956,20 @@ class TestTheVpnVerb:
     def test_status_says_which_sites(self, vpn, extra, sites):
         vpn.config(vpn.CONFIG + extra)
         assert f"sites:      {sites}" in self._run(vpn, "status").stdout.splitlines()
+
+    @pytest.mark.parametrize("extra,used,browser", [
+        ('uses = ["feeds", "browser"]\n', "feeds, browser", "example.com"),
+        ('uses = ["feeds"]\n', "feeds", ""),
+        ("uses = []\n", "nothing, so every website is read directly", ""),
+    ])
+    def test_status_says_what_uses_it_and_the_browser_follows(self, vpn, extra, used, browser):
+        vpn.config(vpn.CONFIG + extra)
+        lines = self._run(vpn, "status").stdout.splitlines()
+        assert f"used by:    {used}" in lines
+        assert "sites:      example.com" in lines
+        _result, call, env = vpn.up()
+        assert vpn.OVERLAY in call
+        assert env["VPN_HOSTS"] == browser
 
     def test_status_while_off_asks_docker_nothing(self, vpn):
         vpn.config("[vpn]\nenabled = false\n")
@@ -4407,6 +4422,15 @@ class TestTheVpnReader:
         "direct-beside-hosts": f'[vpn]\n{BASE}hosts = ["a.example"]\ndirect_hosts = ["cdn.a.example"]\n',
         "direct-alone": f'[vpn]\n{BASE}direct_hosts = ["a.example"]\n',
         "hosts-with-the-marks": f'[vpn]\n{BASE}hosts = ["*", "!a.example"]\n',
+        "uses-one": f'[vpn]\n{BASE}hosts = ["a.example"]\nuses = ["feeds"]\n',
+        "uses-the-browser": f'[vpn]\n{BASE}all_sites = true\nuses = [" browser ", "browser"]\n',
+        "uses-none": f'[vpn]\n{BASE}hosts = ["a.example"]\nuses = []\n',
+        "uses-some-unknown": f'[vpn]\n{BASE}hosts = ["a.example"]\nuses = ["feeds", "calendar", 3]\n',
+        "uses-all-unknown": f'[vpn]\n{BASE}hosts = ["a.example"]\nuses = ["Browser"]\n',
+        "uses-a-string": f'[vpn]\n{BASE}hosts = ["a.example"]\nuses = "feeds"\n',
+        "uses-an-empty-string": f'[vpn]\n{BASE}hosts = ["a.example"]\nuses = ""\n',
+        "uses-other-types": f'[vpn]\n{BASE}hosts = ["a.example"]\nuses = [true, []]\n',
+        "uses-with-no-provider": '[vpn]\nenabled = true\nhosts = ["a.example"]\nuses = ["web_fetch"]\n',
         "places": f"""[vpn]\n{BASE}countries = ["Côte d'Ivoire", " Poland ", "Poland"]\ncities = ["St. John's", "Łódź"]\n""",
         "places-some-bad": f'[vpn]\n{BASE}countries = ["Poland", "Pol,and", "A=B", "$X", "-", "Pol\\nand"]\n',
         "countries-all-bad": f'[vpn]\n{BASE}countries = ["P0land"]\n',
@@ -4463,10 +4487,12 @@ class TestTheVpnReader:
         if not vpn.enabled:
             assert read == {}
             return
-        assert read["hosts"] == ",".join(vpn.route().hosts)
+        assert read["hosts"] == ",".join(vpn.route("browser").hosts)
+        assert read["sites"] == ",".join(vpn.sites())
+        assert read["uses"] == ",".join(vpn.uses)
         assert bool(read.get("problem")) == (vpn.problem() is not None), (read, vpn.problem())
         if vpn.problem():
-            assert set(read) == {"enabled", "hosts", "problem"}
+            assert set(read) == {"enabled", "uses", "sites", "hosts", "problem"}
             return
         assert read["provider"] == vpn.provider
         assert read["address"] == vpn.address
@@ -4486,11 +4512,15 @@ class TestTheVpnReader:
         """Two readers refusing everything would agree as well."""
         answers = {name: self._read(fx, document) for name, document in self.DOCUMENTS.items()}
         assert answers["good"] == {
-            "enabled": "1", "hosts": "example.com", "provider": "mullvad",
+            "enabled": "1", "uses": "browser,web_fetch,feeds", "sites": "example.com",
+            "hosts": "example.com", "provider": "mullvad",
             "address": "10.64.0.2/32", "countries": "Poland", "cities": "",
         }
         assert answers["custom"]["endpoint_ip"] == "192.0.2.10"
         assert answers["countries-all-bad"]["problem"]
+        assert answers["uses-none"]["uses"] == answers["uses-none"]["hosts"] == ""
+        assert answers["uses-one"]["hosts"] == "" and answers["uses-one"]["sites"] == "a.example"
+        assert answers["uses-all-unknown"]["hosts"] == "a.example"
         assert answers["places"]["cities"] == "St. John's,Łódź"
 
     def test_every_provider_the_loader_knows(self, fx):

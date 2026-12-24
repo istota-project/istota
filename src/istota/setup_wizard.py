@@ -29,7 +29,7 @@ import shutil
 import stat
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from istota.lib import toml_write
@@ -663,6 +663,7 @@ class ContainerAnswers:
     # keys, all kept while it is off.
     vpn_enabled: bool = False
     vpn_provider: str = ""
+    vpn_uses: tuple[str, ...] = field(default_factory=lambda: _vpn_parts())
     vpn_all_sites: bool = False
     vpn_hosts: tuple[str, ...] = ()
     vpn_direct_hosts: tuple[str, ...] = ()
@@ -742,7 +743,7 @@ class ContainerAnswers:
 #: `[vpn]`'s settings beside `enabled`, in the order they are written. Each is
 #: the answers field of that name with `vpn_` before it.
 VPN_SETTINGS = (
-    "provider", "all_sites", "hosts", "direct_hosts", "countries", "cities", "relays",
+    "provider", "uses", "all_sites", "hosts", "direct_hosts", "countries", "cities", "relays",
     "address", "endpoint", "public_key",
 )
 #: The answers field that holds each key, by its secret file.
@@ -752,12 +753,21 @@ VPN_KEY_FIELDS = {
 }
 
 
+def _vpn_parts() -> tuple[str, ...]:
+    from .config import VPN_PARTS  # noqa: PLC0415 - keep the import graph lean
+
+    return VPN_PARTS
+
+
 def vpn_table(a: ContainerAnswers) -> dict:
-    """`[vpn]` for these answers, empty when nothing about a VPN was answered."""
+    """`[vpn]` for these answers, empty when nothing about a VPN was answered.
+
+    ``uses`` is the one setting that is written empty, and not when it is every
+    part: a config without the key means all of them."""
     table: dict = {}
     for name in VPN_SETTINGS:
         value = getattr(a, f"vpn_{name}")
-        if value:
+        if set(value) != set(_vpn_parts()) if name == "uses" else value:
             table[name] = list(value) if isinstance(value, tuple) else value
     if not (a.vpn_enabled or table):
         return {}
@@ -1871,7 +1881,7 @@ WEB_SETUP_FIELDS: dict[str, type] = {
     "profiles": list,
     "vpn_enabled": bool,
     **{
-        f"vpn_{name}": list if name in ("hosts", "direct_hosts", "countries", "cities", "relays") else str
+        f"vpn_{name}": list if name in ("uses", "hosts", "direct_hosts", "countries", "cities", "relays") else str
         for name in VPN_SETTINGS
     },
     "vpn_all_sites": bool,
@@ -2049,7 +2059,9 @@ def answers_from_payload(payload: dict, base: ContainerAnswers | None = None) ->
             continue
         value = values[field_name]
         if isinstance(value, list):
-            value = tuple(entry.strip() for entry in value if entry.strip())
+            # An empty entry in `uses` is refused: dropped, it would leave none.
+            value = tuple(
+                entry.strip() for entry in value if entry.strip() or field_name == "vpn_uses")
         elif isinstance(value, str):
             value = value.strip()
         setattr(a, field_name, value)
@@ -2193,6 +2205,16 @@ def _vpn_entries(raw: list[str] | str) -> tuple[str, ...]:
     return tuple(entry for entry in entries if entry and entry.lower() not in ("any", "none"))
 
 
+def _vpn_uses(raw: list[str] | str) -> tuple[str, ...]:
+    """The parts in an answer. Only the word `none` is no part: anything else
+    that names none is kept for the validator to refuse."""
+    text = raw if isinstance(raw, str) else ",".join(raw)
+    words = tuple(word.strip().lower() for word in text.split(",") if word.strip())
+    if words == ("all",):
+        return _vpn_parts()
+    return () if words == ("none",) else words or ("",)
+
+
 def _set_vpn_hosts(a: ContainerAnswers, hosts: tuple[str, ...]) -> None:
     """Take the websites answer. `all` is every website, and keeps the list."""
     a.vpn_all_sites = any(host.lower() == "all" for host in hosts)
@@ -2229,7 +2251,8 @@ def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noq
             ("cities", flag("vpn_city")), ("relays", flag("vpn_relay")),
         )
     }
-    given = any(value is not None for value in (provider, *texts.values(), *lists.values()))
+    uses = flag("vpn_use")
+    given = any(value is not None for value in (provider, uses, *texts.values(), *lists.values()))
     if flag("no_vpn", False):
         if given:
             raise SetupError("--no-vpn turns the VPN off, so it takes no other --vpn option.")
@@ -2269,12 +2292,16 @@ def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noq
             default = (", ".join(current) if is_list else current) or blank
             if name == "hosts" and a.vpn_all_sites:
                 default = "all"
+            elif name == "uses" and set(current) in (set(), set(_vpn_parts())):
+                default = "all" if current else "none"
             raw = _ask(input_fn, prompt, default)
             if raw != default:
                 if name in ("countries", "cities"):
                     _set_vpn_exit(a, **{name: _vpn_entries(raw)})
                 elif name == "hosts":
                     _set_vpn_hosts(a, _vpn_entries(raw))
+                elif name == "uses":
+                    a.vpn_uses = _vpn_uses(raw)
                 else:
                     setattr(a, field_name, _vpn_entries(raw) if is_list else raw)
             refusal = next((e.message for e in _vpn_errors(a) if e.field == field_name), "")
@@ -2287,6 +2314,8 @@ def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noq
     for name, value in texts.items():
         if value is not None:
             setattr(a, f"vpn_{name}", value.strip())
+    if uses is not None:
+        a.vpn_uses = _vpn_uses(uses)
     if lists["hosts"] is not None:
         _set_vpn_hosts(a, lists["hosts"])
     if lists["direct_hosts"] is not None:
@@ -2302,6 +2331,10 @@ def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noq
                 ask("endpoint", "The server, on its Endpoint line, as an IPv4 address and port")
             if texts["public_key"] is None:
                 ask("public_key", "The server's public key, on its PublicKey line")
+        if uses is None:
+            out("  What uses it: the browser, web_fetch (page reads without the browser) and feeds.")
+            out("  What you leave out reads directly, with this server's own address.")
+            ask("uses", f"What uses the VPN: {', '.join(_vpn_parts())}, separated by commas, or all or none")
         if lists["hosts"] is None:
             out("  Which websites? Each covers its subdomains: example.com covers www.example.com.")
             ask("hosts", "Websites to read through the VPN, separated by commas, or all")
@@ -2336,7 +2369,9 @@ def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noq
             a.vpn_enabled = False
             return
     _refuse_on(a, *(f"vpn_{name}" for name in VPN_SETTINGS), *VPN_KEY_FIELDS.values())
-    if not (a.vpn_all_sites or a.vpn_hosts):
+    if not a.vpn_uses:
+        out("  Nothing uses the VPN, so every website is read directly.")
+    elif not (a.vpn_all_sites or a.vpn_hosts):
         out("  No website is listed, so nothing uses the VPN until you add one.")
     if not custom and not (a.vpn_countries or a.vpn_cities or a.vpn_relays):
         out("  With no country chosen, the VPN can leave from any country.")

@@ -5297,7 +5297,7 @@ const MOCK_CONNECTIONS_EMPTY = process.env.VITE_MOCK_CONNECTIONS === 'empty';
 /**
  * `VITE_MOCK_VPN` picks the VPN card's state: `working` (the default), `off`,
  * `incomplete`, `unchecked` (Check now then finds it working), `stale`,
- * `failed`, `warning`, `nohosts`, `all` or `custom`. Unset, it follows
+ * `failed`, `warning`, `nohosts`, `all`, `custom`, `feedsonly` or `unused`. Unset, it follows
  * `VITE_MOCK_CONNECTIONS`: `failed` with `problems`, `off` with `empty`.
  */
 const MOCK_VPN_STATE =
@@ -5313,6 +5313,12 @@ const MOCK_VPN_SETTINGS = {
         : MOCK_VPN_STATE === 'incomplete'
           ? 'airvpn'
           : 'mullvad',
+  uses:
+    MOCK_VPN_STATE === 'unused'
+      ? ([] as string[])
+      : MOCK_VPN_STATE === 'feedsonly'
+        ? ['feeds']
+        : ['browser', 'web_fetch', 'feeds'],
   hosts: ['off', 'nohosts'].includes(MOCK_VPN_STATE)
     ? []
     : ['example.org', 'travel.example.com', 'alerts.example.net'],
@@ -5469,6 +5475,7 @@ function mockAdminConfigBase() {
         fields: [
           f('enabled', MOCK_VPN_SETTINGS.enabled, 'bool'),
           f('provider', MOCK_VPN_SETTINGS.provider, 'str'),
+          f('uses', MOCK_VPN_SETTINGS.uses, 'list'),
           f('all_sites', MOCK_VPN_SETTINGS.all_sites, 'bool'),
           f('hosts', MOCK_VPN_SETTINGS.hosts, 'list'),
           f('direct_hosts', MOCK_VPN_SETTINGS.direct_hosts, 'list'),
@@ -5599,7 +5606,10 @@ const MOCK_CHOICES: Record<string, string[]> = {
   'brain.kind': ['claude_code', 'native'],
   'brain.fallback': ['', 'claude_code', 'native'],
 };
-const MOCK_MULTI: Record<string, string[]> = { 'web.auth': ['email', 'nextcloud'] };
+const MOCK_MULTI: Record<string, string[]> = {
+  'vpn.uses': ['browser', 'web_fetch', 'feeds'],
+  'web.auth': ['email', 'nextcloud'],
+};
 /** The model pickers' fields, as `config_editor.schema.MODEL_FIELDS` names them. */
 const MOCK_MODEL_FIELDS: Record<string, { sources: string[]; effort: boolean; aliases: boolean }> =
   {
@@ -6295,6 +6305,12 @@ function mockVpnCheck() {
         'warn',
         `${exit}; no site is set to use the VPN`,
         'List the sites in [vpn] hosts.',
+      );
+    case 'unused':
+      return mockCheck(
+        'warn',
+        'the VPN is on and nothing uses it, so every website is read directly',
+        'Name what uses it in [vpn] uses, or set enabled = false.',
       );
     case 'custom':
       return mockCheck('ok', "the VPN's exit is 192.0.2.10 in Warsaw, Poland");

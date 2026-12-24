@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { SetupModelDefaults, SetupSenderCheck } from '$lib/api';
   import { Button } from '@minot/ui';
-  import { VPN_PROVIDERS, vpnExit, vpnWebsites } from '$lib/vpn';
+  import { VPN_PARTS, VPN_PROVIDERS, vpnExit, vpnParts, vpnWebsites } from '$lib/vpn';
   import {
     BROWSER_PROFILE,
     MODEL_TIERS,
@@ -182,6 +182,12 @@
       const provider = draft.text('vpn_provider');
       vpn.push(
         { label: 'Provider', value: VPN_PROVIDERS[provider] ?? 'Not chosen' },
+        {
+          label: 'Used by',
+          value:
+            vpnParts(draft.has('vpn_uses') ? draft.list('vpn_uses') : Object.keys(VPN_PARTS)) ||
+            'Nothing',
+        },
         {
           label: 'Websites',
           value:

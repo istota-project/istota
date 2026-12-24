@@ -217,9 +217,8 @@ class TestProviderRateLimitBranches:
             self.headers = headers
 
     def test_arena_raises_with_the_named_time_and_host(self, monkeypatch):
-        import httpx
         from istota.feeds.providers import arena
-        monkeypatch.setattr(httpx, "get", lambda *a, **kw: self._Resp({"Retry-After": "300"}))
+        monkeypatch.setattr(arena.guarded_http, "guarded_send", lambda *a, **kw: self._Resp({"Retry-After": "300"}))
         with pytest.raises(FeedRateLimited) as caught:
             arena.fetch("some-channel")
         assert caught.value.retry_after == 300
@@ -228,7 +227,7 @@ class TestProviderRateLimitBranches:
     def test_tumblr_raises_with_the_named_time_and_host(self, monkeypatch):
         import requests
         from istota.feeds.providers import tumblr
-        monkeypatch.setattr(requests, "get", lambda *a, **kw: self._Resp({"Retry-After": "300"}))
+        monkeypatch.setattr(requests.Session, "get", lambda *a, **kw: self._Resp({"Retry-After": "300"}))
         with pytest.raises(FeedRateLimited) as caught:
             tumblr.fetch("someblog", api_key="k")
         assert caught.value.retry_after == 300
@@ -238,17 +237,15 @@ class TestProviderRateLimitBranches:
         # `httpx` and `requests` both hand back a case-insensitive mapping, but
         # a plain dict does not, and a missed lookup silently drops the
         # server's answer and falls back to the default standoff.
-        import httpx
         from istota.feeds.providers import arena
-        monkeypatch.setattr(httpx, "get", lambda *a, **kw: self._Resp({"retry-after": "300"}))
+        monkeypatch.setattr(arena.guarded_http, "guarded_send", lambda *a, **kw: self._Resp({"retry-after": "300"}))
         with pytest.raises(FeedRateLimited) as caught:
             arena.fetch("some-channel")
         assert caught.value.retry_after == 300
 
     def test_no_header_raises_with_no_named_time(self, monkeypatch):
-        import httpx
         from istota.feeds.providers import arena
-        monkeypatch.setattr(httpx, "get", lambda *a, **kw: self._Resp({}))
+        monkeypatch.setattr(arena.guarded_http, "guarded_send", lambda *a, **kw: self._Resp({}))
         with pytest.raises(FeedRateLimited) as caught:
             arena.fetch("some-channel")
         assert caught.value.retry_after is None

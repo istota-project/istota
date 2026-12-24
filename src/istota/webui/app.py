@@ -8436,6 +8436,7 @@ def _vpn_connection_payload(config: Config) -> dict:
         "enabled": bool(vpn.enabled),
         "status": status,
         "provider": without_wireguard_keys(vpn.provider),
+        "uses": list(vpn.uses),
         "all_sites": bool(vpn.all_sites),
         "hosts": list(vpn.hosts),
         "direct_hosts": list(vpn.direct_hosts),

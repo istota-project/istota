@@ -184,11 +184,11 @@ class TestThePollReachesTheRealChannel:
             def json(self):
                 return {"data": [], "meta": {}}
 
-        def _get(url, params=None, headers=None, timeout=None):
-            captured["url"] = url
+        def _send(client, method, url, **kwargs):
+            captured["url"] = url.partition("?")[0]
             return _Resp()
 
-        monkeypatch.setattr(arena_provider.httpx, "get", _get)
+        monkeypatch.setattr(arena_provider.guarded_http, "guarded_send", _send)
 
         result = poll_feed(self._record("arena:/example-channel"))
 
@@ -219,13 +219,13 @@ class TestTheIdentifierCannotSteerTheRequest:
             def json(self):
                 return {"data": [], "meta": {}}
 
-        def _get(url, params=None, headers=None, timeout=None):
-            captured["url"] = url
-            captured["params"] = params
+        def _send(client, method, url, **kwargs):
+            captured["url"], _, captured["query"] = url.partition("?")
             return _Resp()
 
-        monkeypatch.setattr(arena_provider.httpx, "get", _get)
+        monkeypatch.setattr(arena_provider.guarded_http, "guarded_send", _send)
         arena_provider.fetch(identifier)
+        assert captured["query"] == "per=50&sort=position_desc"
         return captured["url"]
 
     @pytest.mark.parametrize("hostile", ["..", "a/../b", "foo?x=1", "foo#f", "a b"])
@@ -262,12 +262,12 @@ class TestTheIdentifierCannotSteerTheRequest:
             def json(self):
                 return {"response": {"posts": []}}
 
-        def _get(url, params=None, timeout=None):
+        def _get(self, url, params=None, timeout=None):
             captured["url"] = url
             captured["params"] = params
             return _Resp()
 
-        monkeypatch.setattr(tumblr_provider.requests, "get", _get)
+        monkeypatch.setattr(tumblr_provider.requests.Session, "get", _get)
         tumblr_provider.fetch("../../v2/user/info", api_key="test-key")
 
         # The API key rides in the query, so a traversal here would carry the
@@ -289,8 +289,8 @@ class TestTheIdentifierCannotSteerTheRequest:
                 return {"response": {"posts": []}}
 
         monkeypatch.setattr(
-            tumblr_provider.requests, "get",
-            lambda url, params=None, timeout=None: (
+            tumblr_provider.requests.Session, "get",
+            lambda self, url, params=None, timeout=None: (
                 captured.__setitem__("url", url), _Resp(),
             )[1],
         )

@@ -266,6 +266,15 @@ class TestLoaderEnvFirst:
         ctx = _loader.resolve_for_user("alice", istota_config)
         assert ctx.tumblr_api_key == "from-store"
 
+    def test_the_context_has_the_route_of_the_feeds_part(self, istota_config):
+        from istota.feeds import _loader
+
+        istota_config.vpn.enabled = True
+        istota_config.vpn.all_sites = True
+        assert _loader.resolve_for_user("alice", istota_config).vpn.hosts == ("*",)
+        istota_config.vpn.uses = ["browser", "web_fetch"]
+        assert _loader.resolve_for_user("alice", istota_config).vpn.hosts == ()
+
 
 _ONE_ITEM_RSS = b"""<?xml version="1.0"?>
 <rss version="2.0"><channel><title>Local</title><link>https://example.org</link>
@@ -318,7 +327,7 @@ class TestThePollIsGuarded:
         istota_config.vpn.hosts = ["listed.example"]
         monkeypatch.setattr(
             type(istota_config.vpn), "route",
-            lambda self: vpn_route.VpnRoute(tuple(self.hosts), stub.address))
+            lambda self, part: vpn_route.VpnRoute(tuple(self.hosts), stub.address))
         monkeypatch.setattr(net_guard, "resolve_host", lambda host, port: ["93.184.216.34"])
         try:
             assert _run(["add", "--url", "http://www.listed.example/feed.xml"])["status"] == "ok"

@@ -1290,6 +1290,7 @@ PROVIDERS = (
     "airvpn", "fastestvpn", "ivpn", "mullvad", "nordvpn", "protonvpn", "surfshark",
     "windscribe", "custom",
 )
+PARTS = ("browser", "web_fetch", "feeds")
 # Root reading a file uid 10001 writes: no link followed, and no FIFO to hang on.
 fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
 if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -1325,10 +1326,14 @@ def is_place(value):
 def host_names(name):
     return entries(name, lambda v: v.strip().lower().rstrip("."), lambda v: re.fullmatch(HOST, v))
 
-# As `VpnConfig.route()` gives them: "*" is every site, "!" one read directly.
-hosts = ["*"] if table.get("all_sites") is True else host_names("hosts")
-if hosts:
-    hosts += ["!" + name for name in host_names("direct_hosts")]
+# As `VpnConfig.sites()` gives them: "*" is every site, "!" one read directly.
+sites = ["*"] if table.get("all_sites") is True else host_names("hosts")
+if sites:
+    sites += ["!" + name for name in host_names("direct_hosts")]
+# An empty list is no part. Unset, or no valid entry, is every one.
+uses = entries("uses", str.strip, lambda v: v in PARTS)
+if not uses and table.get("uses") != []:
+    uses = PARTS
 exits = {
     "countries": entries("countries", str.strip, is_place),
     "cities": entries("cities", str.strip, is_place),
@@ -1376,7 +1381,10 @@ def problem():
     return ""
 
 print("enabled=1")
-print("hosts=" + ",".join(hosts))
+print("uses=" + ",".join(uses))
+print("sites=" + ",".join(sites))
+# The browser's own list, which it gets as VPN_HOSTS.
+print("hosts=" + (",".join(sites) if "browser" in uses else ""))
 if problem():
     print("problem=" + problem())
 else:
@@ -1435,7 +1443,7 @@ vpn_can_start() {
         fi
     fi
     [ -n "$reason" ] || return 0
-    log "WARNING: [vpn] is enabled and does not start: ${reason}. Everything else starts, and reads of its hosts fail."
+    log "WARNING: [vpn] is enabled and does not start: ${reason}. Everything else starts, and every read meant for the VPN fails."
     return 1
 }
 
@@ -1500,19 +1508,22 @@ vpn_exit_wanted() {
 }
 
 cmd_vpn_status() {
-    local settings reason hosts id state health restarts answer
+    local settings reason uses sites id state health restarts answer
     settings="$(vpn_settings)"
     if [ "$(vpn_field "$settings" enabled)" != 1 ]; then
         echo "VPN:        off"
         return 0
     fi
-    hosts="$(vpn_field "$settings" hosts)"
+    uses="$(vpn_field "$settings" uses)"
+    sites="$(vpn_field "$settings" sites)"
     echo "VPN:        on"
     if [ -z "$(vpn_field "$settings" problem)" ]; then
         echo "provider:   $(vpn_field "$settings" provider)"
         echo "exit from:  $(vpn_exit_wanted "$settings")"
     fi
-    echo "sites:      ${hosts:-none}" | sed -e 's/\*/all/' -e 's/,!/, except /' -e 's/,!/, /g' -e 's/,\([^ ]\)/, \1/g'
+    uses="${uses//,/, }"
+    echo "used by:    ${uses:-nothing, so every website is read directly}"
+    echo "sites:      ${sites:-none}" | sed -e 's/\*/all/' -e 's/,!/, except /' -e 's/,!/, /g' -e 's/,\([^ ]\)/, \1/g'
     if egress_held; then
         echo "held:       the stack is off the network (\`istota-stack hold\`), the VPN with it"
     fi

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from istota.config import VpnConfig
+from istota.config import VPN_PARTS, VpnConfig
 from istota.sandbox import vpn_route
 from istota.sandbox.vpn_route import (
     VPN_PROXY,
@@ -79,27 +79,47 @@ class TestApplies:
 
 class TestConfigRoute:
     def test_off_has_no_hosts_whatever_is_listed(self):
-        assert VpnConfig(enabled=False, hosts=["example.gov"]).route() == VpnRoute()
+        assert VpnConfig(enabled=False, hosts=["example.gov"]).route("browser") == VpnRoute()
 
     def test_on_has_the_listed_hosts(self):
         vpn = VpnConfig(
             enabled=True, provider="mullvad", address="10.64.0.2/32", hosts=["example.gov"],
         )
         assert vpn.problem() is None
-        assert vpn.route() == VpnRoute(("example.gov",))
+        assert vpn.route("browser") == VpnRoute(("example.gov",))
 
     def test_all_sites_with_the_direct_ones(self):
         vpn = VpnConfig(enabled=True, all_sites=True, hosts=["example.gov"], direct_hosts=["bank.example"])
-        assert vpn.route() == VpnRoute(("*", "!bank.example"))
+        assert vpn.route("browser") == VpnRoute(("*", "!bank.example"))
 
     def test_direct_hosts_alone_route_nothing(self):
-        assert VpnConfig(enabled=True, direct_hosts=["bank.example"]).route() == VpnRoute()
+        assert VpnConfig(enabled=True, direct_hosts=["bank.example"]).route("browser") == VpnRoute()
 
     def test_a_misconfigured_vpn_still_routes_its_hosts(self):
         """They must fail at the missing VPN, not go out directly."""
         vpn = VpnConfig(enabled=True, hosts=["example.gov"])
         assert vpn.problem() is not None
-        assert vpn.route().applies("www.example.gov", True) is True
+        assert vpn.route("browser").applies("www.example.gov", True) is True
+
+    @pytest.mark.parametrize("part", VPN_PARTS)
+    @pytest.mark.parametrize("sites", [{"hosts": ["example.gov"]}, {"all_sites": True}], ids=["listed", "all"])
+    def test_each_part_is_turned_on_and_off_by_itself(self, part, sites):
+        others = [name for name in VPN_PARTS if name != part]
+        only = VpnConfig(enabled=True, uses=[part], **sites)
+        assert only.route(part).applies("www.example.gov", True) is True
+        assert all(only.route(name) == VpnRoute() for name in others)
+        without = VpnConfig(enabled=True, uses=others, **sites)
+        assert without.route(part) == VpnRoute()
+        assert all(without.route(name).applies("www.example.gov", True) for name in others)
+
+    def test_every_part_uses_it_unless_told_otherwise(self):
+        vpn = VpnConfig(enabled=True, all_sites=True)
+        assert [vpn.route(part).hosts for part in VPN_PARTS] == [("*",)] * 3
+
+    def test_a_part_that_does_not_exist_is_an_error(self):
+        """A misspelt caller must not read directly and say nothing."""
+        with pytest.raises(ValueError, match="calendar"):
+            VpnConfig().route("calendar")
 
 
 class TestVpnAddresses:

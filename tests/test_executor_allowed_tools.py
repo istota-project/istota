@@ -461,6 +461,9 @@ class TestAPersonalBriefingHasNoTools:
         req = self._request(tmp_path, config, "scheduled")
         assert req.vpn.hosts == ("listed.example",)
         assert req.harness.web_fetch.vpn_hosts == ("listed.example",)
+        config.vpn.uses = ["browser", "feeds"]
+        req = self._request(tmp_path, config, "scheduled", user_id="bob")
+        assert req.vpn.hosts == req.harness.web_fetch.vpn_hosts == ()
 
     def test_a_native_fallback_to_the_cli_reuses_a_request_with_no_harness(
         self, tmp_path, monkeypatch,

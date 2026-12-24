@@ -2411,6 +2411,13 @@ class TestVpn:
     def test_off_is_ok_and_asks_nothing(self, check):
         assert check(enabled=False, through=None, direct=None).status == OK
 
+    def test_a_vpn_that_nothing_uses_is_a_warning_and_asks_nothing(self, check):
+        """A dead tunnel that nothing uses fails no read, so it must not page anybody."""
+        result = check(uses=[], through=None, direct=None)
+        assert result.status == WARN and "every website is read directly" in result.detail
+        assert "uses" in result.remedy
+        assert check(uses=["feeds"]).status == OK
+
     def test_a_working_exit_is_a_sentence(self, check):
         result = check()
         assert (result.status, result.detail) == (

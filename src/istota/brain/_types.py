@@ -295,7 +295,7 @@ class BrainRequest:
     egress_log: Path | None = None
     # `Reach.egress_subject`, for what the daemon-side WebFetch says when it refuses.
     egress_subject: str | None = None
-    # `config.vpn.route()`, for the daemon-side WebFetch. As with `egress_hosts`,
+    # `config.vpn.route("web_fetch")`, for the daemon-side WebFetch. As with `egress_hosts`,
     # a direct caller grants no WebFetch, so its default is never read.
     vpn: VpnRoute = VpnRoute()
 
