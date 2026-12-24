@@ -1,13 +1,11 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { base } from '$app/paths';
   import type { AdminServarrApp, AdminServarrConnection } from '$lib/api';
   import { Badge, Button, Card, EmptyState, Alert, Timestamp } from '@minot/ui';
-  import { waitForDoctorRun } from '$lib/doctorRun';
-  import { notifyError } from '@minot/ui/stores/notices';
   import { Clapperboard } from '@lucide/svelte';
   import CheckResult from './CheckResult.svelte';
   import ConnectionCard from './ConnectionCard.svelte';
+  import { createConnectionCheck } from './connectionCheck.svelte';
 
   interface Props {
     connection: AdminServarrConnection;
@@ -17,11 +15,7 @@
 
   let { connection, onchecked }: Props = $props();
 
-  let checking = $state(false);
-  let unanswered = $state(false);
-  // Leaving ends a check's wait (ISSUE-807); the daemon still finishes the run.
-  const unmounted = new AbortController();
-  onMount(() => () => unmounted.abort());
+  const checkNow = createConnectionCheck(() => onchecked());
 
   /** The card shows status; `[servarr]` is edited in Configuration. */
   const configureHref = `${base}/admin/config?section=servarr`;
@@ -69,25 +63,6 @@
     return Object.entries(table)
       .map(([field, value]) => `${field.replace(/_/g, ' ')}: ${value}`)
       .join(' · ');
-  }
-
-  async function checkNow() {
-    if (checking) return;
-    checking = true;
-    unanswered = false;
-    try {
-      const result = await waitForDoctorRun(false, { signal: unmounted.signal });
-      if (result.cancelled) return;
-      if (result.answered) {
-        await onchecked();
-      } else {
-        unanswered = true;
-      }
-    } catch (e) {
-      notifyError(e instanceof Error ? e.message : 'Failed to run the check');
-    } finally {
-      checking = false;
-    }
   }
 </script>
 
@@ -187,7 +162,7 @@
       </div>
     {/if}
 
-    {#if unanswered}
+    {#if checkNow.unanswered}
       <Alert appearance="inline" variant="warn" role="status" class="wide">
         The daemon has not answered the request yet, so the results shown are from its last run.
         Check that it is running.
@@ -216,8 +191,11 @@
     >
     <Button variant="secondary" href={configureHref}>Configure</Button>
     {#if connection.apps.length > 0}
-      <Button variant="secondary" onclick={checkNow} loading={checking} loadingLabel="Checking…"
-        >Check now</Button
+      <Button
+        variant="secondary"
+        onclick={checkNow.run}
+        loading={checkNow.checking}
+        loadingLabel="Checking…">Check now</Button
       >
     {/if}
   {/snippet}

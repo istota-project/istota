@@ -1,0 +1,75 @@
+# The VPN that web reads of `[vpn] hosts` leave through: gluetun, which holds the
+# WireGuard tunnel and an HTTP proxy whose connections go out of it.
+#
+# istota-stack adds this file with -f when `[vpn]` can start (`vpn_left_out` has
+# the conditions) and sets every variable below from config.toml, empty where one
+# does not apply; gluetun reads an empty one as not set. The two keys are the base
+# file's secrets, mounted here and on no other service. 10001 owns the files and
+# they are 0400, which this container's root reads with Docker's default
+# DAC_OVERRIDE, so do not drop that capability.
+#
+# The address is the browser subnet's `.3`, which the VM's firewall names
+# (host/istota-devbox-egress.sh) and Docker hands to nothing else. The daemon and
+# the browser reach the proxy as vpn:8888 (`istota.sandbox.vpn_route.VPN_PROXY`).
+services:
+  vpn:
+    # `istota.config.VPN_PROVIDERS` lists what this version has servers for.
+    image: qmcgaw/gluetun:v3.41.3@sha256:fa19cc76b2af13d57a8d3dc3066f2ada061b1c761b8aecf989b3877c0486e027
+    # istota-stack pulls it before `up`, where a failure costs the VPN alone.
+    pull_policy: never
+    cap_add: [NET_ADMIN]
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    security_opt:
+      - no-new-privileges:true
+    secrets:
+      - istota_vpn_wireguard_private_key
+      - istota_vpn_wireguard_preshared_key
+    configs:
+      - source: vpn_control_roles
+        target: /gluetun/auth/config.toml
+    environment:
+      VPN_TYPE: wireguard
+      VPN_SERVICE_PROVIDER: ${ISTOTA_VPN_PROVIDER:-}
+      WIREGUARD_ADDRESSES: ${ISTOTA_VPN_ADDRESS:-}
+      WIREGUARD_PRIVATE_KEY_SECRETFILE: /run/secrets/istota_vpn_wireguard_private_key
+      WIREGUARD_PRESHARED_KEY_SECRETFILE: ${ISTOTA_VPN_PRESHARED_KEY_FILE:-}
+      SERVER_HOSTNAMES: ${ISTOTA_VPN_RELAYS:-}
+      SERVER_COUNTRIES: ${ISTOTA_VPN_COUNTRIES:-}
+      SERVER_CITIES: ${ISTOTA_VPN_CITIES:-}
+      # For `custom` alone: with a named provider an endpoint would pin the exit.
+      WIREGUARD_ENDPOINT_IP: ${ISTOTA_VPN_ENDPOINT_IP:-}
+      WIREGUARD_ENDPOINT_PORT: ${ISTOTA_VPN_ENDPOINT_PORT:-}
+      WIREGUARD_PUBLIC_KEY: ${ISTOTA_VPN_PUBLIC_KEY:-}
+      HTTPPROXY: "on"
+      HTTPPROXY_LOG: "off"
+      HTTP_CONTROL_SERVER_ADDRESS: 127.0.0.1:8000
+      HTTP_CONTROL_SERVER_LOG: "off"
+      PUBLICIP_ENABLED: "off"
+      VERSION_INFORMATION: "off"
+      # Nothing is resolved through it, so its block lists are a download for nothing.
+      BLOCK_MALICIOUS: "off"
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    networks:
+      browser:
+        ipv4_address: ${ISTOTA_VPN_ADDR:?}
+    restart: unless-stopped
+    # The base file's `x-logging`, which an anchor cannot reach from here.
+    logging:
+      driver: ${ISTOTA_LOG_DRIVER:-json-file}
+      options:
+        tag: "{{.Name}}"
+
+# gluetun's control server is on its loopback, which its own proxy connects to for
+# whoever asks. Without a roles file it lets anyone stop the VPN; with one, every
+# route no role names answers 401. No tunnel setting or key is readable either way.
+configs:
+  vpn_control_roles:
+    content: |
+      [[roles]]
+      name = "version"
+      auth = "none"
+      routes = ["GET /v1/version"]

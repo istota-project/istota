@@ -13,6 +13,8 @@ Where the security behaviour that the published pages describe is written, and w
 | Daemon-side git sees one user's repositories | `src/istota/sandbox/git_namespace.py` | `tests/linux/test_git_dir_routes.py` |
 | An attended turn can still be made to send data out | `src/istota/rooms/scopes.py` | `tests/test_egress_closure.py`, which keeps the accepted risk as a tested statement |
 | A browser or devbox reaches no private address and no listener on the VM | `host/istota-devbox-egress.sh` | `tests/vm/test_browser.py`, `tests/vm/test_devbox.py` |
+| The VPN container reaches no private address and no listener on the VM, and the browser only its proxy port | `host/istota-devbox-egress.sh` | `tests/test_host_units.py`, `tests/vm/test_vpn.py` |
+| The browser cannot stop the VPN through the VPN container's own proxy | `docker/docker-compose.vpn.yml` | `tests/test_istota_stack.py`, `tests/vm/test_vpn.py` |
 | Chrome's own sandbox is on, and its user cannot get the API's token | `docker/browser/` | `tests/image/test_browser_image.py`, control `browser-uid` |
 | Containers cannot reach the Mac's loopback, and what the folder lets through | `host/istota-devbox-egress.sh`, `host/lima/istota.yaml` | `tests/vm/test_host_folder.py` |
 | An uploaded backup is decrypted in a bounded child, one at a time | `src/istota/credentials/kdbx_worker.py` | `tests/test_kdbx_worker.py` |

@@ -5294,6 +5294,34 @@ function mockAdminDoctor() {
 const MOCK_CONNECTIONS_PROBLEMS = process.env.VITE_MOCK_CONNECTIONS === 'problems';
 const MOCK_CONNECTIONS_EMPTY = process.env.VITE_MOCK_CONNECTIONS === 'empty';
 
+/**
+ * `VITE_MOCK_VPN` picks the VPN card's state: `working` (the default), `off`,
+ * `incomplete`, `unchecked` (Check now then finds it working), `stale`,
+ * `failed`, `warning`, `nohosts` or `custom`. Unset, it follows
+ * `VITE_MOCK_CONNECTIONS`: `failed` with `problems`, `off` with `empty`.
+ */
+const MOCK_VPN_STATE =
+  process.env.VITE_MOCK_VPN ??
+  (MOCK_CONNECTIONS_PROBLEMS ? 'failed' : MOCK_CONNECTIONS_EMPTY ? 'off' : 'working');
+const MOCK_VPN_SETTINGS = {
+  enabled: MOCK_VPN_STATE !== 'off',
+  provider:
+    MOCK_VPN_STATE === 'off'
+      ? ''
+      : MOCK_VPN_STATE === 'custom'
+        ? 'custom'
+        : MOCK_VPN_STATE === 'incomplete'
+          ? 'airvpn'
+          : 'mullvad',
+  hosts: ['off', 'nohosts'].includes(MOCK_VPN_STATE)
+    ? []
+    : ['example.org', 'travel.example.com', 'alerts.example.net'],
+  countries: ['off', 'custom'].includes(MOCK_VPN_STATE) ? [] : ['Poland'],
+  cities: [] as string[],
+  relays: [] as string[],
+  endpoint: MOCK_VPN_STATE === 'custom' ? '192.0.2.10:51820' : '',
+};
+
 /** The read-only payload the pane started with: sections of typed fields. The
  *  editor's keys are added by `mockAdminConfig` below. */
 function mockAdminConfigBase() {
@@ -5431,6 +5459,21 @@ function mockAdminConfigBase() {
         fields: [
           f('aliases', { smart: { anthropic: 'opus:high' } }, 'dict'),
           f('enabled', ['anthropic/*', 'openrouter/moonshotai/*'], 'list'),
+        ],
+      },
+      {
+        key: 'vpn',
+        label: '[vpn]',
+        fields: [
+          f('enabled', MOCK_VPN_SETTINGS.enabled, 'bool'),
+          f('provider', MOCK_VPN_SETTINGS.provider, 'str'),
+          f('hosts', MOCK_VPN_SETTINGS.hosts, 'list'),
+          f('countries', MOCK_VPN_SETTINGS.countries, 'list'),
+          f('cities', MOCK_VPN_SETTINGS.cities, 'list'),
+          f('relays', MOCK_VPN_SETTINGS.relays, 'list'),
+          f('address', MOCK_VPN_SETTINGS.enabled ? '10.64.0.2/32' : '', 'str'),
+          f('endpoint', MOCK_VPN_SETTINGS.endpoint, 'str'),
+          f('public_key', '', 'str'),
         ],
       },
       {
@@ -6199,7 +6242,8 @@ function mockConfigRestoreSubmit(body: any) {
  * `VITE_MOCK_CONNECTIONS=problems` serves every card in a failing state (a
  * stale Nextcloud check, a WhatsApp session unlinked for good, Google missing
  * its secret, an arr app that never answered); `empty` serves an install with
- * no arr apps; the default is a healthy install. Starting a pairing opens an
+ * no arr apps; the default is a healthy install. `VITE_MOCK_VPN` picks the VPN
+ * card's state on its own. Starting a pairing opens an
  * `awaiting_scan` window with a drawn placeholder code, so the pairing block
  * can be looked at too.
  */
@@ -6214,6 +6258,45 @@ function mockCheck(status: 'ok' | 'warn' | 'fail', detail: string, remedy = '', 
     at: new Date(Date.now() - 12 * 60_000).toISOString(),
     stale,
   };
+}
+
+function mockVpnCheck() {
+  const exit = "the VPN's exit is 192.0.2.7 in Warsaw, Poland, through the relay pl-waw-wg-101";
+  switch (MOCK_VPN_STATE) {
+    case 'off':
+      return mockCheck('ok', "the VPN is off, and web reads leave from this server's own address");
+    case 'incomplete':
+      return null;
+    case 'unchecked':
+      return mockDoctorAnswered ? mockCheck('ok', exit) : null;
+    case 'stale':
+      return mockCheck('ok', exit, '', true);
+    case 'failed':
+      return mockCheck(
+        'fail',
+        'the VPN is not running or does not answer, so reads of its sites fail',
+        "Run `istota-stack vpn status` on the VM: it says whether the VPN's container runs and " +
+          'what it last logged. A container that keeps restarting usually has a country, city or ' +
+          'relay in [vpn] that the provider does not list.',
+      );
+    case 'warning':
+      return mockCheck(
+        'warn',
+        "the VPN's exit is 198.51.100.7 in Berlin, Germany, through the relay de-ber-wg-001; that is not in Poland",
+        "Location databases are sometimes wrong about a VPN's address, and spell countries " +
+          'differently. If a site still refuses this exit, run `istota-stack vpn rotate` on the VM.',
+      );
+    case 'nohosts':
+      return mockCheck(
+        'warn',
+        `${exit}; no site is set to use the VPN`,
+        'List the sites in [vpn] hosts.',
+      );
+    case 'custom':
+      return mockCheck('ok', "the VPN's exit is 192.0.2.10 in Warsaw, Poland");
+    default:
+      return mockCheck('ok', exit);
+  }
 }
 
 function mockAdminConnections() {
@@ -6350,6 +6433,25 @@ function mockAdminConnections() {
               sonarr: { quality_profile: 'HD - 720p/1080p', root_folder: '/tv' },
             },
           },
+      {
+        id: 'vpn',
+        label: 'VPN',
+        ...MOCK_VPN_SETTINGS,
+        status:
+          MOCK_VPN_STATE === 'off'
+            ? 'disabled'
+            : MOCK_VPN_STATE === 'incomplete'
+              ? 'incomplete'
+              : 'configured',
+        problem:
+          MOCK_VPN_STATE === 'incomplete'
+            ? "[vpn] address is not set (the IPv4 address in the provider's WireGuard config)"
+            : null,
+        missing_keys: MOCK_VPN_STATE === 'incomplete' ? ['private', 'preshared'] : [],
+        key_set: !['off', 'incomplete'].includes(MOCK_VPN_STATE),
+        preshared_key_set: false,
+        check: mockVpnCheck(),
+      },
     ],
   };
 }
@@ -8169,12 +8271,42 @@ const MOCK_SETUP_CREDENTIALS = new Set([
   'anthropic_listing_key',
   'imap_password',
   'caldav_password',
+  'vpn_private_key',
+  'vpn_preshared_key',
   'password',
 ]);
+/**
+ * `VITE_MOCK_SETUP_PHASE=configured` serves the page a finished server shows.
+ * `rerun` serves Change setup over an install whose VPN is on but has no
+ * private key, so Finish on Review goes back to the VPN screen.
+ */
+const MOCK_SETUP_RERUN = process.env.VITE_MOCK_SETUP_PHASE === 'rerun';
 const mockSetup = {
   unlocked: false,
   finished: false,
-  draft: {} as Record<string, unknown>,
+  draft: (MOCK_SETUP_RERUN
+    ? {
+        bot_name: 'Istota',
+        display_name: 'Alex Moreau',
+        user_id: 'alex',
+        user_email: 'alex@example.com',
+        timezone: 'Europe/Paris',
+        ingress: 'local',
+        hostname: 'localhost:5173',
+        storage: 'local',
+        brain_kind: 'native',
+        native_base_url: 'https://api.anthropic.com/v1',
+        native_model: 'claude-sonnet-4-6',
+        native_api_key: 'mock',
+        profiles: ['browser'],
+        vpn_enabled: true,
+        vpn_provider: 'mullvad',
+        vpn_address: '10.64.0.2/32',
+        vpn_hosts: ['example.org', 'travel.example.com'],
+        vpn_countries: ['Poland'],
+        vpn_private_key: '',
+      }
+    : {}) as Record<string, unknown>,
 };
 
 function mockSetupDraft() {
@@ -8215,7 +8347,11 @@ function mockSetupErrors(step: string): { field: string; message: string }[] {
     if (!text('user_id'))
       errors.push({ field: 'user_id', message: 'Enter your own Nextcloud username.' });
   }
-  if ((step === 'account' || step === 'review') && text('password').length < 12)
+  if (
+    !MOCK_SETUP_RERUN &&
+    (step === 'account' || step === 'review') &&
+    text('password').length < 12
+  )
     errors.push({ field: 'password', message: 'Use at least 12 characters.' });
   if (
     (step === 'model' || step === 'review') &&
@@ -8237,6 +8373,47 @@ function mockSetupErrors(step: string): { field: string; message: string }[] {
     errors.push({
       field: 'claude_code_oauth_token',
       message: 'Paste the token that `claude setup-token` printed.',
+    });
+  if ((step === 'vpn' || step === 'review') && d.vpn_enabled) errors.push(...mockVpnErrors(d));
+  return errors;
+}
+
+/** The commoner of the server's VPN refusals, in its words (`_WEB_MESSAGES`). */
+function mockVpnErrors(d: Record<string, unknown>): { field: string; message: string }[] {
+  if (!d.vpn_provider) return [{ field: 'vpn_provider', message: 'Choose your VPN provider.' }];
+  const errors: { field: string; message: string }[] = [];
+  if (!/^[\d.]+(\/\d+)?$/.test(String(d.vpn_address ?? '')))
+    errors.push({
+      field: 'vpn_address',
+      message: "Enter one IPv4 address from the file's Address line, like 10.64.0.2/32.",
+    });
+  if (((d.vpn_hosts as string[] | undefined) ?? []).some((host) => /[/:]/.test(host)))
+    errors.push({
+      field: 'vpn_hosts',
+      message: 'Enter website names only, like example.com, without https:// or a page address.',
+    });
+  if (d.vpn_provider === 'custom') {
+    if (!/^[\d.]+:\d+$/.test(String(d.vpn_endpoint ?? '')))
+      errors.push({
+        field: 'vpn_endpoint',
+        message:
+          "Enter the server's IPv4 address and port, like 192.0.2.10:51820. A name can't be used here.",
+      });
+    if (!d.vpn_public_key)
+      errors.push({
+        field: 'vpn_public_key',
+        message: "Enter the server's key from the file's PublicKey line.",
+      });
+  }
+  if (!d.vpn_private_key)
+    errors.push({
+      field: 'vpn_private_key',
+      message: "Enter the key from the file's PrivateKey line.",
+    });
+  if (d.vpn_provider === 'airvpn' && !d.vpn_preshared_key)
+    errors.push({
+      field: 'vpn_preshared_key',
+      message: "AirVPN needs the key from the file's PresharedKey line too.",
     });
   return errors;
 }
@@ -8753,6 +8930,7 @@ const setupHandler: MockHandler = ({ url, method, body }) => {
     if (process.env.VITE_MOCK_SETUP_PHASE === 'configured') return { phase: 'configured' };
     return {
       phase: mockSetup.finished ? 'finishing' : mockSetup.unlocked ? 'open' : 'locked',
+      ...(MOCK_SETUP_RERUN ? { rerun: true, user_id: 'alex' } : {}),
       local: true,
       host: 'localhost:5173',
       modules_available: [
@@ -8868,7 +9046,11 @@ const setupHandler: MockHandler = ({ url, method, body }) => {
         __status: 400,
         error: 'invalid',
         message: 'Some answers need fixing before setup can finish.',
-        step: errors[0].field === 'password' ? 'account' : 'welcome',
+        step: errors[0].field.startsWith('vpn_')
+          ? 'vpn'
+          : errors[0].field === 'password'
+            ? 'account'
+            : 'welcome',
         fields: errors,
       };
     mockSetup.finished = true;

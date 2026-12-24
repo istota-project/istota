@@ -24,6 +24,8 @@ from pathlib import Path
 import pytest
 
 from istota import doctor
+from istota.config import VpnConfig
+from istota.sandbox.vpn_exit import Exit, Reading
 from istota.usage import subscription as subscription_usage
 from istota.credentials import store as secrets_store
 from istota import executor as doctor_executor
@@ -2372,6 +2374,124 @@ class TestEgressHold:
 
         doc = yaml.safe_load((Path(__file__).resolve().parent.parent / "docker" / "docker-compose.yml").read_text())
         assert doc["services"]["daemon"]["environment"]["ISTOTA_EGRESS_HOLD"] == "${ISTOTA_EGRESS_HOLD:-}"
+
+
+class TestVpn:
+    """`runtime.vpn`: the settings, the keys `istota-stack` vouches for, and the
+    exit read through the proxy against the one read directly."""
+
+    HOME = Reading(Exit("192.0.2.1", "Helsinki", "Finland"))
+    WARSAW = Reading(Exit("198.51.100.7", "Warsaw", "Poland", "Example Hosting", "pl-waw-wg-101"))
+    DOWN = Reading(None, "no_tunnel")
+
+    @pytest.fixture
+    def check(self, make_config, monkeypatch):
+        monkeypatch.setenv("ISTOTA_VPN_KEY_SET", "1")
+        for name in ("ISTOTA_VPN_PRESHARED_KEY_SET", "ISTOTA_EGRESS_HOLD", "ISTOTA_TASK_ID", "ISTOTA_SANDBOXED"):
+            monkeypatch.delenv(name, raising=False)
+
+        def run(*, through=self.WARSAW, direct=self.HOME, probe=True, **settings):
+            def read(proxy=None):
+                answer = direct if proxy is None else through
+                assert answer is not None, "nothing should be asked"
+                return answer
+
+            monkeypatch.setattr("istota.sandbox.vpn_exit.read_exit", read)
+            config = make_config()
+            config.vpn = VpnConfig(**{
+                "enabled": True, "provider": "mullvad", "hosts": ["example.com"],
+                "countries": ["Poland"], "address": "10.64.0.2/32", **settings,
+            })
+            (result,) = run_checks(config, only=("runtime.vpn",), probe=probe)
+            assert result.status in (OK, SKIP) or result.remedy
+            return result
+
+        return run
+
+    def test_off_is_ok_and_asks_nothing(self, check):
+        assert check(enabled=False, through=None, direct=None).status == OK
+
+    def test_a_working_exit_is_a_sentence(self, check):
+        result = check()
+        assert (result.status, result.detail) == (
+            OK, "the VPN's exit is 198.51.100.7 in Warsaw, Poland, through the relay pl-waw-wg-101")
+
+    def test_an_answer_with_only_an_address(self, check):
+        result = check(through=Reading(Exit("198.51.100.7")))
+        assert result.status == OK
+        assert "198.51.100.7, whose city and country were not reported" in result.detail
+
+    def test_the_same_address_both_ways_fails(self, check):
+        result = check(through=self.HOME, countries=["Finland"])
+        assert result.status == FAIL and "192.0.2.1" in result.detail
+
+    def test_settings_that_cannot_start_it_fail(self, check):
+        result = check(provider="", through=None, direct=None)
+        assert result.status == FAIL and "provider is not set" in result.detail
+
+    @pytest.mark.parametrize("provider,secret", [
+        ("mullvad", "istota_vpn_wireguard_private_key"), ("airvpn", "istota_vpn_wireguard_preshared_key"),
+    ])
+    def test_a_missing_key_fails(self, check, monkeypatch, provider, secret):
+        monkeypatch.setenv("ISTOTA_VPN_KEY_SET", "1" if provider == "airvpn" else "0")
+        result = check(provider=provider, through=None, direct=None)
+        assert result.status == FAIL and secret in result.detail
+        monkeypatch.setenv("ISTOTA_TASK_ID", "7")
+        assert check(provider=provider, through=None, direct=None).status == SKIP
+
+    def test_a_proxy_that_is_not_there_fails(self, check):
+        result = check(through=Reading(None, "unreachable"), direct=None)
+        assert result.status == FAIL and "reads of its sites fail" in result.detail
+        for place in ("country, city or relay", "key", "istota-stack vpn status"):
+            assert place in result.remedy
+
+    def test_a_dead_tunnel_fails_only_when_the_service_answers_directly(self, check):
+        assert check(through=self.DOWN).status == FAIL
+        result = check(through=self.DOWN, direct=Reading(None, "no_tunnel"))
+        assert result.status == WARN and "nor directly" in result.detail
+
+    @pytest.mark.parametrize("reason", ["no_answer", "not_asked"])
+    def test_a_service_that_does_not_answer_is_not_a_dead_tunnel(self, check, reason):
+        assert check(through=Reading(None, reason), direct=None).status == WARN
+
+    def test_a_failed_direct_read_is_said_and_no_more(self, check):
+        result = check(direct=Reading(None, "no_answer"))
+        assert result.status == OK and "could not be read to compare" in result.detail
+
+    @pytest.mark.parametrize("settings,said", [
+        ({"countries": ["Germany"]}, "not in Germany"),
+        ({"hosts": []}, "no site is set"),
+        ({"countries": []}, "any country"),
+    ])
+    def test_warnings_keep_the_exit(self, check, settings, said):
+        result = check(**settings)
+        assert result.status == WARN
+        assert said in result.detail and "198.51.100.7 in Warsaw, Poland" in result.detail
+
+    @pytest.mark.parametrize("settings", [
+        {"countries": ["poland"]},
+        {"countries": ["Germany"], "relays": ["pl-waw-wg-101"]},
+        {"countries": [], "cities": ["Warsaw"]},
+        {"countries": [], "provider": "custom", "endpoint": "192.0.2.10:51820", "public_key": "A" * 43 + "="},
+    ])
+    def test_no_warning_about_a_country_nobody_limits(self, check, settings):
+        assert check(**settings).status == OK
+
+    def test_without_probing_nothing_is_asked(self, check):
+        assert check(probe=False, through=None, direct=None).status == SKIP
+        assert check(probe=False, through=None, direct=None, hosts=[]).status == WARN
+
+    def test_a_held_stack_is_the_holds_doing(self, check, monkeypatch):
+        monkeypatch.setenv("ISTOTA_EGRESS_HOLD", "1")
+        result = check(through=None, direct=None)
+        assert result.status == WARN and "hold off" in result.remedy
+
+    def test_the_hourly_sweep_asks_and_the_boot_run_does_not(self):
+        """The VPN's container starts beside the daemon."""
+        from istota import scheduler
+
+        assert "runtime.vpn" in scheduler.STARTUP_SKIPPED_CHECKS
+        assert "runtime.vpn" not in scheduler.SWEEP_SKIPPED_CHECKS
 
 
 class TestWorkspaceMode:

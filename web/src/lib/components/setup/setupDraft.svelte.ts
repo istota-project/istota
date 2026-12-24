@@ -35,6 +35,7 @@ export const SETUP_STEPS = [
   { id: 'nextcloud', title: 'Nextcloud' },
   { id: 'connections', title: 'Email and calendar' },
   { id: 'features', title: 'Features' },
+  { id: 'vpn', title: 'VPN' },
   { id: 'review', title: 'Review' },
 ] as const;
 
@@ -234,7 +235,8 @@ type Answer = string | number | boolean | string[];
 
 export interface SetupDraftStore {
   readonly values: SetupDraft;
-  /** Whether the server holds a value for a credential field. */
+  /** Whether the server holds a value for a credential field and no pending
+   *  edit erases it. */
   isSet(field: string): boolean;
   /** An answer as text: the edit not yet saved, else the saved one; `''`
    *  for a missing answer and for a saved credential, whose value never
@@ -249,7 +251,8 @@ export interface SetupDraftStore {
   set(field: string, value: Answer): void;
   /** Answer only a question nobody has answered yet. */
   setDefault(field: string, value: Answer): void;
-  /** A typed credential. Empty means "keep what is stored", not "erase it". */
+  /** A typed credential. Empty means "keep what is stored", not "erase it",
+   *  unless `clearSecret` was called first. */
   setSecret(field: string, value: string): void;
   /** Erase a stored credential with the next `save`. */
   clearSecret(field: string): void;
@@ -266,6 +269,8 @@ export interface SetupDraftStore {
 export function createSetupDraft(): SetupDraftStore {
   let values = $state<SetupDraft>({});
   let edits = $state<Record<string, Answer>>({});
+  // Credentials `clearSecret` erased and no save has sent yet.
+  const erased = new Set<string>();
   const scratch = $state<Record<string, string>>({});
 
   function isCredential(value: SetupDraftValue | undefined): value is { set: boolean } {
@@ -284,6 +289,7 @@ export function createSetupDraft(): SetupDraftStore {
       return scratch;
     },
     isSet(field) {
+      if (edits[field] === '') return false;
       const value = values[field];
       return isCredential(value) && value.set;
     },
@@ -311,9 +317,11 @@ export function createSetupDraft(): SetupDraftStore {
     },
     setSecret(field, value) {
       if (value) edits[field] = value;
+      else if (erased.has(field)) edits[field] = '';
       else delete edits[field];
     },
     clearSecret(field) {
+      erased.add(field);
       edits[field] = '';
     },
     adopt(draft) {
@@ -330,7 +338,10 @@ export function createSetupDraft(): SetupDraftStore {
       values = draft;
       // An answer changed while the request was out is still unsaved.
       for (const [field, value] of Object.entries(sent)) {
-        if (edits[field] === value) delete edits[field];
+        if (edits[field] === value) {
+          delete edits[field];
+          erased.delete(field);
+        }
       }
     },
   };

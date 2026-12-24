@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
+from istota.sandbox.vpn_route import VpnRoute
+
 from ._events import StreamEvent
 
 if TYPE_CHECKING:
@@ -293,6 +295,9 @@ class BrainRequest:
     egress_log: Path | None = None
     # `Reach.egress_subject`, for what the daemon-side WebFetch says when it refuses.
     egress_subject: str | None = None
+    # `config.vpn.route()`, for the daemon-side WebFetch. As with `egress_hosts`,
+    # a direct caller grants no WebFetch, so its default is never read.
+    vpn: VpnRoute = VpnRoute()
 
     # ClaudeCodeBrain-specific: optional fallback file the model writes its
     # final result to when stream parsing fails. Other brains may ignore.

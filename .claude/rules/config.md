@@ -71,6 +71,17 @@ One top-level table keyed by host, each value naming the consumers (`PRIVATE_HOS
 - **The VM's reader.** `host/istota-stack`'s `browser_private_hosts` has no istota to import and reads both spellings for the browser alone. `tests/test_istota_stack.py` runs it and `load_config` over the same documents and holds the results equal. `BROWSER_GRANT_COMMENT` in `host/istota-devbox-egress.sh` still says `[browser] private_hosts` and must keep saying it: that string is how the script finds its own iptables rules, and renaming it would strand open rules on an upgrade.
 - **Removal.** The old keys stay until the upgrade floor has passed a release that shipped the table. The stack-level witnesses that an old key still grants are `testbed/services/feeds.py`, `testbed/profiles.py` and `tests/full/test_ocm_federated_share.py`, so those stay on the old spelling until then.
 
+## `[vpn]`
+
+`VpnConfig`, settled by `_settle_vpn` from `_map_document` after the walk. `VPN_PROVIDERS` is the one list of provider names.
+
+- **An exit list never fails open.** A `countries`, `cities` or `relays` that was written and kept no valid entry (a bare string included) is recorded in `emptied_exits` (`_NOT_CONFIGURATION`), and `problem()` refuses to start: an empty list means "any country". Skipped for `custom`, which has no exit to pick.
+- **A bad list entry is dropped (`discarded`, so it refuses a plan); a bad single value is kept** and named by `problem()`, with a `warning`. An IPv6 `address` is the exception and is dropped. `public_key` is never echoed, since a private key may have been pasted there.
+- `problem()` is the one answer to "can an enabled VPN start" from the config alone. It says nothing about the two key files, which the daemon never sees.
+- `route()` is what the web reads ask (`sandbox/vpn_route.py`). It has the hosts whenever `enabled` is true, `problem()` or not, so a misconfigured VPN fails them and never sends them out directly.
+- `enabled` takes a real boolean only, unlike `coerce_bool`'s fields. `hosts` are stored through `net_guard.normal_host`, and `address` with its prefix, so a reader compares and exports them as they are.
+- None of its keys is in `RISKY_KEYS`: the table changes where a permitted request leaves from and permits nothing new.
+
 ## Nextcloud
 
 `dav_prefix`: the storage root inside the bot's DAV tree. Blank when the bot's own files are the workspace (an rclone mount of the bot account); the full tier's Nextcloud fixture mounts `/mnt/shared` as a `files_external` mount, and `istota setup` asks for it as a config key. Applied by `nextcloud._http.to_remote_path`, inverted by `dav.href_to_path`. Not on `storage.BOT_USER_BASE` (on-disk paths) and not inside `resolve_scoped_path` (the confinement boundary speaks logical `/Users/{uid}`). Skill CLI gets `NC_DAV_PREFIX`.

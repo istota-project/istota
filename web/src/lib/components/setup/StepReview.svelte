@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { SetupModelDefaults, SetupSenderCheck } from '$lib/api';
   import { Button } from '@minot/ui';
+  import { VPN_PROVIDERS, vpnExit } from '$lib/vpn';
   import {
     BROWSER_PROFILE,
     MODEL_TIERS,
@@ -176,6 +177,29 @@
     const features: Row[] = [{ label: 'On', value: on.join(', ') || 'Nothing' }];
     if (off.length) features.push({ label: 'Off', value: off.join(', ') });
 
+    const vpn: Row[] = [];
+    if (draft.flag('vpn_enabled', false)) {
+      const provider = draft.text('vpn_provider');
+      vpn.push(
+        { label: 'Provider', value: VPN_PROVIDERS[provider] ?? 'Not chosen' },
+        { label: 'Websites', value: draft.list('vpn_hosts').join(', ') || 'None yet' },
+        {
+          label: 'Leaves from',
+          value: vpnExit({
+            provider,
+            endpoint: draft.text('vpn_endpoint'),
+            relays: draft.list('vpn_relays'),
+            cities: draft.list('vpn_cities'),
+            countries: draft.list('vpn_countries'),
+          }),
+        },
+        { label: 'Private key', value: secret('vpn_private_key') },
+        { label: 'Preshared key', value: secret('vpn_preshared_key') },
+      );
+    } else {
+      vpn.push({ label: 'VPN', value: 'Not used' });
+    }
+
     const shown = setupSteps(rerun).map((s) => s.id);
     const all: Group[] = [
       { step: 'welcome', rows: welcome },
@@ -186,6 +210,7 @@
       { step: 'nextcloud', rows: files },
       { step: 'connections', rows: connections },
       { step: 'features', rows: features },
+      { step: 'vpn', rows: vpn },
     ];
     return all.filter((g) => shown.includes(g.step));
   });

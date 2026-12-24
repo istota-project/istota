@@ -23,6 +23,7 @@ import pytest
 import yaml
 
 from istota.config import DevboxConfig
+from istota.sandbox.vpn_route import VPN_PROXY
 from istota.lib.rclone_conf import render_webdav_remote
 from tests.support import rotation
 from tests.support.host_stubs import install_flock, install_nft_stub
@@ -530,6 +531,8 @@ def _first_verdict(chain: list[list[str]], src: str, dst: str, proto: str, dport
 
 
 BROWSER = "172.29.0.2"
+#: gluetun's address on the same network, with the VPN on.
+VPN = "172.29.0.3"
 #: The daemon's address on the same network, which also holds its default route.
 BROWSER_NETWORK_PEER = "172.29.0.129"
 BROWSER_COMMENT_PREFIX = "istota-browser:"
@@ -552,10 +555,10 @@ class TestTheVmsOwnAddresses:
         path = tmp_path / "chain.json.INPUT"
         return json.loads(path.read_text()) if path.exists() else []
 
-    def test_the_browser_and_the_devbox_subnet_are_dropped_and_nothing_else(self, rig, tmp_path):
+    def test_the_browser_the_vpn_and_the_devbox_subnet_are_dropped_and_nothing_else(self, rig, tmp_path):
         rig._run(tmp_path, {})
         rules = self._input(tmp_path)
-        assert sorted(r[r.index("-s") + 1] for r in rules) == sorted([BROWSER, DevboxConfig().network_subnet])
+        assert sorted(r[r.index("-s") + 1] for r in rules) == sorted([BROWSER, VPN, DevboxConfig().network_subnet])
 
     def test_only_what_they_open_is_dropped_on_every_address_and_protocol(self, rig, tmp_path):
         rig._run(tmp_path, {})
@@ -577,7 +580,7 @@ class TestTheVmsOwnAddresses:
         assert result.returncode == 1
         assert "ISTOTA_DEVBOX_SUBNET" in result.stderr
         assert sorted(r[r.index("-s") + 1] for r in self._input(tmp_path)) == sorted(
-            [BROWSER, DevboxConfig().network_subnet])
+            [BROWSER, VPN, DevboxConfig().network_subnet])
         assert rig._verdict(tmp_path, BROWSER, "tcp", 80, dst="10.0.0.1") == "DROP"
         assert rig._verdict(tmp_path, DEVBOX, "tcp", 80, dst="10.0.0.1") == "DROP"
 
@@ -590,7 +593,8 @@ class TestTheVmsOwnAddresses:
     def test_a_changed_address_leaves_no_old_rule(self, rig, tmp_path):
         rig._run(tmp_path, {})
         rig._run(tmp_path, {"ISTOTA_BROWSER_SUBNET": "172.28.0.0/24", "ISTOTA_DEVBOX_SUBNET": "172.31.0.0/24"})
-        assert sorted(r[r.index("-s") + 1] for r in self._input(tmp_path)) == ["172.28.0.2", "172.31.0.0/24"]
+        assert sorted(r[r.index("-s") + 1] for r in self._input(tmp_path)) == [
+            "172.28.0.2", "172.28.0.3", "172.31.0.0/24"]
 
     def test_a_browser_grant_does_not_open_it(self, rig, tmp_path):
         stack = TestTheBrowserFirewall()._stack_bin(tmp_path, "10.0.0.5\n")
@@ -803,6 +807,96 @@ class TestTheBrowserFirewall:
         result = rig._run(tmp_path, {"ISTOTA_BROWSER_SUBNET": bad}, ok=False)
         assert result.returncode == 1
         assert rig._verdict(tmp_path, BROWSER, "tcp", 80, dst="10.0.0.1") == "DROP"
+
+
+class TestTheVpnFirewall:
+    """gluetun's proxy connects to its local network when asked, so what keeps code
+    that escaped Chrome from using it to reach the daemon is these rules (spec:
+    vpn-for-web-reads). `_first_verdict` walks the chain for a packet that opens a
+    connection; replies are `test_replies_pass_before_any_drop`'s."""
+
+    LOCAL_VM = {"HOST_LOOPBACK_BLOCK": "1", "HOST_GATEWAY_ADDR": GATEWAY, "HOST_LOOPBACK_ALLOW": "11434"}
+
+    @pytest.fixture
+    def rig(self):
+        return TestTheHostLoopbackBlock()
+
+    def _vpn_rules(self, rig, tmp_path: Path) -> list[list[str]]:
+        return [r for r in rig._chain(tmp_path) if any(t.startswith("istota-vpn:") for t in r)]
+
+    def test_the_browser_reaches_the_proxy_port_and_no_other(self, rig, tmp_path):
+        host, port = VPN_PROXY
+        assert host == "vpn"
+        rig._run(tmp_path, {})
+        assert rig._verdict(tmp_path, BROWSER, "tcp", port, dst=VPN) == "RETURN"
+        assert rig._verdict(tmp_path, BROWSER, "udp", port, dst=VPN) == "DROP"
+        assert rig._verdict(tmp_path, BROWSER, "tcp", 8000, dst=VPN) == "DROP"
+        assert rig._verdict(tmp_path, BROWSER, "tcp", port, dst=BROWSER_NETWORK_PEER) == "DROP"
+
+    def test_the_daemon_reaches_the_proxy(self, rig, tmp_path):
+        rig._run(tmp_path, self.LOCAL_VM)
+        assert rig._verdict(tmp_path, BROWSER_NETWORK_PEER, "tcp", VPN_PROXY[1], dst=VPN) != "DROP"
+
+    @pytest.mark.parametrize("dest", [
+        BROWSER_NETWORK_PEER, BROWSER, DEVBOX, "169.254.169.254", "168.63.129.16", "10.0.0.1", "192.168.1.1",
+        "100.64.0.1",
+    ])
+    def test_it_opens_nothing_to_a_private_address(self, rig, tmp_path, dest):
+        rig._run(tmp_path, {})
+        for proto, port in (("tcp", 80), ("tcp", VPN_PROXY[1]), ("udp", 53)):
+            assert rig._verdict(tmp_path, VPN, proto, port, dst=dest) == "DROP"
+
+    def test_it_drops_what_the_browser_drops(self, rig, tmp_path):
+        rig._run(tmp_path, {})
+        drops = {r[r.index("-d") + 1] for r in self._vpn_rules(rig, tmp_path) if "DROP" in r}
+        assert drops == WANTED
+
+    def test_it_reaches_its_wireguard_server(self, rig, tmp_path):
+        rig._run(tmp_path, self.LOCAL_VM)
+        assert rig._verdict(tmp_path, VPN, "udp", 51820, dst="192.0.2.10") != "DROP"
+
+    def test_replies_pass_before_any_drop(self, rig, tmp_path):
+        rig._run(tmp_path, {})
+        rules = [r for r in self._vpn_rules(rig, tmp_path) if r[r.index("-s") + 1] == VPN]
+        assert rules[0][rules[0].index("--ctstate") + 1] == "ESTABLISHED,RELATED"
+        assert rules[0][rules[0].index("-j") + 1] == "RETURN"
+        assert {r[r.index("-j") + 1] for r in rules[1:]} == {"DROP"}
+
+    def test_the_host_loopback_returns_do_not_let_it_through(self, rig, tmp_path):
+        rig._run(tmp_path, self.LOCAL_VM)
+        assert rig._verdict(tmp_path, VPN, "tcp", 11434) == "DROP"
+        assert rig._verdict(tmp_path, VPN, "udp", 53) == "DROP"
+
+    def test_a_browser_grant_opens_nothing_for_it(self, rig, tmp_path):
+        env = {"ISTOTA_STACK_BIN": TestTheBrowserFirewall()._stack_bin(tmp_path, "10.0.0.5\n")}
+        rig._run(tmp_path, env)
+        (tmp_path / "grant-answer").write_text("10.0.0.5\n10.0.0.9\n")
+        rig._run(tmp_path, env, args=["--browser-grants"])
+        for dest in ("10.0.0.5", "10.0.0.9"):
+            assert rig._verdict(tmp_path, BROWSER, "tcp", 443, dst=dest) == "RETURN"
+            assert rig._verdict(tmp_path, VPN, "tcp", 443, dst=dest) == "DROP"
+        assert rig._verdict(tmp_path, BROWSER, "tcp", VPN_PROXY[1], dst=VPN) == "RETURN"
+
+    def test_the_proxied_listener_does_not_let_it_through(self, rig, tmp_path):
+        rig._run(tmp_path, {"INGRESS": "proxied", "LISTEN_ADDR": "10.0.0.5", "UPSTREAM_PROXY": "10.0.0.2"})
+        assert rig._verdict(tmp_path, VPN, "tcp", 8080, dst="172.18.0.3") == "DROP"
+        returns = [r for r in rig._chain(tmp_path) if "--ctorigdst" in r and "RETURN" in r]
+        assert [r[r.index("-s") + 1] for r in returns] == ["10.0.0.2"]
+
+    def test_a_rerun_converges_and_the_subnet_moves_it(self, rig, tmp_path):
+        rig._run(tmp_path, self.LOCAL_VM)
+        first = rig._chain(tmp_path)
+        rig._run(tmp_path, self.LOCAL_VM)
+        assert rig._chain(tmp_path) == first
+        rig._run(tmp_path, {**self.LOCAL_VM, "ISTOTA_BROWSER_SUBNET": "10.77.3.0/24"})
+        assert VPN not in {r[r.index("-s") + 1] for r in self._vpn_rules(rig, tmp_path)}
+        assert rig._verdict(tmp_path, "10.77.3.2", "tcp", VPN_PROXY[1], dst="10.77.3.3") == "RETURN"
+        assert rig._verdict(tmp_path, "10.77.3.3", "tcp", 80, dst="10.77.3.129") == "DROP"
+
+    def test_no_vpn_setting_is_read(self):
+        """A config save runs only --browser-grants, so a rule that waited for the
+        setting would be missing after the VPN is turned on."""
+        assert not re.search(r"\$\{?(ISTOTA_)?VPN_(?!COMMENT)", EGRESS_SH.read_text())
 
 
 class TestTheHostLoopbackBlock:

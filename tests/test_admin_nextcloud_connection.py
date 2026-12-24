@@ -110,7 +110,7 @@ def _nextcloud(body: dict) -> dict:
 class TestTheEntry:
     async def test_nextcloud_comes_first_then_whatsapp_google_and_servarr(self, tmp_path):
         body, _ = await _index(_make_config(tmp_path))
-        assert [c["id"] for c in body["connections"]] == ["nextcloud", "whatsapp", "google_workspace", "servarr"]
+        assert [c["id"] for c in body["connections"]] == ["nextcloud", "whatsapp", "google_workspace", "servarr", "vpn"]
 
     async def test_the_configured_facts(self, tmp_path):
         body, _ = await _index(_make_config(tmp_path, bot_username="istota-bot"))
@@ -217,7 +217,7 @@ class TestTheCheck:
         monkeypatch.setattr(doctor, "read_reports", broken)
         with caplog.at_level("WARNING", logger="istota.webui.app"):
             body, _ = await _index(config)
-        assert [c["id"] for c in body["connections"]] == ["nextcloud", "whatsapp", "google_workspace", "servarr"]
+        assert [c["id"] for c in body["connections"]] == ["nextcloud", "whatsapp", "google_workspace", "servarr", "vpn"]
         assert _nextcloud(body)["check"] is None
         assert "nextcloud_connection_report_unread" in caplog.text
         assert APP_PASSWORD not in caplog.text

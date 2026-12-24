@@ -89,6 +89,7 @@ from istota.feeds.sanitize import (
 )
 from istota.lib.url_redact import redact_web_addresses
 from istota.sandbox import guarded_http
+from istota.sandbox.vpn_route import VpnRoute
 
 
 logger = logging.getLogger("istota.feeds.poller")
@@ -106,6 +107,8 @@ _REFUSAL_MESSAGES = {
     "redirect_refused": "The feed redirected too many times.",
     "connection_failed": "Could not connect to the feed's host.",
     "timeout": "The feed took too long to answer.",
+    "vpn_unavailable": "Could not read the feed through the VPN.",
+    "vpn_no_ipv4": "The feed's host has no IPv4 address, and the VPN carries IPv4 only.",
 }
 
 #: What counts as no answer at all, for `FetchResult.unreachable`: the guard's
@@ -118,16 +121,18 @@ _UNREACHABLE_ERRORS = (
     requests.ConnectionError,
     requests.Timeout,
 )
+#: A listed host's failure, for `FetchResult.vpn_failed`.
+_VPN_CODES = frozenset({"vpn_unavailable", "vpn_no_ipv4"})
 #: And what counts as the host answering, for `FetchResult.host_answered`.
 _ANSWERED_CODES = frozenset({"too_large", "redirect_refused"})
 _ANSWERED_ERRORS = (httpx.HTTPStatusError, requests.HTTPError)
 
 
-def _guarded_get(url: str, *, headers: dict, private_hosts) -> object:
+def _guarded_get(url: str, *, headers: dict, private_hosts, vpn: VpnRoute) -> object:
     # The guard refuses userinfo in a URL; a private feed's `user:token@` is
     # sent as Basic auth instead, as httpx did, and dropped on a cross-origin hop.
     url, auth = _split_userinfo(url)
-    with guarded_http.new_client(timeout=FETCH_TIMEOUT_SECONDS) as client:
+    with guarded_http.new_client(timeout=FETCH_TIMEOUT_SECONDS, vpn=vpn) as client:
         return guarded_http.guarded_send(
             client, "GET", url,
             private_hosts=private_hosts,
@@ -138,6 +143,7 @@ def _guarded_get(url: str, *, headers: dict, private_hosts) -> object:
             headers=headers,
             auth=auth,
             allow_plain_http=True,
+            vpn=vpn,
         )
 
 
@@ -162,11 +168,12 @@ def poll_feed(
     tumblr_api_key: str = "",
     http_get: Callable | None = None,
     private_hosts=(),
+    vpn: VpnRoute = VpnRoute(),
 ) -> FetchResult:
     """Fetch one feed, dispatching by source_type.
 
     ``http_get`` is the RSS-fetch hook — defaults to the guarded fetch, which
-    reads ``private_hosts``. Tests inject a stub. Tumblr and Are.na providers
+    reads ``private_hosts`` and ``vpn``. Tests inject a stub. Tumblr and Are.na providers
     manage their own HTTP.
     """
     source = feed.source_type or detect_source_type(feed.url)
@@ -179,13 +186,14 @@ def poll_feed(
             ident = provider_identifier(feed.url)
             items = arena_provider.fetch(ident)
             return FetchResult(feed_url=feed.url, items=items)
-        return _poll_rss(feed, http_get=http_get, private_hosts=private_hosts)
+        return _poll_rss(feed, http_get=http_get, private_hosts=private_hosts, vpn=vpn)
     except guarded_http.GuardRefused as exc:
         logger.info("poll_feed refused feed_id=%s code=%s", feed.id, exc.code)
         return FetchResult(
             feed_url=feed.url, error=_REFUSAL_MESSAGES[exc.code],
             unreachable=exc.code in _UNREACHABLE_CODES,
             host_answered=exc.code in _ANSWERED_CODES,
+            vpn_failed=exc.code in _VPN_CODES,
         )
     except FeedRateLimited as exc:
         # Ahead of the generic handler below, and deliberately not folded into
@@ -209,11 +217,13 @@ def poll_feed(
         )
 
 
-def _poll_rss(feed: FeedRecord, *, http_get: Callable | None, private_hosts=()) -> FetchResult:
+def _poll_rss(
+    feed: FeedRecord, *, http_get: Callable | None, private_hosts, vpn: VpnRoute,
+) -> FetchResult:
     """RSS/Atom poll via feedparser. Conditional GET honoured."""
     if http_get is None:
         def http_get(url, *, headers):
-            return _guarded_get(url, headers=headers, private_hosts=private_hosts)
+            return _guarded_get(url, headers=headers, private_hosts=private_hosts, vpn=vpn)
 
     headers: dict[str, str] = {
         "User-Agent": "istota-feeds/0.1 (+https://github.com/istota-project/istota)",
@@ -504,6 +514,7 @@ def poll_due_feeds(
     rng: random.Random | None = None,
     sleep: Callable[[float], None] | None = None,
     private_hosts=(),
+    vpn: VpnRoute = VpnRoute(),
     max_run_seconds: float = DEFAULT_MAX_RUN_SECONDS,
 ) -> list[tuple[FeedRecord, FetchResult, int]]:
     """Poll every feed whose ``next_poll_at`` is in the past.
@@ -527,7 +538,9 @@ def poll_due_feeds(
     nothing. The two stops below leave the feeds they did not reach due. A run
     in which
     ``UNREACHABLE_HOSTS_BEFORE_STOP`` hosts were unreachable and none answered
-    stops, since that is a run with no network. And no fetch starts once the
+    stops, since that is a run with no network. A host the VPN could not reach is
+    skipped and moved back the same way and never counts toward that stop, since a
+    dead tunnel says nothing about the feeds read directly. And no fetch starts once the
     run is ``max_run_seconds`` old; ``0`` disables that bound.
     """
     now = now or datetime.now(timezone.utc)
@@ -553,6 +566,7 @@ def poll_due_feeds(
     last_request_at: dict[str, float] = {}
     paced_seconds = 0.0
     unreachable_hosts: set[str] = set()
+    vpn_failed_hosts: set[str] = set()
     answered_hosts: set[str] = set()
     answered = False
 
@@ -566,7 +580,7 @@ def poll_due_feeds(
             )
             break
         host = poll_host(feed.url, feed.source_type or "")
-        if host in unreachable_hosts:
+        if host in unreachable_hosts or host in vpn_failed_hosts:
             continue
         if host_gap_seconds > 0:
             previous = last_request_at.get(host)
@@ -604,7 +618,7 @@ def poll_due_feeds(
 
         result = poll_feed(
             feed, tumblr_api_key=tumblr_api_key, http_get=http_get,
-            private_hosts=private_hosts,
+            private_hosts=private_hosts, vpn=vpn,
         )
         # Pacing means the loop can run for minutes, so the schedule is
         # computed against the clock as it is now rather than against the
@@ -618,9 +632,9 @@ def poll_due_feeds(
         if result.error is None or result.host_answered:
             answered = True
             answered_hosts.add(host)
-        if not result.unreachable:
+        if not (result.unreachable or result.vpn_failed):
             continue
-        unreachable_hosts.add(host)
+        (vpn_failed_hosts if result.vpn_failed else unreachable_hosts).add(host)
         # A host that answered earlier in this run is up and one feed on it
         # is broken; its siblings keep their own schedules.
         if host not in answered_hosts:

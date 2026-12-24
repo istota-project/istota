@@ -4,7 +4,7 @@ sidebar_label: Core
 
 # Core settings
 
-The top level of `config.toml`, and the tables that belong to no single channel or module: logging, the public name, the web app, languages, private hosts, the browser, calendars and experimental features. [`config.toml`](index.md) lists every table and says how the file is read.
+The top level of `config.toml`, and the tables that belong to no single channel or module: logging, the public name, the web app, languages, private hosts, the browser, the VPN, calendars and experimental features. [`config.toml`](index.md) lists every table and says how the file is read.
 
 ## Top-level settings
 
@@ -205,6 +205,39 @@ This table does not affect [`[security.network] extra_hosts`](security.md#securi
 
 An internal site for Chrome is a `browser` grant in [`[private_hosts]`](#private_hosts).
 
+## `[vpn]`
+
+A WireGuard VPN for reading web pages. The browser, WebFetch and RSS feeds reach the hosts listed here through it, and every other host directly. Mail, chat, models and all other services never use it. While the VPN is down or cannot start, a read of a listed host fails and does not go out directly instead.
+
+```toml
+[vpn]
+enabled = true
+provider = "mullvad"
+hosts = ["example.com"]
+countries = ["Poland"]
+address = "10.64.0.2/32"
+```
+
+| Setting | Default | Description |
+|---|---|---|
+| `enabled` | `false` | Use the VPN. Only `true` without quotes turns it on. The other settings are kept while it is off |
+| `provider` | `""` | `"airvpn"`, `"fastestvpn"`, `"ivpn"`, `"mullvad"`, `"nordvpn"`, `"protonvpn"`, `"surfshark"` or `"windscribe"`, or `"custom"` for any other WireGuard server. An enabled VPN needs one |
+| `hosts` | `[]` | Sites to read through the VPN. Each entry covers its subdomains too. An IP address covers only itself |
+| `countries` | `[]` | Countries the VPN may leave from, by their English names. Not possible with `windscribe`, whose servers are listed by city |
+| `cities` | `[]` | Cities it may leave from. With `countries` set, a server must match both |
+| `relays` | `[]` | Exact servers of the provider, such as `"pl-waw-wg-101"`. `countries` and `cities` are then ignored |
+| `address` | `""` | The IPv4 address on the `Address` line of the provider's WireGuard configuration. Leave out the IPv6 address beside it |
+| `endpoint` | `""` | For `custom` only: the server, as an IPv4 address and port, such as `"192.0.2.10:51820"`. A host name is not accepted, and a server on a private address cannot be reached |
+| `public_key` | `""` | For `custom` only: the server's public key |
+
+- With several servers to choose from, one is picked at random each time the VPN starts. With `countries`, `cities` and `relays` all empty, it can be in any country. [`istota-stack vpn rotate`](../cli/istota-stack.md#the-vpn-for-web-reads) picks again.
+- With `custom` the exit is that one server, and `countries`, `cities` and `relays` are ignored.
+- An invalid entry in a list is dropped with a warning, and `istota apply` and Admin > Configuration refuse the change. If nothing valid is left in `countries`, `cities` or `relays`, the VPN does not start, because an empty list would mean any country.
+- The private key is not a setting. It is the [credential file](../stack.md#credential-files) `istota_vpn_wireguard_private_key`. A provider's preshared key goes in `istota_vpn_wireguard_preshared_key`, and `airvpn` needs one. Another provider needs a new private key, and the old preshared key emptied, since one left behind stops the new tunnel.
+- An enabled VPN that cannot start stops nothing else. `istota-stack up` prints the reason and starts the rest.
+- All sites leave from the same country. There is one VPN connection.
+- Admin > Connections shows these settings and the result of the last check: whether the VPN works, and the address, city and country it leaves from. The daemon checks it every hour, for the first time a few minutes after a restart. "Check now" on the card checks it at once.
+
 ## `[caldav]`
 
 The calendar server. Each setting left empty is taken from `[nextcloud]`: its `url` with `/remote.php/dav`, its `username`, its `app_password`. An install without Nextcloud uses this table for a server such as Radicale, Fastmail or Google.
@@ -232,3 +265,4 @@ A user's calendars are those whose `DAV:owner` is that user's principal: `princi
 - [How to set up ingress and TLS](../../how-to/operate/set-up-ingress-and-tls.md)
 - [How to move sign-in to email](../../how-to/operate/move-sign-in-to-email.md)
 - [How to run the browser container](../../how-to/operate/run-the-browser-container.md)
+- [How to send web reads through a VPN](../../how-to/operate/send-web-reads-through-a-vpn.md)

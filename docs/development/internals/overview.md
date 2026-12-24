@@ -184,7 +184,7 @@ The headless browser runs in its own container (`docker/browser/`), the stack's 
 | `browse_api.py` | Flask API endpoints: `/browse`, `/screenshot`, `/extract`, `/render`, `/render-document`, `/interact`, `/evaluate`, `/challenge`, `/sessions/<id>` (get, delete), `/instances`, `/state` (get, delete), `/health` |
 | `render.py` | Deterministic rendered-DOM to markdown conversion, keeping links and their position |
 | `pool.py` | Browser instances and the lifetimes of their Chrome, Xvfb and VNC processes |
-| `egress_proxy.py` | Chrome's only way out of the container: a forward proxy that applies the SSRF rule to every resolved address |
+| `egress_proxy.py` | Chrome's only way out of the container: a forward proxy that applies the SSRF rule to every resolved address and sends the hosts of `[vpn]` through the VPN |
 | `document_render.py` | `/render-document`: a self-contained HTML document the daemon sends, rendered to a PNG |
 | `browser_server.py` | Serves status calls while browser work stays on the main thread |
 | `pdf_text.py`, `pdf_child.py` | Text from a PDF, read in a child process |

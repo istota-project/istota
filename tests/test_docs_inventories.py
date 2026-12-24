@@ -2209,9 +2209,9 @@ def exported_secret_names() -> set[str]:
     compose = (ROOT / "docker" / "docker-compose.yml").read_text()
     files = set(re.findall(r"file: \$\{ISTOTA_SECRETS_DIR[^}]*\}/(\w+)", compose))
     script = (ROOT / "docker" / "istota" / "istota-secrets").read_text()
-    kept = re.search(r"^\s*(istota_\w+(?:\|istota_\w+)*)\) continue", script, re.M)
+    kept = re.findall(r"^\s*(istota_\w+(?:\|istota_\w+)*)\) continue", script, re.M)
     assert len(files) > 25 and kept
-    return {name.upper() for name in files - set(kept.group(1).split("|"))}
+    return {name.upper() for name in files - set("|".join(kept).split("|"))}
 
 
 def services_with_host_env() -> set[str]:

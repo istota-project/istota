@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from istota import apply as apply_module
-from istota.config import PRIVATE_HOST_CONSUMERS, Config, UserConfig
+from istota.config import PRIVATE_HOST_CONSUMERS, VPN_PROVIDERS, Config, UserConfig
 from istota.config_editor import check, schema
 
 
@@ -62,6 +62,32 @@ class TestReadOnly:
     def test_each_host_reason_names_where_it_is_changed(self):
         for path in [("site", "hostname"), ("db_path",), ("browser", "enabled"), ("web", "port")]:
             assert "istota-stack" in schema.READ_ONLY[path]
+
+
+class TestVpn:
+    """Every `[vpn]` setting is edited on the page, and none needs the typed confirmation."""
+
+    @pytest.mark.parametrize("name,declared,value,kind", [
+        ("enabled", bool, False, "bool"),
+        ("provider", str, "", "choice"),
+        ("hosts", list[str], [], "list"),
+        ("countries", list[str], [], "list"),
+        ("cities", list[str], [], "list"),
+        ("relays", list[str], [], "list"),
+        ("address", str, "", "str"),
+        ("endpoint", str, "", "str"),
+        ("public_key", str, "", "str"),
+    ])
+    def test_each_setting_has_its_control(self, name, declared, value, kind):
+        assert schema.editor_kind(("vpn", name), declared, value) == kind
+        assert ("vpn", name) not in schema.RISKY_KEYS
+
+    def test_the_provider_choices_are_the_loader_s_and_unset(self):
+        assert schema.choices_for(("vpn", "provider")) == ("", *VPN_PROVIDERS)
+        assert "custom" in VPN_PROVIDERS
+
+    def test_what_the_loader_records_is_not_editable(self):
+        assert schema.read_only_reason(("vpn", "emptied_exits"))
 
 
 class TestRiskyAndTables:

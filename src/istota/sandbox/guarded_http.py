@@ -34,6 +34,11 @@ Every refusal is a `GuardRefused` with one code from `CODES`, and its text is
 the code alone: no URL, path, query or response text, since a feed URL and a
 share secret are bearer credentials.
 
+A caller that reads web pages passes a `VpnRoute` as ``vpn``, the same one to
+`new_client` and `guarded_send`, and each hop to one of its hosts goes through
+the VPN's proxy or fails (`vpn_transport`). Everyone else leaves it out and
+connects directly.
+
 ``trust_env=False`` on the client so a proxy variable cannot redirect the
 traffic; the TLS trust store still honours ``SSL_CERT_FILE``.
 """
@@ -41,6 +46,7 @@ traffic; the TLS trust store still honours ``SSL_CERT_FILE``.
 from __future__ import annotations
 
 import base64
+import ipaddress
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -49,9 +55,13 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from istota.sandbox import net_guard
+from istota.sandbox import net_guard, vpn_transport
+from istota.sandbox.vpn_route import VpnRoute, vpn_addresses
 
-CODES = ("host_refused", "too_large", "redirect_refused", "connection_failed", "timeout")
+CODES = (
+    "host_refused", "too_large", "redirect_refused", "connection_failed", "timeout",
+    "vpn_unavailable", "vpn_no_ipv4",
+)
 
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 # Headers that described the bytes on the wire; the answer handed back carries
@@ -69,13 +79,18 @@ class GuardRefused(Exception):
         self.code = code
 
 
-def new_client(*, timeout: float, transport: httpx.BaseTransport | None = None) -> httpx.Client:
+def new_client(
+    *, timeout: float, transport: httpx.BaseTransport | None = None, vpn: VpnRoute | None = None,
+) -> httpx.Client:
     """A client for pinned requests: no proxy variables, no automatic redirects.
 
     `verify` is built with trust_env=True on its own: that reads only
     SSL_CERT_FILE / SSL_CERT_DIR, while the client's trust_env=False keeps
     proxy variables out. httpx couples the two otherwise.
     """
+    if transport is None and vpn is not None and vpn.hosts:
+        transport = vpn_transport.sync_transport(
+            vpn, verify=httpx.create_ssl_context(trust_env=True))
     verify = True if transport is not None else httpx.create_ssl_context(trust_env=True)
     return httpx.Client(
         transport=transport, trust_env=False, follow_redirects=False,
@@ -174,12 +189,19 @@ def _read_capped(response: httpx.Response, max_bytes: int, deadline: float) -> b
 
 
 def _open_pinned(client, method, url, addresses, *, headers, content, auth, timeout,
-                 deadline) -> tuple[httpx.Response, httpx.Request]:
-    """The first checked address that connects, its answer open and its body unread."""
+                 deadline, via_vpn=False) -> tuple[httpx.Response, httpx.Request]:
+    """The first checked address that connects, its answer open and its body unread.
+
+    Directly, each address has ``timeout`` to connect. Through the VPN they
+    share one.
+    """
     last = "connection_failed"
-    for address in addresses:
+    shares = vpn_transport.connect_shares(addresses, min(timeout, _remaining(deadline)))
+    for address, share in shares:
         request = pinned_request(method, url, address, headers=headers, content=content,
                                  auth=auth, timeout=min(timeout, _remaining(deadline)))
+        if via_vpn:
+            vpn_transport.route_request(request, connect_timeout=share)
         try:
             return client.send(request, stream=True, follow_redirects=False), request
         except httpx.ConnectTimeout:
@@ -194,10 +216,10 @@ def _open_pinned(client, method, url, addresses, *, headers, content, auth, time
 
 
 def _send_pinned(client, method, url, addresses, *, headers, content, auth, timeout,
-                 max_bytes, deadline) -> httpx.Response:
+                 max_bytes, deadline, via_vpn=False) -> httpx.Response:
     response, request = _open_pinned(client, method, url, addresses, headers=headers,
                                      content=content, auth=auth, timeout=timeout,
-                                     deadline=deadline)
+                                     deadline=deadline, via_vpn=via_vpn)
     try:
         body = _read_capped(response, max_bytes, deadline)
     except httpx.TimeoutException:
@@ -208,6 +230,24 @@ def _send_pinned(client, method, url, addresses, *, headers, content, auth, time
         response.close()
     kept = [(k, v) for k, v in response.headers.multi_items() if k.lower() not in _WIRE_HEADERS]
     return httpx.Response(response.status_code, headers=kept, content=body, request=request)
+
+
+def _send_through_vpn(client, method, url, addresses, **options) -> httpx.Response:
+    """`_send_pinned` for a host of the VPN's.
+
+    A failure after the tunnel opened is the VPN's too: a tunnel that dies then
+    looks like a site that went quiet, and the caller must not read either as
+    its own network being down.
+    """
+    reachable = vpn_addresses(addresses)
+    if not reachable:
+        raise GuardRefused("vpn_no_ipv4")
+    try:
+        return _send_pinned(client, method, url, reachable, via_vpn=True, **options)
+    except GuardRefused as exc:
+        if exc.code in ("connection_failed", "timeout"):
+            raise GuardRefused("vpn_unavailable") from None
+        raise
 
 
 def guarded_send(
@@ -225,6 +265,7 @@ def guarded_send(
     content: bytes | None = None,
     resolve=None,
     allow_plain_http: bool = False,
+    vpn: VpnRoute | None = None,
 ) -> httpx.Response:
     """One request under the guard, redirects included; the answer, body read.
 
@@ -234,6 +275,8 @@ def guarded_send(
     ``timeout`` bounds each connect and read; ``deadline_seconds`` bounds the
     whole call, every hop and the body included, and passing it is required.
     ``resolve`` replaces the system resolver, taking ``(host, port)``.
+    ``vpn`` is asked about every hop, and ``client`` must be `new_client`'s for
+    the same route.
     """
     deadline = time.monotonic() + deadline_seconds
     listed = net_guard.host_set(private_hosts)
@@ -257,7 +300,9 @@ def guarded_send(
             raise GuardRefused("connection_failed")
         carry_auth = carry_auth and (scheme, host, port) == origin
         hop_headers = headers if carry_auth else _without(headers, {"authorization"})
-        response = _send_pinned(
+        public = net_guard.first_non_public(map(ipaddress.ip_address, addresses)) is None
+        send = _send_through_vpn if vpn is not None and vpn.applies(host, public) else _send_pinned
+        response = send(
             client, method, url, addresses, headers=hop_headers, content=content,
             auth=auth if carry_auth else None, timeout=timeout, max_bytes=max_bytes,
             deadline=deadline,

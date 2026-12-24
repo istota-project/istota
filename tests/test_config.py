@@ -2535,6 +2535,190 @@ class TestNextcloudSharingCeiling:
         assert FIELD_CHOICES[("nextcloud", "sharing", "contacts")] == NEXTCLOUD_SHARING_LEVELS
 
 
+class TestVpnConfig:
+    """`[vpn]`: what the loader keeps, what it drops, and why an enabled VPN cannot start."""
+
+    PUBLIC_KEY = "A" * 43 + "="
+    NAMED = 'enabled = true\nprovider = "mullvad"\naddress = "10.64.0.2/32"\n'
+    CUSTOM = (
+        'enabled = true\nprovider = "custom"\naddress = "10.64.0.2/32"\n'
+        f'endpoint = "192.0.2.10:51820"\npublic_key = "{PUBLIC_KEY}"\n'
+    )
+
+    @staticmethod
+    def _load(tmp_path, body):
+        from istota.config_mapper import collect_problems
+
+        p = tmp_path / "config.toml"
+        p.write_text("[vpn]\n" + body)
+        with collect_problems() as problems:
+            config = load_config(p, apply_db_overlays=False)
+        return config.vpn, [
+            (found["kind"], found["path"][1], found["message"])
+            for found in problems if found["path"][:1] == ("vpn",) and len(found["path"]) > 1
+        ]
+
+    def test_it_is_off_by_default(self):
+        vpn = Config().vpn
+        assert vpn.enabled is False
+        assert (vpn.provider, vpn.address, vpn.endpoint, vpn.public_key) == ("", "", "", "")
+        assert vpn.hosts == vpn.countries == vpn.cities == vpn.relays == []
+        assert vpn.problem() is None
+
+    def test_a_named_provider_with_a_country_loads_clean(self, tmp_path):
+        vpn, problems = self._load(
+            tmp_path, self.NAMED + 'hosts = ["example.com"]\ncountries = ["Poland"]\n',
+        )
+        assert vpn.enabled is True
+        assert vpn.hosts == ["example.com"] and vpn.countries == ["Poland"]
+        assert vpn.problem() is None and problems == []
+
+    @pytest.mark.parametrize("raw", ['"true"', "1", '"yes"', "[true]"])
+    def test_only_a_real_boolean_turns_it_on(self, tmp_path, raw):
+        vpn, problems = self._load(tmp_path, f"enabled = {raw}\n")
+        assert vpn.enabled is False
+        assert [(kind, name) for kind, name, _ in problems] == [("discarded", "enabled")]
+
+    def test_a_bad_host_is_dropped_and_the_rest_are_normalised(self, tmp_path):
+        vpn, problems = self._load(
+            tmp_path,
+            'hosts = [" Example.COM. ", "example.com", "https://example.org", "*.example.net",'
+            ' "example.net:443", "", "a.example\\n"]\n',
+        )
+        assert vpn.hosts == ["example.com", "a.example"]
+        assert [(kind, name) for kind, name, _ in problems] == [("discarded", "hosts")]
+        assert "https://example.org" in problems[0][2] and "*.example.net" in problems[0][2]
+
+    def test_place_names_keep_their_letters_and_refuse_a_separator(self, tmp_path):
+        good = ["Bosnia and Herzegovina", "São Paulo", "St. John's", "Frankfurt-Main"]
+        vpn, problems = self._load(
+            tmp_path, self.NAMED + f'cities = {good + ["Oslo,Bergen", "$HOME", "Oslo1", "-"]!r}\n',
+        )
+        assert vpn.cities == good
+        assert [(kind, name) for kind, name, _ in problems] == [("discarded", "cities")]
+        assert vpn.problem() is None
+
+    def test_a_relay_is_a_lowercase_host_name(self, tmp_path):
+        vpn, problems = self._load(
+            tmp_path, self.NAMED + 'relays = ["pl-waw-wg-101", "pl128.example.com", "PL_WAW"]\n',
+        )
+        assert vpn.relays == ["pl-waw-wg-101", "pl128.example.com"]
+        assert [(kind, name) for kind, name, _ in problems] == [("discarded", "relays")]
+
+    @pytest.mark.parametrize("name", ["countries", "cities", "relays"])
+    @pytest.mark.parametrize("raw", ['["!!"]', '"Poland"', "[[]]", '[""]', "true"])
+    def test_an_exit_list_with_nothing_valid_is_a_problem_not_any_country(self, tmp_path, name, raw):
+        vpn, problems = self._load(tmp_path, self.NAMED + f"{name} = {raw}\n")
+        assert getattr(vpn, name) == []
+        assert name in vpn.problem()
+        assert ("discarded", name) in [(kind, path) for kind, path, _ in problems]
+
+    def test_an_empty_exit_list_is_no_limit(self, tmp_path):
+        vpn, problems = self._load(tmp_path, self.NAMED + "countries = []\n")
+        assert vpn.problem() is None and problems == []
+
+    def test_relays_win_and_the_ignored_keys_are_named(self, tmp_path):
+        vpn, problems = self._load(
+            tmp_path, self.NAMED + 'countries = ["Poland"]\nrelays = ["pl-waw-wg-101"]\n',
+        )
+        assert vpn.problem() is None
+        assert [(kind, name) for kind, name, _ in problems] == [("warning", "countries")]
+        assert "relays" in problems[0][2]
+
+    @pytest.mark.parametrize("provider", ["", "Mullvad", "nosuchvpn"])
+    def test_an_unknown_provider_is_kept_and_is_a_problem(self, tmp_path, provider):
+        vpn, problems = self._load(
+            tmp_path, self.NAMED.replace("mullvad", provider),
+        )
+        assert vpn.provider == provider
+        assert "provider" in vpn.problem()
+        assert [kind for kind, *_ in problems] == ["warning"]
+
+    @pytest.mark.parametrize("address", ["", "10.64.0.2/33", "example.com", "10.64.0.2/32,2001:db8::2/128"])
+    def test_an_address_that_is_not_one_ipv4_interface_is_a_problem(self, tmp_path, address):
+        vpn, _ = self._load(tmp_path, self.NAMED.replace("10.64.0.2/32", address))
+        assert vpn.address == address
+        assert "address" in vpn.problem()
+
+    @pytest.mark.parametrize("name", [
+        "provider", "address", "endpoint", "hosts", "countries", "cities", "relays",
+    ])
+    def test_a_key_in_the_wrong_field_is_repeated_nowhere(self, tmp_path, caplog, name):
+        import json
+
+        body = {"provider": "custom" if name == "endpoint" else "mullvad", "address": "10.64.0.2/32"}
+        key = "k" * 43 + "="
+        body[name] = [key] if name in ("hosts", "countries", "cities", "relays") else key
+        vpn, problems = self._load(
+            tmp_path, "enabled = true\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in body.items()),
+        )
+        assert problems
+        assert key not in f"{problems} {vpn.problem()} {caplog.text}"
+
+    def test_an_ipv6_address_is_dropped(self, tmp_path):
+        vpn, problems = self._load(tmp_path, self.NAMED.replace("10.64.0.2/32", "2001:db8::2/128"))
+        assert vpn.address == "" and "address" in vpn.problem()
+        assert ("discarded", "address") in [(kind, name) for kind, name, _ in problems]
+
+    def test_a_bare_address_gets_its_prefix(self, tmp_path):
+        vpn, problems = self._load(tmp_path, self.NAMED.replace("10.64.0.2/32", "10.64.0.2"))
+        assert vpn.address == "10.64.0.2/32" and problems == []
+
+    def test_custom_needs_an_endpoint_and_a_public_key(self, tmp_path):
+        vpn, problems = self._load(tmp_path, self.CUSTOM)
+        assert vpn.problem() is None and problems == []
+
+    @pytest.mark.parametrize("endpoint", [
+        "", "vpn.example.com:51820", "192.0.2.10", "192.0.2.10:0", "192.0.2.10:65536",
+        "192.0.2.10:+80", "[2001:db8::1]:51820",
+    ])
+    def test_custom_with_a_bad_endpoint_is_a_problem(self, tmp_path, endpoint):
+        vpn, _ = self._load(tmp_path, self.CUSTOM.replace("192.0.2.10:51820", endpoint))
+        assert vpn.endpoint == endpoint
+        assert "endpoint" in vpn.problem()
+
+    @pytest.mark.parametrize("key", ["", "c2hvcnQ=", "not base64 at all", "A" * 44])
+    def test_custom_with_a_bad_public_key_is_a_problem(self, tmp_path, key):
+        vpn, problems = self._load(tmp_path, self.CUSTOM.replace(self.PUBLIC_KEY, key))
+        assert vpn.public_key == key
+        assert "public_key" in vpn.problem()
+        # A private key pasted here by mistake must not reach a log.
+        assert not key or all(key not in message for *_, message in problems)
+
+    def test_custom_ignores_the_exit_lists(self, tmp_path):
+        vpn, problems = self._load(tmp_path, self.CUSTOM + 'countries = ["Poland"]\ncities = ["!!"]\n')
+        assert vpn.problem() is None
+        assert ("warning", "countries") in [(kind, name) for kind, name, _ in problems]
+
+    def test_a_named_provider_ignores_the_server_keys(self, tmp_path):
+        vpn, problems = self._load(
+            tmp_path, self.NAMED + f'endpoint = "nowhere"\npublic_key = "{self.PUBLIC_KEY}"\n',
+        )
+        assert vpn.problem() is None
+        assert [(kind, name) for kind, name, _ in problems] == [
+            ("warning", "endpoint"), ("warning", "public_key"),
+        ]
+
+    def test_windscribe_cannot_pick_a_country(self, tmp_path):
+        named = self.NAMED.replace("mullvad", "windscribe")
+        vpn, problems = self._load(tmp_path, named + 'countries = ["Poland"]\n')
+        assert "windscribe" in vpn.problem() and [kind for kind, *_ in problems] == ["warning"]
+        vpn, _ = self._load(tmp_path, named + 'cities = ["Warsaw"]\n')
+        assert vpn.problem() is None
+        vpn, _ = self._load(tmp_path, named + 'countries = ["Poland"]\nrelays = ["pl-1.example.com"]\n')
+        assert vpn.problem() is None
+
+    def test_an_incomplete_vpn_that_is_off_says_nothing(self, tmp_path):
+        vpn, problems = self._load(tmp_path, 'provider = "custom"\n')
+        assert vpn.problem() is None and problems == []
+
+    def test_a_document_checked_without_a_file_is_settled_too(self):
+        from istota.config import config_from_document
+
+        vpn = config_from_document({"vpn": {"hosts": ["Example.com"], "countries": "Poland"}}).vpn
+        assert vpn.hosts == ["example.com"] and vpn.emptied_exits == ("countries",)
+
+
 class TestTheExampleDocumentsEveryLiveSection:
     """Six live `Config` sections were in `config.example.toml` nowhere at all.
 
@@ -2562,6 +2746,7 @@ class TestTheExampleDocumentsEveryLiveSection:
         ("memory_search", "MemorySearchConfig"),
         ("devbox", "DevboxConfig"),
         ("browser", "BrowserConfig"),
+        ("vpn", "VpnConfig"),
         ("brain.native.web_fetch", "WebFetchConfig"),
     ]
 

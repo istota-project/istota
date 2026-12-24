@@ -247,6 +247,8 @@ When a page cannot be loaded, the answer is `navigation_failed` with a `reason`:
 |---|---|
 | `dns_failure` | The name did not resolve |
 | `connect_timeout`, `connection_refused`, `unreachable` | No connection to the host. A site that drops this server's traffic looks the same as one that is down |
+| `vpn_unavailable` | The host is one of [`[vpn] hosts`](configuration/core.md#vpn), and no connection could be made through the VPN: it is down, or the site did not accept. Nothing is tried without it |
+| `vpn_no_ipv4` | The host is one of `[vpn] hosts` and has no IPv4 address. The VPN carries IPv4 only |
 | `private_address_refused` | An https address on a private network that no grant opens. Over plain http the error itself is `private_address_refused` |
 | `http_error` | The site answered `http_status` with no page. A 407 comes from the site: the proxy never sends one |
 | `ERR_...` | Chrome's own code for anything else |
@@ -261,6 +263,12 @@ The container's log has a line for each connection the proxy could not make: `eg
 - on a Mac, the Mac's loopback: a name that resolves to `HOST_GATEWAY_ADDR` (`192.168.5.2`), or that address itself, opens nothing and logs a warning
 
 The browser has the fixed address `172.29.0.2`. `ISTOTA_BROWSER_SUBNET` in `host.env` moves its network to another `x.y.z.0/24`.
+
+### The VPN container
+
+With [`[vpn]`](configuration/core.md#vpn) on, one more container, `vpn`, holds the WireGuard connection. The browser and the daemon reach the listed sites through it. It has the address `172.29.0.3`, or the `.3` of `ISTOTA_BROWSER_SUBNET`. Turned off, it is removed.
+
+`istota-stack vpn status` shows its state and the current exit, and `istota-stack vpn rotate` [moves to another server](cli/istota-stack.md#the-vpn-for-web-reads). `istota doctor --only runtime.vpn` checks the connection, as the daemon does every hour.
 
 ### Console and API access
 
@@ -303,6 +311,7 @@ Each credential is a file under `/srv/app/istota/secrets/`, named for the variab
 | `istota_sms_twilio_auth_token`, `istota_sms_twilio_api_key_sid`, `istota_sms_twilio_api_key_secret` | Twilio |
 | `istota_whatsapp_access_token`, `istota_whatsapp_app_secret`, `istota_whatsapp_verify_token` | WhatsApp's Cloud API |
 | `istota_browser_api_token`, `istota_browser_vnc_password` | The browser container's, generated |
+| `istota_vpn_wireguard_private_key`, `istota_vpn_wireguard_preshared_key` | The WireGuard keys of [`[vpn]`](configuration/core.md#vpn), which only the VPN container gets. Most providers give no preshared key |
 
 `istota-stack put-files` writes these files and `config/admins` from JSON on stdin, `{"secrets": {"<file>": "<value>"}, "admins": "<text>"}`. It exits 0 when nothing changed and 2 when something did, and prints no value. A running stack reads a changed file when it restarts.
 

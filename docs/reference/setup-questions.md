@@ -20,11 +20,14 @@ The screens, in order:
 | Nextcloud | Keep files on this server, or use your Nextcloud. With a Nextcloud: its address, the bot's username and app password, your own Nextcloud username, whether to chat in Talk, and whether the workspace is in the bot's Nextcloud files or on the server. On a Mac, the workspace is the Mac folder. |
 | Email and calendar | Optional. For email: the bot's address, password and incoming mail server, and optionally the server's authserv-id, the outgoing server and the sending address. For a calendar, when there is no Nextcloud: a CalDAV address, username and password. |
 | Features | Which of Money, Health, Feeds and Briefings are on, and whether the bot can browse the web. All are on to begin with. |
+| VPN | Optional, and off to begin with. Your provider, or another WireGuard server; its WireGuard file; the websites to read through the [VPN](configuration/core.md#vpn); and the country it leaves from, or the city with Windscribe. Under more options: a city, and exact servers. Another WireGuard server is asked for its address, port and public key instead of a country. |
 | Review | Every answer. Passwords and keys are shown only as set or not set. |
 
 The main model starts as `deepseek/deepseek-v4.1-flash-1214` with OpenRouter, and as the newest Claude Sonnet with an Anthropic key. The service can change its prices, and the setup goes on without them when it cannot fetch them. [Models](models.md) says what uses which.
 
-A Test button checks an API key, the web address, Nextcloud, email and the calendar before anything is saved. A Claude token cannot be tested there; it is first used after setup.
+A Test button checks an API key, the web address, Nextcloud, email and the calendar before anything is saved. A Claude token cannot be tested there; it is first used after setup. The VPN cannot be tested either: after setup, **Admin > Connections** shows whether it works.
+
+The browser reads the WireGuard file on your own computer and fills in the address and the keys from it. Only those values are sent to the server, and the file is not. You can also type them. With a named provider the server in the file is not used, because the country decides the server. A provider's zip has to be unpacked first, and one of its files chosen.
 
 The browser does not ask about WhatsApp, the Talk signaling server, the developer skill, devboxes, signing in with Nextcloud, a model endpoint of your own, the folder the workspace has in the bot's Nextcloud files, or sharing bot folders back to users. Those are set in `config.toml` or with the terminal setup.
 
@@ -63,8 +66,17 @@ The questions, in order. Each has a flag, so that `--yes` can run without a term
 | Money, Health, Feeds, Briefings | `--no-money`, `--no-health`, `--no-feeds`, `--no-briefings` | first run |
 | The developer skill, and GitLab and GitHub tokens | `--developer` | always |
 | The browser container, the Talk signaling server (with Talk), the WhatsApp sidecar | `--profile` | always |
+| Send some websites through a [VPN](configuration/core.md#vpn). No, unless it is on already | `--vpn-provider` turns it on, `--no-vpn` off | always |
+| Provider, or `custom` for another WireGuard server; the IPv4 address in its WireGuard file | `--vpn-provider`, `--vpn-address` | with the VPN |
+| The server's address and port, and its public key | `--vpn-endpoint`, `--vpn-public-key` | `custom` |
+| Websites to read through it | `--vpn-host` | with the VPN |
+| Country it leaves from. With `windscribe`, the city | `--vpn-country`, `--vpn-city` | with a named provider |
+| Exact servers, instead of a country | `--vpn-relay` | no |
+| The WireGuard private key, and the preshared key if there is one | none | with the VPN |
 
 Credentials have no flag. With `--yes` they are read from the environment under the names the daemon uses, such as `ISTOTA_NEXTCLOUD_APP_PASSWORD`. A `--yes` run leaves the browser container off unless `--profile browser` is given; the interactive question defaults to yes.
+
+`--vpn-host`, `--vpn-country`, `--vpn-city` and `--vpn-relay` can be given more than once. A new country replaces the city and the servers chosen before it, and `--vpn-country any` removes the limit. The VPN's keys come from `ISTOTA_VPN_WIREGUARD_PRIVATE_KEY` and `ISTOTA_VPN_WIREGUARD_PRESHARED_KEY`. A `--yes` run refuses a VPN that could not start. In the interactive setup, a VPN without its key is left off and its other settings are saved.
 
 `istota setup --help` lists the remaining flags.
 
@@ -123,7 +135,8 @@ Without `--force`, both refuse when a `config.toml` exists.
 
 | | |
 |---|---|
-| Credentials | One that is not retyped is kept, unless the server it belongs to changes: a new Nextcloud address drops the app password, a new IMAP server the email password, and a new CalDAV address the calendar password. |
+| Credentials | One that is not retyped is kept, unless the server it belongs to changes: a new Nextcloud address drops the app password, a new IMAP server the email password, and a new CalDAV address the calendar password. Another VPN provider drops the VPN's keys, address and servers. |
+| The VPN | Its settings and keys are kept, on or off. |
 | Signing in with Nextcloud | A new Nextcloud address turns it off. The terminal setup can turn it on again. |
 | Not changed | The user, their name, email, time zone and features. The browser shows them and has no password screen. |
 | Set back to the default | Every setting in `config.toml` that no question covers. A browser run keeps the ones listed under [In the browser](#in-the-browser) that it does not ask about. |

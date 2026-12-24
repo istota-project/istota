@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Chosen websites can be read through a VPN.** Some websites refuse a server's address or visitors from another country, and Istota could read them from its own address only. You can now connect a WireGuard VPN, in setup or under Admin > Configuration, and list the websites and the country to read them from. Everything else stays direct, and while the VPN is down its websites fail rather than being read from your own address. Admin > Connections shows whether it works and where it leaves from.
+
 - **There is a guide for custom skills without code.** The docs sent anyone with their own skill in mind to a guide for writing a program, though a plugin can be instructions alone. The new guide makes one from three small files, and the Extend section of the docs now begins with a page that says which way fits what you want. The plugin guide also shows a command that calls a service.
 
 - **You can delete your location history.** Location settings has a new card that says what is stored and deletes the last hour, 24 hours, 7 days, everything, or dates you choose. Visits in that time go too and saved places stay, and neither a late phone nor a Garmin import fills the time again. Backups keep the old points until they are replaced.

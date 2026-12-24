@@ -88,6 +88,11 @@
 #   istota-stack up | down      start or stop the stack (istota-stack.service)
 #   istota-stack hold [on|off]  whether the stack's containers are kept off the network,
 #                               across reboots, until `hold off`; or put that on or lift it
+#   istota-stack vpn status     whether [vpn] is on, the exit asked for, its container's
+#                               health and the current exit (address, place, company)
+#   istota-stack vpn rotate     restart the VPN's container for another relay within the
+#                               same settings, and print the old and the new exit; does
+#                               nothing when the settings leave only one server
 #   istota-stack exec <cmd...>  run a command in the daemon container as uid 10001
 #   istota-stack compose <...>  docker compose, with this stack's files and settings
 #   istota-stack host-env KEY | KEY=VALUE...
@@ -534,6 +539,45 @@ compose() {
         log "WARNING: APT_MIRROR '${apt_mirror}' is not an http(s) URL ending in a path; builds use deb.debian.org."
         apt_mirror=""
     fi
+    # The VPN's overlay. `stack_up` decides once for its calls and says so in
+    # WITH_VPN; a bare `up` asks the same question. Any other verb takes the
+    # stack as it is, with the overlay when a vpn container exists: `down` has to
+    # see one to stop it, and nothing but `up` creates one.
+    local vpn vpn_with="${WITH_VPN:-}"
+    vpn="$(vpn_settings)"
+    if [ -f "$VPN_OVERLAY" ]; then
+        if [ -n "$vpn_with" ]; then
+            :
+        elif [ "${1:-}" = up ]; then
+            if [ "$(vpn_field "$vpn" enabled)" = 1 ] && [ -z "$(vpn_left_out "$vpn")" ] && vpn_image_present; then
+                vpn_with=1
+            fi
+        elif [ -n "$(vpn_containers)" ]; then
+            vpn_with=1
+        fi
+        if [ "$vpn_with" = 1 ]; then files+=(-f "$VPN_OVERLAY"); fi
+    fi
+    # Every variable is set on every call, empty included, so .env supplies none.
+    local line vpn_hosts="" vpn_provider="" vpn_address="" vpn_relays="" vpn_countries="" vpn_cities="" \
+        vpn_endpoint_ip="" vpn_endpoint_port="" vpn_public_key="" vpn_key_set=0 vpn_psk_set=0 vpn_psk_file=""
+    while IFS= read -r line; do
+        case "$line" in
+            hosts=*) vpn_hosts="${line#*=}" ;;
+            provider=*) vpn_provider="${line#*=}" ;;
+            address=*) vpn_address="${line#*=}" ;;
+            relays=*) vpn_relays="${line#*=}" ;;
+            countries=*) vpn_countries="${line#*=}" ;;
+            cities=*) vpn_cities="${line#*=}" ;;
+            endpoint_ip=*) vpn_endpoint_ip="${line#*=}" ;;
+            endpoint_port=*) vpn_endpoint_port="${line#*=}" ;;
+            public_key=*) vpn_public_key="${line#*=}" ;;
+        esac
+    done <<<"$vpn"
+    if secret_file_set "$VPN_KEY"; then vpn_key_set=1; fi
+    if secret_file_set "$VPN_PRESHARED_KEY"; then
+        vpn_psk_set=1
+        vpn_psk_file="/run/secrets/${VPN_PRESHARED_KEY}"
+    fi
     # What the entrypoint requires at /mnt/shared: the filesystem type, and for
     # a host folder its .istota-workspace marker (an empty stand-in for a folder
     # that went away is a virtiofs mount too).
@@ -554,6 +598,14 @@ compose() {
         export ISTOTA_SITE_DIR="$site"
         # The same for the config's list, which is the one place a grant lives.
         export BROWSER_PRIVATE_HOSTS="$browser_hosts"
+        # And for the VPN. The hosts are passed while it is enabled, started or
+        # not: a listed host that cannot use it must fail, not go out directly.
+        export VPN_HOSTS="$vpn_hosts" ISTOTA_VPN_ADDR="${browser_prefix}.3" \
+            ISTOTA_VPN_PROVIDER="$vpn_provider" ISTOTA_VPN_ADDRESS="$vpn_address" \
+            ISTOTA_VPN_RELAYS="$vpn_relays" ISTOTA_VPN_COUNTRIES="$vpn_countries" ISTOTA_VPN_CITIES="$vpn_cities" \
+            ISTOTA_VPN_ENDPOINT_IP="$vpn_endpoint_ip" ISTOTA_VPN_ENDPOINT_PORT="$vpn_endpoint_port" \
+            ISTOTA_VPN_PUBLIC_KEY="$vpn_public_key" ISTOTA_VPN_PRESHARED_KEY_FILE="$vpn_psk_file" \
+            ISTOTA_VPN_KEY_SET="$vpn_key_set" ISTOTA_VPN_PRESHARED_KEY_SET="$vpn_psk_set"
         # The web service's trust store; the daemon reads it out of host.env.
         # Not under its own name, which docker on this host would read too.
         # Quotes dropped, as compose drops them for the daemon.
@@ -1213,6 +1265,329 @@ print(",".join(hosts))
 PY
 }
 
+# --- the VPN for web reads ---------------------------------------------------
+
+VPN_OVERLAY="${SRC}/docker/docker-compose.vpn.yml"
+VPN_KEY=istota_vpn_wireguard_private_key
+VPN_PRESHARED_KEY=istota_vpn_wireguard_preshared_key
+VPN_TUN_DEVICE="${ISTOTA_VPN_TUN_DEVICE:-/dev/net/tun}"
+# Seconds: `up` waits for the pull, and istota-stack.service gives it 15 minutes.
+VPN_PULL_TIMEOUT=300
+
+# `[vpn]` out of config.toml, one KEY=VALUE a line, nothing at all while it is off
+# or the config cannot be read. `problem` is why it cannot start, and only without
+# one do the settings for the container follow. The rules are config.py's
+# `_settle_vpn` and `VpnConfig.problem`, and a test holds the two to one answer.
+# Every value printed has passed a check of its characters, and no refused one is
+# printed: what was written there may be a key pasted into the wrong field.
+vpn_settings() {
+    local path="${CONFIG_DIR}/config.toml"
+    [ -f "$path" ] || return 0
+    python3 -I -X utf8 - "$path" <<'PY' 2>/dev/null || true
+import base64, ipaddress, os, re, stat, sys, tomllib
+HOST = r"^([A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?|[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)$"
+PROVIDERS = (
+    "airvpn", "fastestvpn", "ivpn", "mullvad", "nordvpn", "protonvpn", "surfshark",
+    "windscribe", "custom",
+)
+# Root reading a file uid 10001 writes: no link followed, and no FIFO to hang on.
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+if not stat.S_ISREG(os.fstat(fd).st_mode):
+    sys.exit(0)
+with os.fdopen(fd, "rb") as f:
+    document = tomllib.loads(f.read(1 << 20).decode())
+table = document.get("vpn")
+if not isinstance(table, dict) or table.get("enabled") is not True:
+    sys.exit(0)
+
+def as_text(value):
+    """A string as the loader takes one: a number is read as its text."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    return None
+
+def entries(name, clean, valid):
+    raw, kept = table.get(name), []
+    for entry in raw if isinstance(raw, list) else []:
+        entry = as_text(entry)
+        if entry is not None and valid(clean(entry)) and clean(entry) not in kept:
+            kept.append(clean(entry))
+    return kept
+
+def single(name):
+    return (as_text(table.get(name, "")) or "").strip()
+
+def is_place(value):
+    return any(c.isalpha() for c in value) and all(c.isalpha() or c in " -'." for c in value)
+
+hosts = entries("hosts", lambda v: v.strip().lower().rstrip("."), lambda v: re.fullmatch(HOST, v))
+exits = {
+    "countries": entries("countries", str.strip, is_place),
+    "cities": entries("cities", str.strip, is_place),
+    "relays": entries("relays", str.strip, lambda v: re.fullmatch(r"[a-z0-9.-]+", v)),
+}
+provider = single("provider")
+settings = {}
+try:
+    settings["address"] = str(ipaddress.IPv4Interface(single("address")))
+except ValueError:
+    pass
+if provider == "custom":
+    server, _, port = single("endpoint").rpartition(":")
+    try:
+        settings["endpoint_ip"] = str(ipaddress.IPv4Address(server))
+        if re.fullmatch(r"[0-9]{1,5}", port) and 0 < int(port) <= 65535:
+            settings["endpoint_port"] = str(int(port))
+    except ValueError:
+        pass
+    try:
+        if len(base64.b64decode(single("public_key"), validate=True)) == 32:
+            settings["public_key"] = single("public_key")
+    except ValueError:
+        pass
+else:
+    for name in ["relays"] if exits["relays"] else ["countries", "cities"]:
+        settings[name] = ",".join(exits[name])
+
+def problem():
+    if provider not in PROVIDERS:
+        return "[vpn] provider is not set or not a known one"
+    if "address" not in settings:
+        return "[vpn] address is not one IPv4 address"
+    if provider == "custom":
+        if "endpoint_port" not in settings:
+            return "[vpn] endpoint is not an IPv4 address and port"
+        if "public_key" not in settings:
+            return "[vpn] public_key is not a WireGuard public key"
+        return ""
+    emptied = [n for n, kept in exits.items() if table.get(n) not in (None, [], "") and not kept]
+    if emptied:
+        return f"[vpn] {' and '.join(emptied)} has no valid entry"
+    if provider == "windscribe" and settings.get("countries"):
+        return "[vpn] countries cannot be used with windscribe"
+    return ""
+
+print("enabled=1")
+print("hosts=" + ",".join(hosts))
+if problem():
+    print("problem=" + problem())
+else:
+    print("provider=" + provider)
+    for name, value in settings.items():
+        print(f"{name}={value}")
+PY
+}
+
+# One setting out of vpn_settings' lines, empty when it is not there.
+vpn_field() { sed -n "s/^$2=//p" <<<"$1"; }
+
+# The image the overlay pins, which is the one place it is named.
+vpn_image() { sed -n 's|^ *image: \([^ ]*@sha256:[0-9a-f]*\)$|\1|p' "$VPN_OVERLAY" 2>/dev/null; }
+
+vpn_image_present() { docker image inspect "$(vpn_image)" >/dev/null 2>&1; }
+
+# The vpn service's containers in this stack, running or not.
+vpn_containers() {
+    docker ps -aq --filter "label=com.docker.compose.project=${PROJECT}" \
+        --filter label=com.docker.compose.service=vpn 2>/dev/null || true
+}
+
+# Why an enabled VPN stays out of the stack, given vpn_settings' lines, or nothing.
+# The image is asked about apart: `stack_up` pulls it once the rest is in place.
+vpn_left_out() {
+    local settings="$1" problem
+    problem="$(vpn_field "$settings" problem)"
+    if [ -n "$problem" ]; then
+        echo "$problem"
+    elif ! secret_file_set "$VPN_KEY"; then
+        echo "the secret file ${VPN_KEY} is empty"
+    elif [ "$(vpn_field "$settings" provider)" = airvpn ] && ! secret_file_set "$VPN_PRESHARED_KEY"; then
+        echo "airvpn needs a preshared key, and the secret file ${VPN_PRESHARED_KEY} is empty"
+    elif [ ! -f "$VPN_OVERLAY" ] || [ ! -f "$BROWSER_NETWORK_OVERLAY" ]; then
+        echo "this release has no VPN service"
+    elif [ ! -c "$VPN_TUN_DEVICE" ]; then
+        echo "this machine has no ${VPN_TUN_DEVICE}"
+    fi
+}
+
+# Whether an `up` starts the VPN, pulling its image when that is all that is
+# missing. It never fails the `up`: one line says why the VPN is left out.
+vpn_can_start() {
+    local settings reason image error limit=()
+    settings="$(vpn_settings)"
+    [ "$(vpn_field "$settings" enabled)" = 1 ] || return 1
+    reason="$(vpn_left_out "$settings")"
+    if [ -z "$reason" ] && ! vpn_image_present; then
+        image="$(vpn_image)"
+        log "pulling the VPN's image"
+        # macOS, where the tests run, has no timeout.
+        if command -v timeout >/dev/null 2>&1; then limit=(timeout "$VPN_PULL_TIMEOUT"); fi
+        if ! error="$(${limit[@]+"${limit[@]}"} docker pull --quiet "$image" 2>&1 >/dev/null)"; then
+            reason="its image could not be pulled ($(tail -n 1 <<<"${error:-no answer in ${VPN_PULL_TIMEOUT} seconds}")); the next \`istota-stack up\` tries again"
+        fi
+    fi
+    [ -n "$reason" ] || return 0
+    log "WARNING: [vpn] is enabled and does not start: ${reason}. Everything else starts, and reads of its hosts fail."
+    return 1
+}
+
+# Seconds `vpn rotate` waits for the tunnel. The variable is the tests'.
+VPN_ROTATE_WAIT="${ISTOTA_VPN_ROTATE_WAIT:-60}"
+
+# The exit, asked through the proxy from the daemon's container, which is on the
+# VPN's network and has a Python: `address=` and `exit=` lines, or `reason=` and
+# a failure. The words are a public service's, so no control character passes.
+vpn_exit() {
+    local answer
+    if [ -z "$(compose ps -q "$(main_service)" 2>/dev/null)" ]; then
+        echo "reason=the daemon's container, which asks for it, does not run"
+        return 1
+    fi
+    answer="$(stack_exec /app/.venv/bin/python -P -m istota.sandbox.vpn_exit </dev/null 2>/dev/null \
+        | LC_ALL=C tr -d '\000-\011\013-\037\177')" || true
+    case "$answer" in
+        address=*$'\n'exit=*) printf '%s\n' "$answer" ;;
+        reason=*) printf '%s\n' "$answer"; return 1 ;;
+        *) echo "reason=the daemon's container could not ask for it"; return 1 ;;
+    esac
+}
+
+# "running healthy 0": the container's state, its health and how often Docker
+# has restarted it since it was last started by hand.
+vpn_container_state() {
+    docker inspect \
+        -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}}' \
+        "$1" 2>/dev/null || echo "unknown none 0"
+}
+
+# The last distinct warnings and errors, and nothing else: at each start gluetun
+# prints its settings, in which a key shows its first and last characters. A line
+# is long enough for the country names it lists, and what it says of its own
+# shutdown at a restart is not a problem.
+vpn_last_problems() {
+    { docker logs --tail 400 "$1" 2>&1 || true; } \
+        | LC_ALL=C sed $'s/\x1b\\[[0-9;]*m//g' | LC_ALL=C tr -d '\000-\011\013-\037\177' \
+        | LC_ALL=C sed -nE 's/^[0-9TZ:.+-]+ (ERROR|WARN) /\1 /p' \
+        | LC_ALL=C sed -E '/shutdown timed out|Shutdown failed|Caught OS signal/d' \
+        | cut -c1-1200 | awk '!seen[$0]++' | tail -n 3
+}
+
+# Which exit [vpn] asks for, out of vpn_settings' lines.
+vpn_exit_wanted() {
+    local settings="$1" countries cities relays
+    if [ "$(vpn_field "$settings" provider)" = custom ]; then
+        echo "the server $(vpn_field "$settings" endpoint_ip):$(vpn_field "$settings" endpoint_port)"
+        return
+    fi
+    relays="$(vpn_field "$settings" relays)"
+    countries="$(vpn_field "$settings" countries)"
+    cities="$(vpn_field "$settings" cities)"
+    if [ -n "$relays" ]; then
+        echo "relays ${relays//,/, }"
+    elif [ -n "$countries$cities" ]; then
+        echo "${cities:+cities ${cities//,/, }}${cities:+${countries:+; }}${countries:+countries ${countries//,/, }}"
+    else
+        echo "any country"
+    fi
+}
+
+cmd_vpn_status() {
+    local settings reason hosts id state health restarts answer
+    settings="$(vpn_settings)"
+    if [ "$(vpn_field "$settings" enabled)" != 1 ]; then
+        echo "VPN:        off"
+        return 0
+    fi
+    hosts="$(vpn_field "$settings" hosts)"
+    echo "VPN:        on"
+    if [ -z "$(vpn_field "$settings" problem)" ]; then
+        echo "provider:   $(vpn_field "$settings" provider)"
+        echo "exit from:  $(vpn_exit_wanted "$settings")"
+    fi
+    echo "sites:      ${hosts:-none}" | sed 's/,/, /g'
+    if egress_held; then
+        echo "held:       the stack is off the network (\`istota-stack hold\`), the VPN with it"
+    fi
+    reason="$(vpn_left_out "$settings")"
+    id="$(vpn_containers | head -n 1)"
+    if [ -z "$id" ]; then
+        echo "container:  none${reason:+: ${reason}}"
+        [ -n "$reason" ] || echo "            \`istota-stack up\` starts it, or says why it cannot"
+        return 0
+    fi
+    [ -z "$reason" ] || echo "problem:    ${reason}; the next \`istota-stack up\` leaves the VPN out"
+    read -r state health restarts <<<"$(vpn_container_state "$id")"
+    if [ "$state" = running ] && [ "$health" = healthy ]; then
+        echo "container:  healthy"
+    else
+        echo "container:  ${state}, ${health} (restarted ${restarts} times)"
+        answer="$(vpn_last_problems "$id")"
+        [ -z "$answer" ] || sed 's/^/            /' <<<"$answer"
+    fi
+    if [ "$state" != running ]; then return 0; fi
+    if answer="$(vpn_exit)"; then
+        echo "exit:       $(vpn_field "$answer" exit)"
+    else
+        echo "exit:       not known: $(vpn_field "$answer" reason)"
+    fi
+}
+
+cmd_vpn_rotate() {
+    local settings reason relays id before after was state health _restarts deadline
+    settings="$(vpn_settings)"
+    [ "$(vpn_field "$settings" enabled)" = 1 ] || die "[vpn] is off, so there is no exit to change."
+    reason="$(vpn_left_out "$settings")"
+    [ -z "$reason" ] || die "the VPN cannot start: ${reason}."
+    relays="$(vpn_field "$settings" relays)"
+    if [ "$(vpn_field "$settings" provider)" = custom ]; then
+        log "[vpn] names one server, so there is no other exit to move to. Nothing was restarted."
+        return 0
+    elif [ -n "$relays" ] && [ "${relays//,/}" = "$relays" ]; then
+        log "[vpn] relays names only ${relays}, so there is no other exit to move to. Nothing was restarted."
+        return 0
+    fi
+    ! egress_held || die "the stack is held off the network, the VPN with it: \`istota-stack hold off\` first."
+    id="$(vpn_containers | head -n 1)"
+    [ -n "$id" ] || die "there is no VPN container to restart: \`istota-stack up\` starts it, or says why it cannot."
+    if before="$(vpn_exit)"; then
+        was="$(vpn_field "$before" exit)"
+    else
+        was="not known: $(vpn_field "$before" reason)"
+    fi
+    log "restarting the VPN; reads of its sites fail until it is up again"
+    docker restart "$id" >/dev/null || die "the VPN's container did not restart."
+    deadline=$(( SECONDS + VPN_ROTATE_WAIT ))
+    while :; do
+        read -r state health _restarts <<<"$(vpn_container_state "$id")"
+        if [ "$state" = running ] && [ "$health" = healthy ]; then break; fi
+        if [ "$SECONDS" -ge "$deadline" ]; then
+            vpn_last_problems "$id" >&2
+            die "the VPN was not up after ${VPN_ROTATE_WAIT} seconds (${state}, ${health}), and it goes on trying: \`istota-stack vpn status\` says how it is. The exit was ${was}."
+        fi
+        sleep 2
+    done
+    echo "old exit: ${was}"
+    if ! after="$(vpn_exit)"; then
+        echo "new exit: not known: $(vpn_field "$after" reason)"
+        return 0
+    fi
+    echo "new exit: $(vpn_field "$after" exit)"
+    if [ "$(vpn_field "$before" address)" = "$(vpn_field "$after" address)" ]; then
+        echo "That is the same exit: the pick among the matching relays is random. Run it again for another."
+    fi
+}
+
+cmd_vpn() {
+    [ "$#" -eq 1 ] || { usage >&2; exit 64; }
+    case "$1" in
+        status) cmd_vpn_status ;;
+        rotate) cmd_vpn_rotate ;;
+        *) usage >&2; exit 64 ;;
+    esac
+}
+
 BROWSER_NETWORK_OVERLAY="${SRC}/docker/docker-compose.browser-network.yml"
 
 # The browser network's subnet. host/istota-devbox-egress.sh keeps the same default
@@ -1311,6 +1686,10 @@ release_pinned_browser_network() {
     [ -n "$(browser_network_inspect '.IPRange')" ] || return 0
     log "stopping the stack to remove the browser's fixed network, which this release does not use"
     compose stop
+    # This checkout has no VPN overlay either, so the stop above missed one, and
+    # Docker keeps a network a running container is on.
+    local id
+    for id in $(vpn_containers); do docker rm -f "$id" >/dev/null; done
     docker network rm "${PROJECT}_browser" >/dev/null
 }
 
@@ -1329,7 +1708,7 @@ refuse_older_checkout_on_pinned_browser_network() {
 # `down` nor `--remove-orphans` stops its container. One-off containers (setup,
 # apply) are left alone.
 stack_up() {
-    local active id service tag missing up_args=(up -d --remove-orphans)
+    local active id service tag missing arg status vpn=0 without_vpn=() up_args=(up -d --remove-orphans)
     if egress_held && ! egress_hold_table_present; then
         die "the stack is held (${EGRESS_HOLD_FILE}), but ${HELD_WITHOUT_TABLE}"
     fi
@@ -1346,7 +1725,10 @@ stack_up() {
     # A changed browser grant need not wait for the timer. Not a child of
     # this: that unit asks this script for the addresses, and takes no lock to do it.
     systemctl start --no-block istota-browser-grants.service 2>/dev/null || true
-    active="$(compose config --services)"
+    # Decided once, for the service list and the `up` alike. Left out, a running
+    # vpn container is an orphan to this `up`, which removes it.
+    if vpn_can_start; then vpn=1; fi
+    active="$(WITH_VPN="$vpn" compose config --services)"
     # The app's images came from a release archive: an `up` that built one
     # would fetch from the network (Chrome, for the browser's), which a VM
     # with none fails half-way. What a local layer has not made yet waits
@@ -1361,7 +1743,16 @@ stack_up() {
         fi
     fi
     # Explicit: a caller on the left of `||` runs this with set -e off.
-    compose "${up_args[@]}" || return $?
+    WITH_VPN="$vpn" compose "${up_args[@]}" || {
+        status=$?
+        [ "$vpn" = 1 ] || return "$status"
+        # Compose stops at the first container that does not start, and the VPN's
+        # must not cost the rest of the stack.
+        log "WARNING: the stack did not start with the VPN; starting it without. Reads of [vpn]'s hosts fail until \`istota-stack up\` starts it."
+        for arg in "${up_args[@]}"; do [ "$arg" = vpn ] || without_vpn+=("$arg"); done
+        active="$(WITH_VPN=0 compose config --services)"
+        WITH_VPN=0 compose "${without_vpn[@]}" || return $?
+    }
     docker ps -a --filter "label=com.docker.compose.project=${PROJECT}" --filter label=com.docker.compose.oneoff=False \
             --format '{{.ID}} {{.Label "com.docker.compose.service"}}' | while read -r id service; do
         [ -n "$id" ] || continue
@@ -1390,7 +1781,7 @@ release_stack_up() {
 # The services this stack builds. web runs the daemon service's
 # image, so building them again would only repeat it.
 build_services() {
-    compose config --services | grep -vxE 'web|webhooks|nginx|signaling' || true
+    compose config --services | grep -vxE 'web|webhooks|nginx|signaling|vpn' || true
 }
 
 # The core images first, from the release's compose file alone: the
@@ -2357,6 +2748,12 @@ generated_secret_value() {
     esac
 }
 
+# Whether a secret file holds a value. By its size, with no link followed: 10001
+# owns the directory, and root has no use for the value.
+secret_file_set() {
+    [ -n "$(find -P "${SECRETS_DIR}/$1" -maxdepth 0 -type f -size +0 2>/dev/null)" ]
+}
+
 secret_names() {
     # Names are [a-z0-9_] only; the single quotes are sed's, not the shell's.
     # shellcheck disable=SC2016
@@ -2374,7 +2771,7 @@ warn_unread_secrets() {
         # Nobody chose the token and an older release runs without one. The VNC
         # password is named: without it the console on 6080 has none (#1245).
         [ "$name" = istota_browser_api_token ] && continue
-        if [ -n "$(find -P "${SECRETS_DIR}/${name}" -maxdepth 0 -type f -size +0 2>/dev/null)" ]; then
+        if secret_file_set "$name"; then
             unread="${unread} ${name}"
         fi
     done
@@ -2397,8 +2794,7 @@ ensure_secret_files() {
         value=null
         # The ones no person supplies. The value stays on the stdin below, out of
         # every argv. A new one reaches a running stack when the stack restarts.
-        if is_generated_secret "$name" \
-            && [ -z "$(find -P "${SECRETS_DIR}/${name}" -maxdepth 0 -type f -size +0 2>/dev/null)" ]; then
+        if is_generated_secret "$name" && ! secret_file_set "$name"; then
             value="\"$(generated_secret_value "$name")\"" || return 1
         fi
         request="${request}\"${name}\": ${value}, "
@@ -4966,6 +5362,8 @@ main() {
         # status is a read.
         plugins)
             [ "${1:-}" != sync ] || take_stack_lock "plugins sync" ;;
+        vpn)
+            [ "${1:-}" != rotate ] || take_stack_lock "vpn rotate" ;;
     esac
     case "$command" in
         update) cmd_update "$@" ;;
@@ -4991,6 +5389,7 @@ main() {
         hold) cmd_hold "$@" ;;
         push-key) cmd_push_key "$@" ;;
         plugins) cmd_plugins "$@" ;;
+        vpn) cmd_vpn "$@" ;;
         down) compose down ;;
         exec) [ "$#" -gt 0 ] || { usage >&2; exit 64; }; stack_exec "$@" ;;
         compose) compose "$@" ;;

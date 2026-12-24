@@ -1,0 +1,30 @@
+/** The `[vpn]` providers by name, and where a set of answers leaves from: the
+ *  setup page and Admin > Connections. The ids are `VPN_PROVIDERS` in
+ *  `config.py`, held equal by `setupDraft.test.ts`. */
+export const VPN_PROVIDERS: Record<string, string> = {
+  airvpn: 'AirVPN',
+  fastestvpn: 'FastestVPN',
+  ivpn: 'IVPN',
+  mullvad: 'Mullvad',
+  nordvpn: 'NordVPN',
+  protonvpn: 'Proton VPN',
+  surfshark: 'Surfshark',
+  windscribe: 'Windscribe',
+  custom: 'Another WireGuard server',
+};
+
+export interface VpnExit {
+  provider: string;
+  endpoint: string;
+  relays: string[];
+  cities: string[];
+  countries: string[];
+}
+
+/** `relays` wins over the wider settings, and another server is its own exit. */
+export function vpnExit(vpn: VpnExit): string {
+  if (vpn.provider === 'custom') return vpn.endpoint || 'Not set';
+  if (vpn.relays.length > 0) return vpn.relays.join(' or ');
+  const places = [vpn.cities, vpn.countries].filter((names) => names.length > 0);
+  return places.map((names) => names.join(' or ')).join(', ') || 'Any country';
+}

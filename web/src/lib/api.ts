@@ -1530,12 +1530,38 @@ export interface AdminServarrConnection {
   defaults: Partial<Record<ServarrApp, Record<string, string>>>;
 }
 
-/** Deployment connections in order: Nextcloud, WhatsApp, Google Workspace, Servarr. */
+/** The VPN some web reads leave through. `status` is about the settings; whether
+ *  it works, and its current exit, is `check`. Never carries a key. */
+export interface AdminVpnConnection {
+  id: 'vpn';
+  label: string;
+  enabled: boolean;
+  status: 'disabled' | 'incomplete' | 'configured';
+  provider: string;
+  hosts: string[];
+  countries: string[];
+  cities: string[];
+  relays: string[];
+  /** The server's address and port, for provider `custom` only. */
+  endpoint: string;
+  /** Why the settings cannot work, or null. */
+  problem: string | null;
+  /** Keys the provider needs that are known not to be set. */
+  missing_keys: ('private' | 'preshared')[];
+  /** Null where the stack did not say. */
+  key_set: boolean | null;
+  preshared_key_set: boolean | null;
+  /** The daemon's last `runtime.vpn` row; null after a restart until it runs. */
+  check: AdminNextcloudCheck | null;
+}
+
+/** Deployment connections in order: Nextcloud, WhatsApp, Google Workspace, Servarr, VPN. */
 export type AdminConnection =
   | AdminNextcloudConnection
   | AdminWhatsAppConnection
   | AdminGoogleWorkspaceConnection
-  | AdminServarrConnection;
+  | AdminServarrConnection
+  | AdminVpnConnection;
 
 export interface AdminBrowsers {
   status: 'ok' | 'disabled' | 'unavailable';

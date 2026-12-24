@@ -8,6 +8,8 @@ rather than the text, because the loader is the reader that matters.
 
 from __future__ import annotations
 
+import base64
+import logging
 import os
 import re
 import stat
@@ -28,6 +30,7 @@ from istota.setup_wizard import (
     CONSOLE_SECRETS,
     DAEMON_ONLY_SECRETS,
     SECRET_NAMES,
+    VPN_SECRETS,
     ContainerAnswers,
     container_secret_values,
     render_container_config,
@@ -248,13 +251,21 @@ class TestTheSecretFilesMatchCompose:
         # browser's and the console relay's, in `web`, never the daemon's.
         expected = tuple(
             name for name in SECRET_NAMES
-            if (service == "daemon" and name not in CONSOLE_SECRETS)
-            or (service == "web" and name not in DAEMON_ONLY_SECRETS)
+            if name not in VPN_SECRETS and (
+                (service == "daemon" and name not in CONSOLE_SECRETS)
+                or (service == "web" and name not in DAEMON_ONLY_SECRETS)
+            )
         )
         assert sorted(mounted) == sorted(expected)
 
     def test_web_is_denied_only_the_listing_key_and_the_browser_token(self):
         assert DAEMON_ONLY_SECRETS == {"istota_anthropic_listing_key", "istota_browser_api_token"}
+
+    def test_the_daemon_and_web_are_told_whether_the_vpns_keys_are_set(self):
+        services = self._compose()["services"]
+        for service in ("daemon", "web"):
+            for variable in VPN_SECRETS.values():
+                assert services[service]["environment"][variable] == f"${{{variable}:-}}"
 
     def test_each_secret_file_is_read_from_the_stack_secrets_dir(self):
         for name, spec in self._compose()["secrets"].items():
@@ -291,7 +302,7 @@ class TestTheSecretFilesMatchCompose:
             if name == "claude_code_oauth_token":
                 continue
             # Read as a file and never as a variable.
-            if name in DAEMON_ONLY_SECRETS | CONSOLE_SECRETS:
+            if name in DAEMON_ONLY_SECRETS | CONSOLE_SECRETS | VPN_SECRETS.keys():
                 continue
             if name.upper() in servarr | providers:
                 continue
@@ -539,7 +550,7 @@ class TestTheRun:
         answers = iter([
             "", "carol", "Carol", "UTC", "", "localhost", "local",
             "y", "http://nextcloud", "", "", "", "Shared Files", "n", "y", "",
-            "claude_code", "n", "n", "y", "y", "y", "y", "n", "n", "y", "n",
+            "claude_code", "n", "n", "y", "y", "y", "y", "n", "n", "y", "n", "n",
         ])
         # The last one is the optional model-listing key, left empty.
         secrets = iter(["nc-pass", "oauth-token", ""])
@@ -768,7 +779,7 @@ class TestTheWorkspaceChoice:
         answers = iter([
             "", "carol", "Carol", "UTC", "", "localhost", "local",
             "y", "http://nextcloud", "", "", "local", "y", "",
-            "claude_code", "n", "n", "y", "y", "y", "y", "n", "n", "y", "n",
+            "claude_code", "n", "n", "y", "y", "y", "y", "n", "n", "y", "n", "n",
         ])
 
         def ask(prompt: str) -> str:
@@ -1675,6 +1686,19 @@ class TestTheForwardedPort:
 
 #: First-run answer sets for the identity table: (id, answers). Each is
 #: written once, then re-run with no flags; every file must come out the same.
+def _wireguard_key(byte: int) -> str:
+    """A made-up key. Built here because gitleaks refuses a literal one."""
+    return base64.b64encode(bytes([byte]) * 32).decode()
+
+
+_VPN_KEY, _VPN_PSK, _VPN_PEER = (_wireguard_key(byte) for byte in (17, 34, 51))
+_MULLVAD = dict(
+    vpn_enabled=True, vpn_provider="mullvad", vpn_hosts=("example.com", "example.org"),
+    vpn_countries=("Poland",), vpn_cities=("Warsaw",), vpn_address="10.64.0.2/32",
+    vpn_private_key=_VPN_KEY,
+)
+_LOCAL_TOKEN = dict(hostname="localhost", ingress="local", claude_code_oauth_token="oauth-token")
+
 _FIRST_RUNS = [
     ("local-host-folder-native", dict(
         hostname="localhost:8181", ingress="local", host_folder=True, brain_kind="native",
@@ -1726,6 +1750,21 @@ _FIRST_RUNS = [
         hostname="localhost", ingress="local", brain_kind="native", native_provider="openrouter",
         native_model="vendor/model-x", native_api_key="native-key",
         native_model_fast="vendor/small", native_model_smart="vendor/model-x:high")),
+    ("vpn-named-provider", dict(_LOCAL_TOKEN, **_MULLVAD)),
+    ("vpn-off-with-everything-kept", dict(
+        _LOCAL_TOKEN, **{**_MULLVAD, "vpn_enabled": False, "vpn_relays": ("pl-waw-wg-101",),
+                         "vpn_endpoint": "192.0.2.10:51820", "vpn_preshared_key": _VPN_PSK})),
+    ("vpn-relays-beside-a-country", dict(
+        _LOCAL_TOKEN, **{**_MULLVAD, "vpn_relays": ("pl-waw-wg-101", "pl-waw-wg-102")})),
+    ("vpn-no-sites-no-exit", dict(
+        _LOCAL_TOKEN, **{**_MULLVAD, "vpn_hosts": (), "vpn_countries": (), "vpn_cities": ()})),
+    ("vpn-airvpn", dict(_LOCAL_TOKEN, **{**_MULLVAD, "vpn_provider": "airvpn", "vpn_preshared_key": _VPN_PSK})),
+    ("vpn-windscribe-by-city", dict(
+        _LOCAL_TOKEN, **{**_MULLVAD, "vpn_provider": "windscribe", "vpn_countries": ()})),
+    ("vpn-custom", dict(
+        _LOCAL_TOKEN, vpn_enabled=True, vpn_provider="custom", vpn_hosts=("example.com",),
+        vpn_address="10.64.0.2/32", vpn_endpoint="192.0.2.10:51820", vpn_public_key=_VPN_PEER,
+        vpn_private_key=_VPN_KEY, vpn_preshared_key=_VPN_PSK)),
 ]
 
 
@@ -1845,6 +1884,332 @@ class TestARerunWritesWhatIsThere:
         written = tomllib.loads((tmp_path / "data" / "config" / "config.toml").read_text())
         assert written["providers"]["native"]["api_key"] == "rotated-key"
         assert _env((tmp_path / "vm" / ".env").read_text())["NGINX_PUBLISH"] == "127.0.0.1:9090:80"
+
+
+class TestTheVpn:
+    """`[vpn]` and its two keys through setup: optional, checked by the
+    loader's own rules, and kept by a re-run."""
+
+    _FLAGS = dict(vpn_provider="mullvad", vpn_address="10.64.0.2/32",
+                  vpn_host=["example.com"], vpn_country=["Poland"])
+
+    @pytest.fixture(autouse=True)
+    def _clean(self, monkeypatch, _no_credentials_in_env):
+        monkeypatch.delenv("ISTOTA_SETUP_SHAPE", raising=False)
+        monkeypatch.setattr("istota.modules.module_available", lambda _name: True)
+
+    @staticmethod
+    def _stack(tmp_path: Path, **vpn) -> None:
+        a = ContainerAnswers(user_id="alice", **_LOCAL_TOKEN, **vpn)
+        setup_wizard.write_container_setup(
+            a, data_dir=tmp_path / "data", vm_dir=tmp_path / "vm", out=lambda *_: None,
+        )
+
+    @staticmethod
+    def _config(tmp_path: Path) -> Path:
+        return tmp_path / "data" / "config" / "config.toml"
+
+    def _table(self, tmp_path: Path) -> dict | None:
+        return tomllib.loads(self._config(tmp_path).read_text()).get("vpn")
+
+    @staticmethod
+    def _key(tmp_path: Path, which: str = "private") -> str:
+        return (tmp_path / "vm" / "secrets" / f"istota_vpn_wireguard_{which}_key").read_text()
+
+    @staticmethod
+    def _rerun(tmp_path: Path, **kw) -> list[str]:
+        said: list[str] = []
+        assert setup_wizard.run_setup(_bare_args(tmp_path, yes=True, **kw), out=said.append) == 0
+        return said
+
+    @staticmethod
+    def _asked(tmp_path: Path, answers: dict[str, str], keys: dict[str, str] | None = None, **kw):
+        """An interactive run: `answers` and `keys` by a part of the prompt."""
+        prompts: list[str] = []
+        said: list[str] = []
+
+        def reply(table):
+            def ask(prompt: str) -> str:
+                prompts.append(prompt)
+                return next((value for part, value in table.items() if part in prompt), "")
+            return ask
+
+        code = setup_wizard.run_setup(
+            _bare_args(tmp_path, yes=False, **kw), input_fn=reply({"user id": "alice", **answers}),
+            getpass_fn=reply(keys or {}), out=said.append,
+        )
+        assert code == 0
+        return prompts, said
+
+    def test_every_setting_reaches_the_loader(self, tmp_path, monkeypatch):
+        a = ContainerAnswers(user_id="alice", **{
+            **_MULLVAD, "vpn_relays": ("pl-waw-wg-101",), "vpn_endpoint": "192.0.2.10:51820",
+            "vpn_public_key": _VPN_PEER,
+        })
+        vpn = _load(tmp_path, render_container_config(a, inline_credentials=True), monkeypatch).vpn
+        for name in ("enabled", *setup_wizard.VPN_SETTINGS):
+            answer = getattr(a, f"vpn_{name}")
+            assert getattr(vpn, name) == (list(answer) if isinstance(answer, tuple) else answer), name
+        settings = {f for f in type(vpn).__dataclass_fields__} - {"enabled", "emptied_exits"}
+        assert set(setup_wizard.VPN_SETTINGS) == settings
+
+    def test_an_unanswered_vpn_writes_nothing(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("ISTOTA_VPN_WIREGUARD_PRIVATE_KEY", _VPN_KEY)
+        assert setup_wizard.run_setup(
+            _args(tmp_path, brain="claude_code", native_provider=None, native_model=None),
+            out=lambda *_: None,
+        ) == 0
+        assert self._table(tmp_path) is None
+        assert self._key(tmp_path) == ""
+
+    def test_declining_on_the_terminal_writes_nothing(self, tmp_path):
+        prompts, _said = self._asked(tmp_path, {})
+        assert any("through a VPN? [y/N]" in p for p in prompts)
+        assert not any("VPN provider" in p or "PrivateKey" in p for p in prompts)
+        assert self._table(tmp_path) is None
+        assert self._key(tmp_path) == ""
+
+    def test_the_flags_and_the_environment_turn_it_on(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("ISTOTA_VPN_WIREGUARD_PRIVATE_KEY", _VPN_KEY)
+        self._rerun(tmp_path, user="alice", vpn_city=["Warsaw"], **self._FLAGS)
+        assert self._table(tmp_path) == {
+            "enabled": True, "provider": "mullvad", "hosts": ["example.com"],
+            "countries": ["Poland"], "cities": ["Warsaw"], "address": "10.64.0.2/32",
+        }
+        assert self._key(tmp_path) == _VPN_KEY
+        assert _mode(tmp_path / "vm" / "secrets" / "istota_vpn_wireguard_private_key") == 0o400
+
+    def test_the_questions_and_the_flags_write_the_same(self, tmp_path, monkeypatch):
+        prompts, said = self._asked(
+            tmp_path / "asked",
+            {"through a VPN?": "y", "VPN provider": "mullvad", "Address line": "10.64.0.2/32",
+             "Websites": "example.com, example.org", "Country": "Poland", "browser container": "n"},
+            {"PrivateKey": _VPN_KEY},
+        )
+        monkeypatch.setenv("ISTOTA_VPN_WIREGUARD_PRIVATE_KEY", _VPN_KEY)
+        self._rerun(
+            tmp_path / "flags", user="alice", **{**self._FLAGS, "vpn_host": ["example.com", "example.org"]},
+        )
+        assert self._config(tmp_path / "asked").read_bytes() == self._config(tmp_path / "flags").read_bytes()
+        assert self._key(tmp_path / "asked") == self._key(tmp_path / "flags") == _VPN_KEY
+        assert not any("Endpoint" in p or "City" in p for p in prompts)
+        everything = "\n".join([*prompts, *said])
+        assert _VPN_KEY not in everything
+        assert "gluetun" not in everything.lower()
+
+    def test_a_custom_server_is_asked_for_and_no_country_is(self, tmp_path):
+        prompts, _said = self._asked(
+            tmp_path,
+            {"through a VPN?": "y", "VPN provider": "custom", "Address line": "10.64.0.2/32",
+             "Endpoint line": "192.0.2.10:51820", "PublicKey line": _VPN_PEER, "Websites": "example.com"},
+            {"PrivateKey": _VPN_KEY, "PresharedKey": _VPN_PSK},
+        )
+        assert self._table(tmp_path) == {
+            "enabled": True, "provider": "custom", "hosts": ["example.com"], "address": "10.64.0.2/32",
+            "endpoint": "192.0.2.10:51820", "public_key": _VPN_PEER,
+        }
+        assert self._key(tmp_path, "preshared") == _VPN_PSK
+        assert not any("Country" in p or "City" in p for p in prompts)
+
+    def test_a_new_private_key_does_not_keep_the_old_preshared_one(self, tmp_path, monkeypatch):
+        self._stack(tmp_path, **_MULLVAD, vpn_preshared_key=_VPN_PSK)
+        self._rerun(tmp_path)
+        assert self._key(tmp_path, "preshared") == _VPN_PSK
+        monkeypatch.setenv("ISTOTA_VPN_WIREGUARD_PRIVATE_KEY", _VPN_PEER)
+        self._rerun(tmp_path)
+        assert self._key(tmp_path) == _VPN_PEER
+        assert self._key(tmp_path, "preshared") == ""
+
+    def test_windscribe_is_asked_for_a_city(self, tmp_path):
+        prompts, _said = self._asked(
+            tmp_path,
+            {"through a VPN?": "y", "VPN provider": "windscribe", "Address line": "10.64.0.2/32",
+             "Websites": "example.com", "City": "Warsaw"},
+            {"PrivateKey": _VPN_KEY},
+        )
+        assert self._table(tmp_path)["cities"] == ["Warsaw"]
+        assert not any("Country" in p for p in prompts)
+
+    def test_a_wrong_answer_is_asked_again(self, tmp_path):
+        addresses = iter(["nonsense", "10.64.0.2/32"])
+        said: list[str] = []
+
+        def answer(prompt: str) -> str:
+            if "Address line" in prompt:
+                return next(addresses)
+            return {"First": "alice", "Send ": "y", "VPN p": "mullvad"}.get(prompt[:5], "")
+
+        setup_wizard.run_setup(
+            _bare_args(tmp_path, yes=False), input_fn=answer,
+            getpass_fn=lambda prompt: _VPN_KEY if "PrivateKey" in prompt else "", out=said.append,
+        )
+        assert self._table(tmp_path)["address"] == "10.64.0.2/32"
+        assert any("is not one IPv4 address" in line for line in said)
+
+    def test_a_missing_key_leaves_it_off_on_the_terminal_and_is_refused_with_yes(self, tmp_path):
+        _prompts, said = self._asked(
+            tmp_path / "asked",
+            {"through a VPN?": "y", "VPN provider": "mullvad", "Address line": "10.64.0.2/32"},
+        )
+        table = self._table(tmp_path / "asked")
+        assert table["enabled"] is False and table["address"] == "10.64.0.2/32"
+        assert any("The VPN stays off" in line for line in said)
+
+        with pytest.raises(setup_wizard.SetupError, match="ISTOTA_VPN_WIREGUARD_PRIVATE_KEY"):
+            self._rerun(tmp_path / "yes", user="alice", **self._FLAGS)
+        assert not self._config(tmp_path / "yes").exists()
+
+    @pytest.mark.parametrize("change,field_name,match", [
+        (dict(vpn_provider=""), "vpn_provider", "provider is not set"),
+        (dict(vpn_provider="nobody"), "vpn_provider", "not a known provider"),
+        (dict(vpn_address=""), "vpn_address", "address is not set"),
+        (dict(vpn_address="fd00::2/128"), "vpn_address", "IPv6"),
+        (dict(vpn_hosts=("example.com", "https://example.org/")), "vpn_hosts", "https://example.org/"),
+        (dict(vpn_countries=("P0land",)), "vpn_countries", "P0land"),
+        (dict(vpn_cities=("Warsaw;",)), "vpn_cities", "Warsaw;"),
+        (dict(vpn_relays=("PL_1",)), "vpn_relays", "PL_1"),
+        (dict(vpn_provider="windscribe"), "vpn_countries", "windscribe"),
+        (dict(vpn_provider="custom", vpn_public_key=_VPN_PEER), "vpn_endpoint", "IPv4 address and port"),
+        (dict(vpn_provider="custom", vpn_endpoint="192.0.2.10:51820"), "vpn_public_key", "public key"),
+        (dict(vpn_private_key=""), "vpn_private_key", "private key"),
+        (dict(vpn_provider="airvpn"), "vpn_preshared_key", "preshared key"),
+    ])
+    def test_each_refusal_is_on_its_own_field(self, change, field_name, match):
+        a = ContainerAnswers(user_id="alice", **{**_MULLVAD, **change})
+        errors = setup_wizard.validate_container_answers(a)
+        assert [e.field for e in errors] == [field_name]
+        assert match in errors[0].message
+        a.vpn_enabled = False
+        assert setup_wizard.validate_container_answers(a) == []
+
+    def test_a_yes_run_refuses_what_the_validator_refuses(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("ISTOTA_VPN_WIREGUARD_PRIVATE_KEY", _VPN_KEY)
+        for change, match in (
+            ({"vpn_provider": "nobody"}, "not a known provider"),
+            ({"vpn_host": ["https://example.org/"]}, "host name alone"),
+            ({"vpn_provider": "windscribe"}, "windscribe"),
+        ):
+            with pytest.raises(setup_wizard.SetupError, match=match):
+                self._rerun(tmp_path, user="alice", **{**self._FLAGS, **change})
+        with pytest.raises(setup_wizard.SetupError, match="--vpn-provider"):
+            self._rerun(tmp_path, user="alice", vpn_host=["example.com"])
+        with pytest.raises(setup_wizard.SetupError, match="--no-vpn"):
+            self._rerun(tmp_path, user="alice", no_vpn=True, **self._FLAGS)
+
+    def test_a_key_pasted_in_the_wrong_place_is_neither_repeated_nor_logged(self, caplog):
+        caplog.set_level(logging.DEBUG)
+        for change in (
+            dict(vpn_provider=_VPN_KEY), dict(vpn_address=_VPN_KEY), dict(vpn_hosts=(_VPN_KEY,)),
+            dict(vpn_countries=(f"PrivateKey = {_VPN_KEY}",)), dict(vpn_relays=(_VPN_KEY,)),
+            dict(vpn_provider="custom", vpn_endpoint=_VPN_KEY),
+        ):
+            errors = setup_wizard.validate_container_answers(
+                ContainerAnswers(user_id="alice", **{**_MULLVAD, **change}),
+            )
+            assert errors
+            assert not any(_VPN_KEY in e.message for e in errors)
+        assert caplog.records == []
+
+    def test_a_rerun_keeps_what_an_operator_wrote_by_hand(self, tmp_path):
+        self._stack(tmp_path)
+        config = self._config(tmp_path)
+        by_hand = {
+            "enabled": False, "provider": "mullvad", "hosts": ["bad host", "Example.com"],
+            "relays": ["pl-waw-wg-101"], "address": "10.64.0.2", "public_key": _VPN_PEER,
+        }
+        config.write_text(config.read_text() + (
+            '\n[vpn]\nprovider = "mullvad"\nhosts = ["bad host", "Example.com"]\n'
+            f'relays = ["pl-waw-wg-101"]\naddress = "10.64.0.2"\npublic_key = "{_VPN_PEER}"\nenabled = false\n'
+        ))
+        key = tmp_path / "vm" / "secrets" / "istota_vpn_wireguard_private_key"
+        key.unlink()
+        key.write_text(_VPN_KEY + "\n")
+
+        said = self._rerun(tmp_path)
+
+        assert self._table(tmp_path) == by_hand
+        assert self._key(tmp_path).strip() == _VPN_KEY
+        assert _VPN_KEY not in "\n".join(said)
+
+    def test_a_setting_of_the_wrong_type_is_refused_not_dropped(self, tmp_path):
+        self._stack(tmp_path)
+        config = self._config(tmp_path)
+        config.write_text(config.read_text() + '\n[vpn]\nhosts = "example.com"\n')
+        before = config.read_bytes()
+        with pytest.raises(setup_wizard.SetupError, match=r"\[vpn\] hosts .* not a list of strings"):
+            self._rerun(tmp_path)
+        assert config.read_bytes() == before
+
+    def test_turning_it_off_and_on_again_keeps_the_settings_and_the_keys(self, tmp_path):
+        self._stack(tmp_path, **_MULLVAD, vpn_preshared_key=_VPN_PSK)
+        before = self._table(tmp_path)
+
+        self._rerun(tmp_path, no_vpn=True)
+        assert self._table(tmp_path) == {**before, "enabled": False}
+        self._rerun(tmp_path, vpn_provider="mullvad")
+        assert self._table(tmp_path) == before
+        assert (self._key(tmp_path), self._key(tmp_path, "preshared")) == (_VPN_KEY, _VPN_PSK)
+
+    def test_the_stored_keys_are_offered_and_never_shown(self, tmp_path):
+        self._stack(tmp_path, **_MULLVAD)
+        prompts, said = self._asked(tmp_path, {})
+        assert "The key on its PrivateKey line (Enter keeps the current one): " in prompts
+        assert "Country it leaves from, by its English name, or any [Poland]: " in prompts
+        assert _VPN_KEY not in "\n".join([*prompts, *said])
+
+    def test_another_provider_needs_new_keys_and_drops_the_old_ones(self, tmp_path, monkeypatch):
+        self._stack(tmp_path, **{**_MULLVAD, "vpn_provider": "airvpn"}, vpn_preshared_key=_VPN_PSK)
+        change = dict(vpn_provider="mullvad", vpn_address="10.64.0.9/32")
+        with pytest.raises(setup_wizard.SetupError, match="needs the private key"):
+            self._rerun(tmp_path, **change)
+        assert self._key(tmp_path) == _VPN_KEY
+
+        monkeypatch.setenv("ISTOTA_VPN_WIREGUARD_PRIVATE_KEY", _VPN_PEER)
+        self._rerun(tmp_path, **change)
+        assert self._key(tmp_path) == _VPN_PEER
+        assert self._key(tmp_path, "preshared") == ""
+        assert self._table(tmp_path)["hosts"] == ["example.com", "example.org"]
+
+    def test_a_new_country_drops_the_city_and_the_relays(self, tmp_path):
+        self._stack(tmp_path, **_MULLVAD, vpn_relays=("pl-waw-wg-101",))
+        self._rerun(tmp_path, vpn_country=["Germany"])
+        table = self._table(tmp_path)
+        assert table["countries"] == ["Germany"]
+        assert "cities" not in table and "relays" not in table
+
+        self._asked(tmp_path, {"Country": "any"})
+        assert "countries" not in self._table(tmp_path)
+
+    def test_a_web_rerun_carries_it_without_asking(self, tmp_path):
+        self._stack(tmp_path, **_MULLVAD, vpn_preshared_key=_VPN_PSK)
+        before = _written(tmp_path)
+        prior = setup_wizard.prior_answers(tmp_path / "data", tmp_path / "vm")
+        a = setup_wizard.answers_from_payload(setup_wizard.payload_from_answers(prior), base=prior)
+        setup_wizard.write_container_setup(
+            a, data_dir=tmp_path / "data", vm_dir=tmp_path / "vm", out=lambda *_: None,
+        )
+        assert _written(tmp_path) == before
+
+    def test_the_parser_has_every_flag_and_none_for_a_key(self, monkeypatch):
+        from istota import cli
+
+        seen = []
+        monkeypatch.setattr(setup_wizard, "run_setup", lambda args, **_kw: seen.append(args) or 0)
+        argv = ["istota", "setup", "--yes", "--vpn-provider", "custom", "--vpn-address", "a",
+                "--vpn-endpoint", "e", "--vpn-public-key", "p"]
+        for name in ("host", "country", "city", "relay"):
+            argv += [f"--vpn-{name}", "one", f"--vpn-{name}", "two"]
+        monkeypatch.setattr(sys, "argv", argv)
+        try:
+            cli.main()
+        except SystemExit as exc:
+            assert not exc.code
+        assert seen[0].vpn_provider == "custom" and seen[0].vpn_relay == ["one", "two"]
+        assert seen[0].no_vpn is False
+        assert {n for n in vars(seen[0]) if "vpn" in n} == {
+            "vpn_provider", "vpn_address", "vpn_endpoint", "vpn_public_key", "no_vpn",
+            "vpn_host", "vpn_country", "vpn_city", "vpn_relay",
+        }
 
 
 class TestTheBrowserPrompt:

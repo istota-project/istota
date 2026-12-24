@@ -31,6 +31,7 @@ Run it as root on the machine. On a Mac, [the Mac's own `istota-stack`](istota-s
 | `down` | Stops it |
 | `hold` | Keeps the containers off the network, or lets them back on |
 | `logs` | Prints the logs with secrets taken out |
+| `vpn` | Shows the VPN for web reads, or moves it to another server. See [The VPN for web reads](#the-vpn-for-web-reads) |
 | `exec` | Runs a command in the daemon's container |
 | `compose` | Runs `docker compose` with the stack's files and settings |
 | `host-env` | Prints or sets a value of `host.env` |
@@ -185,6 +186,8 @@ istota-stack exec COMMAND …
 istota-stack compose ARGUMENTS …
 istota-stack logs [--since 30m|24h|7d]
 istota-stack hold [on|off]
+istota-stack vpn status
+istota-stack vpn rotate
 istota-stack browser-grant-addresses
 ```
 
@@ -205,6 +208,14 @@ istota-stack browser-grant-addresses
 `istota doctor` warns with `runtime.egress_hold`, and the checks that need the network fail.
 
 `up` refuses when the hold is on and its firewall table is gone, which a restart of `nftables.service` causes. `hold on` puts it back. To keep the machine itself off the network, use a firewall outside it. On a Mac there is none that could tell the VM's traffic from the Mac's.
+
+### The VPN for web reads
+
+`vpn status` prints whether [`[vpn]`](../configuration/core.md#vpn) is on, the provider, where the exit should be, the sites that use it, the state of its container, and the current exit with its address, city, country and hosting company. When the container is not healthy, it adds the container's last errors. A container that restarts again and again usually has a country, city or relay that the provider does not list. The command changes nothing.
+
+`vpn rotate` restarts the container, waits up to 60 seconds for the connection, and prints the old and the new exit. Reads of the VPN's sites fail until it is up again. The new server is a random one that matches the settings, so it stays in the configured country and can be the same one, which the command then says. When the settings name one relay or a `custom` server, it restarts nothing. It exits 1 when the VPN is off, cannot start, has no container or is held, and when the connection does not come up in time. Another address can end sign-ins and Cloudflare clearances of open browser sessions.
+
+Both ask `am.i.mullvad.net` for the exit, whichever provider is used.
 
 ### What logs prints and redacts
 
@@ -295,4 +306,5 @@ istota-stack unstage PATH
 
 - [How to manage the stack](../../how-to/operate/manage-the-stack.md)
 - [How to update Istota](../../how-to/operate/update.md)
+- [How to send web reads through a VPN](../../how-to/operate/send-web-reads-through-a-vpn.md)
 - [How to install Istota on a server](../../how-to/install/install-on-a-server.md)

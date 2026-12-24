@@ -37,7 +37,9 @@ import httpx
 from istota.agent.tools import AgentTool, ToolResult
 from istota.lib.egress_log import append_refusal
 from istota.llm.types import TextContent, ToolParameter, ToolSchema
-from istota.sandbox.net_guard import ip_is_public as _ip_is_public
+from istota.sandbox import vpn_transport
+from istota.sandbox.net_guard import ip_is_public as _ip_is_public, normal_host
+from istota.sandbox.vpn_route import VpnRoute, host_suffix_match, vpn_addresses
 from istota.lib.untrusted import frame_untrusted
 
 from .env import ToolEnv, WebFetchPolicy
@@ -107,14 +109,7 @@ def _host_suffix_match(host: str, suffixes) -> bool:
     ``example.com`` matches ``example.com`` and ``api.example.com`` but not
     ``notexample.com``.
     """
-    h = host.lower().rstrip(".")
-    for s in suffixes or ():
-        s = str(s).lower().strip().rstrip(".")
-        if not s:
-            continue
-        if h == s or h.endswith("." + s):
-            return True
-    return False
+    return host_suffix_match(host, suffixes)
 
 
 def _validate_url(
@@ -496,9 +491,35 @@ async def _read_capped(resp, policy, deadline, abort, loop):
     return bytes(buf), truncated
 
 
+async def _send_through_vpn(client, target, ips, policy, deadline, loop):
+    """The answer, open, from the first IPv4 address the VPN connects to.
+
+    The addresses share the time left, and there is no direct fallback.
+    """
+    # The host may be a redirect's, and this text is outside any fence.
+    shown = _header_scalar(target[1], _HEADER_URL_MAX_CHARS)
+    addresses = vpn_addresses(ips)
+    if not addresses:
+        raise WebFetchNetworkError(
+            f"{shown} is reached through the VPN, which carries IPv4 only, "
+            "and it has no IPv4 address.")
+    for ip, share in vpn_transport.connect_shares(addresses, deadline - loop.time()):
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            break
+        request = _build_pinned_request(*target, ip, policy, remaining)
+        vpn_transport.route_request(request, connect_timeout=share)
+        try:
+            return await client.send(request, stream=True)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            continue
+    raise WebFetchNetworkError(f"could not reach {shown} through the VPN.")
+
+
 async def _fetch(url, policy, corpus, abort, client):
     loop = asyncio.get_running_loop()
     deadline = loop.time() + policy.timeout_seconds
+    route = VpnRoute(policy.vpn_hosts)
     current = url
 
     for hop in range(policy.max_redirects + 1):
@@ -512,9 +533,14 @@ async def _fetch(url, policy, corpus, abort, client):
         remaining = deadline - loop.time()
         if remaining <= 0:
             raise WebFetchTimeout()
-        request = _build_pinned_request(scheme, host, port, current, ips[0], policy, remaining)
-
-        resp = await client.send(request, stream=True)
+        # Every address here is public: `_resolve_public_ips` refuses the rest.
+        if route.applies(normal_host(host), True):
+            resp = await _send_through_vpn(
+                client, (scheme, host, port, current), ips, policy, deadline, loop)
+        else:
+            request = _build_pinned_request(
+                scheme, host, port, current, ips[0], policy, remaining)
+            resp = await client.send(request, stream=True)
         # No cookies carried across hops (credential-free posture).
         client.cookies.clear()
         try:
@@ -584,10 +610,14 @@ def make_web_fetch_tool(env: ToolEnv) -> AgentTool:
         if not url:
             return _err("WebFetch: no URL provided.")
 
+        transport = None
+        if policy.vpn_hosts:
+            transport = vpn_transport.async_transport(VpnRoute(policy.vpn_hosts))
         client = httpx.AsyncClient(
             trust_env=False,
             follow_redirects=False,
             timeout=httpx.Timeout(policy.timeout_seconds),
+            transport=transport,
         )
         try:
             outcome = await _fetch(url, policy, env.web_fetch_url_corpus, abort, client)

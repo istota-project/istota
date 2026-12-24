@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import tomllib
 import types
 from datetime import datetime, timezone
 
@@ -326,6 +327,8 @@ CREDENTIALS = {
     "imap_password": SENTINEL + "-d",
     "caldav_password": SENTINEL + "-e",
     "password": SENTINEL + "-f",
+    "vpn_private_key": SENTINEL + "-g",
+    "vpn_preshared_key": SENTINEL + "-h",
 }
 
 
@@ -1756,7 +1759,7 @@ class TestTheForwardedPort:
 # Re-run mode: `istota setup --web --force` over a configured stack
 # ---------------------------------------------------------------------------
 
-from tests.test_setup_container import _FIRST_RUNS  # noqa: E402
+from tests.test_setup_container import _FIRST_RUNS, _VPN_KEY, _VPN_PEER, _VPN_PSK  # noqa: E402
 
 
 @pytest.fixture
@@ -2092,3 +2095,202 @@ class TestARerunFinish:
         _draft(client, hostname="localhost:8181")
         assert _finish(client).status_code == 200
         assert "NGINX_PUBLISH=127.0.0.1:8181:80\n" in (dirs.vm_dir / ".env").read_text()
+
+
+# --- the VPN screen ------------------------------------------------------------
+
+_VPN = {
+    "vpn_enabled": True, "vpn_provider": "mullvad", "vpn_address": "10.64.0.2/32",
+    "vpn_hosts": ["example.com", "example.org"], "vpn_countries": ["Poland"],
+    "vpn_private_key": _VPN_KEY,
+}
+_CUSTOM = {
+    **_VPN, "vpn_provider": "custom", "vpn_countries": [],
+    "vpn_endpoint": "192.0.2.10:51820", "vpn_public_key": _VPN_PEER,
+}
+_KEY_FILES = {
+    "private": "istota_vpn_wireguard_private_key", "preshared": "istota_vpn_wireguard_preshared_key",
+}
+
+
+def _vpn_written(dirs):
+    return tomllib.loads((dirs.data_dir / "config" / "config.toml").read_text()).get("vpn")
+
+
+def _vpn_key_written(dirs, which="private"):
+    return (dirs.vm_dir / "secrets" / _KEY_FILES[which]).read_text()
+
+
+class TestTheVpnScreen:
+    def test_it_sits_between_features_and_review_in_both_runs(self):
+        for rerun in (False, True):
+            assert list(setup_app.setup_steps(rerun))[-3:] == ["features", "vpn", "review"]
+
+    def test_it_is_passed_with_nothing_filled_in_and_nothing_is_written(self, unlocked, dirs):
+        _app, client = unlocked
+        _draft(client, **READY)
+        assert _validate(client, "vpn").json() == {"ok": True, "fields": []}
+        assert _finish(client).status_code == 200
+        assert _vpn_written(dirs) is None
+        assert _vpn_key_written(dirs) == _vpn_key_written(dirs, "preshared") == ""
+
+    def test_neither_key_ever_comes_back(self, unlocked, caplog):
+        caplog.set_level(logging.DEBUG)
+        _app, client = unlocked
+        put = _draft(client, **{**_VPN, "vpn_preshared_key": _VPN_PSK})
+        shown = client.get("/istota/api/setup/draft")
+        for text in (put.text, shown.text, _validate(client, "review").text, caplog.text):
+            assert _VPN_KEY not in text and _VPN_PSK not in text
+        assert shown.json()["draft"]["vpn_private_key"] == {"set": True}
+        assert shown.json()["draft"]["vpn_preshared_key"] == {"set": True}
+
+    @pytest.mark.parametrize("vpn", [
+        {**_VPN, "vpn_cities": ["Warsaw"]},
+        {**_VPN, "vpn_provider": "airvpn", "vpn_preshared_key": _VPN_PSK, "vpn_relays": ["server-1"]},
+        {**_CUSTOM, "vpn_preshared_key": _VPN_PSK},
+    ], ids=["named", "airvpn", "custom"])
+    def test_finish_writes_what_the_terminals_answers_write(self, unlocked, dirs, tmp_path, pinned, vpn):
+        _app, client = unlocked
+        _draft(client, **READY, **vpn)
+        resp = _finish(client)
+        assert resp.status_code == 200, resp.text
+
+        # The answers as the terminal wizard sets them, not through the payload.
+        answers = setup_wizard.answers_from_payload({k: v for k, v in READY.items() if k != "password"})
+        for name, value in vpn.items():
+            setattr(answers, name, tuple(value) if isinstance(value, list) else value)
+        terminal = tmp_path / "terminal"
+        (terminal / "data" / "config").mkdir(parents=True)
+        (terminal / "vm").mkdir()
+        setup_wizard.write_container_setup(
+            answers, data_dir=terminal / "data", vm_dir=terminal / "vm", out=lambda _line: None,
+        )
+        assert _written(dirs.data_dir) == _written(terminal / "data")
+        assert _written(dirs.vm_dir) == _written(terminal / "vm")
+        assert _vpn_key_written(dirs) == _VPN_KEY
+
+    @pytest.mark.parametrize("change,field", [
+        ({"vpn_provider": ""}, "vpn_provider"),
+        ({"vpn_provider": "nobody"}, "vpn_provider"),
+        ({"vpn_address": ""}, "vpn_address"),
+        ({"vpn_address": "fd00::2/128"}, "vpn_address"),
+        ({"vpn_hosts": ["https://example.org/"]}, "vpn_hosts"),
+        ({"vpn_hosts": "example.org"}, "vpn_hosts"),
+        ({"vpn_countries": ["P0land"]}, "vpn_countries"),
+        ({"vpn_cities": ["Warsaw;"]}, "vpn_cities"),
+        ({"vpn_relays": ["PL_1"]}, "vpn_relays"),
+        ({"vpn_private_key": ""}, "vpn_private_key"),
+        ({"vpn_private_key": "PrivateKey = " + _VPN_KEY}, "vpn_private_key"),
+        ({"vpn_preshared_key": _VPN_KEY[:-4]}, "vpn_preshared_key"),
+        ({"vpn_provider": "airvpn"}, "vpn_preshared_key"),
+        ({**_CUSTOM, "vpn_endpoint": "vpn.example.com:51820"}, "vpn_endpoint"),
+        ({**_CUSTOM, "vpn_public_key": ""}, "vpn_public_key"),
+        # A key in the wrong place is refused there, and not repeated.
+        ({"vpn_address": _VPN_KEY}, "vpn_address"),
+        ({"vpn_hosts": [_VPN_KEY]}, "vpn_hosts"),
+        ({**_CUSTOM, "vpn_endpoint": _VPN_KEY}, "vpn_endpoint"),
+    ])
+    def test_a_refusal_is_plain_and_on_its_own_field(self, unlocked, change, field):
+        _app, client = unlocked
+        _draft(client, **{**READY, **_VPN, **change})
+        resp = _validate(client, "vpn")
+        fields = _fields(resp)
+        assert [f for f, _m in fields] == [field]
+        assert fields[0][1] != setup_app._WEB_MESSAGE_FALLBACK
+        _assert_plain(fields)
+        assert "gluetun" not in resp.text and "[vpn]" not in resp.text
+        assert _VPN_KEY[:20] not in resp.text
+
+        assert _validate(client, "features").json() == {"ok": True, "fields": []}
+        finish = _finish(client).json()
+        assert finish["step"] == "vpn"
+        assert [f["field"] for f in finish["fields"]] == [field]
+
+    def test_a_vpn_turned_off_is_not_checked_and_keeps_its_settings(self, unlocked, dirs):
+        _app, client = unlocked
+        _draft(client, **{**READY, **_VPN, "vpn_enabled": False, "vpn_address": ""})
+        assert _validate(client, "vpn").json()["ok"] is True
+        assert _finish(client).status_code == 200
+        assert _vpn_written(dirs) == {
+            "enabled": False, "provider": "mullvad", "hosts": ["example.com", "example.org"],
+            "countries": ["Poland"],
+        }
+
+    def test_what_a_provider_has_no_use_for_is_not_written(self, unlocked, dirs):
+        _app, client = unlocked
+        _draft(client, **{
+            **READY, **_CUSTOM, "vpn_countries": ["Poland"], "vpn_cities": ["Warsaw"], "vpn_relays": ["x-1"],
+        })
+        assert _finish(client).status_code == 200
+        assert not {"countries", "cities", "relays"} & _vpn_written(dirs).keys()
+
+    def test_blank_entries_are_no_entries(self, unlocked, dirs):
+        _app, client = unlocked
+        _draft(client, **{**READY, **_VPN, "vpn_hosts": [" example.com ", "", "  "]})
+        assert _finish(client).status_code == 200
+        assert _vpn_written(dirs)["hosts"] == ["example.com"]
+
+
+class TestTheVpnOnARerun:
+    @pytest.fixture
+    def rerun(self, dirs, clock, _every_module):
+        def start(**vpn):
+            fields = {k: tuple(v) if isinstance(v, list) else v for k, v in {**_VPN, **vpn}.items()}
+            _set_up(dirs, **_NATIVE_STACK, **fields)
+            app, client = _rerun(dirs, clock)
+            assert _unlock(client).status_code == 200
+            return app, client
+        return start
+
+    def test_the_seeded_draft_says_the_keys_are_set_and_no_more(self, rerun):
+        _app, client = rerun(vpn_preshared_key=_VPN_PSK)
+        resp = client.get("/istota/api/setup/draft")
+        draft = resp.json()["draft"]
+        assert draft["vpn_provider"] == "mullvad" and draft["vpn_countries"] == ["Poland"]
+        assert draft["vpn_private_key"] == draft["vpn_preshared_key"] == {"set": True}
+        assert _VPN_KEY not in resp.text and _VPN_PSK not in resp.text
+
+    def test_a_vpn_that_cannot_start_stops_finish_on_its_own_screen(self, rerun):
+        _app, client = rerun(vpn_private_key="")
+        resp = _finish(client)
+        assert resp.status_code == 400
+        assert resp.json()["step"] == "vpn"
+        assert [f["field"] for f in resp.json()["fields"]] == ["vpn_private_key"]
+
+        _draft(client, vpn_enabled=False)
+        assert _finish(client).status_code == 200
+
+    def test_another_provider_drops_the_stored_keys_and_asks_for_new_ones(self, rerun, dirs):
+        app, client = rerun(vpn_preshared_key=_VPN_PSK)
+        draft = _draft(client, vpn_provider="ivpn").json()["draft"]
+        assert draft["vpn_private_key"] == draft["vpn_preshared_key"] == {"set": False}
+        assert app.state.setup.draft["vpn_private_key"] == ""
+        assert "vpn_private_key" in [f for f, _m in _fields(_validate(client, "vpn"))]
+
+        new_key = _VPN_PEER
+        _draft(client, vpn_address="10.64.0.9/32", vpn_private_key=new_key)
+        assert _finish(client).status_code == 200
+        assert _vpn_key_written(dirs) == new_key
+        assert _vpn_key_written(dirs, "preshared") == ""
+
+    def test_choosing_the_first_provider_again_does_not_bring_them_back(self, rerun):
+        app, client = rerun()
+        _draft(client, vpn_provider="ivpn")
+        _draft(client, vpn_provider="mullvad")
+        assert app.state.setup.draft["vpn_private_key"] == ""
+
+    def test_a_new_key_without_a_preshared_one_removes_the_old_pairs(self, rerun, dirs):
+        # The page clears both when a newly chosen file has only one.
+        _app, client = rerun(vpn_preshared_key=_VPN_PSK)
+        _draft(client, vpn_private_key=_VPN_PEER, vpn_preshared_key="")
+        assert _finish(client).status_code == 200
+        assert _vpn_key_written(dirs) == _VPN_PEER
+        assert _vpn_key_written(dirs, "preshared") == ""
+
+    def test_a_new_website_keeps_everything_else(self, rerun, dirs):
+        _app, client = rerun()
+        before = _vpn_written(dirs)
+        _draft(client, vpn_hosts=["example.net"], vpn_private_key=None)
+        assert _finish(client).status_code == 200
+        assert _vpn_written(dirs) == {**before, "hosts": ["example.net"]}
+        assert _vpn_key_written(dirs) == _VPN_KEY

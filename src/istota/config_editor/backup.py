@@ -579,7 +579,7 @@ def _build(
 ) -> Bundle:
     from istota.config import SECRET_ENV_OVERRIDES
     from istota.config_editor import edits, schema
-    from istota.setup_wizard import DAEMON_ONLY_SECRETS, GENERATED_SECRETS
+    from istota.setup_wizard import DAEMON_ONLY_SECRETS, GENERATED_SECRETS, VPN_SECRETS
 
     try:
         document = tomllib.loads(config_bytes.decode("utf-8"))
@@ -624,7 +624,7 @@ def _build(
             continue
         if environ.get(name.upper(), "").strip():
             omissions.append(Omission("environment", name, "supplied outside the saved configuration"))
-        elif name in DAEMON_ONLY_SECRETS:
+        elif name in DAEMON_ONLY_SECRETS or name in VPN_SECRETS:
             omissions.append(Omission("daemon_only", name, "not readable by the web process"))
 
     inline_credentials = _inline_credentials(document)

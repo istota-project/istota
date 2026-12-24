@@ -101,20 +101,29 @@ class Value:
     raw: Any
 
 
+#: False while a `collect_problems(log=False)` block runs.
+_logging: contextvars.ContextVar[bool] = contextvars.ContextVar("config_problem_logging", default=True)
+
+
 @contextlib.contextmanager
-def collect_problems():
+def collect_problems(*, log: bool = True):
     """Record every problem reported inside the block into the yielded list.
 
     Each entry is ``{"kind", "path", "message"}``, ``path`` a tuple of strings.
     A context variable rather than a logging handler, so another thread's load
     or another thread's warning never lands in this list.
+
+    ``log=False`` records without logging, for a check of answers somebody is
+    still typing.
     """
     problems: list[dict] = []
     token = _collector.set(problems)
+    log_token = _logging.set(log)
     try:
         yield problems
     finally:
         _collector.reset(token)
+        _logging.reset(log_token)
 
 
 _INDEXED = re.compile(r"(.*?)((?:\[\d+\])+)")
@@ -166,7 +175,7 @@ def report_problem(
         raise ValueError(f"unknown config problem kind {kind!r}")
     path = tuple(str(segment) for segment in path)
     rendered = tuple(_shown(path, arg.raw) if isinstance(arg, Value) else arg for arg in args)
-    if log:
+    if log and _logging.get():
         logger.log(level, message, *rendered, extra={"config_problem": kind})
     problems = _collector.get()
     if problems is not None:

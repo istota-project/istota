@@ -1828,6 +1828,144 @@ def check_egress_hold(config: "Config", probe: bool) -> CheckResult:
     )
 
 
+VPN_KEY_SET_ENV = "ISTOTA_VPN_KEY_SET"
+VPN_PRESHARED_KEY_SET_ENV = "ISTOTA_VPN_PRESHARED_KEY_SET"
+
+_VPN_DOWN_REMEDY = (
+    "Run `istota-stack vpn status` on the VM: it says whether the VPN's container "
+    "runs and what it last logged. A container that keeps restarting usually has a "
+    "country, city or relay in [vpn] that the provider does not list. One that runs "
+    "without a tunnel usually has a key or an address from another provider or "
+    "device, or a key that is in use elsewhere."
+)
+
+
+def vpn_needed_keys(vpn) -> list[tuple[str, str]]:
+    """The keys `[vpn]` cannot connect without, as (variable, secret file)."""
+    needed = [(VPN_KEY_SET_ENV, "istota_vpn_wireguard_private_key")]
+    if vpn.provider == "airvpn":
+        needed.append((VPN_PRESHARED_KEY_SET_ENV, "istota_vpn_wireguard_preshared_key"))
+    return needed
+
+
+def check_vpn(config: "Config", probe: bool) -> CheckResult:
+    """Whether the `[vpn]` tunnel works, and where web reads leave from.
+
+    The container and the keys are out of this process's sight, so it asks
+    `istota-stack` for the keys (two variables) and the proxy for the rest. A
+    FAIL never means that listed hosts are read directly: they fail.
+    """
+    name = "runtime.vpn"
+    vpn = config.vpn
+    if not vpn.enabled:
+        return CheckResult(name, OK, "the VPN is off, and web reads leave from this server's own address")
+    problem = vpn.problem()
+    if problem:
+        return CheckResult(
+            name, FAIL, f"the VPN is on and cannot start, so reads of its sites fail: {problem}",
+            remedy="Correct [vpn] on Admin > Configuration, or set enabled = false.",
+        )
+    missing = [
+        secret for variable, secret in vpn_needed_keys(vpn)
+        if os.environ.get(variable, "").strip() != "1"
+    ]
+    if missing:
+        if _non_daemon_env_markers():
+            return CheckResult(name, SKIP, "a task's environment does not say whether the VPN's keys are set")
+        return CheckResult(
+            name, FAIL,
+            f"the VPN is on and has no key, so reads of its sites fail: {' and '.join(missing)} not set",
+            remedy="Set the key on Admin > Configuration, or in that file under secrets/ "
+                   "followed by `istota-stack up`.",
+        )
+
+    concerns: list[tuple[str, str]] = []
+    if not vpn.hosts:
+        concerns.append(("no site is set to use the VPN", "List the sites in [vpn] hosts."))
+    if vpn.provider != "custom" and not (vpn.countries or vpn.cities or vpn.relays):
+        concerns.append((
+            "the exit can be in any country, because no country, city or relay is set",
+            "Set [vpn] countries.",
+        ))
+
+    def answer(detail: str) -> CheckResult:
+        if not concerns:
+            return CheckResult(name, OK, detail)
+        return CheckResult(
+            name, WARN, "; ".join([detail, *(said for said, _ in concerns)]),
+            remedy=" ".join(remedy for _, remedy in concerns),
+        )
+
+    if not probe:
+        if concerns:
+            return answer("the tunnel was not probed")
+        return CheckResult(name, SKIP, "the tunnel was not probed")
+    if os.environ.get(EGRESS_HOLD_ENV, "").strip() == "1":
+        return CheckResult(
+            name, WARN, "the stack is held off the network (istota-stack hold), the VPN with it, "
+            "so reads of its sites fail",
+            remedy="`istota-stack hold off` on the VM lifts the hold.",
+        )
+
+    from istota.sandbox import vpn_exit
+
+    through = vpn_exit.read_exit(vpn.route().proxy)
+    if through.reason == "unreachable":
+        return CheckResult(
+            name, FAIL, f"{vpn_exit.REASONS[through.reason]}, so reads of its sites fail",
+            remedy=_VPN_DOWN_REMEDY,
+        )
+    if through.reason == "not_asked":
+        return CheckResult(
+            name, WARN, f"the VPN runs, and its exit is not known: {vpn_exit.REASONS[through.reason]}",
+            remedy="Check that this server can resolve names, then run the check again.",
+        )
+    if through.reason == "no_answer":
+        return CheckResult(
+            name, WARN, "the VPN opened a connection, and its exit is not known: "
+            f"{vpn_exit.REASONS[through.reason]}",
+            remedy="That service may be down. Run the check again later; if it stays, "
+                   "`istota-stack vpn status` on the VM shows the VPN's own state.",
+        )
+    direct = vpn_exit.read_exit()
+    if through.exit is None:
+        if direct.exit is None:
+            return CheckResult(
+                name, WARN, f"the exit is not known: {vpn_exit.EXIT_HOST} was not reached through the VPN, "
+                "nor directly",
+                remedy="That service or this server's own connection may be down. Run the check again later, "
+                       "and `istota-stack vpn status` on the VM for the VPN's own state.",
+            )
+        return CheckResult(
+            name, FAIL, f"{vpn_exit.REASONS[through.reason]}, which answers directly: the tunnel is down, "
+            "and reads of its sites fail",
+            remedy=_VPN_DOWN_REMEDY,
+        )
+
+    found = through.exit
+    if direct.exit is not None and direct.exit.address == found.address:
+        return CheckResult(
+            name, FAIL, f"reads through the VPN leave from this server's own address, {found.address}",
+            remedy="Check [vpn] provider and endpoint: the server they name leaves from this same address.",
+        )
+    place = found.place()
+    detail = f"the VPN's exit is {found.address}"
+    detail += f" in {place}" if place else ", whose city and country were not reported"
+    if found.relay:
+        detail += f", through the relay {found.relay}"
+    if direct.exit is None:
+        detail += " (this server's own address could not be read to compare)"
+    # `relays` wins over countries, and a custom server is where it is.
+    if vpn.countries and not vpn.relays and vpn.provider != "custom" and found.country:
+        if found.country.casefold() not in {country.casefold() for country in vpn.countries}:
+            concerns.append((
+                f"that is not in {' or '.join(vpn.countries)}",
+                "Location databases are sometimes wrong about a VPN's address, and spell countries "
+                "differently. If a site still refuses this exit, run `istota-stack vpn rotate` on the VM.",
+            ))
+    return answer(detail)
+
+
 def _device_of(path: Path) -> int | None:
     """``st_dev`` of `path`, or of its nearest existing ancestor.
 
@@ -12421,6 +12559,7 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("runtime.workspace_xattr", check_workspace_xattr),
     ("runtime.workspace_mode", check_workspace_mode),
     ("runtime.egress_hold", check_egress_hold),
+    ("runtime.vpn", check_vpn),
     ("runtime.workspace_disk", check_workspace_disk),
     ("runtime.data_disk", check_data_disk),
     ("backups.off_volume", check_backups_off_volume),
@@ -12560,6 +12699,8 @@ CHECK_SCOPES: dict[str, str] = {
     "runtime.workspace_xattr": DEPLOYMENT,
     "runtime.workspace_mode": DEPLOYMENT,
     "runtime.egress_hold": DEPLOYMENT,
+    # Deployment: the tunnel is another container of the running stack.
+    "runtime.vpn": DEPLOYMENT,
     "runtime.workspace_disk": DEPLOYMENT,
     "runtime.data_disk": DEPLOYMENT,
     "backups.off_volume": DEPLOYMENT,

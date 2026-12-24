@@ -119,7 +119,7 @@ def _row(app, status="ok", detail=None, remedy=""):
 def servarr_entry(response) -> dict:
     assert response.status_code == 200, response.text
     entries = response.json()["connections"]
-    assert [e["id"] for e in entries] == ["nextcloud", "whatsapp", "google_workspace", "servarr"]
+    assert [e["id"] for e in entries] == ["nextcloud", "whatsapp", "google_workspace", "servarr", "vpn"]
     return entries[3]
 
 

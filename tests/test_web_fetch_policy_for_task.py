@@ -218,6 +218,19 @@ class TestBothBrains:
     def test_an_open_task_on_the_harness_has_none(self, config):
         assert harness_web_fetch_policy(config, ["WebFetch"]).exact_hosts is None
 
+    @pytest.mark.parametrize("egress_hosts", [None, frozenset({HOST})])
+    def test_both_policies_carry_the_vpns_hosts(self, config, tmp_path, egress_hosts):
+        """With the VPN misconfigured too: its hosts then fail, and never go out directly."""
+        config.vpn.enabled = True
+        config.vpn.hosts = ["listed.example"]
+        assert config.vpn.problem()
+        harness = harness_web_fetch_policy(config, ["WebFetch"], egress_hosts=egress_hosts)
+        native = self._native_policy(
+            self._request(tmp_path, egress_hosts=egress_hosts, vpn=config.vpn.route()))
+        assert harness.vpn_hosts == native.vpn_hosts == ("listed.example",)
+        config.vpn.enabled = False
+        assert harness_web_fetch_policy(config, ["WebFetch"]).vpn_hosts == ()
+
     def _request(self, tmp_path, **kwargs):
         return BrainRequest(
             prompt="p", allowed_tools=["WebFetch"], cwd=tmp_path, env={},

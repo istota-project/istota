@@ -361,6 +361,8 @@ def _failed(page, url=REQUESTED):
 @pytest.mark.parametrize(("url", "code", "status", "cause", "reason", "http_status", "tries"), [
     (REQUESTED, "ERR_TUNNEL_CONNECTION_FAILED", None, "dns_failure", "dns_failure", None, 1),
     (REQUESTED, "ERR_TUNNEL_CONNECTION_FAILED", None, "private_address_refused", "private_address_refused", None, 1),
+    (REQUESTED, "ERR_TUNNEL_CONNECTION_FAILED", None, "vpn_unavailable", "vpn_unavailable", None, 1),
+    ("http://news.example/a", "ERR_HTTP_RESPONSE_CODE_FAILURE", 502, "vpn_no_ipv4", "vpn_no_ipv4", None, 1),
     # The proxy answers plain http itself, so its 502 is not the site's.
     ("http://news.example/a", "ERR_HTTP_RESPONSE_CODE_FAILURE", 502, "connection_refused",
      "connection_refused", None, 1),

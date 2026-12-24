@@ -174,6 +174,12 @@ class TestRuntimeKeys:
         bundle = _gather(install, "")
         assert "istota_browser_api_token" not in _files(bundle)
 
+    def test_the_vpns_keys_are_named_as_left_out(self, install):
+        """The web process mounts neither, so its silence would read as "none set"."""
+        from istota.setup_wizard import VPN_SECRETS
+
+        assert set(VPN_SECRETS) <= _omitted(_gather(install, ""), "daemon_only")
+
     def test_the_policy_refuses_runtime_and_unknown_destinations(self):
         assert backup.destination_refusal("file", "istota_web_session_secret_key")
         assert backup.destination_refusal("file", "istota_browser_api_token")

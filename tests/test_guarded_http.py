@@ -12,15 +12,19 @@ transport, which stands in for the network and nothing of istota's.
 from __future__ import annotations
 
 import base64
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import httpx
 import pytest
 
 from istota.sandbox import guarded_http
 from istota.sandbox.guarded_http import GuardRefused
+from istota.sandbox.vpn_route import VpnRoute
+from tests.support.connect_proxy import UNAVAILABLE, ConnectProxy
 
 PUBLIC = "93.184.216.34"
 
@@ -441,3 +445,116 @@ class TestTheStream:
                 pass
         assert err.value.code == "host_refused"
         assert server.received == []
+
+
+class TestTheVpn:
+    """A hop to a host of the route goes through the VPN's proxy, or not at all."""
+
+    OTHER = "93.184.216.35"
+
+    @pytest.fixture
+    def vpn(self):
+        running = []
+
+        def start(far_port=None, **options):
+            stub = ConnectProxy(far_port, **options)
+            running.append(stub)
+            route = VpnRoute(("listed.example",), stub.address)
+            return stub, route
+
+        yield start
+        for stub in running:
+            stub.close()
+
+    def _fetch(self, route, url, *, names=None, **kwargs):
+        names = {"www.listed.example": [PUBLIC], **(names or {})}
+        kwargs.setdefault("allow_plain_http", True)
+        kwargs.setdefault("private_hosts", [])
+        with guarded_http.new_client(timeout=5.0, vpn=route) as client:
+            return _send(client, url, vpn=route, resolve=lambda host, port: names.get(host, []), **kwargs)
+
+    def test_a_listed_host_is_asked_for_by_its_checked_address(self, server, vpn):
+        server.routes["/feed"] = (200, {}, b"through the tunnel")
+        stub, route = vpn(server.port)
+        assert self._fetch(route, "http://www.listed.example/feed").content == b"through the tunnel"
+        assert stub.asked == [f"{PUBLIC}:80"]
+        assert server.received[0]["headers"]["host"] == "www.listed.example"
+
+    def test_each_redirect_hop_is_decided_on_its_own(self, server, other, vpn):
+        """Direct, then routed, then direct again."""
+        server.routes["/a"] = (302, {"Location": "http://www.listed.example/b"}, b"")
+        other.routes["/b"] = (302, {"Location": server.url("/c")}, b"")
+        server.routes["/c"] = (200, {}, b"end")
+        stub, route = vpn(other.port)
+        answer = self._fetch(route, server.url("/a"), private_hosts=["127.0.0.1"], max_redirects=2)
+        assert answer.content == b"end"
+        assert stub.asked == [f"{PUBLIC}:80"]
+
+    def test_a_granted_private_address_stays_direct(self, server, vpn):
+        server.routes["/x"] = (200, {}, b"lan")
+        stub, route = vpn(server.port)
+        answer = self._fetch(
+            route, f"http://nas.listed.example:{server.port}/x",
+            names={"nas.listed.example": ["127.0.0.1"]}, private_hosts=["nas.listed.example"],
+        )
+        assert answer.content == b"lan" and stub.heads == []
+
+    def test_a_dead_tunnel_is_named_and_not_bypassed(self, vpn):
+        stub, route = vpn(reply=UNAVAILABLE)
+        with pytest.raises(GuardRefused) as err:
+            self._fetch(route, "http://www.listed.example/feed")
+        assert err.value.code == "vpn_unavailable"
+        assert stub.asked == [f"{PUBLIC}:80"]
+
+    def test_a_host_with_no_ipv4_address(self, vpn):
+        stub, route = vpn()
+        with pytest.raises(GuardRefused) as err:
+            self._fetch(route, "http://www.listed.example/feed",
+                        names={"www.listed.example": ["2606:4700::1111"]})
+        assert err.value.code == "vpn_no_ipv4"
+        assert stub.heads == []
+
+    def test_addresses_share_one_timeout(self, server, vpn):
+        server.routes["/feed"] = (200, {}, b"second")
+        stub, route = vpn(server.port, replies={PUBLIC: None})
+        started = time.monotonic()
+        answer = self._fetch(
+            route, "http://www.listed.example/feed", timeout=1.0,
+            names={"www.listed.example": ["2606:4700::1111", PUBLIC, self.OTHER]},
+        )
+        assert answer.content == b"second"
+        assert stub.asked == [f"{PUBLIC}:80", f"{self.OTHER}:80"]
+        assert time.monotonic() - started < 3.0
+
+    @pytest.mark.parametrize("path, delay", [("/feed", 2.0), ("/drip", 0.0)])
+    def test_a_site_that_goes_quiet_in_the_tunnel_is_the_vpns_failure(self, server, vpn, path, delay):
+        server.delay = delay
+        _stub, route = vpn(server.port)
+        with pytest.raises(GuardRefused) as err:
+            self._fetch(route, f"http://www.listed.example{path}", timeout=0.5, deadline_seconds=0.6)
+        assert err.value.code == "vpn_unavailable"
+
+    def test_what_the_site_answers_keeps_its_own_code(self, server, vpn):
+        server.routes["/big"] = (200, {}, b"x" * 5000)
+        _stub, route = vpn(server.port)
+        with pytest.raises(GuardRefused) as err:
+            self._fetch(route, "http://www.listed.example/big", max_bytes=1000)
+        assert err.value.code == "too_large"
+
+    def test_a_client_with_no_route_is_httpxs_own(self):
+        with guarded_http.new_client(timeout=5.0, vpn=VpnRoute()) as client:
+            assert isinstance(client._transport, httpx.HTTPTransport)
+
+
+def test_only_the_rss_poller_uses_the_vpn():
+    """Calendars, shares, wordpress and the *arr clients stay direct. `vpn_exit`
+    asks where the VPN leaves from, and reads nothing for a user."""
+    source = Path(guarded_http.__file__).parents[1]
+    callers = {
+        str(path.relative_to(source)): path.read_text()
+        for path in source.rglob("*.py") if path.name != "guarded_http.py"
+        and re.search(r"guarded_http\.(new_client|guarded_send|guarded_stream)\(", path.read_text())
+    }
+    assert "sharing/ics.py" in callers
+    assert sorted(name for name, text in callers.items() if re.search(r"\bvpn\b", text)) == [
+        "feeds/poller.py", "sandbox/vpn_exit.py"]

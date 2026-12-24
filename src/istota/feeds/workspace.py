@@ -18,6 +18,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from istota.feeds.models import FeedsContext
+from istota.sandbox.vpn_route import VpnRoute
 
 
 def synthesize_feeds_context(
@@ -28,6 +29,7 @@ def synthesize_feeds_context(
     db_path: Path | None = None,
     tumblr_api_key: str = "",
     private_hosts: list[str] | None = None,
+    vpn: VpnRoute | None = None,
 ) -> FeedsContext:
     """Build a :class:`FeedsContext` rooted at a workspace dir.
 
@@ -52,4 +54,5 @@ def synthesize_feeds_context(
         tumblr_api_key=tumblr_api_key,
         workspace_root=workspace_root,
         private_hosts=list(private_hosts or []),
+        vpn=vpn or VpnRoute(),
     )

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from istota.lib.egress_log import NOTHING_CAN_BE_APPROVED, refusal_advice
 from istota.sandbox.user_scope import is_within
+from istota.sandbox.vpn_route import VpnRoute
 
 
 class ToolPathError(Exception):
@@ -61,6 +62,8 @@ class WebFetchPolicy:
     refusal_log: str = ""
     # The last words of a refusal by `exact_hosts`: where its owner can answer it.
     refusal_advice: str = NOTHING_CAN_BE_APPROVED
+    # `VpnRoute.hosts`: the hosts fetched through the VPN's proxy, or not at all.
+    vpn_hosts: tuple[str, ...] = ()
 
 
 def web_fetch_policy_from_config(cfg) -> WebFetchPolicy | None:
@@ -90,14 +93,19 @@ def web_fetch_policy_from_config(cfg) -> WebFetchPolicy | None:
 
 
 def web_fetch_policy_for_task(
-    cfg, egress_hosts: frozenset[str] | None, *, refusal_log=None, subject: str | None = None,
+    cfg, egress_hosts: frozenset[str] | None, *, vpn: VpnRoute = VpnRoute(),
+    refusal_log=None, subject: str | None = None,
 ) -> WebFetchPolicy | None:
     """One task's policy: the configured one, narrowed to `Reach.egress_hosts`.
 
     The log path is carried only with a limit. An open task has nothing to ask for.
+    ``vpn`` is `VpnConfig.route`, whose hosts are fetched through the VPN.
     """
     policy = web_fetch_policy_from_config(cfg)
-    if policy is None or egress_hosts is None:
+    if policy is None:
+        return None
+    policy = replace(policy, vpn_hosts=tuple(vpn.hosts))
+    if egress_hosts is None:
         return policy
     return replace(
         policy,

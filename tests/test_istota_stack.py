@@ -3573,7 +3573,8 @@ class TestTheBrowsersGrantReachesTheFirewall:
 
         stack = re.search(r'DROPPED = "([^"]+)"', SCRIPT.read_text()).group(1)
         egress = (REPO / "host" / "istota-devbox-egress.sh").read_text()
-        firewall = re.search(r"for dest in ([^;]+); do\n    browser_rule", egress).group(1)
+        firewall = re.search(r'^PRIVATE_RANGES="([^"]+)"', egress, re.M).group(1)
+        assert "for dest in $PRIVATE_RANGES; do\n    browser_rule" in egress
         assert stack == firewall
 
     def test_the_second_setting_is_gone(self):
@@ -3839,6 +3840,673 @@ class TestTheBrowsersPrivateHostsComeFromTheConfig:
         from istota.config import PRIVATE_HOST_PATTERN
 
         assert f'PATTERN = r"{PRIVATE_HOST_PATTERN}"' in SCRIPT.read_text()
+
+
+class _VpnStack:
+    """A stack whose `[vpn]` can start: `test_what_it_needs` takes one thing away at a time."""
+
+    CONFIG = (
+        '[vpn]\nenabled = true\nprovider = "mullvad"\nhosts = ["example.com"]\n'
+        'countries = ["Poland"]\naddress = "10.64.0.2/32"\n'
+    )
+    OVERLAY = "docker-compose.vpn.yml"
+    KEY = "istota_vpn_wireguard_private_key"
+    PRESHARED = "istota_vpn_wireguard_preshared_key"
+
+    def __init__(self, fx: Fixture) -> None:
+        self.fx = fx
+        for name in (self.OVERLAY, "docker-compose.browser-network.yml", "docker-compose.yml"):
+            shutil.copy(REPO / "docker" / name, fx.src / "docker")
+        self.config(self.CONFIG)
+        self.secret(self.KEY, "stub-key")
+        # Any character device: the one the service needs is not on every machine.
+        fx.env["ISTOTA_VPN_TUN_DEVICE"] = "/dev/null"
+        stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
+        stub.write_text(DOCKER_STUB.replace(
+            'case "$args" in\n',
+            'case "$args" in\n'
+            '  *" compose "*" up -d "*) env > "$STUB_CALLS.up-env" ;;\n'
+            '  *" pull "*) [ -z "${STUB_PULL_FAILS:-}" ] || { echo "first"; echo "no such host"; } >&2\n'
+            '    exit "${STUB_PULL_FAILS:-0}" ;;\n'
+            '  *"label=com.docker.compose.service=vpn "*) echo "${STUB_VPN_CONTAINER:-}"; exit 0 ;;\n'
+            '  *" ps -q daemon "*) echo "${STUB_DAEMON-daemon1}"; exit 0 ;;\n'
+            '  *" exec "*" istota.sandbox.vpn_exit "*)\n'
+            '    answer="${STUB_EXIT:-}"\n'
+            '    if grep -q "^restart " "$STUB_CALLS"; then answer="${STUB_NEW_EXIT-$answer}"; fi\n'
+            '    printf "%b" "$answer"; case "$answer" in address=*) exit 0 ;; *) exit 1 ;; esac ;;\n'
+            '  *" inspect "*RestartCount*) echo "${STUB_VPN_STATE:-running healthy 0}"; exit 0 ;;\n'
+            '  *" logs --tail "*) printf "%b" "${STUB_VPN_LOGS:-}" >&2; exit 0 ;;\n'
+            '  *"docker-compose.vpn.yml"*" config --services "*) printf "daemon\\nweb\\nnginx\\nvpn\\n"; exit 0 ;;\n',
+            1,
+        ))
+
+    def config(self, text: str) -> None:
+        (self.fx.stack / "config" / "config.toml").write_text(text)
+
+    def secret(self, name: str, value: str) -> None:
+        path = self.fx.stack / "secrets" / name
+        path.parent.mkdir(exist_ok=True)
+        path.unlink(missing_ok=True)
+        path.write_text(value)
+
+    def up(self, **env: str) -> tuple[subprocess.CompletedProcess, str, dict[str, str]]:
+        """The run, the `compose up` it made and that call's environment."""
+        self.fx.calls.unlink(missing_ok=True)
+        result = self.fx.run("up", **env)
+        assert result.returncode == 0, result.stdout + result.stderr
+        calls = [call for call in self.fx.docker_calls() if " up -d " in f"{call} "]
+        assert len(calls) == 1, calls
+        text = Path(f"{self.fx.calls}.up-env").read_text()
+        return result, calls[0], dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+
+    def image(self) -> str:
+        import yaml
+
+        doc = yaml.safe_load((REPO / "docker" / self.OVERLAY).read_text())
+        return doc["services"]["vpn"]["image"]
+
+
+@pytest.fixture
+def vpn(fx) -> _VpnStack:
+    return _VpnStack(fx)
+
+
+class TestTheVpnVerb:
+    """`vpn status` reads and `vpn rotate` restarts the one container (spec: vpn-for-web-reads)."""
+
+    WARSAW = "address=198.51.100.7\\nexit=198.51.100.7, Warsaw, Poland, Example Hosting, relay pl-waw-wg-101\\n"
+    KRAKOW = "address=198.51.100.9\\nexit=198.51.100.9, Krakow, Poland, Example Hosting\\n"
+    # What gluetun v3.41.3 prints around a failure, its key shown as it shows one.
+    LOGS = (
+        "|       |-- Private key: xL4...ps=\\n"
+        "2026-12-24T00:14:03Z INFO [http proxy] listening on :8888\\n"
+        "2026-12-24T00:14:03Z ERROR VPN settings: the country specified is not valid: polandia\\n"
+        "2026-12-24T00:14:09Z ERROR VPN settings: the country specified is not valid: polandia\\n"
+        "2026-12-24T00:14:09Z INFO Shutdown successful\\n"
+    )
+
+    @staticmethod
+    def _run(vpn, verb, **env):
+        env = {"STUB_VPN_CONTAINER": "vpn1", "STUB_EXIT": TestTheVpnVerb.WARSAW, **env}
+        return vpn.fx.run("vpn", verb, **env)
+
+    @staticmethod
+    def _restarts(vpn) -> list[str]:
+        return [call for call in vpn.fx.docker_calls() if call.startswith("restart ")]
+
+    def test_status_of_a_working_vpn(self, vpn):
+        vpn.config(vpn.CONFIG.replace('"example.com"', '"example.com", "example.org"') + 'cities = ["Warsaw"]\n')
+        result = self._run(vpn, "status")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == [
+            "VPN:        on",
+            "provider:   mullvad",
+            "exit from:  cities Warsaw; countries Poland",
+            "sites:      example.com, example.org",
+            "container:  healthy",
+            "exit:       198.51.100.7, Warsaw, Poland, Example Hosting, relay pl-waw-wg-101",
+        ]
+
+    def test_status_while_off_asks_docker_nothing(self, vpn):
+        vpn.config("[vpn]\nenabled = false\n")
+        result = self._run(vpn, "status")
+        assert (result.returncode, result.stdout.split()) == (0, ["VPN:", "off"])
+        assert vpn.fx.docker_calls() == []
+
+    def test_status_takes_no_lock_and_rotate_does(self, vpn):
+        held = HeldLock(vpn.fx.stack / ".stack.lock", "update")
+        try:
+            status = self._run(vpn, "status", ISTOTA_STACK_LOCK_WAIT="0")
+            rotate = self._run(vpn, "rotate", ISTOTA_STACK_LOCK_WAIT="0")
+        finally:
+            held.release()
+        assert status.returncode == 0, status.stderr
+        assert rotate.returncode == 1 and "istota-stack update" in rotate.stderr
+        assert self._restarts(vpn) == []
+
+    def test_status_of_a_restarting_container_shows_its_error_and_no_key(self, vpn):
+        result = self._run(vpn, "status", STUB_VPN_STATE="restarting unhealthy 7", STUB_VPN_LOGS=self.LOGS)
+        assert result.returncode == 0, result.stderr
+        assert "restarting, unhealthy (restarted 7 times)" in result.stdout
+        assert result.stdout.count("the country specified is not valid: polandia") == 1
+        assert "xL4" not in result.stdout + result.stderr
+        assert "exit:" not in result.stdout
+
+    def test_status_shows_every_country_there_is_and_not_gluetuns_own_shutdown(self, vpn):
+        """gluetun v3.41.3's lines for a misspelt country and for a restart."""
+        countries = "Albania, " + ", ".join(f"Country {n}" for n in range(45)) + ", Ukraine"
+        logs = (
+            f"2026-12-24T00:14:03Z ERROR VPN settings: none of polandia is one of the choices available {countries}\\n"
+            "2026-12-24T00:14:04Z WARN Caught OS signal terminated, shutting down\\n"
+            "2026-12-24T00:14:04Z WARN other: group shutdown timed out: 1 out of 3 goroutines\\n"
+            "2026-12-24T00:14:04Z WARN Shutdown failed: ordered shutdown timed out\\n"
+        )
+        result = self._run(vpn, "status", STUB_VPN_STATE="restarting unhealthy 7", STUB_VPN_LOGS=logs)
+        assert result.returncode == 0, result.stderr
+        assert f"{countries}\n" in result.stdout
+        assert "hutdown" not in result.stdout and "OS signal" not in result.stdout
+
+    @pytest.mark.parametrize("missing,said", [
+        ("key", "istota_vpn_wireguard_private_key is empty"),
+        ("up", "`istota-stack up` starts it"),
+    ])
+    def test_status_without_a_container_says_why(self, vpn, missing, said):
+        if missing == "key":
+            vpn.secret(vpn.KEY, "")
+        result = self._run(vpn, "status", STUB_VPN_CONTAINER="")
+        assert result.returncode == 0, result.stderr
+        assert "container:  none" in result.stdout and said in result.stdout
+
+    @pytest.mark.parametrize("env,said", [
+        ({"STUB_EXIT": "reason=the tunnel said no\\n"}, "not known: the tunnel said no"),
+        ({"STUB_EXIT": ""}, "not known: the daemon's container could not ask"),
+        ({"STUB_DAEMON": ""}, "not known: the daemon's container, which asks for it, does not run"),
+    ])
+    def test_status_when_the_exit_cannot_be_read(self, vpn, env, said):
+        result = self._run(vpn, "status", **env)
+        assert result.returncode == 0, result.stderr
+        assert said in result.stdout
+
+    def test_the_exits_words_reach_the_terminal_without_control_characters(self, vpn):
+        result = self._run(vpn, "status", STUB_EXIT="address=198.51.100.7\\nexit=\\0033[2Jwarsaw\\n")
+        assert "warsaw" in result.stdout and "\x1b" not in result.stdout
+
+    def test_rotate_restarts_the_container_and_names_both_exits(self, vpn):
+        result = self._run(vpn, "rotate", STUB_NEW_EXIT=self.KRAKOW)
+        assert result.returncode == 0, result.stderr
+        assert self._restarts(vpn) == ["restart vpn1"]
+        assert "old exit: 198.51.100.7, Warsaw" in result.stdout
+        assert "new exit: 198.51.100.9, Krakow" in result.stdout
+        assert "same exit" not in result.stdout
+        assert not any(" up -d " in f"{call} " for call in vpn.fx.docker_calls())
+
+    def test_rotate_onto_the_same_relay_says_so(self, vpn):
+        assert "That is the same exit" in self._run(vpn, "rotate").stdout
+
+    def test_two_unread_exits_are_not_called_the_same(self, vpn):
+        result = self._run(vpn, "rotate", STUB_EXIT="reason=no answer\\n")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.count("not known: no answer") == 2
+        assert "same exit" not in result.stdout
+
+    @pytest.mark.parametrize("config", ["relay", "custom"])
+    def test_one_server_leaves_nothing_to_rotate(self, vpn, config):
+        if config == "relay":
+            vpn.config(vpn.CONFIG + 'relays = ["pl-waw-wg-101"]\n')
+        else:
+            vpn.config(vpn.CONFIG.replace("mullvad", "custom")
+                       + f'endpoint = "192.0.2.10:51820"\npublic_key = "{"A" * 43}="\n')
+            assert "the server 192.0.2.10:51820" in self._run(vpn, "status").stdout
+        result = self._run(vpn, "rotate")
+        assert result.returncode == 0, result.stderr
+        assert "Nothing was restarted" in result.stdout
+        assert self._restarts(vpn) == []
+
+    def test_two_relays_can_rotate(self, vpn):
+        vpn.config(vpn.CONFIG + 'relays = ["pl-waw-wg-101", "pl-waw-wg-102"]\n')
+        self._run(vpn, "rotate")
+        assert self._restarts(vpn) == ["restart vpn1"]
+
+    @pytest.mark.parametrize("why,said", [
+        ("off", "is off"), ("key", "is empty"), ("container", "no VPN container"), ("held", "hold off"),
+    ])
+    def test_rotate_refuses_with_the_reason(self, vpn, why, said):
+        env = {}
+        if why == "off":
+            vpn.config("")
+        elif why == "key":
+            vpn.secret(vpn.KEY, "")
+        elif why == "container":
+            env["STUB_VPN_CONTAINER"] = ""
+        else:
+            # No istota-egress-hold to read it with counts as held.
+            (vpn.fx.stack / ".egress-hold").write_text("1\n")
+            env["ISTOTA_EGRESS_HOLD_BIN"] = str(vpn.fx.root / "nowhere")
+        result = self._run(vpn, "rotate", **env)
+        assert result.returncode == 1, result.stdout
+        assert said in result.stderr
+        assert self._restarts(vpn) == []
+
+    def test_a_tunnel_that_does_not_come_up_fails_the_rotate(self, vpn):
+        result = self._run(vpn, "rotate", ISTOTA_VPN_ROTATE_WAIT="0",
+                           STUB_VPN_STATE="restarting unhealthy 3", STUB_VPN_LOGS=self.LOGS)
+        assert result.returncode == 1
+        assert "was not up after 0 seconds" in result.stderr and "polandia" in result.stderr
+        assert "xL4" not in result.stdout + result.stderr
+
+    @pytest.mark.parametrize("args", [(), ("stop",), ("status", "now")])
+    def test_anything_else_is_usage(self, vpn, args):
+        assert vpn.fx.run("vpn", *args).returncode == 64
+
+    def test_the_exit_is_asked_as_the_daemon_with_a_fixed_command(self, vpn):
+        self._run(vpn, "status")
+        (call,) = [c for c in vpn.fx.docker_calls() if "vpn_exit" in c]
+        assert call.endswith("exec -T daemon istota-drop /app/.venv/bin/python -P -m istota.sandbox.vpn_exit")
+        assert (REPO / "src" / "istota" / "sandbox" / "vpn_exit.py").is_file()
+
+
+class TestTheVpnOverlay:
+    """`[vpn]` adds one container, and only where it can start. Nothing about it
+    may stop the rest of the stack, and its hosts are passed on either way: a
+    listed host that cannot use the VPN fails instead of going out directly."""
+
+    LEFT_OUT = "[vpn] is enabled and does not start"
+
+    def test_an_enabled_vpn_is_started(self, vpn):
+        result, call, env = vpn.up()
+        assert f"-f {vpn.fx.src}/docker/{vpn.OVERLAY}" in call
+        assert self.LEFT_OUT not in result.stdout + result.stderr
+        assert env["VPN_HOSTS"] == "example.com"
+        assert env["ISTOTA_VPN_ADDR"] == "172.29.0.3"
+        assert not any(" pull " in c for c in vpn.fx.docker_calls())
+
+    def test_a_vpn_container_that_cannot_start_does_not_cost_the_stack(self, vpn):
+        stub = Path(vpn.fx.env["PATH"].split(":")[0]) / "docker"
+        stub.write_text(stub.read_text().replace(
+            '  *" compose "*" up -d "*) ',
+            '  *"docker-compose.vpn.yml"*" up -d "*) echo "Address already in use" >&2; exit 1 ;;\n'
+            '  *" compose "*" up -d "*) ', 1,
+        ))
+        result = vpn.fx.run("up")
+        assert result.returncode == 0, result.stderr
+        assert "did not start with the VPN" in result.stdout + result.stderr
+        ups = [call for call in vpn.fx.docker_calls() if " up -d " in f"{call} "]
+        assert [vpn.OVERLAY in call for call in ups] == [True, False]
+
+    def test_a_stack_that_cannot_start_at_all_still_fails(self, vpn):
+        stub = Path(vpn.fx.env["PATH"].split(":")[0]) / "docker"
+        stub.write_text(stub.read_text().replace(
+            '  *" compose "*" up -d "*) ', '  *" compose "*" up -d "*) exit 7 ;;\n  *" never "*) ', 1,
+        ))
+        assert vpn.fx.run("up").returncode == 7
+
+    @pytest.mark.parametrize("config", ["", "[vpn]\nenabled = false\n", '[vpn]\nenabled = "true"\n'])
+    def test_off_adds_nothing_and_says_nothing(self, vpn, config):
+        vpn.config(config + 'hosts = ["example.com"]\n' if config else "")
+        result, call, env = vpn.up(STUB_MISSING_IMAGES=vpn.image())
+        assert vpn.OVERLAY not in call
+        assert "vpn" not in (result.stdout + result.stderr).lower()
+        assert env["VPN_HOSTS"] == ""
+        assert not any("pull" in c for c in vpn.fx.docker_calls())
+
+    @pytest.mark.parametrize("missing,reason", [
+        ("provider", "provider is not set"),
+        ("address", "address is not one IPv4 address"),
+        ("exit", "countries has no valid entry"),
+        ("key", "istota_vpn_wireguard_private_key is empty"),
+        ("key file", "istota_vpn_wireguard_private_key is empty"),
+        ("overlay", "this release has no VPN service"),
+        ("network", "this release has no VPN service"),
+        ("tun", "this machine has no"),
+        ("image", "could not be pulled (no such host)"),
+    ])
+    def test_what_it_needs(self, vpn, missing, reason):
+        env = {}
+        if missing == "provider":
+            vpn.config(vpn.CONFIG.replace('"mullvad"', '""'))
+        elif missing == "address":
+            vpn.config(vpn.CONFIG.replace("10.64.0.2/32", "vpn.example.com"))
+        elif missing == "exit":
+            vpn.config(vpn.CONFIG.replace("Poland", "Pol4nd"))
+        elif missing == "key":
+            vpn.secret(vpn.KEY, "")
+        elif missing == "key file":
+            (vpn.fx.stack / "secrets" / vpn.KEY).unlink()
+        elif missing == "overlay":
+            (vpn.fx.src / "docker" / vpn.OVERLAY).unlink()
+        elif missing == "network":
+            (vpn.fx.src / "docker" / "docker-compose.browser-network.yml").unlink()
+        elif missing == "tun":
+            env["ISTOTA_VPN_TUN_DEVICE"] = "/nonexistent/tun"
+        elif missing == "image":
+            env = {"STUB_MISSING_IMAGES": vpn.image(), "STUB_PULL_FAILS": "1"}
+        result, call, seen = vpn.up(**env)
+        output = result.stdout + result.stderr
+        assert vpn.OVERLAY not in call
+        assert output.count(self.LEFT_OUT) == 1, output
+        assert reason in output
+        assert seen["VPN_HOSTS"] == "example.com"
+
+    def test_gluetuns_control_server_takes_nothing_but_a_version_request(self):
+        """Its proxy connects to its own loopback, so the browser's container can ask it."""
+        import tomllib
+
+        import yaml
+
+        doc = yaml.safe_load((REPO / "docker" / _VpnStack.OVERLAY).read_text())
+        mounted = {c["target"]: c["source"] for c in doc["services"]["vpn"]["configs"]}
+        roles = tomllib.loads(doc["configs"][mounted["/gluetun/auth/config.toml"]]["content"])["roles"]
+        assert [role["routes"] for role in roles] == [["GET /v1/version"]]
+
+    def test_the_guide_lists_the_servers_of_the_version_that_runs(self, vpn):
+        guide = (REPO / "docs/how-to/operate/send-web-reads-through-a-vpn.md").read_text()
+        assert f"{vpn.image().split('@')[0]} format-servers" in guide
+
+    def test_the_image_is_pulled_before_the_up_when_it_is_missing(self, vpn):
+        _result, call, _env = vpn.up(STUB_MISSING_IMAGES=vpn.image())
+        assert vpn.OVERLAY in call
+        calls = vpn.fx.docker_calls()
+        pull = calls.index(f"pull --quiet {vpn.image()}")
+        assert pull < calls.index(call)
+
+    def test_a_vpn_that_cannot_start_pulls_nothing(self, vpn):
+        vpn.secret(vpn.KEY, "")
+        vpn.up(STUB_MISSING_IMAGES=vpn.image())
+        assert not any("pull" in c for c in vpn.fx.docker_calls())
+
+    def test_the_service_that_was_just_started_is_not_removed(self, vpn):
+        """`stack_up` removes containers its service list does not name, so the list
+        and the `up` have to agree on the VPN."""
+        container = "abc123 vpn\\n"
+        vpn.up(STUB_PROJECT_CONTAINERS=container)
+        assert "rm -f abc123" not in vpn.fx.docker_calls()
+        vpn.config("")
+        vpn.up(STUB_PROJECT_CONTAINERS=container)
+        assert "rm -f abc123" in vpn.fx.docker_calls()
+
+    def test_named_provider_variables(self, vpn):
+        vpn.config(
+            vpn.CONFIG + 'cities = ["Warsaw", "Łódź"]\nendpoint = "192.0.2.10:51820"\n'
+            f'public_key = "{"A" * 43}="\n'
+        )
+        _result, _call, env = vpn.up(LC_ALL="C")
+        assert env["ISTOTA_VPN_PROVIDER"] == "mullvad"
+        assert env["ISTOTA_VPN_ADDRESS"] == "10.64.0.2/32"
+        assert env["ISTOTA_VPN_COUNTRIES"] == "Poland"
+        assert env["ISTOTA_VPN_CITIES"] == "Warsaw,Łódź"
+        assert env["ISTOTA_VPN_RELAYS"] == ""
+        # An endpoint would pin a named provider to one server.
+        assert env["ISTOTA_VPN_ENDPOINT_IP"] == env["ISTOTA_VPN_ENDPOINT_PORT"] == env["ISTOTA_VPN_PUBLIC_KEY"] == ""
+
+    def test_relays_leave_out_countries_and_cities(self, vpn):
+        vpn.config(vpn.CONFIG + 'cities = ["Warsaw"]\nrelays = ["pl-waw-wg-101", "pl-waw-wg-102"]\n')
+        _result, _call, env = vpn.up()
+        assert env["ISTOTA_VPN_RELAYS"] == "pl-waw-wg-101,pl-waw-wg-102"
+        assert env["ISTOTA_VPN_COUNTRIES"] == env["ISTOTA_VPN_CITIES"] == ""
+
+    def test_custom_variables(self, vpn):
+        key = "A" * 43 + "="
+        vpn.config(vpn.CONFIG.replace("mullvad", "custom") + f'endpoint = "192.0.2.10:51820"\npublic_key = "{key}"\n')
+        _result, call, env = vpn.up()
+        assert vpn.OVERLAY in call
+        assert env["ISTOTA_VPN_ENDPOINT_IP"] == "192.0.2.10"
+        assert env["ISTOTA_VPN_ENDPOINT_PORT"] == "51820"
+        assert env["ISTOTA_VPN_PUBLIC_KEY"] == key
+        assert env["ISTOTA_VPN_COUNTRIES"] == ""
+
+    def test_the_preshared_key(self, vpn):
+        _result, _call, env = vpn.up()
+        assert (env["ISTOTA_VPN_KEY_SET"], env["ISTOTA_VPN_PRESHARED_KEY_SET"]) == ("1", "0")
+        assert env["ISTOTA_VPN_PRESHARED_KEY_FILE"] == ""
+
+        vpn.config(vpn.CONFIG.replace("mullvad", "airvpn"))
+        result, call, _env = vpn.up()
+        assert vpn.OVERLAY not in call
+        assert vpn.PRESHARED in result.stdout + result.stderr
+
+        vpn.secret(vpn.PRESHARED, "stub-preshared")
+        _result, call, env = vpn.up()
+        assert vpn.OVERLAY in call
+        assert env["ISTOTA_VPN_PRESHARED_KEY_SET"] == "1"
+        assert env["ISTOTA_VPN_PRESHARED_KEY_FILE"] == f"/run/secrets/{vpn.PRESHARED}"
+
+    def test_a_link_in_place_of_the_key_is_no_key(self, vpn, tmp_path):
+        """uid 10001 owns the directory, and the vpn container's root would read
+        whatever it points at."""
+        target = tmp_path / "elsewhere"
+        target.write_text("planted")
+        path = vpn.fx.stack / "secrets" / vpn.KEY
+        path.unlink()
+        path.symlink_to(target)
+        result = _source(vpn.fx, 'vpn_left_out "$(vpn_settings)"')
+        assert "is empty" in result.stdout
+        script = 'docker() { echo "keyset=${ISTOTA_VPN_KEY_SET:-}"; }; compose ps'
+        assert _source(vpn.fx, script).stdout.strip() == "keyset=0"
+
+    def test_no_key_is_on_an_argv_or_in_the_environment(self, vpn):
+        vpn.secret(vpn.KEY, "SENTINEL-KEY")
+        vpn.secret(vpn.PRESHARED, "SENTINEL-PSK")
+        result, _call, env = vpn.up()
+        assert "SENTINEL" not in result.stdout + result.stderr + vpn.fx.calls.read_text() + str(env)
+
+    def test_a_key_pasted_into_a_wrong_field_is_not_printed(self, vpn):
+        vpn.config(vpn.CONFIG.replace("mullvad", "SENTINEL").replace("10.64.0.2/32", "SENTINEL"))
+        result, _call, env = vpn.up()
+        assert "SENTINEL" not in result.stdout + result.stderr + str(env)
+
+    def test_dot_env_supplies_none_of_the_variables(self, vpn):
+        """compose reads .env too, and the environment outranks it only when set."""
+        import yaml
+
+        text = "".join((REPO / "docker" / n).read_text() for n in (vpn.OVERLAY, "docker-compose.yml"))
+        names = set(re.findall(r"\$\{((?:ISTOTA_)?VPN_[A-Z_]+)", text))
+        assert len(names) == 13, sorted(names)
+        for config in ("", vpn.CONFIG):
+            vpn.config(config)
+            _result, _call, env = vpn.up()
+            assert names <= set(env), sorted(names - set(env))
+        doc = yaml.safe_load((REPO / "docker" / vpn.OVERLAY).read_text())
+        assert doc["services"]["vpn"]["networks"]["browser"]["ipv4_address"] == "${ISTOTA_VPN_ADDR:?}"
+
+    @pytest.mark.parametrize("verb", ["run --rm --no-deps daemon true", "down", "ps", "stop"])
+    def test_other_verbs_take_the_stack_as_it_is(self, vpn, verb):
+        """`down` has to see a vpn container to stop it, whatever the config says by
+        then, and no other verb pulls or adds one."""
+        without = self._compose(vpn, verb, STUB_MISSING_IMAGES=vpn.image())
+        assert vpn.OVERLAY not in without
+        vpn.config("")
+        running = self._compose(vpn, verb, STUB_VPN_CONTAINER="abc123")
+        assert vpn.OVERLAY in running
+        assert not any("pull" in call for call in vpn.fx.docker_calls())
+
+    def _compose(self, vpn, verb, **env) -> str:
+        """The one `docker compose` call that `compose <verb>` makes."""
+        vpn.fx.calls.unlink(missing_ok=True)
+        result = _source(vpn.fx, f"compose {verb}", **env)
+        assert result.returncode == 0, result.stderr
+        calls = [call for call in vpn.fx.docker_calls() if f" {verb} " in f"{call} "]
+        assert len(calls) == 1, vpn.fx.docker_calls()
+        return calls[0]
+
+    def test_a_hand_run_compose_up_asks_the_same_question(self, vpn):
+        assert vpn.OVERLAY in self._compose(vpn, "up -d")
+        assert vpn.OVERLAY not in self._compose(vpn, "up -d", STUB_MISSING_IMAGES=vpn.image())
+        vpn.config("")
+        assert vpn.OVERLAY not in self._compose(vpn, "up -d", STUB_VPN_CONTAINER="abc123")
+
+    def test_an_older_checkout_never_names_the_file(self, vpn):
+        (vpn.fx.src / "docker" / vpn.OVERLAY).unlink()
+        for verb in ("up -d", "down"):
+            result = _source(vpn.fx, f'WITH_VPN=1; docker() {{ echo "docker $*"; }}; compose {verb}')
+            assert result.returncode == 0, result.stderr
+            assert vpn.OVERLAY not in result.stdout
+
+    def test_leaving_the_pinned_network_takes_the_container_off_it(self, fx):
+        """An older checkout has neither overlay, so its `stop` misses the vpn
+        container, and Docker removes no network with a running container on it."""
+        result = _source(fx, (
+            'exec 3>&1; docker() { echo "docker $*" >&3; '
+            'case "$*" in *IPRange*) echo 172.29.0.128/25 ;; *service=vpn*) echo abc123 ;; esac; }; '
+            'compose() { :; }; release_pinned_browser_network'
+        ))
+        assert result.returncode == 0, result.stderr
+        lines = result.stdout.splitlines()
+        assert lines.index("docker rm -f abc123") < lines.index("docker network rm istota_browser")
+
+    def test_it_is_not_an_image_this_stack_builds(self, vpn):
+        result = _source(vpn.fx, "build_services", STUB_VPN_CONTAINER="abc123")
+        assert result.stdout.split() == ["daemon"]
+
+    def test_the_two_keys_are_mounted_on_the_vpn_alone(self):
+        import yaml
+
+        from istota.setup_wizard import VPN_SECRETS
+
+        docker = REPO / "docker"
+        overlay = yaml.safe_load((docker / _VpnStack.OVERLAY).read_text())
+        assert list(overlay["services"]) == ["vpn"]
+        assert set(overlay["services"]["vpn"]["secrets"]) == set(VPN_SECRETS)
+        assert set(VPN_SECRETS) == {_VpnStack.KEY, _VpnStack.PRESHARED}
+        for name, service in yaml.safe_load((docker / "docker-compose.yml").read_text())["services"].items():
+            assert not set(service.get("secrets", [])) & set(VPN_SECRETS), name
+
+    def test_the_service(self):
+        import yaml
+
+        from istota.sandbox.vpn_route import VPN_PROXY
+
+        docker = REPO / "docker"
+        service = yaml.safe_load((docker / _VpnStack.OVERLAY).read_text())["services"]["vpn"]
+        assert VPN_PROXY == ("vpn", 8888)
+        assert re.fullmatch(r"qmcgaw/gluetun:v[0-9.]+@sha256:[0-9a-f]{64}", service["image"])
+        # An `up` that pulled would fail offline, with the whole stack.
+        assert service["pull_policy"] == "never"
+        assert "ports" not in service
+        assert service["cap_add"] == ["NET_ADMIN"]
+        # Its root reads the 0400 files of uid 10001 with DAC_OVERRIDE.
+        assert "cap_drop" not in service
+        base = yaml.safe_load((docker / "docker-compose.yml").read_text())
+        assert service["logging"] == base["services"]["daemon"]["logging"]
+        assert base["services"]["browser"]["environment"]["VPN_HOSTS"] == "${VPN_HOSTS:-}"
+
+
+class TestTheVpnReader:
+    """Root reads `[vpn]` with no istota to import, so these hold it to the loader."""
+
+    BASE = 'enabled = true\nprovider = "mullvad"\naddress = "10.64.0.2/32"\n'
+    CUSTOM = 'enabled = true\nprovider = "custom"\naddress = "10.64.0.2/32"\n'
+    KEY = "A" * 43 + "="
+
+    DOCUMENTS = {
+        "no-table": "",
+        "not-a-table": "vpn = 3\n",
+        "off": "[vpn]\nenabled = false\nprovider = 3\n",
+        "enabled-quoted": '[vpn]\nenabled = "true"\n',
+        "enabled-number": "[vpn]\nenabled = 1\n",
+        "enabled-alone": "[vpn]\nenabled = true\n",
+        "good": f'[vpn]\n{BASE}hosts = ["example.com"]\ncountries = ["Poland"]\n',
+        "hosts-normalised": f'[vpn]\n{BASE}hosts = [" WWW.Example.COM. ", "www.example.com", "a.example"]\n',
+        "hosts-malformed": (
+            f'[vpn]\n{BASE}hosts = ["https://a.example", "b.example:80", "*.example", "c.example,d.example", '
+            '"e.example\\nX=1", "", "ok.example", "10.0.0.5", "2001:db8::1"]\n'
+        ),
+        "hosts-of-other-types": f'[vpn]\n{BASE}hosts = ["a.example", 7, 1.5, true, ["b.example"], {{c = 1}}]\n',
+        "hosts-a-string": f'[vpn]\n{BASE}hosts = "a.example"\n',
+        "places": f"""[vpn]\n{BASE}countries = ["Côte d'Ivoire", " Poland ", "Poland"]\ncities = ["St. John's", "Łódź"]\n""",
+        "places-some-bad": f'[vpn]\n{BASE}countries = ["Poland", "Pol,and", "A=B", "$X", "-", "Pol\\nand"]\n',
+        "countries-all-bad": f'[vpn]\n{BASE}countries = ["P0land"]\n',
+        "countries-a-string": f'[vpn]\n{BASE}countries = "Poland"\n',
+        "countries-empty-string": f'[vpn]\n{BASE}countries = ""\n',
+        "countries-a-number": f"[vpn]\n{BASE}countries = 0\n",
+        "cities-all-bad-beside-relays": f'[vpn]\n{BASE}cities = ["1"]\nrelays = ["pl-waw-wg-101"]\n',
+        "relays": f'[vpn]\n{BASE}relays = ["pl-waw-wg-101", "PL-1", "a b"]\ncountries = ["Poland"]\n',
+        "relays-all-bad": f'[vpn]\n{BASE}relays = ["PL_1"]\n',
+        "address-bare": f'[vpn]\n{BASE.replace("/32", "")}',
+        "address-padded": f'[vpn]\n{BASE.replace("10.64.0.2/32", " 10.64.0.2/32 ")}',
+        "address-netmask": f'[vpn]\n{BASE.replace("/32", "/255.255.255.0")}',
+        "address-ipv6": f'[vpn]\n{BASE.replace("10.64.0.2/32", "2001:db8::2/128")}',
+        "address-both": f'[vpn]\n{BASE.replace("10.64.0.2/32", "10.64.0.2/32,2001:db8::2/128")}',
+        "address-a-list": '[vpn]\nenabled = true\nprovider = "mullvad"\naddress = ["10.64.0.2/32"]\n',
+        "provider-unknown": f'[vpn]\n{BASE.replace("mullvad", "Mullvad")}hosts = ["a.example"]\n',
+        "provider-padded": f'[vpn]\n{BASE.replace("mullvad", " mullvad ")}',
+        "provider-a-number": '[vpn]\nenabled = true\nprovider = 3\naddress = "10.64.0.2/32"\n',
+        "windscribe-countries": f'[vpn]\n{BASE.replace("mullvad", "windscribe")}countries = ["Poland"]\n',
+        "windscribe-cities": f'[vpn]\n{BASE.replace("mullvad", "windscribe")}cities = ["Warsaw"]\n',
+        "windscribe-relays": (
+            f'[vpn]\n{BASE.replace("mullvad", "windscribe")}countries = ["Poland"]\nrelays = ["waw.example.com"]\n'
+        ),
+        "custom": f'[vpn]\n{CUSTOM}endpoint = "192.0.2.10:51820"\npublic_key = "{KEY}"\n',
+        "custom-with-bad-exits": (
+            f'[vpn]\n{CUSTOM}endpoint = "192.0.2.10:51820"\npublic_key = "{KEY}"\ncountries = ["1"]\n'
+        ),
+        "custom-nothing": f"[vpn]\n{CUSTOM}",
+        "custom-named-endpoint": f'[vpn]\n{CUSTOM}endpoint = "vpn.example.com:51820"\npublic_key = "{KEY}"\n',
+        "custom-port-too-big": f'[vpn]\n{CUSTOM}endpoint = "192.0.2.10:65536"\npublic_key = "{KEY}"\n',
+        "custom-port-zero": f'[vpn]\n{CUSTOM}endpoint = "192.0.2.10:0"\npublic_key = "{KEY}"\n',
+        "custom-short-key": f'[vpn]\n{CUSTOM}endpoint = "192.0.2.10:51820"\npublic_key = "AAAA"\n',
+        "custom-key-not-base64": f'[vpn]\n{CUSTOM}endpoint = "192.0.2.10:51820"\npublic_key = "{"é" * 44}"\n',
+        "endpoint-with-a-named-provider": f'[vpn]\n{BASE}endpoint = "nonsense"\npublic_key = "nonsense"\n',
+    }
+
+    def _read(self, fx, document: str) -> dict[str, str] | None:
+        (fx.stack / "config" / "config.toml").write_text(document, encoding="utf-8")
+        # The C locale is a systemd unit's.
+        result = _source(fx, "vpn_settings", LC_ALL="C", LANG="C")
+        assert result.returncode == 0, result.stderr
+        return dict(line.split("=", 1) for line in result.stdout.splitlines())
+
+    def _loaded(self, fx):
+        from istota.config import load_config
+
+        return load_config(fx.stack / "config" / "config.toml", apply_db_overlays=False).vpn
+
+    @pytest.mark.parametrize("document", DOCUMENTS.values(), ids=DOCUMENTS.keys())
+    def test_the_script_and_the_loader_agree(self, fx, document):
+        read = self._read(fx, document)
+        vpn = self._loaded(fx)
+        assert (read.get("enabled") == "1") == vpn.enabled
+        if not vpn.enabled:
+            assert read == {}
+            return
+        assert read["hosts"] == ",".join(vpn.hosts) == ",".join(vpn.route().hosts)
+        assert bool(read.get("problem")) == (vpn.problem() is not None), (read, vpn.problem())
+        if vpn.problem():
+            assert set(read) == {"enabled", "hosts", "problem"}
+            return
+        assert read["provider"] == vpn.provider
+        assert read["address"] == vpn.address
+        custom = vpn.provider == "custom"
+        exits = {} if custom else {
+            "relays": vpn.relays,
+            "countries": [] if vpn.relays else vpn.countries,
+            "cities": [] if vpn.relays else vpn.cities,
+        }
+        for name in ("relays", "countries", "cities"):
+            assert read.get(name, "") == ",".join(exits.get(name, [])), name
+        endpoint = f"{read['endpoint_ip']}:{read['endpoint_port']}" if custom else ""
+        assert endpoint == (vpn.endpoint if custom else "")
+        assert read.get("public_key", "") == (vpn.public_key if custom else "")
+
+    def test_the_documents_reach_both_answers(self, fx):
+        """Two readers refusing everything would agree as well."""
+        answers = {name: self._read(fx, document) for name, document in self.DOCUMENTS.items()}
+        assert answers["good"] == {
+            "enabled": "1", "hosts": "example.com", "provider": "mullvad",
+            "address": "10.64.0.2/32", "countries": "Poland", "cities": "",
+        }
+        assert answers["custom"]["endpoint_ip"] == "192.0.2.10"
+        assert answers["countries-all-bad"]["problem"]
+        assert answers["places"]["cities"] == "St. John's,Łódź"
+
+    def test_every_provider_the_loader_knows(self, fx):
+        from istota.config import VPN_PROVIDERS
+
+        for provider in VPN_PROVIDERS:
+            read = self._read(fx, f'[vpn]\n{self.BASE.replace("mullvad", provider)}')
+            assert ("provider" in read) == (self._loaded(fx).problem() is None), provider
+            assert "provider is" not in read.get("problem", ""), provider
+
+    def test_its_pattern_is_the_configs(self):
+        from istota.config import PRIVATE_HOST_PATTERN
+
+        assert f'HOST = r"{PRIVATE_HOST_PATTERN}"' in SCRIPT.read_text()
+
+    @pytest.mark.parametrize("shape", ["link", "fifo", "not toml", "absent"])
+    def test_a_config_that_cannot_be_read_is_an_off_vpn(self, fx, tmp_path, shape):
+        """Root reads this, and uid 10001 owns the directory."""
+        path = fx.stack / "config" / "config.toml"
+        path.unlink()
+        if shape == "link":
+            target = tmp_path / "elsewhere.toml"
+            target.write_text(f"[vpn]\n{self.BASE}")
+            path.symlink_to(target)
+        elif shape == "fifo":
+            os.mkfifo(path)
+        elif shape == "not toml":
+            path.write_text("[vpn\nenabled = true\n")
+        result = _source(fx, "vpn_settings")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == ""
 
 
 class TestContainerLogsReachTheJournal:

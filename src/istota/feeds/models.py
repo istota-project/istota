@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from istota.lib.retry_after import parse_retry_after as _parse_retry_after
 from istota.lib.retry_after import retry_after_from_headers as _retry_after_from_headers
+from istota.sandbox.vpn_route import VpnRoute
 
 
 # URL-scheme prefixes that bypass the RSS poller and route to native API
@@ -245,7 +246,8 @@ class FeedsContext:
     unreliable in that case.
 
     ``private_hosts`` is what ``[private_hosts]`` grants to ``feeds``: the only
-    hosts an RSS fetch may reach on a non-public address.
+    hosts an RSS fetch may reach on a non-public address. ``vpn`` is the hosts it
+    reads through the VPN.
     """
     user_id: str
     data_dir: Path
@@ -253,6 +255,7 @@ class FeedsContext:
     tumblr_api_key: str = ""
     workspace_root: Path | None = None
     private_hosts: list[str] = field(default_factory=list)
+    vpn: VpnRoute = VpnRoute()
 
     def ensure_dirs(self) -> None:
         """Create the data dir and the SQLite parent dir."""
@@ -382,6 +385,10 @@ class FetchResult:
     # the network is up. An error raised before any request is neither.
     unreachable: bool = False
     host_answered: bool = False
+    # Set beside ``error`` for a host read through the VPN that could not be.
+    # Apart from ``unreachable``, because it says nothing about the network the
+    # other feeds use, and must not count toward stopping the run.
+    vpn_failed: bool = False
 
 
 def _as_text(value: object) -> str:

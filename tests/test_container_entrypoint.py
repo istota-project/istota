@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from istota import db, user_profiles
+from istota.setup_wizard import VPN_SECRETS
 from tests.support import parity
 
 REPO = Path(__file__).resolve().parent.parent
@@ -720,6 +721,19 @@ class TestIstotaSecrets:
 
         assert result.returncode == 0, result.stderr
         assert "VNC-SENTINEL" not in result.stdout
+        assert "ISTOTA_NEXTCLOUD_APP_PASSWORD=pw" in result.stdout.splitlines()
+
+    @pytest.mark.parametrize("name", sorted(VPN_SECRETS))
+    def test_a_vpn_key_is_never_exported(self, tmp_path, name):
+        """Only the `vpn` service mounts them; one that arrived here by mistake
+        still reaches no process's environment."""
+        (tmp_path / name).write_text("VPN-SENTINEL")
+        (tmp_path / "istota_nextcloud_app_password").write_text("pw")
+
+        result = self._run(tmp_path)
+
+        assert result.returncode == 0, result.stderr
+        assert "VPN-SENTINEL" not in result.stdout
         assert "ISTOTA_NEXTCLOUD_APP_PASSWORD=pw" in result.stdout.splitlines()
 
     def test_an_empty_file_exports_nothing(self, tmp_path):

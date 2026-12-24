@@ -37,6 +37,8 @@ The account is the bot's own, or the install's. On the stack each one with a var
 | Push signing key | `[push] signing_key_path`, a path | `ISTOTA_PUSH_SIGNING_KEY_PATH`, the path | Push notifications with private content. `istota-stack push-key create` makes it |
 | Browser API token | none | file `istota_browser_api_token`, made by `istota-stack` | Tells the browser service which user a request is for. Not in Admin > Configuration |
 | Browser console password | none | file `istota_browser_vnc_password`, made by setup or `istota-stack`. `VNC_PASSWORD` in `.env` wins | The console on port 6080 asks for it, and the one in the web app answers it itself. Not in Admin > Configuration |
+| VPN private key | none | none: file `istota_vpn_wireguard_private_key` | Connects the VPN of [`[vpn]`](configuration/core.md#vpn). Only the VPN container gets it |
+| VPN preshared key | none | none: file `istota_vpn_wireguard_preshared_key` | The same, for a provider that gives one. `airvpn` needs it |
 | Master key | none | `ISTOTA_SECRET_KEY`, kept at `/data/.secret_key` | Encrypts what users store. At least 32 characters |
 | Key for web tokens | none | `ISTOTA_WEB_TOKEN_KEY` | Encrypts users' Nextcloud tokens, with `[web] token_storage = "encrypted"`. Separate from the master key |
 

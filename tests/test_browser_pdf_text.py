@@ -26,6 +26,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.support.connect_proxy import ACCEPTED, UNAVAILABLE, ConnectProxy
 from tests.test_browser_user_scope import api, post  # noqa: F401 - the Flask fixture
 
 BROWSER = Path(__file__).resolve().parents[1] / "docker" / "browser"
@@ -78,7 +79,7 @@ def make_pdf(pages, title=None) -> bytes:
 @pytest.fixture
 def pdf_text(monkeypatch):
     monkeypatch.syspath_prepend(str(BROWSER))
-    for name in ("lib", "lib.istota_net_guard"):
+    for name in ("lib", "lib.istota_net_guard", "lib.istota_vpn_route"):
         monkeypatch.delitem(sys.modules, name, raising=False)
     spec = importlib.util.spec_from_file_location("_pdf_text", BROWSER / "pdf_text.py")
     module = importlib.util.module_from_spec(spec)
@@ -459,6 +460,159 @@ class TestTheFetch:
         assert server.seen == []
 
 
+class TestTheVpn:
+    """A listed host's PDF comes through the VPN's proxy, or not at all."""
+
+    PUBLIC = "93.184.216.34"
+    OTHER = "93.184.216.35"
+
+    @pytest.fixture
+    def vpn(self, pdf_text):
+        running = []
+
+        def start(far_port=None, **options):
+            stub = ConnectProxy(far_port, **options)
+            running.append(stub)
+            return stub, pdf_text.VpnRoute(("listed.example",), stub.address)
+
+        yield start
+        for stub in running:
+            stub.close()
+
+    @pytest.fixture
+    def direct(self, pdf_text, monkeypatch):
+        """Every connection the reader opens, by where it went."""
+        opened = []
+        real = socket.create_connection
+
+        def create_connection(address, *args, **kwargs):
+            opened.append(address)
+            return real(address, *args, **kwargs)
+
+        monkeypatch.setattr(pdf_text.socket, "create_connection", create_connection)
+        return opened
+
+    def _names(self, *addresses):
+        return {"resolve": lambda host, port: {"www.listed.example": list(addresses)}.get(host, [])}
+
+    def test_the_proxy_is_asked_for_the_checked_address(self, pdf_text, server, vpn, direct):
+        data = make_pdf(["through the tunnel"])
+        server.routes["/a.pdf"] = _send(data)
+        stub, route = vpn(server.port)
+        body, failure = pdf_text.fetch(
+            "http://www.listed.example/a.pdf", deadline=_later(), vpn=route, **self._names(self.PUBLIC),
+        )
+        assert failure is None and body == data
+        assert stub.asked == [f"{self.PUBLIC}:80"]
+        assert direct == [stub.address]
+        assert server.seen[0][1]["Host"] == "www.listed.example"
+
+    def test_a_redirect_cannot_spell_its_way_past_the_vpn(self, pdf_text, server, vpn, direct):
+        """The resolver drops the soft hyphen, so this is the listed host."""
+        spelled = "http://www.listed\xad.example/b.pdf"
+        server.routes["/a.pdf"] = _send(status=302, headers={"Location": spelled})
+        stub, route = vpn(reply=b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+        names = {"pdf.test": ["127.0.0.1"], "www.listed\xad.example": [self.PUBLIC]}
+        _body, failure = pdf_text.fetch(
+            server.url("/a.pdf"), deadline=_later(), vpn=route,
+            resolve=lambda host, port: names.get(host, []), private_hosts=("pdf.test",),
+        )
+        assert failure.reason == "pdf_vpn_unavailable"
+        assert (self.PUBLIC, 80) not in direct and stub.address in direct
+
+    def test_https_starts_tls_with_the_name_inside_the_tunnel(self, pdf_text, vpn, direct):
+        stub, route = vpn()
+        context = MagicMock()
+        context.wrap_socket.side_effect = OSError("far enough")
+        _body, failure = pdf_text.fetch(
+            "https://www.listed.example/a.pdf", deadline=_later(), vpn=route, tls_context=context,
+            **self._names(self.PUBLIC),
+        )
+        assert failure.reason == "pdf_fetch_failed"
+        assert stub.asked == [f"{self.PUBLIC}:443"]
+        assert context.wrap_socket.call_args.kwargs["server_hostname"] == "www.listed.example"
+        assert direct == [stub.address]
+
+    def test_an_unlisted_host_goes_out_directly(self, pdf_text, server, vpn):
+        server.routes["/a.pdf"] = _send(make_pdf(["x"]))
+        stub, route = vpn(server.port)
+        body, failure = pdf_text.fetch(server.url("/a.pdf"), deadline=_later(), vpn=route, **_local())
+        assert failure is None and stub.heads == []
+
+    def test_a_granted_private_address_goes_out_directly(self, pdf_text, server, vpn):
+        server.routes["/a.pdf"] = _send(make_pdf(["x"]))
+        stub, _route = vpn(server.port)
+        route = pdf_text.VpnRoute(("pdf.test",), stub.address)
+        body, failure = pdf_text.fetch(server.url("/a.pdf"), deadline=_later(), vpn=route, **_local())
+        assert failure is None and stub.heads == []
+
+    def test_each_redirect_hop_is_decided_on_its_own(self, pdf_text, server, vpn):
+        data = make_pdf(["moved"])
+        server.routes["/old.pdf"] = _send(
+            status=302, headers={"Location": "http://www.listed.example/new.pdf"})
+        server.routes["/new.pdf"] = _send(data)
+        stub, route = vpn(server.port)
+        options = _local({"www.listed.example": [self.PUBLIC]})
+        body, failure = pdf_text.fetch(server.url("/old.pdf"), deadline=_later(), vpn=route, **options)
+        assert failure is None and body == data
+        assert stub.asked == [f"{self.PUBLIC}:80"]
+
+    @pytest.mark.parametrize("reply", [
+        UNAVAILABLE, b"", b"HTTP/1.1 200 OK\r\n", b"HTTP/1.1 200 OK\r\nX: " + b"x" * 9000 + b"\r\n\r\n",
+    ], ids=["503", "closed", "cut off", "too long"])
+    def test_a_refusal_is_named_and_nothing_goes_out_directly(self, pdf_text, vpn, direct, reply):
+        stub, route = vpn(reply=reply)
+        body, failure = pdf_text.fetch(
+            "http://www.listed.example/a.pdf", deadline=_later(), vpn=route, **self._names(self.PUBLIC),
+        )
+        assert body is None and failure.reason == "pdf_vpn_unavailable"
+        assert "VPN" in failure.message
+        assert direct == [stub.address]
+
+    @pytest.mark.parametrize("name", ["127.0.0.1", "vpn.invalid"])
+    def test_a_missing_container_is_named(self, pdf_text, direct, name):
+        with socket.create_server(("127.0.0.1", 0)) as spare:
+            address = (name, spare.getsockname()[1])
+        route = pdf_text.VpnRoute(("listed.example",), address)
+        body, failure = pdf_text.fetch(
+            "http://www.listed.example/a.pdf", deadline=_later(), vpn=route, **self._names(self.PUBLIC),
+        )
+        assert failure.reason == "pdf_vpn_unavailable"
+        assert direct == [address]
+
+    def test_a_host_with_no_ipv4_address(self, pdf_text, vpn, direct):
+        _stub, route = vpn()
+        body, failure = pdf_text.fetch(
+            "http://www.listed.example/a.pdf", deadline=_later(), vpn=route,
+            **self._names("2606:4700::1111"),
+        )
+        assert failure.reason == "pdf_vpn_no_ipv4"
+        assert direct == []
+
+    def test_addresses_share_one_timeout(self, pdf_text, server, vpn, monkeypatch):
+        monkeypatch.setattr(pdf_text, "FETCH_TIMEOUT_S", 1)
+        data = make_pdf(["second"])
+        server.routes["/a.pdf"] = _send(data)
+        stub, route = vpn(server.port, replies={self.PUBLIC: None})
+        started = time.monotonic()
+        body, failure = pdf_text.fetch(
+            "http://www.listed.example/a.pdf", deadline=_later(), vpn=route,
+            **self._names("2606:4700::1111", self.PUBLIC, self.OTHER),
+        )
+        assert failure is None and body == data
+        assert stub.asked == [f"{self.PUBLIC}:80", f"{self.OTHER}:80"]
+        assert time.monotonic() - started < 3
+
+    def test_what_the_site_sent_with_the_reply_is_kept(self, pdf_text, vpn):
+        data = make_pdf(["early"])
+        answer = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(data) + data
+        _stub, route = vpn(reply=ACCEPTED + answer)
+        body, failure = pdf_text.fetch(
+            "http://www.listed.example/a.pdf", deadline=_later(), vpn=route, **self._names(self.PUBLIC),
+        )
+        assert failure is None and body == data
+
+
 # --------------------------------------------------------------------------- #
 # Detection and the read
 # --------------------------------------------------------------------------- #
@@ -529,6 +683,7 @@ def pdf_api(api, monkeypatch):  # noqa: F811
 
     def fetch(url, **kwargs):
         state["fetches"] += 1
+        state["vpn"] = kwargs["vpn"]
         body = state["body"]
         if not api.pdf_text.looks_like_pdf(body):
             return None, api.pdf_text.PdfFailure(url, "pdf_not_pdf")
@@ -561,6 +716,11 @@ class TestTheEndpoints:
         assert body["pdf"]["pages"] == 2 and body["pdf"]["pages_read"] == 2
         assert body["pdf"]["text_capped"] is False
         assert body["links"] == []
+
+    def test_the_reader_takes_the_browsers_vpn_hosts(self, pdf_api, monkeypatch):
+        monkeypatch.setenv("VPN_HOSTS", "listed.example")
+        post(pdf_api, "/browse", url=PDF_URL)
+        assert pdf_api.pdf_state["vpn"].hosts == ("listed.example",)
 
     def test_render_on_a_pdf_returns_its_text_as_the_markdown(self, pdf_api):
         response = post(pdf_api, "/render", url=PDF_URL)

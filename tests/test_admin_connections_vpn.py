@@ -1,0 +1,256 @@
+"""The VPN entry on `GET /admin/connections`.
+
+Built from loaded config, the two variables that say whether the keys are set,
+and the daemon's stored `runtime.vpn` row; the web process asks the VPN
+nothing. `status` is about the settings alone, and no key is in the answer.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+pytest.importorskip("authlib")
+pytest.importorskip("fastapi")
+
+from httpx import ASGITransport, AsyncClient, AsyncHTTPTransport, HTTPTransport
+
+from istota import db, doctor
+from istota.config import Config, SiteConfig, UserConfig, VpnConfig, WebConfig
+
+INDEX = "/istota/api/admin/connections"
+KEY = base64.b64encode(b"never-shown" + bytes(21)).decode()
+EXIT = "the VPN's exit is 192.0.2.7 in Warsaw, Poland, through the relay pl-waw-wg-101"
+
+
+@pytest.fixture
+def config(tmp_path):
+    config = Config(
+        db_path=tmp_path / "istota.db",
+        workspace_path=tmp_path / "workspace",
+        site=SiteConfig(hostname="example.com"),
+        users={"alice": UserConfig(), "bob": UserConfig()},
+        web=WebConfig(
+            enabled=True,
+            oauth2_provider="https://cloud.example.com",
+            oauth2_client_id="example-web-client",
+            oauth2_client_secret="test-secret",
+            session_secret_key="test-session-key",
+        ),
+        vpn=VpnConfig(
+            enabled=True,
+            provider="mullvad",
+            hosts=["example.org"],
+            countries=["Poland"],
+            cities=["Warsaw"],
+            address="10.64.0.2/32",
+        ),
+    )
+    config.admin_users = {"alice"}
+    db.init_db(config.db_path)
+    return config
+
+
+@pytest.fixture(autouse=True)
+def key_variables(monkeypatch):
+    monkeypatch.setenv(doctor.VPN_KEY_SET_ENV, "1")
+    monkeypatch.setenv(doctor.VPN_PRESHARED_KEY_SET_ENV, "0")
+
+
+@pytest.fixture(autouse=True)
+def no_outbound_http(monkeypatch):
+    sync = MagicMock(side_effect=AssertionError("Connections must not probe HTTP"))
+    async_ = AsyncMock(side_effect=AssertionError("Connections must not probe HTTP"))
+    monkeypatch.setattr(HTTPTransport, "handle_request", sync)
+    monkeypatch.setattr(AsyncHTTPTransport, "handle_async_request", async_)
+    yield
+    sync.assert_not_called()
+    async_.assert_not_called()
+
+
+@pytest.fixture
+def index(config, monkeypatch):
+    import istota.webui.app as mod
+
+    monkeypatch.setattr(mod, "_config", config)
+    monkeypatch.setattr(mod.app.state, "istota_config", config, raising=False)
+    oauth = MagicMock()
+    monkeypatch.setattr(mod, "_oauth", oauth)
+
+    async def get(username="alice"):
+        async with AsyncClient(transport=ASGITransport(app=mod.app),
+                               base_url="https://example.com") as client:
+            if username is not None:
+                oauth.nextcloud.authorize_access_token = AsyncMock(
+                    return_value={"user_id": username},
+                )
+                login = await client.get("/istota/callback", follow_redirects=False)
+                assert login.status_code == 302
+            return await client.get(INDEX)
+
+    return get
+
+
+def _record(config, checks, *, at=None):
+    stamp = at or datetime.now(timezone.utc)
+    value = json.dumps({
+        "at": stamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "request_id": None,
+        "checks": checks,
+    })
+    with db.get_db(config.db_path) as conn:
+        db.shared_kv_set(conn, doctor.REPORT_NAMESPACE, "report", value, "daemon")
+
+
+def _row(status="ok", detail=EXIT, remedy=""):
+    return {"name": "runtime.vpn", "status": status, "detail": detail, "remedy": remedy,
+            "scope": doctor.DEPLOYMENT}
+
+
+def vpn_entry(response) -> dict:
+    assert response.status_code == 200, response.text
+    return next(e for e in response.json()["connections"] if e["id"] == "vpn")
+
+
+async def test_the_configured_facts_and_the_exact_shape(index):
+    entry = vpn_entry(await index())
+    assert entry == {
+        "id": "vpn",
+        "label": "VPN",
+        "enabled": True,
+        "status": "configured",
+        "provider": "mullvad",
+        "hosts": ["example.org"],
+        "countries": ["Poland"],
+        "cities": ["Warsaw"],
+        "relays": [],
+        "endpoint": "",
+        "problem": None,
+        "missing_keys": [],
+        "key_set": True,
+        "preshared_key_set": False,
+        "check": None,
+    }
+
+
+async def test_off_is_disabled_and_keeps_the_settings(config, index):
+    config.vpn.enabled = False
+    entry = vpn_entry(await index())
+    assert (entry["enabled"], entry["status"]) == (False, "disabled")
+    assert entry["provider"] == "mullvad"
+    assert entry["missing_keys"] == []
+
+
+async def test_a_problem_is_incomplete(config, index):
+    config.vpn.address = ""
+    entry = vpn_entry(await index())
+    assert entry["status"] == "incomplete"
+    assert entry["problem"] == config.vpn.problem()
+
+
+@pytest.mark.parametrize("provider,key,preshared,status,missing", [
+    ("mullvad", "0", "0", "incomplete", ["private"]),
+    ("mullvad", "1", "0", "configured", []),
+    ("airvpn", "1", "0", "incomplete", ["preshared"]),
+    ("airvpn", "0", "0", "incomplete", ["private", "preshared"]),
+    ("airvpn", "1", "1", "configured", []),
+])
+async def test_a_needed_key_that_is_not_set_is_incomplete(
+    config, index, monkeypatch, provider, key, preshared, status, missing,
+):
+    config.vpn.provider = provider
+    monkeypatch.setenv(doctor.VPN_KEY_SET_ENV, key)
+    monkeypatch.setenv(doctor.VPN_PRESHARED_KEY_SET_ENV, preshared)
+    entry = vpn_entry(await index())
+    assert (entry["status"], entry["missing_keys"]) == (status, missing)
+
+
+async def test_an_unset_variable_is_unknown_and_not_missing(index, monkeypatch):
+    monkeypatch.delenv(doctor.VPN_KEY_SET_ENV)
+    monkeypatch.setenv(doctor.VPN_PRESHARED_KEY_SET_ENV, "")
+    entry = vpn_entry(await index())
+    assert (entry["key_set"], entry["preshared_key_set"]) == (None, None)
+    assert entry["missing_keys"] == []
+
+
+async def test_the_server_is_named_for_custom_only(config, index):
+    config.vpn.endpoint = "192.0.2.10:51820"
+    assert vpn_entry(await index())["endpoint"] == ""
+    config.vpn.provider = "custom"
+    config.vpn.public_key = KEY
+    response = await index()
+    entry = vpn_entry(response)
+    assert (entry["status"], entry["endpoint"]) == ("configured", "192.0.2.10:51820")
+    assert KEY not in response.text
+
+
+async def test_a_key_pasted_as_the_public_key_is_not_shown(config, index):
+    config.vpn.provider = "custom"
+    config.vpn.endpoint = "192.0.2.10:51820"
+    config.vpn.public_key = f"PrivateKey = {KEY}"
+    response = await index()
+    assert vpn_entry(response)["status"] == "incomplete"
+    assert KEY not in response.text
+
+
+async def test_the_last_check_is_attached_and_redacted(config, index):
+    at = datetime.now(timezone.utc).replace(microsecond=0)
+    _record(config, [
+        {"name": "runtime.egress_hold", "status": "ok", "detail": "x", "remedy": "",
+         "scope": doctor.DEPLOYMENT},
+        _row("warn", f"{EXIT}; saw {config.web.session_secret_key}", "Rotate."),
+    ], at=at)
+    assert vpn_entry(await index())["check"] == {
+        "status": "warn",
+        "detail": f"{EXIT}; saw [redacted]",
+        "remedy": "Rotate.",
+        "at": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "stale": False,
+    }
+
+
+async def test_a_failed_check_leaves_the_settings_configured(config, index):
+    _record(config, [_row("fail", "the VPN is not running or does not answer")])
+    entry = vpn_entry(await index())
+    assert (entry["status"], entry["check"]["status"]) == ("configured", "fail")
+
+
+async def test_a_report_without_the_row_is_never_checked(config, index):
+    """The boot run leaves `runtime.vpn` out."""
+    _record(config, [])
+    assert vpn_entry(await index())["check"] is None
+
+
+async def test_an_old_report_is_stale(config, index):
+    import istota.webui.app as mod
+
+    bound = (config.scheduler.doctor_check_interval * mod._DOCTOR_STALE_INTERVALS
+             + mod._DOCTOR_STALE_SLACK_SECONDS)
+    _record(config, [_row()], at=datetime.now(timezone.utc) - timedelta(seconds=bound + 120))
+    assert vpn_entry(await index())["check"]["stale"] is True
+
+
+async def test_a_report_that_cannot_be_read_keeps_the_card(index, monkeypatch, caplog):
+    monkeypatch.setattr(doctor, "read_reports", MagicMock(side_effect=OSError("disk")))
+    entry = vpn_entry(await index())
+    assert (entry["status"], entry["check"]) == ("configured", None)
+    assert "vpn_connection_report_unread err=OSError" in caplog.text
+
+
+@pytest.mark.parametrize("username,status", [("bob", 403), (None, 401)])
+async def test_only_an_admin_reads_it(index, username, status):
+    response = await index(username)
+    assert response.status_code == status
+    assert "mullvad" not in response.text
+
+
+async def test_a_key_pasted_as_the_server_is_not_sent(index, config):
+    key = base64.b64encode(b"k" * 32).decode()
+    config.vpn = VpnConfig(enabled=True, provider="custom", address="10.64.0.2/32", endpoint=key)
+    response = await index()
+    assert vpn_entry(response)["status"] == "incomplete"
+    assert key not in response.text
