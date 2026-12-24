@@ -2640,6 +2640,21 @@ class TestVpnConfig:
         assert vpn.address == address
         assert "address" in vpn.problem()
 
+    @pytest.mark.parametrize("name", [
+        "provider", "address", "endpoint", "hosts", "countries", "cities", "relays",
+    ])
+    def test_a_key_in_the_wrong_field_is_repeated_nowhere(self, tmp_path, caplog, name):
+        import json
+
+        body = {"provider": "custom" if name == "endpoint" else "mullvad", "address": "10.64.0.2/32"}
+        key = "k" * 43 + "="
+        body[name] = [key] if name in ("hosts", "countries", "cities", "relays") else key
+        vpn, problems = self._load(
+            tmp_path, "enabled = true\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in body.items()),
+        )
+        assert problems
+        assert key not in f"{problems} {vpn.problem()} {caplog.text}"
+
     def test_an_ipv6_address_is_dropped(self, tmp_path):
         vpn, problems = self._load(tmp_path, self.NAMED.replace("10.64.0.2/32", "2001:db8::2/128"))
         assert vpn.address == "" and "address" in vpn.problem()

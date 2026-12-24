@@ -24,7 +24,6 @@ import itertools
 import json
 import logging
 import os
-import re
 import secrets
 import shutil
 import stat
@@ -1662,9 +1661,6 @@ class PayloadError(SetupError):
 
 _BRAIN_KINDS = ("claude_code", "native")
 
-#: A WireGuard key, 32 bytes of base64, wherever it was pasted.
-_WIREGUARD_KEY = re.compile(r"[A-Za-z0-9+/]{43}=")
-
 
 def _vpn_errors(a: ContainerAnswers) -> list[FieldError]:
     """Why the VPN could not start with these answers; nothing while it is off.
@@ -1675,7 +1671,7 @@ def _vpn_errors(a: ContainerAnswers) -> list[FieldError]:
     """
     if not a.vpn_enabled:
         return []
-    from .config import config_from_document  # noqa: PLC0415 - keep the import graph lean
+    from .config import config_from_document, without_wireguard_keys  # noqa: PLC0415 - keep the import graph lean
     from .config_mapper import collect_problems  # noqa: PLC0415
     from .doctor import vpn_needed_keys  # noqa: PLC0415
 
@@ -1689,7 +1685,7 @@ def _vpn_errors(a: ContainerAnswers) -> list[FieldError]:
     if found:
         messages.setdefault(*found)
     errors = [
-        FieldError(f"vpn_{key}", _WIREGUARD_KEY.sub("(a key)", messages[key]))
+        FieldError(f"vpn_{key}", without_wireguard_keys(messages[key]))
         for key in VPN_SETTINGS if key in messages
     ]
     for _variable, secret_name in vpn_needed_keys(vpn):
@@ -2301,9 +2297,13 @@ def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noq
                 ask("countries", "Country it leaves from, by its English name, or any", blank="any")
     if interactive:
         out("  The keys are not shown while you type or paste them.")
+    stored = a.vpn_private_key
     a.vpn_private_key = secret(
-        "istota_vpn_wireguard_private_key", "The key on its PrivateKey line", a.vpn_private_key,
+        "istota_vpn_wireguard_private_key", "The key on its PrivateKey line", stored,
     )
+    if stored and a.vpn_private_key != stored:
+        # It came with the other key, and a stale one stops the tunnel.
+        a.vpn_preshared_key = ""
     a.vpn_preshared_key = secret(
         "istota_vpn_wireguard_preshared_key", "The key on its PresharedKey line, if it has one",
         a.vpn_preshared_key,

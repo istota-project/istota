@@ -8408,6 +8408,7 @@ def _vpn_connection_payload(config: Config) -> dict:
     whether each is set, null where the stack did not say.
     """
     from istota import doctor
+    from istota.config import without_wireguard_keys
     from istota.webui.admin_config_view import _vpn_secret
 
     def key_set(variable: str) -> bool | None:
@@ -8434,12 +8435,12 @@ def _vpn_connection_payload(config: Config) -> dict:
         "label": "VPN",
         "enabled": bool(vpn.enabled),
         "status": status,
-        "provider": vpn.provider,
+        "provider": without_wireguard_keys(vpn.provider),
         "hosts": list(vpn.hosts),
         "countries": list(vpn.countries),
         "cities": list(vpn.cities),
         "relays": list(vpn.relays),
-        "endpoint": vpn.endpoint if vpn.provider == "custom" else "",
+        "endpoint": without_wireguard_keys(vpn.endpoint) if vpn.provider == "custom" else "",
         "problem": problem,
         "missing_keys": missing,
         "key_set": keys["private"][1],

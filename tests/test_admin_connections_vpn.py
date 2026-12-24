@@ -246,3 +246,11 @@ async def test_only_an_admin_reads_it(index, username, status):
     response = await index(username)
     assert response.status_code == status
     assert "mullvad" not in response.text
+
+
+async def test_a_key_pasted_as_the_server_is_not_sent(index, config):
+    key = base64.b64encode(b"k" * 32).decode()
+    config.vpn = VpnConfig(enabled=True, provider="custom", address="10.64.0.2/32", endpoint=key)
+    response = await index()
+    assert vpn_entry(response)["status"] == "incomplete"
+    assert key not in response.text

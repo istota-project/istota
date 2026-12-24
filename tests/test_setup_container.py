@@ -2011,6 +2011,15 @@ class TestTheVpn:
         assert self._key(tmp_path, "preshared") == _VPN_PSK
         assert not any("Country" in p or "City" in p for p in prompts)
 
+    def test_a_new_private_key_does_not_keep_the_old_preshared_one(self, tmp_path, monkeypatch):
+        self._stack(tmp_path, **_MULLVAD, vpn_preshared_key=_VPN_PSK)
+        self._rerun(tmp_path)
+        assert self._key(tmp_path, "preshared") == _VPN_PSK
+        monkeypatch.setenv("ISTOTA_VPN_WIREGUARD_PRIVATE_KEY", _VPN_PEER)
+        self._rerun(tmp_path)
+        assert self._key(tmp_path) == _VPN_PEER
+        assert self._key(tmp_path, "preshared") == ""
+
     def test_windscribe_is_asked_for_a_city(self, tmp_path):
         prompts, _said = self._asked(
             tmp_path,

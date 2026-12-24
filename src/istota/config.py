@@ -377,6 +377,10 @@ class VpnConfig:
 
     def problem_and_key(self) -> tuple[str, str] | None:
         """``problem``'s answer after the ``[vpn]`` key it is about."""
+        found = self._problem()
+        return (found[0], without_wireguard_keys(found[1])) if found else None
+
+    def _problem(self) -> tuple[str, str] | None:
         if not self.enabled:
             return None
         if not self.provider:
@@ -6752,6 +6756,16 @@ def _is_ipv4_endpoint(value: str) -> bool:
     return bool(re.fullmatch(r"[0-9]{1,5}", port)) and 0 < int(port) <= 65535
 
 
+#: A WireGuard key, 32 bytes of base64, wherever it was pasted.
+_WIREGUARD_KEY = re.compile(r"[A-Za-z0-9+/]{43}=")
+
+
+def without_wireguard_keys(text: str) -> str:
+    """``text`` with every key cut out, for a message that repeats a setting: a
+    private key pasted into the wrong field must not reach a log or a page."""
+    return _WIREGUARD_KEY.sub("(a key)", text)
+
+
 def _is_wireguard_key(value: str) -> bool:
     try:
         return len(base64.b64decode(value, validate=True)) == 32
@@ -6807,7 +6821,7 @@ def _settle_vpn(config: Config, data: dict) -> None:
             report_problem(
                 "discarded", ("vpn", name),
                 "[vpn] %s: ignoring %s; an entry is %s",
-                name, ", ".join(repr(entry) for entry in dropped), accepted,
+                name, without_wireguard_keys(", ".join(repr(entry) for entry in dropped)), accepted,
             )
     vpn.emptied_exits = tuple(
         name for name in VPN_EXIT_KEYS
