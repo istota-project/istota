@@ -47,11 +47,24 @@ set $upstream_webhooks  web:${WEB_PORT};
 # reverse proxy in front of it terminated TLS. Nothing the app decides about
 # security reads it.
 
+# Compression, which only the locations with `gzip on` do: /istota/ and
+# /istota/api/chat/. One that carries a credential in its URL or body leaves it
+# off, since the length of a compressed body can give away what is in it. Only
+# JSON, beside the text/html nginx always adds; text/event-stream must never be
+# listed, or a stream's events would wait for the compressor.
+# tests/test_nginx_compression.py holds all of it.
+gzip_types application/json;
+gzip_min_length 1024;
+gzip_comp_level 5;
+gzip_proxied any;
+gzip_vary on;
+
 # Task event SSE stream: must stream, not buffer. Longest-prefix match wins
 # over /istota/. The web app also sets `X-Accel-Buffering: no`; this turns
 # buffering off explicitly and lifts the read timeout so a long idle gap
 # between events doesn't drop the stream.
 location /istota/api/chat/ {
+    gzip on;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
     proxy_set_header Connection "";
@@ -239,6 +252,7 @@ location = /istota/api/admin/browsers/console {
 # carries no path component and the URI is kept. `absolute_redirect off` for the
 # reason given at /standalone-signaling/: `/istota` is what people type.
 location /istota/ {
+    gzip on;
     absolute_redirect off;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
