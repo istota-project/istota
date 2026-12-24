@@ -15,7 +15,9 @@ cannot.
 
 import pytest
 
+from istota.agent.coercion import prepare_tool_arguments
 from istota.session.tools import ToolEnv, build_default_tools, build_remote_tools
+from istota.session.tools import bash as bash_mod
 from istota.session.tools import files as files_mod
 
 
@@ -72,12 +74,37 @@ def test_the_argument_coercion_hook_matches(real, proxy, name):
     assert proxy[name].prepare_arguments is real[name].prepare_arguments
 
 
-def test_only_edit_has_a_coercion_hook(proxy):
+def test_edit_and_bash_have_a_coercion_hook(proxy):
     """States which tools the assertion above is non-trivial for, so adding a
     hook to a second tool and not to its proxy fails here rather than passing
     as `None is None`."""
-    assert [n for n, t in proxy.items() if t.prepare_arguments is not None] == ["Edit"]
+    assert [n for n, t in proxy.items() if t.prepare_arguments is not None] == ["Edit", "Bash"]
     assert proxy["Edit"].prepare_arguments is files_mod.prepare_edit_arguments
+    assert proxy["Bash"].prepare_arguments is bash_mod.prepare_bash_arguments
+
+
+def test_bash_advertises_description_as_required_on_both_brains(proxy):
+    from istota.llm.openai_compat import OpenAICompatibleProvider
+    from istota.session.tools.dispatch import ToolDispatcher
+
+    native = OpenAICompatibleProvider._tool_to_wire(proxy["Bash"].schema)["function"]["parameters"]
+    (mcp,) = ToolDispatcher(proxy, offered=["Bash"], text_cap=None).mcp_tool_list()
+    assert native["required"] == ["command", "description"]
+    assert mcp["input_schema"]["required"] == ["command", "description"]
+
+
+@pytest.mark.parametrize("args", [{}, {"description": None}])
+def test_a_bash_call_without_a_description_passes_preparation(real, args):
+    """Advertised as required, not enforced: a missing label must not cost the
+    call. The generic coercion still runs, and `command` is still enforced."""
+    prepared, error = prepare_tool_arguments(
+        real["Bash"], {"command": "ls", "timeout": "5000", **args})
+    assert error is None
+    assert prepared == {"command": "ls", "timeout": 5000, "description": ""}
+
+    prepared, error = prepare_tool_arguments(real["Bash"], dict(args))
+    assert prepared is None
+    assert error == "Missing required argument(s): command"
 
 
 def test_edits_coercion_runs_against_the_module_level_schema(tmp_path):

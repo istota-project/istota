@@ -167,13 +167,9 @@ def _describe_tool_use(name: str, input_data: dict) -> str:
     if _private_relay_tool(name, input_data):
         return PRIVATE_RELAY_TOOL_DESCRIPTION
     if name == "Bash":
-        desc = input_data.get("description")
-        if desc:
-            return f"{emoji} {desc}"
-        cmd = string_argument(input_data, "command")
-        if len(cmd) > 80:
-            cmd = cmd[:77] + "..."
-        return f"{emoji} {cmd}" if cmd else f"{emoji} Running command"
+        desc = string_argument(input_data, "description").strip()
+        # Never the command itself: a fragment of a script reads as a fault.
+        return f"{emoji} {desc or 'Running a command'}"
 
     if name == "Read":
         path = string_argument(input_data, "file_path")

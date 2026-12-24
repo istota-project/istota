@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from istota.agent.events import _tool_invocation
 from istota.brain._events import (
     ContextManagementEvent,
@@ -49,16 +51,19 @@ class TestDescribeToolUse:
         assert _describe_tool_use("Bash", {"command": "ls -la", "description": "List files"}) == "⚙️ List files"
 
     def test_bash_without_description_short_command(self):
-        assert _describe_tool_use("Bash", {"command": "echo hello"}) == "⚙️ echo hello"
+        assert _describe_tool_use("Bash", {"command": "echo hello"}) == "⚙️ Running a command"
 
     def test_bash_without_description_long_command(self):
-        long_cmd = "x" * 100
-        result = _describe_tool_use("Bash", {"command": long_cmd})
-        assert result.startswith("⚙️ ")
-        assert result.endswith("...")
+        script = "cd /srv/app\npython3 -I - <<'P'\n" + "x" * 100 + "\nP"
+        assert _describe_tool_use("Bash", {"command": script}) == "⚙️ Running a command"
+
+    @pytest.mark.parametrize("description", ["", "  \n", None])
+    def test_bash_with_a_blank_description(self, description):
+        args = {"command": "echo hello", "description": description}
+        assert _describe_tool_use("Bash", args) == "⚙️ Running a command"
 
     def test_bash_empty_input(self):
-        assert _describe_tool_use("Bash", {}) == "⚙️ Running command"
+        assert _describe_tool_use("Bash", {}) == "⚙️ Running a command"
 
     def test_read(self):
         assert _describe_tool_use("Read", {"file_path": "/srv/mount/nextcloud/content/alice/TODO.txt"}) == "📄 Reading TODO.txt"

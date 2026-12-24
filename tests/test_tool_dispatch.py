@@ -15,7 +15,7 @@ import pytest
 
 from istota.agent.tools import AgentTool, ToolResult
 from istota.llm.types import ImageContent, TextContent, ToolParameter, ToolSchema
-from istota.session.tools import build_remote_tools
+from istota.session.tools import ToolEnv, build_default_tools, build_remote_tools
 from istota.session.tools import dispatch as dispatch_mod
 from istota.session.tools.dispatch import HARNESS_TEXT_CAP_CHARS, ToolDispatcher
 from tests.support.drift import source_of
@@ -306,6 +306,15 @@ class TestTheMcpToolList:
         tools = {t.schema.name: t for t in build_remote_tools(None)}
         d = ToolDispatcher(tools, offered=["Read", "Grep"], text_cap=None)
         assert [e["name"] for e in d.mcp_tool_list()] == ["Read", "Grep"]
+
+    async def test_bash_runs_without_the_description_it_lists_as_required(self, tmp_path):
+        tools = {t.schema.name: t for t in build_default_tools(ToolEnv(cwd=tmp_path))}
+        d = ToolDispatcher(tools, offered=["Bash"], text_cap=None)
+        (bash,) = d.mcp_tool_list()
+        assert "description" in bash["input_schema"]["required"]
+        result = await d.call("c1", "Bash", {"command": "echo ran"}, None, asyncio.Event())
+        assert result.is_error is False
+        assert "ran" in _text(result)
 
     def test_bash_is_listed_without_exclude_from_context(self):
         tools = {t.schema.name: t for t in build_remote_tools(None)}
