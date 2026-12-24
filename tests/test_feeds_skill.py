@@ -307,6 +307,27 @@ class TestThePollIsGuarded:
         assert out["new_entries"] == 1
         assert feed_server.received == ["/feed.xml"]
 
+    def test_the_poll_reads_a_vpn_host_through_the_proxy(self, istota_config, feed_server, monkeypatch):
+        """From `[vpn]` through the loader and the CLI to the socket."""
+        from istota.sandbox import net_guard, vpn_route
+        from istota.skills.feeds import _run
+        from tests.support.connect_proxy import ConnectProxy
+
+        stub = ConnectProxy(feed_server.port)
+        istota_config.vpn.enabled = True
+        istota_config.vpn.hosts = ["listed.example"]
+        monkeypatch.setattr(
+            type(istota_config.vpn), "route",
+            lambda self: vpn_route.VpnRoute(tuple(self.hosts), stub.address))
+        monkeypatch.setattr(net_guard, "resolve_host", lambda host, port: ["93.184.216.34"])
+        try:
+            assert _run(["add", "--url", "http://www.listed.example/feed.xml"])["status"] == "ok"
+            out = _run(["poll"])
+        finally:
+            stub.close()
+        assert out["new_entries"] == 1
+        assert stub.asked == ["93.184.216.34:80"]
+
 
 def test_entries_pages_by_value_and_id_as_the_body_documents(monkeypatch):
     """ISSUE-1194's body sweep: `--after-value` / `--after-id` were documented

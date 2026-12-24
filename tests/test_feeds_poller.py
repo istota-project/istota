@@ -1959,3 +1959,66 @@ class TestUnreachableHosts:
         assert [feed.url for feed, _, _ in outcomes] == urls[:2]
         assert all(r.error for _, r, _ in outcomes)
         assert self._untouched_and_due(path, urls[2])
+
+
+class TestTheVpnIsDown:
+    """A dead tunnel fails the feeds of its own hosts and stops nothing else."""
+
+    NOW = TestUnreachableHosts.NOW
+    _db = TestUnreachableHosts._db
+
+    def _poll(self, path, *, listed, fail="vpn_unavailable"):
+        from istota.sandbox import guarded_http
+
+        fetched: list[str] = []
+
+        def http_get(url, *, headers):
+            fetched.append(url)
+            if url in listed:
+                raise guarded_http.GuardRefused(fail)
+            return _StubResponse(content=SAMPLE_RSS)
+
+        with feeds_db.connect(path) as conn:
+            outcomes = poll_due_feeds(conn, http_get=http_get, now=self.NOW, sleep=lambda s: None)
+        return fetched, outcomes
+
+    @pytest.mark.parametrize("fail, says", [
+        ("vpn_unavailable", "Could not read the feed through the VPN."),
+        ("vpn_no_ipv4", "The feed's host has no IPv4 address, and the VPN carries IPv4 only."),
+    ])
+    def test_more_listed_hosts_than_the_stop_limit_do_not_stop_the_direct_feeds(
+        self, tmp_path, fail, says,
+    ):
+        listed = [f"https://h{i}.listed.example/feed.xml" for i in range(4)]
+        direct = [f"https://d{i}.example.org/feed.xml" for i in range(2)]
+        path = self._db(tmp_path, listed + direct)
+        fetched, outcomes = self._poll(path, listed=listed, fail=fail)
+        assert fetched == listed + direct
+        assert [r.error for _, r, _ in outcomes] == [says] * 4 + [None] * 2
+
+    def test_a_hosts_other_feeds_wait_and_move_back(self, tmp_path):
+        listed = [f"https://www.listed.example/{i}.xml" for i in range(3)]
+        direct = "https://d.example.org/feed.xml"
+        path = self._db(tmp_path, [*listed, direct])
+        fetched, _ = self._poll(path, listed=listed)
+        assert fetched == [listed[0], direct]
+        with feeds_db.connect(path) as conn:
+            due = {f.url for f in feeds_db.feeds_due_for_poll(conn, now=self.NOW)}
+            sibling = feeds_db.get_feed_by_url(conn, listed[1])
+        assert sibling.error_count == 0 and listed[1] not in due
+
+    def test_a_dead_network_still_stops_the_run(self, tmp_path):
+        """The failure of a listed host is no answer either."""
+        from istota.sandbox import guarded_http
+
+        urls = ["https://www.listed.example/f.xml"] + [f"https://d{i}.example.org/f.xml" for i in range(4)]
+        path = self._db(tmp_path, urls)
+        fetched = []
+
+        def http_get(url, *, headers):
+            fetched.append(url)
+            raise guarded_http.GuardRefused("vpn_unavailable" if "listed" in url else "timeout")
+
+        with feeds_db.connect(path) as conn:
+            poll_due_feeds(conn, http_get=http_get, now=self.NOW, sleep=lambda s: None)
+        assert fetched == urls[:3]
