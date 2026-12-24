@@ -63,8 +63,17 @@ The questions, in order. Each has a flag, so that `--yes` can run without a term
 | Money, Health, Feeds, Briefings | `--no-money`, `--no-health`, `--no-feeds`, `--no-briefings` | first run |
 | The developer skill, and GitLab and GitHub tokens | `--developer` | always |
 | The browser container, the Talk signaling server (with Talk), the WhatsApp sidecar | `--profile` | always |
+| Send some websites through a [VPN](configuration/core.md#vpn). No, unless it is on already | `--vpn-provider` turns it on, `--no-vpn` off | always |
+| Provider, or `custom` for another WireGuard server; the IPv4 address in its WireGuard file | `--vpn-provider`, `--vpn-address` | with the VPN |
+| The server's address and port, and its public key | `--vpn-endpoint`, `--vpn-public-key` | `custom` |
+| Websites to read through it | `--vpn-host` | with the VPN |
+| Country it leaves from. With `windscribe`, the city | `--vpn-country`, `--vpn-city` | with a named provider |
+| Exact servers, instead of a country | `--vpn-relay` | no |
+| The WireGuard private key, and the preshared key if there is one | none | with the VPN |
 
 Credentials have no flag. With `--yes` they are read from the environment under the names the daemon uses, such as `ISTOTA_NEXTCLOUD_APP_PASSWORD`. A `--yes` run leaves the browser container off unless `--profile browser` is given; the interactive question defaults to yes.
+
+`--vpn-host`, `--vpn-country`, `--vpn-city` and `--vpn-relay` can be given more than once. A new country replaces the city and the servers chosen before it, and `--vpn-country any` removes the limit. The VPN's keys come from `ISTOTA_VPN_WIREGUARD_PRIVATE_KEY` and `ISTOTA_VPN_WIREGUARD_PRESHARED_KEY`. A `--yes` run refuses a VPN that could not start. In the interactive setup, a VPN without its key is left off and its other settings are saved.
 
 `istota setup --help` lists the remaining flags.
 
@@ -123,7 +132,8 @@ Without `--force`, both refuse when a `config.toml` exists.
 
 | | |
 |---|---|
-| Credentials | One that is not retyped is kept, unless the server it belongs to changes: a new Nextcloud address drops the app password, a new IMAP server the email password, and a new CalDAV address the calendar password. |
+| Credentials | One that is not retyped is kept, unless the server it belongs to changes: a new Nextcloud address drops the app password, a new IMAP server the email password, and a new CalDAV address the calendar password. Another VPN provider drops the VPN's keys, address and servers. |
+| The VPN | Its settings and keys are kept, on or off. |
 | Signing in with Nextcloud | A new Nextcloud address turns it off. The terminal setup can turn it on again. |
 | Not changed | The user, their name, email, time zone and features. The browser shows them and has no password screen. |
 | Set back to the default | Every setting in `config.toml` that no question covers. A browser run keeps the ones listed under [In the browser](#in-the-browser) that it does not ask about. |

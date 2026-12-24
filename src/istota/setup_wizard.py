@@ -24,6 +24,7 @@ import itertools
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import stat
@@ -659,6 +660,20 @@ class ContainerAnswers:
     gitlab_token: str = ""
     github_token: str = ""
     profiles: tuple[str, ...] = ()
+    # The VPN for web reads: `[vpn]`'s settings (`VPN_SETTINGS`) and its two
+    # keys, all kept while it is off.
+    vpn_enabled: bool = False
+    vpn_provider: str = ""
+    vpn_hosts: tuple[str, ...] = ()
+    vpn_countries: tuple[str, ...] = ()
+    vpn_cities: tuple[str, ...] = ()
+    vpn_relays: tuple[str, ...] = ()
+    vpn_address: str = ""
+    #: "custom" only: the server as IPv4:port, and its public key.
+    vpn_endpoint: str = ""
+    vpn_public_key: str = ""
+    vpn_private_key: str = ""
+    vpn_preshared_key: str = ""
     # Generated, and carried forward on a re-run.
     session_secret: str = ""
     browser_api_token: str = ""
@@ -721,6 +736,47 @@ class ContainerAnswers:
         if self.location_enabled:
             chosen.add("location")
         return [name for name in CONTAINER_PROFILES if name in chosen]
+
+
+#: `[vpn]`'s settings beside `enabled`, in the order they are written. Each is
+#: the answers field of that name with `vpn_` before it.
+VPN_SETTINGS = (
+    "provider", "hosts", "countries", "cities", "relays", "address", "endpoint", "public_key",
+)
+#: The answers field that holds each key, by its secret file.
+VPN_KEY_FIELDS = {
+    "istota_vpn_wireguard_private_key": "vpn_private_key",
+    "istota_vpn_wireguard_preshared_key": "vpn_preshared_key",
+}
+
+
+def vpn_table(a: ContainerAnswers) -> dict:
+    """`[vpn]` for these answers, empty when nothing about a VPN was answered."""
+    table: dict = {}
+    for name in VPN_SETTINGS:
+        value = getattr(a, f"vpn_{name}")
+        if value:
+            table[name] = value if isinstance(value, str) else list(value)
+    if not (a.vpn_enabled or table):
+        return {}
+    return {"enabled": a.vpn_enabled, **table}
+
+
+def set_vpn_provider(a: ContainerAnswers, provider: str) -> None:
+    """Name the VPN's provider, forgetting what belonged to another one: its
+    keys, address and servers, and an exit setting the new one has no use for."""
+    provider = provider.strip()
+    if provider == a.vpn_provider:
+        return
+    if a.vpn_provider:
+        a.vpn_address = a.vpn_endpoint = a.vpn_public_key = ""
+        a.vpn_private_key = a.vpn_preshared_key = ""
+        a.vpn_relays = ()
+    if provider == "custom":
+        a.vpn_countries = a.vpn_cities = a.vpn_relays = ()
+    elif provider == "windscribe":
+        a.vpn_countries = ()
+    a.vpn_provider = provider
 
 
 def native_provider_choice(a: ContainerAnswers) -> tuple[str, str, str]:
@@ -850,9 +906,8 @@ def container_secret_values(a: ContainerAnswers) -> dict[str, str]:
         "istota_anthropic_listing_key": a.anthropic_listing_key,
         "istota_browser_api_token": a.browser_api_token,
         "istota_browser_vnc_password": a.browser_vnc_password,
-        # Asked by no question; a re-run keeps a non-empty file.
-        "istota_vpn_wireguard_private_key": "",
-        "istota_vpn_wireguard_preshared_key": "",
+        "istota_vpn_wireguard_private_key": a.vpn_private_key,
+        "istota_vpn_wireguard_preshared_key": a.vpn_preshared_key,
     }
     assert tuple(values) == SECRET_NAMES
     return values
@@ -1001,6 +1056,9 @@ def container_config_document(a: ContainerAnswers, *, inline_credentials: bool) 
         doc["browser"] = {"enabled": True, "api_url": CONTAINER_BROWSER_API_URL}
     if "whatsapp-baileys" in a.compose_profiles:
         doc["whatsapp"] = {"enabled": True, "provider": "baileys"}
+    vpn = vpn_table(a)
+    if vpn:
+        doc["vpn"] = vpn
 
     if a.developer_enabled:
         developer = {
@@ -1445,6 +1503,27 @@ def prior_answers(data_dir: Path, vm_dir: Path | None) -> ContainerAnswers | Non
                 setattr(a, key, value)
         a.imap_password = credential("istota_email_imap_password", email, "imap_password")
 
+    vpn = table("vpn")
+    for name in ("enabled", *VPN_SETTINGS):
+        if name not in vpn:
+            continue
+        value, blank = vpn[name], getattr(a, f"vpn_{name}")
+        if isinstance(blank, tuple):
+            readable = isinstance(value, list) and all(isinstance(entry, str) for entry in value)
+            wants = "a list of strings"
+        else:
+            readable = isinstance(value, type(blank))
+            wants = "true or false, without quotes" if isinstance(blank, bool) else "a string"
+        if not readable:
+            raise SetupError(
+                f"[vpn] {name} in {config_path.name} is not {wants}, so setup cannot keep it. "
+                f"Correct it on the admin Configuration page or in config.toml first, "
+                f"then re-run setup."
+            )
+        setattr(a, f"vpn_{name}", tuple(value) if isinstance(blank, tuple) else value)
+    for secret_name, field_name in VPN_KEY_FIELDS.items():
+        setattr(a, field_name, credential(secret_name, {}, ""))
+
     a.location_enabled = table("location").get("enabled") is True
     developer = table("developer")
     a.developer_enabled = developer.get("enabled") is True
@@ -1578,6 +1657,47 @@ class PayloadError(SetupError):
 
 _BRAIN_KINDS = ("claude_code", "native")
 
+#: A WireGuard key, 32 bytes of base64, wherever it was pasted.
+_WIREGUARD_KEY = re.compile(r"[A-Za-z0-9+/]{43}=")
+
+
+def _vpn_errors(a: ContainerAnswers) -> list[FieldError]:
+    """Why the VPN could not start with these answers; nothing while it is off.
+
+    The loader's own rules, read from the `[vpn]` table that would be written,
+    and the keys, which the loader never sees. No message repeats a key, in
+    whichever field it was pasted.
+    """
+    if not a.vpn_enabled:
+        return []
+    from .config import config_from_document  # noqa: PLC0415 - keep the import graph lean
+    from .config_mapper import collect_problems  # noqa: PLC0415
+    from .doctor import vpn_needed_keys  # noqa: PLC0415
+
+    with collect_problems(log=False) as problems:
+        vpn = config_from_document({"vpn": vpn_table(a)}).vpn
+    messages: dict[str, str] = {}
+    for problem in problems:
+        if problem["kind"] == "discarded" and problem["path"][0] == "vpn":
+            messages.setdefault(problem["path"][1], problem["message"])
+    found = vpn.problem_and_key()
+    if found:
+        messages.setdefault(*found)
+    errors = [
+        FieldError(f"vpn_{key}", _WIREGUARD_KEY.sub("(a key)", messages[key]))
+        for key in VPN_SETTINGS if key in messages
+    ]
+    for _variable, secret_name in vpn_needed_keys(vpn):
+        field_name = VPN_KEY_FIELDS[secret_name]
+        if not getattr(a, field_name):
+            which = "private key" if field_name == "vpn_private_key" else "preshared key"
+            errors.append(FieldError(
+                field_name,
+                f"The VPN needs the {which} from the provider's WireGuard configuration "
+                f"({secret_name.upper()}).",
+            ))
+    return errors
+
 
 def validate_container_answers(a: ContainerAnswers) -> list[FieldError]:
     """Every refusal of ``a``, in the order the terminal wizard asks.
@@ -1687,6 +1807,7 @@ def validate_container_answers(a: ContainerAnswers) -> list[FieldError]:
         refuse("profiles", f"Unknown profile(s) {unknown}; known: {list(CONTAINER_PROFILES)}")
     if "signaling" in a.profiles and not (a.uses_nextcloud and a.talk_enabled):
         refuse("profiles", "The signaling profile needs Nextcloud Talk.")
+    errors.extend(_vpn_errors(a))
     return errors
 
 
@@ -2014,6 +2135,157 @@ def _collect_native_models(a, provider_id, text, flag, *, input_fn, out, interac
         setattr(a, tier_field(tier), "" if model == a.native_model else model)
         # Only a tier's model can carry an effort; the main one is sent as written.
         say_price(split_effort(model)[0])
+
+
+VPN_INTRO = (
+    "  Some websites refuse servers, or visitors from other countries. The bot can",
+    "  read those through a VPN you have an account with. Most installs do not",
+    "  need one, and it can be set up later under Admin > Configuration.",
+)
+VPN_EXPLANATION = (
+    "  You need a WireGuard configuration, made on the provider's website for this",
+    "  server alone: a key that is used in two places stops working in one of them.",
+    "  It is a small text file. Open it in a text editor; the next answers are lines",
+    "  of it. It holds a private key, so do not share it. Choose custom for any other",
+    "  WireGuard server, your own included.",
+)
+
+
+def _vpn_entries(raw: list[str] | str) -> tuple[str, ...]:
+    """A list answer, from commas or a repeated flag. `any` is no entry."""
+    text = raw if isinstance(raw, str) else ",".join(raw)
+    entries = (entry.strip() for entry in text.split(","))
+    return tuple(entry for entry in entries if entry and entry.lower() != "any")
+
+
+def _set_vpn_exit(a: ContainerAnswers, *, countries=None, cities=None, relays=None) -> None:  # noqa: ANN001
+    """Take the exit settings that were given. Relays win over the other two, and
+    a city belongs to a country, so a new country or city drops what would
+    still hold the exit where it was."""
+    if countries is not None or cities is not None:
+        a.vpn_relays = ()
+    if countries is not None:
+        if countries != a.vpn_countries:
+            a.vpn_cities = ()
+        a.vpn_countries = countries
+    if cities is not None:
+        a.vpn_cities = cities
+    if relays is not None:
+        a.vpn_relays = relays
+
+
+def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noqa: ANN001
+    """The VPN step on the terminal. Off leaves the other settings and the keys."""
+    from .config import VPN_PROVIDERS  # noqa: PLC0415 - keep the import graph lean
+
+    provider = flag("vpn_provider")
+    texts = {name: flag(f"vpn_{name}") for name in ("address", "endpoint", "public_key")}
+    lists = {
+        name: None if given is None else _vpn_entries(given)
+        for name, given in (
+            ("hosts", flag("vpn_host")), ("countries", flag("vpn_country")),
+            ("cities", flag("vpn_city")), ("relays", flag("vpn_relay")),
+        )
+    }
+    given = any(value is not None for value in (provider, *texts.values(), *lists.values()))
+    if flag("no_vpn", False):
+        if given:
+            raise SetupError("--no-vpn turns the VPN off, so it takes no other --vpn option.")
+        a.vpn_enabled = False
+        return
+    if provider:
+        a.vpn_enabled = True
+    elif interactive:
+        for line in VPN_INTRO:
+            out(line)
+        a.vpn_enabled = _ask_yes_no(input_fn, "Send some websites through a VPN?", a.vpn_enabled, out=out)
+        if not a.vpn_enabled:
+            return
+    if interactive:
+        for line in VPN_EXPLANATION:
+            out(line)
+        if not provider:
+            provider = _ask_choice(input_fn, "VPN provider", VPN_PROVIDERS, a.vpn_provider, out=out)
+        if not provider:
+            out("  No provider; the VPN stays off.")
+            a.vpn_enabled = False
+            return
+    if provider:
+        set_vpn_provider(a, provider)
+        _refuse_on(a, "vpn_provider")
+    elif given and not a.vpn_provider:
+        raise SetupError("The --vpn options need a provider (--vpn-provider).")
+    if not a.vpn_provider:
+        return
+
+    def ask(name: str, prompt: str, *, blank: str = "") -> None:
+        """One setting, asked again while the validator refuses it."""
+        field_name = f"vpn_{name}"
+        for attempt in range(3):
+            current = getattr(a, field_name)
+            is_list = isinstance(current, tuple)
+            default = (", ".join(current) if is_list else current) or blank
+            raw = _ask(input_fn, prompt, default)
+            if raw != default:
+                if name in ("countries", "cities"):
+                    _set_vpn_exit(a, **{name: _vpn_entries(raw)})
+                else:
+                    setattr(a, field_name, _vpn_entries(raw) if is_list else raw)
+            refusal = next((e.message for e in _vpn_errors(a) if e.field == field_name), "")
+            if not refusal:
+                return
+            if attempt < 2:
+                out(f"  {refusal}.")
+        raise SetupError(refusal)
+
+    for name, value in texts.items():
+        if value is not None:
+            setattr(a, f"vpn_{name}", value.strip())
+    if lists["hosts"] is not None:
+        a.vpn_hosts = lists["hosts"]
+    _set_vpn_exit(a, countries=lists["countries"], cities=lists["cities"], relays=lists["relays"])
+
+    custom = a.vpn_provider == "custom"
+    if interactive:
+        if texts["address"] is None:
+            ask("address", "The IPv4 address on its Address line, such as 10.64.0.2/32")
+        if custom:
+            if texts["endpoint"] is None:
+                ask("endpoint", "The server, on its Endpoint line, as an IPv4 address and port")
+            if texts["public_key"] is None:
+                ask("public_key", "The server's public key, on its PublicKey line")
+        if lists["hosts"] is None:
+            out("  Which websites? Each covers its subdomains: example.com covers www.example.com.")
+            ask("hosts", "Websites to read through the VPN, separated by commas")
+        if not custom and all(lists[name] is None for name in ("countries", "cities", "relays")):
+            if a.vpn_relays:
+                out(f"  It leaves from {', '.join(a.vpn_relays)} now. Enter keeps that, and another answer replaces it.")
+            if a.vpn_provider == "windscribe":
+                ask("cities", "City it leaves from, or any", blank="any")
+            else:
+                ask("countries", "Country it leaves from, by its English name, or any", blank="any")
+    if interactive:
+        out("  The keys are not shown while you type or paste them.")
+    a.vpn_private_key = secret(
+        "istota_vpn_wireguard_private_key", "The key on its PrivateKey line", a.vpn_private_key,
+    )
+    a.vpn_preshared_key = secret(
+        "istota_vpn_wireguard_preshared_key", "The key on its PresharedKey line, if it has one",
+        a.vpn_preshared_key,
+    )
+    if not a.vpn_enabled:
+        return
+    if interactive:
+        missing = [e for e in _vpn_errors(a) if e.field in VPN_KEY_FIELDS.values()]
+        if missing:
+            out(f"  {missing[0].message} The VPN stays off, and its settings are kept.")
+            a.vpn_enabled = False
+            return
+    _refuse_on(a, *(f"vpn_{name}" for name in VPN_SETTINGS), *VPN_KEY_FIELDS.values())
+    if not a.vpn_hosts:
+        out("  No website is listed, so nothing uses the VPN until you add one.")
+    if not custom and not (a.vpn_countries or a.vpn_cities or a.vpn_relays):
+        out("  With no country chosen, the VPN can leave from any country.")
 
 
 def collect_container_answers(
@@ -2388,6 +2660,7 @@ def collect_container_answers(
     elif not profiles:
         profiles = list(a.profiles)
     a.profiles = tuple(profiles)
+    _collect_vpn(a, flag, secret, input_fn=input_fn, out=out, interactive=interactive)
     _refuse_on(a)
     return a
 
@@ -2566,6 +2839,18 @@ def _keep_pre_providers_copy(config_path: Path) -> None:
     _write_private(copy_path, text)
 
 
+def _vpn_keys_of_another_provider(a: ContainerAnswers, config_path: Path) -> bool:
+    """Whether the key files on disk belong to a provider these answers replace."""
+    import tomllib  # noqa: PLC0415
+
+    try:
+        vpn = tomllib.loads(config_path.read_text(encoding="utf-8")).get("vpn")
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return False
+    before = vpn.get("provider") if isinstance(vpn, dict) else ""
+    return bool(before and a.vpn_provider and before != a.vpn_provider)
+
+
 def write_container_setup(
     a: ContainerAnswers, *, data_dir: Path, vm_dir: Path | None, out, backup: int | None = None,
 ) -> None:
@@ -2584,6 +2869,9 @@ def write_container_setup(
     _carry_forward_session_secret(a, config_path, secrets_dir)
     _carry_forward_browser_api_token(a, secrets_dir)
     _carry_forward_browser_vnc_password(a, secrets_dir)
+
+    # Read before the config that says so is replaced.
+    replaced_keys = VPN_KEY_FIELDS if _vpn_keys_of_another_provider(a, config_path) else ()
 
     config_path.parent.mkdir(parents=True, exist_ok=True)
     inline = secrets_dir is None
@@ -2608,8 +2896,10 @@ def write_container_setup(
         for name, value in container_secret_values(a).items():
             path = secrets_dir / name
             # An empty answer on a re-run is a credential this run was not
-            # given, not one to delete: keep what a previous run wrote.
-            if not value and _read_secret_file(path):
+            # given, not one to delete: keep what a previous run wrote. The
+            # keys of a VPN provider that was replaced are of no use to the
+            # new one, and a stale preshared key stops its tunnel.
+            if not value and name not in replaced_keys and _read_secret_file(path):
                 out(f"  Keeping the existing {name}; delete the file to remove it.")
                 continue
             _write_secret_file(path, value)
@@ -2630,6 +2920,12 @@ def write_container_setup(
                 "  The model-listing key is read from a file only; without --vm-dir it was "
                 "not written. Put it in the stack's secrets/istota_anthropic_listing_key."
             )
+        for name, field_name in VPN_KEY_FIELDS.items():
+            if getattr(a, field_name):
+                out(
+                    "  The VPN's keys are read from files only; without --vm-dir this one was "
+                    f"not written. Put it in the stack's secrets/{name}."
+                )
 
 
 # ===========================================================================

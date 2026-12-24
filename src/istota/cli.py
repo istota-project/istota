@@ -5926,6 +5926,35 @@ def build_parser() -> argparse.ArgumentParser:
         "--profile", action="append",
         help="Compose profile to enable: browser, signaling, location, whatsapp-baileys (repeatable)",
     )
+    # Its two keys, like every credential, are never options.
+    setup_parser.add_argument(
+        "--vpn-provider",
+        help="Read some websites through a VPN: the WireGuard provider, or custom for "
+             "any other server; turns the VPN on",
+    )
+    setup_parser.add_argument(
+        "--vpn-address", help="The IPv4 address on the Address line of the provider's WireGuard file",
+    )
+    setup_parser.add_argument(
+        "--vpn-host", action="append",
+        help="A website to read through the VPN, with its subdomains (repeatable)",
+    )
+    setup_parser.add_argument(
+        "--vpn-country", action="append",
+        help="A country the VPN may leave from, by its English name; any for no limit (repeatable)",
+    )
+    setup_parser.add_argument(
+        "--vpn-city", action="append", help="A city the VPN may leave from (repeatable)",
+    )
+    setup_parser.add_argument(
+        "--vpn-relay", action="append",
+        help="An exact server of the provider, instead of a country and city (repeatable)",
+    )
+    setup_parser.add_argument("--vpn-endpoint", help="With custom: the server, as IPv4:port")
+    setup_parser.add_argument("--vpn-public-key", help="With custom: the server's public key")
+    setup_parser.add_argument(
+        "--no-vpn", action="store_true", help="Turn the VPN off; its settings and keys are kept",
+    )
     setup_parser.add_argument(
         "--web", action="store_true",
         help="Run setup in a browser instead; with --force, change an existing setup (container; needs --vm-dir)",
