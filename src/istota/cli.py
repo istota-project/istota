@@ -242,14 +242,23 @@ def cmd_cli_auth(args):
     return 0
 
 
+def _configured_user_or_exit(config, name: str) -> str:
+    """The stored spelling of a configured user, or an error exit."""
+    user_id = config.resolve_user_id(name)
+    if user_id is None:
+        print(f"Error: no configured user {name!r}", file=sys.stderr)
+        sys.exit(1)
+    return user_id
+
+
 def cmd_task(args):
     """Submit a task directly."""
     from .executor import execute_task
     from .llm.providers import resolve_process_auth
     from .scheduler import _task_heartbeat
     config = load_config(Path(args.config) if args.config else None)
+    args.user = _configured_user_or_exit(config, args.user)
     resolve_process_auth(config)
-    args.user = config.resolve_user_id(args.user) or args.user
 
     if args.prompt:
         prompt = args.prompt
@@ -315,8 +324,8 @@ def cmd_task(args):
                 conversation_token=args.conversation_token,
             )
         except ValueError as e:
-            # This entry point is one of the three the guard exists for
-            # (ISSUE-402), so the refusal is intended — a traceback is not.
+            # A configured id can still be one that names no directory of its
+            # own (ISSUE-402): a refusal, not a traceback.
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
         if args.execute:
@@ -365,21 +374,21 @@ def cmd_repl(args):
     from .repl import run_session
 
     config = load_config(Path(args.config) if args.config else None)
-    resolve_process_auth(config)
 
     user_id = args.user
-    if not user_id:
-        # Default to the sole configured user, else the first admin.
+    if user_id is None:
+        # Default to the sole configured user, else the first admin who is one:
+        # the admins file can name somebody who is no user.
         if len(config.users) == 1:
             user_id = next(iter(config.users))
-        elif config.admin_users:
-            user_id = sorted(config.admin_users)[0]
-    if not user_id:
+        else:
+            user_id = next(filter(config.resolve_user_id, sorted(config.admin_users)), None)
+    if user_id is None:
         print(
             "Error: could not infer a user; pass -u/--user.", file=sys.stderr,
         )
         sys.exit(1)
-    user_id = config.resolve_user_id(user_id) or user_id
+    user_id = _configured_user_or_exit(config, user_id)
     # Checked once here rather than caught per turn: `db.create_task` refuses a
     # user id that cannot name a directory of its own (ISSUE-402), and a session
     # that accepted `-u` and then failed on every line is worse than one that
@@ -391,6 +400,7 @@ def cmd_repl(args):
             file=sys.stderr,
         )
         sys.exit(1)
+    resolve_process_auth(config)
 
     run_session(
         config,
@@ -1280,9 +1290,7 @@ _MAIL_ACCOUNT_OPTIONS = (
 def _mail_account_context(args):
     """Config and a known user, or an error exit."""
     config = load_config(Path(args.config) if args.config else None)
-    if args.user not in config.users:
-        print(f"Error: no configured user {args.user!r}", file=sys.stderr)
-        sys.exit(1)
+    args.user = _configured_user_or_exit(config, args.user)
     return config
 
 
@@ -5795,7 +5803,7 @@ def build_parser() -> argparse.ArgumentParser:
     # task
     task_parser = subparsers.add_parser("task", help="Submit a task")
     task_parser.add_argument("prompt", nargs="?", help="Task prompt (or read from stdin)")
-    task_parser.add_argument("-u", "--user", default="testuser", help="User ID")
+    task_parser.add_argument("-u", "--user", required=True, help="A configured user's id")
     task_parser.add_argument("-x", "--execute", action="store_true", help="Execute immediately")
     task_parser.add_argument("--dry-run", action="store_true", help="Show prompt without executing")
     task_parser.add_argument("-t", "--conversation-token", help="Conversation token (room ID) for context lookup")

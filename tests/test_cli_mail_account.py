@@ -64,6 +64,12 @@ def test_ensure_reports_created_then_noop_then_updated(config, invoke):
     assert _account(config).label == "Work"
 
 
+def test_the_user_may_be_typed_in_another_case(config, invoke):
+    code, _, err = invoke("ensure", "ALICE", *ENSURE[2:])
+    assert code == 0, err
+    assert _account(config) is not None
+
+
 def test_ensure_sending_account(config, invoke):
     code, out, err = invoke(
         *ENSURE, "--permission", "read_send", "--smtp-host", "smtp.example.com",

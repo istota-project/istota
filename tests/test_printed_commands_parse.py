@@ -7,6 +7,7 @@ so did the example configurations.
 
 import re
 import shlex
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -65,3 +66,11 @@ def test_the_dev_example_configs_commands_parse(subcommand):
     args = parse(line)
     assert args.command == subcommand
     assert args.config == "config/config.dev.toml"
+
+
+def test_setups_first_task_is_for_a_user_of_the_config_it_copies():
+    """`istota task` refuses a user the config does not name (#1447)."""
+    text = (REPO / "scripts" / "setup.sh").read_text(encoding="utf-8")
+    [line] = re.findall(r'(?m)^echo "\s+(uv run istota task .*)"$', text)
+    config = tomllib.loads((REPO / "config" / "config.example.toml").read_text(encoding="utf-8"))
+    assert parse(line).user in config["users"]

@@ -31,6 +31,7 @@ from istota.config import (
     NextcloudConfig,
     SchedulerConfig,
     SecurityConfig,
+    UserConfig,
 )
 
 pytestmark = pytest.mark.usefixtures("cli_without_tool_server")
@@ -267,6 +268,7 @@ def test_cli_immediate_execution_admits_grants_without_lock(tmp_path, monkeypatc
     from istota import cli
     from tests.test_cli_task_dry_run import _Args
     config = _base_config(tmp_path)
+    config.users["alice"] = UserConfig()
     config.developer = DeveloperConfig(enabled=True, repos_dir=str(tmp_path / "repos"),
                                        gitlab_token="fixture-forge-password")
     config.db_path.parent.mkdir(parents=True)

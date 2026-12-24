@@ -287,7 +287,7 @@ The `whatsapp_requests` gate drains durable requests on the runtime that owns Ba
 
 ### Task Operations
 `create_task(conn, prompt, user_id, source_type="cli", …) -> int`, `claim_task(conn, worker_id, max_retry_age_minutes=60, user_id=None)`, `update_task_status(conn, task_id, status, result=None, …)`, `set_task_pending_retry`, `release_task_for_restart` (attempt_count untouched), confirmation and cancel helpers, `list_tasks`, `get_users_with_pending_*tasks`.
-- `create_task` raises `ValueError` for a `user_id` that cannot name its own directory (`sandbox.user_scope.is_scopable_user_id`, ISSUE-402); covers local entry points (`istota task -u`, `istota repl -u`, `execute_task_interactive`).
+- `create_task` raises `ValueError` for a `user_id` that cannot name its own directory (`sandbox.user_scope.is_scopable_user_id`, ISSUE-402); covers `execute_task_interactive` and an omitted argument. `istota task` and `istota repl` refuse a name that is not in `config.users` before a row is written (#1447).
 - `update_task_status` writes `result` as `COALESCE(?, result)` on `failed`/`cancelled` (ISSUE-372), so re-marking a completed row failed after an email-delivery error keeps the answer (ISSUE-255).
 
 ### `claim_task()` Locking Mechanism

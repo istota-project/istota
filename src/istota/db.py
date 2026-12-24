@@ -1918,9 +1918,9 @@ def create_task(
     and this function used to default the parameter to ``''`` and validate
     nothing — so an unowned task row was one omitted argument away, and every
     path derived from it collapsed to the shared parent (ISSUE-402). Every
-    network-facing producer already gates on membership in ``config.users``;
-    what this covers is the local entry points that do not (``istota task -u``,
-    ``istota repl -u``, ``execute_task_interactive``) and the omitted argument
+    network-facing producer already gates on membership in ``config.users``, as
+    do ``istota task`` and ``istota repl``; what this covers is
+    ``execute_task_interactive``, which does not, and the omitted argument
     itself. The path joins fail closed on their own — this is the second layer,
     at the source, so the row never exists rather than existing and binding
     nothing.

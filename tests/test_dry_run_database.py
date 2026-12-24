@@ -10,7 +10,7 @@ database behind that later tests in the same directory read.
 import pytest
 
 from istota import cli, db
-from istota.config import Config
+from istota.config import Config, UserConfig
 from istota.executor import execute_task
 
 
@@ -63,8 +63,6 @@ def test_a_reply_parent_lookup_creates_no_database(bare):
 def test_a_briefing_with_no_database_fails_and_creates_nothing(bare, monkeypatch):
     """A briefing is refused rather than skipped, before its module is
     resolved, since resolving it would create the module database."""
-    from istota.config import UserConfig
-
     tmp_path, config = bare
     config.users["alice"] = UserConfig()
     config.workspace_path = tmp_path / "workspace"
@@ -79,6 +77,7 @@ def test_a_briefing_with_no_database_fails_and_creates_nothing(bare, monkeypatch
 def test_the_cli_dry_run_creates_no_database(bare, monkeypatch, capsys):
     """`istota task --dry-run` opened the database itself before the executor."""
     tmp_path, config = bare
+    config.users["alice"] = UserConfig()
     monkeypatch.setattr(cli, "load_config", lambda path=None: config)
 
     class Args:
