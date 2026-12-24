@@ -3972,6 +3972,20 @@ class TestTheVpnVerb:
         assert "xL4" not in result.stdout + result.stderr
         assert "exit:" not in result.stdout
 
+    def test_status_shows_every_country_there_is_and_not_gluetuns_own_shutdown(self, vpn):
+        """gluetun v3.41.3's lines for a misspelt country and for a restart."""
+        countries = "Albania, " + ", ".join(f"Country {n}" for n in range(45)) + ", Ukraine"
+        logs = (
+            f"2026-12-24T00:14:03Z ERROR VPN settings: none of polandia is one of the choices available {countries}\\n"
+            "2026-12-24T00:14:04Z WARN Caught OS signal terminated, shutting down\\n"
+            "2026-12-24T00:14:04Z WARN other: group shutdown timed out: 1 out of 3 goroutines\\n"
+            "2026-12-24T00:14:04Z WARN Shutdown failed: ordered shutdown timed out\\n"
+        )
+        result = self._run(vpn, "status", STUB_VPN_STATE="restarting unhealthy 7", STUB_VPN_LOGS=logs)
+        assert result.returncode == 0, result.stderr
+        assert f"{countries}\n" in result.stdout
+        assert "hutdown" not in result.stdout and "OS signal" not in result.stdout
+
     @pytest.mark.parametrize("missing,said", [
         ("key", "istota_vpn_wireguard_private_key is empty"),
         ("up", "`istota-stack up` starts it"),

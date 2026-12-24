@@ -1463,11 +1463,15 @@ vpn_container_state() {
 }
 
 # The last distinct warnings and errors, and nothing else: at each start gluetun
-# prints its settings, in which a key shows its first and last characters.
+# prints its settings, in which a key shows its first and last characters. A line
+# is long enough for the country names it lists, and what it says of its own
+# shutdown at a restart is not a problem.
 vpn_last_problems() {
     { docker logs --tail 400 "$1" 2>&1 || true; } \
         | LC_ALL=C sed $'s/\x1b\\[[0-9;]*m//g' | LC_ALL=C tr -d '\000-\011\013-\037\177' \
-        | LC_ALL=C sed -nE 's/^[0-9TZ:.+-]+ (ERROR|WARN) /\1 /p' | cut -c1-300 | awk '!seen[$0]++' | tail -n 3
+        | LC_ALL=C sed -nE 's/^[0-9TZ:.+-]+ (ERROR|WARN) /\1 /p' \
+        | LC_ALL=C sed -E '/shutdown timed out|Shutdown failed|Caught OS signal/d' \
+        | cut -c1-1200 | awk '!seen[$0]++' | tail -n 3
 }
 
 # Which exit [vpn] asks for, out of vpn_settings' lines.
