@@ -100,8 +100,8 @@
 
   /* The page draws on `getAdminStats` alone. The other two can take seconds, one
      a network request and one a listing on the mount, and fill in when they
-     land. A failure keeps the last reading: the plan limits' reason is on the
-     Health pane, and the count shows as missing until one arrives. */
+     land. A request that fails keeps the last reading, and the count shows as
+     missing until one arrives. */
   async function refresh() {
     void getAdminSubscription().then(
       (reading) => (subscription = reading),
