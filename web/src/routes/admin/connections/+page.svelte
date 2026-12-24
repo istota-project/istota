@@ -13,6 +13,7 @@
     type AdminNextcloudConnection,
     type AdminPairingState,
     type AdminServarrConnection,
+    type AdminVpnConnection,
     type AdminWhatsAppConnection,
   } from '$lib/api';
   import { Alert, Button, ConfirmDialog, Disclosure, EmptyState, LoadState } from '@minot/ui';
@@ -23,6 +24,7 @@
   import NextcloudCard from './NextcloudCard.svelte';
   import GoogleWorkspaceCard from './GoogleWorkspaceCard.svelte';
   import ServarrCard from './ServarrCard.svelte';
+  import VpnCard from './VpnCard.svelte';
 
   /** The five small fields the stream carries. Never the pairing code. */
   interface PairingFrame {
@@ -77,6 +79,7 @@
   let servarr = $derived(
     connections?.find((c): c is AdminServarrConnection => c.id === 'servarr') ?? null,
   );
+  let vpn = $derived(connections?.find((c): c is AdminVpnConnection => c.id === 'vpn') ?? null);
   let link = $derived(whatsapp?.link ?? null);
 
   /** The pairing state to render: the live stream frame where one has arrived,
@@ -666,7 +669,7 @@
     loading={loading && !connections}
     error={connections ? null : error}
     loadingLabel="Loading connections…"
-    empty={!(nextcloud || whatsapp || google || servarr)}
+    empty={!(nextcloud || whatsapp || google || servarr || vpn)}
   >
     {#snippet emptyState()}
       <!-- Each card reads its own entry by id rather than iterating, so an
@@ -859,6 +862,9 @@
       {/if}
       {#if servarr}
         <ServarrCard connection={servarr} onchecked={() => load({ quiet: true })} />
+      {/if}
+      {#if vpn}
+        <VpnCard connection={vpn} onchecked={() => load({ quiet: true })} />
       {/if}
     </div>
   </LoadState>

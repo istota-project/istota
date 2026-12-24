@@ -5294,6 +5294,34 @@ function mockAdminDoctor() {
 const MOCK_CONNECTIONS_PROBLEMS = process.env.VITE_MOCK_CONNECTIONS === 'problems';
 const MOCK_CONNECTIONS_EMPTY = process.env.VITE_MOCK_CONNECTIONS === 'empty';
 
+/**
+ * `VITE_MOCK_VPN` picks the VPN card's state: `working` (the default), `off`,
+ * `incomplete`, `unchecked` (Check now then finds it working), `stale`,
+ * `failed`, `warning`, `nohosts` or `custom`. Unset, it follows
+ * `VITE_MOCK_CONNECTIONS`: `failed` with `problems`, `off` with `empty`.
+ */
+const MOCK_VPN_STATE =
+  process.env.VITE_MOCK_VPN ??
+  (MOCK_CONNECTIONS_PROBLEMS ? 'failed' : MOCK_CONNECTIONS_EMPTY ? 'off' : 'working');
+const MOCK_VPN_SETTINGS = {
+  enabled: MOCK_VPN_STATE !== 'off',
+  provider:
+    MOCK_VPN_STATE === 'off'
+      ? ''
+      : MOCK_VPN_STATE === 'custom'
+        ? 'custom'
+        : MOCK_VPN_STATE === 'incomplete'
+          ? 'airvpn'
+          : 'mullvad',
+  hosts: ['off', 'nohosts'].includes(MOCK_VPN_STATE)
+    ? []
+    : ['example.org', 'travel.example.com', 'alerts.example.net'],
+  countries: ['off', 'custom'].includes(MOCK_VPN_STATE) ? [] : ['Poland'],
+  cities: [] as string[],
+  relays: [] as string[],
+  endpoint: MOCK_VPN_STATE === 'custom' ? '192.0.2.10:51820' : '',
+};
+
 /** The read-only payload the pane started with: sections of typed fields. The
  *  editor's keys are added by `mockAdminConfig` below. */
 function mockAdminConfigBase() {
@@ -5431,6 +5459,21 @@ function mockAdminConfigBase() {
         fields: [
           f('aliases', { smart: { anthropic: 'opus:high' } }, 'dict'),
           f('enabled', ['anthropic/*', 'openrouter/moonshotai/*'], 'list'),
+        ],
+      },
+      {
+        key: 'vpn',
+        label: '[vpn]',
+        fields: [
+          f('enabled', MOCK_VPN_SETTINGS.enabled, 'bool'),
+          f('provider', MOCK_VPN_SETTINGS.provider, 'str'),
+          f('hosts', MOCK_VPN_SETTINGS.hosts, 'list'),
+          f('countries', MOCK_VPN_SETTINGS.countries, 'list'),
+          f('cities', MOCK_VPN_SETTINGS.cities, 'list'),
+          f('relays', MOCK_VPN_SETTINGS.relays, 'list'),
+          f('address', MOCK_VPN_SETTINGS.enabled ? '10.64.0.2/32' : '', 'str'),
+          f('endpoint', MOCK_VPN_SETTINGS.endpoint, 'str'),
+          f('public_key', '', 'str'),
         ],
       },
       {
@@ -6199,7 +6242,8 @@ function mockConfigRestoreSubmit(body: any) {
  * `VITE_MOCK_CONNECTIONS=problems` serves every card in a failing state (a
  * stale Nextcloud check, a WhatsApp session unlinked for good, Google missing
  * its secret, an arr app that never answered); `empty` serves an install with
- * no arr apps; the default is a healthy install. Starting a pairing opens an
+ * no arr apps; the default is a healthy install. `VITE_MOCK_VPN` picks the VPN
+ * card's state on its own. Starting a pairing opens an
  * `awaiting_scan` window with a drawn placeholder code, so the pairing block
  * can be looked at too.
  */
@@ -6214,6 +6258,45 @@ function mockCheck(status: 'ok' | 'warn' | 'fail', detail: string, remedy = '', 
     at: new Date(Date.now() - 12 * 60_000).toISOString(),
     stale,
   };
+}
+
+function mockVpnCheck() {
+  const exit = "the VPN's exit is 192.0.2.7 in Warsaw, Poland, through the relay pl-waw-wg-101";
+  switch (MOCK_VPN_STATE) {
+    case 'off':
+      return mockCheck('ok', "the VPN is off, and web reads leave from this server's own address");
+    case 'incomplete':
+      return null;
+    case 'unchecked':
+      return mockDoctorAnswered ? mockCheck('ok', exit) : null;
+    case 'stale':
+      return mockCheck('ok', exit, '', true);
+    case 'failed':
+      return mockCheck(
+        'fail',
+        "the VPN's proxy takes no connection, so reads of its sites fail",
+        "Run `istota-stack vpn status` on the VM: it says whether the VPN's container runs and " +
+          'what it last logged. A container that keeps restarting usually has a country, city or ' +
+          'relay in [vpn] that the provider does not list.',
+      );
+    case 'warning':
+      return mockCheck(
+        'warn',
+        "the VPN's exit is 198.51.100.7 in Berlin, Germany, through the relay de-ber-wg-001; that is not in Poland",
+        "Location databases are sometimes wrong about a VPN's address, and spell countries " +
+          'differently. If a site still refuses this exit, run `istota-stack vpn rotate` on the VM.',
+      );
+    case 'nohosts':
+      return mockCheck(
+        'warn',
+        `${exit}; no site is set to use the VPN`,
+        'List the sites in [vpn] hosts.',
+      );
+    case 'custom':
+      return mockCheck('ok', "the VPN's exit is 192.0.2.10 in Warsaw, Poland");
+    default:
+      return mockCheck('ok', exit);
+  }
 }
 
 function mockAdminConnections() {
@@ -6350,6 +6433,25 @@ function mockAdminConnections() {
               sonarr: { quality_profile: 'HD - 720p/1080p', root_folder: '/tv' },
             },
           },
+      {
+        id: 'vpn',
+        label: 'VPN',
+        ...MOCK_VPN_SETTINGS,
+        status:
+          MOCK_VPN_STATE === 'off'
+            ? 'disabled'
+            : MOCK_VPN_STATE === 'incomplete'
+              ? 'incomplete'
+              : 'configured',
+        problem:
+          MOCK_VPN_STATE === 'incomplete'
+            ? "[vpn] address is not set (the IPv4 address in the provider's WireGuard config)"
+            : null,
+        missing_keys: MOCK_VPN_STATE === 'incomplete' ? ['private', 'preshared'] : [],
+        key_set: !['off', 'incomplete'].includes(MOCK_VPN_STATE),
+        preshared_key_set: false,
+        check: mockVpnCheck(),
+      },
     ],
   };
 }

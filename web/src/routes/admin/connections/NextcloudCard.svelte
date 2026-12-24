@@ -1,13 +1,11 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { base } from '$app/paths';
   import type { AdminNextcloudConnection } from '$lib/api';
   import { Alert, Button, Timestamp } from '@minot/ui';
-  import { waitForDoctorRun } from '$lib/doctorRun';
-  import { notifyError } from '@minot/ui/stores/notices';
   import { Cloud } from '@lucide/svelte';
   import CheckResult from './CheckResult.svelte';
   import ConnectionCard from './ConnectionCard.svelte';
+  import { createConnectionCheck } from './connectionCheck.svelte';
 
   interface Props {
     connection: AdminNextcloudConnection;
@@ -17,11 +15,7 @@
 
   let { connection, onchecked }: Props = $props();
 
-  let checking = $state(false);
-  let notice = $state('');
-  // Leaving ends a check's wait (ISSUE-807); the daemon still finishes the run.
-  const unmounted = new AbortController();
-  onMount(() => () => unmounted.abort());
+  const checkNow = createConnectionCheck(() => onchecked());
 
   const BADGE = {
     ok: { variant: 'success', label: 'OK' },
@@ -41,25 +35,6 @@
   // The URL comes from config and is shown as typed; only an http(s) address
   // becomes a link, so a stray scheme never lands in an href.
   let linkable = $derived(/^https?:\/\//i.test(connection.url));
-
-  async function checkNow() {
-    if (checking) return;
-    checking = true;
-    notice = '';
-    try {
-      const result = await waitForDoctorRun(false, { signal: unmounted.signal });
-      if (result.cancelled) return;
-      if (result.answered) {
-        await onchecked();
-      } else {
-        notice = 'The daemon has not answered the request yet. Check that it is running.';
-      }
-    } catch (e) {
-      notifyError(e instanceof Error ? e.message : 'Failed to run the check');
-    } finally {
-      checking = false;
-    }
-  }
 </script>
 
 <ConnectionCard
@@ -111,8 +86,10 @@
       {/if}
     </div>
 
-    {#if notice}
-      <Alert appearance="inline" variant="warn" role="status" class="wide">{notice}</Alert>
+    {#if checkNow.unanswered}
+      <Alert appearance="inline" variant="warn" role="status" class="wide">
+        The daemon has not answered the request yet. Check that it is running.
+      </Alert>
     {/if}
   {:else}
     <p class="summary wide">
@@ -123,8 +100,11 @@
   {#snippet actions()}
     <Button variant="secondary" href={`${base}/admin/config`}>Configure</Button>
     {#if connection.configured}
-      <Button variant="secondary" onclick={checkNow} loading={checking} loadingLabel="Checking…"
-        >Check now</Button
+      <Button
+        variant="secondary"
+        onclick={checkNow.run}
+        loading={checkNow.checking}
+        loadingLabel="Checking…">Check now</Button
       >
     {/if}
   {/snippet}

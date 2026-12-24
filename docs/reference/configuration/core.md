@@ -236,6 +236,7 @@ address = "10.64.0.2/32"
 - The private key is not a setting. It is the [credential file](../stack.md#credential-files) `istota_vpn_wireguard_private_key`. A provider's preshared key goes in `istota_vpn_wireguard_preshared_key`, and `airvpn` needs one.
 - An enabled VPN that cannot start stops nothing else. `istota-stack up` prints the reason and starts the rest.
 - All sites leave from the same country. There is one VPN connection.
+- Admin > Connections shows these settings and the result of the last check: whether the VPN works, and the address, city and country it leaves from. The daemon checks it every hour, for the first time a few minutes after a restart. "Check now" on the card checks it at once.
 
 ## `[caldav]`
 
