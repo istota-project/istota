@@ -264,6 +264,12 @@ The container's log has a line for each connection the proxy could not make: `eg
 
 The browser has the fixed address `172.29.0.2`. `ISTOTA_BROWSER_SUBNET` in `host.env` moves its network to another `x.y.z.0/24`.
 
+### The VPN container
+
+With [`[vpn]`](configuration/core.md#vpn) on, one more container, `vpn`, holds the WireGuard connection. The browser and the daemon reach the listed sites through it. It has the address `172.29.0.3`, or the `.3` of `ISTOTA_BROWSER_SUBNET`. Turned off, it is removed.
+
+`istota-stack vpn status` shows its state and the current exit, and `istota-stack vpn rotate` [moves to another server](cli/istota-stack.md#the-vpn-for-web-reads). `istota doctor --only runtime.vpn` checks the connection, as the daemon does every hour.
+
 ### Console and API access
 
 | | Reached at | Authentication |

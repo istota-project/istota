@@ -230,7 +230,7 @@ address = "10.64.0.2/32"
 | `endpoint` | `""` | For `custom` only: the server, as an IPv4 address and port, such as `"192.0.2.10:51820"`. A host name is not accepted |
 | `public_key` | `""` | For `custom` only: the server's public key |
 
-- With several servers to choose from, one is picked at random each time the VPN starts. With `countries`, `cities` and `relays` all empty, it can be in any country.
+- With several servers to choose from, one is picked at random each time the VPN starts. With `countries`, `cities` and `relays` all empty, it can be in any country. [`istota-stack vpn rotate`](../cli/istota-stack.md#the-vpn-for-web-reads) picks again.
 - With `custom` the exit is that one server, and `countries`, `cities` and `relays` are ignored.
 - An invalid entry in a list is dropped with a warning, and `istota apply` and Admin > Configuration refuse the change. If nothing valid is left in `countries`, `cities` or `relays`, the VPN does not start, because an empty list would mean any country.
 - The private key is not a setting. It is the [credential file](../stack.md#credential-files) `istota_vpn_wireguard_private_key`. A provider's preshared key goes in `istota_vpn_wireguard_preshared_key`, and `airvpn` needs one.

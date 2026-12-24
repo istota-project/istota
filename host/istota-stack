@@ -88,6 +88,11 @@
 #   istota-stack up | down      start or stop the stack (istota-stack.service)
 #   istota-stack hold [on|off]  whether the stack's containers are kept off the network,
 #                               across reboots, until `hold off`; or put that on or lift it
+#   istota-stack vpn status     whether [vpn] is on, the exit asked for, its container's
+#                               health and the current exit (address, place, company)
+#   istota-stack vpn rotate     restart the VPN's container for another relay within the
+#                               same settings, and print the old and the new exit; does
+#                               nothing when the settings leave only one server
 #   istota-stack exec <cmd...>  run a command in the daemon container as uid 10001
 #   istota-stack compose <...>  docker compose, with this stack's files and settings
 #   istota-stack host-env KEY | KEY=VALUE...
@@ -1426,6 +1431,157 @@ vpn_can_start() {
     [ -n "$reason" ] || return 0
     log "WARNING: [vpn] is enabled and does not start: ${reason}. Everything else starts, and reads of its hosts fail."
     return 1
+}
+
+# Seconds `vpn rotate` waits for the tunnel. The variable is the tests'.
+VPN_ROTATE_WAIT="${ISTOTA_VPN_ROTATE_WAIT:-60}"
+
+# The exit, asked through the proxy from the daemon's container, which is on the
+# VPN's network and has a Python: `address=` and `exit=` lines, or `reason=` and
+# a failure. The words are a public service's, so no control character passes.
+vpn_exit() {
+    local answer
+    if [ -z "$(compose ps -q "$(main_service)" 2>/dev/null)" ]; then
+        echo "reason=the daemon's container, which asks for it, does not run"
+        return 1
+    fi
+    answer="$(stack_exec /app/.venv/bin/python -P -m istota.sandbox.vpn_exit </dev/null 2>/dev/null \
+        | LC_ALL=C tr -d '\000-\011\013-\037\177')" || true
+    case "$answer" in
+        address=*$'\n'exit=*) printf '%s\n' "$answer" ;;
+        reason=*) printf '%s\n' "$answer"; return 1 ;;
+        *) echo "reason=the daemon's container could not ask for it"; return 1 ;;
+    esac
+}
+
+# "running healthy 0": the container's state, its health and how often Docker
+# has restarted it since it was last started by hand.
+vpn_container_state() {
+    docker inspect \
+        -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}}' \
+        "$1" 2>/dev/null || echo "unknown none 0"
+}
+
+# The last distinct warnings and errors, and nothing else: at each start gluetun
+# prints its settings, in which a key shows its first and last characters.
+vpn_last_problems() {
+    { docker logs --tail 400 "$1" 2>&1 || true; } \
+        | LC_ALL=C sed $'s/\x1b\\[[0-9;]*m//g' | LC_ALL=C tr -d '\000-\011\013-\037\177' \
+        | LC_ALL=C sed -nE 's/^[0-9TZ:.+-]+ (ERROR|WARN) /\1 /p' | cut -c1-300 | awk '!seen[$0]++' | tail -n 3
+}
+
+# Which exit [vpn] asks for, out of vpn_settings' lines.
+vpn_exit_wanted() {
+    local settings="$1" countries cities relays
+    if [ "$(vpn_field "$settings" provider)" = custom ]; then
+        echo "the server $(vpn_field "$settings" endpoint_ip):$(vpn_field "$settings" endpoint_port)"
+        return
+    fi
+    relays="$(vpn_field "$settings" relays)"
+    countries="$(vpn_field "$settings" countries)"
+    cities="$(vpn_field "$settings" cities)"
+    if [ -n "$relays" ]; then
+        echo "relays ${relays//,/, }"
+    elif [ -n "$countries$cities" ]; then
+        echo "${cities:+cities ${cities//,/, }}${cities:+${countries:+; }}${countries:+countries ${countries//,/, }}"
+    else
+        echo "any country"
+    fi
+}
+
+cmd_vpn_status() {
+    local settings reason hosts id state health restarts answer
+    settings="$(vpn_settings)"
+    if [ "$(vpn_field "$settings" enabled)" != 1 ]; then
+        echo "VPN:        off"
+        return 0
+    fi
+    hosts="$(vpn_field "$settings" hosts)"
+    echo "VPN:        on"
+    if [ -z "$(vpn_field "$settings" problem)" ]; then
+        echo "provider:   $(vpn_field "$settings" provider)"
+        echo "exit from:  $(vpn_exit_wanted "$settings")"
+    fi
+    echo "sites:      ${hosts:-none}" | sed 's/,/, /g'
+    if egress_held; then
+        echo "held:       the stack is off the network (\`istota-stack hold\`), the VPN with it"
+    fi
+    reason="$(vpn_left_out "$settings")"
+    id="$(vpn_containers | head -n 1)"
+    if [ -z "$id" ]; then
+        echo "container:  none${reason:+: ${reason}}"
+        [ -n "$reason" ] || echo "            \`istota-stack up\` starts it, or says why it cannot"
+        return 0
+    fi
+    [ -z "$reason" ] || echo "problem:    ${reason}; the next \`istota-stack up\` leaves the VPN out"
+    read -r state health restarts <<<"$(vpn_container_state "$id")"
+    if [ "$state" = running ] && [ "$health" = healthy ]; then
+        echo "container:  healthy"
+    else
+        echo "container:  ${state}, ${health} (restarted ${restarts} times)"
+        answer="$(vpn_last_problems "$id")"
+        [ -z "$answer" ] || sed 's/^/            /' <<<"$answer"
+    fi
+    if [ "$state" != running ]; then return 0; fi
+    if answer="$(vpn_exit)"; then
+        echo "exit:       $(vpn_field "$answer" exit)"
+    else
+        echo "exit:       not known: $(vpn_field "$answer" reason)"
+    fi
+}
+
+cmd_vpn_rotate() {
+    local settings reason relays id before after was state health _restarts deadline
+    settings="$(vpn_settings)"
+    [ "$(vpn_field "$settings" enabled)" = 1 ] || die "[vpn] is off, so there is no exit to change."
+    reason="$(vpn_left_out "$settings")"
+    [ -z "$reason" ] || die "the VPN cannot start: ${reason}."
+    relays="$(vpn_field "$settings" relays)"
+    if [ "$(vpn_field "$settings" provider)" = custom ]; then
+        log "[vpn] names one server, so there is no other exit to move to. Nothing was restarted."
+        return 0
+    elif [ -n "$relays" ] && [ "${relays//,/}" = "$relays" ]; then
+        log "[vpn] relays names only ${relays}, so there is no other exit to move to. Nothing was restarted."
+        return 0
+    fi
+    ! egress_held || die "the stack is held off the network, the VPN with it: \`istota-stack hold off\` first."
+    id="$(vpn_containers | head -n 1)"
+    [ -n "$id" ] || die "there is no VPN container to restart: \`istota-stack up\` starts it, or says why it cannot."
+    if before="$(vpn_exit)"; then
+        was="$(vpn_field "$before" exit)"
+    else
+        was="not known: $(vpn_field "$before" reason)"
+    fi
+    log "restarting the VPN; reads of its sites fail until it is up again"
+    docker restart "$id" >/dev/null || die "the VPN's container did not restart."
+    deadline=$(( SECONDS + VPN_ROTATE_WAIT ))
+    while :; do
+        read -r state health _restarts <<<"$(vpn_container_state "$id")"
+        if [ "$state" = running ] && [ "$health" = healthy ]; then break; fi
+        if [ "$SECONDS" -ge "$deadline" ]; then
+            vpn_last_problems "$id" >&2
+            die "the VPN was not up after ${VPN_ROTATE_WAIT} seconds (${state}, ${health}), and it goes on trying: \`istota-stack vpn status\` says how it is. The exit was ${was}."
+        fi
+        sleep 2
+    done
+    echo "old exit: ${was}"
+    if ! after="$(vpn_exit)"; then
+        echo "new exit: not known: $(vpn_field "$after" reason)"
+        return 0
+    fi
+    echo "new exit: $(vpn_field "$after" exit)"
+    if [ "$(vpn_field "$before" address)" = "$(vpn_field "$after" address)" ]; then
+        echo "That is the same exit: the pick among the matching relays is random. Run it again for another."
+    fi
+}
+
+cmd_vpn() {
+    [ "$#" -eq 1 ] || { usage >&2; exit 64; }
+    case "$1" in
+        status) cmd_vpn_status ;;
+        rotate) cmd_vpn_rotate ;;
+        *) usage >&2; exit 64 ;;
+    esac
 }
 
 BROWSER_NETWORK_OVERLAY="${SRC}/docker/docker-compose.browser-network.yml"
@@ -5193,6 +5349,8 @@ main() {
         # status is a read.
         plugins)
             [ "${1:-}" != sync ] || take_stack_lock "plugins sync" ;;
+        vpn)
+            [ "${1:-}" != rotate ] || take_stack_lock "vpn rotate" ;;
     esac
     case "$command" in
         update) cmd_update "$@" ;;
@@ -5218,6 +5376,7 @@ main() {
         hold) cmd_hold "$@" ;;
         push-key) cmd_push_key "$@" ;;
         plugins) cmd_plugins "$@" ;;
+        vpn) cmd_vpn "$@" ;;
         down) compose down ;;
         exec) [ "$#" -gt 0 ] || { usage >&2; exit 64; }; stack_exec "$@" ;;
         compose) compose "$@" ;;

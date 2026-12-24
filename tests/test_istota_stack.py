@@ -3869,6 +3869,13 @@ class _VpnStack:
             '  *" pull "*) [ -z "${STUB_PULL_FAILS:-}" ] || { echo "first"; echo "no such host"; } >&2\n'
             '    exit "${STUB_PULL_FAILS:-0}" ;;\n'
             '  *"label=com.docker.compose.service=vpn "*) echo "${STUB_VPN_CONTAINER:-}"; exit 0 ;;\n'
+            '  *" ps -q daemon "*) echo "${STUB_DAEMON-daemon1}"; exit 0 ;;\n'
+            '  *" exec "*" istota.sandbox.vpn_exit "*)\n'
+            '    answer="${STUB_EXIT:-}"\n'
+            '    if grep -q "^restart " "$STUB_CALLS"; then answer="${STUB_NEW_EXIT-$answer}"; fi\n'
+            '    printf "%b" "$answer"; case "$answer" in address=*) exit 0 ;; *) exit 1 ;; esac ;;\n'
+            '  *" inspect "*RestartCount*) echo "${STUB_VPN_STATE:-running healthy 0}"; exit 0 ;;\n'
+            '  *" logs --tail "*) printf "%b" "${STUB_VPN_LOGS:-}" >&2; exit 0 ;;\n'
             '  *"docker-compose.vpn.yml"*" config --services "*) printf "daemon\\nweb\\nnginx\\nvpn\\n"; exit 0 ;;\n',
             1,
         ))
@@ -3902,6 +3909,166 @@ class _VpnStack:
 @pytest.fixture
 def vpn(fx) -> _VpnStack:
     return _VpnStack(fx)
+
+
+class TestTheVpnVerb:
+    """`vpn status` reads and `vpn rotate` restarts the one container (spec: vpn-for-web-reads)."""
+
+    WARSAW = "address=198.51.100.7\\nexit=198.51.100.7, Warsaw, Poland, Example Hosting, relay pl-waw-wg-101\\n"
+    KRAKOW = "address=198.51.100.9\\nexit=198.51.100.9, Krakow, Poland, Example Hosting\\n"
+    # What gluetun v3.41.3 prints around a failure, its key shown as it shows one.
+    LOGS = (
+        "|       |-- Private key: xL4...ps=\\n"
+        "2026-12-24T00:14:03Z INFO [http proxy] listening on :8888\\n"
+        "2026-12-24T00:14:03Z ERROR VPN settings: the country specified is not valid: polandia\\n"
+        "2026-12-24T00:14:09Z ERROR VPN settings: the country specified is not valid: polandia\\n"
+        "2026-12-24T00:14:09Z INFO Shutdown successful\\n"
+    )
+
+    @staticmethod
+    def _run(vpn, verb, **env):
+        env = {"STUB_VPN_CONTAINER": "vpn1", "STUB_EXIT": TestTheVpnVerb.WARSAW, **env}
+        return vpn.fx.run("vpn", verb, **env)
+
+    @staticmethod
+    def _restarts(vpn) -> list[str]:
+        return [call for call in vpn.fx.docker_calls() if call.startswith("restart ")]
+
+    def test_status_of_a_working_vpn(self, vpn):
+        vpn.config(vpn.CONFIG.replace('"example.com"', '"example.com", "example.org"') + 'cities = ["Warsaw"]\n')
+        result = self._run(vpn, "status")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == [
+            "VPN:        on",
+            "provider:   mullvad",
+            "exit from:  cities Warsaw; countries Poland",
+            "sites:      example.com, example.org",
+            "container:  healthy",
+            "exit:       198.51.100.7, Warsaw, Poland, Example Hosting, relay pl-waw-wg-101",
+        ]
+
+    def test_status_while_off_asks_docker_nothing(self, vpn):
+        vpn.config("[vpn]\nenabled = false\n")
+        result = self._run(vpn, "status")
+        assert (result.returncode, result.stdout.split()) == (0, ["VPN:", "off"])
+        assert vpn.fx.docker_calls() == []
+
+    def test_status_takes_no_lock_and_rotate_does(self, vpn):
+        held = HeldLock(vpn.fx.stack / ".stack.lock", "update")
+        try:
+            status = self._run(vpn, "status", ISTOTA_STACK_LOCK_WAIT="0")
+            rotate = self._run(vpn, "rotate", ISTOTA_STACK_LOCK_WAIT="0")
+        finally:
+            held.release()
+        assert status.returncode == 0, status.stderr
+        assert rotate.returncode == 1 and "istota-stack update" in rotate.stderr
+        assert self._restarts(vpn) == []
+
+    def test_status_of_a_restarting_container_shows_its_error_and_no_key(self, vpn):
+        result = self._run(vpn, "status", STUB_VPN_STATE="restarting unhealthy 7", STUB_VPN_LOGS=self.LOGS)
+        assert result.returncode == 0, result.stderr
+        assert "restarting, unhealthy (restarted 7 times)" in result.stdout
+        assert result.stdout.count("the country specified is not valid: polandia") == 1
+        assert "xL4" not in result.stdout + result.stderr
+        assert "exit:" not in result.stdout
+
+    @pytest.mark.parametrize("missing,said", [
+        ("key", "istota_vpn_wireguard_private_key is empty"),
+        ("up", "`istota-stack up` starts it"),
+    ])
+    def test_status_without_a_container_says_why(self, vpn, missing, said):
+        if missing == "key":
+            vpn.secret(vpn.KEY, "")
+        result = self._run(vpn, "status", STUB_VPN_CONTAINER="")
+        assert result.returncode == 0, result.stderr
+        assert "container:  none" in result.stdout and said in result.stdout
+
+    @pytest.mark.parametrize("env,said", [
+        ({"STUB_EXIT": "reason=the tunnel said no\\n"}, "not known: the tunnel said no"),
+        ({"STUB_EXIT": ""}, "not known: the daemon's container could not ask"),
+        ({"STUB_DAEMON": ""}, "not known: the daemon's container, which asks for it, does not run"),
+    ])
+    def test_status_when_the_exit_cannot_be_read(self, vpn, env, said):
+        result = self._run(vpn, "status", **env)
+        assert result.returncode == 0, result.stderr
+        assert said in result.stdout
+
+    def test_the_exits_words_reach_the_terminal_without_control_characters(self, vpn):
+        result = self._run(vpn, "status", STUB_EXIT="address=198.51.100.7\\nexit=\\0033[2Jwarsaw\\n")
+        assert "warsaw" in result.stdout and "\x1b" not in result.stdout
+
+    def test_rotate_restarts_the_container_and_names_both_exits(self, vpn):
+        result = self._run(vpn, "rotate", STUB_NEW_EXIT=self.KRAKOW)
+        assert result.returncode == 0, result.stderr
+        assert self._restarts(vpn) == ["restart vpn1"]
+        assert "old exit: 198.51.100.7, Warsaw" in result.stdout
+        assert "new exit: 198.51.100.9, Krakow" in result.stdout
+        assert "same exit" not in result.stdout
+        assert not any(" up -d " in f"{call} " for call in vpn.fx.docker_calls())
+
+    def test_rotate_onto_the_same_relay_says_so(self, vpn):
+        assert "That is the same exit" in self._run(vpn, "rotate").stdout
+
+    def test_two_unread_exits_are_not_called_the_same(self, vpn):
+        result = self._run(vpn, "rotate", STUB_EXIT="reason=no answer\\n")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.count("not known: no answer") == 2
+        assert "same exit" not in result.stdout
+
+    @pytest.mark.parametrize("config", ["relay", "custom"])
+    def test_one_server_leaves_nothing_to_rotate(self, vpn, config):
+        if config == "relay":
+            vpn.config(vpn.CONFIG + 'relays = ["pl-waw-wg-101"]\n')
+        else:
+            vpn.config(vpn.CONFIG.replace("mullvad", "custom")
+                       + f'endpoint = "192.0.2.10:51820"\npublic_key = "{"A" * 43}="\n')
+            assert "the server 192.0.2.10:51820" in self._run(vpn, "status").stdout
+        result = self._run(vpn, "rotate")
+        assert result.returncode == 0, result.stderr
+        assert "Nothing was restarted" in result.stdout
+        assert self._restarts(vpn) == []
+
+    def test_two_relays_can_rotate(self, vpn):
+        vpn.config(vpn.CONFIG + 'relays = ["pl-waw-wg-101", "pl-waw-wg-102"]\n')
+        self._run(vpn, "rotate")
+        assert self._restarts(vpn) == ["restart vpn1"]
+
+    @pytest.mark.parametrize("why,said", [
+        ("off", "is off"), ("key", "is empty"), ("container", "no VPN container"), ("held", "hold off"),
+    ])
+    def test_rotate_refuses_with_the_reason(self, vpn, why, said):
+        env = {}
+        if why == "off":
+            vpn.config("")
+        elif why == "key":
+            vpn.secret(vpn.KEY, "")
+        elif why == "container":
+            env["STUB_VPN_CONTAINER"] = ""
+        else:
+            # No istota-egress-hold to read it with counts as held.
+            (vpn.fx.stack / ".egress-hold").write_text("1\n")
+            env["ISTOTA_EGRESS_HOLD_BIN"] = str(vpn.fx.root / "nowhere")
+        result = self._run(vpn, "rotate", **env)
+        assert result.returncode == 1, result.stdout
+        assert said in result.stderr
+        assert self._restarts(vpn) == []
+
+    def test_a_tunnel_that_does_not_come_up_fails_the_rotate(self, vpn):
+        result = self._run(vpn, "rotate", ISTOTA_VPN_ROTATE_WAIT="0",
+                           STUB_VPN_STATE="restarting unhealthy 3", STUB_VPN_LOGS=self.LOGS)
+        assert result.returncode == 1
+        assert "was not up after 0 seconds" in result.stderr and "polandia" in result.stderr
+        assert "xL4" not in result.stdout + result.stderr
+
+    @pytest.mark.parametrize("args", [(), ("stop",), ("status", "now")])
+    def test_anything_else_is_usage(self, vpn, args):
+        assert vpn.fx.run("vpn", *args).returncode == 64
+
+    def test_the_exit_is_asked_as_the_daemon_with_a_fixed_command(self, vpn):
+        self._run(vpn, "status")
+        (call,) = [c for c in vpn.fx.docker_calls() if "vpn_exit" in c]
+        assert call.endswith("exec -T daemon istota-drop /app/.venv/bin/python -P -m istota.sandbox.vpn_exit")
+        assert (REPO / "src" / "istota" / "sandbox" / "vpn_exit.py").is_file()
 
 
 class TestTheVpnOverlay:
