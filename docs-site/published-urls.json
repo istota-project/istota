@@ -1982,6 +1982,15 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/operate/send-web-reads-through-a-vpn/": [
+    "get-a-wireguard-configuration",
+    "turn-it-on",
+    "check-that-it-works",
+    "change-where-it-leaves-from",
+    "turn-it-off",
+    "if-the-sites-cannot-be-read",
+    "related"
+  ],
   "/how-to/operate/set-up-ingress-and-tls/": [
     "change-how-the-stack-is-reached",
     "behind-a-reverse-proxy",
@@ -2418,7 +2427,8 @@
     "browser",
     "caldav",
     "experimental",
-    "used-by"
+    "used-by",
+    "vpn"
   ],
   "/reference/configuration/integrations/": [
     "nextcloud",

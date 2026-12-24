@@ -149,6 +149,7 @@ const sidebars: SidebarsConfig = {
               },
               items: [
                 'how-to/operate/run-the-browser-container',
+                'how-to/operate/send-web-reads-through-a-vpn',
                 'how-to/operate/run-devboxes',
                 'how-to/operate/turn-on-folder-shares',
                 'how-to/operate/fix-a-whatsapp-session',

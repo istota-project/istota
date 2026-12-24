@@ -265,3 +265,4 @@ A user's calendars are those whose `DAV:owner` is that user's principal: `princi
 - [How to set up ingress and TLS](../../how-to/operate/set-up-ingress-and-tls.md)
 - [How to move sign-in to email](../../how-to/operate/move-sign-in-to-email.md)
 - [How to run the browser container](../../how-to/operate/run-the-browser-container.md)
+- [How to send web reads through a VPN](../../how-to/operate/send-web-reads-through-a-vpn.md)

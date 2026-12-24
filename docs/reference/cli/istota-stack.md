@@ -306,4 +306,5 @@ istota-stack unstage PATH
 
 - [How to manage the stack](../../how-to/operate/manage-the-stack.md)
 - [How to update Istota](../../how-to/operate/update.md)
+- [How to send web reads through a VPN](../../how-to/operate/send-web-reads-through-a-vpn.md)
 - [How to install Istota on a server](../../how-to/install/install-on-a-server.md)

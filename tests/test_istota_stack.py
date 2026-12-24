@@ -4158,6 +4158,10 @@ class TestTheVpnOverlay:
         roles = tomllib.loads(doc["configs"][mounted["/gluetun/auth/config.toml"]]["content"])["roles"]
         assert [role["routes"] for role in roles] == [["GET /v1/version"]]
 
+    def test_the_guide_lists_the_servers_of_the_version_that_runs(self, vpn):
+        guide = (REPO / "docs/how-to/operate/send-web-reads-through-a-vpn.md").read_text()
+        assert f"{vpn.image().split('@')[0]} format-servers" in guide
+
     def test_the_image_is_pulled_before_the_up_when_it_is_missing(self, vpn):
         _result, call, _env = vpn.up(STUB_MISSING_IMAGES=vpn.image())
         assert vpn.OVERLAY in call
