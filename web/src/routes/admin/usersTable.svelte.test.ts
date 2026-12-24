@@ -30,6 +30,8 @@ vi.mock('$lib/api', async () => {
   return {
     ...actual,
     getAdminStats: vi.fn(),
+    getAdminSubscription: vi.fn(async () => undefined),
+    getAdminBackupCount: vi.fn(async () => 0),
     uploadBotAvatar: vi.fn(),
     deleteBotAvatar: vi.fn(),
   };
@@ -114,7 +116,6 @@ function stats(users: AdminStatsUser[]): AdminStats {
     },
     storage: {
       db_size_bytes: 0,
-      backups_count: 0,
       last_backup: null,
       nextcloud_configured: false,
       nextcloud_mount_healthy: true,

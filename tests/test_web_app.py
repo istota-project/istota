@@ -1660,9 +1660,9 @@ class TestAdminStats:
         async with AsyncClient(transport=transport, base_url="https://example.com") as client:
             cookies = await self._login(client, "alice")
             resp = await client.get("/istota/api/admin/stats", cookies=cookies)
-            data = resp.json()
-            assert data["storage"]["backups_count"] == 2
-            assert data["storage"]["last_backup"] == expected
+            assert resp.json()["storage"]["last_backup"] == expected
+            resp = await client.get("/istota/api/admin/stats/backups", cookies=cookies)
+            assert resp.json() == {"count": 2}
 
     async def test_admin_stats_storage_backups_none_taken(self, tmp_path):
         """No good snapshot → zero count, null timestamp. An empty dated dir
@@ -1684,9 +1684,66 @@ class TestAdminStats:
         async with AsyncClient(transport=transport, base_url="https://example.com") as client:
             cookies = await self._login(client, "alice")
             resp = await client.get("/istota/api/admin/stats", cookies=cookies)
-            data = resp.json()
-            assert data["storage"]["backups_count"] == 0
-            assert data["storage"]["last_backup"] is None
+            assert resp.json()["storage"]["last_backup"] is None
+            resp = await client.get("/istota/api/admin/stats/backups", cookies=cookies)
+            assert resp.json() == {"count": 0}
+
+    async def test_admin_stats_waits_on_nothing_slow(self, tmp_path, monkeypatch):
+        """The first payload reads neither the backup tree, which is on the
+        mount, nor the plan limits, which are a network request, and opens the
+        framework database a fixed number of times however many users there are.
+        """
+        from istota.credentials import store
+        from istota.maintenance import db_backup
+        from istota.usage import subscription
+
+        config = self._config_with_admin(tmp_path)
+        for n in range(6):
+            config.users[f"user{n}"] = UserConfig(display_name=f"User {n}")
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", "k" * 40)
+        store.set_secret(config.db_path, "alice", "feeds", "tumblr_api_key", "abc")
+
+        called: list[str] = []
+
+        def _recorder(name, result):
+            def _record(*args, **kwargs):
+                called.append(name)
+                return result
+            return _record
+
+        monkeypatch.setattr(db_backup, "snapshot_count", _recorder("backups", 0))
+        monkeypatch.setattr(subscription, "get_snapshot", _recorder("plan", None))
+        monkeypatch.setattr(store, "get_secret", _recorder("secret", None))
+
+        opened: list[str] = []
+        real_connect = sqlite3.connect
+
+        def _spy(target, *args, **kwargs):
+            if str(config.db_path) in str(target):
+                opened.append(str(target))
+            return real_connect(target, *args, **kwargs)
+
+        import istota.webui.app as mod
+        _patch_app(config)
+        with patch.object(sqlite3, "connect", _spy):
+            payload = mod._gather_admin_stats()
+
+        assert "error" not in payload
+        # Everyone but bob, whom the fixture opts out of feeds.
+        assert payload["modules"]["feeds"]["users_resolved"] == len(config.users) - 1
+        assert payload["modules"]["health"]["users_configured"] == len(config.users)
+        assert called == []
+        assert len(opened) <= 3
+
+    @pytest.mark.parametrize("path", ["backups", "subscription"])
+    async def test_admin_stats_parts_are_admin_only(self, tmp_path, path):
+        app = _patch_app(self._config_with_admin(tmp_path))
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="https://example.com") as client:
+            url = f"/istota/api/admin/stats/{path}"
+            assert (await client.get(url)).status_code == 401
+            cookies = await self._login(client, "bob")
+            assert (await client.get(url, cookies=cookies)).status_code == 403
 
     async def test_admin_stats_feeds_module_unreachable_no_mount(self, tmp_path):
         """Native feeds users without resolvable mount must not vanish."""

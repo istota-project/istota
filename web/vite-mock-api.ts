@@ -2801,6 +2801,66 @@ function mockUsageTotals(o: {
   };
 }
 
+// Claude Code plan utilization. Three windows spanning the three tints the
+// card can draw against the warn/high pair below it — green, amber, red — so
+// `VITE_MOCK_API=1 npm run dev` exercises all of them at once rather than
+// whichever one the day's real reading happens to fall in. `spend.enabled` is
+// true for the same reason: the extra-usage line is otherwise unreachable in
+// dev, and the capture it is modelled on has it off. The card's other three
+// states are reachable through `VITE_MOCK_SUBSCRIPTION` — see
+// `mockSubscriptionState` below.
+const mockSubscription = {
+  available: true,
+  windows: [
+    {
+      key: 'session',
+      label: '5-hour',
+      percent: 40,
+      resets_at: new Date(Date.now() + 3847_000).toISOString(),
+      resets_in_seconds: 3847,
+      severity: 'normal',
+      is_active: true,
+    },
+    {
+      key: 'weekly_all',
+      label: 'Weekly (all models)',
+      percent: 86.4,
+      resets_at: new Date(Date.now() + 6 * 86400_000).toISOString(),
+      resets_in_seconds: 6 * 86400,
+      severity: 'normal',
+      is_active: false,
+    },
+    {
+      key: 'weekly_scoped:fable',
+      label: 'Weekly (Fable)',
+      percent: 97,
+      // A live window with no scheduled reset — the sub-line says so rather
+      // than rendering an empty second row.
+      resets_at: null,
+      resets_in_seconds: null,
+      severity: 'normal',
+      is_active: false,
+    },
+  ],
+  spend: {
+    enabled: true,
+    used_minor: 465,
+    limit_minor: 2000,
+    currency: 'USD',
+    exponent: 2,
+    percent: 23.25,
+  },
+  fetched_at: new Date(Date.now() - 40_000).toISOString(),
+  stale: false,
+  token_source: 'env',
+  // The operator's own thresholds, which the card tints by. Left at the
+  // shipping defaults here; changing them in the TOML must change the colours
+  // without a frontend edit, which is why they are on the wire at all.
+  warn_percent: 80,
+  high_percent: 95,
+  error: '',
+};
+
 const mockAdminStats = {
   system: {
     version: '0.58.0',
@@ -3018,65 +3078,6 @@ const mockAdminStats = {
     unmeasured_tasks_24h: 3,
     context_unmeasured_rows_30d: 1150,
   },
-  // Claude Code plan utilization. Three windows spanning the three tints the
-  // card can draw against the warn/high pair below it — green, amber, red — so
-  // `VITE_MOCK_API=1 npm run dev` exercises all of them at once rather than
-  // whichever one the day's real reading happens to fall in. `spend.enabled` is
-  // true for the same reason: the extra-usage line is otherwise unreachable in
-  // dev, and the capture it is modelled on has it off. The card's other three
-  // states are reachable through `VITE_MOCK_SUBSCRIPTION` — see
-  // `mockSubscriptionState` below.
-  subscription: {
-    available: true,
-    windows: [
-      {
-        key: 'session',
-        label: '5-hour',
-        percent: 40,
-        resets_at: new Date(Date.now() + 3847_000).toISOString(),
-        resets_in_seconds: 3847,
-        severity: 'normal',
-        is_active: true,
-      },
-      {
-        key: 'weekly_all',
-        label: 'Weekly (all models)',
-        percent: 86.4,
-        resets_at: new Date(Date.now() + 6 * 86400_000).toISOString(),
-        resets_in_seconds: 6 * 86400,
-        severity: 'normal',
-        is_active: false,
-      },
-      {
-        key: 'weekly_scoped:fable',
-        label: 'Weekly (Fable)',
-        percent: 97,
-        // A live window with no scheduled reset — the sub-line says so rather
-        // than rendering an empty second row.
-        resets_at: null,
-        resets_in_seconds: null,
-        severity: 'normal',
-        is_active: false,
-      },
-    ],
-    spend: {
-      enabled: true,
-      used_minor: 465,
-      limit_minor: 2000,
-      currency: 'USD',
-      exponent: 2,
-      percent: 23.25,
-    },
-    fetched_at: new Date(Date.now() - 40_000).toISOString(),
-    stale: false,
-    token_source: 'env',
-    // The operator's own thresholds, which the card tints by. Left at the
-    // shipping defaults here; changing them in the TOML must change the colours
-    // without a frontend edit, which is why they are on the wire at all.
-    warn_percent: 80,
-    high_percent: 95,
-    error: '',
-  },
   scheduler: {
     jobs_total: 6,
     jobs_active: 4,
@@ -3205,7 +3206,6 @@ const mockAdminStats = {
   },
   storage: {
     db_size_bytes: 119447552,
-    backups_count: 14,
     last_backup: new Date(Date.now() - 18 * 3600_000).toISOString(),
     // Mock represents an install with no Nextcloud, so the mount row is
     // hidden in the UI.
@@ -6691,7 +6691,7 @@ function configEditorHandler({ url, method, body }: MockReq): unknown | undefine
  * that reason, and now the server omits the key instead.
  */
 function mockSubscriptionState() {
-  const base = mockAdminStats.subscription;
+  const base = mockSubscription;
   switch (process.env.VITE_MOCK_SUBSCRIPTION) {
     case 'absent':
       return undefined;
@@ -11509,10 +11509,12 @@ const handlers: MockHandler[] = [
   adminUserDetailHandler,
   adminUsersHandler,
 
+  ({ url }) => (url === '/istota/api/admin/stats' ? mockAdminStats : undefined),
   ({ url }) =>
-    url === '/istota/api/admin/stats'
-      ? { ...mockAdminStats, subscription: mockSubscriptionState() }
+    url === '/istota/api/admin/stats/subscription'
+      ? { subscription: mockSubscriptionState() }
       : undefined,
+  ({ url }) => (url === '/istota/api/admin/stats/backups' ? { count: 14 } : undefined),
   ({ url, method }) => {
     if (url === '/istota/api/admin/scheduled-jobs' && method === 'GET')
       return mockAdminStats.scheduler;
