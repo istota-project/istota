@@ -1840,6 +1840,14 @@ _VPN_DOWN_REMEDY = (
 )
 
 
+def vpn_needed_keys(vpn) -> list[tuple[str, str]]:
+    """The keys `[vpn]` cannot connect without, as (variable, secret file)."""
+    needed = [(VPN_KEY_SET_ENV, "istota_vpn_wireguard_private_key")]
+    if vpn.provider == "airvpn":
+        needed.append((VPN_PRESHARED_KEY_SET_ENV, "istota_vpn_wireguard_preshared_key"))
+    return needed
+
+
 def check_vpn(config: "Config", probe: bool) -> CheckResult:
     """Whether the `[vpn]` tunnel works, and where web reads leave from.
 
@@ -1857,10 +1865,10 @@ def check_vpn(config: "Config", probe: bool) -> CheckResult:
             name, FAIL, f"the VPN is on and cannot start, so reads of its sites fail: {problem}",
             remedy="Correct [vpn] on Admin > Configuration, or set enabled = false.",
         )
-    needed = [(VPN_KEY_SET_ENV, "istota_vpn_wireguard_private_key")]
-    if vpn.provider == "airvpn":
-        needed.append((VPN_PRESHARED_KEY_SET_ENV, "istota_vpn_wireguard_preshared_key"))
-    missing = [secret for variable, secret in needed if os.environ.get(variable, "").strip() != "1"]
+    missing = [
+        secret for variable, secret in vpn_needed_keys(vpn)
+        if os.environ.get(variable, "").strip() != "1"
+    ]
     if missing:
         if _non_daemon_env_markers():
             return CheckResult(name, SKIP, "a task's environment does not say whether the VPN's keys are set")

@@ -8215,6 +8215,38 @@ def _pairing_stream_frame(payload: dict | None) -> dict:
     }
 
 
+def _recorded_checks(config, name: str, *, card: str) -> dict[str, dict]:
+    """The daemon's last doctor rows called `name`, or below it, as a card shows them.
+
+    Redacted again with this process's config, as `_doctor_view` does, and
+    marked ``stale`` by the bound it uses. Empty when no such row is recorded,
+    and when the report cannot be read: the card still renders without one.
+    """
+    from istota import doctor
+
+    try:
+        report = doctor.read_reports(config)["report"]
+    except Exception as exc:  # noqa: BLE001 - the card still renders without a result
+        logger.warning("%s_connection_report_unread err=%s", card, type(exc).__name__)
+        return {}
+    if not report:
+        return {}
+    at = report.get("at")
+    stale = _doctor_report_stale_age(at, config.scheduler.doctor_check_interval) is not None
+    results = doctor.redact([
+        doctor.CheckResult(row["name"], row["status"], row["detail"],
+                           remedy=row.get("remedy", ""),
+                           scope=row.get("scope", doctor.DEPLOYMENT))
+        for row in report.get("checks") or []
+        if row.get("name") == name or str(row.get("name", "")).startswith(f"{name}.")
+    ], config)
+    return {
+        result.name: {"status": result.status, "detail": result.detail,
+                      "remedy": result.remedy, "at": at, "stale": stale}
+        for result in results
+    }
+
+
 def _nextcloud_connection_payload(config) -> dict:
     """One card's worth of facts about the Nextcloud instance the bot signs in to.
 
@@ -8226,7 +8258,7 @@ def _nextcloud_connection_payload(config) -> dict:
     from istota.nextcloud._http import nc_base_url
 
     configured = bool(config.nextcloud_enabled)
-    payload = {
+    return {
         "id": "nextcloud",
         "label": "Nextcloud",
         "configured": configured,
@@ -8235,32 +8267,10 @@ def _nextcloud_connection_payload(config) -> dict:
         "talk_enabled": bool(config.talk.enabled),
         "talk_bot_username": config.talk.bot_username,
         "storage": config.storage_backend,
-        "check": None,
+        "check": _recorded_checks(
+            config, "nextcloud.connection", card="nextcloud",
+        ).get("nextcloud.connection"),
     }
-    try:
-        report = doctor.read_reports(config)["report"]
-    except Exception as exc:  # noqa: BLE001 - the card still renders without a result
-        logger.warning("nextcloud_connection_report_unread err=%s", type(exc).__name__)
-        return payload
-    if not report:
-        return payload
-    row = next((r for r in report.get("checks") or []
-                if r.get("name") == "nextcloud.connection"), None)
-    if row is None:
-        return payload
-    [result] = doctor.redact([doctor.CheckResult(
-        row["name"], row["status"], row["detail"], remedy=row.get("remedy", ""),
-        scope=row.get("scope", doctor.DEPLOYMENT),
-    )], config)
-    at = report.get("at")
-    payload["check"] = {
-        "status": result.status,
-        "detail": result.detail,
-        "remedy": result.remedy,
-        "at": at,
-        "stale": _doctor_report_stale_age(at, config.scheduler.doctor_check_interval) is not None,
-    }
-    return payload
 
 
 def _google_narrowed_users(config: Config) -> list[str] | None:
@@ -8344,20 +8354,7 @@ def _servarr_connection_payload(config: Config) -> dict:
 
     servarr = config.servarr
     findings = {r.name: r for r in doctor.check_servarr_connection(config, False)}
-    rows: dict[str, dict] = {}
-    try:
-        report = doctor.read_reports(config)["report"]
-    except Exception as exc:  # noqa: BLE001 - the card still renders without results
-        logger.warning("servarr_connection_report_unread err=%s", type(exc).__name__)
-        report = None
-    if report:
-        prefix = f"{doctor.SERVARR_CHECK_NAME}."
-        for row in report.get("checks") or []:
-            if str(row.get("name", "")).startswith(prefix):
-                rows[row["name"]] = row
-    at = report.get("at") if report else None
-    stale = (_doctor_report_stale_age(at, config.scheduler.doctor_check_interval)
-             is not None)
+    checks = _recorded_checks(config, doctor.SERVARR_CHECK_NAME, card="servarr")
 
     apps = []
     for app in SERVARR_APPS:
@@ -8367,22 +8364,13 @@ def _servarr_connection_payload(config: Config) -> dict:
             continue
         name = f"{doctor.SERVARR_CHECK_NAME}.{app}"
         finding = findings.get(name)
-        check = None
-        if name in rows:
-            row = rows[name]
-            [result] = doctor.redact([doctor.CheckResult(
-                row["name"], row["status"], row["detail"], remedy=row.get("remedy", ""),
-                scope=row.get("scope", doctor.DEPLOYMENT),
-            )], config)
-            check = {"status": result.status, "detail": result.detail,
-                     "remedy": result.remedy, "at": at, "stale": stale}
         apps.append({
             "app": app,
             "url": "" if incomplete else doctor._redact_userinfo(connection.url, remove=True),
             "api_key_set": None if incomplete else bool(connection.api_key),
             "incomplete": incomplete,
             "problem": finding.detail if finding and finding.status == doctor.FAIL else None,
-            "check": check,
+            "check": checks.get(name),
         })
 
     defaults = {}
@@ -8409,6 +8397,54 @@ def _servarr_connection_payload(config: Config) -> dict:
         "missing": [app for app in SERVARR_APPS if app not in {row["app"] for row in apps}],
         "requesters": [str(user) for user in servarr.requesters],
         "defaults": defaults,
+    }
+
+
+def _vpn_connection_payload(config: Config) -> dict:
+    """The `[vpn]` settings, and what the daemon last found of the tunnel.
+
+    Asks the VPN nothing. ``status`` is about the settings alone: whether the
+    VPN works, and where it leaves from, is ``check``. Never a key, only
+    whether each is set, null where the stack did not say.
+    """
+    from istota import doctor
+    from istota.webui.admin_config_view import _vpn_secret
+
+    def key_set(variable: str) -> bool | None:
+        is_set, source = _vpn_secret(variable)
+        return None if source == "unknown" else is_set
+
+    vpn = config.vpn
+    keys = {
+        "private": (doctor.VPN_KEY_SET_ENV, key_set(doctor.VPN_KEY_SET_ENV)),
+        "preshared": (doctor.VPN_PRESHARED_KEY_SET_ENV, key_set(doctor.VPN_PRESHARED_KEY_SET_ENV)),
+    }
+    needed = {variable for variable, _ in doctor.vpn_needed_keys(vpn)} if vpn.enabled else set()
+    missing = [name for name, (variable, is_set) in keys.items()
+               if variable in needed and is_set is False]
+    problem = vpn.problem()
+    if not vpn.enabled:
+        status = "disabled"
+    elif problem or missing:
+        status = "incomplete"
+    else:
+        status = "configured"
+    return {
+        "id": "vpn",
+        "label": "VPN",
+        "enabled": bool(vpn.enabled),
+        "status": status,
+        "provider": vpn.provider,
+        "hosts": list(vpn.hosts),
+        "countries": list(vpn.countries),
+        "cities": list(vpn.cities),
+        "relays": list(vpn.relays),
+        "endpoint": vpn.endpoint if vpn.provider == "custom" else "",
+        "problem": problem,
+        "missing_keys": missing,
+        "key_set": keys["private"][1],
+        "preshared_key_set": keys["preshared"][1],
+        "check": _recorded_checks(config, "runtime.vpn", card="vpn").get("runtime.vpn"),
     }
 
 
@@ -8486,7 +8522,8 @@ async def admin_connections(_: dict = Depends(_require_admin)):
         payload["pairing"] = await asyncio.to_thread(_pairing_state_payload)
     google = await asyncio.to_thread(_google_workspace_connection_payload, config)
     servarr = await asyncio.to_thread(_servarr_connection_payload, config)
-    return {"connections": [nextcloud, payload, google, servarr]}
+    vpn = await asyncio.to_thread(_vpn_connection_payload, config)
+    return {"connections": [nextcloud, payload, google, servarr, vpn]}
 
 
 @api_router.get("/admin/connections/whatsapp/pairing")
