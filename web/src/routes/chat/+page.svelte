@@ -1017,6 +1017,11 @@
     atBottom = true;
   });
 
+  // What the transcript's `{#each}` walks. Not `$messages` itself: over a store
+  // Svelte redraws every row on each emission, while over a derived a row whose
+  // object is unchanged is left alone.
+  const transcriptRows = $derived($messages);
+
   // Auto-scroll to the newest message when the list changes — but only if we
   // were at the bottom before the change (a streamed delta, a new send, a
   // notification append while reading the latest). A scroll-up prepend leaves
@@ -1860,7 +1865,7 @@
             {:else if $loaded && !$hasMore && !$offlineTranscript}
               <div class="older-status begin">Beginning of conversation</div>
             {/if}
-            {#each $messages as message, i (message.cid)}
+            {#each transcriptRows as message, i (message.cid)}
               {#if message.createdAt && startsNewDay(i)}
                 <div class="day-divider" role="separator">
                   <span class="day-label">{dayLabel(message.createdAt)}</span>

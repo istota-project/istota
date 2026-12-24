@@ -1593,6 +1593,7 @@ function createSession(): ChatSession {
       const idx = arr.findIndex((x) => x.cid === cid);
       if (idx === -1) return arr;
       const m = arr[idx];
+      wireRows.delete(m); // no longer what the wire said
       fn(m); // the reducer + helpers mutate the message in place
       // Rebuild references at every level — new array, new message object,
       // new segment + tool objects — so BOTH keyed `{#each}`s (the page's over
@@ -3339,6 +3340,15 @@ function createSession(): ChatSession {
     return cards.length ? cards : undefined;
   }
 
+  /**
+   * The wire row each message on screen was built from.
+   *
+   * Only for the very object `buildHistoryMessage` returned: every later change
+   * goes through `updateMsg` or a spread, which leaves a new object that is not
+   * in here. So a message found here is still what its wire row says.
+   */
+  const wireRows = new WeakMap<ChatMessage, ChatHistory['messages'][number]>();
+
   function buildHistoryMessage(m: ChatHistory['messages'][number]): ChatMessage {
     // Rebuild the ordered segment list from the persisted trace so a finished
     // turn renders the same interleaved layout across reloads. Prefer the
@@ -3357,7 +3367,7 @@ function createSession(): ChatSession {
         ]);
       }
     }
-    return {
+    const built: ChatMessage = {
       cid: nextCid(),
       role: m.role,
       text: m.text,
@@ -3419,6 +3429,48 @@ function createSession(): ChatSession {
       // takes the same `replyCitation`, so the four agree.
       replyTo: replyCitation(m.reply_to),
     };
+    wireRows.set(built, m);
+    return built;
+  }
+
+  /** What makes two rows the same turn: the stored message's id, else its task. */
+  function rowIdentity(role: string, msgId?: number, taskId?: number): string | null {
+    if (typeof msgId === 'number') return `msg:${msgId}`;
+    if (typeof taskId === 'number' && role !== 'system') return `${role}:${taskId}`;
+    return null;
+  }
+
+  /**
+   * `buildHistoryMessage` over a page, keeping the rows of `prev` that the page
+   * repeats, so the transcript's `{#each}` redraws only what differs.
+   *
+   * A row built from an equal wire row is kept as it is. A stored message whose
+   * row differs is built anew under the `cid` it had. A row with no message id
+   * has no such claim: the placeholder of a running turn and the answer it
+   * became share a task and nothing else.
+   *
+   * Left out of `prev`: a turn still streaming, since the stream it had can
+   * deliver to its `cid` after another has taken over, and a row whose send is
+   * open, which the ack settles by `cid`.
+   */
+  function buildPage(rows: ChatHistory['messages'], prev: ChatMessage[]): ChatMessage[] {
+    const shown = new Map<string, ChatMessage>();
+    for (const m of prev) {
+      if (m.streaming || m.sendState) continue;
+      const id = rowIdentity(m.role, m.msgId, m.taskId);
+      if (id && !shown.has(id)) shown.set(id, m);
+    }
+    return rows.map((row) => {
+      const id = rowIdentity(row.role, row.msg_id, row.task_id);
+      const old = id ? shown.get(id) : undefined;
+      if (!id || !old) return buildHistoryMessage(row);
+      shown.delete(id); // a `cid` is one row's, even if the page repeats a turn
+      const from = wireRows.get(old);
+      if (from && JSON.stringify(from) === JSON.stringify(row)) return old;
+      const built = buildHistoryMessage(row);
+      if (old.msgId != null) built.cid = old.cid;
+      return built;
+    });
   }
 
   /**
@@ -3431,10 +3483,11 @@ function createSession(): ChatSession {
    * fetched one is the whole failure mode caching the *wire* row avoids.
    *
    * `prev` is what was on screen before, which is where the client-only rows
-   * come back from. `null` as the token means every room to
-   * `carryClientOnlyRows`, which is right for the All view and wrong here — a
-   * room missing from `$rooms` would inherit every other room's held rows, so
-   * carry nothing rather than everything.
+   * come back from, and the rows this page does not change (`buildPage`). The
+   * store emits either way: the page's scroll pin runs on it. `null` as the
+   * token means every room to `carryClientOnlyRows`, which is right for the All
+   * view and wrong here — a room missing from `$rooms` would inherit every other
+   * room's held rows, so carry nothing rather than everything.
    */
   function paintRoomRows(
     rows: ChatHistory['messages'],
@@ -3447,15 +3500,14 @@ function createSession(): ChatSession {
     // Reset the per-room dedup set, then record every notification already in
     // the transcript so the idle poller only appends ones that arrive later.
     seenNotifIds.clear();
-    const msgs: ChatMessage[] = rows.map((m) => {
-      const cm = buildHistoryMessage(m);
+    const msgs = buildPage(rows, prev);
+    rows.forEach((m, i) => {
       if (m.role === 'assistant' && typeof m.task_id === 'number') {
-        cidByTask.set(m.task_id, cm.cid);
+        cidByTask.set(m.task_id, msgs[i].cid);
       }
       if (m.role === 'system' && typeof m.notif_id === 'number') {
         seenNotifIds.add(m.notif_id);
       }
-      return cm;
     });
     // The server sorts an in-flight turn at its question's stamp, but its answer
     // will be the newest row, so it goes where `insertStreamedRow` keeps a live turn.

@@ -217,6 +217,28 @@ describe('a room switch', () => {
     expect(writes).toEqual([2400, 2400 - 300 - 1, 2400]);
   });
 
+  it('runs the repaint pass over a server page that changed no row', async () => {
+    // The store keeps every row it repeats, so the transcript's height is the
+    // cached tail's and no resize follows: this pass is the only pin there is.
+    const list = await openRoomOne();
+    session().activeRoomId.set(2);
+    session().messages.set([]);
+    await settle();
+    measure(list, 1200);
+    const kept = rows(20);
+    session().offlineTranscript.set(true);
+    session().messages.set(kept);
+    await settle();
+    runFrames();
+
+    const writes = recordWrites(list);
+    session().offlineTranscript.set(false);
+    session().messages.set([...kept]);
+    await settle();
+    runFrames();
+    expect(writes).toEqual([1200, 1200 - 300 - 1, 1200]);
+  });
+
   it('keeps an explicit jump when a room-switch repaint is still queued', async () => {
     const list = await openRoomOne();
     await switchAndPaintCache(list);
