@@ -4327,9 +4327,12 @@ class TestTheVpnWatch:
         output = watched.watch()
         assert output.count("WARNING") == 1 and said in output
         assert watched.reads_direct()
-        assert said in watched.state()["reason"] and watched.state()["next_retry_at"] == ""
+        assert said in watched.state()["reason"]
         assert watched.acts() == ["stop vpn1"]
-        # Trying again cannot help, however long it has been.
+        if why == "key":
+            assert watched.state()["next_retry_at"] == ""
+        else:
+            assert watched.minutes_to_retry() == 60
         assert watched.watch(2) == "" and watched.acts() == []
         if why == "key":
             watched.secret(watched.KEY, "another")
@@ -4338,6 +4341,20 @@ class TestTheVpnWatch:
         watched.watch()
         assert (watched.state()["phase"], watched.state()["misses"]) == ("failing", 1)
         assert not watched.reads_direct()
+
+    def test_an_error_that_was_not_the_settings_does_not_suspend_it_for_ever(self, watched):
+        watched.now(watched.CRASHING)
+        watched.after_start(watched.CRASHING)
+        watched.logs("2026-12-24T09:00:03Z ERROR [wireguard] cannot allocate memory\n")
+        watched.watch()
+        watched.change(next_retry_at=self.PAST)
+        watched.watch()
+        assert {"start vpn1", "restart vpn1"} & set(watched.acts())
+        assert watched.minutes_to_retry() == 60
+        watched.after_start(watched.HEALTHY)
+        watched.change(next_retry_at=self.PAST)
+        watched.watch()
+        assert not watched.path.exists() and not watched.reads_direct()
 
     def test_a_few_restarts_without_an_error_are_not_a_settings_failure(self, watched):
         watched.now("running unhealthy 4")
@@ -4513,6 +4530,22 @@ class TestTheVpnWatch:
         assert "waiting for `istota-stack vpn watch`" in first
         assert "run this again once" not in rest and "still holds" not in rest
 
+    def test_a_verb_that_never_waits_gives_way_to_what_follows_the_watch(self, fx):
+        lock = fx.stack / ".stack.lock"
+        held = HeldLock(lock, "vpn watch")
+        try:
+            run = subprocess.Popen(
+                ["bash", str(SCRIPT), "setup", "--web"], text=True, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=fx.env,
+            )
+            assert "waiting for `istota-stack vpn watch`" in run.stdout.readline()
+            # An update that was in line has the lock now.
+            lock.write_text("update\n")
+            rest, _ = run.communicate(timeout=30)
+        finally:
+            held.release()
+        assert run.returncode != 0 and "istota-stack update" in rest
+
 
 class TestVpnResume:
     """`vpn resume` retries a suspension at once, and `vpn rotate` gives way to it."""
@@ -4554,14 +4587,14 @@ class TestVpnResume:
         assert result.returncode == 1 and "is empty" in result.stderr
         assert watched.acts() == [] and watched.state() == before
 
-    def test_refused_settings_do_not_start_a_timer(self, watched):
+    def test_refused_settings_are_tried_once_an_hour(self, watched):
         watched.now(watched.CRASHING)
         watched.after_start(watched.CRASHING)
         watched.logs(TestTheVpnWatch.REFUSED)
         watched.watch()
         result = watched.fx.run("vpn", "resume")
         assert result.returncode == 1 and "polandia" in result.stderr
-        assert watched.state()["next_retry_at"] == ""
+        assert watched.minutes_to_retry() == 60
 
     def test_with_nothing_suspended_it_does_nothing(self, watched):
         for runs in (0, 1):

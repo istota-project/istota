@@ -31,7 +31,7 @@ _ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 @dataclass(frozen=True)
 class VpnState:
-    """One outage. ``next_retry_at`` is empty when the settings are the cause:
+    """One outage. ``next_retry_at`` is empty when a missing setting or key is the cause:
     it is then tried again once they are corrected, and not on a timer."""
 
     phase: str

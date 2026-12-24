@@ -446,8 +446,8 @@ class TestASettingGluetunRefuses:
             vpn.run("istota-stack vpn watch")
             state = _state(vpn)
             print(f"REFUSED {state['reason']}")
-            assert (state["phase"], state["misses"], state["attempts"], state["next_retry_at"]) == \
-                ("suspended", 1, 0, ""), state
+            assert (state["phase"], state["misses"], state["attempts"]) == ("suspended", 1, 0), state
+            assert 3540 < _stamp(state["next_retry_at"]) - _stamp(state["suspended_at"]) <= 3600, state
             assert state["reason"].startswith("ERROR ") and wrong not in json.dumps(state), state
             assert _vpn_container(vpn)[0] == "exited"
         finally:

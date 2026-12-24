@@ -136,6 +136,7 @@ from .config import (
     BriefingConfig,
     Config,
     SchedulerConfig,
+    config_from_document,
     load_config,
     refresh_user_profiles_if_changed,
     servarr_daemon_keyed_env,
@@ -8066,8 +8067,9 @@ _VPN_ANNOUNCED_KEY = "announced"
 
 
 def _vpn_turned_off(config: Config) -> bool:
-    """Whether `[vpn]` is off, in this process or in the file since it started:
-    the host goes by the file, before the restart that brings it here."""
+    """Whether nothing uses `[vpn]`, by this process or by the file since it
+    started: the host goes by the file, before the restart that brings it here.
+    True for a file that cannot be read, which the host takes for a VPN that is off."""
     if not config.vpn.in_use():
         return True
     if config.config_path is None:
@@ -8075,9 +8077,9 @@ def _vpn_turned_off(config: Config) -> bool:
     try:
         with open(config.config_path, "rb") as file:
             vpn = tomllib.load(file).get("vpn", {})
-        return vpn.get("enabled", False) is not True
-    except (OSError, ValueError, AttributeError):
-        return False
+        return not config_from_document({"vpn": vpn}).vpn.in_use()
+    except (OSError, ValueError):
+        return True
 
 
 def _vpn_suspended_message(config: Config, state: "VpnState") -> str:
@@ -8103,7 +8105,8 @@ def check_vpn_suspension(config: Config) -> None:
     The host has no channel of its own, so this reads its state file. The outage
     last announced is kept in the database, so a restart repeats nothing, and is
     written before the message goes out: one that cannot be sent is logged and
-    not tried again every minute. Never raises.
+    not tried again every minute, nor is one that a stop of the daemon cut off.
+    Never raises.
     """
     try:
         _check_vpn_suspension(config)

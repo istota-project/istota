@@ -403,9 +403,14 @@ take_stack_lock() {
 # take_stack_lock --try for a verb that never waits behind an operator's command:
 # it does wait for a `vpn watch`, which a timer started and which ends by itself.
 take_stack_lock_past_watch() {
-    take_stack_lock "$1" --try && return 0
-    [ "$(lock_holder)" = "vpn watch" ] || return 1
-    take_stack_lock "$1"
+    local said="" deadline=$(( SECONDS + STACK_LOCK_WAIT ))
+    until take_stack_lock "$1" --try; do
+        # Asked each time: an operator's command may be next in line.
+        [ "$(lock_holder)" = "vpn watch" ] && [ "$SECONDS" -lt "$deadline" ] || return 1
+        [ -n "$said" ] || log "waiting for \`istota-stack vpn watch\` to finish"
+        said=1
+        sleep 1
+    done
 }
 
 refuse_busy_setup_web() {
@@ -1654,8 +1659,8 @@ VPN_ATTEMPTS=3
 #                                damaged one; `due=1` when a retry is
 # vpn_state settings SETTINGS    a digest of vpn_settings' lines, without those that
 #                                say what the VPN is for, and of the key files' sizes and times
-# vpn_state write KEY=VALUE...   change the outage, or begin one. `retry` is first, later
-#                                or never, and sets when.
+# vpn_state write KEY=VALUE...   change the outage, or begin one. `retry` is first, later,
+#                                hourly or never, and sets when.
 vpn_state() {
     python3 -I -X utf8 - "$VPN_STATE" "${SECRETS_DIR}/${VPN_KEY}" "${SECRETS_DIR}/${VPN_PRESHARED_KEY}" "$@" <<'PY'
 import datetime, hashlib, ipaddress, json, os, re, secrets, stat, sys
@@ -1752,7 +1757,7 @@ elif command == "write":
             state[name] = as_reason(value)
         elif name == "retry":
             state["retries"] = state["retries"] + 1 if value == "later" else 0
-            delay = datetime.timedelta(minutes=min(5 * 2 ** min(state["retries"], 9), 60))
+            delay = datetime.timedelta(minutes=60 if value == "hourly" else min(5 * 2 ** min(state["retries"], 9), 60))
             state["next_retry_at"] = "" if value == "never" else stamp(now + delay)
         else:
             state[name] = value
@@ -1818,7 +1823,7 @@ vpn_outage_line() {
     esac
 }
 
-# Why trying again cannot help, or nothing: `vpn_left_out`'s reason, or the last
+# Why trying again soon cannot help, or nothing: `vpn_left_out`'s reason, or the last
 # error of a container that keeps exiting, as gluetun does on a setting it refuses.
 # The error has to be a recent one, since Docker keeps the count and the log.
 vpn_refused() {
@@ -1829,6 +1834,13 @@ vpn_refused() {
         [ "$restarts" -lt 2 ] || reason="$(vpn_last_problems "$id" 5m ERROR | tail -n 1)"
     fi
     echo "$reason"
+}
+
+# When a VPN with vpn_refused's reason is tried again. What the stack checks itself is
+# looked at every minute, so no time is set. An error of gluetun's need not be about
+# a setting, and with fail open a VPN never tried again is one that stays open.
+vpn_refused_retry() {
+    case "$1" in "ERROR "*) echo hourly ;; *) echo never ;; esac
 }
 
 vpn_down_reason() {
@@ -1866,7 +1878,7 @@ vpn_suspend() {
 }
 
 # One try at a suspended VPN. When it fails, `later` doubles the delay and `first`
-# begins it again; settings that cannot work are given no delay at all.
+# begins it again; for settings that cannot work vpn_refused_retry decides.
 vpn_retry() {
     local settings="$1" id="$2" retry="$3" verb=start state _rest reason
     if [ -n "$id" ]; then
@@ -1878,20 +1890,19 @@ vpn_retry() {
         fi
     fi
     reason="$(vpn_refused "$settings" "$id")"
-    if [ -n "$reason" ]; then retry=never; else reason="$(vpn_down_reason "$id")"; fi
+    if [ -n "$reason" ]; then retry="$(vpn_refused_retry "$reason")"; else reason="$(vpn_down_reason "$id")"; fi
     vpn_state write "retry=${retry}" "reason=${reason}" || exit 1
     [ -z "$id" ] || docker stop "$id" >/dev/null 2>&1 \
         || log "the VPN's container did not stop, and goes on trying to connect."
     return 1
 }
 
-# Whether a suspended VPN is to be tried now. One suspended for its settings has no
-# time set, and waits for them to change, except where the machine was what lacked something.
+# Whether a suspended VPN is to be tried now. One with no time set waits until the
+# stack's own check of its settings, and of the machine, finds nothing.
 vpn_retry_due() {
     local settings="$1" outage="$2"
     [ "$(vpn_field "$outage" due)" != 1 ] || return 0
     [ -z "$(vpn_field "$outage" next_retry_at)" ] || return 1
-    case "$(vpn_field "$outage" reason)" in "ERROR "*) return 1 ;; esac
     [ -z "$(vpn_left_out "$settings")" ]
 }
 
@@ -1946,7 +1957,7 @@ cmd_vpn_watch() {
     reason="$(vpn_refused "$settings" "$id")"
     if [ -n "$reason" ]; then
         vpn_state write "misses=${misses}" "settings=$(vpn_state settings "$settings")" || exit 1
-        vpn_suspend "$settings" "$id" "$reason" never
+        vpn_suspend "$settings" "$id" "$reason" "$(vpn_refused_retry "$reason")"
         return 0
     fi
     # The proxy is dead and a direct read of the same service is not. Anything else

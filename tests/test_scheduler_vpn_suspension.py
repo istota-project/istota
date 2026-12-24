@@ -128,7 +128,14 @@ def test_a_vpn_turned_off_ends_without_a_word(host, sent, daemon):
     assert len(sent) == 1
 
 
-def test_a_vpn_turned_off_in_the_file_ends_without_a_word(host, sent, daemon, tmp_path):
+@pytest.mark.parametrize("after", [
+    "[vpn]\nenabled = false\n",
+    '[vpn]\nenabled = true\nhosts = ["example.com"]\nuses = []\n',
+    "[vpn]\nenabled = true\nhosts = []\n",
+    "vpn = 1\n",
+    "[vpn\n",
+])
+def test_a_vpn_turned_off_in_the_file_ends_without_a_word(host, sent, daemon, tmp_path, after):
     """The host drops the state before the daemon restarts with the new config."""
     file = tmp_path / "config.toml"
     file.write_text("[vpn]\nenabled = true\n")
@@ -136,9 +143,20 @@ def test_a_vpn_turned_off_in_the_file_ends_without_a_word(host, sent, daemon, tm
     host.write()
     scheduler.check_vpn_suspension(config)
     host.remove()
-    file.write_text("[vpn]\nenabled = false\n")
+    file.write_text(after)
     scheduler.check_vpn_suspension(config)
     assert len(sent) == 1
+
+
+def test_the_end_is_said_by_what_the_file_says(host, sent, daemon, tmp_path):
+    file = tmp_path / "config.toml"
+    file.write_text('[vpn]\nenabled = true\nhosts = ["example.com"]\n')
+    config = daemon(config_path=file)
+    host.write()
+    scheduler.check_vpn_suspension(config)
+    host.remove()
+    scheduler.check_vpn_suspension(config)
+    assert len(sent) == 2 and "back in use" in sent[1][1]
 
 
 def test_a_file_that_cannot_be_read_ends_nothing(host, sent, daemon, monkeypatch, tmp_path):

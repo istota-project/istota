@@ -229,7 +229,7 @@ istota-stack browser-grant-addresses
 | Settings that cannot work, such as a missing key or a country the provider does not list | Suspends the VPN without the three restarts |
 | A suspended VPN whose next try is due | Starts the container. If it connects, the suspension ends |
 
-While the VPN is suspended, reads of its sites do what [`when_down`](../configuration/core.md#vpn) says. It is tried again after 5, 10, 20 and 40 minutes, and then every hour. After settings that cannot work it is tried again once they are corrected. A change of `when_down` takes effect during a suspension, and `up` ends one when other settings of the VPN changed. `vpn watch` exits 0 whatever it finds, and 1 only when the check itself could not run.
+While the VPN is suspended, reads of its sites do what [`when_down`](../configuration/core.md#vpn) says. It is tried again after 5, 10, 20 and 40 minutes, and then every hour. With a missing setting or key it is tried again once that is corrected. When the container itself reports an error and exits, as it does for a country the provider does not list, it is tried again every hour, and at once when a setting of the VPN changes. A change of `when_down` takes effect during a suspension, and `up` ends one when other settings of the VPN changed. `vpn watch` exits 0 whatever it finds, and 1 only when the check itself could not run.
 
 `vpn resume` tries a suspended VPN at once and waits up to 60 seconds for the connection. If it does not connect, the VPN stays suspended, the container's last errors are printed, and the waits between tries begin again at 5 minutes. It exits 1 then, and when the VPN is held, cannot start or has no container. When the VPN is not suspended, it says so and exits 0.
 

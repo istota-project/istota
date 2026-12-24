@@ -159,7 +159,7 @@ In the first minutes of an outage, reads of the VPN's sites fail, also with `whe
 
 ## Bring it back after an outage
 
-A suspended VPN is tried again by itself, first after 5 minutes and later once an hour. If the reason names a setting or a key, it waits until you correct that. You get a second message when it is back in use.
+A suspended VPN is tried again by itself, first after 5 minutes and later once an hour. If a setting or a key is missing, it waits until you correct that. You get a second message when it is back in use.
 
 To try it at once:
 
