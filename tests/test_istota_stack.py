@@ -39,7 +39,7 @@ from pathlib import Path
 import pytest
 
 from tests.support import parity, rotation
-from tests.support.host_stubs import HeldLock, install_flock, install_nft_stub
+from tests.support.host_stubs import HeldLock, install_flock, install_nft_stub, stub_text, write_stub
 
 REPO = Path(__file__).resolve().parent.parent
 #: The script under test. The negative-control driver points this at a broken copy.
@@ -343,21 +343,17 @@ def fx(tmp_path) -> Fixture:
     home.mkdir()
     bindir = tmp_path / "bin"
     bindir.mkdir()
-    (bindir / "docker").write_text(DOCKER_STUB)
-    (bindir / "docker").chmod(0o755)
-    (bindir / "curl").write_text(CURL_STUB)
-    (bindir / "curl").chmod(0o755)
+    write_stub(bindir / "docker", DOCKER_STUB)
+    write_stub(bindir / "curl", CURL_STUB)
     install_flock(bindir)
     # As root (the Linux tier) the script drops to uid 10001, which cannot reach
     # a root-owned tmp_path; run the command as the runner, as off root.
     # test_as_root_it_drops_to_10001_first replaces this to check the flags.
-    (bindir / "setpriv").write_text('#!/bin/bash\nwhile [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"\n')
-    (bindir / "setpriv").chmod(0o755)
+    write_stub(bindir / "setpriv", '#!/bin/bash\nwhile [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"\n')
     calls = tmp_path / "docker-calls"
     # On a machine with systemd, never its own units: every one answers active.
     if shutil.which("systemctl"):
-        (bindir / "systemctl").write_text("#!/bin/bash\nexit 0\n")
-        (bindir / "systemctl").chmod(0o755)
+        write_stub(bindir / "systemctl", "#!/bin/bash\nexit 0\n")
     env = {
         "PATH": f"{bindir}:{os.environ['PATH']}",
         "HOME": str(home),
@@ -726,7 +722,7 @@ class TestUpdateBuildCleanup:
     def test_builds_use_the_same_default_builder_that_cleanup_prunes(self, fx, tmp_path):
         recorder = tmp_path / "builders"
         stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
-        stub.write_text(DOCKER_STUB.replace(
+        write_stub(stub, DOCKER_STUB.replace(
             '*" build "*) exit',
             f'*" build "*) echo "$BUILDX_BUILDER" >> {recorder}; exit',
         ).replace(
@@ -798,7 +794,7 @@ class TestASignedTagIsDeployed:
         (secrets / "old_one").write_text("kept")
         seen = tmp_path / "secrets-at-up"
         stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
-        stub.write_text(DOCKER_STUB.replace(
+        write_stub(stub, DOCKER_STUB.replace(
             'case "$args" in\n',
             f'case "$args" in\n  *" up -d "*) ls "{secrets}" > "{seen}" ;;\n',
         ))
@@ -924,7 +920,7 @@ class TestASignedTagIsDeployed:
         secrets.mkdir()
         runs = tmp_path / "one-shots"
         stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
-        stub.write_text(DOCKER_STUB.replace(
+        write_stub(stub, DOCKER_STUB.replace(
             'case "$args" in\n',
             'case "$args" in\n'
             f'  *" run --rm "*) echo run >> "{runs}"; [ -e "{secrets}/new_one" ] || '
@@ -943,7 +939,7 @@ class TestASignedTagIsDeployed:
         fx.tag("v1", key=fx.release_key)
         recorder = tmp_path / "build-env"
         stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
-        stub.write_text(DOCKER_STUB.replace(
+        write_stub(stub, DOCKER_STUB.replace(
             '*" build "*) exit',
             f'*" build "*) echo "$ISTOTA_BUILD_REVISION $ISTOTA_BUILD_TAG" > {recorder}; exit',
         ))
@@ -963,7 +959,7 @@ class TestASignedTagIsDeployed:
         fx.tag("v1", key=fx.release_key)
         recorder = tmp_path / "build-env"
         stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
-        stub.write_text(DOCKER_STUB.replace(
+        write_stub(stub, DOCKER_STUB.replace(
             '*" build "*) exit',
             f'*" build "*) echo "$INSTALL_CLAUDE_CODE $CLAUDE_CODE_VERSION" > {recorder}; exit',
         ))
@@ -1415,7 +1411,7 @@ class TestLatestFollowsMain:
         commit = fx.commit("next")
         recorder = tmp_path / "build-env"
         stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
-        stub.write_text(DOCKER_STUB.replace(
+        write_stub(stub, DOCKER_STUB.replace(
             '*" build "*) exit',
             f'*" build "*) echo "$ISTOTA_BUILD_REVISION $ISTOTA_BUILD_TAG" > {recorder}; exit',
         ))
@@ -2714,8 +2710,7 @@ def _utc_today() -> str:
 def mounted(fx) -> Fixture:
     """A host-folder VM whose folder is mounted and marked."""
     bindir = Path(fx.env["PATH"].split(":")[0])
-    (bindir / "mountpoint").write_text('#!/bin/bash\n[ -z "${STUB_NOT_MOUNTED:-}" ]\n')
-    (bindir / "mountpoint").chmod(0o755)
+    write_stub(bindir / "mountpoint", '#!/bin/bash\n[ -z "${STUB_NOT_MOUNTED:-}" ]\n')
     (fx.stack / "host.env").write_text("STORAGE=host-folder\nINGRESS=local\n")
     mount = Path(fx.env["ISTOTA_MOUNT_DIR"])
     mount.mkdir()
@@ -2737,8 +2732,7 @@ def held(fx) -> Fixture:
     """A VM with the hold's script installed, `nft` and `systemctl` stubbed."""
     bindir = Path(fx.env["PATH"].split(":")[0])
     install_nft_stub(bindir)
-    (bindir / "systemctl").write_text(SYSTEMCTL_STUB)
-    (bindir / "systemctl").chmod(0o755)
+    write_stub(bindir / "systemctl", SYSTEMCTL_STUB)
     fx.env.update({
         "ISTOTA_EGRESS_HOLD_BIN": str(REPO / "host" / "istota-egress-hold.sh"),
         "NFT_STATE": str(fx.root / "nft-table"),
@@ -2970,8 +2964,7 @@ class TestTheStackFilesAreCopiedOut:
 
     def test_setup_web_copies_them(self, web, tmp_path):
         bindir = Path(web.env["PATH"].split(":")[0])
-        (bindir / "mountpoint").write_text("#!/bin/bash\nexit 0\n")
-        (bindir / "mountpoint").chmod(0o755)
+        write_stub(bindir / "mountpoint", "#!/bin/bash\nexit 0\n")
         mount = Path(web.env["ISTOTA_MOUNT_DIR"])
         mount.mkdir()
         (mount / ".istota-workspace").write_text("")
@@ -3126,18 +3119,17 @@ class TestReclaim:
 
     def test_a_stopped_docker_does_not_read_as_a_clean_disk(self, fx, leftovers):
         stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
-        stub.write_text("#!/bin/bash\nexit 1\n")
+        write_stub(stub, "#!/bin/bash\nexit 1\n")
         assert fx.run("reclaim", **leftovers["env"]).returncode == 1
         assert fx.run("reclaim", "--apply", "old-state-volume", **leftovers["env"]).returncode == 1
 
     def test_a_failed_containerd_removal_is_not_reported_as_removed(self, fx, leftovers, tmp_path):
         stub = Path(fx.env["PATH"].split(":")[0]) / "ctr"
-        stub.write_text(
+        write_stub(stub,
             '#!/bin/bash\ncase " $* " in\n'
             '  *" images ls "*) printf "first:1\\nlast:1\\n" ;;\n'
             '  *" first:1 "*) exit 1 ;;\nesac\n'
         )
-        stub.chmod(0o755)
         result = fx.run("reclaim", "--apply", "containerd-images", **leftovers["env"])
         assert result.returncode == 1
         assert "could not remove" in result.stdout
@@ -3171,11 +3163,10 @@ class TestReclaim:
     def _ctr(self, fx, tmp_path, images="docker.io/library/old-browser:latest"):
         log = tmp_path / "ctr-calls"
         stub = Path(fx.env["PATH"].split(":")[0]) / "ctr"
-        stub.write_text(
+        write_stub(stub,
             f'#!/bin/bash\nprintf "%s\\n" "$*" >> {log}\n'
             f'case " $* " in *" images ls "*) printf "%s\\n" {images} ;; esac\n'
         )
-        stub.chmod(0o755)
         return log
 
     def test_containerd_images_go_where_docker_does_not_use_containerd(self, fx, leftovers, tmp_path):
@@ -3340,8 +3331,7 @@ SETUP_CODE = "ABCDE-FGHJK-MNPQR-STVWX"
 def logs(fx) -> Fixture:
     """A stack with secrets, and two sources whose lines carry them."""
     journalctl = fx.root / "bin" / "journalctl"
-    journalctl.write_text(JOURNALCTL_STUB)
-    journalctl.chmod(0o755)
+    write_stub(journalctl, JOURNALCTL_STUB)
     # The filter is the checkout's own module, imported from its src/.
     (fx.src / "src").symlink_to(REPO / "src")
     secrets = fx.stack / "secrets"
@@ -3548,8 +3538,7 @@ SERVICES = "daemon\\nweb\\nnginx\\nbrowser\\n"
 def ruled(fx) -> Fixture:
     """A VM whose egress unit did not come up at boot, with the browser on."""
     systemctl = fx.root / "bin" / "systemctl"
-    systemctl.write_text(EGRESS_SYSTEMCTL_STUB)
-    systemctl.chmod(0o755)
+    write_stub(systemctl, EGRESS_SYSTEMCTL_STUB)
     fx.env.update({"STUB_EGRESS_STATE": str(fx.root / "egress-active"), "STUB_SERVICES": SERVICES})
     return fx
 
@@ -3767,8 +3756,7 @@ class TestTheBrowsersGrantReachesTheFirewall:
         bindir.mkdir()
         cases = "".join(f"  {name}) printf '{answer}' ;;\n" for name, answer in answers.items())
         stub = bindir / "getent"
-        stub.write_text(f'#!/bin/bash\necho "$*" >> {tmp_path}/getent-calls\ncase "${{@: -1}}" in\n{cases}  *) exit 2 ;;\nesac\n')
-        stub.chmod(0o755)
+        write_stub(stub, f'#!/bin/bash\necho "$*" >> {tmp_path}/getent-calls\ncase "${{@: -1}}" in\n{cases}  *) exit 2 ;;\nesac\n')
         return subprocess.run(
             ["bash", str(SCRIPT), "browser-grant-addresses"], capture_output=True, text=True,
             env={**fx.env, "PATH": f"{bindir}:{fx.env['PATH']}"}, timeout=60,
@@ -3892,8 +3880,7 @@ class TestTheBrowsersGrantReachesTheFirewall:
         bindir.mkdir()
         calls = tmp_path / "systemctl-calls"
         stub = bindir / "systemctl"
-        stub.write_text(f'#!/bin/bash\necho "$*" >> {calls}\n')
-        stub.chmod(0o755)
+        write_stub(stub, f'#!/bin/bash\necho "$*" >> {calls}\n')
         result = fx.run("up", PATH=f"{bindir}:{fx.env['PATH']}")
         assert result.returncode == 0, result.stdout + result.stderr
         assert "start --no-block istota-browser-grants.service" in calls.read_text()
@@ -4193,7 +4180,7 @@ class _VpnStack:
         # Any character device: the one the service needs is not on every machine.
         fx.env["ISTOTA_VPN_TUN_DEVICE"] = "/dev/null"
         stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
-        stub.write_text(DOCKER_STUB.replace(
+        write_stub(stub, DOCKER_STUB.replace(
             'case "$args" in\n',
             'case "$args" in\n'
             '  *" compose "*" up -d "*) env > "$STUB_CALLS.up-env" ;;\n'
@@ -4465,7 +4452,7 @@ class _WatchedVpn(_VpnStack):
     def __init__(self, fx: Fixture) -> None:
         super().__init__(fx)
         stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
-        stub.write_text(stub.read_text().replace('case "$args" in\n', 'case "$args" in\n' + self.ARMS, 1))
+        write_stub(stub, stub_text(stub).replace('case "$args" in\n', 'case "$args" in\n' + self.ARMS, 1))
         self.container = fx.root / "vpn-container"
         self.container.mkdir()
         self.path = fx.stack / "vpn" / "state.json"
@@ -5002,7 +4989,7 @@ class TestTheVpnOverlay:
 
     def test_a_vpn_container_that_cannot_start_does_not_cost_the_stack(self, vpn):
         stub = Path(vpn.fx.env["PATH"].split(":")[0]) / "docker"
-        stub.write_text(stub.read_text().replace(
+        write_stub(stub, stub_text(stub).replace(
             '  *" compose "*" up -d "*) ',
             '  *"docker-compose.vpn.yml"*" up -d "*) echo "Address already in use" >&2; exit 1 ;;\n'
             '  *" compose "*" up -d "*) ', 1,
@@ -5015,7 +5002,7 @@ class TestTheVpnOverlay:
 
     def test_a_stack_that_cannot_start_at_all_still_fails(self, vpn):
         stub = Path(vpn.fx.env["PATH"].split(":")[0]) / "docker"
-        stub.write_text(stub.read_text().replace(
+        write_stub(stub, stub_text(stub).replace(
             '  *" compose "*" up -d "*) ', '  *" compose "*" up -d "*) exit 7 ;;\n  *" never "*) ', 1,
         ))
         assert vpn.fx.run("up").returncode == 7
@@ -5544,7 +5531,7 @@ class TestTheOperatorSite:
         site = docker_root / "volumes"
         site.mkdir(parents=True)
         stub = fx.root / "bin" / "docker"
-        stub.write_text(stub.read_text().replace(
+        write_stub(stub, stub_text(stub).replace(
             'args=" $* "\n',
             f'args=" $* "\ncase "$args" in *" info -f "*) echo "{docker_root}"; exit 0 ;; esac\n', 1))
         self._refused(self._site(fx, str(docker_root)))
@@ -5683,8 +5670,7 @@ class TestRootNeverReadsWhatUid10001Can:
         conf = "[nextcloud]\ntype = webdav\npass = obscured\n"
         (staging / "rclone.conf").write_text(conf)
         chown = tmp_path / "bin" / "chown"
-        chown.write_text('#!/bin/bash\necho "chown $*" >> "$STUB_CALLS"\n')
-        chown.chmod(0o755)
+        write_stub(chown, '#!/bin/bash\necho "chown $*" >> "$STUB_CALLS"\n')
 
         result = _source(fx, f'install_setup_staging "{staging}"')
 
@@ -5751,8 +5737,7 @@ class TestAProfileThatFailsToLoadChangesNothing:
         profiles.mkdir()
         (profiles / "istota").write_text("profile istota old\n")
         parser = Path(fx.env["PATH"].split(":")[0]) / "apparmor_parser"
-        parser.write_text('#!/bin/bash\necho "$*" >> "$STUB_CALLS.apparmor"\nexit "${STUB_APPARMOR_RC:-0}"\n')
-        parser.chmod(0o755)
+        write_stub(parser, '#!/bin/bash\necho "$*" >> "$STUB_CALLS.apparmor"\nexit "${STUB_APPARMOR_RC:-0}"\n')
         fx.env.update(ISTOTA_APPARMOR_SYSFS=str(sysfs), ISTOTA_APPARMOR_DIR=str(profiles))
         profile = fx.origin / "docker" / "istota" / "apparmor-istota"
         profile.parent.mkdir(parents=True)
@@ -5913,14 +5898,12 @@ class TestPutFiles:
 
     def test_as_root_it_drops_to_10001_first(self, fx, secrets, tmp_path):
         bindir = Path(fx.env["PATH"].split(":")[0])
-        (bindir / "id").write_text('#!/bin/bash\nif [ "$1" = "-u" ]; then echo 0; else exec /usr/bin/id "$@"; fi\n')
-        (bindir / "id").chmod(0o755)
+        write_stub(bindir / "id", '#!/bin/bash\nif [ "$1" = "-u" ]; then echo 0; else exec /usr/bin/id "$@"; fi\n')
         recorded = tmp_path / "setpriv"
-        (bindir / "setpriv").write_text(
+        write_stub(bindir / "setpriv",
             f'#!/bin/bash\necho "$*" > "{recorded}"\n'
             'while [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"\n'
         )
-        (bindir / "setpriv").chmod(0o755)
 
         result = self._put(fx, {"secrets": {"anthropic_api_key": "sk-1"}})
 
@@ -6107,7 +6090,7 @@ class TestTheWrapperPassesStdin:
         layer: the wrapper, `istota-stack exec`, `docker compose exec -T`."""
         seen = tmp_path / "stdin"
         stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
-        stub.write_text(DOCKER_STUB.replace(
+        write_stub(stub, DOCKER_STUB.replace(
             'case "$args" in\n', f'case "$args" in\n  *" exec "*) cat > "{seen}" ;;\n'))
         result = subprocess.run(
             ["sh", str(REPO / "host" / "istota"), "secret", "ensure", "--value-stdin"],
@@ -6545,7 +6528,7 @@ class TestConfigApply:
     @pytest.fixture
     def ca(self, fx, tmp_path):
         stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
-        stub.write_text(
+        write_stub(stub,
             DOCKER_STUB
             .replace('case "$args" in\n', 'case "$args" in\n' + CONFIG_APPLY_ARMS, 1)
             .replace('*" build "*) exit',
@@ -6843,7 +6826,7 @@ class TestConfigApply:
     def test_a_failed_take_stops_the_loop(self, ca):
         fx = ca
         stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
-        stub.write_text(stub.read_text().replace('  *" config-request take "*)\n',
+        write_stub(stub, stub_text(stub).replace('  *" config-request take "*)\n',
                                                  '  *" config-request take "*)\n    exit 1\n', 1))
         self._queue(fx, 15)
         result = fx.run("config-apply")
@@ -6864,7 +6847,7 @@ class TestAnIdleConfigApply:
         queue = tmp_path / "queue"
         queue.mkdir()
         stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
-        stub.write_text(DOCKER_STUB.replace('case "$args" in\n', 'case "$args" in\n' + CONFIG_APPLY_ARMS, 1))
+        write_stub(stub, DOCKER_STUB.replace('case "$args" in\n', 'case "$args" in\n' + CONFIG_APPLY_ARMS, 1))
         run = tmp_path / "run"
         run.mkdir()
         (fx.stack / "requests").mkdir()
@@ -6923,12 +6906,12 @@ class TestAnIdleConfigApply:
         fx = idle
         assert fx.run("config-apply").returncode == 0
         stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
-        original = stub.read_text()
+        original = stub_text(stub)
         fx.trigger.write_text("1\n")
-        stub.write_text(original.replace('  *" config-request take "*)\n',
+        write_stub(stub, original.replace('  *" config-request take "*)\n',
                                          '  *" config-request take "*)\n    exit 1\n', 1))
         assert fx.run("config-apply").returncode == 1
-        stub.write_text(original)
+        write_stub(stub, original)
         assert fx.run("config-apply").returncode == 0
         assert self._takes(fx) == 3
 
@@ -7124,7 +7107,7 @@ class TestPlugins:
     @pytest.fixture
     def pl(self, fx):
         stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
-        stub.write_text(DOCKER_STUB.replace('case "$args" in\n', 'case "$args" in\n' + PLUGINS_ARMS, 1))
+        write_stub(stub, DOCKER_STUB.replace('case "$args" in\n', 'case "$args" in\n' + PLUGINS_ARMS, 1))
         shutil.copy(REPO / "docker" / "docker-compose.plugins.yml", fx.src / "docker")
         for name in ("plugins", "plugins/src", "plugins/installed"):
             (fx.stack / name).mkdir()
@@ -7204,8 +7187,7 @@ class TestPlugins:
         elif entry == "foreign-owner":
             # Every file then reads as somebody else's, as a file 10001 owns does to root.
             bindir = Path(pl.env["PATH"].split(":")[0])
-            (bindir / "id").write_text('#!/bin/sh\ncase "$1" in -u) echo 4242 ;; -un) echo other ;; esac\n')
-            (bindir / "id").chmod(0o755)
+            write_stub(bindir / "id", '#!/bin/sh\ncase "$1" in -u) echo 4242 ;; -un) echo other ;; esac\n')
         result = pl.run("plugins", "sync")
         assert result.returncode == 1, result.stdout + result.stderr
         assert "update" not in result.stderr, result.stderr
@@ -7253,8 +7235,7 @@ class TestPlugins:
         (out / "prev").mkdir(parents=True)
         (out / "prev" / "marker").write_text("last good")
         refusing = tmp_path / "python"
-        refusing.write_text("#!/bin/sh\nexit 1\n")
-        refusing.chmod(0o755)
+        write_stub(refusing, "#!/bin/sh\nexit 1\n")
         script = image_support.plugins_sync_script()
         assert "out=/plugins-out" in script and "/app/.venv/bin/python" in script
         script = script.replace("out=/plugins-out", f"out={out}")
@@ -7468,9 +7449,10 @@ class TestLocalizeWorkspace:
         `daemon`, the writer still has more than a pipe buffer to print and
         takes SIGPIPE, and under pipefail the match read as "no daemon"."""
         fx = mounted
-        # 8000 lines: past a 64 KiB pipe buffer once printed, and under Linux's
-        # 128 KiB limit on one environment string (MAX_ARG_STRLEN).
-        filler = "".join(f"filler-{i:06d}\\n" for i in range(8000))
+        # Past a 64 KiB pipe buffer once printed, and under Linux's 128 KiB
+        # limit on one environment string (MAX_ARG_STRLEN). Few long lines:
+        # macOS's grep is quadratic in the number of services.
+        filler = "".join(f"filler-{i:0193d}\\n" for i in range(500))
         result = fx.run("localize-workspace", STUB_SERVICES=f"daemon\\n{filler}web\\n")
         assert result.returncode == 0, result.stdout + result.stderr
         assert any(call.endswith(" stop daemon web") for call in fx.docker_calls()), fx.docker_calls()
@@ -7634,22 +7616,20 @@ def web(fx) -> Fixture:
     the route lookup; `systemctl` records."""
     bindir = Path(fx.env["PATH"].split(":")[0])
     real_install = shutil.which("install")
-    (bindir / "install").write_text(
+    write_stub(bindir / "install",
         "#!/bin/bash\nargs=()\n"
         'while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2 ;; *) args+=("$1"); shift ;; esac; done\n'
         f'exec {real_install} "${{args[@]}}"\n'
     )
-    (bindir / "chown").write_text('#!/bin/bash\necho "chown $*" >> "$STUB_CALLS"\n')
-    (bindir / "systemctl").write_text('#!/bin/bash\necho "systemctl $*" >> "$STUB_CALLS"\n')
-    (bindir / "ip").write_text(
+    write_stub(bindir / "chown", '#!/bin/bash\necho "chown $*" >> "$STUB_CALLS"\n')
+    write_stub(bindir / "systemctl", '#!/bin/bash\necho "systemctl $*" >> "$STUB_CALLS"\n')
+    write_stub(bindir / "ip",
         "#!/bin/bash\n"
         'case "$*" in\n'
         '  "-4 route get "*) [ -n "${STUB_IP4:-}" ] || exit 2; echo "1.1.1.1 via 10.0.0.1 dev eth0 src $STUB_IP4 uid 0" ;;\n'
         '  "-6 route get "*) [ -n "${STUB_IP6:-}" ] || exit 2; echo "2606:4700:4700::1111 from :: via fe80::1 dev eth0 src $STUB_IP6 metric 1024" ;;\n'
         "esac\n"
     )
-    for name in ("install", "chown", "systemctl", "ip"):
-        (bindir / name).chmod(0o755)
     (fx.stack / "config" / "config.toml").unlink()
     fx.env["STUB_IP4"] = "203.0.113.5"
     return fx
@@ -8030,7 +8010,8 @@ class TestSetupWebReleasesTheStackLock:
     the unit. Neither may wait on the lock its caller still holds."""
 
     def test_before_the_unit_is_started(self, web):
-        (Path(web.env["PATH"].split(":")[0]) / "systemctl").write_text(
+        write_stub(
+            Path(web.env["PATH"].split(":")[0]) / "systemctl",
             '#!/bin/bash\necho "systemctl $*" >> "$STUB_CALLS"\n'
             'if [ "$*" = "enable --now istota-stack" ]; then ' + STACK_UP_PROBE.rstrip("\n") + "; fi\n")
         result = web.run("setup", "--web", **_finished())

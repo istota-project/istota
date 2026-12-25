@@ -36,6 +36,7 @@ import pytest
 import yaml
 
 from tests.support import rotation as rotation_records
+from tests.support.host_stubs import write_stub
 
 REPO = Path(__file__).resolve().parent.parent
 # A negative control hands a broken copy in here (scripts/test-stack-negative-control.sh).
@@ -532,8 +533,7 @@ def mac(tmp_path) -> Mac:
     stubs = tmp_path / "stubs"
     stubs.mkdir()
     stub = stubs / "stub"
-    stub.write_text(STUB.replace("{python}", sys.executable))
-    stub.chmod(0o755)
+    write_stub(stub, STUB.replace("{python}", sys.executable))
     for name in ("limactl", "security", "lsof", "netstat", "open", "uname", "git", "curl", "sysctl", "df", "du", "zstd"):
         (stubs / name).symlink_to(stub)
     state = tmp_path / "state.json"
