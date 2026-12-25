@@ -296,6 +296,18 @@ class TestMutualExclusion:
         """The first times out waiting for a peer that is still queued."""
         assert self._rendezvous(lock_dir, tmp_path, need="3") == [0, 1]
 
+    def test_a_whole_suite_does_not_wait_for_a_one_worker_run(self, lock_dir, hold_slot):
+        """A smoke run holds one worker for half an hour, and took the queue with it."""
+        hold_slot(env={"QTEST_WORKERS": "4", "QTEST_NEED": "1"})
+        result = run_qtest("echo", "ran", lock_dir=lock_dir, env={"QTEST_WORKERS": "4", "QTEST_TIMEOUT": "1"})
+        assert result.returncode == 0, result.stderr
+
+    @pytest.mark.parametrize("held", ["2", "4"])
+    def test_a_whole_suite_waits_for_most_of_the_machine(self, lock_dir, hold_slot, held):
+        hold_slot(env={"QTEST_WORKERS": "4", "QTEST_NEED": held})
+        result = run_qtest("echo", "ran", lock_dir=lock_dir, env={"QTEST_WORKERS": "4", "QTEST_TIMEOUT": "1"})
+        assert result.returncode == 75, result.stderr
+
 
 def load_qtest():
     loader = importlib.machinery.SourceFileLoader("qtest", str(QTEST))

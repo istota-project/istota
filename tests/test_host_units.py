@@ -445,41 +445,47 @@ class TestTheProxiedListenerRule:
 # A stateful `iptables` for DOCKER-USER and INPUT: `-C`, `-I`, `-A`, `-D` and `-S`
 # against a JSON list per chain, so a second run meets the first run's rules the way
 # the unit meets the chain on a re-run, and the comment-keyed removal is exercised.
-STATEFUL_IPTABLES = r'''
-import json, os, sys
-args = sys.argv[1:]
-with open(os.environ["IPT_CALLS"], "a") as log:
-    log.write(json.dumps(args) + "\n")
-if args[:2] == ["-w", "5"]:
-    args = args[2:]
-op, chain, rest = args[0], args[1], args[2:]
-if chain not in ("DOCKER-USER", "INPUT"):
-    sys.exit(2)
-path = os.environ["IPT_STATE"] + ("" if chain == "DOCKER-USER" else ".INPUT")
-seed = [["-j", "RETURN"]] if chain == "DOCKER-USER" else []
-rules = json.load(open(path)) if os.path.exists(path) else seed
-if op == "-S":
-    print("-N DOCKER-USER" if chain == "DOCKER-USER" else "-P INPUT ACCEPT")
-    for rule in rules:
-        # iptables lists an apostrophe as \', so a comment holding one is never found again.
-        print(f"-A {chain} " + " ".join('"%s"' % t.replace("'", "\\'") if " " in t else t for t in rule))
-    sys.exit(0)
-if op == "-C":
-    sys.exit(0 if rest in rules else 1)
-if op == "-D":
-    if rest not in rules:
-        sys.exit(1)
-    rules.remove(rest)
-elif op == "-I":
-    position = 1
-    if rest and rest[0].isdigit():
-        position, rest = int(rest[0]), rest[1:]
-    rules.insert(position - 1, rest)
-elif op == "-A":
-    rules.append(rest)
-else:
-    sys.exit(2)
-json.dump(rules, open(path, "w"))
+# Perl because the scripts call it a thousand times a run and it starts in a
+# third of Python's time; it writes the JSON the tests read. A rule is a list
+# of strings, so the few lines of JSON here are all there is to know.
+STATEFUL_IPTABLES = r'''#!/usr/bin/perl
+use strict;
+sub quoted { my $t = shift; $t =~ s/(["\\])/\\$1/g; return "\"$t\"" }
+sub listed { return "[" . join(", ", map { quoted($_) } @_) . "]" }
+my @args = @ARGV;
+open(my $log, ">>", $ENV{IPT_CALLS}) or die; print $log listed(@args), "\n"; close $log;
+splice(@args, 0, 2) if @args >= 2 && $args[0] eq "-w" && $args[1] eq "5";
+my ($op, $chain, @rest) = @args;
+exit 2 unless $chain eq "DOCKER-USER" || $chain eq "INPUT";
+my $path = $ENV{IPT_STATE} . ($chain eq "INPUT" ? ".INPUT" : "");
+my $text = $chain eq "INPUT" ? "[]" : '[["-j", "RETURN"]]';
+if (open(my $fh, "<", $path)) { local $/; $text = <$fh>; close $fh }
+my $string = qr/"(?:[^"\\]|\\.)*"/;
+my @rules;
+while ($text =~ /\[($string(?:, $string)*)\]/g) {
+  my @words = $1 =~ /$string/g;
+  s/^"|"$//g, s/\\(.)/$1/g for @words;
+  push @rules, [@words];
+}
+my $rest = listed(@rest);
+my ($found) = grep { listed(@{$rules[$_]}) eq $rest } 0 .. $#rules;
+if ($op eq "-S") {
+  print $chain eq "DOCKER-USER" ? "-N DOCKER-USER\n" : "-P INPUT ACCEPT\n";
+  for my $rule (@rules) {
+    # iptables lists an apostrophe as \', so a comment holding one is never found again.
+    print "-A $chain ", join(" ", map { (my $t = $_) =~ s/'/\\'/g; / / ? "\"$t\"" : $_ } @$rule), "\n";
+  }
+  exit 0;
+}
+if ($op eq "-C") { exit(defined $found ? 0 : 1) }
+if ($op eq "-D") { exit 1 unless defined $found; splice(@rules, $found, 1) }
+elsif ($op eq "-I") {
+  my $position = @rest && $rest[0] =~ /^\d+$/ ? shift @rest : 1;
+  splice(@rules, $position - 1, 0, [@rest]);
+}
+elsif ($op eq "-A") { push @rules, [@rest] }
+else { exit 2 }
+open(my $fh, ">", $path) or die; print $fh "[", join(", ", map { listed(@$_) } @rules), "]"; close $fh;
 '''
 
 LOOPBACK_COMMENT_PREFIX = "istota-host-loopback:"
@@ -990,7 +996,7 @@ class TestTheHostLoopbackBlock:
         bindir = tmp_path / "bin"
         bindir.mkdir(exist_ok=True)
         stub = bindir / "iptables"
-        write_stub(stub, f"#!{shutil.which('python3')}\n" + STATEFUL_IPTABLES)
+        write_stub(stub, STATEFUL_IPTABLES)
         run_env = {
             key: value for key, value in os.environ.items()
             if not key.startswith(("HOST_", "INGRESS", "ISTOTA_DEVBOX_SUBNET", "ISTOTA_BROWSER_"))

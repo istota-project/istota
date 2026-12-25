@@ -342,8 +342,43 @@ def _keygen(path: Path) -> Path:
     return path
 
 
+GIT_ENV = {
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_NAME": "Release", "GIT_AUTHOR_EMAIL": "releases@example.com",
+    "GIT_COMMITTER_NAME": "Release", "GIT_COMMITTER_EMAIL": "releases@example.com",
+}
+
+
+_SIGNED_RELEASE: list[Path] = []
+
+
+def _signed_release(tmp_path_factory) -> Path:
+    """Two keys, an origin with a signed v0 and a checkout of it, made once per
+    worker and copied by `fx`: making them takes eighteen processes. A function
+    and not a fixture, since other files import `fx` by itself."""
+    if _SIGNED_RELEASE:
+        return _SIGNED_RELEASE[0]
+    root = tmp_path_factory.mktemp("signed-release")
+    env = {**GIT_ENV, "PATH": os.environ["PATH"], "HOME": str(root)}
+    release_key = _keygen(root / "release_key")
+    other_key = _keygen(root / "other_key")
+    origin, src = root / "origin", root / "srv" / "src"
+    origin.mkdir()
+    src.parent.mkdir()
+    _git(origin, "init", "-q", "-b", "main", "--template=", env=env)
+    fixture = Fixture(root, origin, src.parent, root / "docker-calls", env, release_key, other_key)
+    fixture.commit("v0")
+    fixture.tag("v0", key=release_key)
+    subprocess.run(["git", "clone", "-q", "--template=", str(origin), str(src)], check=True, env=env)
+    (src / "docker").mkdir()
+    _git(src, "checkout", "-q", "--detach", "v0", env=env)
+    _SIGNED_RELEASE.append(root)
+    return root
+
+
 @pytest.fixture
-def fx(tmp_path) -> Fixture:
+def fx(tmp_path, tmp_path_factory) -> Fixture:
+    signed_release = _signed_release(tmp_path_factory)
     home = tmp_path / "home"
     home.mkdir()
     bindir = tmp_path / "bin"
@@ -362,33 +397,22 @@ def fx(tmp_path) -> Fixture:
     env = {
         "PATH": f"{bindir}:{os.environ['PATH']}",
         "HOME": str(home),
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_AUTHOR_NAME": "Release", "GIT_AUTHOR_EMAIL": "releases@example.com",
-        "GIT_COMMITTER_NAME": "Release", "GIT_COMMITTER_EMAIL": "releases@example.com",
+        **GIT_ENV,
         "STUB_CALLS": str(calls),
         "LANG": "C.UTF-8",
     }
-    release_key = _keygen(tmp_path / "release_key")
-    other_key = _keygen(tmp_path / "other_key")
-
-    origin = tmp_path / "origin"
-    origin.mkdir()
-    _git(origin, "init", "-q", "-b", "main", env=env)
-    fixture = Fixture(tmp_path, origin, tmp_path / "srv", calls, env, release_key, other_key)
-    fixture.commit("v0")
-    fixture.tag("v0", key=release_key)
-
-    stack = fixture.stack
-    stack.mkdir()
-    subprocess.run(["git", "clone", "-q", str(origin), str(stack / "src")], check=True, env=env)
-    (stack / "src" / "docker").mkdir()
+    shutil.copytree(signed_release, tmp_path, dirs_exist_ok=True)
+    origin, stack = tmp_path / "origin", tmp_path / "srv"
+    git_config = stack / "src" / ".git" / "config"
+    git_config.write_text(git_config.read_text().replace(str(signed_release), str(tmp_path)))
+    release_key = tmp_path / "release_key"
+    fixture = Fixture(tmp_path, origin, stack, calls, env, release_key, tmp_path / "other_key")
     pubkey = (release_key.with_suffix(".pub")).read_text().strip()
     (stack / "allowed_signers").write_text(f'releases@example.com namespaces="git,istota-images" {pubkey}\n')
     (stack / ".env").write_text("COMPOSE_PROFILES=\nISTOTA_TAG=v0\nISTOTA_PREVIOUS_TAG=\n")
     (stack / "host.env").write_text("INGRESS=local\nCLAUDE_CODE_VERSION=2.1.296\n")
     (stack / "config").mkdir()
     (stack / "config" / "config.toml").write_text('[brain]\nkind = "native"\n')
-    _git(stack / "src", "checkout", "-q", "--detach", "v0", env=env)
     fixture.env["ISTOTA_STACK_DIR"] = str(stack)
     fixture.env["ISTOTA_MOUNT_DIR"] = str(tmp_path / "mount")
     return fixture

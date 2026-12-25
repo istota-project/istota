@@ -14,8 +14,9 @@ gets an honest answer.
 Each run claims the workers it is going to use, read from its `-n N` or
 `--maxWorkers=N`, and starts when that many are free. A command that names no
 number (`uv run pytest` here means `-n auto`, and a script could be anything)
-claims the whole machine. So four `-n 3` runs share twelve cores, and a whole
-suite has them to itself. Say what a script needs with QTEST_NEED:
+claims the whole machine, and starts once three quarters of it is free. So four
+`-n 3` runs share twelve cores, two whole suites never overlap, and a small run
+does not hold a whole suite up. Say what a script needs with QTEST_NEED:
 
     QTEST_NEED=3 scripts/qtest bash close.sh
 
@@ -243,7 +244,13 @@ def is_next(ticket):
 
 
 def take_workers(directory, workers, need):
-    """Lock `need` of the machine's workers, or none of them."""
+    """Lock `need` of the machine's workers, or none of them.
+
+    A run that needs all of them starts on three quarters and holds what it
+    got, or one `-n0` run could keep every whole suite waiting for as long as
+    it lasts.
+    """
+    enough = need if need < workers else workers - workers // 4
     held = []
     older_copies = open_lock(directory / "slot-0.lock")
     if try_lock(older_copies, fcntl.LOCK_SH):
@@ -255,7 +262,9 @@ def take_workers(directory, workers, need):
                 continue
             held.append(fd)
             if len(held) == need + 1:
-                return held
+                break
+        if len(held) > enough:
+            return held
     else:
         os.close(older_copies)
     for fd in held:

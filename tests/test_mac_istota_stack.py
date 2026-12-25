@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import time
 import sys
+import tempfile
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,11 +51,70 @@ KEY = "7f" * 32
 PROJECT_KEY = (REPO / "host" / "release-signing-key.pub").read_text().rstrip("\n")
 SIGNING_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIStageSixTestKeyOnly releases"
 
-STUB = r'''#!{python}
+# What most calls get, without starting Python for it. Anything the test's state
+# file has a say in, or an argument that would need escaping, goes to STUB.
+FRONT_STUB = r'''#!/bin/bash
+name="${0##*/}"
+state="$(<"$STUB_STATE")"
+says() { case "$state" in *"\"$1\""*) return 0 ;; esac; return 1; }
+line=""
+for arg in "$@"; do
+  case "$arg" in *[!A-Za-z0-9_./:=,@+%{}\ -]*) exec "${0%/*}/stub" "$name" "$@" ;; esac
+  line="${line:+$line, }\"$arg\""
+done
+answer() { printf '%s\n' "{\"cmd\": \"$name\", \"argv\": [$line]}" >> "$STUB_CALLS"; }
+case "$name" in
+  uname)
+    if ! says arch && ! says system; then
+      answer; case " $* " in *" -m "*) echo arm64 ;; *) echo Darwin ;; esac; exit 0
+    fi ;;
+  sysctl)
+    if ! says sysctl_rc && ! says ncpu && ! says memory_gib; then
+      case "${!#}" in
+        hw.ncpu) answer; echo 10; exit 0 ;;
+        hw.memsize) answer; echo 34359738368; exit 0 ;;
+      esac
+    fi ;;
+  df)
+    if ! says df_rc && ! says free_gib; then
+      answer
+      echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+      echo "/dev/disk3s5 970000000 1000 419430400 10% /System/Volumes/Data"
+      exit 0
+    fi ;;
+  netstat)
+    if ! says root_holders; then
+      answer
+      echo "Active Internet connections (including servers)"
+      echo "Proto Recv-Q Send-Q  Local Address  Foreign Address  (state)  rxbytes txbytes rhiwat shiwat process:pid"
+      exit 0
+    fi ;;
+  security)
+    if [ "${1:-}" = find-generic-password ] && ! says keychain; then
+      answer
+      echo "security: The specified item could not be found in the keychain." >&2
+      exit 44
+    fi ;;
+  limactl)
+    if [ "$*" = --version ] && ! says version; then answer; echo "limactl version 2.3.1"; exit 0; fi
+    if [ "$1 ${2:-}" = "list --format" ]; then
+      if ! says instance; then answer; exit 0; fi
+      known='"instance": \{"name": "([^"]*)", "status": "([^"]*)"'
+      if [[ $state =~ $known ]]; then
+        answer; [ "${BASH_REMATCH[1]}" != "${!#}" ] || echo "${BASH_REMATCH[2]}"; exit 0
+      fi
+    fi ;;
+  lsof)
+    if ! says lock_holder && ! says port_holder && ! says port_holders; then answer; exit 1; fi ;;
+esac
+exec "${0%/*}/stub" "$name" "$@"
+'''
+
+STUB = r'''#!{python} -IS
 import json, os, sys, time
 
-name = os.path.basename(sys.argv[0])
-argv = sys.argv[1:]
+name = sys.argv[1]
+argv = sys.argv[2:]
 state_path = os.environ["STUB_STATE"]
 with open(state_path) as fh:
     state = json.load(fh)
@@ -533,9 +593,9 @@ def mac(tmp_path) -> Mac:
     stubs = tmp_path / "stubs"
     stubs.mkdir()
     stub = stubs / "stub"
-    write_stub(stub, STUB.replace("{python}", sys.executable))
+    write_stub(stub, STUB.replace("{python}", sys._base_executable))
     for name in ("limactl", "security", "lsof", "netstat", "open", "uname", "git", "curl", "sysctl", "df", "du", "zstd"):
-        (stubs / name).symlink_to(stub)
+        write_stub(stubs / name, FRONT_STUB)
     state = tmp_path / "state.json"
     state.write_text(json.dumps({"key": KEY}))
     calls = tmp_path / "calls"
@@ -557,6 +617,52 @@ def mac(tmp_path) -> Mac:
 
 def _create(mac: Mac, *args: str, **extra_env: str) -> subprocess.CompletedProcess:
     return mac.run("create", "--tag", "v1.2.0", "--signing-key", SIGNING_KEY, *args, **extra_env)
+
+
+_CREATED: dict[tuple[str, ...], Path] = {}
+
+
+def _created(mac: Mac, *args: str) -> None:
+    """What `_create` with these arguments leaves behind, for a test that starts
+    from a VM. The script runs once per worker and each test gets a copy, with
+    its own paths in it. Only for an untouched `mac`: a test of `create` itself,
+    or of one with other facts, calls `_create`."""
+    assert mac.state() == {"key": KEY} and not mac.calls_path.exists() and not any(mac.home.iterdir()), \
+        "the facts were changed first: use _create"
+    template = _CREATED.get(args)
+    if template is None:
+        result = _create(mac, *args)
+        assert result.returncode == 0, result.stdout + result.stderr
+        template = Path(tempfile.mkdtemp(prefix="created-", dir=mac.root.parent))
+        _copy_mac(mac.root, template)
+        (template / "was").write_text(str(mac.root))
+        _CREATED[args] = template
+        return
+    _copy_mac(template, mac.root)
+    old, new = (template / "was").read_text(), str(mac.root)
+    made = [mac.state_path, mac.calls_path, *mac.home.rglob("*"), *(mac.root / "xdg-data").rglob("*")]
+    for path in made:
+        if path.is_symlink():
+            target = os.readlink(path)
+            if old in target:
+                path.unlink()
+                path.symlink_to(target.replace(old, new))
+        elif path.is_file():
+            data = path.read_bytes()
+            if old.encode() in data:
+                times = path.stat()
+                path.write_bytes(data.replace(old.encode(), new.encode()))
+                os.utime(path, ns=(times.st_atime_ns, times.st_mtime_ns))
+
+
+def _copy_mac(source: Path, target: Path) -> None:
+    """The home, the script's own state and the stub's, and not the stubs: a copy
+    of one is an executable macOS scans again."""
+    for name in ("home", "xdg-data"):
+        if (source / name).exists():
+            shutil.copytree(source / name, target / name, symlinks=True, dirs_exist_ok=True)
+    for name in ("state.json", "calls"):
+        shutil.copy2(source / name, target / name)
 
 
 def _resolved(path: Path) -> str:
@@ -611,16 +717,13 @@ class TestPublicAddress:
         """`limactl` as the VM's verb: it says what stdin is and keeps what came on it."""
         kept = tmp_path / "arrived"
         stub = Path(mac.env["PATH"].split(":")[0]) / "limactl"
-        real = tmp_path / "real" / "limactl"
-        real.parent.mkdir()
-        stub.rename(real)
         write_stub(stub,
             "#!/bin/bash\n"
             'case " $* " in *" public-address "*)\n'
             f'  if [ -t 0 ]; then echo terminal; read -r line; else line="$(cat)"; fi\n'
             f'  printf "%s" "$line" > "{kept}" ;;\n'
             "esac\n"
-            f'exec "{real}" "$@" </dev/null\n'
+            f'exec "{stub.parent}/stub" limactl "$@" </dev/null\n'
         )
         mac.set(instance={"name": "istota", "status": "Running"})
         return kept
@@ -948,7 +1051,7 @@ class TestCreate:
         """A config at the start is a setup an earlier run finished: whatever
         failed after it is not known, so the build, provision and start run as
         they always did, and no setup runs again."""
-        assert _create(mac).returncode == 0
+        _created(mac)
         mac.calls_path.unlink()
         result = mac.run("create")
         assert result.returncode == 0, result.stdout + result.stderr
@@ -968,7 +1071,7 @@ class TestCreate:
         assert ["-i"] in mac.calls("security")
 
     def test_nothing_writes_a_host_folder_uid(self, mac):
-        assert _create(mac).returncode == 0
+        _created(mac)
         assert "HOST_FOLDER_UID" not in json.dumps(mac.all_calls())
 
     def test_a_short_keychain_write_is_caught_on_the_read_back(self, mac):
@@ -992,7 +1095,7 @@ class TestCreate:
         assert calls[check + 1] == ["update", "v1.2.0"]
 
     def test_a_rerun_continues_from_the_first_missing_step(self, mac):
-        assert _create(mac).returncode == 0
+        _created(mac)
         mac.calls_path.unlink()
         result = mac.run("create")
         assert result.returncode == 0, result.stdout + result.stderr
@@ -1004,7 +1107,7 @@ class TestCreate:
         assert ["/srv/app/istota/src/host/provision.sh"] in mac.vm_calls()
 
     def test_a_stopped_instance_is_started_and_not_created_again(self, mac):
-        assert _create(mac).returncode == 0
+        _created(mac)
         mac.set(instance={"name": "istota", "status": "Stopped"})
         mac.calls_path.unlink()
         assert mac.run("create").returncode == 0
@@ -1013,7 +1116,7 @@ class TestCreate:
 
     def test_a_stopped_instance_whose_port_was_taken_is_not_started(self, mac):
         """#969, create's half: a re-run starts a stopped VM the same way."""
-        assert _create(mac).returncode == 0
+        _created(mac)
         mac.set(instance={"name": "istota", "status": "Stopped"}, port_holders={"8080": "ollama"})
         mac.calls_path.unlink()
         result = mac.run("create")
@@ -1142,7 +1245,7 @@ class TestCreate:
         assert not any(c[:1] == ["create"] for c in mac.calls("limactl"))
 
     def test_a_rerun_asks_no_remote(self, mac):
-        assert _create(mac).returncode == 0
+        _created(mac)
         assert mac.run("create").returncode == 0
         assert mac.calls("git") == []
 
@@ -1292,7 +1395,7 @@ class TestTheVmsSize:
         assert _size(_limactl_create(mac)) == ("3", "6", "40")
 
     def test_an_existing_vm_is_not_resized(self, mac):
-        assert _create(mac).returncode == 0
+        _created(mac)
         mac.calls_path.unlink()
         result = _create_on_a_terminal(mac, "", "--cpus", "2")
         assert result.returncode == 0, result.stdout + result.stderr
@@ -1323,7 +1426,7 @@ class TestFreeSpace:
         assert _create(mac).returncode == 0
 
     def test_a_made_vm_is_not_refused_on_a_rerun(self, mac):
-        assert _create(mac).returncode == 0
+        _created(mac)
         mac.set(free_gib=5)
         result = _create(mac)
         assert result.returncode == 0, result.stdout + result.stderr
@@ -1365,7 +1468,7 @@ class TestTheSizeVerb:
         assert mac.calls("limactl") == []
 
     def test_a_recorded_disk_is_the_smallest_it_offers(self, mac):
-        assert _create(mac, "--cpus", "3", "--memory", "6", "--disk", "120").returncode == 0
+        _created(mac, "--cpus", "3", "--memory", "6", "--disk", "120")
         mac.calls_path.unlink()
         report = _size_report(mac)
         assert report["MIN_DISK_GIB"] == "120"
@@ -1562,7 +1665,7 @@ def test_create_and_set_size_check_the_bounds_size_prints(mac, axis, end):
 def test_create_of_a_new_vm_may_take_a_smaller_disk_than_the_last(mac):
     """Only a made VM's disk cannot shrink: `restore`, or a `create` after
     `destroy`, makes a new one and takes any disk create takes."""
-    assert _create(mac, "--disk", "120").returncode == 0
+    _created(mac, "--disk", "120")
     mac.set(instance=None)
     mac.calls_path.unlink()
     result = _create(mac, "--disk", "60")
@@ -1578,7 +1681,7 @@ class TestTheDeployedTagIsKept:
 
     @pytest.fixture
     def updated(self, mac):
-        assert _create(mac).returncode == 0
+        _created(mac)
         result = mac.run("update", "v1.3.0")
         assert result.returncode == 0, result.stdout + result.stderr
         mac.calls_path.unlink()
@@ -1608,7 +1711,7 @@ class TestTheDeployedTagIsKept:
         assert [c for c in updated.stack_calls() if c[:1] == ["update"]] == [["update", "v1.3.0"]]
 
     def test_an_unsigned_update_is_restored_unsigned(self, mac):
-        assert _create(mac).returncode == 0
+        _created(mac)
         assert mac.run("update", "--unsigned", "latest").returncode == 0
         _back_up(mac)
         mac.calls_path.unlink()
@@ -1632,7 +1735,7 @@ class TestARollbackIsReadBack:
 
     @pytest.fixture
     def rolled_back(self, mac):
-        assert _create(mac).returncode == 0
+        _created(mac)
         assert mac.run("update", "v1.3.0").returncode == 0
         result = mac.run("rollback")
         assert result.returncode == 0, result.stdout + result.stderr
@@ -1847,7 +1950,7 @@ class TestTheScriptsRefresh:
 class TestTheVmsLife:
     @pytest.fixture
     def running(self, mac):
-        assert _create(mac, "--port", "8181").returncode == 0
+        _created(mac, "--port", "8181")
         mac.calls_path.unlink()
         return mac
 
@@ -2017,7 +2120,7 @@ class TestTheVmsNetwork:
 
     @pytest.fixture
     def running(self, mac):
-        assert _create(mac, "--port", "8181").returncode == 0
+        _created(mac, "--port", "8181")
         mac.calls_path.unlink()
         return mac
 
@@ -2212,7 +2315,7 @@ class TestSetPort:
 
     @pytest.fixture
     def running(self, mac):
-        assert _create(mac, "--port", "8181").returncode == 0
+        _created(mac, "--port", "8181")
         mac.set(vm={**mac.state()["vm"], "publish": "127.0.0.1:8181:80"})
         mac.calls_path.unlink()
         return mac
@@ -2485,7 +2588,7 @@ class TestTheSetupVerb:
 
     @pytest.fixture
     def running(self, mac):
-        assert _create(mac, "--port", "8181").returncode == 0
+        _created(mac, "--port", "8181")
         mac.calls_path.unlink()
         mac.set(setup_url_port=8181)
         return mac
@@ -2600,7 +2703,7 @@ class TestTheSetupVerb:
 class TestDestroy:
     @pytest.fixture
     def made(self, mac):
-        assert _create(mac).returncode == 0
+        _created(mac)
         mac.calls_path.unlink()
         return mac
 
@@ -2666,7 +2769,7 @@ class TestDestroy:
 class TestDestroyPurge:
     @pytest.fixture
     def made(self, mac):
-        assert _create(mac).returncode == 0
+        _created(mac)
         mac.calls_path.unlink()
         # What Lima leaves for the VM being purged: its own lima.yaml names
         # the folder, and the purge must not count it as another owner.
@@ -2978,7 +3081,7 @@ class TestDestroyPurgeOfAKeptFolder:
 
     @pytest.fixture(params=["no marker", "through a link", "used by another VM"])
     def kept(self, mac, request) -> Mac:
-        assert _create(mac).returncode == 0
+        _created(mac)
         mac.calls_path.unlink()
         folder = mac.home / "Istota"
         state = TestDestroyPurge.state_file(mac)
@@ -3047,7 +3150,7 @@ class TestDestroyPurgeOfAKeptFolder:
     def test_a_folder_that_is_not_found_keeps_the_key(self, mac, lost):
         """The VM's folder is moved, on a disk that is not mounted, or no
         longer in the state: its backups still need the key."""
-        assert _create(mac).returncode == 0
+        _created(mac)
         folder = mac.home / "Istota"
         TestDestroyPurge.lima_yaml(mac.home / ".lima" / "istota", folder)
         if lost == "moved":
@@ -3111,7 +3214,7 @@ class TestCreateWithoutSetup:
         assert "keychain" not in mac.state()
 
     def test_the_signing_key_is_kept_for_a_rerun(self, mac):
-        assert _create(mac).returncode == 0
+        _created(mac)
         mac.set(instance=None)
         mac.calls_path.unlink()
         result = mac.run("create")
@@ -3125,7 +3228,7 @@ class TestRestore:
 
     @pytest.fixture
     def made(self, mac):
-        assert _create(mac).returncode == 0
+        _created(mac)
         _back_up(mac)
         mac.calls_path.unlink()
         return mac
@@ -3995,7 +4098,7 @@ class TestTheStandaloneConfigIsNeverWritten:
         assert self._config_dir(mac) == before
 
     def test_the_state_is_kept_in_a_directory_of_its_own(self, mac):
-        assert _create(mac, "--port", "9090", "--no-setup").returncode == 0
+        _created(mac, "--port", "9090", "--no-setup")
         state = mac.home / ".config" / "istota-stack" / "istota.env"
         assert "PORT=9090\n" in state.read_text()
         assert not (mac.home / ".config" / "istota").exists()
@@ -4251,7 +4354,7 @@ class TestADestroyForgetsTheRelease:
     the key the VM ran on, so the next VM starts from this Mac's own."""
 
     def test_the_state_keeps_the_workspace_alone_of_the_two(self, mac):
-        assert _create(mac).returncode == 0
+        _created(mac)
         before = _state_text(mac)
         assert "DEPLOYED_TAG=v1.2.0\n" in before
         assert mac.run("destroy", stdin="istota\n").returncode == 0
@@ -4263,7 +4366,7 @@ class TestADestroyForgetsTheRelease:
     def test_a_restore_after_it_installs_the_newest_release(self, mac):
         """Not the one the VM was first made from, whose schema may be older
         than the backups'."""
-        assert _create(mac).returncode == 0
+        _created(mac)
         assert mac.run("update", "v1.3.0").returncode == 0
         _back_up(mac)
         assert mac.run("destroy", stdin="istota\n").returncode == 0
@@ -4274,7 +4377,7 @@ class TestADestroyForgetsTheRelease:
         assert [c for c in mac.stack_calls() if c[:1] == ["update"]] == [["update", "v1.10.0"]]
 
     def test_a_destroy_not_confirmed_keeps_them(self, mac):
-        assert _create(mac).returncode == 0
+        _created(mac)
         before = _state_text(mac)
         assert mac.run("destroy", stdin="no\n").returncode != 0
         assert _state_text(mac) == before
@@ -4473,7 +4576,7 @@ class TestTheReleaseDirectorysOptions:
 
 class TestOtherSourcesMountNoRelease:
     def test_a_server_vm_has_no_desktop_app_marker(self, mac):
-        assert _create(mac, "--no-setup").returncode == 0
+        _created(mac, "--no-setup")
         assert "ISTOTA_DESKTOP_APP" not in json.dumps(mac.stack_calls())
         assert "APPLIANCE=\n" in _state_text(mac)
 
@@ -4558,7 +4661,7 @@ class TestUpdateFromARelease:
         assert made.stack_calls()[0][:2] == ["update", APPLIANCE_TAG]
 
     def test_a_vm_made_from_a_release_tag_has_no_release_mount(self, mac, release):
-        assert _create(mac, "--no-setup").returncode == 0
+        _created(mac, "--no-setup")
         mac.calls_path.unlink()
         result = mac.run("update", "--appliance", str(release.dir))
         assert result.returncode == 78, result.stdout + result.stderr
@@ -4580,7 +4683,7 @@ class TestRestoreFromARelease:
         assert made.calls("git") == []
 
     def test_restore_takes_the_option_too(self, mac, release):
-        assert _create(mac).returncode == 0
+        _created(mac)
         _back_up(mac)
         mac.calls_path.unlink()
         result = mac.run("restore", "--appliance", str(release.dir), "--signing-key", release.public,
@@ -4869,7 +4972,7 @@ class TestAnUnsignedTagIsRecordedOnlyWhereItWasAskedFor:
 
     @pytest.fixture
     def made(self, mac):
-        assert _create(mac).returncode == 0
+        _created(mac)
         _back_up(mac)
         return mac
 
@@ -4952,7 +5055,7 @@ class TestTheReleaseKeyIsReadBack:
 
     def test_a_stopped_vm_keeps_the_recorded_key(self, mac):
         """Nothing to read: the recorded key stands, as it always did."""
-        assert _create(mac).returncode == 0
+        _created(mac)
         state = mac.state()
         state["vm"]["host_env"]["RELEASE_SIGNING_KEY"] = PROJECT_KEY
         mac.set(vm=state["vm"], instance={"name": "istota", "status": "Stopped"})

@@ -291,9 +291,13 @@ usage() {
 # --- .env and host.env -------------------------------------------------------
 
 env_get() {
-    local file="$1" key="$2"
+    local file="$1" key="$2" line value=""
     [ -f "$file" ] || return 0
-    awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); v = $0 } END { if (v != "") print v }' "$file"
+    # Read here and not by awk: every compose call asks for a dozen keys.
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in "${key}="*) value="${line#*=}" ;; esac
+    done < "$file" || return 1
+    if [ -n "$value" ]; then printf '%s\n' "$value"; fi
 }
 
 # The workspace mount's directory on this VM, by host.env's STORAGE: the
@@ -596,8 +600,16 @@ compose() {
     if [ "$(env_get "$HOST_ENV" TLS_CERT_SOURCE)" = "acme" ]; then certs="${STACK}/letsencrypt"; fi
     local pin apt_mirror site browser_hosts browser_own browser_net browser_prefix
     site="$(site_dir)"
-    browser_hosts="$(browser_private_hosts)"
-    browser_own="$(browser_own_hosts)"
+    local answer vpn="" public=""
+    browser_hosts="" browser_own=""
+    while IFS= read -r answer; do
+        case "$answer" in
+            private_hosts:*) browser_hosts="${answer#*:}" ;;
+            own_hosts:*) browser_own="${answer#*:}" ;;
+            vpn:*) vpn+="${vpn:+$'\n'}${answer#*:}" ;;
+            public:*) public+="${public:+$'\n'}${answer#*:}" ;;
+        esac
+    done <<<"$(compose_config_settings)"
     browser_net="$(browser_subnet)"
     browser_prefix="${browser_net%.0/24}"
     # The browser's fixed address, for the firewall. Only `up` may change the
@@ -620,8 +632,7 @@ compose() {
     # WITH_VPN; a bare `up` asks the same question. Any other verb takes the
     # stack as it is, with the overlay when a vpn container exists: `down` has to
     # see one to stop it, and nothing but `up` creates one.
-    local vpn vpn_with="${WITH_VPN:-}"
-    vpn="$(vpn_settings)"
+    local vpn_with="${WITH_VPN:-}"
     if [ -f "$VPN_OVERLAY" ]; then
         if [ -n "$vpn_with" ]; then
             :
@@ -635,8 +646,7 @@ compose() {
         if [ "$vpn_with" = 1 ]; then files+=(-f "$VPN_OVERLAY"); fi
     fi
     # The tunnel's, by the same rule and WITH_TUNNEL.
-    local public tunnel_with="${WITH_TUNNEL:-}"
-    public="$(public_address_settings)"
+    local tunnel_with="${WITH_TUNNEL:-}"
     if [ -f "$TUNNEL_OVERLAY" ]; then
         if [ -n "$tunnel_with" ]; then
             :
@@ -1326,17 +1336,7 @@ print(1 if kinds & {"claude_code", "tmux_claude"} else 0)
 PY
 }
 
-# The hosts granted to the browser, comma-separated, for its egress proxy. The
-# container mounts no config, since it runs hostile pages, so this list is all of
-# it that crosses. Those are the `[private_hosts]` hosts naming `browser`, then the
-# old `[browser] private_hosts`, each guarded alone so one bad shape keeps the
-# other's grants. A config that cannot be read grants nothing, and an entry that is
-# not a bare name grants nothing either; the loader warns about it.
-# The pattern is config.PRIVATE_HOST_PATTERN, and a test holds this to load_config.
-browser_private_hosts() {
-    local path="${CONFIG_DIR}/config.toml"
-    [ -f "$path" ] || return 0
-    python3 -I - "$path" <<'PY' 2>/dev/null || true
+IFS= read -r -d '' BROWSER_PRIVATE_HOSTS_PY <<'PY' || true
 import os, re, stat, sys, tomllib
 PATTERN = r"^([A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?|[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)$"
 # Root reading a file uid 10001 writes: no link followed, and no FIFO to hang on.
@@ -1364,15 +1364,21 @@ for name in names:
         hosts.append(name)
 print(",".join(hosts))
 PY
-}
 
-# The install's own names, comma-separated, which the browser's egress proxy
-# refuses. The rule is `own_hosts` in webui/origin.py, a loopback name left out,
-# and a test holds the two to one answer. A config that cannot be read gives none.
-browser_own_hosts() {
+# The hosts granted to the browser, comma-separated, for its egress proxy. The
+# container mounts no config, since it runs hostile pages, so this list is all of
+# it that crosses. Those are the `[private_hosts]` hosts naming `browser`, then the
+# old `[browser] private_hosts`, each guarded alone so one bad shape keeps the
+# other's grants. A config that cannot be read grants nothing, and an entry that is
+# not a bare name grants nothing either; the loader warns about it.
+# The pattern is config.PRIVATE_HOST_PATTERN, and a test holds this to load_config.
+browser_private_hosts() {
     local path="${CONFIG_DIR}/config.toml"
     [ -f "$path" ] || return 0
-    python3 -I -X utf8 - "$path" <<'PY' 2>/dev/null || true
+    python3 -I -c "$BROWSER_PRIVATE_HOSTS_PY" "$path" 2>/dev/null || true
+}
+
+IFS= read -r -d '' BROWSER_OWN_HOSTS_PY <<'PY' || true
 import os, re, stat, sys, tomllib
 from urllib.parse import urlsplit
 # Root reading a file uid 10001 writes: no link followed, and no FIFO to hang on.
@@ -1402,6 +1408,14 @@ for key in ("public_hostname", "hostname"):
         hosts.append(bare)
 print(",".join(hosts))
 PY
+
+# The install's own names, comma-separated, which the browser's egress proxy
+# refuses. The rule is `own_hosts` in webui/origin.py, a loopback name left out,
+# and a test holds the two to one answer. A config that cannot be read gives none.
+browser_own_hosts() {
+    local path="${CONFIG_DIR}/config.toml"
+    [ -f "$path" ] || return 0
+    python3 -I -X utf8 -c "$BROWSER_OWN_HOSTS_PY" "$path" 2>/dev/null || true
 }
 
 # --- the VPN for web reads ---------------------------------------------------
@@ -1412,16 +1426,7 @@ VPN_PRESHARED_KEY=istota_vpn_wireguard_preshared_key
 VPN_TUN_DEVICE="${ISTOTA_VPN_TUN_DEVICE:-/dev/net/tun}"
 OVERLAY_PULL_TIMEOUT=300
 
-# `[vpn]` out of config.toml, one KEY=VALUE a line, nothing at all while it is off
-# or the config cannot be read. `problem` is why it cannot start, and only without
-# one do the settings for the container follow. The rules are config.py's
-# `_settle_vpn` and `VpnConfig.problem`, and a test holds the two to one answer.
-# Every value printed has passed a check of its characters, and no refused one is
-# printed: what was written there may be a key pasted into the wrong field.
-vpn_settings() {
-    local path="${CONFIG_DIR}/config.toml"
-    [ -f "$path" ] || return 0
-    python3 -I -X utf8 - "$path" <<'PY' 2>/dev/null || true
+IFS= read -r -d '' VPN_SETTINGS_PY <<'PY' || true
 import base64, ipaddress, os, re, stat, sys, tomllib
 HOST = r"^([A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?|[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)$"
 PROVIDERS = (
@@ -1536,11 +1541,27 @@ else:
     for name, value in settings.items():
         print(f"{name}={value}")
 PY
+
+# `[vpn]` out of config.toml, one KEY=VALUE a line, nothing at all while it is off
+# or the config cannot be read. `problem` is why it cannot start, and only without
+# one do the settings for the container follow. The rules are config.py's
+# `_settle_vpn` and `VpnConfig.problem`, and a test holds the two to one answer.
+# Every value printed has passed a check of its characters, and no refused one is
+# printed: what was written there may be a key pasted into the wrong field.
+vpn_settings() {
+    local path="${CONFIG_DIR}/config.toml"
+    [ -f "$path" ] || return 0
+    python3 -I -X utf8 -c "$VPN_SETTINGS_PY" "$path" 2>/dev/null || true
 }
 
 # One setting out of vpn_settings' or public_address_settings' lines, empty when
 # it is not there.
-setting_field() { sed -n "s/^$2=//p" <<<"$1"; }
+setting_field() {
+    local line
+    while IFS= read -r line; do
+        case "$line" in "$2="*) printf '%s\n' "${line#*=}" ;; esac
+    done <<<"$1"
+}
 vpn_field() { setting_field "$@"; }
 
 # The image an overlay pins, which is the one place it is named.
@@ -1621,9 +1642,7 @@ public_address_settings() {
     [ ! -f "${CONFIG_DIR}/config.toml" ] || read_public_address || true
 }
 
-# The same, failing when the config cannot be read.
-read_public_address() {
-    python3 -I -X utf8 - "${CONFIG_DIR}/config.toml" <<'PY' 2>/dev/null
+IFS= read -r -d '' PUBLIC_ADDRESS_PY <<'PY' || true
 import os, re, stat, sys, tomllib
 from urllib.parse import urlsplit
 TUNNELS = ("cloudflare",)
@@ -1671,6 +1690,31 @@ print("problem=" + reason if reason else "hostname=" + name.lower())
 if text("tunnel") in TUNNELS:
     print("tunnel=" + text("tunnel"))
 PY
+
+# The same, failing when the config cannot be read.
+read_public_address() {
+    python3 -I -X utf8 -c "$PUBLIC_ADDRESS_PY" "${CONFIG_DIR}/config.toml" 2>/dev/null
+}
+
+# What browser_private_hosts, browser_own_hosts, vpn_settings and
+# public_address_settings print, each line after its name and a colon. compose()
+# needs all four on every call, and starting Python is most of what each costs.
+compose_config_settings() {
+    local path="${CONFIG_DIR}/config.toml"
+    [ -f "$path" ] || return 0
+    python3 -I -X utf8 -c '
+import contextlib, io, sys
+for name, program in zip(sys.argv[2::2], sys.argv[3::2]):
+    said = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(said):
+            exec(compile(program, name, "exec"), {"__name__": name})
+    except (Exception, SystemExit):
+        pass
+    for line in said.getvalue().split("\n")[:-1]:
+        print(f"{name}:{line}")
+' "$path" private_hosts "$BROWSER_PRIVATE_HOSTS_PY" own_hosts "$BROWSER_OWN_HOSTS_PY" vpn "$VPN_SETTINGS_PY" \
+        public "$PUBLIC_ADDRESS_PY" 2>/dev/null || true
 }
 
 tunnel_containers() { service_containers cloudflared; }
@@ -2347,6 +2391,7 @@ VPN_ATTEMPTS=3
 # vpn_state write KEY=VALUE...   change the outage, or begin one. `retry` is first, later,
 #                                hourly or never, and sets when.
 vpn_state() {
+    if [ "$1" = read ] && ! vpn_state_there; then return 0; fi
     python3 -I -X utf8 - "$VPN_STATE" "${SECRETS_DIR}/${VPN_KEY}" "${SECRETS_DIR}/${VPN_PRESHARED_KEY}" "$@" <<'PY'
 import datetime, hashlib, ipaddress, json, os, re, secrets, stat, sys
 path, *keys = sys.argv[1:4]
