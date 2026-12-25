@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Sign out everywhere.** The button is in Settings, under Security, and ends every session of your account, on phones too. Logging out ends that session on the server. A sign-in lasts at most 30 days, set by `auth_session_max_days` under `[web]`. **Upgrade note:** nobody is signed out by the update; in a tab that was open during it, reload the page before you log out.
+
 - **A WhatsApp number that moves to another phone has to be confirmed.** Whoever got a user's old number could write to the bot as that user. Now it answers nothing there until the user sends the code it mails them, or confirms it in the web app or in Talk; an admin can do it with `istota user ensure --confirm-whatsapp-number`. The same happens when you change phones or install WhatsApp again.
 
 - **The Files page lists what changed last.** Recent, right below My files, shows the files that you or the bot changed, newest first, wherever they are in your folder. A change to a note's properties alone does not bring it up. Istota reads your files once in the background after the update, so for the first while the list can be short and can still count such a change.
