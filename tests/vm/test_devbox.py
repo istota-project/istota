@@ -28,7 +28,9 @@ Controls (`scripts/test-vm-negative-control.sh`):
   own process, by a plain `connect(path)`, so a planted link at one devbox's
   socket is followed into another's;
 - `no-vm-reach-rule`: the INPUT rules that keep a devbox off the VM's own
-  addresses are removed.
+  addresses are removed;
+- `devbox-repos-bind`: the rendered compose file binds each user's repos by host
+  path, so a link there decides what the devbox is given.
 """
 
 from __future__ import annotations
@@ -47,6 +49,7 @@ pytestmark = pytest.mark.vm
 
 USERS = (lima.USER, lima.SECOND_DEVBOX_USER)
 DEVBOX_COMPOSE = f"{lima.STACK}/compose.devbox.yml"
+REPOS = f"{lima.STACK}/data/repos"
 VENV_PYTHON = "/app/.venv/bin/python"
 
 # Bits of the capability sets in /proc/<pid>/status.
@@ -97,6 +100,25 @@ def _connect_from_devbox(vm: lima.Vm, user: str, targets: list[str]) -> dict:
     out = _in_devbox(vm, user, CONNECT_PROBE, json.dumps(targets))
     line = next(row for row in out.splitlines() if row.startswith("CONNECT="))
     return json.loads(line[len("CONNECT="):])
+
+
+def _bind_repos_by_host_path(vm: lima.Vm) -> None:
+    """The rendered file with each repos mount a host bind."""
+    vm.run(f"""
+python3 - {DEVBOX_COMPOSE} <<'PY'
+import json, sys
+path = sys.argv[1]
+text = open(path).read()
+header, body = text[:text.index("{{")], json.loads(text[text.index("{{"):])
+for name, service in body["services"].items():
+    for mount in service.get("volumes", []):
+        if mount["target"].startswith("/data/repos/"):
+            source = "{lima.STACK}/data/" + mount.pop("volume")["subpath"]
+            mount.update(type="bind", source=source, bind={{"create_host_path": False}})
+body["volumes"] = {{k: v for k, v in body["volumes"].items() if not k.startswith("devbox-state-")}}
+open(path, "w").write(header + json.dumps(body, indent=2) + "\\n")
+PY
+""")
 
 
 @pytest.fixture(scope="module")
@@ -302,6 +324,50 @@ class TestACredentialSocketReachesOnlyItsOwner:
         assert seen.pop("sockets") == "0", seen
         visible = sorted(path for path, state in seen.items() if state != "absent")
         assert visible == [], f"row 11: a task sees {visible}"
+
+
+class TestTheRepositoriesMount:
+    """A user's repos are a subpath of a volume over the state directory."""
+
+    USER = lima.SECOND_DEVBOX_USER
+
+    def _repos(self, vm: lima.Vm) -> dict:
+        mounts = json.loads(vm.out(f"docker inspect -f '{{{{json .Mounts}}}}' {_devbox(vm, self.USER)}"))
+        return next(m for m in mounts if m["Destination"] == f"/data/repos/{self.USER}")
+
+    def test_a_devbox_made_with_a_host_bind_keeps_its_repositories(self, stack):
+        """An `up` over a container whose repos were bound by host path moves it
+        to the volume with the same files, and asks nothing."""
+        marker = "vmtier-kept-over-an-update"
+        try:
+            _bind_repos_by_host_path(stack)
+            stack.run("istota-stack compose up -d </dev/null", timeout=900)
+            assert self._repos(stack)["Type"] == "bind", "the in-session control"
+            stack.run(f"docker exec {_devbox(stack, self.USER)} sh -c 'echo kept > /data/repos/{self.USER}/{marker}'")
+        finally:
+            stack.run("istota-stack up </dev/null", timeout=900)
+        assert self._repos(stack)["Type"] == "volume"
+        inside = stack.out(f"docker exec {_devbox(stack, self.USER)} cat /data/repos/{self.USER}/{marker}")
+        assert inside == "kept"
+        assert stack.out(f"cat {REPOS}/{self.USER}/{marker}") == "kept", "the volume is not the state directory"
+        stack.run(f"rm -f {REPOS}/{self.USER}/{marker}")
+
+    def test_a_repos_directory_linked_out_of_the_state_does_not_start(self, stack):
+        """Control: `devbox-repos-bind`."""
+        service = f"devbox-{self.USER}"
+        recreate = f"istota-stack compose up -d --no-deps --force-recreate {service} </dev/null"
+        if _CONTROL == "devbox-repos-bind":
+            _bind_repos_by_host_path(stack)
+        stack.run(recreate, timeout=300)
+        assert _devbox(stack, self.USER), "the in-session control: it starts with a directory there"
+        stack.run(f"mv {REPOS}/{self.USER} {REPOS}/{self.USER}.aside && ln -s /etc {REPOS}/{self.USER}")
+        try:
+            started = stack.ok(recreate, timeout=300)
+            running = lima.container(stack, service)
+        finally:
+            stack.run(f"rm {REPOS}/{self.USER} && mv {REPOS}/{self.USER}.aside {REPOS}/{self.USER}")
+            stack.run("istota-stack up </dev/null", timeout=900)
+        assert not started and not running, f"{service} started on a repos directory that links out of the state"
 
 
 class TestTheDevboxRuntime:

@@ -126,12 +126,14 @@ Each file takes a few seconds. A file that does not open was encrypted under a d
 
 ## What `istota-stack restore` does
 
-It reads the workspace at `/mnt/shared` and the master key on stdin, so it works only where the workspace is a mount. It writes the master key, `config.toml`, the admins file, the databases, `.env` (keeping the machine's own release tag) and `host.env`, and makes a new web session key. The users come from the restored database. It then builds what the restored config needs and the images lack, and runs `provision.sh` when `host.env` changed. With no `stack.env` or `host.env` copy it says so, and leaves the machine's own. It leaves the stack stopped, but `provision.sh` enables it to start at the next boot.
+It reads the workspace at `/mnt/shared` and the master key on stdin, so it works only where the workspace is a mount. It writes the master key, `config.toml`, the admins file, the databases and [some of the settings in `.env` and `host.env`](#the-settings-a-restore-takes), and makes a new web session key. The users come from the restored database. It then builds what the restored config needs and the images lack, and runs `provision.sh` when `host.env` changed. With no `stack.env` or `host.env` copy it says so, and leaves the machine's own.
+
+It prints the date of the `config.toml` it takes, whether that copy was encrypted under the master key, and the admins it names. A copy that opens with the key was written by someone who has the key, but the encryption does not cover its date: an older copy in a newer folder looks like a new one. Nothing shows who wrote an unencrypted copy, and a database restored from one is marked. So read the admins line before you start the stack. It leaves the stack stopped, but `provision.sh` enables it to start at the next boot.
 
 | Option | Effect |
 |---|---|
 | `--date YYYY-MM-DD` | That day's copies. Without it, the newest config copy, and the newest snapshot of each database that opens, so one damaged snapshot can leave databases of different days |
-| `--force` | Restores a framework snapshot that holds no data |
+| `--force` | Restores a framework snapshot that holds no data, and a copy that is refused for its date or for not being encrypted |
 | `--hold` | Holds the containers off the network first ([What `hold` blocks](cli/istota-stack.md#what-hold-blocks)) |
 
 It refuses, with nothing restored and exit 1, when:
@@ -143,9 +145,40 @@ It refuses, with nothing restored and exit 1, when:
 - the database already holds tasks
 - the snapshot was written by a newer release than the installed one
 - the snapshot holds no data, without `--force`
+- the config copy or the framework snapshot is dated in the future (after tomorrow, in UTC), without `--force`
+- the config copy, its admins file or the framework snapshot is not encrypted while any config copy or snapshot in the workspace is, without `--force`
 - the workspace is a host folder with no `.istota-workspace`
 
+A module's snapshot with such a date or form is passed over for an older one, and named. Where a day has both an encrypted and an unencrypted copy, the encrypted one is taken.
+
 Exit 2 means a partial restore: the config is in place, and the output names each database that failed. On a Mac, [`restore`](cli/istota-stack-on-the-mac.md#restore) makes the VM first and passes the key from the Keychain.
+
+### The settings a restore takes
+
+`stack.env` and `host.env` are not encrypted, and anything that can write to the workspace can change them. So a restore takes only the settings that describe the install, each only in the form that setup writes. The machine keeps its own value for the rest.
+
+| Taken | From |
+|---|---|
+| `INGRESS`, `DOMAIN`, `TLS_CERT_SOURCE`, `ACME_EMAIL`, `LISTEN_PORT` | `host.env` |
+| `DOMAIN`, `NGINX_PUBLISH`, `NGINX_PUBLISH_TLS`, `ISTOTA_WEB_INSECURE_COOKIES` | `.env` |
+| `COMPOSE_PROFILES`, `NGINX_CLIENT_MAX_BODY_SIZE`, `WEB_PORT`, `BROWSER_API_PORT`, `BROWSER_VNC_PORT` | `.env` |
+
+The first two rows are the way in to the install, and are taken together or not at all:
+
+- `INGRESS` on the machine is not changed. If it has another value than the backup, none of the way in is taken. A machine with a `LISTEN_ADDR` or an `UPSTREAM_PROXY` and no `INGRESS` counts as `proxied`.
+- With no `INGRESS` on the machine, the backup's is taken. When that is `direct`, the output says that the web UI will be served on every address of the machine.
+- With `INGRESS=proxied`, they are taken only if the machine's `host.env` has a `LISTEN_ADDR` and an `UPSTREAM_PROXY`. The machine's `LISTEN_ADDR` goes into the `NGINX_PUBLISH` lines. Until then the web UI is on the machine's loopback only.
+
+Every other setting that differs is listed at the end, with its value, under `not restored`. Among them are the release key (`RELEASE_SIGNING_KEY`), the address and the proxies of a proxied install, `HOST_LOOPBACK_ALLOW` and the rest of the Mac's loopback block, `SECURITY_UPDATES_ENABLED`, `SITE_DIR`, the package mirror and the `BROWSER_*_BIND` addresses. A value that looks like a credential is not printed. Check each value, then set the ones you want:
+
+| Setting | Set with |
+|---|---|
+| `RELEASE_SIGNING_KEY` | `istota-stack trust-signer 'KEY'` |
+| `HOST_LOOPBACK_ALLOW` on a Mac | `istota-stack allow-host-port N`, on the Mac |
+| Another one of `host.env` | `istota-stack host-env 'KEY=VALUE'`, then `/srv/app/istota/src/host/provision.sh` |
+| One of `.env` | A line in `/srv/app/istota/.env`, read at the next `istota-stack up` |
+
+The two files as the backup had them are kept in `/srv/app/istota/backups/restore-<time>/`, for root to read.
 
 ## The two maintenance commands
 

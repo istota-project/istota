@@ -116,7 +116,7 @@ A machine whose `istota-stack` is older than 0.55.0 cannot follow records.
 | Time | UTC |
 | Source | `rotation`, `trust-signer` or `provision` |
 
-A line that does not parse is skipped with a warning. The file is in no backup, and not in `host.env`, because a restore puts a backup's `host.env` over the live one.
+A line that does not parse is skipped with a warning. The file is in no backup, and not in `host.env`, which is copied to the workspace and may be written by the management role.
 
 ## Retired keys
 
@@ -127,7 +127,7 @@ A key is retired when either is true:
 
 | Who | With a retired key |
 |---|---|
-| `provision.sh` | Never writes one to `allowed_signers`. When `host.env` names a retired key and `allowed_signers` a current one, as after a restore from an older backup, it keeps `allowed_signers` and writes that key back to `host.env`. When both are retired it writes nothing and warns |
+| `provision.sh` | Never writes one to `allowed_signers`. When `host.env` names a retired key and `allowed_signers` a current one, it keeps `allowed_signers` and writes that key back to `host.env`. When both are retired it writes nothing and warns |
 | `istota-stack update` | Refuses with exit 65 a tag or an images manifest that a retired key signed, and names `trust-signer`. So does `rollback`, when it has to check the signature. When `allowed_signers` holds a retired key, every signed release is refused until `trust-signer` sets the current one, unless a rotation record leads from it to the key that replaced it |
 | `istota-stack trust-signer` | Refuses it, and names the record or change that retired it. `trust-signer --force KEY` writes it anyway, and the key is current again |
 | `install.sh --server`, run again | Keeps the machine's key, with a warning, when `--signing-key` names a key this machine retired. A key the machine never trusted is refused |
@@ -145,13 +145,13 @@ A key is retired when either is true:
 | Its ref names another object | Refused with exit 65 |
 | No object was recorded, or the record names another tag | Checked against the current key. After a rotation that refuses a tag signed by the old key, and the message names `istota-stack update --unsigned <tag>` as the explicit way to install it |
 
-A `restore` keeps the machine's own object lines over those in a backup's `.env`. The object IDs are SHA-1, which is no weaker here than the tag signature, since that covers a SHA-1 commit ID.
+A `restore` keeps the machine's own object lines and takes none from a backup's `.env`. The object IDs are SHA-1, which is no weaker here than the tag signature, since that covers a SHA-1 commit ID.
 
 ## What a rotation does not do
 
 - It is only as safe as the outgoing key at the moment of rotation. A later format version reserves a second signature from an offline root key. Today's code stops at such a record.
 - It does not revoke a compromised key. Replace one with `trust-signer` on each machine.
-- A key replaced with `trust-signer` is retired on that machine alone. No record says so, and the history is in no backup, so a new VM restored from an older `host.env` trusts the old key again. A Mac records the new key when `trust-signer` is run there.
+- A key replaced with `trust-signer` is retired on that machine alone. No record says so, and the history is in no backup, so a new VM trusts the key it was made with, and a restore does not change that. A Mac records the new key when `trust-signer` is run there.
 - On a Mac, it does not help a VM that was rolled back to a release signed by the old key, destroyed, and restored from that release's directory. That restore is refused, because the Mac checks the directory against the new key.
 
 ## Used by

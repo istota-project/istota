@@ -41,7 +41,7 @@ Read its last line, which looks like `done: 9 snapshotted, 0 suspect, 0 error, 0
 
    In the app, choose Restore… in Settings, under Maintenance.
 
-   The command checks the backups, the key and the free disk space (25 GiB) before it deletes anything, and asks you to type the VM's name.
+   The command checks the backups, the key and the free disk space (25 GiB) before it deletes anything, and asks you to type the VM's name. It prints the date of the settings it takes and the admins in them, and then starts the stack. To read that first, restore with [`--no-start`](#look-at-a-restored-install-before-it-runs).
 
 2. Write the stack's own credentials again. Put them in a file, one entry per credential, with the names from [Credential files](../../reference/stack.md#credential-files):
 
@@ -57,7 +57,15 @@ Read its last line, which looks like `done: 9 snapshotted, 0 suspect, 0 error, 0
 
    In the app, enter them in the web UI's settings. Credentials that you stored through the web UI or `istota secret` came back with the database.
 
-3. If you want another port, change it now with `istota-stack set-port`. `restore` itself keeps the port of the backed-up install and refuses another.
+3. Read the lines under `not restored` in the output. They are settings of the old VM that a restore does not take from a backup. The usual one is `HOST_LOOPBACK_ALLOW`, the ports of this Mac that the containers could reach. For each port that you still want open:
+
+   ```bash
+   istota-stack allow-host-port 11434
+   ```
+
+   [The settings a restore takes](../../reference/backups.md#the-settings-a-restore-takes) says how to set the others.
+
+4. If you want another port, change it now with `istota-stack set-port`. `restore` itself keeps the port of the backed-up install and refuses another.
 
 ## Look at a restored install before it runs
 
@@ -74,6 +82,8 @@ A restored bot answers messages and runs jobs as soon as it starts. If another c
 - **The Keychain has no key.** Create the item again from your copy: in Keychain Access, add a password item named `istota.local`, account `secret-key-istota`, with the key as the password.
 - **The key is not the running VM's.** The key in the Keychain cannot open that VM's backups. The VM still has the right one, so do not delete it yet. Rename the `istota.local` item in Keychain Access, then run `istota-stack create`, which copies the VM's key into the Keychain.
 - **The snapshot looks empty.** Choose an earlier day with `--date`. Add `--force` only when you know the database was empty.
+- **The backup is dated in the future.** Look at the folders in `Backups/config/` and `Backups/db/snapshots/`. If the Mac's clock was wrong when it was written, or you know it for another reason, add `--force`. Otherwise name the last good day with `--date`.
+- **The backup is not encrypted.** Istota encrypts every backup it writes when it has a master key, so nothing shows who wrote a plain file beside encrypted ones. It can be from before the install encrypted its backups, or a copy that you opened by hand. Name a day that has an encrypted copy with `--date`. Add `--force` only when you know where the plain file comes from.
 - **The marker is missing.** The folder is not the one Istota used, or its disk is not mounted. Find the folder that has `.istota-workspace` in it.
 
 ## Check that it worked

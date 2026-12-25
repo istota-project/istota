@@ -2457,13 +2457,57 @@ require_backups() {
     done
 }
 
+# The last date a backup can carry: tomorrow in UTC, as db_backup.latest_copy_date.
+latest_copy_date() {
+    date -u -v+1d +%F 2>/dev/null || date -u -d tomorrow +%F
+}
+
+# Refuses, before the old VM goes, the backup the VM's restore would refuse for
+# its date or its form (workspace_restore, db_backup.copy_rejection): one dated
+# in the future, or a plain copy where any backup is encrypted.
+refuse_doubtful_backups() {
+    local folder="$1" date="$2" latest root name suffix day dir other sealed="" config_day="" path
+    local pattern="[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
+    local configs="${folder}/Backups/config" snapshots="${folder}/Backups/db/snapshots"
+    latest="$(latest_copy_date)"
+    for other in "$configs"/$pattern/*.age "$snapshots"/$pattern/*.age \
+            "$configs"/$pattern/*/*.age "$snapshots"/$pattern/*/*.age; do
+        if [ -f "$other" ]; then sealed="$other"; break; fi
+    done
+    for name in config.toml admins framework/istota.db; do
+        root="$configs"; suffix=.age
+        if [ "$name" = framework/istota.db ]; then root="$snapshots"; suffix=.gz.age; fi
+        day="$date"
+        # The admins come from the config copy's day, whichever days have some.
+        if [ "$name" = admins ]; then day="$config_day"; fi
+        if [ -z "$day" ]; then
+            for dir in "$root"/$pattern; do
+                for path in "${dir}/${name}" "${dir}/${name}.gz" "${dir}/${name}${suffix}"; do
+                    if [ -f "$path" ]; then day="${dir##*/}"; fi
+                done
+            done
+        fi
+        [ "$name" != config.toml ] || config_day="$day"
+        path="${root}/${day}/${name}"
+        if [[ "$day" > "$latest" ]]; then
+            fail "$EX_CONFIG" "${path%/"$name"} is dated in the future. Check who wrote it, then name the day to restore with --date, or restore it anyway with --force. Nothing was changed."
+        fi
+        if [ -f "${path}${suffix}" ] || { [ ! -f "$path" ] && [ ! -f "${path}.gz" ]; }; then continue; fi
+        if [ -n "$sealed" ]; then
+            fail "$EX_CONFIG" "${path} is not encrypted, and other backups are (${sealed#"${folder}/"}). Check who wrote it, then name the day to restore with --date, or restore it anyway with --force. Nothing was changed."
+        fi
+    done
+}
+
 # The port the backed-up stack's nginx published on, from the .env copy the
 # VM's restore installs: the set in effect on the restored config's day, the
-# newest at or before it, else the newest (workspace_restore.stack_files). The
+# newest at or before it, else the newest (workspace_restore.stack_files), one
+# dated in the future only when forced ($3). The
 # config's day is --date, else the newest with a config copy. Prints nothing
 # without a copy, or for a publish that is not a port create would take.
 backup_publish_port() {
-    local root="$1/Backups/config" date="$2" dir day config_day="$2" chosen="" newest="" publish port
+    local root="$1/Backups/config" date="$2" force="$3" dir day config_day="$2" chosen="" newest="" publish port latest
+    latest="$(latest_copy_date)"
     if [ -z "$date" ]; then
         for dir in "$root"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]; do
             [ -d "$dir" ] || continue
@@ -2478,6 +2522,7 @@ backup_publish_port() {
         if [ -e "${dir}/stack.env" ] || [ -L "${dir}/stack.env" ] \
                 || [ -e "${dir}/host.env" ] || [ -L "${dir}/host.env" ]; then
             day="${dir##*/}"
+            if [ -z "$force" ] && [[ "$day" > "$latest" ]]; then continue; fi
             newest="$dir"
             if [ -n "$config_day" ] && ! [[ "$day" > "$config_day" ]]; then chosen="$dir"; fi
         fi
@@ -2521,7 +2566,7 @@ cmd_restore() {
     [ -n "$folder" ] || folder="$(workspace_or_default)"
     # The restored .env publishes nginx where the old VM did, and nothing on
     # this path moves it (#1223): the new VM forwards that port.
-    backup_port="$(backup_publish_port "$folder" "$date")"
+    backup_port="$(backup_publish_port "$folder" "$date" "$force")"
     if [ -n "$backup_port" ]; then
         if [ -z "$port" ]; then
             create_args+=(--port "$backup_port")
@@ -2538,6 +2583,7 @@ cmd_restore() {
     [ -f "${folder}/${MARKER}" ] \
         || fail "$EX_CONFIG" "${folder} has no ${MARKER}: it is not a workspace a stack backed up into. Nothing was changed."
     require_backups "$folder" "$date"
+    [ -n "$force" ] || refuse_doubtful_backups "$folder" "$date"
     keychain_has_item \
         || fail "$EX_CONFIG" "the login Keychain holds no copy of the master key (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT}): the snapshots in ${folder} cannot be decrypted without it. Nothing was changed."
     local key
@@ -2607,7 +2653,6 @@ cmd_restore() {
     fi
     # printf is a builtin, so the key is on no command line.
     printf '%s\n' "$key" | run_step "restore the backups" "istota-stack ${restore[*]}" vm_stack "${restore[@]}"
-    # The backup's host.env may predate the key, or name an older VM's port.
     write_forward_port
     become_the_apps
     if [ -n "$no_start" ]; then

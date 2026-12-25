@@ -161,15 +161,15 @@ It takes them from `main`, or with `--tag TAG` from that release, and makes or c
 istota-stack restore [--date YYYY-MM-DD] [--force] [--no-start] [the options of create]
 ```
 
-**It deletes the VM and makes a new one**, with the settings and databases of a backup in the workspace. What is in the VM and newer than the backup is lost. It first checks the marker, the backups, the key in the Keychain, the options and the free space, and that the key is the running VM's own. Then it asks for the VM's name.
+**It deletes the VM and makes a new one**, with the settings and databases of a backup in the workspace. What is in the VM and newer than the backup is lost. It first checks the marker, the backups, the key in the Keychain, the options and the free space, that the key is the running VM's own, and that the backup's date and form are ones [the VM's restore](../backups.md#what-istota-stack-restore-does) takes. Then it asks for the VM's name.
 
 | Option | Effect |
 |---|---|
 | `--date YYYY-MM-DD` | The backup of that day. Without it, the newest |
-| `--force` | Accepts a backup whose database is empty |
+| `--force` | Accepts a backup whose database is empty, that is dated in the future, or that is not encrypted while others in the workspace are |
 | `--no-start` | Leaves the stack stopped, also at the next boot, and off the network until `istota-stack hold off`. `istota-stack create` lets it start with the VM again |
 
-It takes the recorded options of `create`, and installs the release that the VM last ran. It refuses with 78 when the running VM trusts a key that the Mac [cannot vouch for](../release-signing.md#where-a-machine-keeps-it), unless you give `--signing-key`, and when the VM runs an unsigned release that this Mac never asked for, unless you give `--tag`. A VM made with `--appliance` is replaced from a release in its releases folder instead, whichever release and key the VM reports. `--port` cannot differ from the backup's. The credentials of the install (the key for the model, passwords for mail and Nextcloud) are not in the backups. Write them again with `istota-stack put-files`. Do not run the setup again for this: with `--force` it resets restored settings that no question covers. [How to back up and restore a Mac install](../../how-to/operate/back-up-and-restore-a-mac-install.md#restore) has the steps.
+It takes the recorded options of `create`, and installs the release that the VM last ran. It refuses with 78 when the running VM trusts a key that the Mac [cannot vouch for](../release-signing.md#where-a-machine-keeps-it), unless you give `--signing-key`, and when the VM runs an unsigned release that this Mac never asked for, unless you give `--tag`. A VM made with `--appliance` is replaced from a release in its releases folder instead, whichever release and key the VM reports. `--port` cannot differ from the backup's. The ports of the Mac that containers may reach (`allow-host-port`) and the other settings that [a restore leaves alone](../backups.md#the-settings-a-restore-takes) are listed at the end. The credentials of the install (the key for the model, passwords for mail and Nextcloud) are not in the backups. Write them again with `istota-stack put-files`. Do not run the setup again for this: with `--force` it resets restored settings that no question covers. [How to back up and restore a Mac install](../../how-to/operate/back-up-and-restore-a-mac-install.md#restore) has the steps.
 
 ## Destroy
 

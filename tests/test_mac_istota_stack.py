@@ -24,6 +24,7 @@ import io
 import json
 import os
 import signal
+import shutil
 import subprocess
 import time
 import sys
@@ -2832,6 +2833,10 @@ class TestRestore:
         use."""
         framework = made.home / "Istota" / "Backups" / "db" / "snapshots" / BACKUP_DATE / "framework"
         (framework / "istota.db").rename(framework / f"istota.db{suffix}")
+        if suffix == ".gz.age":
+            for name in ("config.toml", "admins"):
+                copy = made.home / "Istota" / "Backups" / "config" / BACKUP_DATE / name
+                copy.rename(copy.with_name(f"{name}.age"))
         result = made.run("restore", stdin="istota\n")
         assert result.returncode == 0, result.stdout + result.stderr
         assert ["restore"] in made.stack_calls()
@@ -2842,6 +2847,8 @@ class TestRestore:
         copy = made.home / "Istota" / "Backups" / "config" / BACKUP_DATE
         (copy / "config.toml").rename(copy / "config.toml.age")
         (copy / "admins").rename(copy / "admins.age")
+        framework = made.home / "Istota" / "Backups" / "db" / "snapshots" / BACKUP_DATE / "framework"
+        (framework / "istota.db").rename(framework / "istota.db.gz.age")
         result = made.run("restore", stdin="istota\n")
         assert result.returncode == 0, result.stdout + result.stderr
         assert ["restore"] in made.stack_calls()
@@ -2862,6 +2869,65 @@ class TestRestore:
         assert result.returncode != 0
         assert "nothing to restore" in result.stderr
         assert ["restore"] not in made.stack_calls()
+
+    @pytest.mark.parametrize("which", ["config", "db", "date"])
+    def test_a_backup_dated_in_the_future_is_refused_before_the_old_vm_goes(self, made, which):
+        """The VM's restore refuses it too, but by then the old VM is gone."""
+        folder = _back_up(made, "2099-01-01")
+        if which == "config":
+            shutil.rmtree(folder / "Backups" / "db" / "snapshots" / "2099-01-01")
+        elif which == "db":
+            shutil.rmtree(folder / "Backups" / "config" / "2099-01-01")
+        args = ("--date", "2099-01-01") if which == "date" else ()
+        result = made.run("restore", *args, stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "2099-01-01" in result.stderr and "--date" in result.stderr and "--force" in result.stderr
+        assert not any(c[:1] == ["delete"] for c in made.calls("limactl"))
+        result = made.run("restore", *args, "--force", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    @pytest.mark.parametrize("rel", ["config/{}/config.toml", "config/{}/admins", "db/snapshots/{}/framework/istota.db"])
+    def test_a_plain_copy_beside_encrypted_ones_is_refused_before_the_old_vm_goes(self, made, rel):
+        folder = _back_up(made, "2026-10-08")
+        older = folder / "Backups" / rel.format("2026-10-08")
+        older.rename(older.with_name(older.name + (".gz.age" if older.name == "istota.db" else ".age")))
+        result = made.run("restore", stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "not encrypted" in result.stderr and "--force" in result.stderr
+        assert not any(c[:1] == ["delete"] for c in made.calls("limactl"))
+        result = made.run("restore", "--force", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    @pytest.mark.parametrize("sealed", ["config", "snapshot"])
+    def test_a_plain_copy_of_one_kind_beside_encrypted_ones_of_the_other_is_refused(self, made, sealed):
+        backups = made.home / "Istota" / "Backups"
+        if sealed == "config":
+            for name in ("config.toml", "admins"):
+                copy = backups / "config" / BACKUP_DATE / name
+                copy.rename(copy.with_name(f"{name}.age"))
+        else:
+            framework = backups / "db" / "snapshots" / BACKUP_DATE / "framework"
+            (framework / "istota.db").rename(framework / "istota.db.gz.age")
+        result = made.run("restore", stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "not encrypted" in result.stderr
+        assert not any(c[:1] == ["delete"] for c in made.calls("limactl"))
+
+    def test_a_port_from_a_future_env_copy_is_not_forwarded(self, made):
+        _back_up_stack_env(made, "9191", "2099-01-01")
+        result = made.run("restore", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        expression = _limactl_create(made)[_limactl_create(made).index("--set") + 1]
+        assert "9191" not in expression
+
+    def test_older_plain_copies_do_not_stop_an_encrypted_one(self, made):
+        folder = _back_up(made, "2026-10-12")
+        for rel, suffix in (("config/2026-10-12/config.toml", ".age"), ("config/2026-10-12/admins", ".age"),
+                            ("db/snapshots/2026-10-12/framework/istota.db", ".gz.age")):
+            path = folder / "Backups" / rel
+            path.rename(path.with_name(path.name + suffix))
+        result = made.run("restore", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
 
     def test_too_little_free_space_is_refused_before_the_old_vm_goes(self, made):
         made.set(free_gib=10)

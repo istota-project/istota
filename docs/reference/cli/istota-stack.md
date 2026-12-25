@@ -274,7 +274,7 @@ istota-stack restore [--date YYYY-MM-DD] [--force] [--hold] < KEYFILE
 istota-stack import-standalone DIR --hostname HOST [--dry-run] < ENVFILE
 ```
 
-`import-bare-metal`, `restore` and `import-standalone` refuse while a container of the stack runs. The last two are for a stack that was never set up.
+`import-bare-metal`, `restore` and `import-standalone` refuse while a container of the stack runs. The last two are for a stack that was never set up. `restore` takes [some of the backup's `.env` and `host.env`](../backups.md#the-settings-a-restore-takes) and lists the rest.
 
 | For | Good to know |
 |---|---|
