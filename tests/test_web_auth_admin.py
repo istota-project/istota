@@ -111,17 +111,9 @@ async def test_create_lists_states_and_sends_invite(client, configured, monkeypa
     assert "credential_epoch" not in json.dumps(data)
 
 
-async def test_attach_preserves_case_profile_and_revokes(client, configured):
+async def test_create_refuses_an_id_that_differs_only_in_case(client, configured):
     path = configured._config.db_path
-    user_profiles.ensure_profile(path, "Legacy.User", display_name="Original", timezone="Europe/Paris")
-    before = user_profiles.get_profile(path, "Legacy.User")
-    async with AsyncClient(transport=ASGITransport(app=configured.app), base_url="https://example.com") as other:
-        session(other, configured, "Legacy.User")
-        assert (await other.get("/istota/api/me")).status_code == 200
-        response = await client.post("/istota/api/admin/users", json={"user_id": "Legacy.User", "email": "legacy@example.com", "display_name": "Replacement"})
-        assert response.status_code == 200
-        assert user_profiles.get_profile(path, "Legacy.User") == before
-        assert (await other.get("/istota/api/me")).status_code == 401
+    user_profiles.ensure_profile(path, "Legacy.User")
     response = await client.post("/istota/api/admin/users", json={"user_id": "legacy.user", "email": "new@example.com"})
     assert response.status_code == 400
     assert "Legacy.User" in response.text

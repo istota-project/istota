@@ -149,8 +149,9 @@ def test_a_tunnel_is_not_reused(fetch, far, proxy):
 ], ids=["503", "closed", "cut off", "too long"])
 def test_a_refused_tunnel_is_a_connect_error(fetch, proxy, reply):
     _stub, route = proxy(reply=reply)
+    # The long reply is read a byte at a time, which takes seconds on a busy machine.
     with pytest.raises(httpx.ConnectError):
-        fetch(route, _request())
+        fetch(route, _request(connect=60))
 
 
 def test_a_silent_proxy_is_a_connect_timeout(fetch, proxy):

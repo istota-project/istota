@@ -122,3 +122,11 @@ def enter_code_sync(client, code: str, origin: str):
 def redirected(response) -> bool:
     """Whether a sign-in answered with the page's navigation, as a success does."""
     return response.status_code == 200 and response.json().get("state") == "redirect"
+
+
+async def step_up(client, action: str, password: str) -> dict:
+    """The ``step_up`` proof a signed-in user's account password gives for ``action``."""
+    response = await client.post("/istota/api/settings/step-up", json={"action": action, "method": "password"},
+                                 headers=origin(client))
+    assert response.status_code == 200, response.text
+    return {"request_id": response.json()["request_id"], "password": password}

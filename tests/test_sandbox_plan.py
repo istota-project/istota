@@ -133,7 +133,7 @@ class TestTheAbsentExtraBindIsAnnounced:
 
 
 class TestTheGroupBinds:
-    """`group_ids` is the task's resolved set; the planner does no lookup.
+    """`group_ids` is the task's resolved set; the planner asks only which of them are read-only.
 
     The argv golden `group_member` pins the rendered entry. These pin what the
     golden cannot: the label, the read-write projection the native file tools

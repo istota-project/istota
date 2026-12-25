@@ -6624,16 +6624,7 @@ function adminBrowsersHandler({ url, method, body }: MockReq): unknown | undefin
     };
   }
   if (url === '/istota/api/admin/browsers/console-ticket' && method === 'POST') {
-    const proof = (body as { step_up?: { code?: string; password?: string } } | null)?.step_up;
-    const accepted = /^[0-9]{6}$/.test(String(proof?.code ?? '')) || Boolean(proof?.password);
-    if (!accepted) {
-      return {
-        __status: 403,
-        detail: 'That code was not accepted. Try again.',
-        field: proof?.password !== undefined ? 'password' : 'code',
-        reason: 'bad',
-      };
-    }
+    if (!mockStepUpAccepted(body)) return mockStepUpRefusal(body);
     return { ticket: 'mock-ticket', expires_in: 60 };
   }
   return undefined;
@@ -7338,6 +7329,15 @@ const mockAdminUserDetail = (userId: string): AdminUserDetail | undefined => {
   };
 };
 
+const mockStepUpAccepted = (body: any) =>
+  /^[0-9]{6}$/.test(String(body?.step_up?.code ?? '')) || Boolean(body?.step_up?.password);
+const mockStepUpRefusal = (body: any) => ({
+  __status: 403,
+  detail: 'That code was not accepted. Try again.',
+  field: body?.step_up?.password !== undefined ? 'password' : 'code',
+  reason: 'bad',
+});
+
 const adminUserDetailHandler: MockHandler = ({ url, method, body }) => {
   const match = url.match(/^\/istota\/api\/admin\/users\/([^/]+)(\/identity|\/whatsapp\/reset)?$/);
   if (!match) return undefined;
@@ -7361,6 +7361,7 @@ const adminUserDetailHandler: MockHandler = ({ url, method, body }) => {
       .toLowerCase();
     if (!/^[^\s@]+@[^\s@]+$/.test(email))
       return { __status: 400, detail: 'Enter a valid email address.' };
+    if (!mockStepUpAccepted(body)) return mockStepUpRefusal(body);
     const row = mockAdminUsers.users.find((row) => row.user_id === userId)!;
     row.identity = { email, disabled: false, last_login_at: row.identity?.last_login_at ?? null };
     if (row.state === 'nextcloud_only') row.state = 'passwordless';
@@ -7421,21 +7422,23 @@ const adminUsersHandler: MockHandler = ({ url, method, body }) => {
       return { __status: 400, detail: 'User ID and a valid email are required.' };
     if (mockAdminUsers.users.some((row) => row.user_id !== userId && row.identity?.email === email))
       return { __status: 400, detail: 'That email is already attached to another user.' };
-    let row = mockAdminUsers.users.find((row) => row.user_id === userId);
-    if (!row) {
-      if (!/^[a-z0-9][a-z0-9._-]{0,31}$/.test(userId))
-        return { __status: 400, detail: 'Enter a valid user ID.' };
-      row = {
-        user_id: userId,
-        display_name: body.display_name || userId,
-        is_admin: false,
-        state: 'passwordless',
-        identity: null,
+    if (mockAdminUsers.users.some((row) => row.user_id === userId))
+      return {
+        __status: 400,
+        detail: `${userId} already exists. Change their login email in their settings.`,
       };
-      mockAdminUsers.users.push(row);
-    }
-    row.identity = { email, disabled: false, last_login_at: null };
-    row.state = 'passwordless';
+    if (!/^[a-z0-9][a-z0-9._-]{0,31}$/.test(userId))
+      return { __status: 400, detail: 'Enter a valid user ID.' };
+    // `admin2` stands for an ID named in the admins file before it has a user.
+    const named = userId === 'admin2';
+    if (named && !mockStepUpAccepted(body)) return mockStepUpRefusal(body);
+    mockAdminUsers.users.push({
+      user_id: userId,
+      display_name: body.display_name || userId,
+      is_admin: named,
+      state: 'passwordless',
+      identity: { email, disabled: false, last_login_at: null },
+    });
     return { sent: true };
   }
   const match = url.match(/^\/istota\/api\/admin\/users\/([^/]+)(?:\/([^/]+))?$/);

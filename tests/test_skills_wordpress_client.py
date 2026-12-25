@@ -290,6 +290,20 @@ class TestRetries:
         assert err.value.reason == "outcome_unknown"
         assert len(recorder.requests) == 1
 
+    def test_a_body_in_an_encoding_it_does_not_undo(self):
+        def answer():
+            return httpx.Response(201, headers={"Content-Encoding": "br"},
+                                  stream=httpx.ByteStream(b"\x0b\x02\x80text\x03"))
+
+        recorder = Recorder(answer())
+        with pytest.raises(WordPressError) as err:
+            make_client(recorder).get("wp/v2/posts")
+        assert err.value.reason == "bad_response"
+        assert recorder.requests[0].headers["accept-encoding"] == "gzip, deflate"
+        with pytest.raises(WordPressError) as err:
+            make_client(Recorder(answer())).request("POST", "wp/v2/posts", json={}, idempotent=False)
+        assert err.value.reason == "outcome_unknown"
+
     def test_a_refused_connection_on_create_is_a_definite_failure(self):
         recorder = Recorder(httpx.ConnectError("refused"), httpx.Response(201, json={}))
         client = make_client(recorder)

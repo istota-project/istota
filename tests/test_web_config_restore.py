@@ -25,6 +25,7 @@ from istota.config_editor import applier, backup, handoff
 from istota.config_editor import check as config_check
 from istota.config_editor import requests as config_requests
 from istota.credentials import store
+from istota.credentials.kdbx_worker import decrypt_lock_path
 from tests.test_kdbx_export import cheap, keyfile  # noqa: F401
 from tests.test_web_admin_config_edit import (  # noqa: F401
     _REAL_RUN_CHECK, BASE, CURRENT, INLINE_SECRET, ORIGIN, _client, _digest, _step_up, _submit,
@@ -512,7 +513,7 @@ class TestDecryptAdmission:
     def held(self, archive):
         """Another process, as another web worker would, holding the decrypt slot."""
         holder = subprocess.Popen(
-            [sys.executable, "-c", _HOLDER, str(backup.decrypt_lock_path(archive["config"].db_path))],
+            [sys.executable, "-c", _HOLDER, str(decrypt_lock_path(archive["config"].db_path))],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
         assert holder.stdout.readline().strip() == "held"
@@ -533,7 +534,7 @@ class TestDecryptAdmission:
         proof = await _step_up(alice, archive)
 
         again = subprocess.Popen(
-            [sys.executable, "-c", _HOLDER, str(backup.decrypt_lock_path(archive["config"].db_path))],
+            [sys.executable, "-c", _HOLDER, str(decrypt_lock_path(archive["config"].db_path))],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
         try:

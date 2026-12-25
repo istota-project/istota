@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 from http.server import BaseHTTPRequestHandler
 
-from ..httpstub import LOOPBACK, HttpStub
+from ..httpstub import FROM_CONTAINER, LOOPBACK, HttpStub
 from . import ServiceCall
 
 #: The topic the fixture seeds and the daemon publishes to.
@@ -57,15 +57,16 @@ class NtfyService(HttpStub):
         return self.container_url
 
     def config(self) -> dict:
-        """Nothing, and that is not an omission.
+        """The one host this stub is reached on, as a private ntfy host.
 
         ntfy is a *per-user connected service* held in the encrypted `secrets`
-        table, not a config block — the global `[ntfy]` block was retired. So
-        there is no key for this to return; the fixture points the daemon here
-        with `istota secret ensure` inside the container, against
-        `container_url`.
+        table, not a config block, so nothing here points the daemon at the
+        stub; the fixture does, with `istota secret ensure` inside the
+        container, against `container_url`. But `host.docker.internal` resolves
+        to a private address, which needs a grant, as an operator with an ntfy
+        server on their own network writes too.
         """
-        return {}
+        return {"private_hosts": {FROM_CONTAINER: ["ntfy"]}}
 
     def pushes(self, topic: str = "") -> list[ServiceCall]:
         """Recorded POSTs to one topic, newest last.

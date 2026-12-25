@@ -41,7 +41,8 @@ router = APIRouter()
 WINDOW_SECONDS = 3600
 TOKEN_MAX_HITS = 120
 # Higher than the per-token limit: one address can be a provider polling many
-# users' feeds (a hosted calendar app fetches from a shared pool).
+# users' feeds (a hosted calendar app fetches from a shared pool). An IPv6 /64
+# counts as one address.
 ADDRESS_MAX_HITS = 600
 _SUFFIX = ".ics"
 

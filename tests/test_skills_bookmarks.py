@@ -210,7 +210,7 @@ class TestKarakeepClientInit:
 
 
 class TestKarakeepClientRequest:
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_request_adds_auth_header(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -225,7 +225,7 @@ class TestKarakeepClientRequest:
         headers = call_kwargs[1]["headers"]
         assert headers["Authorization"] == "Bearer my_api_key"
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_request_builds_full_url(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -239,7 +239,7 @@ class TestKarakeepClientRequest:
         assert call_args[0][0] == "GET"
         assert call_args[0][1] == "https://keep.example.com/api/v1/bookmarks/bk_123"
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_request_raises_on_error(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 404
@@ -253,7 +253,7 @@ class TestKarakeepClientRequest:
 
 
 class TestKarakeepClientSearch:
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_search_basic(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -268,7 +268,7 @@ class TestKarakeepClientSearch:
         call_kwargs = mock_request.call_args[1]
         assert call_kwargs["params"]["q"] == "example"
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_search_with_options(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -285,7 +285,7 @@ class TestKarakeepClientSearch:
 
 
 class TestKarakeepClientBookmarks:
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_get_bookmark(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -299,7 +299,7 @@ class TestKarakeepClientBookmarks:
         assert result["title"] == "Example Article"
         assert result["content"]["type"] == "link"
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_list_bookmarks(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -311,7 +311,7 @@ class TestKarakeepClientBookmarks:
 
         assert len(results) == 2
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_list_bookmarks_favourited(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -324,7 +324,7 @@ class TestKarakeepClientBookmarks:
         call_kwargs = mock_request.call_args[1]
         assert call_kwargs["params"]["favourited"] is True
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_create_link_bookmark(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 201
@@ -340,7 +340,7 @@ class TestKarakeepClientBookmarks:
         assert body["type"] == "link"
         assert body["url"] == "https://example.com/article"
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_create_text_bookmark(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 201
@@ -355,7 +355,7 @@ class TestKarakeepClientBookmarks:
         assert body["type"] == "text"
         assert body["text"] == "A note to self"
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_create_bookmark_with_title_and_note(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 201
@@ -370,7 +370,7 @@ class TestKarakeepClientBookmarks:
         assert body["title"] == "My Title"
         assert body["note"] == "My note"
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_update_bookmark(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -387,7 +387,7 @@ class TestKarakeepClientBookmarks:
         call_kwargs = mock_request.call_args[1]
         assert call_kwargs["json"]["title"] == "Updated Title"
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_delete_bookmark(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 204
@@ -399,7 +399,7 @@ class TestKarakeepClientBookmarks:
 
         assert result["status"] == "ok"
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_summarize(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -416,7 +416,7 @@ class TestKarakeepClientBookmarks:
 
 
 class TestKarakeepClientTags:
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_list_tags(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -429,7 +429,7 @@ class TestKarakeepClientTags:
         assert len(tags) == 2
         assert tags[0]["name"] == "tech"
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_list_tags_with_filter(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -442,7 +442,7 @@ class TestKarakeepClientTags:
         call_kwargs = mock_request.call_args[1]
         assert call_kwargs["params"]["nameContains"] == "tech"
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_tag_bookmark(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -459,7 +459,7 @@ class TestKarakeepClientTags:
         assert body["tags"][0]["tagName"] == "tech"
         assert body["tags"][1]["tagName"] == "new-tag"
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_untag_bookmark(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -471,7 +471,7 @@ class TestKarakeepClientTags:
 
         assert result["detached"] == ["tag_2"]
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_get_bookmarks_by_tag(self, mock_request):
         # First call: list tags to find tag ID
         # Second call: get bookmarks by tag ID
@@ -495,7 +495,7 @@ class TestKarakeepClientTags:
 
 
 class TestKarakeepClientLists:
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_list_lists(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -508,7 +508,7 @@ class TestKarakeepClientLists:
         assert len(lists) == 1
         assert lists[0]["name"] == "Reading List"
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_get_list_bookmarks(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -520,7 +520,7 @@ class TestKarakeepClientLists:
 
         assert len(results) == 2
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_get_list_by_name_found(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -534,7 +534,7 @@ class TestKarakeepClientLists:
         assert result["id"] == "list_1"
         assert result["name"] == "Reading List"
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_get_list_by_name_case_insensitive(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -547,7 +547,7 @@ class TestKarakeepClientLists:
         assert result is not None
         assert result["id"] == "list_1"
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_get_list_by_name_not_found(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -561,7 +561,7 @@ class TestKarakeepClientLists:
 
 
 class TestKarakeepClientPagination:
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_pagination_follows_cursor(self, mock_request):
         page1_resp = MagicMock()
         page1_resp.status_code = 200
@@ -582,7 +582,7 @@ class TestKarakeepClientPagination:
         second_call_params = mock_request.call_args_list[1][1]["params"]
         assert second_call_params["cursor"] == "cursor_page2"
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_pagination_respects_limit(self, mock_request):
         """When limit is reached, don't fetch more pages."""
         page1_resp = MagicMock()
@@ -599,7 +599,7 @@ class TestKarakeepClientPagination:
 
 
 class TestKarakeepClientStats:
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_stats(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -614,7 +614,7 @@ class TestKarakeepClientStats:
 
 
 class TestKarakeepClientHighlights:
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_list_highlights(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -629,7 +629,7 @@ class TestKarakeepClientHighlights:
         # Endpoint hit
         assert mock_request.call_args[0][1].endswith("/highlights")
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_list_highlights_paginates(self, mock_request):
         page1 = MagicMock()
         page1.status_code = 200
@@ -648,7 +648,7 @@ class TestKarakeepClientHighlights:
         assert mock_request.call_count == 2
         assert mock_request.call_args_list[1][1]["params"]["cursor"] == "hl_cursor_page2"
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_list_highlights_omits_include_content(self, mock_request):
         """The /highlights endpoint has no content; don't inject includeContent."""
         mock_resp = MagicMock()
@@ -661,7 +661,7 @@ class TestKarakeepClientHighlights:
 
         assert "includeContent" not in mock_request.call_args[1]["params"]
 
-    @patch("istota.skills.bookmarks.httpx.request")
+    @patch("istota.skills.bookmarks.service_http.send")
     def test_get_bookmark_highlights(self, mock_request):
         mock_resp = MagicMock()
         mock_resp.status_code = 200

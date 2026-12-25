@@ -11755,6 +11755,94 @@ def check_sharing_ics_feeds(config: "Config", probe: bool) -> CheckResult:
     return CheckResult(name, OK, detail)
 
 
+def check_user_service_addresses(config: "Config", probe: bool, *, resolve=None) -> CheckResult:
+    """Whether a user's ntfy or Karakeep server is on an address that needs a grant.
+
+    Reads each stored address through `sandbox.service_http`, the rule the
+    requests go by. Nothing is sent to a server; ``probe=False`` looks up no
+    name either, so it judges IP addresses alone. The host is in the detail
+    because the operator has to write it in `[private_hosts]`; the user, the
+    path and the topic are not. ``resolve`` is a test seam.
+    """
+    from istota.credentials import store as secrets_store
+    from istota.sandbox import net_guard, service_http
+
+    name = "services.user_addresses"
+    db_path = Path(config.db_path)
+    if not db_path.exists():
+        return CheckResult(name, SKIP, f"no framework database at {db_path}")
+    if not secrets_store.secret_key_available():
+        return CheckResult(
+            name, SKIP, "the stored addresses cannot be read without ISTOTA_SECRET_KEY",
+        )
+    if not probe:
+        def resolve(host, port):
+            return []
+    try:
+        conn = sqlite_util.connect_read_only(db_path)
+        try:
+            rows = conn.execute(
+                "SELECT user_id, service, key FROM secrets ORDER BY user_id, service"
+            ).fetchall()
+        finally:
+            conn.close()
+        stored: dict[str, set[str]] = {}
+        for consumer, address in service_http.ADDRESSES.items():
+            for user_id, service, key in rows:
+                if (service, key) == address:
+                    value = secrets_store.get_secret(db_path, user_id, service, key, touch=False)
+                    if value:
+                        stored.setdefault(consumer, set()).add(value)
+        refused: dict[str, set[str]] = {}
+        malformed = 0
+        for consumer, values in stored.items():
+            for value in sorted(values):
+                try:
+                    host = service_http.host_of(service_http.base_url(value))
+                except service_http.ServiceError:
+                    malformed += 1
+                    continue
+                if service_http.address_problem(
+                    value, consumer=consumer,
+                    private_hosts=getattr(config, consumer).private_hosts,
+                    resolve=resolve or net_guard.resolve_host,
+                ):
+                    refused.setdefault(host, set()).add(consumer)
+    except Exception as exc:  # noqa: BLE001 - a check never raises
+        return CheckResult(
+            name, WARN, f"could not read the stored addresses ({type(exc).__name__})",
+            remedy=(
+                "Check `runtime.framework_db`; a missing table means the "
+                "database has not been migrated, which `istota init` does."
+            ),
+        )
+    count = sum(len(values) for values in stored.values())
+    if not count:
+        return CheckResult(name, OK, "no user has an ntfy or Karakeep server of their own")
+    if not refused and not malformed:
+        looked = "" if probe else " (names not looked up)"
+        return CheckResult(name, OK, f"{count} ntfy and Karakeep server(s) allowed{looked}")
+    details, remedies = [], []
+    if refused:
+        lines = [service_http.grant_line(host, *sorted(named))
+                 for host, named in sorted(refused.items())]
+        details.append(
+            f"{len(refused)} ntfy or Karakeep server(s) of users are on a private address with "
+            "no grant, so nothing is sent to them"
+        )
+        remedies.append(
+            "If you trust the server, add below [private_hosts] in config.toml: "
+            + ", ".join(lines) + ". For a host already there, add the name to its list."
+        )
+    if malformed:
+        details.append(f"{malformed} stored ntfy or Karakeep address(es) cannot be used")
+        remedies.append(
+            "The user enters the address again in Settings > Connections: http:// or https://, "
+            "without a user name, ? or #."
+        )
+    return CheckResult(name, WARN, "; ".join(details), remedy=" ".join(remedies))
+
+
 def check_i18n_catalog(config: "Config", probe: bool) -> CheckResult:
     """How far the string catalog is translated into each language in use.
 
@@ -12638,6 +12726,7 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("servarr.connection", check_servarr_connection),
     ("sharing.ics_feeds", check_sharing_ics_feeds),
     ("sharing.ocm", check_sharing_ocm),
+    ("services.user_addresses", check_user_service_addresses),
     ("sms.common", check_sms_common),
     ("sms.twilio", check_sms_twilio),
     ("sms.telnyx", check_sms_telnyx),
@@ -12822,6 +12911,7 @@ CHECK_SCOPES: dict[str, str] = {
     # Reads the framework database: a fact about this install's users.
     "sharing.ics_feeds": DEPLOYMENT,
     "sharing.ocm": DEPLOYMENT,
+    "services.user_addresses": DEPLOYMENT,
     "sms.common": DEPLOYMENT,
     "sms.twilio": DEPLOYMENT,
     "sms.telnyx": DEPLOYMENT,
