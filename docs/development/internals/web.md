@@ -128,6 +128,8 @@ The manifest asks for a portrait orientation. The layout is a single column with
 
 The API sends a JavaScript file as `application/octet-stream`. Map requests and the video players in feeds send Istota's address as the referrer, because some of those hosts ask for one.
 
+Each built page also carries a script policy in a `<meta>`, written by SvelteKit from `web/csp.js`. Scripts come from the bundle, or are inline ones named by their hash. Frames are the app's own and the YouTube and Vimeo players, and forms go to the app. `npm run build` checks every page against its own policy (`web/scripts/check-csp.mjs`). The policy does not limit pictures, media, styles or the hosts a page connects to, since feeds and map styles name any host. A site served at the root through `SITE_DIR` gets no header and no policy from the app.
+
 ## Chat tasks and rooms
 
 A sent message becomes a `source_type="web"` task with `output_target="web"`. It is an interactive task — it loads conversation context, the room's `CHANNEL.md`, and the `guidelines/web.md` channel guidelines. Because `web` is a stream surface, the result and progress are not pushed anywhere; they live in the `task_events` log, which the `/api/chat/tasks/{id}/stream` SSE endpoint tails.

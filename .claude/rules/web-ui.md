@@ -140,6 +140,13 @@ Three smaller things there, each of which is a defect if reversed. The hash is q
 
 `same-origin` leaves the `Referer` out of every request to another site. What needs one asks for it: `mapRequest` in `web/src/lib/basemap.ts` (a new `maplibregl.Map` takes it as `transformRequest`; OpenStreetMap's tile server refuses a request without a `Referer`) and the `referrerpolicy` on the feed players, since YouTube's player needs one. `tests/test_response_headers.py` holds the headers.
 
+**The script policy** is not a header. `web/csp.js` holds the directives, and SvelteKit's `csp` in hash mode writes them into each page as a `<meta>` with the hash of that page's own inline script; `csp.js` adds the hash of the one in `web/src/app.html`, computed from the file. A `<meta>` rather than a header, so the copy the service worker keeps has it too.
+
+- `script-src` is `'self'` and hashes. No inline script, no `on…=` attribute in built markup, no `eval`. `npm run build` ends in `scripts/check-csp.mjs`, which fails on a page whose own policy would refuse something in it.
+- A new frame host goes in `frame-src` beside its builder in `lib/feeds/embed.ts`; a new worker has to be a file of the bundle or a `blob:`.
+- The lists that would have to allow every host (`img-src`, `media-src`, `connect-src`), `style-src`, which would need `'unsafe-inline'`, and `base-uri` are left out on purpose. A `srcdoc` preview inherits the page's policy beside its own, so a directive added here binds the HTML preview and the email preview as well; the HTML one sets a `<base>`.
+- Scripts that a native shell injects (Capacitor's bridge) are outside a page's policy. The render bundles are not SvelteKit pages; the browser service sends them with its own.
+
 ## Search routes
 
 `GET /istota/api/search?q=&sources=&limit=&offset=` authenticates through `_require_api_auth`, takes the user from the session and delegates to `search.core.run_search`. Module gates run per request. Unknown or unavailable sources return no group; money is listed under `on_demand` until explicitly selected. Full source scope and deadline rules are in `.claude/rules/search.md`.

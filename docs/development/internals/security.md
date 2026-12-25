@@ -20,6 +20,7 @@ Where the security behaviour that the published pages describe is written, and w
 | Containers cannot reach the Mac's loopback, and what the folder lets through | `host/istota-devbox-egress.sh`, `host/lima/istota.yaml` | `tests/vm/test_host_folder.py` |
 | An uploaded backup or KeePass file is decrypted in a bounded child, one at a time | `src/istota/credentials/kdbx_worker.py` | `tests/test_kdbx_worker.py`, `tests/linux/test_kdbx_worker_address_space.py` |
 | A task writes the store of All users only for an admin | `src/istota/groups/system.py` | `tests/test_all_users_task_writes.py` |
+| A page of the web app runs only the bundle's scripts, and another site cannot frame it | `web/csp.js`, `src/istota/webui/response_headers.py` | `web/scripts/check-csp.mjs` in every build, `web/scripts/csp.test.ts`, `tests/test_response_headers.py` |
 | Release tags, rotation records, retired keys | `host/istota-stack`, `scripts/rotate-release-key.sh` | `tests/test_release_signing.py`, `tests/test_host_units.py` |
 
 The sensitive variables are not a list anyone maintains. They are every `env:` entry marked `sensitive: true` in a skill's manifest, collected when a task starts, so marking a new credential is the only step. `.claude/rules/executor.md` and `.claude/rules/sandbox.md` have the derivations. The list printed in the sandbox reference is a copy: update it when a manifest adds one.
