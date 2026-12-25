@@ -115,15 +115,28 @@ def _source_digest(source: object) -> str:
     return hashlib.sha256(source.encode()).hexdigest()
 
 
-def _admit(conn: sqlite3.Connection, kind: str, source_digest: str, now: str, max_attempts: int) -> bool:
-    """Admit one handoff attempt from a source and record it, in the caller's transaction."""
+def _over_limit(conn: sqlite3.Connection, kind: str, source_digest: str, now: str, max_attempts: int) -> bool:
+    """Whether a source, or the live requests of the whole installation, are at a cap. Reads only."""
     pending = conn.execute(
         "SELECT count(*) FROM web_mobile_auth_requests WHERE source=? AND expires_at>? AND consumed_at IS NULL",
         (source_digest, now),
     ).fetchone()[0]
+    live = conn.execute("SELECT count(*) FROM web_mobile_auth_requests WHERE expires_at>?", (now,)).fetchone()[0]
+    return (pending >= MAX_PENDING or live >= MAX_REQUESTS
+            or auth._attempts(conn, kind, source_digest, REQUEST_TTL_SECONDS) >= max_attempts)
+
+
+def _refuse_over_limit(db_path: Path, kind: str, source_digest: str, max_attempts: int) -> None:
+    """Refuse a throttled caller before the write lock is asked for; `_admit` decides under it."""
+    with get_db(db_path) as conn:
+        if _over_limit(conn, kind, source_digest, auth._timestamp(), max_attempts):
+            raise HandoffError("throttled")
+
+
+def _admit(conn: sqlite3.Connection, kind: str, source_digest: str, now: str, max_attempts: int) -> bool:
+    """Admit one handoff attempt from a source and record it, in the caller's transaction."""
     total = conn.execute("SELECT count(*) FROM web_mobile_auth_requests").fetchone()[0]
-    if (pending >= MAX_PENDING or total >= MAX_REQUESTS
-            or auth._attempts(conn, kind, source_digest, REQUEST_TTL_SECONDS) >= max_attempts):
+    if total >= MAX_REQUESTS or _over_limit(conn, kind, source_digest, now, max_attempts):
         return False
     conn.execute("INSERT INTO web_auth_attempts(kind,key,at) VALUES(?,?,?)", (kind, source_digest, now))
     return True
@@ -133,6 +146,7 @@ def create_request(db_path: Path, *, challenge: str, state: str, source: str) ->
     if not _valid_proof(challenge) or not _valid_proof(state):
         raise HandoffError("invalid")
     source_digest = _source_digest(source)
+    _refuse_over_limit(db_path, "mobile_create", source_digest, MAX_CREATIONS)
     request_id = secrets.token_urlsafe(32)
     now, expires = auth._timestamp(), auth._timestamp(REQUEST_TTL_SECONDS)
     with get_db(db_path) as conn:
@@ -355,6 +369,7 @@ def _redeem_pairing(config, pairing: str, challenge: str, state: str, source: st
     if not _valid_proof(pairing) or not _valid_proof(challenge) or not _valid_proof(state):
         raise HandoffError("invalid")
     source_digest = _source_digest(source)
+    _refuse_over_limit(config.db_path, "mobile_pair", source_digest, MAX_PAIR_ATTEMPTS)
     request_id, code = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     refusal = None
     with get_db(config.db_path) as conn:

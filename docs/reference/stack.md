@@ -143,20 +143,37 @@ In `direct` mode, before the first certificate exists, nginx serves only the ACM
 | Limit | Default | Set by |
 |---|---|---|
 | A chat attachment | 25 MB | `[web.chat] max_attachment_mb` |
-| A file uploaded in Files | 100 MB | `[web.workspace] max_upload_mb` |
-| Any request body at nginx | `512M` | `NGINX_CLIENT_MAX_BODY_SIZE` in `.env` |
+| A file in Files | 100 MB | `[web.workspace] max_upload_mb` |
+| Any request body at nginx | `101M` | `NGINX_CLIENT_MAX_BODY_SIZE` in `.env` |
 | `/istota/api/`, except the uploads and the routes that carry a file's or document's text | 1 MB | fixed |
 | `/istota/auth/` | 8k | fixed |
 | `/istota/public/api/`, the signed-out pages' calls | 32k, and 128k for `/istota/public/api/credential-link` | fixed |
+| `/webhooks/location` | 10m | fixed |
+| `/webhooks/whatsapp` | 512k | fixed |
+| Every other path under `/webhooks/` | 128k | fixed |
 
-A request over a limit is answered with a 413.
+nginx refuses a larger body with a 413, whatever the app allows. To raise an app limit above 100 MB, raise `NGINX_CLIENT_MAX_BODY_SIZE` to at least one megabyte more.
+
+nginx passes a large upload on to the web service while it arrives and keeps no copy. A large upload without a valid session or token is refused before its body is read. An upload that sends nothing for 60 seconds is closed, or for 30 seconds with `INGRESS=direct`. nginx and the web service set no limit on how long an upload may take while it keeps sending. The browser gives up on a file in Files after two minutes. A chat attachment or a file in Files is held in the web container's memory until it is complete.
+
+## Connection limits
+
+These hold for `INGRESS=direct`. Behind a proxy or a tunnel all visitors come from one address, so set such limits there.
+
+| Limit | Value |
+|---|---|
+| Requests in progress from one address | 256, and a 429 for each one above that |
+| Time to send the request headers | 15 seconds |
+| Pause within a request body | 30 seconds |
+
+Each HTTP/2 request counts as one, and so does each open chat stream. An IPv6 client counts by its full address. A connection that has not sent its headers yet is not counted.
 
 The web container has a memory limit, and its `/tmp` is memory that counts towards it. An upload in Files is held in `/tmp` while it arrives.
 
 | `.env` | Default | Purpose |
 |---|---|---|
 | `WEB_MEMORY_LIMIT` | `2G` | The container's memory limit, half of the smallest supported machine |
-| `WEB_TMP_SIZE` | `NGINX_CLIENT_MAX_BODY_SIZE` | The size of the container's `/tmp`. An upload that finds it full is answered with a 503 |
+| `WEB_TMP_SIZE` | `512M`, or `NGINX_CLIENT_MAX_BODY_SIZE` where you set it | The size of the container's `/tmp`, shared by the uploads in progress. An upload that finds it full is answered with a 503 |
 
 To take larger uploads, raise `NGINX_CLIENT_MAX_BODY_SIZE` and `WEB_MEMORY_LIMIT` together. Opening a KeePass file can take 1 GB of the container's memory, so keep the memory limit at least 1.25 GB above `WEB_TMP_SIZE`.
 
@@ -333,6 +350,8 @@ Each credential is a file under `/srv/app/istota/secrets/`, named for the variab
 ## Logs
 
 Every service logs to the systemd journal under its container's name, and `docker logs` and `istota-stack compose logs` read the same lines. `provision.sh` caps the journal at 500 MB. Devbox containers are the exception: they keep their own rotated `json-file` logs. The compose file's own default, outside `istota-stack`, is `json-file` too. [What `logs` prints and redacts](cli/istota-stack.md#what-logs-prints-and-redacts) covers `istota-stack logs`.
+
+nginx writes a line for each request, with the URL's path and query. Paths that carry a token have no line, such as those of the one-use links, calendar feeds and location pings. A request that nginx refuses before it has read the headers, such as a malformed one, is logged with the client's IP address, the method and the status, and without the URL.
 
 The daemon's first log line, `STARTUP Running istota <version> (image <tag> <commit>)`, names the release and the commit the image was built from. The version in the admin dashboard is `<version>+<short commit>` for anything but a release tag.
 

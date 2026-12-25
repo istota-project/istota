@@ -1702,7 +1702,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # auth_min_password_length = 12
 # auth_throttle_window_seconds = 900
 # auth_throttle_max_email = 10
-# auth_throttle_max_ip = 30
+# auth_throttle_max_ip = 30  # an IPv6 /64 network counts as one address
 # auth_mail_link_max_email = 3  # mails per address per hour, reset links and sign-in codes together
 # auth_step_up_mail_max = 20  # confirmation codes per signed-in user per hour, apart from the budget above
 # trusted_proxy_hops = 0  # Set only when the backend is restricted to trusted proxies.
@@ -1740,7 +1740,8 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # attribution = ""                                 # custom only: text and <a> links
 
 # [web.workspace]
-# max_upload_mb = 100           # Maximum size of a Workspace upload. nginx and /tmp in the web container limit it too.
+# max_upload_mb = 100           # Maximum size of a Workspace upload. Above 100 on the
+#                               # stack, raise NGINX_CLIENT_MAX_BODY_SIZE in .env too.
 
 # In-app web chat surface (always-on companion to Talk; reachable from the
 # "Chat" tab). All knobs have sensible defaults — this block is only for tuning.

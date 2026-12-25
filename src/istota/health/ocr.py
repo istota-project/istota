@@ -35,6 +35,7 @@ import subprocess
 from pathlib import Path
 
 from istota.lib import pdf_text
+from istota.lib.image_formats import openable_formats
 from istota.lib.llm_json import candidate_json_blocks
 from istota.health._brain_call import call_health_brain
 from istota.health import db as health_db
@@ -111,8 +112,11 @@ def _ocr_image(path: Path) -> str | None:
     except ImportError:
         return None
     try:
-        with Image.open(path) as img:
-            return pytesseract.image_to_string(img)
+        with Image.open(path, formats=openable_formats()) as img:
+            # pytesseract refuses these two formats. A copy has no `format`, so
+            # it is saved as PNG, with its mode and transparency kept.
+            picture = img.copy() if img.format in ("HEIF", "MPO") else img
+            return pytesseract.image_to_string(picture)
     except Exception as e:  # noqa: BLE001
         logger.warning("health_ocr_image_failed path=%s error=%s", path, e)
         return None
@@ -141,7 +145,7 @@ def _ocr_pdf_via_pdftoppm(path: Path) -> str | None:
         pages: list[str] = []
         for image_path in sorted(Path(tmp).glob("page-*.png")):
             try:
-                with Image.open(image_path) as img:
+                with Image.open(image_path, formats=("PNG",)) as img:
                     pages.append(pytesseract.image_to_string(img))
             except Exception:  # noqa: BLE001
                 continue

@@ -605,8 +605,11 @@ def build_task_runtime(
         else:
             proxy_base_env.pop(GMAIL_GRANTED_VAR, None)
         if group_ids:
-            from istota.sandbox.host_paths import TASK_GROUPS_VAR
+            from istota.groups.system import task_read_only_groups
+            from istota.sandbox.host_paths import READ_ONLY_GROUPS_VAR, TASK_GROUPS_VAR
             proxy_base_env[TASK_GROUPS_VAR] = ",".join(sorted(group_ids))
+            proxy_base_env[READ_ONLY_GROUPS_VAR] = ",".join(sorted(
+                task_read_only_groups(config, task.user_id, group_ids)))
         # A wake's assignment, so the CLI can default its argument. A
         # convenience only: the CLI checks it against the task row.
         if task.source_type == "assignment" and task.assignment_id is not None:

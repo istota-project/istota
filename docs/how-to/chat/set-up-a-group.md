@@ -30,7 +30,7 @@ They need an account on this install that is not disabled.
 
 ## Fill the notebook
 
-Any member can press "Edit notebook" on the group's page, or tell the bot: "remember for the family that the plumber is called Ada". The bot does not write in it unless somebody asks.
+Any member can press "Edit notebook" on the group's page, or tell the bot: "remember for the family that the plumber is called Ada". The bot does not write in it unless somebody asks. In the notebook of All users, it writes only for an admin.
 
 If another member saved while you were writing, your save is refused and theirs stays. Copy your text, reload and add it again.
 

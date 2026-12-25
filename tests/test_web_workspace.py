@@ -1,5 +1,7 @@
 """Workspace router over a real database and filesystem."""
 import errno
+import sqlite3
+import time
 
 import pytest
 from fastapi import FastAPI
@@ -631,6 +633,45 @@ async def test_delete_through_workspace_route(client, config):
     assert not (config.workspace_path / "Users/alice/notes/plan.md").exists()
     listing = await client.get("/workspace/list", params={"place": "home", "path": "notes"})
     assert listing.json()["entries"] == []
+
+
+async def _recent(client):
+    return [row["path"] for row in (await client.get("/workspace/recent")).json()["files"]]
+
+
+async def test_a_deleted_file_leaves_recent_without_a_pass(client, config):
+    from istota.workspace import recent
+    (config.workspace_path / "Users/alice/plan.md").write_text("another")
+    recent.scan_user(config, "alice")
+    assert sorted(await _recent(client)) == ["notes/plan.md", "plan.md"]
+    await client.delete("/workspace/files", params={"place": "home", "path": "notes", "name": "plan.md"})
+    assert await _recent(client) == ["plan.md"]
+
+
+async def test_a_group_file_of_the_same_name_leaves_recent_alone(client, config):
+    from istota.workspace import recent
+    (_group(config) / "plan.md").write_text("theirs")
+    (config.workspace_path / "Users/alice/plan.md").write_text("mine")
+    recent.scan_user(config, "alice")
+    response = await client.delete("/workspace/files", params={"place": "group:family", "path": "", "name": "plan.md"})
+    assert response.status_code == 200
+    assert "plan.md" in await _recent(client)
+
+
+async def test_a_locked_database_neither_fails_nor_holds_up_a_delete(client, config, monkeypatch):
+    from istota.workspace import recent
+    monkeypatch.setattr(recent, "FORGET_WAIT_MS", 50)
+    recent.scan_user(config, "alice")
+    holder = sqlite3.connect(config.db_path, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        started = time.monotonic()
+        response = await client.delete("/workspace/files", params={"place": "home", "path": "notes", "name": "plan.md"})
+        assert time.monotonic() - started < 10
+    finally:
+        holder.close()
+    assert response.status_code == 200
+    assert not (config.workspace_path / "Users/alice/notes/plan.md").exists()
 
 
 @pytest.mark.parametrize("place,path,name,status", [

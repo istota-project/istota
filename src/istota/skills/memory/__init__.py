@@ -79,6 +79,7 @@ from istota.skills._group_access import (
     GROUP_MEMORY_LABEL,
     group_access_denied,
     group_refusal,
+    group_write_refusal,
 )
 from istota.lib.untrusted import frame_untrusted
 from istota.sandbox.user_scope import is_scopable_user_id
@@ -693,8 +694,8 @@ def _do_op(args, op_dict: dict, *, verb: str) -> int:
     path = target.path
     try:
         with memory_md_lock(path, timeout_seconds=5.0, lock_dir=_lock_dir(target)):
-            if target.kind == _GROUP and group_access_denied(target.group_id):
-                return _err(group_refusal(target.group_id))
+            if target.kind == _GROUP and (refusal := group_write_refusal(target.group_id)):
+                return _err(refusal)
             current = _read_target(target)
             doc = parse_sectioned_doc(current)
             # A pinned section is closed to the nightly curator only; this
@@ -731,8 +732,8 @@ def _do_op(args, op_dict: dict, *, verb: str) -> int:
                     )
                 if target.kind == _GROUP:
                     from istota.storage import write_group_memory
-                    if group_access_denied(target.group_id):
-                        return _err(group_refusal(target.group_id))
+                    if refusal := group_write_refusal(target.group_id):
+                        return _err(refusal)
                     if not write_group_memory(_group_config(), target.group_id, new_text):
                         return _err("memory_write_failed")
                 else:

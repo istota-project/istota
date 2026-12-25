@@ -849,6 +849,12 @@ def _is_member(conn, group_id: str, user_id: str) -> bool:
         return False
 
 
+def _read_only_groups(config, conn, task, group_id: str) -> frozenset[str]:
+    from istota.groups.system import task_read_only_groups
+
+    return task_read_only_groups(config, task.user_id, [group_id], conn)
+
+
 def _task_groups(config, conn, task) -> list[str]:
     """``room_scopes.task_group_ids``, with a database error read as none."""
     from istota.mail.support import own_addresses
@@ -1047,6 +1053,7 @@ def _process_deferred_kv_ops(
                     group_id is None
                     or group_id not in task_groups
                     or not _is_member(conn, group_id, task.user_id)
+                    or group_id in _read_only_groups(config, conn, task, group_id)
                 ):
                     logger.warning(
                         "group KV write denied for task %d user %s (%s %r %s/%s)",

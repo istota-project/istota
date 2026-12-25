@@ -14,6 +14,7 @@ from __future__ import annotations
 import subprocess
 import time
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -43,14 +44,19 @@ def network():
     _docker("network", "rm", name, check=False)
 
 
-def _start_nginx(network: str, *extra: str) -> str:
-    """The shipped nginx in local ingress; `extra` is more `docker run` options."""
+def _start_nginx(
+    network: str, *extra: str, nginx_dir: Path = NGINX_DIR, ingress: str = "local",
+) -> str:
+    """The shipped nginx in local ingress; `extra` is more `docker run` options.
+
+    `nginx_dir` is a changed copy of the shipped directory, for a control.
+    """
     name = f"istota-starting-nginx-{uuid.uuid4().hex[:8]}"
     _docker(
         "run", "-d", "--name", name, "--network", network,
-        "-v", f"{NGINX_DIR}:/etc/istota-nginx:ro",
-        "-v", f"{SCRIPT}:/docker-entrypoint.d/15-istota-ingress.sh:ro",
-        "-e", "INGRESS=local", "-e", "DOMAIN=localhost", "-e", f"WEB_PORT={WEB_PORT}",
+        "-v", f"{nginx_dir}:/etc/istota-nginx:ro",
+        "-v", f"{nginx_dir / SCRIPT.name}:/docker-entrypoint.d/15-istota-ingress.sh:ro",
+        "-e", f"INGRESS={ingress}", "-e", "DOMAIN=localhost", "-e", f"WEB_PORT={WEB_PORT}",
         *extra,
         _nginx_image(),
     )

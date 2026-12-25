@@ -247,6 +247,64 @@ def test_a_token_replacement_leaves_one_row_and_one_revocation_for_the_route(rev
     assert queued(revoking) == []
 
 
+def _register(state, user, token, route, capability):
+    with db.get_db(state.config.db_path) as conn:
+        return devices.register_device(
+            conn, user, token, "production", auth_method="nextcloud", auth_epoch=0,
+            relay={"route_id": route_id(route), "send_capability": capability, "lease_expires_at": 1},
+            credentials_dir=state.directory, relay_url=RELAY_URL)
+
+
+def test_a_phone_that_changes_account_and_token_takes_its_route_along(revoking):
+    # The same phone holds the same capability whoever is signed in, so the
+    # first account's row goes and its alerts stop reaching the phone.
+    old = revoking.enroll_route("ab" * 32)
+    new = _register(revoking, "bob", "cd" * 32, 1, CAPABILITY)
+    assert row(revoking, old) is None
+    assert row(revoking, new)["user_id"] == "bob"
+    assert queued(revoking) == []
+    assert sorted(p.name for p in revoking.directory.iterdir()) == [f"{new}.cap"]
+
+
+def test_a_phone_that_changes_account_and_keeps_its_token_moves(revoking):
+    old = revoking.enroll_route("ab" * 32)
+    assert _register(revoking, "bob", "ab" * 32, 1, CAPABILITY) == old
+    assert row(revoking, old)["user_id"] == "bob"
+
+
+def test_another_accounts_route_without_its_capability_is_refused(revoking):
+    held = revoking.enroll_route("ab" * 32)
+    before = row(revoking, held)
+    with pytest.raises(devices.RegistrationRefused) as refused:
+        _register(revoking, "bob", "cd" * 32, 1, OTHER_CAPABILITY)
+    assert refused.value.reason == "route_in_use"
+    assert row(revoking, held) == before
+    with db.get_db(revoking.config.db_path) as conn:
+        assert devices.list_devices(conn, "bob") == []
+    assert queued(revoking) == []
+    assert (revoking.directory / f"{held}.cap").read_text() == CAPABILITY
+
+
+def test_another_accounts_route_whose_capability_is_gone_is_taken_over(revoking):
+    # That row can send nothing, so nothing is lost with it.
+    held = revoking.enroll_route("ab" * 32)
+    (revoking.directory / f"{held}.cap").unlink()
+    new = _register(revoking, "bob", "cd" * 32, 1, OTHER_CAPABILITY)
+    assert row(revoking, held) is None
+    assert row(revoking, new)["user_id"] == "bob"
+
+
+def test_a_refused_route_leaves_the_devices_own_route_in_place(revoking):
+    revoking.enroll_route("ab" * 32)
+    mine = _register(revoking, "bob", "cd" * 32, 2, OTHER_CAPABILITY)
+    before = row(revoking, mine)
+    with pytest.raises(devices.RegistrationRefused):
+        _register(revoking, "bob", "cd" * 32, 1, OTHER_CAPABILITY)
+    assert row(revoking, mine) == before
+    assert queued(revoking) == []
+    assert sorted(p.name for p in revoking.directory.iterdir()) == ["1.cap", f"{mine}.cap"]
+
+
 def test_a_route_a_surviving_row_still_names_is_not_queued(revoking):
     first = revoking.enroll_route("ab" * 32)
     second = revoking.enroll_route("cd" * 32, route=2)
@@ -495,7 +553,8 @@ def test_an_entry_that_cannot_be_sent_is_dropped(revoking, damage):
     assert not cap.exists()
 
 
-def test_a_sweep_sends_at_most_twenty(revoking):
+def test_a_sweep_sends_at_most_twenty(revoking, monkeypatch):
+    monkeypatch.setattr(devices, "MAX_DEVICES_PER_USER", 100)
     for n in range(1, 24):
         revoking.enroll_route(f"{n:02x}" * 32, route=n, capability=CAPABILITY)
     with db.get_db(revoking.config.db_path) as conn:

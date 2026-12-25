@@ -92,7 +92,16 @@ Membership is as Istota last saw it. A conversation that the user hid, or was ad
 
 **In a conversation where the bot is [switched off](../how-to/chat/switch-istota-off-in-a-room.md)**, `talk read` and `search --token` refuse with `room_switched_off`, also from a task that was already running there. A `search` without `--token` and `notify list` leave its messages out, and so does `!search`. Both searches say so. `talk rooms`, `room` and `participants` still answer, since they return no messages. Switching the bot on again lifts the refusal.
 
-Run by an operator in a shell, the Talk, notification and activity commands filter nothing.
+**One-use links are for you, not for the bot.** You use them in Talk as usual. In what a task reads back:
+
+| Command | The [secret link](credentials.md#secret-links), [held mail](messaging/email.md#held-drafts) and [job approval](../how-to/automate/give-a-job-network-access.md) messages |
+|---|---|
+| `talk read`, `notify` | A fixed text stands in their place, such as "the job approval notice" |
+| `talk search` | They are left out |
+
+In any other message, `talk read` and `notify` take the token out of the address of a one-use Istota page, and `talk search` leaves the message out. Other links stay whole.
+
+Run by an operator in a shell, the Talk, notification and activity commands do not limit whose entries they show. Tokens of one-use links are taken out there too.
 
 `notify list` and `activity list` return 25 entries unless told otherwise. `notify list` looks only at the newest 25 of the account, so on a busy install it can leave out older ones of the user. Istota does not send Nextcloud notifications.
 

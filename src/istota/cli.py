@@ -1454,7 +1454,8 @@ _SECRET_FILE_REFUSALS = {
                                 "The master key is not the one it was saved with",
     **{text: text for text in (
         "--out is required", "a source file is required", "source file exceeds the import limit",
-        "source key file exceeds the import limit")},
+        "source key file exceeds the import limit", "another file is being opened",
+        "the file's key derivation needs too much memory")},
 }
 
 
@@ -1462,7 +1463,7 @@ def _cmd_secret_file(config, args) -> None:
     """Import or export credentials at the operator's terminal."""
     import getpass
     import os
-    from istota.credentials import audit, kdbx_export, kdbx_import, names, store
+    from istota.credentials import audit, kdbx_export, kdbx_import, kdbx_worker, names, store
 
     if not args.user or args.user not in config.users:
         print("Error: a configured --user is required", file=sys.stderr)
@@ -1528,7 +1529,7 @@ def _cmd_secret_file(config, args) -> None:
         print(f"Error: credential {args.action} failed: the credential store has no usable "
               "master key (missing, or shorter than 32 characters)", file=sys.stderr)
         sys.exit(1)
-    except (OSError, ValueError, names.VaultError) as exc:
+    except (OSError, ValueError, names.VaultError, kdbx_worker.WorkerError) as exc:
         # Exceptions from parsers and paths can contain caller-supplied data.
         refusal = _SECRET_FILE_REFUSALS.get(str(exc))
         reason = f": {refusal}" if refusal else f" ({type(exc).__name__})"
@@ -1938,6 +1939,16 @@ def cmd_auth(args):
                 state = "created"
             elif previous == identity and password is None and not wants_link:
                 state = "unchanged"
+            if previous is not None and previous.email != identity.email:
+                from .webui import auth_mail
+
+                profile = user_profiles.get_profile(db_path, user_id)
+                sent = auth_mail.notify_address_changed(
+                    config, previous.email, profile.display_name if profile else "",
+                    changed_by="the operator, on the server",
+                )
+                if not sent and auth_mail.can_send(config):
+                    print("warning: the old address could not be mailed about the change", file=sys.stderr)
             if password is not None:
                 web_auth.set_password(db_path, user_id, password)
             if wants_link:

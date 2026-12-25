@@ -15,6 +15,8 @@ is caught.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -135,22 +137,24 @@ def host_refusal(headers, allowed: frozenset[str]) -> str | None:
 async def read_bounded_body(request, limit: int, *, require_length: bool = True) -> bytes:
     """Read the request body, refusing before it exists in memory.
 
-    Native handoff forms opt into a missing length with ``require_length=False``;
-    the running cap still applies. Existing upload callers require the header.
+    A chunked body has no length to declare, and nginx streams an HTTP/2
+    upload on as one when its client declared none, so ``Transfer-Encoding``
+    stands in for the header. ``require_length=False`` also takes a request
+    with neither, which has no body.
 
     Two checks, and neither substitutes for the other. The declared length is
     what lets the refusal happen before a byte is read; the running total is
     the enforcement, because the declared length is a claim. The only upstream
-    bound is nginx's `client_max_body_size`, which the deployment renders from
-    the chat attachment limit and sets to 100 MB — so a cap checked on
-    `len(await file.read())` materializes up to that per concurrent request
-    before refusing.
+    bound is nginx's `client_max_body_size`, 101 MB on the stack — so a cap
+    checked on `len(await file.read())` materializes up to that per concurrent
+    request before refusing.
     """
     from starlette.requests import ClientDisconnect
 
     declared = request.headers.get("content-length")
+    may_be_undeclared = not require_length or "transfer-encoding" in request.headers
     try:
-        length = 0 if declared is None and not require_length else int(declared)
+        length = 0 if declared is None and may_be_undeclared else int(declared)
     except (TypeError, ValueError):
         # A multipart upload from a browser always sets it.
         raise BodyError(413, "the upload must declare its length") from None
@@ -171,6 +175,55 @@ async def read_bounded_body(request, limit: int, *, require_length: bool = True)
         # traceback per aborted upload out of the log.
         raise BodyError(400, "the upload was interrupted") from None
     return bytes(buf)
+
+
+# How long the rest of a refused body is read and dropped, at most.
+_DRAIN_SECONDS = 10.0
+
+
+class DrainRefusedBody:
+    """ASGI middleware: read on after an error sent before the body was all in.
+
+    uvicorn closes the connection as soon as the answer is complete. With the
+    sender still writing, that is a reset, and nginx then reports a failed
+    upstream (its starting page, under ``/istota/``) in place of the 401 or 413.
+    So the answer goes out, what still arrives is dropped, and only then is the
+    answer completed. nginx has its ``Content-Length`` by then and closes first.
+    """
+
+    def __init__(self, inner) -> None:
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
+            await self.inner(scope, receive, send)
+            return
+        body_ended = False
+        refused = False
+
+        async def tracked_receive():
+            nonlocal body_ended
+            message = await receive()
+            if message["type"] == "http.disconnect" or not message.get("more_body", False):
+                body_ended = True
+            return message
+
+        async def draining_send(message):
+            nonlocal refused
+            if message["type"] == "http.response.start":
+                refused = message["status"] >= 400
+            last = message["type"] == "http.response.body" and not message.get("more_body", False)
+            if not (last and refused) or body_ended:
+                await send(message)
+                return
+            await send({**message, "more_body": True})
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(_DRAIN_SECONDS):
+                    while not body_ended:
+                        await tracked_receive()
+            await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+        await self.inner(scope, tracked_receive, draining_send)
 
 
 # Room for the multipart envelope and a handful of short text fields beside
@@ -218,7 +271,7 @@ async def read_bounded_upload(
             body = [await read_bounded_body(request, file_limit + _FORM_ALLOWANCE)]
         except BodyError as exc:
             declared = request.headers.get("content-length", "")
-            if exc.status == 413 and declared.isdigit():
+            if exc.status == 413 and (declared.isdigit() or "transfer-encoding" in request.headers):
                 raise BodyError(413, too_large) from None
             raise
 
