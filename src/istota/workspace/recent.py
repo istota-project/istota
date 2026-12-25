@@ -579,6 +579,22 @@ def _store(config: Config, user_id: str, home: Path, index: _Index) -> None:
             )
 
 
+def forget_file(config: Config, user_id: str, path: Path) -> None:
+    """Take a file deleted through istota off the list now rather than after
+    the next pass. Never raises: the file is gone, and that pass drops the row
+    as well."""
+    home = config.workspace_root(user_id)
+    if home is None or not path.is_relative_to(home):
+        return
+    try:
+        with db.get_db(config.db_path) as conn:
+            conn.execute("DELETE FROM workspace_file_index WHERE user_id = ? AND path = ?",
+                         (user_id, path.relative_to(home).as_posix()))
+    except sqlite3.Error as exc:
+        logger.warning("recent files: a deleted file stays listed until the next pass (%s)",
+                       type(exc).__name__)
+
+
 def forget_user(conn: sqlite3.Connection, user_id: str) -> int:
     """Delete a removed user's index. It is derived, so nothing is archived."""
     conn.execute("DELETE FROM workspace_folder_index WHERE user_id = ?", (user_id,))
