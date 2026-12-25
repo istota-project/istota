@@ -35,8 +35,18 @@ const ml = vi.hoisted(() => {
     once(name: string, fn: Handler) {
       return this.on(name, fn);
     }
-    off() {
+    off(name: string, fn: Handler) {
+      this.handlers.set(
+        name,
+        (this.handlers.get(name) ?? []).filter((h) => h !== fn),
+      );
       return this;
+    }
+    getStyle() {
+      return this.options.style as { sources: Record<string, { attribution?: string }> };
+    }
+    getSource(id: string) {
+      return this.getStyle().sources[id];
     }
     fire(name: string, ev?: unknown) {
       for (const fn of this.handlers.get(name) ?? []) fn(ev);
@@ -61,17 +71,14 @@ const ml = vi.hoisted(() => {
   class NavigationControl {
     constructor(public options: unknown) {}
   }
+  // MapLibre's own control writes a source's line as markup.
   class AttributionControl {
-    removed = false;
-    constructor(public options: unknown) {}
-    onAdd() {
+    onAdd(map: FakeMap) {
       const el = document.createElement('div');
-      el.textContent = 'Basemap attribution';
+      el.innerHTML = Object.values(map.getStyle().sources)[0].attribution ?? '';
       return el;
     }
-    onRemove() {
-      this.removed = true;
-    }
+    onRemove() {}
   }
   return {
     gate,
@@ -210,8 +217,25 @@ describe('ShareMap', () => {
     const map = await mounted();
     map.fire('load');
     const footer = document.querySelector('.share-map-footer')!;
-    expect(footer.textContent).toContain('Basemap attribution');
+    expect(footer.textContent).toContain('OSM contributors');
     expect(footer.textContent).toContain('Observed 2026-10-16 14:02 UTC');
+  });
+
+  it("draws the tile provider's attribution as text and links", async () => {
+    const basemap = {
+      ...RASTER,
+      attribution:
+        '<img src="x" onerror="x()"> <a href="https://tiles.example.test/" onclick="x()">Example Tiles</a>',
+    };
+    const { container } = render(ShareMap, { observation: exact(), interactive: true, basemap });
+    await mounted();
+    const footer = container.querySelector('.share-map-footer')!;
+    await waitFor(() => expect(footer.textContent).toContain('Example Tiles'));
+    expect(footer.querySelector('a')?.href).toBe('https://tiles.example.test/');
+    for (const el of container.querySelectorAll('*')) {
+      expect(el.getAttributeNames().filter((name) => name.startsWith('on'))).toEqual([]);
+    }
+    expect(container.querySelector('img')).toBeNull();
   });
 
   it('says last known in the footer and names the map for assistive tech', async () => {
@@ -299,7 +323,9 @@ describe('ShareMap', () => {
     const view = render(ShareMap, { observation: exact(), interactive: true, basemap: RASTER });
     const map = await mounted();
     map.fire('load');
+    expect(map.handlers.get('sourcedata')).toHaveLength(1);
     view.unmount();
+    expect(map.handlers.get('sourcedata')).toHaveLength(0);
     expect(map.removed).toBe(true);
   });
 });

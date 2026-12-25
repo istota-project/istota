@@ -12,5 +12,5 @@ After=docker.service network-online.target apparmor.service
 [Service]
 Type=exec
 ExecStart=/usr/local/sbin/istota-stack setup --web
-# It waits for a person in a browser, for up to an hour without a request.
+# It waits for a person in a browser, and stops after an hour with nobody on it.
 TimeoutStartSec=infinity

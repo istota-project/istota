@@ -181,6 +181,18 @@ async def test_writes_require_origin(client, app):
     assert (await client.post("/workspace/upload", files={"file": ("note.txt", b"x")})).status_code == 403
 
 
+async def test_an_upload_with_no_room_to_spool_is_a_503(client, monkeypatch):
+    from istota.webui import workspace_routes
+
+    async def full(self):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(workspace_routes._CappedMultipartParser, "parse", full)
+    response = await client.post("/workspace/upload", data={"place": "home"}, files={"file": ("note.txt", b"x")})
+    assert response.status_code == 503
+    assert "room" in response.json()["error"]
+
+
 @pytest.mark.parametrize("headers,body", [({}, b""), ({"content-type": "text/plain"}, b"no"), ({"content-type": "multipart/form-data; boundary=bad"}, b"malformed")])
 async def test_invalid_upload_is_not_a_server_error(client, headers, body):
     response = await client.post("/workspace/upload", content=body, headers=headers)

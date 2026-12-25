@@ -9706,7 +9706,7 @@ function mockGroups(path: string, method: string) {
       members: mockAllUsersMembers,
       rooms: [],
       disclosure: {
-        memory: 'Everyone in this installation can read and edit the notebook.',
+        memory: 'Everyone in this installation can read the notebook, and admins can edit it.',
         rooms: [],
         briefings: ['Daily news'],
         files: 'Groups/all-users/: every member can add, change and delete these files',

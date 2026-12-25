@@ -18,7 +18,7 @@ What Istota keeps about users, rooms and groups, when a task gets it, and what i
 | Playbooks | How a longer task was done. Off unless the operator turns them on | `Users/<user>/<bot>/playbooks/` | The nightly pass |
 | Room notes | What the bot should know in one room | `Channels/<room>/CHANNEL.md` | Everyone in the room, and the bot when asked |
 | A room's dated memories | The same as yours, for a room | `Channels/<room>/memories/<date>.md` | The nightly pass, for private rooms too |
-| Group notebook | What a [group](groups.md#the-notebook) keeps together | `Groups/<group>/GROUP.md` | The members, and the bot when a member asks |
+| Group notebook | What a [group](groups.md#the-notebook) keeps together | `Groups/<group>/GROUP.md` | The members, and the bot when a member asks. For All users, admins only |
 | My notes | Your notes about a shared room | `Users/<user>/<bot>/config/rooms/<room>.md` | [You](shared-rooms.md#my-notes), and the bot from your private chat |
 | Skill overlays | Your additions to a skill | `Users/<user>/<bot>/config/skills/<skill>.md` | [You](files/skill-overlays.md) |
 | Search index | A searchable copy of finished turns and of the files above, except the group notebook and My notes | The database | Every finished task, and once a day from the files |

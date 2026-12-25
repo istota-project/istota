@@ -38,6 +38,12 @@ const ml = vi.hoisted(() => {
     addSource() {}
     addLayer() {}
     addControl() {}
+    off() {
+      return this;
+    }
+    getStyle() {
+      return { sources: {} };
+    }
     areTilesLoaded() {
       return true;
     }
@@ -45,16 +51,10 @@ const ml = vi.hoisted(() => {
     remove() {}
   }
   class NavigationControl {}
-  class AttributionControl {
-    onAdd() {
-      return document.createElement('div');
-    }
-    onRemove() {}
-  }
   return {
     maps,
     throwOnConstruct: false,
-    module: { default: { Map: FakeMap, NavigationControl, AttributionControl } },
+    module: { default: { Map: FakeMap, NavigationControl } },
   };
 });
 

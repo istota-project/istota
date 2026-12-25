@@ -121,7 +121,7 @@ The background tiles of the location maps. The browser fetches them from the pro
 | `api_key` | `""` | CARTO's key, free from <https://carto.com/basemaps/apikey/>. It is part of every tile address, so each browser that loads a map has it. It is not a secret |
 | `dark_style` | `""` | For `custom`, a MapLibre style URL |
 | `light_style` | `""` | For `custom`, the same for the light theme. One URL covers both themes |
-| `attribution` | `""` | For `custom`, the attribution line |
+| `attribution` | `""` | For `custom`, the attribution line, shown beside the one the style carries. Text and `<a>` links to `http` and `https` addresses; other markup is left out |
 
 | Provider | Needs | Tiles |
 |---|---|---|
