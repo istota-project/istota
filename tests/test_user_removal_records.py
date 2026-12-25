@@ -129,6 +129,27 @@ def test_the_small_per_user_tables_go_into_the_archive(config):
                                      address="vendor@example.com")
 
 
+def test_a_recent_files_pass_during_the_move_leaves_no_file_names(config, monkeypatch):
+    from istota.workspace import recent
+
+    home = config.workspace_root("alice")
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "private.txt").write_text("x")
+    real = removal_archive.archive_tree
+
+    def during_a_pass(archive, root, *args, **kwargs):
+        if root == home:
+            recent.scan_user(config, "alice")
+        return real(archive, root, *args, **kwargs)
+
+    monkeypatch.setattr(removal_archive, "archive_tree", during_a_pass)
+    report = removal_archive.remove_user(config, "alice")
+    assert report.complete, report.problems
+    with db.get_db(config.db_path) as conn:
+        for table in ("workspace_file_index", "workspace_folder_index"):
+            assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table
+
+
 def test_a_recreated_accounts_first_text_finds_no_old_room(config):
     ref = sms_conversation_token("alice")
     with db.get_db(config.db_path) as conn:
