@@ -19,12 +19,14 @@ independently, and that the provider decides which one runs.
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
 
 from istota import db
 from istota.config import Config, UserConfig, WHATSAPP_PROVIDER_NAMES
+from istota.transport.whatsapp import holds
 from istota.transport.whatsapp import identity as identity_rules
 from istota.transport.whatsapp._types import (
     InboundWhatsAppEvent,
@@ -382,7 +384,7 @@ class TestTheBaileysArm:
         raise nothing the operator sees.
         """
         db.set_whatsapp_binding(conn, "alice", bootstrap_phone_number=USER_NUMBER)
-        cloud_alert = identity_rules._write_identity_alert(conn, "alice", USER_BSUID)
+        cloud_alert = identity_rules._write_cross_adapter_alert(conn, "alice", USER_BSUID)
         jid_alert = identity_rules._write_jid_identity_alert(conn, "alice", USER_JID)
 
         keys = [
@@ -950,160 +952,81 @@ class TestTheProvenanceGate:
 
 
 class TestTheAccountBehindTheNumber:
-    """A JID is the number, so whoever holds the number has it. The LID is
-    WhatsApp's id for the account, which is what tells the two apart."""
+    """A JID is the number, so whoever holds the number has it. The LID and
+    the main phone's key tell the holders apart. What a difference does is
+    `tests/test_whatsapp_holds.py`'s; this is what is learned and forgotten."""
+
+    KEY = "a" * 64
 
     def _bound(self, conn, *, lid=""):
         db.set_whatsapp_binding(conn, "alice", bootstrap_phone_number=USER_NUMBER)
         assert db.latch_whatsapp_jid(conn, "alice", jid=USER_JID, lid=lid)
 
-    def _resolve(self, conn, *, jid=USER_JID, lid=""):
+    def _resolve(self, conn, *, jid=USER_JID, lid="", key=""):
         """The two steps `_handle_inbound` takes: who, then which account."""
-        sender = _event(jid=jid, lid=lid).from_user
+        sender = replace(_event(jid=jid, lid=lid).from_user, key=key)
         resolution = identity_rules.resolve_inbound_identity(
             conn, sender, provider=BAILEYS,
         )
         assert resolution.pending_alert is None
-        return resolution, identity_rules.note_account(conn, sender)
-
-    def _alerts(self, conn):
-        return [dict(r) for r in conn.execute(
-            "SELECT user_id, dedup_key, title, body, params FROM notifications "
-            "WHERE dedup_key LIKE 'whatsapp-lid-changed:%'"
-        )]
+        if resolution.user_id is not None:
+            holds.note_account(conn, resolution.user_id, sender)
+        return resolution
 
     def test_a_first_contact_latches_the_lid_with_the_jid(self, conn):
         db.set_whatsapp_binding(conn, "alice", bootstrap_phone_number=USER_NUMBER)
-        assert self._resolve(conn, lid=USER_LID)[0].user_id == "alice"
+        assert self._resolve(conn, lid=USER_LID).user_id == "alice"
         assert db.get_whatsapp_binding(conn, "alice").lid == USER_LID
 
-    def test_an_existing_binding_learns_the_lid_from_the_next_message_with_one(self, conn):
-        self._bound(conn)
-        assert self._resolve(conn)[0].user_id == "alice"
-        assert db.get_whatsapp_binding(conn, "alice").lid == ""
-
-        resolution, alerts = self._resolve(conn, lid="100000000000042:7@lid")
-
-        assert resolution.user_id == "alice" and alerts == ()
-        assert db.get_whatsapp_binding(conn, "alice").lid == USER_LID
-
-    def test_an_upgraded_row_learns_through_its_null(self, conn):
+    def test_an_existing_binding_learns_from_the_next_message_with_one(self, conn):
         self._bound(conn)
         conn.execute("UPDATE whatsapp_user_bindings SET lid = NULL")
-        self._resolve(conn, lid=USER_LID)
-        assert db.get_whatsapp_binding(conn, "alice").lid == USER_LID
+        self._resolve(conn)
+        assert db.get_whatsapp_binding(conn, "alice").lid == ""
 
-    def test_another_account_on_the_same_number_is_alerted(self, conn):
-        self._bound(conn, lid=USER_LID)
+        self._resolve(conn, lid="100000000000042:7@lid", key=self.KEY)
 
-        resolution, alerts = self._resolve(conn, lid=OTHER_LID)
-
-        assert len(alerts) == 1
-        (alert,) = self._alerts(conn)
-        assert alert["user_id"] == "alice"
-        # Never learned from: the row keeps naming the account it knew, or
-        # the second message would look like the user's own.
-        assert db.get_whatsapp_binding(conn, "alice").lid == USER_LID
-        for value in ("15551234567", "100000000000099", "100000000000042"):
-            assert value not in repr(alert)
-
-    def test_the_message_is_still_accepted(self, conn):
-        """Whether WhatsApp keeps the LID when a person re-registers their own
-        number is not documented, so a refusal could lock out a user who only
-        changed phones."""
-        self._bound(conn, lid=USER_LID)
-        assert self._resolve(conn, lid=OTHER_LID)[0].user_id == "alice"
+        binding = db.get_whatsapp_binding(conn, "alice")
+        assert (binding.lid, binding.identity_key) == (USER_LID, self.KEY)
+        assert binding.held_at is None
 
     def test_a_message_without_a_lid_is_taken_as_before(self, conn):
         self._bound(conn, lid=USER_LID)
         for lid in ("", "not-a-lid", None):
-            resolution, alerts = self._resolve(conn, lid=lid)
-            assert resolution.user_id == "alice" and alerts == ()
-        assert db.get_whatsapp_binding(conn, "alice").lid == USER_LID
+            assert self._resolve(conn, lid=lid).user_id == "alice"
+        binding = db.get_whatsapp_binding(conn, "alice")
+        assert binding.lid == USER_LID and binding.held_at is None
 
     def test_the_same_account_on_another_number_is_still_unknown(self, conn):
         """A user who changes number is re-enrolled by an admin, as before:
         the LID is evidence against a match and never one of its own."""
         self._bound(conn, lid=USER_LID)
-        resolution, alerts = self._resolve(conn, jid=OTHER_JID, lid=USER_LID)
+        resolution = self._resolve(conn, jid=OTHER_JID, lid=USER_LID)
         assert resolution.user_id is None
         assert resolution.disposition == "unknown_sender"
-        assert self._alerts(conn) == []
 
         db.set_whatsapp_binding(conn, "alice", bootstrap_phone_number="+15559990000")
         assert db.get_whatsapp_binding(conn, "alice").lid == ""
-        resolution, alerts = self._resolve(conn, jid=OTHER_JID, lid=USER_LID)
-        assert resolution.user_id == "alice" and alerts == ()
+        assert self._resolve(conn, jid=OTHER_JID, lid=USER_LID).user_id == "alice"
 
     def test_a_reset_forgets_the_account_and_learns_the_next(self, conn):
         self._bound(conn, lid=USER_LID)
+        self._resolve(conn, key=self.KEY)
         self._resolve(conn, lid=OTHER_LID)
 
         db.reset_whatsapp_identity(conn, "alice")
-        assert db.get_whatsapp_binding(conn, "alice").lid == ""
+        binding = db.get_whatsapp_binding(conn, "alice")
+        assert (binding.lid, binding.identity_key, binding.held_at) == ("", "", None)
 
-        resolution, alerts = self._resolve(conn, lid=OTHER_LID)
-        assert resolution.user_id == "alice" and alerts == ()
-        assert db.get_whatsapp_binding(conn, "alice").lid == OTHER_LID
+        assert self._resolve(conn, lid=OTHER_LID, key="b" * 64).user_id == "alice"
+        binding = db.get_whatsapp_binding(conn, "alice")
+        assert (binding.lid, binding.identity_key) == (OTHER_LID, "b" * 64)
 
-    def test_an_operator_reasserting_the_number_keeps_the_lid(self, conn):
+    def test_an_operator_reasserting_the_number_keeps_what_was_learned_and_the_hold(self, conn):
         self._bound(conn, lid=USER_LID)
-        db.set_whatsapp_binding(conn, "alice", bootstrap_phone_number=USER_NUMBER)
-        assert db.get_whatsapp_binding(conn, "alice").lid == USER_LID
-
-    def test_the_alert_leaves_the_transaction_with_the_accepted_message(self, tmp_path):
-        config = _config(tmp_path)
-        with db.get_db(config.db_path) as conn:
-            self._bound(conn, lid=USER_LID)
-        with db.get_db(config.db_path) as conn:
-            (result,) = handle_whatsapp_batch(
-                conn, config, [_event(jid=USER_JID, lid=OTHER_LID)], provider=BAILEYS,
-            )
-        assert result.disposition == "task"
-        assert len(result.pending_alerts) == 1
-
-    def test_a_redelivery_neither_alerts_nor_reopens_one(self, tmp_path):
-        config = _config(tmp_path)
-        with db.get_db(config.db_path) as conn:
-            self._bound(conn, lid=USER_LID)
-        event = _event(jid=USER_JID, lid=OTHER_LID)
-        for expected in (1, 0):
-            with db.get_db(config.db_path) as conn:
-                (result,) = handle_whatsapp_batch(
-                    conn, config, [event], provider=BAILEYS,
-                )
-                conn.execute("UPDATE notifications SET state = 'resolved'")
-            assert len(result.pending_alerts) == expected
-        with db.get_db(config.db_path) as conn:
-            assert {r["state"] for r in conn.execute(
-                "SELECT state FROM notifications "
-                "WHERE dedup_key LIKE 'whatsapp-lid-changed:%'"
-            )} == {"resolved"}
-
-    def test_the_admins_are_told_too(self, conn, monkeypatch):
-        """Only an admin can act on it, and the message was accepted."""
-        monkeypatch.setattr("istota.config.load_admin_users", lambda: {"root"})
-        self._bound(conn, lid=USER_LID)
-        _, alerts = self._resolve(conn, lid=OTHER_LID)
-        assert len(alerts) == 2
-        assert {a["user_id"] for a in self._alerts(conn)} == {"alice", "root"}
-
-    def test_the_commands_in_the_alert_run_as_printed(self, conn):
-        """`flatten_body` drops backticks and angle brackets, so the stored
-        body is what an operator copies."""
-        import argparse
-        import re
-
-        from istota.cli import add_user_ensure_arguments
-
-        self._bound(conn, lid=USER_LID)
+        self._resolve(conn, key=self.KEY)
         self._resolve(conn, lid=OTHER_LID)
-        (alert,) = self._alerts(conn)
-        commands = re.findall(
-            r"istota user ensure (--name \S+ --[a-z-]+)", alert["body"],
-        )
-        assert len(commands) == 2
-        for command in commands:
-            parser = argparse.ArgumentParser()
-            add_user_ensure_arguments(parser)
-            assert parser.parse_args(command.split()).name == "alice"
+        db.set_whatsapp_binding(conn, "alice", bootstrap_phone_number=USER_NUMBER)
+        binding = db.get_whatsapp_binding(conn, "alice")
+        assert (binding.lid, binding.identity_key) == (USER_LID, self.KEY)
+        assert binding.held_at

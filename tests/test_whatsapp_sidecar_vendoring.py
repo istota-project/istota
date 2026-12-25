@@ -41,6 +41,7 @@ in the module docstring of the program itself rather than left as an absence.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -179,6 +180,7 @@ class TestTheSidecarSpeaksTheSameProtocol:
             ("MSG_SEND", "MSG_SEND"),
             ("MSG_SHUTDOWN", "MSG_SHUTDOWN"),
             ("MSG_GROUP_ROSTER", "MSG_GROUP_ROSTER"),
+            ("MSG_IDENTITY_CHANGED", "MSG_IDENTITY_CHANGED"),
             ("MSG_LEAVE_GROUP", "MSG_LEAVE_GROUP"),
             ("MSG_FETCH_ROSTER", "MSG_FETCH_ROSTER"),
             ("MSG_REACT", "MSG_REACT"),
@@ -420,6 +422,7 @@ class TestTheSidecarsPayloadsAreReadable:
         "group": False,
         "sender_jid": "",
         "sender_lid": "",
+        "sender_key": "",
         "mentions_bot": False,
         "mentions": [],
         "timestamp": 1757000000,
@@ -433,13 +436,14 @@ class TestTheSidecarsPayloadsAreReadable:
     def test_an_inbound_payload_normalizes(self):
         keys = _js_send_keys("MSG_INBOUND")
         payload = self._filled(keys, dict(
-            self._INBOUND_TEXT, sender_lid="100000000000042@lid",
+            self._INBOUND_TEXT, sender_lid="100000000000042@lid", sender_key="a" * 64,
         ))
 
         event = proto.inbound_event(payload)
 
         assert event.from_user.jid == "15551234567@s.whatsapp.net"
         assert event.from_user.lid == "100000000000042@lid"
+        assert event.from_user.key == "a" * 64
         assert event.text == "check the backup"
         assert event.media is None
 
@@ -4351,6 +4355,100 @@ class TestAFrameIsHeldWhileTheLinkIsDown:
         assert [f["type"] for f in out["frames"]] == [proto.MSG_INBOUND]
         event = proto.inbound_event(out["frames"][0])
         assert (event.message_id, event.text) == ("H1", "hello there")
+
+
+class TestAContactsMainPhone:
+    """#1384: the key and the notice that say a number moved to another phone."""
+
+    LID = "100000000000042@lid"
+
+    @staticmethod
+    def _run(script: str):
+        return TestTheSidecarsInboundMedia._run(
+            f"const m = require({json.dumps(str(PROGRAM))});" + script
+        )
+
+    def _fingerprint(self, stored: str, lid: str = LID):
+        return self._run(
+            "const asked = [];"
+            "const keys = { async get(type, ids) { asked.push([type, ids]);"
+            f" return {{ '100000000000042_1.0': {stored} }}; }} }};"
+            f"m.senderKeyFingerprint(keys, {json.dumps(lid)}).then((key) =>"
+            " process.stdout.write(JSON.stringify({key, asked})));"
+        )
+
+    def test_the_fingerprint_is_of_the_main_phones_key(self):
+        """Device 0, under the LID: a linked computer has a key of its own."""
+        out = self._fingerprint("Buffer.alloc(32, 7)", "100000000000042:3@lid")
+        assert out["asked"] == [["identity-key", ["100000000000042_1.0"]]]
+        assert out["key"] == hashlib.sha256(b"\x07" * 32).hexdigest()
+
+    def test_the_type_byte_does_not_change_it(self):
+        bare = self._fingerprint("Buffer.alloc(32, 7)")["key"]
+        typed = self._fingerprint("Buffer.concat([Buffer.from([5]), Buffer.alloc(32, 7)])")["key"]
+        assert typed == bare
+
+    @pytest.mark.parametrize("stored,lid", [
+        ("undefined", LID),
+        ("Buffer.alloc(9)", LID),
+        ("Buffer.alloc(32, 7)", "15551234567@s.whatsapp.net"),
+        ("Buffer.alloc(32, 7)", ""),
+    ])
+    def test_what_names_no_key(self, stored, lid):
+        assert self._fingerprint(stored, lid)["key"] == ""
+
+    def test_a_key_store_that_throws_costs_the_key_and_not_the_message(self):
+        out = self._run(
+            "const keys = { async get() { throw new Error('gone'); } };"
+            f"m.senderKeyFingerprint(keys, {json.dumps(self.LID)}).then((key) =>"
+            " process.stdout.write(JSON.stringify({key})));"
+        )
+        assert out["key"] == ""
+
+    def _notice(self, attrs, content=({"tag": "identity"},)):
+        node = {"tag": "notification", "attrs": attrs, "content": list(content)}
+        return self._run(
+            "process.stdout.write(JSON.stringify({notice: m.identityNotice("
+            f"{json.dumps(node)}, ['15550001111:9@s.whatsapp.net'], 1757000000000)}}));"
+        )["notice"]
+
+    def test_a_changed_main_phone_is_read_from_either_address(self):
+        sent = {"type": "encrypt", "t": "1757000123"}
+        assert self._notice({**sent, "from": "15551234567@s.whatsapp.net"}) == {
+            "jid": "15551234567@s.whatsapp.net", "lid": "", "timestamp": 1757000123,
+        }
+        assert self._notice({**sent, "from": self.LID}) == {
+            "jid": "", "lid": self.LID, "timestamp": 1757000123,
+        }
+
+    @pytest.mark.parametrize("attrs,content", [
+        ({"type": "encrypt", "from": "15551234567:4@s.whatsapp.net"}, [{"tag": "identity"}]),
+        ({"type": "encrypt", "from": "15550001111@s.whatsapp.net"}, [{"tag": "identity"}]),
+        ({"type": "encrypt", "from": "s.whatsapp.net"}, [{"tag": "count"}]),
+        ({"type": "devices", "from": "15551234567@s.whatsapp.net"}, [{"tag": "identity"}]),
+        ({"type": "encrypt", "from": "120363000000000001@g.us"}, [{"tag": "identity"}]),
+    ])
+    def test_every_other_notification_is_not_one(self, attrs, content):
+        """A linked computer, the bot's own account, a pre-key count, a device
+        list, and a group."""
+        assert self._notice(attrs, content) is None
+
+    def test_the_notice_crosses_as_a_frame_the_daemon_reads(self):
+        """Through the seam, with the number looked up from the LID."""
+        out = self._run(
+            "const writes = [];"
+            "const link = new m.Link('unused'); link.socket = { destroyed: false,"
+            " writable: true, write(raw) { writes.push(JSON.parse(raw.toString('utf8'))); } };"
+            "link.greet(); const s = new m.Session(link);"
+            "s.sock = { signalRepository: { lidMapping: {"
+            " async getPNForLID() { return '15551234567:0@s.whatsapp.net'; } } } };"
+            f"s.onIdentityNotice({{jid: '', lid: {json.dumps(self.LID)}, timestamp: 1757000123}})"
+            ".then(() => process.stdout.write(JSON.stringify(writes.slice(1))));"
+        )
+        assert [frame["type"] for frame in out] == [proto.MSG_IDENTITY_CHANGED]
+        change = proto.identity_change(out[0])
+        assert (change.jid, change.lid) == ("15551234567@s.whatsapp.net", self.LID)
+        assert int(change.changed_at.timestamp()) == 1757000123
 
 
 class TestAClientVersionRefusalIsBounded:

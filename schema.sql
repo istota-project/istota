@@ -1357,7 +1357,16 @@ CREATE TABLE IF NOT EXISTS whatsapp_user_bindings (
     bootstrap_phone_number TEXT NOT NULL DEFAULT '',  -- E.164; first binding and fallback only
     bsuid TEXT NOT NULL DEFAULT '',                   -- durable Business-Scoped User ID (Cloud)
     jid TEXT,                                         -- `<number>@s.whatsapp.net` (Baileys)
-    lid TEXT,                                         -- WhatsApp's id for the account behind `jid`; evidence, never a lookup key
+    lid TEXT,                                         -- WhatsApp's id for the account behind `jid`; evidence, never a way in
+    identity_key TEXT,                                -- fingerprint of the main phone's identity key; a change opens a hold (#1384)
+    held_at TEXT,                                     -- set while the number is held; transport/whatsapp/holds.py
+    hold_reason TEXT,                                 -- 'notice', 'key', 'account' or 'bsuid'
+    hold_id TEXT,                                     -- names the contested identity a mailed code is bound to
+    hold_lid TEXT,                                    -- the contested identity, trusted when the hold is released
+    hold_key TEXT,
+    hold_bsuid TEXT,
+    hold_replied_at TEXT,                             -- last reply that offered no code
+    number_confirmed_at TEXT,                         -- last release; an older change notice says nothing new
     provider TEXT,                                    -- which adapter owns the identity; NULL = whatsapp_cloud
     send_id TEXT NOT NULL DEFAULT '',                 -- current opaque destination
     username TEXT NOT NULL DEFAULT '',                -- display only, never an auth fallback

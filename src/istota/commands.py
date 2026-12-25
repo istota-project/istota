@@ -4950,6 +4950,40 @@ async def cmd_unflag(ctx: CommandContext):
     return f"Cleared {removed} {noun} on {span}. Mail already held still waits for your answer."
 
 
+@command(
+    "whatsapp",
+    "Your WhatsApp number: `!whatsapp` shows it, `!whatsapp confirm` says it is still "
+    "yours after it was set up on another phone",
+    weak="refused",
+)
+async def cmd_whatsapp(ctx: CommandContext):
+    from istota.transport.whatsapp import holds
+
+    refusal = _private_only(ctx, "your WhatsApp number")
+    if refusal is not None:
+        return refusal
+    verb = ctx.args.strip().lower()
+    if verb not in ("", "confirm"):
+        return "Usage: `!whatsapp` or `!whatsapp confirm`"
+    binding = db.get_whatsapp_binding(ctx.conn, ctx.user_id)
+    if binding is None:
+        return "No WhatsApp number is set up for you."
+    if binding.held_at is None:
+        return "Your WhatsApp number is not on hold."
+    if not verb:
+        return (
+            "Your WhatsApp number was set up on another phone, so I stopped answering "
+            "there. If you changed phones or reinstalled WhatsApp, send `!whatsapp confirm`. "
+            "If you did not, somebody else may have the number: do not confirm it, and tell "
+            "the person who runs this assistant."
+        )
+    if ctx.surface == "whatsapp":
+        return "Confirm it on the web or in Talk, or with the code from your email."
+    if not holds.release(ctx.conn, ctx.user_id, by=ctx.surface):
+        return "That could not be confirmed. Ask the person who runs this assistant."
+    return "Confirmed. I answer on your WhatsApp number again. Send anything you wrote there once more."
+
+
 def _relay_reply_in_room(ctx: CommandContext, origin: dict) -> str:
     """`!relay reply RELAY_ID <answer>` from the room a question was delivered to.
 

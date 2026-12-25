@@ -73,7 +73,7 @@ def _whatsapp(conn, config, recipient_user_id: str) -> dict:
         raise RequestError("whatsapp_unavailable")
     binding = db.get_whatsapp_binding(conn, recipient_user_id)
     if (binding is None or binding.provider != config.whatsapp.provider
-            or not _destination(binding, adapter.caps)):
+            or binding.held_at is not None or not _destination(binding, adapter.caps)):
         raise RequestError("recipient_not_on_whatsapp")
     return {"kind": "whatsapp", "provider": config.whatsapp.provider,
             "fingerprint": binding_fingerprint(config.whatsapp.provider, binding),
@@ -81,10 +81,12 @@ def _whatsapp(conn, config, recipient_user_id: str) -> dict:
 
 
 def _sms(conn, config, recipient_user_id: str) -> dict:
+    from istota.transport.whatsapp.holds import sms_number_held
+
     if not config.sms.enabled:
         raise RequestError("sms_unavailable")
     number = config.sms_phone_number_for(recipient_user_id)
-    if not number:
+    if not number or sms_number_held(conn, config, recipient_user_id):
         raise RequestError("recipient_not_on_sms")
     # The same hash `private_origin` freezes for an SMS origin. The number
     # itself goes nowhere but into it.

@@ -35,11 +35,11 @@ arrive", and conflating the two is how a delivered answer gets sent twice.
 
 LOCAL_TERMINAL_STATES = frozenset({
     "window_closed", "budget_exhausted", "billing_blocked",
-    "opted_out", "unconfigured", "unknown",
+    "opted_out", "number_held", "unconfigured", "unknown",
 })
 """Ledger states no automatic path may leave.
 
-Five are decisions istota made without calling Meta. The sixth, `unknown`, is
+All but one are decisions istota made without calling Meta. `unknown` is
 the one that matters: a timeout or a lost response means the request may have
 reached Meta, and the Cloud API has no application idempotency token that
 could settle it — so a resend risks a duplicate private answer, which is worse
@@ -67,8 +67,9 @@ class WhatsAppUserIdentity:
     takes it out.
 
     `lid` is WhatsApp's id for the account behind that number, `""` when the
-    message carried none. It resolves nobody: `identity.note_account` compares
-    it with the one the binding knows (#1384).
+    message carried none, and `key` the fingerprint of the identity key of that
+    account's main phone. They resolve nobody: `holds.note_account` compares
+    them with the ones the binding knows (#1384).
 
     `jid` defaults to `None` so every Cloud construction — the webhook
     normalizer's, and a dozen in the suite — is unchanged by the field's
@@ -79,6 +80,7 @@ class WhatsAppUserIdentity:
     username: str | None
     jid: str | None = None
     lid: str = ""
+    key: str = ""
 
 
 @dataclass(frozen=True)
@@ -262,6 +264,18 @@ class WhatsAppGroupRoster:
 
 
 @dataclass(frozen=True)
+class WhatsAppIdentityChange:
+    """WhatsApp's notice that a contact's main phone changed (#1384).
+
+    Baileys only. It names the account by phone JID, LID or both, and says
+    nothing about the new key.
+    """
+    jid: str
+    lid: str
+    changed_at: datetime
+
+
+@dataclass(frozen=True)
 class WhatsAppDeliveryEvent:
     """One status callback.
 
@@ -312,6 +326,7 @@ class WhatsAppParkedStatus:
 
 WhatsAppEvent: TypeAlias = (
     InboundWhatsAppEvent | WhatsAppDeliveryEvent | WhatsAppGroupRoster
+    | WhatsAppIdentityChange
 )
 
 

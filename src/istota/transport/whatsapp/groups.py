@@ -66,8 +66,8 @@ from istota.rooms import veto as room_veto
 from .. import participants
 from .._types import ParticipantRef
 from ..ingest import record_inbound
+from . import holds, jid_fingerprint, message_fingerprint
 from . import identity as identity_rules
-from . import jid_fingerprint, message_fingerprint
 from . import media as media_rules
 from ._types import (
     InboundWhatsAppEvent,
@@ -638,9 +638,10 @@ def classify_group_event(config: "Config", event) -> "GateDecision | None":
             if room is None or room.archived:
                 return None
             sender_jid = identity_rules.normalize_jid(event.from_user.jid)
-            user_id = (
-                identity_rules.group_member_user(conn, sender_jid) if sender_jid else None
-            )
+            user_id = identity_rules.acting_member(conn, event.from_user)
+            if user_id is None and identity_rules.group_member_user(conn, sender_jid):
+                # A member's number in doubt (`holds`) is recorded, never answered.
+                return None
             if media_only and not user_id:
                 # A guest's file is never opened, whatever a verdict says.
                 return None
@@ -715,10 +716,7 @@ def media_recipient(
         room = db.get_room(conn, token) if token else None
         if room is None or room.archived or room_veto.is_vetoed(conn, room.token):
             return None
-        sender_jid = identity_rules.normalize_jid(event.from_user.jid)
-        user_id = (
-            identity_rules.group_member_user(conn, sender_jid) if sender_jid else None
-        )
+        user_id = identity_rules.acting_member(conn, event.from_user)
         if not user_id:
             return None
         if conn.execute(
@@ -906,10 +904,7 @@ def claim_candidate(conn_factory, config: "Config", event) -> MediaClaim | None:
         room = db.get_room(conn, token) if token else None
         if room is None or room.archived or room_veto.is_vetoed(conn, room.token):
             return None
-        sender_jid = identity_rules.normalize_jid(event.from_user.jid)
-        user_id = (
-            identity_rules.group_member_user(conn, sender_jid) if sender_jid else None
-        )
+        user_id = identity_rules.acting_member(conn, event.from_user)
         if not user_id:
             return None
         found = _claimable(conn, room.token, user_id, event)
@@ -1106,9 +1101,14 @@ def handle_group_message(
         # move a roster makes, so `record_inbound` finds them present.
         _relabel(conn, room.token, identity_rules.normalize_lid(event.group.sender_lid),
                  sender_jid, user_id)
-    # A member's turn runs at that user's reach, so a number that now belongs
-    # to another account is reported here as in the direct chat (#1384).
-    account_alerts = identity_rules.note_account(conn, event.from_user)
+    # A member's turn runs at that user's reach, so a number that may belong
+    # to somebody else now is held here as in the direct chat (#1384).
+    account_alerts: tuple[object, ...] = ()
+    number_held = False
+    if user_id:
+        account_alerts = holds.note_account(conn, user_id, event.from_user)
+        binding = db.get_whatsapp_binding(conn, user_id)
+        number_held = binding is not None and binding.held_at is not None
     attached = False
     # A turn from an outage's backlog (#1009): joins one catch-up task, and
     # never answers a parked question.
@@ -1133,12 +1133,33 @@ def handle_group_message(
             )
         return result
 
+    if number_held and (room is None or room_veto.is_vetoed(conn, room.token)):
+        return done(WhatsAppEventResult("group_number_held", user_id=user_id))
     if room is None:
         return done(_kept_message(conn, config, event, kept, group_jid, ref, user_id))
 
     text = render_mentions(
         conn, config, room.token, (event.text or "").strip(), event.group.mentions,
     )
+    if number_held:
+        # Recorded under the number and as nobody's words, so the room reads
+        # them as it does a guest's: no task, command, answer or file.
+        body = text if event.message_type in _TURN_TYPES else ""
+        if event.message_type not in _TEXT_TYPES:
+            body = "\n".join(part for part in (text, _stand_in(event, guest=True)) if part)
+        if body:
+            record_inbound(
+                conn, config,
+                surface=SURFACE, surface_ref=group_jid, user_id="",
+                text=body, source_type="whatsapp", channel_name=None,
+                external_id=event.message_id, addressed_to_bot=False,
+                author=ParticipantRef(
+                    surface=SURFACE, surface_ref=ref, user_id=None,
+                    display_name=event.from_user.username,
+                ),
+                room_container=True, record_only=True,
+            )
+        return done(WhatsAppEventResult("group_number_held", user_id=user_id))
     # `!<bot> off|on` is heard from anyone in the group, and its answer goes
     # into the group (multiplayer D8). A room switched off records nothing
     # else (D12): the message is claimed, so it is never seen twice, and that

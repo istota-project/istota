@@ -1587,6 +1587,15 @@ def whatsapp_binding_state(binding) -> tuple | None:
         binding.last_user_message_at,
         binding.enrolled_at,
         binding.last_seen_at,
+        binding.identity_key,
+        binding.held_at,
+        binding.hold_reason,
+        binding.hold_id,
+        binding.hold_lid,
+        binding.hold_key,
+        binding.hold_bsuid,
+        binding.hold_replied_at,
+        binding.number_confirmed_at,
     )
 
 

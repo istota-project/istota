@@ -486,7 +486,7 @@ class TestTheLedgerClaim:
             raise sqlite3.OperationalError("database is locked")
 
         monkeypatch.setattr(
-            "istota.transport.whatsapp.outbound.current_destination", explode,
+            "istota.transport.whatsapp.outbound._send_destination", explode,
         )
         client = _FakeClient()
 

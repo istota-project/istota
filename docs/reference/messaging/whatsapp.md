@@ -27,12 +27,43 @@ An admin gives a user a number. The first message from it enrolls them.
 | Unbound | No number |
 | Waiting for first message | A number, and nothing has come from it on this adapter |
 | Enrolled · Baileys, Enrolled · Cloud API | Known by the account's id. On Baileys the id contains the number, on the Cloud API it is WhatsApp's own |
+| On hold | The number was [set up on another phone](#a-number-on-another-phone), and nobody has confirmed it |
 | Opted out | Sent `STOP` |
 
-- After enrolling, the id decides. On the Cloud API, a number that later writes with another id is refused, and there is an alert.
-- **On Baileys, whoever has the number is the user**, also when the number has been given to somebody else since. Remove a number from the user's account before it is given up. When a message comes from the number but from a different WhatsApp account than before, it is accepted, and the user and the admins get an alert. If the number is no longer the user's, remove it. If the user only set up WhatsApp again, use "Reset identity" and have them write again.
-- "Reset identity" forgets the id, and the next message from the number enrolls again. A changed number also forgets the opt-out and the service window.
+- After enrolling, the id decides. A number that later writes from another phone or account is [put on hold](#a-number-on-another-phone).
+- "Reset identity" forgets the id and ends a hold, and the next message from the number enrolls again. A changed number also forgets the opt-out and the service window.
 - A message from anyone else starts nothing and is not kept. The log has a fingerprint of the sender. On Baileys, the sidecar has fetched a photo or voice note by then, and it is deleted.
+
+## A number on another phone
+
+A phone number can change hands. When WhatsApp is set up for the user's number on another phone, Istota puts the number on hold until somebody confirms that it is still the user's. It also happens when the user changes phones or installs WhatsApp again, because the two look the same from outside.
+
+| How it is noticed | Adapter |
+|---|---|
+| WhatsApp reports that the number is on another main phone | `baileys` |
+| The main phone's encryption key is another one | `baileys` |
+| The WhatsApp account behind the number is another one | Both |
+
+While a number is on hold:
+
+- Nothing from it runs as the user: no request, command, answer or file. What was sent in this time is not kept, and has to be sent again. In a group, the messages are recorded like those of a guest, and not answered.
+- Nothing is sent to it, except the replies about the hold. Questions and private notes go to the user's web chat or Talk instead, and alerts to the user's other channels.
+- If the user has the same number for [SMS](sms.md), that is on hold too.
+- The user gets a [notification](../notifications.md), and the admins an alert.
+
+To the next message in the private chat, Istota replies that the number was set up on another phone and that it has mailed a code to the account holder. The code goes to the address the user signs in with, or else to the first address in their profile. The reply names neither the user nor the address.
+
+| Who | How to end the hold |
+|---|---|
+| The user | Send the code from the mail in the same chat |
+| The user | "It's my number" on the notification, or `!whatsapp confirm` in a private Talk room or web chat |
+| An admin | [`istota user ensure --name NAME --confirm-whatsapp-number`](../cli/istota.md), or `--clear-whatsapp` if the number belongs to somebody else now |
+
+- A code is valid for as long as [`auth_step_up_ttl_minutes`](../configuration/core.md#web) says, and for five attempts. Istota mails at most five in an hour. If the number is set up on yet another phone in the meantime, the code no longer works, and a new one is mailed.
+- When there is no address, or mail is off, the reply says to confirm in the web app or in Talk.
+- The hold does not end by itself.
+
+What Istota cannot notice: a number that changed hands before the user's own phone had written to the bot, and somebody who has both the number and the mailbox. **Remove a number from the user's account before it is given up.**
 
 ## What can be sent to the bot
 
@@ -134,6 +165,7 @@ Istota sends each message once. Nothing is sent again by itself, and there is no
 | `unknown` | The connection broke during sending. **It may have arrived** |
 | `window_closed`, `budget_exhausted`, `billing_blocked` | Not tried, on Cloud: [window](#the-service-window), [monthly cap or billing stop](#limits-on-cost) |
 | `opted_out` | Not tried. The user sent `STOP` |
+| `number_held` | Not tried. The number is [on hold](#a-number-on-another-phone) |
 | `unconfigured` | Not tried. No number, or settings are missing |
 
 A message that was not delivered raises an alert on another channel than WhatsApp. The answer is in the room in any case.

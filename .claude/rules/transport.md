@@ -46,7 +46,7 @@ Bidirectional sync is (1) and (2) both non-`None`, not a setting. The leaf is st
 
 - Allowed: `help`, `models`, `usage`, `skills`, `steer`, `untrust`. `steer` from a weak surface takes the newest running task in the room that is a weak turn (`commands._weak_turn_here`: `_task_in_this_room` and `rooms.scopes.is_weak_turn`, a read error refusing), so a scheduled job whose room is the SMS room, which runs at the job's reach, is never steered by text.
 - `status`: only this room's weak turns (`_weak_turn_here`), since the listing carries prompt previews from every room, held mail and jobs included.
-- Refused: `memory`, `search`, `export`, `trust`, `flagged`, `unflag`, `arr`.
+- Refused: `memory`, `search`, `export`, `trust`, `flagged`, `unflag`, `arr`, `whatsapp` (its `confirm` ends the hold on a number, which a text from that number must not; #1384).
 - `stop`: the bare form and `!stop <id>` for a task in this room (`_task_in_this_room`: the user's own, same canonical token); an admin gets no cross-user reach, and an idle room answers "No active task in this room." without the cross-room listing.
 - `confirm` and its aliases: this chat's questions only (`confirmations.asked_on_surface`), so another surface's is not listed, not counted toward the lone-question rule, and an id naming one gets the ordinary not-waiting answer. Approve only where `weak_surface_may_approve`; decline any listed question; `trust` refused.
 - `brain`, `room`: showing allowed; every setting verb refused, and `!room notes` too, since it reads about other rooms.

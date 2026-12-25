@@ -81,6 +81,9 @@ const MSG_RECEIPT = 'receipt';
 const MSG_SEND_RESULT = 'send_result';
 const MSG_FATAL = 'fatal';
 const MSG_GROUP_ROSTER = 'group_roster';
+// A contact's main phone changed (#1384). Additive: a daemon that predates it
+// counts the line as unreadable and carries on.
+const MSG_IDENTITY_CHANGED = 'identity_changed';
 const MSG_SEND = 'send';
 const MSG_SHUTDOWN = 'shutdown';
 const MSG_LEAVE_GROUP = 'leave_group';
@@ -679,6 +682,54 @@ function chatLid(key) {
   if (jid.endsWith(LID_JID_DOMAIN)) return jid;
   const alt = key.remoteJidAlt;
   return typeof alt === 'string' && alt.endsWith(LID_JID_DOMAIN) ? alt : '';
+}
+
+/*
+ * The fingerprint of the identity key of an account's main phone, or `''` for
+ * one this side does not hold (#1384). The key's private half never leaves
+ * that phone, so a new holder of the number cannot have it.
+ *
+ * Read by LID only. Baileys keys a contact by LID once it knows the pair, and
+ * a row left under the number from before that is the old phone's for good.
+ * Device 0 is the main phone; a linked computer has a key of its own.
+ */
+async function senderKeyFingerprint(keys, lid) {
+  const bare = bareJid(lid);
+  if (!keys || !bare.endsWith(LID_JID_DOMAIN)) return '';
+  const id = `${bare.slice(0, -LID_JID_DOMAIN.length)}_1.0`;
+  try {
+    const stored = (await keys.get('identity-key', [id]))[id];
+    if (!(stored instanceof Uint8Array)) return '';
+    // The same key is stored with or without its type byte.
+    const key = stored.length === 33 && stored[0] === 5 ? stored.subarray(1) : stored;
+    return key.length === 32 ? crypto.createHash('sha256').update(key).digest('hex') : '';
+  } catch (err) {
+    log('warn', 'a contact key could not be read', { kind: err && (err.code || err.name) });
+    return '';
+  }
+}
+
+/*
+ * The contact named by WhatsApp's notice that a main phone changed, as
+ * `{jid, lid, timestamp}`, or null for any other notification: a linked
+ * computer's change, or the paired account's own.
+ */
+function identityNotice(node, botIds, now) {
+  const attrs = (node && node.attrs) || {};
+  if (attrs.type !== 'encrypt' || !Array.isArray(node.content)) return null;
+  if (!node.content.some((child) => child && child.tag === 'identity')) return null;
+  const from = typeof attrs.from === 'string' ? attrs.from : '';
+  const device = /:(\d+)@/.exec(from);
+  if (device && Number(device[1]) !== 0) return null;
+  const jid = bareJid(from);
+  if ((botIds || []).some((own) => bareJid(own) === jid)) return null;
+  const isLid = jid.endsWith(LID_JID_DOMAIN);
+  if (!isLid && !jid.endsWith(USER_JID_DOMAIN)) return null;
+  return {
+    jid: isLid ? '' : jid,
+    lid: isLid ? jid : '',
+    timestamp: Number(attrs.t) || Math.floor(now / 1000),
+  };
 }
 
 /*
@@ -2407,6 +2458,7 @@ class Session {
       markOnlineOnConnect: false,
     });
     this.sock = sock;
+    this.keys = state.keys;
 
     // Every handler is bound to the socket that installed it and bails once
     // that is no longer the live one. A closed socket can still deliver a
@@ -2436,6 +2488,14 @@ class Session {
     });
     sock.ev.on('messages.update', (updates) => {
       if (mine()) this.onReceipts(updates);
+    });
+    // Baileys refreshes its session on this notice and tells nobody (#1384),
+    // so it is read off the raw stanza. Chained, to stay ahead of the first
+    // message the changed phone sends.
+    sock.ws.on('CB:notification', (node) => {
+      if (!mine()) return;
+      const notice = identityNotice(node, this.botIds(), Date.now());
+      if (notice) this.chainInbound(() => this.onIdentityNotice(notice));
     });
     // Group membership (multiplayer D6), on the serialized inbound chain so
     // a roster lands in order with the messages around it.
@@ -2993,6 +3053,23 @@ class Session {
       .then(() => { this.inboundDepth -= 1; });
   }
 
+  async onIdentityNotice(notice) {
+    let { jid } = notice;
+    if (!jid) {
+      try {
+        jid = bareJid(await this.sock.signalRepository.lidMapping.getPNForLID(notice.lid));
+      } catch (err) {
+        jid = '';
+      }
+    }
+    log('info', 'a contact changed their main phone', { number_known: Boolean(jid) });
+    this.link.hold(MSG_IDENTITY_CHANGED, {
+      jid: jid.endsWith(USER_JID_DOMAIN) ? jid : '',
+      lid: notice.lid,
+      timestamp: notice.timestamp,
+    });
+  }
+
   // The paired account's own JIDs, phone and LID, as Baileys reports them.
   botIds() {
     const user = this.sock && this.sock.user;
@@ -3227,6 +3304,7 @@ class Session {
         group,
         sender_jid: sender.jid,
         sender_lid: sender.lid,
+        sender_key: await senderKeyFingerprint(this.keys, sender.lid),
         mentions_bot: group ? mentionsBot(message, this.botIds()) : false,
         mentions: group
           ? groupMentions(message, this.botIds(), this.groupRosters.get(jid))
@@ -3732,6 +3810,7 @@ module.exports = {
   MSG_SEND_RESULT,
   MSG_FATAL,
   MSG_GROUP_ROSTER,
+  MSG_IDENTITY_CHANGED,
   MSG_SEND,
   MSG_SHUTDOWN,
   MSG_LEAVE_GROUP,
@@ -3753,6 +3832,8 @@ module.exports = {
   bareJid,
   chatAddress,
   chatLid,
+  senderKeyFingerprint,
+  identityNotice,
   collectMediaChunk,
   groupSender,
   groupMentions,

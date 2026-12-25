@@ -2265,6 +2265,22 @@ class TestGroupFrames:
 
         assert await wait_for(room)
 
+    async def test_a_notice_of_a_new_phone_holds_the_number(self, bridge, sidecar, config):
+        """#1384: nobody has written yet, and nothing goes to the number."""
+        bind_user(config)
+        with db.get_db(config.db_path) as conn:
+            db.latch_whatsapp_jid(conn, "alice", jid=USER_JID)
+        await sidecar.say(
+            proto.MSG_IDENTITY_CHANGED, jid=USER_JID, lid="",
+            timestamp=int(time.time()) + 5,
+        )
+
+        def held():
+            with db.get_db(config.db_path) as conn:
+                return db.get_whatsapp_binding(conn, "alice").held_at
+
+        assert await wait_for(held)
+
     async def test_the_host_leaving_writes_a_leave_frame(self, bridge, sidecar, config):
         bind_user(config)
         await sidecar.say(proto.MSG_GROUP_ROSTER, **self._roster(
