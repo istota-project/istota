@@ -20,6 +20,7 @@
 #              secret-owned-by-root (row 12),
 #              apparmor-unconfined, apparmor-unnarrowed (row 20), no-egress-unit (row 10),
 #              every-cred-volume-everywhere (row 11), exec-socket-symlink (row 11),
+#              devbox-repos-bind (the devbox's repositories mount),
 #              browser-on-default-network, no-browser-firewall (row 17),
 #              browser-uid-unhardened (#902), no-vm-reach-rule (#903),
 #              no-vpn-firewall, vpn-control-open, vpn-state-unbound (the VPN for web reads),
@@ -120,6 +121,10 @@ control every-cred-volume-everywhere \
 control exec-socket-symlink \
     "row 11: the skill without the no-follow open at the exec socket's leaf" \
     "$D::TestAPlantedSocketSymlinkDoesNotReachAnotherDevbox::test_admins_socket_linked_to_bobs_is_refused"
+
+control devbox-repos-bind \
+    "the devbox's repositories bound by host path rather than as a volume's subpath" \
+    "$D::TestTheRepositoriesMount::test_a_repos_directory_linked_out_of_the_state_does_not_start"
 
 control browser-on-default-network \
     "row 17: the browser container on the default network" \

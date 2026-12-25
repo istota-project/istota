@@ -13,6 +13,7 @@ from istota.config import Config
 from istota.config_editor import edits
 from istota.config_editor.edits import ChangeError
 from istota.config_editor.secrets import SENTINEL
+from istota.lib import toml_write
 from istota.webui import auth as web_auth
 
 # `Config.db_path` defaults to a path under the cwd, where a checkout may hold a database.
@@ -415,6 +416,51 @@ class TestPreview:
         assert found.errors == []
         assert found.risky_keys == ["admins", "security.sandbox_enabled", "web.oauth2_client_secret"]
         assert found.admins == ["alice"] and found.admins_changed
+
+    @pytest.mark.parametrize("path,value", [
+        (["security", "network", "enabled"], False),
+        (["security", "sandbox_ro_paths"], ["/srv/shared"]),
+        (["security", "credential_broker", "enforce_reveal"], False),
+        (["brain", "native", "base_url"], "https://models.example.com/v1"),
+        (["web", "oauth2_userinfo_endpoint"], "https://cloud.example.com/user"),
+        (["web", "auth_throttle_max_ip"], 1000),
+    ])
+    def test_a_lowered_protection_is_listed(self, path, value):
+        found, _ = _preview(CURRENT, {"ops": [{"op": "set", "path": path, "value": value}]})
+        assert found.errors == []
+        assert found.risky_keys == [".".join(path)]
+
+    def test_a_providers_address_is_listed_by_its_name(self):
+        """Its key is sent there, so moving, adding and removing it all count."""
+        path = ["providers", "local", "base_url"]
+        held = CURRENT + '\n[providers.local]\nkind = "openai"\nbase_url = "https://a.example.com/v1"\n'
+        for current, op in [
+            (held, {"op": "set", "path": path, "value": "https://b.example.com/v1"}),
+            (held, {"op": "unset", "path": path}),
+            (CURRENT, {"op": "set", "path": path, "value": "https://a.example.com/v1"}),
+        ]:
+            found, _ = _preview(current, {"ops": [op]})
+            assert found.risky_keys == ["providers.local.base_url"]
+        found, _ = _preview(held, {"ops": [
+            {"op": "set", "path": ["providers", "local", "default_model"], "value": "m"},
+        ]})
+        assert found.risky_keys == []
+
+    @pytest.mark.parametrize("path,value", [
+        (["whatsapp", "baileys", "sidecar_command"], "node /srv/sidecar/index.js"),
+        (["developer", "gh_bin_path"], "/usr/lib/forge/gh"),
+        (["developer", "glab_bin_path"], "/usr/lib/forge/glab"),
+        (["skills_dir"], "/srv/skills"),
+    ])
+    def test_a_key_the_daemon_runs_code_from_stays_as_the_file_has_it(self, path, value):
+        held = toml_write.dumps(edits.apply_ops({}, [{"op": "set", "path": path, "value": value}]))
+        other = {"op": "set", "path": ["bot_name"], "value": "Zed"}
+        found, _ = _preview(held, {"ops": [other]})
+        assert found.errors == [] and found.changed, "another edit saves with the key set"
+        assert edits.secrets.lookup(found.document, tuple(path)) == (True, value)
+        for change in ({"op": "set", "path": path, "value": "/elsewhere"}, {"op": "unset", "path": path}):
+            found, _ = _preview(held, {"ops": [other, change]})
+            assert len(found.errors) == 1 and "config/config.toml" in found.errors[0]
 
     def test_the_same_admins_in_another_order_is_no_change(self):
         found, _ = _preview(CURRENT, {"admins": ["bob", "alice"]}, config=Config(admin_users={"alice", "bob"}, db_path=NO_DB))

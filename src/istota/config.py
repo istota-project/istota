@@ -605,7 +605,7 @@ PRIVATE_HOST_PATTERN = (
 # `docs/reference/configuration/core.md`.
 PRIVATE_HOST_CONSUMERS: tuple[str, ...] = (
     "browser", "wordpress", "mail_accounts", "sharing", "servarr", "feeds", "heartbeat",
-    "egress",
+    "egress", "ntfy", "bookmarks",
 )
 
 
@@ -2804,6 +2804,27 @@ class EgressConfig:
 
 
 @dataclass
+class NtfyConfig:
+    """The servers ntfy pushes go to (``[private_hosts]`` only, no section).
+
+    ``private_hosts`` is set by the loader from ``[private_hosts]``: exact names
+    a user's ntfy server may have on a private address. Everything else about
+    ntfy is per user, in the ``secrets`` table.
+    """
+    private_hosts: list[str] = field(default_factory=list)
+
+
+@dataclass
+class BookmarksConfig:
+    """The `bookmarks` skill's servers (``[private_hosts]`` only, no section).
+
+    ``private_hosts`` is set by the loader from ``[private_hosts]``: exact names
+    a user's Karakeep may have on a private address.
+    """
+    private_hosts: list[str] = field(default_factory=list)
+
+
+@dataclass
 class FeedsModuleConfig:
     """Module-level config for the feeds module (``[feeds]``).
 
@@ -3143,6 +3164,8 @@ class Config:
     feeds: FeedsModuleConfig = field(default_factory=FeedsModuleConfig)
     heartbeat: HeartbeatConfig = field(default_factory=HeartbeatConfig)
     egress: EgressConfig = field(default_factory=EgressConfig)
+    ntfy: NtfyConfig = field(default_factory=NtfyConfig)
+    bookmarks: BookmarksConfig = field(default_factory=BookmarksConfig)
     money: MoneyModuleConfig = field(default_factory=MoneyModuleConfig)
     brain: BrainConfig = field(default_factory=BrainConfig)
     memory_search: MemorySearchConfig = field(default_factory=MemorySearchConfig)
@@ -4825,6 +4848,8 @@ _PARSED_BY_HAND = frozenset({
     # `[private_hosts]` keyed by host, whose grants `_settle_private_hosts` sets
     # on each consumer's own field.
     "private_hosts",
+    # A stale `[ntfy]` is reported whole; the field holds grants alone.
+    "ntfy",
 
     # Cross-field: `confirm_sender_match = "verify"` is only meaningful with an
     # authserv-id to scope the verdict to, so the validator has to see both.
@@ -4849,7 +4874,6 @@ key nothing reads any more, and the walk would have been the thing to notice.
 
 _RETIRED = frozenset({
     "skills",
-    "ntfy",
     "site.enabled",
     "site.base_path",
     "security.sandbox_admin_db_write",

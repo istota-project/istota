@@ -51,7 +51,7 @@ If the machine is at home, or cannot open these ports, answer "Only on this comp
 
 3. Answer the screens and choose Finish. The machine builds what your answers need and starts the stack, which takes several minutes when Claude Code or the browser has to be built. The page then sends you to the sign-in page.
 
-If you lose the address or the code, `sudo istota-stack setup-code` prints them again while setup is running. If the page was idle for an hour, it has stopped and nothing is set up. Run `sudo istota-stack setup --web` for a new code.
+If you lose the address or the code, `sudo istota-stack setup-code` prints them again while setup is running. If nobody entered the code within an hour, or the page was idle for an hour, it has stopped and nothing is set up. Run `sudo istota-stack setup --web` for a new code.
 
 ## Check the release key
 

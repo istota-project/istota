@@ -524,7 +524,8 @@ class TestARestoreFromTheFolder:
         config_before = stack.out(f"cat {lima.STACK}/config/config.toml")
         # A line only this run wrote, so a restored .env is told apart from the
         # VM's own; then an apply, which copies .env and host.env out.
-        mark = f"VMTIER_RESTORE_MARK={uuid.uuid4().hex}"
+        # Of a kind a restore takes: it leaves a setting it does not know.
+        mark = f"NGINX_CLIENT_MAX_BODY_SIZE={uuid.uuid4().int % 9000 + 1000}m"
         stack.run(f"echo {mark} >> {lima.STACK}/.env\n"
                   f"printf '[config]\\n' > {lima.SCRATCH}/empty-plan.toml\n"
                   f"istota-stack apply {lima.SCRATCH}/empty-plan.toml --dry-run || true\n", timeout=600)
@@ -587,6 +588,6 @@ class TestARestoreFromTheFolder:
                 + f"[ -e {lima.STACK}/config/config.toml ] || "
                 f"cp -p {saved}/config.toml {saved}/admins {lima.STACK}/config/\n"
                 f"grep -q '^COMPOSE_PROFILES=' {lima.STACK}/.env || cp -p {saved}/.env {lima.STACK}/.env\n"
-                f"sed -i '/^VMTIER_RESTORE_MARK=/d' {lima.STACK}/.env\n"
+                f"sed -i '/^{mark}$/d' {lima.STACK}/.env\n"
                 "systemctl start istota-stack.service\n",
                 timeout=1800, check=False)

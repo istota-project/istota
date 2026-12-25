@@ -309,3 +309,18 @@ class TestWhatChromesUserCanReach:
     def test_chromes_user_cannot_read_the_secret_file(self, report):
         """The real 0400 file, uid 10001's, which the other tiers can only imitate."""
         assert report["secret_file"] == "PermissionError", report
+
+
+class TestTheEgressUnit:
+    """Last in the module: it replaces the containers the fixtures above looked up."""
+
+    def test_without_it_the_stack_runs_and_the_browser_does_not(self, local_stack):
+        vm = local_stack
+        with lima.egress_unit_that_fails(vm) as said:
+            assert "not started: browser" in said
+            lima.wait_healthy(vm)
+            assert lima.container(vm, "browser") == ""
+            assert lima.container(vm, "nginx"), "a listener on loopback needs no rule"
+            assert lima.doctor(vm, "runtime.egress_rules")["status"] == "fail"
+        assert lima.container(vm, "browser")
+        assert lima.doctor(vm, "runtime.egress_rules")["status"] == "ok"

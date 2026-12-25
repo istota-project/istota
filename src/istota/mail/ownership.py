@@ -2,7 +2,8 @@
 
 Determines which istota user (if any) owns an inbound email, using the same
 thread-room → plus-address → sender-match → thread-match precedence that
-``poll_emails`` uses to route. Extracted here so the inbound poll
+``poll_emails`` uses to route. A delivery report is the exception: it is placed
+by the mail it returns (``_report_owner``). Extracted here so the inbound poll
 (``transport/email/inbound.py``) and the read-side scope filter
 (``skills/email``) agree byte-for-byte on
 ownership — the moment the skill can ``list``/``search`` a shared box, an
@@ -35,6 +36,9 @@ from istota.config import Config
 logger = logging.getLogger("istota.mail.ownership")
 
 _SIGNUP_PRIVATE_OWNER = "\x00signup-private"
+_REPORT_PRIVATE_OWNER = "\x00delivery-report"
+
+_REPORT_SENDERS = ("mailer-daemon", "postmaster")
 
 
 def signup_recipient_tails(config: Config, email) -> list[str]:
@@ -150,11 +154,14 @@ def parse_message_ids(value: str | None) -> list[str]:
 
     Falls back to whitespace splitting when nothing is bracketed, so a
     non-conforming sender emitting bare ids is no worse off than before.
+
+    An id holding a raw 8-bit byte is left out: it reaches here as a lone
+    surrogate, which SQLite cannot bind, and no recorded id has one.
     """
     if not value:
         return []
-    ids = _MSG_ID_RE.findall(value)
-    return ids if ids else value.split()
+    ids = _MSG_ID_RE.findall(value) or value.split()
+    return [i for i in ids if not any("\ud800" <= c <= "\udfff" for c in i)]
 
 
 def match_thread(conn, email) -> "db.SentEmail | None":
@@ -275,11 +282,30 @@ def thread_reply_from_correspondent(sent: "db.SentEmail | None", sender: str | N
     return False
 
 
+def _report_owner(conn, email) -> str:
+    """Whose a delivery report is: the user the mail it returns was sent for.
+
+    A report carries that mail's text, so one nobody can be named for is
+    private and never shared. When the report says which mail it is about, that
+    alone decides: the thread's other ids may be another user's.
+    """
+    if conn is not None:
+        reported = getattr(getattr(email, "marks", None), "reported_id", None)
+        match = (
+            db.find_sent_email_by_references(conn, [reported]) if reported
+            else match_thread(conn, email)
+        )
+        if match:
+            return match.user_id
+    return _REPORT_PRIVATE_OWNER
+
+
 def resolve_email_owner(config: Config, conn, email) -> str | None:
     """Resolve the owning user_id for an inbound email, or None if unowned.
 
     Precedence mirrors ``poll_emails``: signup tags, then the thread room,
-    then plus-address → sender-match → thread-match. ``None`` means the mail
+    then plus-address → sender-match → thread-match, with a delivery report
+    placed after plus-address by the mail it returns. ``None`` means the mail
     belongs to no configured user — the *shared pool* (mail sent to the bare
     bot address by a stranger, or a plus tag for a user who isn't configured).
 
@@ -310,10 +336,20 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
     if tails:
         return _SIGNUP_PRIVATE_OWNER
 
+    # Before the sender, since a mail server may write a report under a user's
+    # own address.
+    marks = getattr(email, "marks", None)
+    if getattr(marks, "report", False):
+        return _report_owner(conn, email)
+
     sender = getattr(email, "sender", "") or ""
     uid = config.find_user_by_email(sender)
     if uid:
         return uid
+    if getattr(marks, "null_path", False) or (
+        parseaddr(sender)[1].split("@")[0].lower() in _REPORT_SENDERS
+    ):
+        return _report_owner(conn, email)
 
     if conn is not None:
         match = match_thread(conn, email)

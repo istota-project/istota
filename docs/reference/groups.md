@@ -118,7 +118,7 @@ A built-in group of every account that is enabled. Its members cannot be changed
 
 | | Who can change it |
 |---|---|
-| Notebook, on the web | Every member |
+| Notebook, on the web | Admins |
 | Files, on the web | Admins |
 | Briefings | Admins |
 | Notebook, files and stored values, by a task | Admins' tasks. Anyone else's task reads them |

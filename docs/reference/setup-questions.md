@@ -120,7 +120,7 @@ https://203.0.113.5/istota/setup#code=7KQ2M-X9D4F-H3T8W-QP6ZA
 | Code | It is in the part of the address that a browser does not send to a server. The first browser to use it gets the only session. |
 | See it again | `istota-stack setup-code`, while a setup is running. |
 | Start over | Stop it with Ctrl-C, `istota-stack setup-cancel` or `systemctl stop istota-setup`, and run it again for a new code. |
-| It stops by itself | After an hour without a request, or fifty wrong codes. |
+| It stops by itself | After an hour without a request, or fifty wrong codes. Until the code is entered, the hour runs from the start, and opening the page does not extend it. |
 | Behind a provider's NAT | The printed address is the private one. Use the public one with the same code. |
 | `--local` | Plain HTTP on `127.0.0.1`, without a certificate. The port is `LOCAL_FORWARD_PORT` in `host.env`, or 8080. The page then answers only at `localhost`, `127.0.0.1` or `[::1]`. |
 | `ISTOTA_SETUP_PUBLISH` | Another address and port than 443, such as `0.0.0.0:8443`. |

@@ -37,10 +37,11 @@ A change, and a backup with credentials, need the account password of the admin 
 
 | Table | Settings |
 |---|---|
-| `[web]` | `auth`, `oauth2_provider`, `oauth2_client_id`, `oauth2_client_secret`, `trusted_proxy_hops` |
+| `[web]` | `auth`, `oauth2_provider`, `oauth2_client_id`, `oauth2_client_secret`, `oauth2_token_endpoint`, `oauth2_userinfo_endpoint`, `trusted_proxy_hops`, `auth_throttle_window_seconds`, `auth_throttle_max_email`, `auth_throttle_max_ip` |
 | `[email]` | `outbound_approval_floor`, `outbound_approval_default`, `answer_unknown_senders_default`, `confirm_sender_match` |
-| `[security]` | `sandbox_enabled`, `scheduled_job_max_unapproved`, `skill_proxy_enabled`, and `enabled` in `[security.credential_broker]` |
-| `[brain]` | `kind`, `fallback`, `room_selectable` |
+| `[security]` | `sandbox_enabled`, `sandbox_ro_paths`, `passthrough_env_vars`, `scheduled_job_max_unapproved`, `skill_proxy_enabled`, `allow_unsandboxed_multi_user_vaults`, `enabled` and `extra_hosts` in `[security.network]`, `enabled` and `enforce_reveal` in `[security.credential_broker]` |
+| `[brain]` | `kind`, `fallback`, `room_selectable`, and `base_url` in `[brain.native]` |
+| `[providers.<id>]` | `base_url` |
 | Others | `forge_users` in `[devbox]`, `enabled` in `[sharing.ocm]`, all of `[private_hosts]` |
 | Admins | Any change to the list |
 
@@ -65,6 +66,7 @@ A change, and a backup with credentials, need the account password of the admin 
 | `public_hostname` and `tunnel` in `[site]` | [`istota-stack public-address`](cli/istota-stack.md#the-public-address), or Public Address in the Mac app's Settings |
 | `enabled` and `port` in `[web]`; `network_subnet` in `[devbox]` | On the machine |
 | `enabled` and `api_url` in `[browser]`; `enabled` and `url` in `[talk.signaling]`; `enabled` and `provider` in `[whatsapp]` | On the machine, since they choose which containers run |
+| `skills_dir`; `gh_bin_path` and `glab_bin_path` in `[developer]`; `sidecar_command` in `[whatsapp.baileys]` | In `config.toml` on the machine, since the daemon runs what they name |
 | The key that signs web sessions | `istota-stack put-files`. A new one signs everyone out |
 | `[users.<id>]` | As text only, where it seeds a user who is not in the database. Per-user settings are on the Users page |
 | A setting that an environment variable overrides | Where the variable is set |

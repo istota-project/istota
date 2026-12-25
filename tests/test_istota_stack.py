@@ -359,6 +359,10 @@ def fx(tmp_path) -> Fixture:
     (bindir / "setpriv").write_text('#!/bin/bash\nwhile [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"\n')
     (bindir / "setpriv").chmod(0o755)
     calls = tmp_path / "docker-calls"
+    # On a machine with systemd, never its own units: every one answers active.
+    if shutil.which("systemctl"):
+        (bindir / "systemctl").write_text("#!/bin/bash\nexit 0\n")
+        (bindir / "systemctl").chmod(0o755)
     env = {
         "PATH": f"{bindir}:{os.environ['PATH']}",
         "HOME": str(home),
@@ -2311,7 +2315,7 @@ class TestRestore:
 
     def test_the_stack_files_go_back_with_this_vms_tag(self, fx):
         """The backed-up .env names the old VM's tag, whose images this VM never
-        built; every other line is the old install's."""
+        built."""
         result = self._restore(
             fx, STUB_STACK_DOWN="1",
             STUB_RESTORED_STACK_ENV="COMPOSE_PROFILES=browser\nNGINX_PUBLISH=127.0.0.1:8181:80\n"
@@ -2323,12 +2327,199 @@ class TestRestore:
         assert "COMPOSE_PROFILES=browser\n" in env
         assert "NGINX_PUBLISH=127.0.0.1:8181:80\n" in env
         assert "ISTOTA_TAG=v0\n" in env and "v-old" not in env and "v-older" not in env
-        # The pins are this VM's too: a backup's copy sits in the workspace,
-        # and a pin is what lets rollback skip the signature check.
+        # The pins are this VM's too: a pin is what lets rollback skip the
+        # signature check.
         assert "0ld0" not in env and "0ld1" not in env
-        host = (fx.stack / "host.env").read_text()
-        assert host == "STORAGE=host-folder\nINGRESS=local\nHOST_LOOPBACK_ALLOW=11434\n"
+        assert "INGRESS=local\n" in (fx.stack / "host.env").read_text()
         assert not list(fx.stack.glob(".restore.*")), "the staging directory was left behind"
+
+    # What decides whom this machine trusts, what it runs and who reaches it.
+    KEPT_HOST = {
+        "RELEASE_SIGNING_KEY": ("ssh-ed25519 AAAAmine releases", "ssh-ed25519 AAAAother releases"),
+        "HOST_LOOPBACK_BLOCK": ("1", "0"),
+        "HOST_GATEWAY_ADDR": ("192.168.5.2", "192.0.2.1"),
+        "HOST_LOOPBACK_ALLOW": ("", "11434"),
+        "SECURITY_UPDATES_ENABLED": ("1", "0"),
+        "SITE_DIR": ("", "/srv/site"),
+        "APT_MIRROR": ("", "http://mirror.example.test/debian"),
+        "ACME_SERVER": ("", "https://ca.example.test/dir"),
+        "SSL_CERT_FILE": ("", "/data/ca.pem"),
+        "STORAGE": ("host-folder", "local"),
+        "ISTOTA_DEVBOX_SUBNET": ("", "192.0.2.0/24"),
+        "CLAUDE_CODE_VERSION": ("", "0.0.1"),
+    }
+    KEPT_ENV = {
+        "ISTOTA_IMAGE": ("", "registry.example.test/other:1"),
+        "BROWSER_VNC_BIND": ("", "0.0.0.0"),
+        "BROWSER_API_BIND": ("", "0.0.0.0"),
+    }
+
+    def test_what_guards_the_machine_keeps_the_machines_value(self, fx):
+        with (fx.stack / "host.env").open("w") as fh:
+            fh.write("INGRESS=local\n")
+            fh.writelines(f"{k}={mine}\n" for k, (mine, _) in self.KEPT_HOST.items() if mine)
+        result = self._restore(
+            fx, STUB_STACK_DOWN="1",
+            STUB_RESTORED_STACK_ENV="COMPOSE_PROFILES=browser\n"
+            + "".join(f"{k}={theirs}\n" for k, (_, theirs) in self.KEPT_ENV.items()),
+            STUB_RESTORED_HOST_ENV="INGRESS=local\n"
+            + "".join(f"{k}={theirs}\n" for k, (_, theirs) in self.KEPT_HOST.items()))
+        assert result.returncode == 0, result.stdout + result.stderr
+        host = dict(line.split("=", 1) for line in (fx.stack / "host.env").read_text().splitlines())
+        env = dict(line.split("=", 1) for line in fx.env_text().splitlines() if "=" in line)
+        assert {k: host.get(k, "") for k in self.KEPT_HOST} == {k: mine for k, (mine, _) in self.KEPT_HOST.items()}
+        assert not set(self.KEPT_ENV) & {k for k, v in env.items() if v}
+        assert env["COMPOSE_PROFILES"] == "browser"
+        said = result.stdout
+        for key, (_, theirs) in self.KEPT_HOST.items():
+            assert f"{key}={theirs} (host.env)" in said, key
+        for key in ("BROWSER_VNC_BIND", "BROWSER_API_BIND"):
+            assert f"{key}=0.0.0.0 (.env)" in said
+        assert "istota-stack host-env" in said and "provision.sh" in said
+
+    def test_a_setting_that_is_already_so_is_not_reported(self, fx):
+        (fx.stack / "host.env").write_text("STORAGE=host-folder\nINGRESS=local\nHOST_LOOPBACK_BLOCK=1\n")
+        result = self._restore(
+            fx, STUB_STACK_DOWN="1",
+            STUB_RESTORED_HOST_ENV="STORAGE=host-folder\nINGRESS=local\nHOST_LOOPBACK_BLOCK=1\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "not restored" not in result.stdout
+
+    def test_a_credential_or_a_control_byte_is_not_printed(self, fx):
+        result = self._restore(
+            fx, STUB_STACK_DOWN="1",
+            STUB_RESTORED_STACK_ENV="VNC_PASSWORD=stub-value-one\nODD=\u009bstub\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "VNC_PASSWORD (.env)" in result.stdout and "stub-value-one" not in result.stdout + result.stderr
+        assert "ODD (.env)" in result.stdout and "\u009b" not in result.stdout
+
+    DIRECT_ENV = ("DOMAIN=bot.example.test\nNGINX_PUBLISH=80:80\nNGINX_PUBLISH_TLS=443:443\n"
+                  "ISTOTA_WEB_INSECURE_COOKIES=0\nCOMPOSE_PROFILES=browser,signaling\n"
+                  "NGINX_CLIENT_MAX_BODY_SIZE=1g\nWEB_PORT=8800\n")
+    DIRECT_HOST = ("INGRESS=direct\nDOMAIN=bot.example.test\nTLS_CERT_SOURCE=acme\n"
+                   "ACME_EMAIL=ops@example.test\n")
+
+    def test_a_direct_server_comes_back_as_it_was(self, fx):
+        """A new server's host.env names a release key and the mount, no ingress."""
+        (fx.stack / "host.env").write_text("STORAGE=nextcloud\nRCLONE_REMOTE=nextcloud\n")
+        result = self._restore(fx, STUB_STACK_DOWN="1", STUB_RESTORED_STACK_ENV=self.DIRECT_ENV,
+                               STUB_RESTORED_HOST_ENV="STORAGE=nextcloud\nRCLONE_REMOTE=nextcloud\n" + self.DIRECT_HOST)
+        assert result.returncode == 0, result.stdout + result.stderr
+        for line in self.DIRECT_ENV.splitlines():
+            assert f"{line}\n" in fx.env_text(), line
+        host = (fx.stack / "host.env").read_text()
+        assert host == "STORAGE=nextcloud\nRCLONE_REMOTE=nextcloud\n" + self.DIRECT_HOST
+        assert "not restored" not in result.stdout
+        assert "served on every address" in result.stdout
+
+    PROXIED_ENV = ("NGINX_PUBLISH=127.0.0.1::80\nNGINX_PUBLISH_TLS=10.0.0.5:8443:443\n"
+                   "ISTOTA_WEB_INSECURE_COOKIES=0\n")
+    PROXIED_HOST = ("INGRESS=proxied\nDOMAIN=bot.example.test\nTLS_CERT_SOURCE=self-signed\n"
+                    "LISTEN_ADDR=10.0.0.5\nLISTEN_PORT=8443\nUPSTREAM_PROXY=10.0.0.9\n")
+
+    def test_a_proxied_way_in_waits_for_this_machines_addresses(self, fx):
+        """The address it listens on and the proxies it accepts are never the
+        backup's, and proxied ingress cannot start without them."""
+        (fx.stack / "host.env").write_text("STORAGE=nextcloud\n")
+        result = self._restore(fx, STUB_STACK_DOWN="1", STUB_RESTORED_STACK_ENV=self.PROXIED_ENV,
+                               STUB_RESTORED_HOST_ENV=self.PROXIED_HOST)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (fx.stack / "host.env").read_text() == "STORAGE=nextcloud\n"
+        assert "NGINX_PUBLISH" not in fx.env_text()
+        for line in self.PROXIED_HOST.splitlines():
+            assert f"{line} (host.env)" in result.stdout, line
+        assert "NGINX_PUBLISH_TLS=10.0.0.5:8443:443 (.env)" in result.stdout
+
+    def test_with_them_set_the_rest_of_a_proxied_way_in_comes_back(self, fx):
+        (fx.stack / "host.env").write_text("LISTEN_ADDR=10.0.0.7\nUPSTREAM_PROXY=10.0.0.9\n")
+        result = self._restore(fx, STUB_STACK_DOWN="1", STUB_RESTORED_STACK_ENV=self.PROXIED_ENV,
+                               STUB_RESTORED_HOST_ENV=self.PROXIED_HOST)
+        assert result.returncode == 0, result.stdout + result.stderr
+        host = (fx.stack / "host.env").read_text()
+        assert "INGRESS=proxied\n" in host and "LISTEN_PORT=8443\n" in host
+        assert "LISTEN_ADDR=10.0.0.7\n" in host and "10.0.0.5" not in host
+        assert "NGINX_PUBLISH=127.0.0.1::80\n" in fx.env_text()
+        assert "NGINX_PUBLISH_TLS=10.0.0.7:8443:443\n" in fx.env_text()
+
+    @pytest.mark.parametrize("own", ["LISTEN_ADDR=10.0.0.7", "UPSTREAM_PROXY=10.0.0.9"])
+    def test_a_machine_behind_a_proxy_is_not_opened(self, fx, own):
+        (fx.stack / "host.env").write_text(f"{own}\n")
+        result = self._restore(fx, STUB_STACK_DOWN="1", STUB_RESTORED_STACK_ENV=self.DIRECT_ENV,
+                               STUB_RESTORED_HOST_ENV=self.DIRECT_HOST)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (fx.stack / "host.env").read_text() == f"{own}\n"
+        assert "NGINX_PUBLISH" not in fx.env_text()
+        assert "INGRESS=direct (host.env)" in result.stdout
+
+    def test_an_emptied_layer_list_is_reported(self, fx):
+        """Absent means every layer, so an empty one is a choice to repeat."""
+        result = self._restore(fx, STUB_STACK_DOWN="1",
+                               STUB_RESTORED_HOST_ENV="INGRESS=local\nISTOTA_LOCAL_LAYERS=\nSITE_DIR=\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "ISTOTA_LOCAL_LAYERS= (host.env)" in result.stdout
+        assert "SITE_DIR" not in result.stdout
+
+    def test_an_ingress_this_machine_has_is_not_changed(self, fx):
+        (fx.stack / "host.env").write_text("STORAGE=host-folder\nINGRESS=local\n")
+        result = self._restore(fx, STUB_STACK_DOWN="1", STUB_RESTORED_STACK_ENV=self.DIRECT_ENV,
+                               STUB_RESTORED_HOST_ENV=self.DIRECT_HOST)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (fx.stack / "host.env").read_text() == "STORAGE=host-folder\nINGRESS=local\n"
+        assert "NGINX_PUBLISH" not in fx.env_text()
+        assert "INGRESS=direct (host.env)" in result.stdout
+
+    @pytest.mark.parametrize("line", [
+        "NGINX_PUBLISH=0.0.0.0:8080:80", "NGINX_PUBLISH=8080:80", "NGINX_PUBLISH=127.0.0.1:99999:80",
+        "NGINX_PUBLISH_TLS=443:443", "ISTOTA_WEB_INSECURE_COOKIES=yes", "WEB_PORT=0", "WEB_PORT=${X}",
+        "COMPOSE_PROFILES=browser,other", "DOMAIN=a b", "NGINX_CLIENT_MAX_BODY_SIZE=0",
+    ])
+    def test_a_value_of_another_shape_is_not_taken(self, fx, line):
+        before = fx.env_text()
+        result = self._restore(fx, STUB_STACK_DOWN="1", STUB_RESTORED_STACK_ENV=f"{line}\n",
+                               STUB_RESTORED_HOST_ENV="INGRESS=local\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert fx.env_text() == before
+        assert f"{line} (.env)" in result.stdout
+
+    def test_the_profiles_are_setups(self):
+        from istota.setup_wizard import CONTAINER_PROFILES
+
+        rule = re.search(r"^PROFILES = (\{.*\})$", SCRIPT.read_text(), re.M)
+        import ast
+
+        assert ast.literal_eval(rule.group(1)) == set(CONTAINER_PROFILES)
+
+    def test_what_setup_writes_for_each_ingress_is_taken(self, fx):
+        """Held to the wizard, so a changed publish form is not lost on restore."""
+        from istota.setup_wizard import ContainerAnswers, render_host_env, render_stack_env
+
+        for ingress, tls in (("local", ""), ("direct", "acme"), ("direct", "files"),
+                             ("proxied", ""), ("proxied", "self-signed"), ("proxied", "files")):
+            local = ingress == "local"
+            answers = ContainerAnswers(
+                user_id="alice", hostname="localhost:8181" if local else "bot.example.test",
+                ingress=ingress, tls_cert_source=tls, session_secret="s" * 64, profiles=("browser",),
+                **({"upstream_proxy": "10.0.0.9", "listen_addr": "10.0.0.5", "listen_port": 8443}
+                   if ingress == "proxied" else {}))
+            own = "LISTEN_ADDR=10.0.0.5\nUPSTREAM_PROXY=10.0.0.9\n" if ingress == "proxied" else ""
+            (fx.stack / "host.env").write_text(f"STORAGE=local\n{own}")
+            (fx.stack / ".env").write_text("ISTOTA_TAG=v0\n")
+            result = self._restore(fx, STUB_STACK_DOWN="1", STUB_RESTORED_STACK_ENV=render_stack_env(answers),
+                                   STUB_RESTORED_HOST_ENV=render_host_env(answers))
+            assert result.returncode == 0, result.stdout + result.stderr
+            assert "not restored" not in result.stdout, (ingress, tls, result.stdout)
+            assert "NGINX_PUBLISH_TLS=" in fx.env_text()
+
+    def test_the_backups_own_files_are_kept_for_reading(self, fx):
+        """The next start copies this machine's files over the day's copies."""
+        result = self._restore(fx, STUB_STACK_DOWN="1",
+                               STUB_RESTORED_HOST_ENV="INGRESS=local\nHOST_LOOPBACK_ALLOW=11434\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        (kept,) = (fx.stack / "backups").glob("restore-*")
+        assert str(kept) in result.stdout
+        assert (kept / "host.env").read_text() == "INGRESS=local\nHOST_LOOPBACK_ALLOW=11434\n"
+        assert kept.stat().st_mode & 0o777 == 0o700
+        assert (kept / "host.env").stat().st_mode & 0o777 == 0o600
 
     def test_the_mac_apps_vm_stays_the_mac_apps(self, fx):
         """ISTOTA_DESKTOP_APP says this VM's images came from a release archive,
@@ -2337,10 +2528,9 @@ class TestRestore:
         (fx.stack / "host.env").write_text("STORAGE=host-folder\nINGRESS=local\nISTOTA_DESKTOP_APP=1\n")
         result = self._restore(
             fx, STUB_STACK_DOWN="1",
-            STUB_RESTORED_HOST_ENV="STORAGE=host-folder\nINGRESS=local\nHOST_LOOPBACK_ALLOW=11434\n")
+            STUB_RESTORED_HOST_ENV="STORAGE=host-folder\nINGRESS=local\nISTOTA_DESKTOP_APP=\n")
         assert result.returncode == 0, result.stdout + result.stderr
-        host = (fx.stack / "host.env").read_text()
-        assert host == "STORAGE=host-folder\nINGRESS=local\nHOST_LOOPBACK_ALLOW=11434\nISTOTA_DESKTOP_APP=1\n"
+        assert (fx.stack / "host.env").read_text() == "STORAGE=host-folder\nINGRESS=local\nISTOTA_DESKTOP_APP=1\n"
 
     def test_without_stack_files_the_vms_own_stay(self, fx):
         env_before = fx.env_text()
@@ -2650,14 +2840,14 @@ class TestTheEgressHold:
         assert "systemctl start istota-stack.service" not in held.docker_calls()
 
     def test_restore_hold_survives_the_backups_host_env(self, held):
-        """The backup's host.env replaces the live one; the hold is not in it."""
+        """The hold is not in host.env, so no backup's copy lifts it."""
         result = subprocess.run(
             ["bash", str(SCRIPT), "restore", "--hold", "--date", "2026-10-10"],
             capture_output=True, text=True, input=TestRestore.KEY + "\n",
             env={**held.env, "STUB_STACK_DOWN": "1",
                  "STUB_RESTORED_HOST_ENV": "STORAGE=host-folder\nINGRESS=local\n"}, timeout=60)
         assert result.returncode == 0, result.stdout + result.stderr
-        assert (held.stack / "host.env").read_text() == "STORAGE=host-folder\nINGRESS=local\n"
+        assert "INGRESS=local\n" in (held.stack / "host.env").read_text()
         assert self._state(held).read_text() == "1\n"
         assert "hook forward" in self._table(held).read_text()
         run = next(call for call in held.docker_calls() if "restore-workspace" in call)
@@ -3332,6 +3522,127 @@ def _source(fx: Fixture, script: str, **extra_env: str) -> subprocess.CompletedP
         ["bash", "-c", f'source "{SCRIPT}"; {script}'], capture_output=True, text=True,
         env={**fx.env, **extra_env}, timeout=60,
     )
+
+
+def _unit_changes(fx: Fixture) -> list[str]:
+    """The `systemctl` calls that do something; `compose` asks `is-active` each time."""
+    return [
+        call for call in fx.docker_calls()
+        if call.startswith("systemctl ") and not call.startswith("systemctl is-active ")
+    ]
+
+
+#: The egress unit as systemd has it: active while the state file exists, and a
+#: start makes it so unless STUB_EGRESS_BROKEN.
+EGRESS_SYSTEMCTL_STUB = r"""#!/bin/bash
+printf 'systemctl %s\n' "$*" >> "$STUB_CALLS"
+case "$*" in
+  "is-active --quiet istota-devbox-egress.service") [ -e "$STUB_EGRESS_STATE" ] ;;
+  "start istota-devbox-egress.service")
+    [ -z "${STUB_EGRESS_BROKEN:-}" ] || exit 1
+    touch "$STUB_EGRESS_STATE" ;;
+esac
+"""
+
+SERVICES = "daemon\\nweb\\nnginx\\nbrowser\\n"
+
+
+@pytest.fixture
+def ruled(fx) -> Fixture:
+    """A VM whose egress unit did not come up at boot, with the browser on."""
+    systemctl = fx.root / "bin" / "systemctl"
+    systemctl.write_text(EGRESS_SYSTEMCTL_STUB)
+    systemctl.chmod(0o755)
+    fx.env.update({"STUB_EGRESS_STATE": str(fx.root / "egress-active"), "STUB_SERVICES": SERVICES})
+    return fx
+
+
+class TestTheEgressRules:
+    """What the egress unit's rules hold is started only while that unit is active."""
+
+    @staticmethod
+    def _up(fx: Fixture) -> str:
+        return next(call for call in fx.docker_calls() if " up -d " in f"{call} ")
+
+    @staticmethod
+    def _told(fx: Fixture) -> str:
+        script = 'docker() { echo "rules=${ISTOTA_EGRESS_RULES-unset}"; }; compose ps'
+        return _source(fx, script).stdout.strip()
+
+    def test_an_active_unit_starts_everything(self, ruled):
+        Path(ruled.env["STUB_EGRESS_STATE"]).touch()
+        result = ruled.run("up")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._up(ruled).endswith("up -d --remove-orphans")
+        assert "systemctl start istota-devbox-egress.service" not in ruled.docker_calls()
+        assert self._told(ruled) == "rules=1"
+
+    def test_up_starts_the_unit_first(self, ruled):
+        result = ruled.run("up")
+        assert result.returncode == 0, result.stdout + result.stderr
+        calls = ruled.docker_calls()
+        rules = calls.index("systemctl start istota-devbox-egress.service")
+        # The grants unit writes the same chain, so it is asked for after.
+        assert rules < calls.index("systemctl start --no-block istota-browser-grants.service")
+        assert rules < calls.index(self._up(ruled))
+        assert self._up(ruled).endswith("up -d --remove-orphans")
+
+    @pytest.mark.parametrize("ingress,started,withheld", [
+        ("local", ["daemon", "web", "nginx"], "browser"),
+        ("direct", ["daemon", "web", "nginx"], "browser"),
+        ("proxied", ["daemon", "web"], "nginx browser"),
+        ('"proxied"', ["daemon", "web"], "nginx browser"),
+    ])
+    def test_a_unit_that_does_not_start_withholds_what_it_holds(self, ruled, ingress, started, withheld):
+        (ruled.stack / "host.env").write_text(f"INGRESS={ingress}\n")
+        result = ruled.run("up", STUB_EGRESS_BROKEN="1")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._up(ruled).split("--remove-orphans", 1)[1].split() == started
+        assert f"not started: {withheld}" in result.stdout
+        assert "systemctl status istota-devbox-egress" in result.stdout
+        assert self._told(ruled) == "rules=0"
+
+    def test_a_withheld_container_that_runs_is_removed_before_the_up(self, ruled):
+        """Docker's restart policy brings it back at boot, ahead of any unit."""
+        result = ruled.run("up", STUB_EGRESS_BROKEN="1",
+                           STUB_PROJECT_CONTAINERS="b1 browser\\nd1 daemon\\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        calls = ruled.docker_calls()
+        assert calls.index("rm -f b1") < calls.index(self._up(ruled))
+        assert "rm -f d1" not in calls
+
+    def test_a_withheld_container_that_cannot_be_removed_stops_the_up(self, ruled):
+        script = ('docker() { [ "$1" != rm ] || return 1; command docker "$@"; }; '
+                  'set -e; stack_up')
+        result = _source(ruled, script, STUB_EGRESS_BROKEN="1",
+                         STUB_PROJECT_CONTAINERS="b1 browser\\n")
+        assert result.returncode != 0
+        assert not any(" up -d " in f"{call} " for call in ruled.docker_calls())
+
+    def test_a_service_list_that_fails_starts_nothing(self, ruled):
+        """`stack_up || ...` runs with set -e off, so the failure has to be seen."""
+        script = ('compose() { echo "compose $*" >> "$STUB_CALLS"; [ "$1" != config ]; }; '
+                  'stack_up || echo "rc=$?"')
+        result = _source(ruled, script, STUB_EGRESS_BROKEN="1")
+        assert "rc=1" in result.stdout, result.stdout + result.stderr
+        assert not any(c.startswith("compose up") for c in ruled.docker_calls())
+
+    def test_the_release_of_a_vpn_that_fails_withholds_too(self, ruled):
+        """The second `up`, without the VPN, starts the same services as the first."""
+        script = ('vpn_can_start() { return 0; }; compose() { echo "compose $*" >> "$STUB_CALLS"; '
+                  'case "$*" in "config --services") printf "daemon\\nweb\\nbrowser\\n"; '
+                  '[ "$WITH_VPN" != 1 ] || echo vpn ;; up*) [ "$WITH_VPN" != 1 ] ;; esac; }; stack_up')
+        result = _source(ruled, script, STUB_EGRESS_BROKEN="1")
+        assert result.returncode == 0, result.stdout + result.stderr
+        ups = [c for c in ruled.docker_calls() if c.startswith("compose up")]
+        assert ups == ["compose up -d --remove-orphans daemon web vpn", "compose up -d --remove-orphans daemon web"]
+
+    @pytest.mark.skipif(shutil.which("systemctl") is not None, reason="needs a machine without systemd")
+    def test_without_systemd_there_is_no_unit_to_ask(self, fx):
+        result = fx.run("up", STUB_SERVICES=SERVICES)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._up(fx).endswith("up -d --remove-orphans")
+        assert self._told(fx) == "rules="
 
 
 class TestTheBrowsersFixedAddress:
@@ -8599,7 +8910,7 @@ class TestSetupWebUnfinished:
         assert (web.stack / "host.env").read_text() == host_before
         assert not (web.stack / ".setup").exists()
         assert list(web.stack.glob(".setup.*")) == []
-        assert not any(call.startswith("systemctl") for call in web.docker_calls())
+        assert _unit_changes(web) == []
         assert "setup did not finish; nothing was installed on the host" in result.stdout
         assert f"{web.stack}/config/config.toml" in result.stdout
         assert "ISTOTA_SETUP_PUBLISH" in result.stdout
@@ -8614,6 +8925,7 @@ class TestSetupWebUnfinished:
         result = web.run("setup", "--web", STUB_SETUP_RC="3")
         assert result.returncode == 3
         assert "timed out" in result.stdout
+        assert "Run `istota-stack setup --web` again" in result.stdout
         assert not (web.stack / ".setup").exists()
 
     def test_a_lockout_says_to_run_again_and_keeps_its_code(self, web):
@@ -8651,7 +8963,7 @@ class TestSetupWebFinished:
             f'ln -s "{elsewhere}" "$(ls -d "{web.stack}"/.setup.*)/setup-done"'))
         assert result.returncode == 1, result.stdout + result.stderr
         assert "rc=0" in Path(f"{web.calls}.during").read_text()
-        assert not any(call.startswith("systemctl") for call in web.docker_calls())
+        assert _unit_changes(web) == []
 
     def test_an_image_the_new_profile_needs_is_built_alone(self, web):
         result = web.run("setup", "--web", **_finished(
@@ -8719,7 +9031,7 @@ class TestSetupWebFinished:
             STUB_SERVICES="daemon\\nbrowser\\n", STUB_MISSING_IMAGES="istota-browser:v0", STUB_BUILD_RC="1"))
         assert result.returncode == 1
         assert "config is in place" in result.stderr
-        assert not any(call.startswith("systemctl") for call in web.docker_calls())
+        assert _unit_changes(web) == []
         assert not (web.stack / ".setup").exists()
 
     @pytest.fixture
@@ -8751,7 +9063,7 @@ class TestSetupWebFinished:
         result = fx.run("setup", "--web", **_finished(STUB_PROVISION_RC="1"))
         assert result.returncode == 1
         assert "provision.sh failed" in result.stderr
-        assert not any(call.startswith("systemctl") for call in fx.docker_calls())
+        assert _unit_changes(fx) == []
 
 
 #: Runs `istota-stack up` as the unit's ExecStart would, with no wait: an `up`

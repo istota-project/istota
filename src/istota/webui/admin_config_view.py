@@ -441,7 +441,7 @@ def _editor_keys(
         "env_override": env_override,
         "editor": "readonly" if reason else schema.editor_kind(path, declared, value),
         "read_only_reason": reason,
-        "risky": path in schema.RISKY_KEYS,
+        "risky": schema.may_be_risky(path),
     })
     if path in schema.TABLE_PATHS and path not in schema.READ_ONLY:
         entry["toml"] = _snippet(ctx["read_redacted"], path)
@@ -897,7 +897,7 @@ def _secret_files(config: "Config", ctx: dict, sections: list[dict]) -> list[dic
             "source": source,
             "read_only_reason": reason,
             "movable": movable,
-            "risky": path in schema.RISKY_KEYS if path else False,
+            "risky": schema.may_be_risky(path) if path else False,
         })
     return entries
 

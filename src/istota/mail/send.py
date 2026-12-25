@@ -67,7 +67,8 @@ class OutboundMail:
     reply_to: str | None = None
     in_reply_to: str | None = None
     references: str | None = None
-    message_id: str | None = None      # group briefings fix theirs
+    message_id: str | None = None      # group briefings and auth mail fix theirs
+    headers: tuple[tuple[str, str], ...] = ()  # extra headers, set as given
     calendar: tuple[str, bytes] | None = None
     gmail_thread_id: str | None = None  # gmail_api only: the thread to send on
 

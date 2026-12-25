@@ -12,6 +12,7 @@ into the staging directory as ``setup-code``; the browser posts it once to
 code, a spent one and a locked-out unlock all get the same 403. The draft is
 held in memory only: it carries credentials, so nothing reaches disk before
 Finish, and an hour with no request ends the session and the process (exit 3).
+Before the unlock that hour runs from the start, whatever requests arrive.
 
 With ``--force`` it is a re-run over a configured stack: the draft starts as
 what the stack's files say (``setup_wizard.prior_answers``), every answer no
@@ -200,6 +201,7 @@ class SetupState:
     stored_credentials: set[str] = field(default_factory=set)
     code_spent: bool = False
     session_id: str | None = None
+    #: The start, then the unlock, then each request with the session.
     last_activity: float = 0.0
     draft: dict = field(default_factory=dict)
     failures_total: int = 0
@@ -229,14 +231,17 @@ def request_exit(state: SetupState, code: int) -> None:
 
 def expire_if_idle(state: SetupState) -> bool:
     """End the session and the server after an idle hour. True if it did."""
-    if state.session_id is None:
+    if state.exit_code is not None:
         return False
     if state.clock() - state.last_activity <= IDLE_SECONDS:
         return False
     state.session_id = None
     # The draft holds credentials; it goes with the session.
     state.draft.clear()
-    logger.info("setup timed out after %d idle minutes", IDLE_SECONDS // 60)
+    logger.info(
+        "setup timed out after %d idle minutes. To start again, run `sudo istota-stack setup --web%s`.",
+        IDLE_SECONDS // 60, " --force" if state.rerun else "",
+    )
     request_exit(state, EXIT_TIMED_OUT)
     return True
 
@@ -802,6 +807,7 @@ def create_setup_app(
         forwarded_port=setup_wizard.forwarded_port(Path(vm_dir)), check_seconds=check_seconds,
         desktop_app=setup_wizard.desktop_app(Path(vm_dir)),
         rerun=rerun, prior=prior, existing_user=prior.user_id if prior is not None else "",
+        last_activity=clock(),
     )
     if prior is not None:
         state.draft = setup_wizard.payload_from_answers(prior)
@@ -911,15 +917,25 @@ def create_setup_app(
         state.failures_by_client[client] = recent
         if len(recent) >= UNLOCK_FAILURES_PER_WINDOW:
             return _error(429, "throttled", "Too many tries. Wait a minute and try again.")
-        body = await _read_json(request)
-        submitted = body.get("code") if isinstance(body, dict) else None
-        if not isinstance(submitted, str) or not submitted.strip():
-            return _error(400, "bad_body", "Enter your setup code.")
-        if state.code_spent or state.failures_total >= UNLOCK_FAILURES_TOTAL:
-            return _error(403, "forbidden", _CODE_REFUSED)
-        if not hmac.compare_digest(normalize_code(submitted).encode(), state.code.encode()):
+        # Counted before the body is awaited, so requests sent together share the
+        # limit; given back below unless the code was wrong.
+        recent.append(now)
+        wrong = False
+        try:
+            body = await _read_json(request)
+            submitted = body.get("code") if isinstance(body, dict) else None
+            if not isinstance(submitted, str) or not submitted.strip():
+                return _error(400, "bad_body", "Enter your setup code.")
+            if state.code_spent or state.failures_total >= UNLOCK_FAILURES_TOTAL:
+                return _error(403, "forbidden", _CODE_REFUSED)
+            wrong = not hmac.compare_digest(normalize_code(submitted).encode(), state.code.encode())
+        finally:
+            # The client's current list: another request may have replaced `recent`.
+            tries = state.failures_by_client[client]
+            if not wrong and now in tries:
+                tries.remove(now)
+        if wrong:
             state.failures_total += 1
-            recent.append(now)
             logger.info("setup: a wrong setup code (%d so far)", state.failures_total)
             if state.failures_total >= UNLOCK_FAILURES_TOTAL and state.session_id is None:
                 # Stop rather than refuse forever: a server nobody can unlock

@@ -16,7 +16,7 @@ from starlette.background import BackgroundTask
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
-from istota import db
+from istota import db, storage
 from istota.webui import nextcloud_files, share_files
 from istota.credentials.google_scopes import levels_from_scopes
 from istota.credentials.google_tokens import access_token_for, usable_scopes
@@ -335,6 +335,12 @@ async def api_workspace_upload(
         if parser.over_cap:
             return JSONResponse({"error": f"file exceeds {config.web.workspace.max_upload_mb} MB"}, status_code=413)
         return JSONResponse({"error": "Invalid upload."}, status_code=422)
+    except OSError as exc:
+        # The body is spooled to the temp dir, which has a size on the stack.
+        if exc.errno != errno.ENOSPC:
+            raise
+        return JSONResponse(
+            {"error": "There is no room for this upload right now. Try again in a moment."}, status_code=503)
     try:
         file = form.get("file")
         place, path = form.get("place"), form.get("path", "")
@@ -396,6 +402,23 @@ def _no_workspace(config):
     if not config.has_workspace:
         return JSONResponse({"error": "No workspace is configured."}, status_code=503)
     return None
+
+
+async def _text_file_body(request: Request, max_bytes: int):
+    """The decoded JSON body, None when it is not JSON, or the refusal to answer.
+
+    Bounded at a file of `max_bytes`, escaped at worst six bytes a character,
+    plus the other fields. The file's own cap is checked on the decoded text.
+    """
+    try:
+        return json.loads(await read_bounded_body(request, max_bytes * 6 + 64 * 1024)), None
+    except BodyError as exc:
+        payload = {"error": exc.message}
+        if exc.status == 413:
+            payload = {"error": "This file is too large.", "code": "too_large", "max_bytes": max_bytes}
+        return None, JSONResponse(payload, status_code=exc.status)
+    except (ValueError, RecursionError):
+        return None, None
 
 
 _CONFIG_FILE_NOT_FOUND = {"error": "File not found."}
@@ -511,10 +534,9 @@ async def api_workspace_config_file_save(
     refusal = _no_workspace(config)
     if refusal is not None:
         return refusal
-    try:
-        body = await request.json()
-    except ValueError:
-        body = None
+    body, refusal = await _text_file_body(request, storage.USER_CONFIG_READ_CAP_BYTES)
+    if refusal is not None:
+        return refusal
     # The revision is required: a client that may omit it can silently
     # overwrite, which is the failure the revision exists to stop.
     if (not isinstance(body, dict) or not isinstance(body.get("content"), str)
@@ -706,10 +728,9 @@ async def api_workspace_text_file_save(
     config = getattr(request.app.state, "istota_config", None)
     if config is None:
         return JSONResponse({"error": "config unavailable"}, status_code=503)
-    try:
-        body = await request.json()
-    except ValueError:
-        body = None
+    body, refusal = await _text_file_body(request, editable.MAX_BYTES)
+    if refusal is not None:
+        return refusal
     keys = ("place", "path", "name", "content", "revision")
     if not isinstance(body, dict) or any(not isinstance(body.get(key), str) for key in keys):
         return JSONResponse({"error": "place, path, name, content and revision are required"}, status_code=400)
@@ -754,6 +775,7 @@ async def api_workspace_delete(
         protected.check_delete(selected, parts, name)
         anchor, walk = place_anchor(selected)
         delete_entry(anchor, [*walk, *parts], name)
+        recent.forget_file(config, user["username"], anchor.joinpath(*walk, *parts, name))
         return {"status": "ok",
                 **_record(config, selected, user["username"], "file_deleted", "/".join([*parts, name]))}
 

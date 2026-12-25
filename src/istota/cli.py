@@ -4353,8 +4353,8 @@ def cmd_devbox_compose_file(args) -> int:
     Stdout, not a path: the config directory is read-only to the daemon, so
     `istota-stack` writes the output on the host. Each user's repos directory is
     created first (as the daemon's uid, through the exec path), because the
-    devbox mounts it as a bind or a `subpath` of the state, and Docker refuses
-    either when it does not exist.
+    devbox mounts it as a `subpath` of the state, which Docker refuses when it
+    does not exist.
     """
     from istota.devbox import compose_file
 
@@ -6593,7 +6593,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     compose_file_parser.add_argument(
         "--state-dir", metavar="PATH",
-        help="The host directory bound at /data; the repos mounts become binds below it",
+        help="The host directory bound at /data; the repos are mounted from a volume over it",
     )
 
     # memory (with subparsers)

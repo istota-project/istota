@@ -434,7 +434,8 @@
     "what-a-correspondents-turn-reaches",
     "sending",
     "threads-and-notes",
-    "connected-accounts-and-watching"
+    "connected-accounts-and-watching",
+    "istotas-own-auth-mail"
   ],
   "/development/internals/executor/": [
     "prompt-assembly",
@@ -2711,7 +2712,8 @@
     "watching-an-account",
     "limits",
     "what-doctor-checks",
-    "used-by"
+    "used-by",
+    "mail-the-bot-does-not-read"
   ],
   "/reference/messaging/sms/": [
     "who-can-text-the-bot",
@@ -3103,7 +3105,8 @@
     "the-browser-container",
     "credential-files",
     "logs",
-    "used-by"
+    "used-by",
+    "connection-limits"
   ],
   "/reference/tasks-and-automation/": [],
   "/reference/tasks/": [

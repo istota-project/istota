@@ -7,6 +7,7 @@ moves, so the throttle and the idle expiry are driven without waiting.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -138,6 +139,58 @@ class TestUnlock:
         clock.now += 61
         assert _unlock(client).status_code == 200
 
+    @staticmethod
+    def _parallel_unlocks(app, bodies):
+        """Every request's headers arrive before any body does."""
+        from httpx import ASGITransport, AsyncClient
+
+        async def main():
+            release = asyncio.Event()
+
+            async def late(body):
+                await release.wait()
+                yield body
+
+            # TestClient's own peer address, so its later unlocks are the same client's.
+            transport = ASGITransport(app=app, client=("testclient", 50000))
+            async with AsyncClient(transport=transport, base_url="https://testserver") as client:
+                sent = [
+                    asyncio.create_task(client.post(
+                        "/istota/api/setup/unlock", content=late(body),
+                        headers={**ORIGIN, "content-length": str(len(body))},
+                    ))
+                    for body in bodies
+                ]
+                for _ in range(200):
+                    await asyncio.sleep(0)
+                release.set()
+                return [resp.status_code for resp in await asyncio.gather(*sent)]
+
+        # Not asyncio.run, which leaves later async tests without a loop.
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(main())
+        finally:
+            loop.close()
+
+    def test_tries_sent_together_meet_the_same_limit(self, dirs, clock):
+        app, client = _make(dirs, clock)
+        statuses = self._parallel_unlocks(app, [b'{"code": "nope"}'] * 50)
+        assert (statuses.count(403), statuses.count(429)) == (5, 45)
+        assert app.state.setup.failures_total == 5
+        assert app.state.setup.exit_code is None
+        assert _unlock(client).status_code == 429
+        clock.now += 61
+        assert _unlock(client).status_code == 200
+
+    def test_a_body_with_no_code_in_it_uses_no_try(self, dirs, clock):
+        app, client = _make(dirs, clock)
+        for body in [b"not json", b"[]", b'{"code": ""}', b'{"code": 7}'] * 3:
+            resp = client.post("/istota/api/setup/unlock", content=body, headers=ORIGIN)
+            assert resp.status_code == 400
+        assert app.state.setup.failures_total == 0
+        assert _unlock(client).status_code == 200
+
     def test_after_fifty_failures_even_the_right_code_is_refused(self, server, clock):
         _app, client = server
         for i in range(setup_app.UNLOCK_FAILURES_TOTAL):
@@ -263,10 +316,29 @@ class TestTheSession:
         setup_app.expire_if_idle(app.state.setup)
         assert exits == [setup_app.EXIT_TIMED_OUT]
 
-    def test_no_session_means_no_idle_expiry(self, dirs, clock):
-        app, _client = _make(dirs, clock)
-        clock.now += 10 * setup_app.IDLE_SECONDS
+    def test_a_server_nobody_unlocks_ends_an_hour_after_it_started(self, dirs, clock, caplog):
+        app, client = _make(dirs, clock)
+        exits = []
+        app.state.setup.on_exit = exits.append
+        clock.now += setup_app.IDLE_SECONDS
         setup_app.expire_if_idle(app.state.setup)
+        assert exits == [], "the whole hour is the operator's"
+        # A request without the session does not keep the server open.
+        assert client.get("/istota/api/setup/state").status_code == 200
+        with caplog.at_level(logging.INFO):
+            clock.now += 1
+            setup_app.expire_if_idle(app.state.setup)
+            setup_app.expire_if_idle(app.state.setup)
+        assert exits == [setup_app.EXIT_TIMED_OUT]
+        told = [r.getMessage() for r in caplog.records if "timed out" in r.getMessage()]
+        assert len(told) == 1 and "istota-stack setup --web" in told[0]
+
+    def test_an_unlock_late_in_the_first_hour_starts_a_fresh_one(self, dirs, clock):
+        app, client = _make(dirs, clock)
+        clock.now += setup_app.IDLE_SECONDS - 1
+        assert _unlock(client).status_code == 200
+        clock.now += setup_app.IDLE_SECONDS - 1
+        assert client.get("/istota/api/setup/draft").status_code == 200
         assert app.state.setup.exit_code is None
 
     def test_state_reports_the_phase_and_the_host(self, server):

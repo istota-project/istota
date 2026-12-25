@@ -20,10 +20,11 @@ Find out what you still have, and follow one section:
 
 A `.kdbx` configuration backup helps in every case, because it has the credentials. [What each backup gets back](../../reference/backups.md#what-each-backup-gets-back) says what to expect.
 
-Three rules:
+Four rules:
 
 - **The old install must not run at the same time.** If its machine might start again, keep it off the network. Both would answer the same messages.
 - **Work on copies.** Keep the backups unchanged, so that you can start again on another clean machine if an attempt fails.
+- **A restore brings back what the backup holds.** If the old install was broken into, its backups may hold what the intruder changed: admins, scheduled jobs, stored credentials. Take a day from before that, and change the credentials.
 - **Use the release the old install ran**, or a newer one. An older release refuses a newer database. If you do not know the release, use the newest.
 
 Read each command's output before you go on.
@@ -122,7 +123,13 @@ Start with a clean Debian 13 machine. Do not go through setup on it: setup makes
 
    The mount can take ten minutes to show a change made in Nextcloud. If you correct something there, run `sudo systemctl restart mount-nextcloud` before you look again.
 
-6. Put the master key in a file only root can read, and restore:
+6. If the server was behind a reverse proxy, set this machine's private address and the proxy's own. A restore does not take them from a backup:
+
+   ```bash
+   sudo istota-stack host-env INGRESS=proxied LISTEN_ADDR=10.0.0.5 UPSTREAM_PROXY=10.0.0.9
+   ```
+
+7. Put the master key in a file only root can read, and restore:
 
    ```bash
    sudo -i
@@ -133,12 +140,14 @@ Start with a clean Debian 13 machine. Do not go through setup on it: setup makes
 
    Add `--date 2026-10-01` for the backup of one day. `--hold` keeps the restored stack off the network until you lift it.
 
-7. Read the result before you go on:
+8. Read the result before you go on:
 
-   - **`framework: restored` and no other failure.** The settings and every database are back. Check the next two points too.
+   - **`framework: restored` and no other failure.** The settings and every database are back. Check the next points too.
+   - **`admins:` and a list.** These accounts are admins of the restored install. If one should not be, do not start the stack. Restore an earlier day on a clean machine.
+   - **`not restored` and a list.** These settings of the old machine differ from this one's, and [a restore does not take them](../../reference/backups.md#the-settings-a-restore-takes). Check each value and set the ones you want: `istota-stack host-env 'KEY=VALUE'` for one of `host.env`, and a line in `/srv/app/istota/.env` for one of `.env`. Then run `/srv/app/istota/src/host/provision.sh`. If `INGRESS=proxied` is in the list, set the way in as in step 5 of [On a server, by hand](#on-a-server-by-hand).
    - **`no stack.env or host.env copy in the backups`.** This can happen with backups from an older release. The databases are back, but the hostname, the way in and the certificate settings are not. Set them as in step 5 of [On a server, by hand](#on-a-server-by-hand), and run `sudo /srv/app/istota/src/host/provision.sh`, before you start the stack.
    - **`framework: skipped` with a date.** That day's snapshot of the main database is damaged, and the restore used an older one. The `framework: restored` line has its date. The modules may be from a newer day. To bring one to the same day, use the command for one module below, with `--date`.
-   - **`REFUSE` and a reason.** Nothing was restored. Correct the reason and run it again. `does not decrypt` means a wrong key or a damaged file. If it names a snapshot for the `--date` you gave, try another day.
+   - **`REFUSE` and a reason.** Nothing was restored. Correct the reason and run it again. `does not decrypt` means a wrong key or a damaged file. If it names a snapshot for the `--date` you gave, try another day. `dated in the future` and `not encrypted` mean a copy that this install may not have written: find out where it came from, and name another day with `--date`, or accept it with `--force`.
    - **`REFUSE: no config copy`.** Continue with [On a server, by hand](#on-a-server-by-hand), from its step 2.
    - **`framework` has any other result.** The settings are in place, but no database is. Do not start the stack, which would begin an empty install. Correct the reason and run the restore again.
    - **`framework: restored`, but a module failed**, such as `money:alice: error`. Running `istota-stack restore` again is refused, because the main database is back. Restore that one module while the stack is still stopped:
@@ -150,7 +159,7 @@ Start with a clean Debian 13 machine. Do not go through setup on it: setup makes
 
      It takes the newest snapshot that opens. Add `--date` for the one of a given day.
 
-8. Delete `key-file`, and continue with [Put the credentials back](#put-the-credentials-back).
+9. Delete `key-file`, and continue with [Put the credentials back](#put-the-credentials-back).
 
 ## On a server, from your own archive
 
@@ -325,7 +334,7 @@ A restored bot polls mail, runs jobs and sends messages as soon as it can reach 
 
    A local install that had a [public address](reach-a-local-install-from-outside.md) through Cloudflare needs the tunnel's token again: run `istota-stack public-address set <name> --tunnel` once the stack is up.
 
-   Behind a reverse proxy, the restored settings name the old machine's private address. If this machine has another one, set it with `sudo istota-stack host-env LISTEN_ADDR=10.0.0.5`, and change the same address in the `NGINX_PUBLISH` or `NGINX_PUBLISH_TLS` line of `/srv/app/istota/.env`. Then run `sudo /srv/app/istota/src/host/provision.sh`, forward the proxy to the new address, and copy the new `certs/fullchain.pem` to it if it checks a self-signed certificate ([Behind a reverse proxy](set-up-ingress-and-tls.md#behind-a-reverse-proxy)).
+   Behind a reverse proxy, the settings need this machine's private address. If `sudo istota-stack host-env LISTEN_ADDR` prints another one, set it with `sudo istota-stack host-env LISTEN_ADDR=10.0.0.5`, and change the same address in the `NGINX_PUBLISH` or `NGINX_PUBLISH_TLS` line of `/srv/app/istota/.env`. Then run `sudo /srv/app/istota/src/host/provision.sh`, forward the proxy to the new address, and copy the new `certs/fullchain.pem` to it if it checks a self-signed certificate ([Behind a reverse proxy](set-up-ingress-and-tls.md#behind-a-reverse-proxy)).
 
 2. Start the stack. It is still held:
 

@@ -243,6 +243,8 @@ The dispatch rules are in `.claude/rules/search.md`.
 
 ## API routes
 
+A request body under `/istota/api/` may be at most 1 MB. The uploads, and the routes that carry a file's text, are listed in `LARGE_BODY_ROUTES` in `webui/app.py` and read their body under a limit of their own. See [Upload limits](../../reference/stack.md#upload-limits).
+
 | Route | Purpose |
 |---|---|
 | `/istota/login` | The sign-in page: the enabled login methods, password and email-code forms (GET); `?go=1` starts Nextcloud sign-in |

@@ -13,6 +13,7 @@ Where the security behaviour that the published pages describe is written, and w
 | Daemon-side git sees one user's repositories | `src/istota/sandbox/git_namespace.py` | `tests/linux/test_git_dir_routes.py` |
 | An attended turn can still be made to send data out | `src/istota/rooms/scopes.py` | `tests/test_egress_closure.py`, which keeps the accepted risk as a tested statement |
 | A browser or devbox reaches no private address and no listener on the VM | `host/istota-devbox-egress.sh` | `tests/vm/test_browser.py`, `tests/vm/test_devbox.py` |
+| `istota-stack up` starts the browser, and nginx behind a proxy, only while the unit that writes those rules is active | `host/istota-stack` (`egress_gated_services`) | `tests/test_istota_stack.py`, `tests/vm/test_browser.py`, `tests/vm/test_proxied.py` |
 | The VPN container reaches no private address and no listener on the VM, and the browser only its proxy port | `host/istota-devbox-egress.sh` | `tests/test_host_units.py`, `tests/vm/test_vpn.py` |
 | A site of the VPN is read directly only while the host's state file says the VPN is suspended and failing open; a missing or damaged file reads through the VPN | `host/istota-stack` (`vpn watch`), `src/istota/sandbox/vpn_state.py`, `src/istota/sandbox/vpn_route.py` | `tests/test_vpn_route.py`, `tests/test_istota_stack.py`, `tests/vm/test_vpn.py` |
 | The browser cannot stop the VPN through the VPN container's own proxy | `docker/docker-compose.vpn.yml` | `tests/test_istota_stack.py`, `tests/vm/test_vpn.py` |

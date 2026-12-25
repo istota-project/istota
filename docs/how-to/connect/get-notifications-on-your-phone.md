@@ -60,7 +60,7 @@ ntfy is an app for Android and iPhone that shows what is sent to a topic. Whoeve
 **Some alerts have names, addresses and mail subjects in them.** For a mail that is held before it is sent, that is every recipient and the subject. The operator of the ntfy server can read them, and so can everyone who knows the topic.
 
 1. Install the ntfy app and subscribe to your topic.
-2. In Istota, open Settings > Connections and enter the topic under ntfy, with the server and token if you have your own.
+2. In Istota, open Settings > Connections and enter the topic under ntfy, with the server and token if you have your own. If the server is refused because it is on a private address, ask your operator to [allow it](../../reference/configuration/messaging.md#ntfy-push-notifications).
 3. In Settings > Delivery, choose ntfy for "Send alerts to". This replaces the place where alerts went until now. The page takes one place; for several, ask the operator, who can [name more than one](../../reference/delivery-routing.md#destinations).
 
 An alert says what it is about and where to answer it. You cannot answer in ntfy.

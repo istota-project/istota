@@ -218,3 +218,45 @@ async def test_symlinked_group_directory_is_refused(client, notebook):
     for response in [await client.get(URL), await client.put(URL, json={"content": "x", "revision": text_files.revision("")})]:
         assert response.status_code == 422 and "content" not in response.json()
     assert "original" in (original / "GROUP.md").read_text()
+
+
+async def test_only_an_admin_edits_the_all_users_notebook(client, configured, notebook):
+    from istota.groups.system import refresh_all_users
+    refresh_all_users(configured._config, provision=True)
+    with db.get_db(configured._config.db_path) as conn:
+        gid = conn.execute("SELECT group_id FROM groups WHERE system_key = 'all_users'").fetchone()["group_id"]
+    path = configured._config.workspace_path / "Groups" / gid / "GROUP.md"
+    before = path.read_text()
+    url = BASE + f"/groups/{gid}/memory"
+    loaded = await client.get(url)
+    assert loaded.status_code == 200
+    body = {"content": "## Notes\n\n- edited\n", "revision": loaded.json()["revision"]}
+    refused = await client.put(url, json=body)
+    assert refused.status_code == 403 and refused.json()["error"] == "memory_read_only"
+    assert path.read_text() == before
+    session(client, configured, "admin")
+    assert (await client.put(url, json=body)).status_code == 200
+    assert path.read_text() == body["content"]
+
+
+async def test_the_admin_answer_is_asked_again_under_the_lock(client, configured, monkeypatch, notebook):
+    from istota.groups.system import refresh_all_users
+    config = configured._config
+    refresh_all_users(config, provision=True)
+    with db.get_db(config.db_path) as conn:
+        gid = conn.execute("SELECT group_id FROM groups WHERE system_key = 'all_users'").fetchone()["group_id"]
+    session(client, configured, "admin")
+    url = BASE + f"/groups/{gid}/memory"
+    loaded = (await client.get(url)).json()
+    real = text_files.file_lock
+
+    @contextmanager
+    def demoted(*args, **kwargs):
+        with real(*args, **kwargs) as held:
+            monkeypatch.setattr(config, "admin_users", {"somebody-else"})
+            yield held
+
+    monkeypatch.setattr(text_files, "file_lock", demoted)
+    refused = await client.put(url, json={"content": "late", "revision": loaded["revision"]})
+    assert refused.status_code == 403
+    assert (config.workspace_path / "Groups" / gid / "GROUP.md").read_text() == loaded["content"]

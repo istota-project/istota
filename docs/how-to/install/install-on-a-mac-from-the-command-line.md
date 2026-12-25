@@ -40,7 +40,7 @@ Choose a folder for Istota's files. The default is `~/Istota`. It cannot be in i
 
 If a step fails, `create` prints the step and the last lines of its output. Correct the cause and run `istota-stack create` with no arguments. It continues from the first step that is missing, with the options you gave the first time.
 
-If the setup page was closed, Ctrl-C was pressed or the page was idle for an hour, nothing was set up. `istota-stack create` starts it again with a new code. `istota-stack setup-cancel` from another shell ends a setup that has no terminal to press Ctrl-C in.
+If the setup page was closed, Ctrl-C was pressed, nobody entered the code within an hour or the page was idle for an hour, nothing was set up. `istota-stack create` starts it again with a new code. `istota-stack setup-cancel` from another shell ends a setup that has no terminal to press Ctrl-C in.
 
 If `create` stops because the Keychain already holds a different key, rename the old item (`istota.local`) in Keychain Access and run it again. Do not delete it: it is the only thing that opens an earlier VM's backups.
 

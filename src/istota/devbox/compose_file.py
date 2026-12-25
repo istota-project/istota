@@ -18,8 +18,10 @@ The mounts are where this differs from the role, and they are the boundary:
   (``devbox/proxy.py``).
 - The repos are the user's own subdirectory of the istota state, mounted at the
   same absolute path on both sides, so a working directory needs no
-  translation: a bind below the host directory ``istota-stack`` names with
-  ``--state-dir``, or without one a ``subpath`` of the state volume.
+  translation. It is a ``subpath`` of a volume, never a host path: uid 10001
+  owns the state, and Docker resolves a subpath without letting a link leave
+  the volume, at each start of the container. The volume is the state volume,
+  or with ``--state-dir`` a local volume bound to the directory it names.
 
 Both socket directories and the repos root must be under ``/data``: the istota
 container's root phase hands writable mounts under ``/data`` to the daemon's
@@ -34,6 +36,7 @@ without a hand-written escaper.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import PurePosixPath
@@ -125,6 +128,21 @@ def _volume(source: str, target: str, **extra) -> dict:
     return entry
 
 
+def _state_volume(state_dir: str) -> tuple[str, dict]:
+    """The name and definition of the volume over the host's state directory.
+
+    Docker fixes a volume's options when it creates it, and compose offers to
+    delete and recreate one whose definition changed, so the name carries a
+    digest of the definition. Removing the volume leaves the directory alone.
+    """
+    definition = {
+        "driver": "local",
+        "driver_opts": {"type": "none", "o": "bind", "device": str(_state_dir(state_dir))},
+    }
+    digest = hashlib.sha256(json.dumps(definition, sort_keys=True).encode()).hexdigest()[:12]
+    return f"devbox-state-{digest}", definition
+
+
 def _build() -> dict:
     return {
         "context": BUILD_CONTEXT,
@@ -168,6 +186,10 @@ def build_document(config, state_dir: str | None = None) -> dict:
     services: dict = {}
     volumes: dict = {}
     daemon_mounts: list[dict] = []
+    state_volume = STATE_VOLUME
+    if repos_root is not None and state_dir is not None:
+        state_volume, definition = _state_volume(state_dir)
+        volumes[state_volume] = definition
 
     for user in users:
         name = f"{devbox.container_prefix}{user}"
@@ -227,15 +249,7 @@ def build_document(config, state_dir: str | None = None) -> dict:
         if repos_root is not None:
             user_repos = repos_root / user
             relative = user_repos.relative_to(STATE_MOUNT)
-            if state_dir is None:
-                mounts.append(_volume(STATE_VOLUME, str(user_repos), volume={"subpath": str(relative)}))
-            else:
-                mounts.append({
-                    "type": "bind",
-                    "source": str(_state_dir(state_dir) / relative),
-                    "target": str(user_repos),
-                    "bind": {"create_host_path": False},
-                })
+            mounts.append(_volume(state_volume, str(user_repos), volume={"subpath": str(relative)}))
             caches = user_repos / CACHE_ROOT_NAME
             service["environment"] = {
                 "ISTOTA_EXEC_SOCKET": f"{DEVBOX_EXEC_DIR}/exec.sock",

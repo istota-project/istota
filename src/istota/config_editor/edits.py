@@ -918,7 +918,11 @@ async def preview(
             "message": sender_match_note, "blocking": False, "pre_existing": False,
         })
 
-    risky = {secrets.label(path) for path in schema.RISKY_KEYS if _differs(new, base, path)}
+    risky = {
+        secrets.label(path) for pattern in schema.RISKY_KEYS
+        for path in (*_expand(new, pattern), *_expand(base, pattern))
+        if _differs(new, base, path)
+    }
     for name in file_secrets:
         path = paths_by_name.get(name)
         if path in schema.RISKY_KEYS:

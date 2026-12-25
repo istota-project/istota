@@ -943,6 +943,7 @@ class TestGmailReads:
         assert code == 0, out
         email = out["email"]
         assert email["id"] == "18c0ffee01" and email["thread_id"] == "18c0beef01"
+        assert email["labels"] == ["INBOX", "UNREAD"]
         assert email["from"] == "dana@example.org"
         assert email["to"] == ["alice@gmail.example"] and email["cc"] == ["erin@example.net"]
         assert email["message_id"] == "<18c0ffee01@mail.example.org>"

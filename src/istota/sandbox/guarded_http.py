@@ -15,8 +15,9 @@ their own.
 shared-source fetchers: ICS feeds, OCM discovery and WebDAV):
 
 - plain ``http`` only to a host on ``private_hosts`` unless the caller passes
-  ``allow_plain_http`` (the RSS poller, whose user chose the scheme and whose
-  request carries nothing the daemon adds), and a
+  ``allow_plain_http`` (the RSS poller, and the servers a user connects in
+  `service_http`: that user chose the scheme, and the request carries nothing
+  but what is theirs), and a
   non-public address only for a listed host either way;
 - each checked address in turn on a refused connection;
 - no redirect unless ``max_redirects`` allows it, and then every hop checked
@@ -76,13 +77,18 @@ _WIRE_HEADERS = frozenset({"content-encoding", "content-length", "transfer-encod
 
 
 class GuardRefused(Exception):
-    """A refused or failed fetch, with its ``code`` and nothing else."""
+    """A refused or failed fetch: its ``code``, and whether anything was sent.
 
-    def __init__(self, code: str) -> None:
+    ``nothing_sent`` is true when the request that failed reached no server. It
+    says nothing about an earlier hop of a redirect. False is "not known".
+    """
+
+    def __init__(self, code: str, *, nothing_sent: bool = False) -> None:
         if code not in CODES:
             raise ValueError(f"unknown guard code {code!r}")
         super().__init__(code)
         self.code = code
+        self.nothing_sent = nothing_sent
 
 
 def new_client(
@@ -170,12 +176,12 @@ def _parse(url: str) -> tuple[str, str, int]:
         parts = urlsplit(url)
         port = parts.port
     except ValueError:
-        raise GuardRefused("host_refused") from None
+        raise GuardRefused("host_refused", nothing_sent=True) from None
     scheme = (parts.scheme or "").lower()
     if scheme not in ("http", "https") or not parts.hostname:
-        raise GuardRefused("host_refused")
+        raise GuardRefused("host_refused", nothing_sent=True)
     if parts.username is not None or parts.password is not None:
-        raise GuardRefused("host_refused")
+        raise GuardRefused("host_refused", nothing_sent=True)
     return scheme, net_guard.normal_host(parts.hostname), port or default_port(scheme)
 
 
@@ -242,7 +248,7 @@ def _open_pinned(client, method, url, addresses, *, headers, content, auth, time
             raise GuardRefused("timeout") from None
         except httpx.TransportError:
             raise GuardRefused("connection_failed") from None
-    raise GuardRefused(last)
+    raise GuardRefused(last, nothing_sent=True)
 
 
 def _send_pinned(client, method, url, addresses, *, headers, content, auth, timeout,
@@ -319,15 +325,15 @@ def guarded_send(
         # Plain http, a first request or an https-to-http hop alike, goes only
         # to a listed host, unless the caller allows it for user-chosen URLs.
         if scheme == "http" and host not in listed and not allow_plain_http:
-            raise GuardRefused("host_refused")
+            raise GuardRefused("host_refused", nothing_sent=True)
         allowed_private = listed if hops == 0 else listed & {origin[1]}
         addresses, refused = net_guard.checked_addresses(
             host, port, private_hosts=allowed_private, resolve=resolve,
         )
         if refused is not None:
-            raise GuardRefused("host_refused")
+            raise GuardRefused("host_refused", nothing_sent=True)
         if not addresses:
-            raise GuardRefused("connection_failed")
+            raise GuardRefused("connection_failed", nothing_sent=True)
         carry_auth = carry_auth and (scheme, host, port) == origin
         hop_headers = headers if carry_auth else _without(headers, {"authorization"})
         public = net_guard.first_non_public(map(ipaddress.ip_address, addresses)) is None
@@ -385,14 +391,14 @@ def guarded_stream(
     deadline = time.monotonic() + deadline_seconds
     scheme, host, port = _parse(url)
     if scheme == "http" and host not in net_guard.host_set(private_hosts):
-        raise GuardRefused("host_refused")
+        raise GuardRefused("host_refused", nothing_sent=True)
     addresses, refused = net_guard.checked_addresses(
         host, port, private_hosts=net_guard.host_set(private_hosts), resolve=resolve,
     )
     if refused is not None:
-        raise GuardRefused("host_refused")
+        raise GuardRefused("host_refused", nothing_sent=True)
     if not addresses:
-        raise GuardRefused("connection_failed")
+        raise GuardRefused("connection_failed", nothing_sent=True)
     response, _request = _open_pinned(client, method, url, addresses, headers=headers,
                                       content=None, auth=auth, timeout=timeout,
                                       deadline=deadline)

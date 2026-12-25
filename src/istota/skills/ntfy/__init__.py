@@ -30,10 +30,13 @@ import httpx
 
 from istota.lib.egress_log import EGRESS_LIMITED_REASON, egress_limited, limited_refusal
 from istota.notifications import ntfy_headers
+from istota.sandbox import service_http
 from .._cli import emit, error_envelope, parse_and_resolve, status_exit_code
 
 DEFAULT_SERVER = "https://ntfy.sh"
 REQUEST_TIMEOUT = 10.0
+REQUEST_DEADLINE = 30.0
+MAX_RESPONSE_BYTES = 1024 * 1024
 
 # ntfy topic names per the upstream server: ASCII letters, digits, dash,
 # underscore; up to 64 chars. Strict to prevent path/query smuggling when
@@ -100,8 +103,7 @@ def cmd_send(args: argparse.Namespace) -> int:
             "error": "ntfy topic is malformed (allowed: A-Z a-z 0-9 _ -, max 64 chars).",
         })
 
-    server = (os.environ.get("NTFY_SERVER_URL") or DEFAULT_SERVER).rstrip("/")
-    url = f"{server}/{topic}"
+    server = os.environ.get("NTFY_SERVER_URL") or DEFAULT_SERVER
 
     headers: dict[str, str] = {}
     auth = _build_auth_header()
@@ -119,11 +121,15 @@ def cmd_send(args: argparse.Namespace) -> int:
         headers["Markdown"] = "yes"
 
     try:
-        resp = httpx.post(
-            url,
+        resp = service_http.send(
+            "POST", f"{service_http.base_url(server)}/{topic}",
+            consumer="ntfy",
+            private_hosts=service_http.granted_hosts("ntfy"),
             content=args.message,
             headers=headers,
             timeout=REQUEST_TIMEOUT,
+            deadline_seconds=REQUEST_DEADLINE,
+            max_bytes=MAX_RESPONSE_BYTES,
         )
         resp.raise_for_status()
     except httpx.HTTPStatusError as e:
@@ -132,8 +138,8 @@ def cmd_send(args: argparse.Namespace) -> int:
             "status": "error",
             "error": f"ntfy server returned {e.response.status_code}: {body}",
         })
-    except httpx.HTTPError as e:
-        return _emit({"status": "error", "error": f"ntfy request failed: {_redact(str(e))}"})
+    except service_http.ServiceError as e:
+        return _emit({"status": "error", "error": f"ntfy request failed: {e}", "reason": e.code})
     except Exception as e:
         return _emit({"status": "error", "error": f"ntfy send crashed: {_redact(type(e).__name__)}"})
 

@@ -223,7 +223,7 @@
       {/if}
       {#if preview.risky_keys.length}
         <p>
-          These change who can sign in or how tasks are confined, and need a typed confirmation:
+          These can lock admins out or weaken a protection, and need a typed confirmation:
           <code>{preview.risky_keys.join(', ')}</code>
         </p>
       {/if}
@@ -261,7 +261,7 @@
     confirmLabel="Continue"
     challenge={RISKY_CHALLENGE}
     message={`This change touches ${preview.risky_keys.join(', ')}. A wrong value can lock ` +
-      'admins out or change how tasks are confined, and is fixed on the host.'}
+      'admins out or weaken a protection, and is fixed on the host.'}
     onConfirm={() => (stage = 'step-up')}
     onCancel={() => (stage = 'review')}
   />

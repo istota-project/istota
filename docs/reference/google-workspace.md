@@ -77,9 +77,12 @@ Refused before `gws` runs, with `gws_argument_refused`:
 
 | Refused | Instead |
 |---|---|
-| Sending Gmail: `+send`, `+reply`, `+reply-all`, `+forward`, `users messages send`, `users drafts send` | The email skill, where approval applies. Reading, labels and drafts work through `gws` |
+| Sending Gmail: `+send`, `+reply`, `+reply-all`, `+forward`, `users messages send`, `users drafts send` | The email skill, where approval applies |
+| Reading Gmail: `+read`, `+triage`, `+watch`, `users messages list` and `get`, their `attachments`, `users threads list` and `get`, `users drafts get`, `workflow +email-to-task` | The email skill: `list`, `search`, `read`, `thread` and `attachments` with `--account gmail` |
 | `gmail users watch` and `stop` | [Watching a mailbox](../how-to/automate/watch-a-mailbox.md) |
 | `modelarmor`, `--sanitize` | Nothing |
+
+Under `gmail` these run: labels, changing or trashing a message or thread, importing a message, creating, changing, deleting and listing drafts, `users history list`, `users getProfile`, and `--help`. Every other `gmail` command is refused.
 
 ## A link from chat
 

@@ -87,8 +87,10 @@ x-dropped-service: &dropped_service
   cap_drop: [ALL]
   cap_add: [SETUID, SETGID, SETPCAP]
   read_only: true
+  # Memory, and part of the container's limit. An upload is spooled here before
+  # it is stored, so it holds several at once, and a raised nginx limit raises it.
   tmpfs:
-    - /tmp
+    - /tmp:size=${WEB_TMP_SIZE:-${NGINX_CLIENT_MAX_BODY_SIZE:-512M}}
 
 x-istota-secrets: &istota_secrets
   - anthropic_api_key
@@ -279,6 +281,9 @@ services:
       # 1 while `istota-stack hold` keeps the containers off the network, for
       # doctor's runtime.egress_hold. Empty everywhere else.
       ISTOTA_EGRESS_HOLD: ${ISTOTA_EGRESS_HOLD:-}
+      # Whether the VM's egress unit was active when `istota-stack` started
+      # this, 1 or 0, for doctor's runtime.egress_rules. Empty everywhere else.
+      ISTOTA_EGRESS_RULES: ${ISTOTA_EGRESS_RULES:-}
       # Whether the VPN's two key files hold a key, 1 or 0, from `istota-stack`:
       # only the `vpn` service mounts them. Empty everywhere else.
       ISTOTA_VPN_KEY_SET: ${ISTOTA_VPN_KEY_SET:-}
@@ -319,6 +324,13 @@ services:
     #   - "${WEB_PORT:-8766}:${WEB_PORT:-8766}"
     expose:
       - "${WEB_PORT:-8766}"
+    # Half of the smallest supported machine (4 GiB): 1 GiB for the child that
+    # opens a KeePass file (kdbx_worker.ADDRESS_SPACE_BYTES), a full /tmp, and
+    # the rest for the process, which takes under 200 MiB at rest.
+    deploy:
+      resources:
+        limits:
+          memory: ${WEB_MEMORY_LIMIT:-2G}
     environment:
       WEB_PORT: ${WEB_PORT:-8766}
       # Static SPA build location (not derivable from package path under non-editable installs).

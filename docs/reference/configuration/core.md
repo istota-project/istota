@@ -124,7 +124,7 @@ The background tiles of the location maps. The browser fetches them from the pro
 | `api_key` | `""` | CARTO's key, free from <https://carto.com/basemaps/apikey/>. It is part of every tile address, so each browser that loads a map has it. It is not a secret |
 | `dark_style` | `""` | For `custom`, a MapLibre style URL |
 | `light_style` | `""` | For `custom`, the same for the light theme. One URL covers both themes |
-| `attribution` | `""` | For `custom`, the attribution line |
+| `attribution` | `""` | For `custom`, the attribution line, shown beside the one the style carries. Text and `<a>` links to `http` and `https` addresses; other markup is left out |
 
 | Provider | Needs | Tiles |
 |---|---|---|
@@ -180,6 +180,8 @@ A grant reaches only the consumers it names, and lets a different thing happen f
 | `feeds` | A user, or a task through `feeds add` | The poller [fetches from the host](../modules/feeds.md) on a timer. Plain HTTP is allowed to any feed, listed or not. Each redirect is checked again |
 | `heartbeat` | The author of `HEARTBEAT.md`, which a task can write | A [`url-health` check](../files/heartbeat-md.md#url-health) fetches from the host, from the daemon's network. Here a public host needs a grant too, and so does every redirect |
 | `egress` | A job's owner, on the job's page | The owner may grant that job `<host>:<port>`, at any port, and a [limited job](../sandbox.md#what-each-task-may-reach) may then reach it from its shell. Nothing opens until a job is granted it, and only for that job |
+| `ntfy` | The user who enters an ntfy server in Settings > Connections | The daemon [sends that user's pushes](messaging.md#ntfy-push-notifications) to the host, with the token or password they entered. Plain HTTP is allowed to any server, listed or not |
+| `bookmarks` | The user who enters a Karakeep address there | The [`bookmarks` skill](../skills.md) sends that user's API key to the host. Plain HTTP is allowed to any server, listed or not |
 
 - A key is an exact host name or IP address. Case and a trailing dot are ignored. A key with a scheme, port, path or wildcard matches nothing, and the load warns about it.
 - A name with letters outside ASCII is written in its punycode form (`xn--…`), here and in the address of the site.

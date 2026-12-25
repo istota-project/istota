@@ -77,6 +77,8 @@ The account is the user's. The values are encrypted under the master key in the 
 
 **The CARTO key reaches the browser.** It is part of the address of each map tile, so anybody who loads the map can see it. CARTO gives such keys out for this use.
 
+An ntfy or Karakeep server on a private address is used only when the operator [grants its host](configuration/core.md#private_hosts) to `ntfy` or `bookmarks`.
+
 A user's own mail accounts are in Settings > Connections too, when the install allows them. Google and [Garmin](../how-to/connect/connect-garmin.md) tokens refresh by themselves.
 
 ## Stored credentials
