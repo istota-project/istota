@@ -198,7 +198,10 @@
             </p>
           {/if}
           <CardGrid masonry>
-            <div class="wide" data-width="wide"><GroupNotebook groupId={detail.group_id} /></div>
+            <div class="wide" data-width="wide"><GroupNotebook
+                groupId={detail.group_id}
+                canEdit={detail.capabilities.edit_memory}
+              /></div>
             <Card title="Members">
               {#snippet status()}<span class="caption">{detail?.members.length}</span>{/snippet}
               <GroupMembers group={detail} onChanged={changed} />
