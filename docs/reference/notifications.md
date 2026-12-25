@@ -153,6 +153,10 @@ A device is registered while iOS allows notifications, and again each time the a
 
 A session that runs out does not end it.
 
+An account can have 20 devices. Past that, a new one is not registered until another is removed; the ones in the list keep working. An account can send 60 registrations in ten minutes.
+
+A phone belongs to the account that is signed in on it. When another user of the same server signs in there, it moves to their list.
+
 That Apple took an alert does not say that the phone showed it.
 
 ## Used by

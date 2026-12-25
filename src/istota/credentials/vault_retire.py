@@ -9,7 +9,7 @@ import os
 import time
 
 from istota import db, storage
-from istota.credentials import audit, kdbx_import, store, names as vault
+from istota.credentials import audit, kdbx_import, kdbx_worker, store, names as vault
 from istota.credentials import store as secrets_store
 from istota.credentials.names import VaultError
 from istota.credentials.kdbx_import import VaultCorrupt, VAULT_READ_CAP_BYTES
@@ -25,6 +25,12 @@ RETRY_SECONDS = 7 * 86400
 _FAILURE_TEXT = {
     "VaultLocked": "the stored passphrase did not unlock the file, or the file needs a key file",
     "VaultCorrupt": "the file could not be read as a KeePass database",
+    "VaultTooCostly": "opening the file needs too much memory",
+    "WorkerTimeout": "opening the file took too long for seven days",
+    "WorkerTooLarge": "the file holds more than an import reads",
+    "WorkerBusy": "another file was being opened for seven days",
+    "WorkerUnavailable": "the server could not open files for seven days",
+    "WorkerFailed": "opening the file failed for seven days",
     "VaultPassphraseMissing": "no passphrase was stored",
     "VaultKeyUnusable": "the server could not decrypt the stored passphrase",
     "VaultPathRefused": "the configured file location was refused",
@@ -86,7 +92,7 @@ def retire_user(config, user_id, *, now: float | None = None) -> RetireResult:
             if location.dir_fd is not None:
                 os.close(location.dir_fd)
         preview = kdbx_import.preview(config.db_path, user_id, data, passphrase)
-    except (VaultMissing, VaultUnreadable, OSError) as exc:
+    except (VaultMissing, VaultUnreadable, OSError, kdbx_worker.WorkerError) as exc:
         reason = type(exc).__name__
         with db.get_db(config.db_path) as conn:
             conn.execute("BEGIN IMMEDIATE")

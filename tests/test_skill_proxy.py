@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from istota.config import Config, SecurityConfig
-from istota.sandbox import task_env
+from istota.sandbox import skill_proxy, task_env
 from istota.skill_client import SKILL_CLIENT_WAIT_SECONDS
 from istota.skills.bookmarks import main as bookmarks_main
 from istota.skills.feeds import main as feeds_main
@@ -129,6 +129,70 @@ class TestProxySocketPermissions:
         with SkillProxy(sock_path, {}, {"PATH": "/usr/bin"}):
             mode = sock_path.stat().st_mode & 0o777
         assert mode == 0o600, f"expected 0o600, got 0o{mode:o}"
+
+
+class TestRequestSize:
+    """A request is refused on its size and its number of values while it arrives."""
+
+    def _send(self, sock_path, data: bytes) -> dict:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(20)
+            sock.connect(str(sock_path))
+            try:
+                sock.sendall(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return json.loads(sock.makefile("rb").readline())
+
+    def _args(self, count: int, arg: str = '"a"') -> bytes:
+        return ('{"skill": "x", "args": [' + ",".join([arg] * count) + "]}\n").encode()
+
+    def test_many_values_are_refused_before_they_are_parsed(self, sock_path):
+        import tracemalloc
+
+        data = self._args(1_300_000, "{}")
+        assert len(data) < skill_proxy.MAX_REQUEST_BYTES
+        with SkillProxy(sock_path, {}, {"PATH": "/usr/bin"}):
+            tracemalloc.start()
+            try:
+                before = tracemalloc.get_traced_memory()[0]
+                tracemalloc.reset_peak()
+                response = self._send(sock_path, data)
+                peak = tracemalloc.get_traced_memory()[1] - before
+            finally:
+                tracemalloc.stop()
+        assert response["reason"] == "request_too_large"
+        # Parsed, the same request holds more than 90 MB.
+        assert peak < 2 * len(data)
+
+    @pytest.mark.parametrize("over", [False, True])
+    def test_the_limit_on_values(self, sock_path, monkeypatch, over):
+        monkeypatch.setattr(skill_proxy, "MAX_REQUEST_VALUES", 20)
+        # Three beside the arguments: the object, the list and the comma between the members.
+        with SkillProxy(sock_path, {}, {"PATH": "/usr/bin"}, allowed_skills=frozenset()):
+            response = self._send(sock_path, self._args(19 if over else 18))
+        assert response["reason"] == ("request_too_large" if over else "unknown_skill")
+
+    def test_the_text_of_one_argument_does_not_count(self, sock_path):
+        text = '[{"a": 1, \\ "b", [' * 20_000
+        data = (json.dumps({"skill": "x", "args": [text, "\\"]}) + "\n").encode()
+        assert len(data) > 65536 * 4
+        with SkillProxy(sock_path, {}, {"PATH": "/usr/bin"}, allowed_skills=frozenset()):
+            assert self._send(sock_path, data)["reason"] == "unknown_skill"
+
+    @pytest.mark.parametrize("size", [1, 2, 3, 7, 64])
+    def test_counting_does_not_depend_on_where_the_chunks_split(self, size):
+        data = json.dumps({"skill": 'a\\"', "args": ['\\', '",[{', '\\\\"', "b", ["c"]]}).encode()
+        counter = skill_proxy._ValueCounter()
+        for at in range(0, len(data), size):
+            counter.feed(data[at:at + size])
+        # One object, two lists, one comma between members, four between arguments.
+        assert counter.count == 8
+
+    @pytest.mark.parametrize("data", [b"[]\n", b"1\n", b"[" * 9000 + b"\n", b'"x"\n'])
+    def test_a_request_that_is_no_object_is_answered(self, sock_path, data):
+        with SkillProxy(sock_path, {}, {"PATH": "/usr/bin"}):
+            assert "Invalid JSON request" in self._send(sock_path, data)["stderr"]
 
 
 class TestProxyCredentialLookup:
