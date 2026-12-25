@@ -1,20 +1,22 @@
 """Opening an untrusted KeePass file in a disposable child process.
 
-The parent half, `open_group`, takes an installation-wide admission slot (an
-`exclusive_lock` with no wait), spawns this module as a child holding that
-lock's descriptor, writes the file and its unlock material down a pipe, reads
-a bounded JSON answer and reaps the child before the slot is released. The
-child half, `main`, arms a wall-clock alarm, caps its address space on Linux,
-opens the file with `kdbx_import.open_database` and answers with one named
-root group's subtree as plain data.
+The parent half takes an installation-wide admission slot (an `exclusive_lock`
+with no wait), spawns this module as a child holding that lock's descriptor,
+writes the file and its unlock material down a pipe, reads a bounded JSON
+answer and reaps the child before the slot is released. The child half,
+`main`, arms a wall-clock alarm, caps its address space on Linux, and opens the
+file with `kdbx_import`.
 
-What the answer means belongs to the caller: this module knows nothing about
-installation backups beyond a group name and the limits it is handed.
+There are two readings. `open_group` answers with one named root group's
+subtree as plain data, and what it means belongs to the caller: this module
+knows nothing about installation backups beyond a group name and the limits it
+is handed. `read_vault` answers with `kdbx_import.parse_vault`'s `VaultRead`,
+for a user's import.
 
 **The slot outlives the parent.** The child inherits the locked descriptor
 (`pass_fds`) and keeps it until it exits, so a parent killed mid-decrypt
 leaves the slot held until the orphan's own alarm ends it, and no newly
-admitted worker overlaps it. `open_group` never leaves the lock context
+admitted worker overlaps it. `_admitted` never leaves the lock context
 before the child is reaped, since the context's `LOCK_UN` releases every copy.
 
 **Synchronous, run on a thread.** `open_group_async` runs `open_group` with
@@ -41,8 +43,12 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import NoReturn
 
 TIMEOUT_SECONDS = 30.0
+#: Shorter for a user's own file: with the web app's limit on imports, one user
+#: holds the shared slot for at most a third of the time.
+VAULT_TIMEOUT_SECONDS = 15.0
 #: The child's address-space cap on Linux, set before the file is opened.
 ADDRESS_SPACE_BYTES = 1024 * 1024 * 1024
 #: The largest request the child reads: an 8 MiB file in base64 plus the
@@ -51,6 +57,9 @@ REQUEST_MAX_BYTES = 12 * 1024 * 1024
 #: Per-entry JSON keys and punctuation, and the envelope, in the output bound.
 _ENTRY_OVERHEAD_BYTES = 512
 _ENVELOPE_BYTES = 64 * 1024
+#: The largest `read_vault` answer. A file at every import limit fits, since
+#: `kdbx_import` caps the names and the size of each value.
+VAULT_ANSWER_MAX_BYTES = 64 * 1024 * 1024
 
 
 class WorkerError(Exception):
@@ -113,6 +122,13 @@ class WorkerLimits:
         return dataclasses.asdict(self)
 
 
+def decrypt_lock_path(db_path: Path) -> Path:
+    """The installation-wide decrypt admission anchor, beside the database:
+    every process that opens a file shares that directory, and no sandbox
+    binds it."""
+    return Path(db_path).parent / ".config-backup-decrypt.lock"
+
+
 def default_command(timeout: float = TIMEOUT_SECONDS) -> list[str]:
     """This module as a child of this interpreter, isolated from the working
     directory and user site, with its alarm at the parent's deadline."""
@@ -131,11 +147,21 @@ def _child_env() -> dict[str, str]:
 def _request(data: bytes, password: str | None, keyfile: bytes | None, group: str,
              limits: WorkerLimits) -> bytes:
     return json.dumps({
+        "read": "group",
         "data": base64.b64encode(data).decode("ascii"),
         "password": password,
         "keyfile": base64.b64encode(keyfile).decode("ascii") if keyfile is not None else None,
         "group": group,
         "limits": limits.as_json(),
+    }).encode("utf-8")
+
+
+def _vault_request(data: bytes, password: str | None, keyfile: bytes | None) -> bytes:
+    return json.dumps({
+        "read": "vault",
+        "data": base64.b64encode(data).decode("ascii"),
+        "password": password,
+        "keyfile": base64.b64encode(keyfile).decode("ascii") if keyfile is not None else None,
     }).encode("utf-8")
 
 
@@ -208,31 +234,58 @@ def _run(argv: list[str], request: bytes, lock_fd: int, cap: int, timeout: float
 
 
 def _answer(output: bytes) -> dict:
-    from istota.credentials import kdbx_import
-
+    """The child's successful reply, or the error it reported."""
     try:
         reply = json.loads(output.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
         raise WorkerFailed("the worker's answer is not the protocol's") from None
     if not isinstance(reply, dict):
         raise WorkerFailed("the worker's answer is not the protocol's")
-    if reply.get("ok") is True:
-        if not isinstance(reply.get("matches"), int) or not (
-            reply.get("group") is None or isinstance(reply.get("group"), dict)
-        ):
-            raise WorkerFailed("the worker's answer is not the protocol's")
-        return reply
+    if reply.get("ok") is not True:
+        _raise_refusal(reply)
+    return reply
+
+
+def _raise_refusal(reply: dict) -> NoReturn:
+    from istota.credentials import kdbx_import
+
     error = reply.get("error")
     if error == "locked":
         raise kdbx_import.VaultLocked("the supplied credentials do not open this file")
     if error == "corrupt":
         raise kdbx_import.VaultCorrupt("the file is not a readable KeePass database")
+    if error == "too_costly":
+        raise kdbx_import.VaultTooCostly("the file's key derivation needs too much memory")
+    if error == "installation_backup":
+        raise kdbx_import.InstallationBackupRefused(kdbx_import.INSTALLATION_BACKUP_REFUSAL)
     if error == "library_missing":
         raise kdbx_import.VaultLibraryMissing("the 'vault' extra is not installed on this host")
     if error == "too_large":
         limit = reply.get("limit")
         raise WorkerTooLarge(limit if limit in ("entries", "depth", "text", "attachments") else "output")
     raise WorkerFailed("the worker refused the request")
+
+
+def _admitted(
+    request: bytes, *, lock_path: Path, cap: int,
+    timeout: float, command: list[str] | None,
+) -> dict:
+    """One child's reply to `request`, run while holding the admission slot."""
+    from istota.lib.file_lock import exclusive_lock
+
+    stack = contextlib.ExitStack()
+    try:
+        lock_fd = stack.enter_context(exclusive_lock(
+            lock_path, timeout_seconds=0, nofollow=True,
+            on_timeout=lambda _path: WorkerBusy("another file is being opened"),
+        ))
+    except WorkerBusy:
+        raise
+    except OSError:
+        raise WorkerUnavailable("the decrypt admission anchor cannot be used") from None
+    with stack:
+        output = _run(command or default_command(timeout), request, lock_fd, cap, timeout)
+    return _answer(output)
 
 
 def open_group(
@@ -249,25 +302,36 @@ def open_group(
     `WorkerTooLarge`, `WorkerFailed`, or the `kdbx_import` error for a wrong
     password or an unreadable file. `command` replaces the child, for tests.
     """
-    from istota.lib.file_lock import exclusive_lock
+    reply = _admitted(
+        _request(data, password, keyfile, group, limits),
+        lock_path=lock_path, cap=limits.output_bytes(), timeout=timeout, command=command,
+    )
+    if not isinstance(reply.get("matches"), int) or not (
+        reply.get("group") is None or isinstance(reply.get("group"), dict)
+    ):
+        raise WorkerFailed("the worker's answer is not the protocol's")
+    return reply
 
-    stack = contextlib.ExitStack()
+
+def read_vault(
+    data: bytes, password: str, keyfile: bytes | None, *,
+    lock_path: Path, timeout: float | None = None, command: list[str] | None = None,
+):
+    """`kdbx_import.parse_vault`'s `VaultRead` of `data`, parsed in a child.
+
+    Raises what `open_group` raises, plus `InstallationBackupRefused`.
+    """
+    from istota.credentials import kdbx_import
+
+    reply = _admitted(
+        _vault_request(data, password, keyfile),
+        lock_path=lock_path, cap=VAULT_ANSWER_MAX_BYTES,
+        timeout=VAULT_TIMEOUT_SECONDS if timeout is None else timeout, command=command,
+    )
     try:
-        lock_fd = stack.enter_context(exclusive_lock(
-            lock_path, timeout_seconds=0, nofollow=True,
-            on_timeout=lambda _path: WorkerBusy("another backup is being opened"),
-        ))
-    except WorkerBusy:
-        raise
-    except OSError:
-        raise WorkerUnavailable("the decrypt admission anchor cannot be used") from None
-    with stack:
-        output = _run(
-            command or default_command(timeout),
-            _request(data, password, keyfile, group, limits),
-            lock_fd, limits.output_bytes(), timeout,
-        )
-    return _answer(output)
+        return kdbx_import.vault_read_from_json(reply["vault"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise WorkerFailed("the worker's answer is not the protocol's") from None
 
 
 async def open_group_async(*args, **kwargs) -> dict:
@@ -355,7 +419,8 @@ def _limits_of(value) -> dict | None:
     return value
 
 
-def _decode_request(raw: bytes) -> tuple[bytes, str | None, bytes | None, str, dict] | None:
+def _decode_request(raw: bytes) -> tuple[bytes, str | None, bytes | None, str | None, dict | None] | None:
+    """The request's parts, or None. `group` and `limits` are None for a vault read."""
     try:
         request = json.loads(raw.decode("utf-8"))
         if not isinstance(request, dict):
@@ -365,11 +430,14 @@ def _decode_request(raw: bytes) -> tuple[bytes, str | None, bytes | None, str, d
         keyfile = request["keyfile"]
         if keyfile is not None:
             keyfile = base64.b64decode(keyfile, validate=True)
-        group = request["group"]
-        limits = _limits_of(request["limits"])
+        vault = request["read"] == "vault"
+        group = None if vault else request["group"]
+        limits = None if vault else _limits_of(request["limits"])
     except (UnicodeDecodeError, ValueError, KeyError, TypeError, binascii.Error, RecursionError):
         return None
-    if not (password is None or isinstance(password, str)) or not isinstance(group, str) or limits is None:
+    if not (password is None or isinstance(password, str)):
+        return None
+    if not vault and (not isinstance(group, str) or limits is None):
         return None
     return data, password, keyfile, group, limits
 
@@ -382,9 +450,16 @@ def _serve(raw: bytes) -> dict:
         return {"ok": False, "error": "request"}
     data, password, keyfile, group_name, limits = decoded
     try:
+        if group_name is None:
+            read = kdbx_import.parse_vault(data, password, keyfile=keyfile)
+            return {"ok": True, "vault": kdbx_import.vault_read_to_json(read)}
         kp = kdbx_import.open_database(data, password, keyfile=keyfile)
     except kdbx_import.VaultLocked:
         return {"ok": False, "error": "locked"}
+    except kdbx_import.InstallationBackupRefused:
+        return {"ok": False, "error": "installation_backup"}
+    except kdbx_import.VaultTooCostly:
+        return {"ok": False, "error": "too_costly"}
     except kdbx_import.VaultLibraryMissing:
         return {"ok": False, "error": "library_missing"}
     except kdbx_import.VaultCorrupt:

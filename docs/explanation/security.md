@@ -51,7 +51,7 @@ Both proxies serve only processes that belong to the task. On a machine with the
 
 The stored credentials are encrypted in the database, under a master key that no task and no skill command holds in its environment. A skill command can read files as the daemon does, so what a skill's code does with a path is checked too. A [skill plugin](plugins.md) is code you add yourself, and gets the trust of the daemon.
 
-**An uploaded configuration backup** is decrypted in a separate process with a time limit of 30 seconds and a memory limit of 1 GiB, one at a time on the whole install. A file made to be very slow to open then cannot hold up the web service.
+**An uploaded configuration backup or KeePass file** is decrypted in a separate process with a time limit of 30 seconds for a backup and 15 for a KeePass file, and a memory limit of 1 GiB, one at a time on the whole install. A file made to be very slow to open then cannot hold up the web service.
 
 **Exports ask again.** Exporting credentials from the web, showing the recovery secret, changing who a backup is encrypted for, and restoring or purging history need a fresh code. It goes to the address the user signs in with, not to one that a signed-in session could edit. Without mail set up, the account password is asked instead. Exports are announced in the web UI, and by mail where there is mail. Someone with a stolen session and also the mailbox gets through, as does someone with the session and the password where there is no mail.
 
