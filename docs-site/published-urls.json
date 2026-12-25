@@ -2021,7 +2021,9 @@
     "let-people-sign-in-with-nextcloud",
     "help-somebody-whose-mail-does-not-arrive",
     "check-that-it-worked",
-    "related"
+    "related",
+    "ask-for-a-code-in-a-new-browser",
+    "see-who-signed-in"
   ],
   "/how-to/operate/settings/": [],
   "/how-to/operate/track-token-usage-and-cost/": [
@@ -3089,7 +3091,8 @@
     "the-browser-container",
     "credential-files",
     "logs",
-    "used-by"
+    "used-by",
+    "connection-limits"
   ],
   "/reference/tasks-and-automation/": [],
   "/reference/tasks/": [
