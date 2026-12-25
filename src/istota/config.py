@@ -7639,7 +7639,7 @@ def sms_structural_config_errors(config: Config) -> list[str]:
         errors.append("default_sender_number must be an exact E.164 number")
     elif sms.default_sender_number not in sms.service_numbers:
         errors.append("default_sender_number must be present in service_numbers")
-    if not config.site.hostname.strip():
+    if not config.site.link_hostname.strip():
         errors.append("site.hostname is required")
     if not 1 <= sms.max_segments <= 10:
         errors.append("max_segments must be between 1 and 10")

@@ -442,7 +442,7 @@ def user_for_token(conn: sqlite3.Connection, token: str, *, touch: bool = False)
 
 
 def feed_url(config, token: str) -> str:
-    """The address a calendar app subscribes to, on `[site] hostname`."""
+    """The address a calendar app subscribes to, on the site's link name."""
     from istota.webui.origin import external_origin
 
     host, scheme = external_origin(config)
@@ -450,7 +450,7 @@ def feed_url(config, token: str) -> str:
 
 
 def feed_reachable_elsewhere(config) -> bool:
-    """False when `[site] hostname` is a loopback name, so only this machine can read the feed."""
+    """False when the site's link name is a loopback name, so only this machine can read the feed."""
     from istota.webui.origin import external_origin
 
     try:

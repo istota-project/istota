@@ -143,5 +143,5 @@ def share_label(source) -> str:
 
 def share_index_shown(config: Config, places: list[Place]) -> bool:
     """Whether the Files page offers its index of shares from other servers."""
-    receiving = bool(config.sharing.ocm.enabled and config.site.hostname)
+    receiving = bool(config.sharing.ocm.enabled and config.site.link_hostname)
     return receiving or any(place.kind == "share" for place in places)

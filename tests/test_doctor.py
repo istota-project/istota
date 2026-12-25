@@ -4934,6 +4934,7 @@ class TestRendering:
             "detail": "fine",
             "remedy": "",
             "scope": IMAGE,
+            "code": "",
         }
         assert parsed[1]["remedy"] == "fix it"
 

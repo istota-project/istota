@@ -154,7 +154,7 @@ class TestOutput:
         cli.cmd_doctor(_Args(json=True))
         parsed = json.loads(capsys.readouterr().out)
         assert parsed == [
-            {"name": "a.b", "status": OK, "detail": "fine", "remedy": "", "scope": IMAGE}
+            {"name": "a.b", "status": OK, "detail": "fine", "remedy": "", "scope": IMAGE, "code": ""}
         ]
 
     def test_json_is_valid_even_when_checks_failed(self, monkeypatch, make_config, tmp_path, capsys):

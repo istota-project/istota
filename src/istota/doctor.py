@@ -125,6 +125,9 @@ class CheckResult:
     and never a credential. ``remedy`` says what to do about it and is required
     for every ``WARN`` and ``FAIL``; a finding an operator cannot act on is a
     log line, not a check.
+
+    ``code`` tells apart the findings of one check for a caller that acts on
+    them, where ``detail`` is only for reading. Empty for most checks.
     """
 
     name: str
@@ -132,6 +135,7 @@ class CheckResult:
     detail: str
     remedy: str = ""
     scope: str = DEPLOYMENT
+    code: str = ""
 
 
 # A check takes the loaded config and whether it may spawn anything, and
@@ -6518,7 +6522,7 @@ def check_web_auth(config: "Config", probe: bool = True) -> list[CheckResult]:
     from istota import user_profiles
     from istota.webui import auth as web_auth
     from istota.webui import session_secret as web_session_secret
-    from .config import normalize_auth_methods
+    from .config import is_loopback_hostname, normalize_auth_methods
 
     methods = config.web.auth
     source = "config/default"
@@ -6533,10 +6537,15 @@ def check_web_auth(config: "Config", probe: bool = True) -> list[CheckResult]:
     if not config.web.has_method("email"):
         return results + [CheckResult(f"web.auth.{name}", SKIP, "Email login is disabled") for name in names]
 
-    hostname = bool(config.site.hostname.strip())
+    hostname = config.site.link_hostname.strip()
+    if not hostname:
+        named = "site.hostname is empty; email links cannot be built"
+    elif is_loopback_hostname(hostname):
+        named = f"Links in mails use {hostname}, which opens on this machine alone"
+    else:
+        named = f"Links in mails use {hostname}"
     results.append(CheckResult(
-        "web.auth.site_hostname", OK if hostname else FAIL,
-        "Public hostname configured" if hostname else "site.hostname is empty; email links cannot be built",
+        "web.auth.site_hostname", OK if hostname else FAIL, named,
         "Set site.hostname to the public web hostname." if not hostname else "",
     ))
     from .db import database_present
@@ -6593,6 +6602,7 @@ def check_web_auth(config: "Config", probe: bool = True) -> list[CheckResult]:
         "Public hostname with zero trusted proxy hops: proxied requests use only the email verification budget"
         if inert_ip else "Proxy IP throttle configuration has no unresolved public-host warning",
         "Set web.trusted_proxy_hops only when the backend is reachable exclusively through those trusted proxies."
+        + (" Leave out the front at the public name, which is counted by itself." if config.site.public_hostname else "")
         if inert_ip else "",
     ))
     secret = web_session_secret.resolve(config, os.environ)
@@ -6688,6 +6698,197 @@ def check_web_tls(config: "Config", probe: bool) -> CheckResult:
             remedy="Renewal is overdue: check `systemctl status istota-certbot.timer` on the VM.",
         )
     return CheckResult(name, OK, detail)
+
+
+#: How long `web.public_address` waits for one read, and for the whole answer:
+#: a socket timeout bounds neither the resolver nor a body sent byte by byte.
+PUBLIC_ADDRESS_TIMEOUT = 8.0
+PUBLIC_ADDRESS_DEADLINE = 15.0
+PUBLIC_ADDRESS_MAX_BODY = 64 * 1024
+#: The address the stack's tunnel container reaches nginx at, which is what the
+#: published application in the Cloudflare dashboard must name.
+TUNNEL_SERVICE_URL = "http://istota:8080"
+
+
+def _fetch_public_state(url: str) -> tuple[int, bytes, dict[str, str]]:
+    """GET ``url`` as a visitor would: the status, the start of the body, the headers.
+
+    No redirect is followed and no proxy variable is read. Raises what stopped
+    it, or TimeoutError past the deadline, leaving the thread to its socket.
+    """
+    from istota.lib import fixed_get
+
+    box: list = []
+
+    def run() -> None:
+        try:
+            box.append(fixed_get.get(
+                url, {"Accept": "application/json", "User-Agent": "istota-doctor"},
+                PUBLIC_ADDRESS_TIMEOUT, max_body=PUBLIC_ADDRESS_MAX_BODY,
+            ))
+        except Exception as exc:  # noqa: BLE001 - raised below, in the caller's thread
+            box.append(exc)
+
+    thread = threading.Thread(target=run, name="doctor-public-address", daemon=True)
+    thread.start()
+    thread.join(PUBLIC_ADDRESS_DEADLINE)
+    if not box:
+        raise TimeoutError("timed out")
+    if isinstance(box[0], Exception):
+        raise box[0]
+    return box[0]
+
+
+def _own_front_service(config: "Config") -> str:
+    """Where a front the person runs themselves must send requests: the port `local` ingress publishes."""
+    from istota.setup_wizard import local_publish_port
+
+    return f"http://localhost:{local_publish_port(config.site.hostname)}"
+
+
+def check_public_address(config: "Config", probe: bool) -> CheckResult:
+    """What a visitor to `[site] public_hostname` gets.
+
+    Under `probe` it fetches the one route the web app answers without a
+    session, and says what answered instead of istota. `code` is what
+    `istota-stack public-address status` reads: empty when istota answered (or
+    there is no public name, a SKIP), `not_checked` without a probe, and
+    otherwise the finding. What comes and goes by itself (a tunnel
+    reconnecting, a restart, no network) is a WARN, so a laptop waking up
+    alerts nobody; what somebody has to correct is a FAIL.
+
+    The request leaves from this install, not from the internet. It cannot see
+    a front that is reachable from inside alone, and a home router that does
+    not loop its own address back reads as refused or timed out.
+    """
+    name = "web.public_address"
+    public = config.site.public_hostname
+    if not public:
+        return CheckResult(name, SKIP, "this install has no public name beside [site] hostname")
+    address = f"https://{public}"
+    if not probe:
+        return CheckResult(name, OK, f"served at {address} (not fetched)", code="not_checked")
+
+    def found(status: str, code: str, detail: str, remedy: str) -> CheckResult:
+        return CheckResult(name, status, detail, remedy=remedy, code=code)
+
+    try:
+        http_status, body, headers = _fetch_public_state(f"{address}/istota/api/setup/state")
+    except Exception as exc:  # noqa: BLE001 - a check never raises
+        return _public_address_unreachable(found, config, exc)
+    return _public_address_answer(
+        found, config, http_status, body, {key.lower(): value for key, value in headers.items()},
+    )
+
+
+def _public_address_unreachable(found, config: "Config", exc: Exception) -> CheckResult:
+    """The finding for a fetch that got no HTTP answer."""
+    from istota.lib import unreachable
+
+    public, tunnel = config.site.public_hostname, bool(config.site.tunnel)
+    reason = unreachable.unreachable_reason(exc)
+    if reason == "dns" and unreachable.dns_did_not_answer(exc):
+        return found(
+            WARN, "dns_failed", f"{public} could not be looked up from here",
+            "Check that this machine is online, then check again.",
+        )
+    if reason == "dns":
+        return found(
+            FAIL, "no_dns", f"{public} has no DNS record",
+            "Add a published application for this name to the tunnel in the Cloudflare dashboard, which "
+            "makes the record." if tunnel else "Point a DNS record for this name at the proxy in front.",
+        )
+    if reason == "tls":
+        return found(
+            FAIL, "tls_failed", f"no secure connection to {public} could be made",
+            "Check the certificate for this name."
+            + (" Cloudflare's free certificate covers one level below the domain: istota.example.com, "
+               "and not istota.home.example.com." if tunnel else ""),
+        )
+    looped = (
+        "Check that the tunnel is running and that the domain is on Cloudflare."
+        if tunnel else
+        "Check that the proxy in front is running and reachable. Some home routers do not let a machine "
+        "inside reach their own public address, so try it from another network too."
+    )
+    if reason == "refused":
+        return found(WARN, "refused", f"{public} refused the connection", looped)
+    if reason == "timeout":
+        return found(WARN, "timed_out", f"{public} did not answer in time", looped)
+    return found(WARN, "unreachable", f"{public} could not be reached", looped)
+
+
+def _public_address_answer(found, config: "Config", status: int, body: bytes, headers: dict[str, str]) -> CheckResult:
+    """The finding for an HTTP answer. ``headers`` have lowercased names.
+
+    Nothing the answer says is repeated, except a redirect's host where it is a
+    plain DNS name: whoever answers here may be a stranger.
+    """
+    from istota.config import public_hostname_refusal
+    from istota.webui.request_guards import HOST_REWRITTEN, UNKNOWN_HOST
+
+    public, tunnel = config.site.public_hostname, bool(config.site.tunnel)
+    cloudflare = headers.get("server", "").lower() == "cloudflare" or "cf-ray" in headers
+    if status == 200:
+        try:
+            document = json.loads(body)
+        except (ValueError, RecursionError):
+            document = None
+        if isinstance(document, dict) and document.get("phase") == "configured":
+            return found(OK, "", f"https://{public} answers with Istota", "")
+    if status == 421 or (status == 403 and body.strip() in (HOST_REWRITTEN.encode(), UNKNOWN_HOST.encode())):
+        return found(
+            FAIL, "host_rewritten", f"the proxy in front of {public} sends requests on under another name",
+            "Pass the Host header on unchanged. In a Cloudflare tunnel, clear the published application's "
+            "HTTP Host Header setting.",
+        )
+    if 300 <= status < 400:
+        try:
+            target = urlsplit(headers.get("location", "")).hostname or ""
+        except ValueError:
+            target = ""
+        if target == "cloudflareaccess.com" or target.endswith(".cloudflareaccess.com"):
+            return found(
+                FAIL, "access", f"Cloudflare Access is in front of {public} and asks for its own sign-in",
+                "Remove the Access application for this name. Apps, trackers and calendar feeds cannot "
+                "pass it, and Istota has its own sign-in.",
+            )
+        where = f" to {target}" if target and public_hostname_refusal(target) is None else ""
+        return found(
+            FAIL, "redirected", f"{public} redirects{where} instead of answering",
+            "Remove the redirect rule for this name from whatever is in front of Istota.",
+        )
+    if status == 503 and headers.get("x-istota-upstream") == "unavailable":
+        return found(
+            WARN, "starting", f"{public} reaches this install, whose web app is not answering yet",
+            "It takes a few minutes after an update. If it stays, run `istota-stack status`.",
+        )
+    if status == 530 and cloudflare:
+        return found(
+            WARN, "tunnel_down", f"Cloudflare has {public} and no connected tunnel for it",
+            "Check that the tunnel is running, and that its token is for the tunnel this name is "
+            "published on." if tunnel else "Check that your cloudflared is running.",
+        )
+    if status in (502, 504) or (cloudflare and 520 <= status <= 527):
+        service = TUNNEL_SERVICE_URL if tunnel else _own_front_service(config)
+        return found(
+            FAIL, "service_unreachable", f"the front at {public} could not reach Istota (HTTP {status})",
+            f"Set the published application's Service URL to {service} in the Cloudflare dashboard."
+            if tunnel else f"Point the proxy in front at {service} on this machine.",
+        )
+    if status == 403 and cloudflare:
+        return found(
+            FAIL, "blocked", f"Cloudflare refused the request to {public}",
+            "Look for an Access application, a WAF rule or a bot setting on this name in the Cloudflare "
+            "dashboard.",
+        )
+    return found(
+        FAIL, "not_istota", f"{public} answers, and not with Istota (HTTP {status})",
+        f"Check that the name is published on this tunnel, with {TUNNEL_SERVICE_URL} as its Service URL and no path."
+        if tunnel else
+        f"Check that the DNS record leads to your proxy, and that the proxy sends this name to "
+        f"{_own_front_service(config)}.",
+    )
 
 
 _CONFIG_PENDING_STALE_SECONDS = 600
@@ -9852,7 +10053,7 @@ def check_sms_common(config: "Config", probe: bool) -> CheckResult:
     if not config.sms.enabled:
         return CheckResult("sms.common", SKIP, "[sms] enabled = false")
 
-    from .config import sms_config_errors
+    from .config import is_loopback_hostname, sms_config_errors
 
     errors = [
         error for error in sms_config_errors(config)
@@ -9864,6 +10065,14 @@ def check_sms_common(config: "Config", probe: bool) -> CheckResult:
             FAIL,
             "; ".join(errors),
             remedy="Correct the local [sms] values and reload the configuration.",
+        )
+    if is_loopback_hostname(config.site.link_hostname):
+        return CheckResult(
+            "sms.common",
+            WARN,
+            f"SMS is on and this install is served at {config.site.link_hostname} alone, where no provider "
+            "can call it: texts go out, and received texts and delivery reports never arrive",
+            remedy="Give the install a public address with `istota-stack public-address`.",
         )
     return CheckResult(
         "sms.common",
@@ -11882,10 +12091,10 @@ def _fetch_ocm_discovery(url: str) -> tuple[int, dict | None]:
 def check_sharing_ocm(config: "Config", probe: bool) -> CheckResult:
     """Whether a remote server can reach istota's OCM receiver.
 
-    SKIPs while `[sharing.ocm] enabled` is off. FAILs when `[site] hostname`
-    is unset or a loopback name (the `local` ingress, which no remote server
-    can reach), or is the host of `[nextcloud] url`, whose OCM it would
-    shadow. Under `probe=True` it fetches `https://<site hostname>/ocm-provider/`,
+    SKIPs while `[sharing.ocm] enabled` is off. FAILs when the site's link name
+    is unset or a loopback name (the `local` ingress with no public name, which
+    no remote server can reach), or is the host of `[nextcloud] url`, whose OCM
+    it would shadow. Under `probe=True` it fetches `https://<link name>/ocm-provider/`,
     the path Nextcloud reads, and FAILs unless the answer is istota's own
     document, so an nginx or proxy in front that answers something else is
     caught. A probe failure names the exception type only.
@@ -11895,7 +12104,8 @@ def check_sharing_ocm(config: "Config", probe: bool) -> CheckResult:
     name = "sharing.ocm"
     if not config.sharing.ocm.enabled:
         return CheckResult(name, SKIP, "OCM receiving is off")
-    hostname = (config.site.hostname or "").strip()
+    hostname = (config.site.link_hostname or "").strip()
+    setting = "`[site] public_hostname`" if config.site.public_hostname else "`[site] hostname`"
     if not hostname:
         return CheckResult(
             name, FAIL, "OCM receiving is on and `[site] hostname` is not set",
@@ -11905,15 +12115,16 @@ def check_sharing_ocm(config: "Config", probe: bool) -> CheckResult:
     if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost"):
         return CheckResult(
             name, FAIL,
-            f"`[site] hostname` is {hostname}, which no remote server can reach",
+            f"{setting} is {hostname}, which no remote server can reach",
             remedy=(
-                "OCM needs both servers to reach each other over https; turn "
-                "`[sharing.ocm] enabled` off on a local install."
+                "OCM needs both servers to reach each other over https. Give this install a "
+                "public address with `istota-stack public-address`, or turn "
+                "`[sharing.ocm] enabled` off."
             ),
         )
     if config.nextcloud.url and host == urlsplit(config.nextcloud.url).hostname:
         return CheckResult(
-            name, FAIL, "`[site] hostname` is the host of `[nextcloud] url`",
+            name, FAIL, f"{setting} is the host of `[nextcloud] url`",
             remedy="Serve istota on a host of its own, or turn `[sharing.ocm] enabled` off.",
         )
     url = f"https://{hostname}/ocm-provider/"
@@ -11927,7 +12138,7 @@ def check_sharing_ocm(config: "Config", probe: bool) -> CheckResult:
     except Exception as exc:  # noqa: BLE001 - a check never raises
         return CheckResult(
             name, FAIL, f"could not fetch {url} ({type(exc).__name__})",
-            remedy="Check DNS and the certificate for `[site] hostname`, and that nginx is up.",
+            remedy=f"Check DNS and the certificate for {setting}, and that nginx is up.",
         )
     if status != 200 or document is None or document.get("endPoint") != expected["endPoint"] \
             or document.get("provider") != expected["provider"] or not document.get("apiVersion"):
@@ -12652,6 +12863,7 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("web.auth", check_web_auth),
     ("web.static", check_web_static),
     ("web.tls", check_web_tls),
+    ("web.public_address", check_public_address),
     ("web.build_current", check_web_build_current),
     ("web.basemap", check_basemap),
     ("web.avatar_import", check_avatar_import),
@@ -12845,6 +13057,8 @@ CHECK_SCOPES: dict[str, str] = {
     "web.static": IMAGE,
     # Deployment: a handshake with the running stack's nginx.
     "web.tls": DEPLOYMENT,
+    # Deployment: it fetches the install's own public address.
+    "web.public_address": DEPLOYMENT,
     # Deployment, not image: it compares the bundle against the checkout it
     # was built from, and a bare `docker run` has no checkout.
     "web.build_current": DEPLOYMENT,
@@ -13265,6 +13479,7 @@ def check_payload(results: list[CheckResult]) -> list[dict]:
             "detail": r.detail,
             "remedy": r.remedy,
             "scope": r.scope,
+            "code": r.code,
         }
         for r in results
     ]

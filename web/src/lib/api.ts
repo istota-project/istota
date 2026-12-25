@@ -1345,6 +1345,8 @@ export interface DoctorCheck {
   remedy: string;
   /** `image` = answerable from the built artifact; `deployment` = needs this install. */
   scope: 'image' | 'deployment';
+  /** Which finding of the check this is, for the few that tell theirs apart. */
+  code?: string;
 }
 
 export interface DoctorReport {

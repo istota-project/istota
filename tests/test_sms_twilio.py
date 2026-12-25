@@ -9,7 +9,7 @@ from twilio.base.exceptions import TwilioRestException
 from twilio.request_validator import RequestValidator
 
 from istota import db
-from istota.config import Config, SmsConfig, TwilioSmsConfig, UserConfig
+from istota.config import Config, SiteConfig, SmsConfig, TwilioSmsConfig, UserConfig
 from istota.transport.sms.providers._types import (
     InboundSmsEvent,
     SmsDeliveryEvent,
@@ -30,7 +30,7 @@ def _config(tmp_path) -> Config:
     db.init_db(path)
     return Config(
         db_path=path,
-        site=SimpleNamespace(hostname="assistant.example.test"),
+        site=SiteConfig(hostname="assistant.example.test"),
         sms=SmsConfig(
             enabled=True,
             provider="twilio",

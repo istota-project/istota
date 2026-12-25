@@ -30,6 +30,11 @@ class BodyError(Exception):
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
+#: What the host guard answers with its 403. `doctor`'s `web.public_address`
+#: reads them back, to tell the guard's refusal from one a front made itself.
+UNKNOWN_HOST = "Unknown host"
+HOST_REWRITTEN = "The proxy in front must pass the Host header on unchanged"
+
 
 def unique_fields(pairs):
     """``pairs`` as a dict, refusing a name given twice (a JSON ``object_pairs_hook``)."""

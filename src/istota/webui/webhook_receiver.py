@@ -496,10 +496,10 @@ async def _receive_sms(provider: str, request: Request, background: BackgroundTa
         parsed = adapter.parse_webhook(SmsWebhookRequest(
             raw_body=raw_body,
             headers=request.headers,
-            # From the configured hostname, never a forwarded header: Twilio
+            # From the configured name, never a forwarded header: Twilio
             # signs the URL it called, so a caller-supplied host would let the
             # signature be computed over a string the caller chose.
-            public_url=f"https://{config.site.hostname}/webhooks/sms/{provider}",
+            public_url=f"https://{config.site.link_hostname}/webhooks/sms/{provider}",
         ))
     except SmsWebhookError as exc:
         logger.info("sms.inbound.rejected provider=%s reason=%s", provider, str(exc))

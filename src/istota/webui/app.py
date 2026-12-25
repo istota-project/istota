@@ -127,8 +127,8 @@ _UNSET = object()
 # module's own call sites and its tests use them. The bundle's cache policy and
 # mount are there too, shared with the first-run setup server.
 from .request_guards import (
-    BodyError, cross_site_refusal, forwarded_chain_refusal, host_refusal, origin_authority_refusal,
-    origin_refusal, published_authority, read_bounded_body,
+    HOST_REWRITTEN, UNKNOWN_HOST, BodyError, cross_site_refusal, forwarded_chain_refusal, host_refusal,
+    origin_authority_refusal, origin_refusal, published_authority, read_bounded_body,
 )
 from .origin import is_on_the_other_name, is_public_request, public_hosts, request_origin
 from .static_dir import (  # noqa: F401 - re-export, see above
@@ -427,10 +427,10 @@ class _LocalLoginHostGuard:
             if host_refusal(headers, allowed) or (
                 config.web.has_method("none") and cross_site_refusal(headers)
             ):
-                refusal = "Unknown host"
+                refusal = UNKNOWN_HOST
             elif (config.web.has_method("local_code") and not is_public_request(config, headers.get("host"))
                     and forwarded_chain_refusal(headers)):
-                refusal = "The proxy in front must pass the Host header on unchanged"
+                refusal = HOST_REWRITTEN
             if refusal is not None:
                 if scope["type"] == "websocket":
                     await send({"type": "websocket.close", "code": 1008})
@@ -3498,7 +3498,7 @@ async def api_me(request: Request, user: dict = Depends(_require_api_auth)):
                     return bool(db.list_user_groups(conn, username))
 
             features["groups"] = await asyncio.to_thread(_has_groups)
-        receiving = features["sharing_ocm"] and bool(_config.site.hostname)
+        receiving = features["sharing_ocm"] and bool(_config.site.link_hostname)
         if not features["workspace"] and _config.db_path:
             from istota import db
             from istota.workspace.places import list_places
@@ -19550,14 +19550,14 @@ def _sharing_listing(user_id: str) -> dict:
         feed_link = events.token_info(conn, user_id)
         if feed_link is not None:
             feed_link = {key: _iso_utc(value) for key, value in feed_link.items()}
-        receiving = bool(_config.sharing.ocm.enabled and _config.site.hostname)
+        receiving = bool(_config.sharing.ocm.enabled and _config.site.link_hostname)
         shares = sources.sources_for_user(conn, user_id, kinds=("ocm_share",))
         # With OCM off the section stays while shares do, so they can still
         # be removed; no new offer can arrive then, so none are listed.
         if receiving or shares:
             ocm = {
                 "enabled": receiving,
-                "federated_id": f"{user_id}@{_config.site.hostname}" if receiving else None,
+                "federated_id": f"{user_id}@{_config.site.link_hostname}" if receiving else None,
                 "pending": ([_ocm_offer_dict(offer) for offer in shared_source.waiting(conn, user_id)]
                             if receiving else []),
                 "shares": [_ocm_share_dict(share) for share in shares],
@@ -19575,7 +19575,7 @@ def _sharing_listing(user_id: str) -> dict:
             "effective_delivery": events.effective_delivery(_config, delivery),
             "email_enabled": bool(_config.email.enabled),
             "feed": feed_link,
-            "can_link": bool(_config.site.hostname),
+            "can_link": bool(_config.site.link_hostname),
             "reachable_elsewhere": events.feed_reachable_elsewhere(_config),
         },
         # Folders shared over OCM. Absent while OCM is off, so the card hides
@@ -19697,7 +19697,7 @@ async def settings_sharing_calendar_feed(user: dict = Depends(_require_api_auth)
     """Make the user's Istota calendar feed link, or replace it; the URL is shown this once."""
     if _config is None or not _config.db_path:
         return _sharing_refusal(503, "unavailable", "Config not loaded")
-    if not _config.site.hostname:
+    if not _config.site.link_hostname:
         return _sharing_refusal(503, "no_hostname", "This server has no public name to link to.")
     try:
         url = await asyncio.to_thread(_issue_calendar_feed, user["username"])
@@ -20432,7 +20432,7 @@ def _location_webhook_url(token: str = "<token>") -> str:
     carries a working URL) and ``/location/settings-info`` (which leaves the
     placeholder, since it must never echo a stored token).
     """
-    hostname = _config.site.hostname if _config else ""
+    hostname = _config.site.link_hostname if _config else ""
     if not hostname:
         return f"/webhooks/location?token={token}"
     return f"https://{hostname}/webhooks/location?token={token}"
@@ -22128,7 +22128,7 @@ async def api_location_devices_mint(request: Request, user: dict = Depends(_requ
             "The location module is off for this user, so an ingest "
             "token would not be accepted. Enable it in Settings first.",
         )
-    if not _config.site.hostname:
+    if not _config.site.link_hostname:
         # With no hostname the webhook URL is relative: the QR decoder rejects
         # it for not being https, and a tracker cannot post to it. Reachable
         # only on a no-auth install, where `_verify_origin` does not check.
