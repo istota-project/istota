@@ -157,11 +157,23 @@
     return parts.join(' · ');
   }
 
-  /** What to do about a missing site, which depends on where the credential is edited. */
+  /** What a missing site means for this credential, and what to do about it. */
   function noSiteLine(c: CredentialSummary): string {
-    if (c.source === 'local') return 'No site. Edit it to add one.';
-    if (c.source === 'generated') return 'No site';
+    if (c.revealable) return 'No site. Tasks can only read the secret.';
+    if (c.source === 'local') return 'No site. Add one to choose who may use it.';
     return 'No site';
+  }
+
+  function editCredential(c: CredentialSummary) {
+    form = { mode: 'edit', credential: c };
+  }
+
+  /** A credential that just got its first site goes on to who may use it. */
+  async function saved(name: string) {
+    const hadNoSite = form?.mode === 'edit' && !form.credential?.hosts.length;
+    await refresh();
+    const now = data?.credentials.find((c) => c.name === name);
+    if (hadNoSite && now?.hosts.length && !now.grant) editAccess(name);
   }
 
   function menu(c: CredentialSummary): KebabItem[] {
@@ -170,15 +182,18 @@
       items.push({
         label: 'Edit',
         disabled: busy,
-        onSelect: () => (form = { mode: 'edit', credential: c }),
+        onSelect: () => editCredential(c),
       });
-    // Disabled rather than absent without a site: access needs a host to bind
-    // to, and the row says how to give it one.
-    items.push({
-      label: 'Edit access',
-      disabled: busy || !c.hosts.length,
-      onSelect: () => editAccess(c.name),
-    });
+    // Access needs a host to bind to, so a credential without one is offered
+    // the site first. Only a local one can be given a site here.
+    if (c.source === 'local' && !c.hosts.length)
+      items.push({ label: 'Add a site', disabled: busy, onSelect: () => editCredential(c) });
+    else
+      items.push({
+        label: 'Edit access',
+        disabled: busy || !c.hosts.length,
+        onSelect: () => editAccess(c.name),
+      });
     if (c.grant)
       items.push({
         label: 'Revoke access',
@@ -264,7 +279,7 @@
               {/if}
               {#if credential.grant}
                 <span class="caption">{grantSummary(credential.grant)}</span>
-              {:else}
+              {:else if credential.hosts.length || !credential.revealable}
                 <span class="caption cred-warn">No access yet</span>
               {/if}
             </div>
@@ -297,9 +312,10 @@
     mode={form.mode}
     credential={form.credential}
     rooms={data?.rooms ?? []}
+    brokerEnabled={data?.broker_enabled ?? true}
     {onSignedOut}
     onClose={() => (form = null)}
-    onSaved={refresh}
+    onSaved={saved}
   />
 {/if}
 

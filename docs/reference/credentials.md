@@ -101,7 +101,7 @@ On an install with several users and no working sandbox, stored credentials are 
 | Secret | At most 8 KiB, with no spaces at either end. Never shown again. Left empty while editing, the stored one stays |
 | Username | The same limits. Left empty while editing, the stored one stays |
 | Two-factor (TOTP) | The secret behind the codes. Needs a site. Never shown again |
-| Site | `https://host`, with a port if it is not the usual one, and no path |
+| Site | `https://host`, with a port if it is not the usual one, and no path. Required when you add a credential, unless "Also used on" names a host, "Tasks may read the secret" is on, or the broker is off |
 | Also used on | More hosts |
 | Headers | More headers that may carry it, besides `Authorization`, `Private-Token`, `X-API-Key` and `X-Auth-Token`. `Proxy-Authorization` never may |
 | Tasks may read the secret | Off. On, a task that has access can read the value itself |

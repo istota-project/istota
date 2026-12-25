@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Adding a credential asks for its site. The form called the site optional, but without one no access could be given and no task could use the credential. It stays optional for a secret that tasks may read. A credential already stored without a site has "Add a site" in its menu, which leads on to who may use it.
 - The progress list shows a private step as "🔒 Private request". It was called a relay request, without an icon, even when it was a wallet, location or room message step.
 - Watching the bot's browser in the console no longer stops it from opening pages. A mouse button or key held when the console closed stayed held, and a menu or print dialog left open stayed in the way, so every page ended on `about:blank`. Held input is now released when a console closes, and the bot clears whatever is left before it acts.
 

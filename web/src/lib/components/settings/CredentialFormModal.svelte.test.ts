@@ -74,6 +74,7 @@ describe('adding', () => {
     const { onClose } = mount();
     await type(/^Name/, 'openrouter_key');
     await type(/^Secret/, SECRET);
+    await type(/^Site/, 'openrouter.ai');
     await fireEvent.click(screen.getByRole('button', { name: 'Add credential' }));
 
     const name = await screen.findByText('a credential named openrouter_key already exists');
@@ -91,6 +92,7 @@ describe('adding', () => {
     mount();
     await type(/^Name/, 'openrouter_key');
     await type(/^Secret/, SECRET);
+    await type(/^Site/, 'openrouter.ai');
     await fireEvent.click(screen.getByRole('button', { name: 'Add credential' }));
 
     const banner = await screen.findByRole('alert');
@@ -129,7 +131,7 @@ describe('adding', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
-  it('sends no access without a site', async () => {
+  it('refuses a credential that no task could use, and takes one that tasks may read', async () => {
     vi.mocked(createCredential).mockResolvedValue({
       ok: true,
       name: 'device_pin',
@@ -141,8 +143,40 @@ describe('adding', () => {
     await type(/^Name/, 'device_pin');
     await type(/^Secret/, '4321');
     await fireEvent.click(screen.getByRole('button', { name: 'Add credential' }));
+    const refusal = await screen.findByText(/^Enter a site, or turn on/);
+    expect(refusal.closest('.field')?.textContent).toContain('Site');
+    expect(createCredential).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Tasks may read the secret' }));
+    expect(screen.getByTestId('credential-access').textContent).toContain(
+      'Your tasks can read the secret in any room.',
+    );
+    await fireEvent.click(screen.getByRole('button', { name: 'Add credential' }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(vi.mocked(createCredential).mock.calls[0][0]).not.toHaveProperty('access');
+  });
+
+  it('takes a host under "Also used on" in place of the site, with its access', async () => {
+    vi.mocked(createCredential).mockResolvedValue({
+      ok: true,
+      name: 'openrouter_key',
+      username_name: null,
+      url_name: null,
+      grant: null,
+    });
+    const { onSaved } = mount();
+    await type(/^Name/, 'openrouter_key');
+    await type(/^Secret/, SECRET);
+    await type(/^Also used on/, 'openrouter.ai');
+    await fireEvent.click(screen.getByRole('button', { name: 'Add credential' }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(createCredential).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: '',
+        extra_hosts: 'openrouter.ai',
+        access: { scope_mode: 'all', rooms: [], allow_scheduled: false, allow_http: false },
+      }),
+    );
   });
 
   it('clears the value on Cancel', async () => {
@@ -258,14 +292,19 @@ describe('editing', () => {
 });
 
 describe('required and optional fields', () => {
-  it('requires the name and secret on add and marks the rest optional', () => {
+  it('requires the name, secret and site on add and marks the rest optional', () => {
     mount();
     expect(input(/^Name/).required).toBe(true);
     expect(input(/^Secret/).required).toBe(true);
     expect(input(/^Username \(optional\)/).required).toBe(false);
-    expect(input(/^Site \(optional\)/).required).toBe(false);
+    expect(input(/^Site$/).required).toBe(true);
     expect(input(/^Two-factor \(TOTP, optional\)/).required).toBe(false);
     expect(screen.getByRole('checkbox', { name: 'Tasks may read the secret' })).toBeTruthy();
+  });
+
+  it('leaves the site optional while the broker is off', () => {
+    mount({ brokerEnabled: false });
+    expect(input(/^Site \(optional\)/).required).toBe(false);
   });
 
   it('does not require the secret on edit, where empty keeps the stored one', () => {
@@ -319,6 +358,7 @@ it('sends a typed seed on add and shows a field refusal', async () => {
   );
   mount();
   await type(/^Two-factor/, 'fixture-otp-input');
+  await type(/^Site/, 'acme.example');
   await fireEvent.click(screen.getByRole('button', { name: 'Add credential' }));
   expect(await screen.findByText('invalid two-factor secret')).toBeTruthy();
   expect(createCredential).toHaveBeenCalledWith(

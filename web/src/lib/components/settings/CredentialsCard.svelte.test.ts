@@ -19,6 +19,7 @@ import {
   showRecoveryCodes,
   startStepUp,
   getCredentialGrants,
+  updateLocalCredential,
   saveCredentialGrant,
   grantExistingCredentials,
   revokeCredentialGrant,
@@ -178,8 +179,8 @@ describe('the list', () => {
     render(CredentialsCard);
     await waitFor(() => expect(row('portal')).toBeTruthy());
 
-    expect(words(row('openrouter_key'))).toContain('No site. Edit it to add one.');
-    expect(words(row('portal'))).toContain('No site. Edit it to add one.');
+    expect(words(row('openrouter_key'))).toContain('No site. Add one to choose who may use it.');
+    expect(words(row('portal'))).toContain('No site. Add one to choose who may use it.');
     expect(document.body.textContent).not.toContain('Unbound');
     expect(document.body.textContent).not.toContain('istota_hosts');
   });
@@ -269,15 +270,46 @@ describe('the row menu', () => {
     expect(await menuLabels('forge.github')).toEqual(['Edit access']);
   });
 
-  it('offers no access edit for a credential with no site', async () => {
+  it('goes from adding the first site on to who may use it', async () => {
+    vi.mocked(getCredentialGrants)
+      .mockResolvedValueOnce(settings({ credentials: [local({ hosts: [], url: '' })] }))
+      .mockResolvedValue(settings({ credentials: [local()] }));
+    vi.mocked(updateLocalCredential).mockResolvedValue({
+      ok: true,
+      name: 'openrouter_key',
+      username_name: null,
+      url_name: null,
+      grant: null,
+    });
+    render(CredentialsCard);
+    await screen.findByText(/No site/);
+    expect(await menuLabels('openrouter_key')).not.toContain('Edit access');
+    await fireEvent.click(await screen.findByText('Add a site'));
+    await fireEvent.input(await screen.findByLabelText(/^Site/), {
+      target: { value: 'openrouter.ai' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('dialog', { name: 'Access for openrouter_key' })).toBeTruthy();
+  });
+
+  it('offers no access edit for a generated credential with no site', async () => {
     vi.mocked(getCredentialGrants).mockResolvedValue(
-      settings({ credentials: [portal({ hosts: [] })] }),
+      settings({ credentials: [portal({ source: 'generated', hosts: [] })] }),
     );
     render(CredentialsCard);
     await screen.findByText(/No site/);
     await openMenu('portal');
     const edit = await screen.findByText('Edit access');
     expect(edit.hasAttribute('data-disabled')).toBe(true);
+  });
+
+  it('does not say a readable credential with no site has no access', async () => {
+    vi.mocked(getCredentialGrants).mockResolvedValue(
+      settings({ credentials: [local({ hosts: [], url: '', revealable: true })] }),
+    );
+    render(CredentialsCard);
+    await screen.findByText('No site. Tasks can only read the secret.');
+    expect(words(row('openrouter_key'))).not.toContain('No access yet');
   });
 });
 
@@ -480,9 +512,7 @@ describe('the credential form', () => {
     await screen.findByText('openrouter.ai');
     await chooseAction('openrouter_key', 'Edit');
     const dialog = screen.getByRole('dialog', { name: 'Edit openrouter_key' });
-    expect((within(dialog).getByLabelText('Site (optional)') as HTMLInputElement).value).toBe(
-      'openrouter.ai',
-    );
+    expect((within(dialog).getByLabelText('Site') as HTMLInputElement).value).toBe('openrouter.ai');
   });
 });
 

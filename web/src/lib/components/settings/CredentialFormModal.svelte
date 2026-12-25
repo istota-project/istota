@@ -24,6 +24,8 @@
     /** The credential being edited. Ignored on add. */
     credential?: CredentialSummary | null;
     rooms: { token: string; name: string }[];
+    /** With the broker off a task can read any credential, so a site stays optional. */
+    brokerEnabled?: boolean;
     onClose: () => void;
     onSaved: (name: string) => void;
     onSignedOut?: () => void;
@@ -33,6 +35,7 @@
     mode,
     credential = null,
     rooms,
+    brokerEnabled = true,
     onClose,
     onSaved,
     onSignedOut = () => {},
@@ -70,11 +73,14 @@
   let allowHttp = $state(false);
 
   const usernameSet = editing && (start?.username_set ?? false);
-  let hasSite = $derived(site.trim() !== '');
+  // Access binds to a host, and either field gives one.
+  let hasHost = $derived(site.trim() !== '' || extraHosts.trim() !== '');
+  // Without a host nothing can be granted, so only a readable secret is of use.
+  let siteRequired = $derived(brokerEnabled && !revealable && extraHosts.trim() === '');
   let shownFields = $derived(
     new Set(
       ['name', 'value', 'username', 'otp', 'url', 'extra_hosts', 'headers'].concat(
-        !editing && hasSite ? ['access'] : [],
+        !editing && hasHost ? ['access'] : [],
       ),
     ),
   );
@@ -93,8 +99,16 @@
   }
 
   async function save() {
-    busy = true;
     errors = {};
+    // The dialog form is `novalidate`, so `required` on the field stops nothing.
+    if (siteRequired && site.trim() === '') {
+      errors = {
+        url: 'Enter a site, or turn on "Tasks may read the secret". Without either, no task can use it.',
+      };
+      moreOpen = true;
+      return false;
+    }
+    busy = true;
     try {
       if (editing) {
         await updateLocalCredential(name, {
@@ -116,7 +130,7 @@
           extra_hosts: extraHosts,
           headers,
           revealable,
-          ...(hasSite
+          ...(hasHost
             ? {
                 access: {
                   scope_mode: scope,
@@ -223,9 +237,10 @@
       {/if}
     </div>
     <div class="cred-field">
-      <Field label="Site (optional)" error={errors.url}>
+      <Field label={siteRequired ? 'Site' : 'Site (optional)'} error={errors.url}>
         <Input
           bind:value={site}
+          required={siteRequired}
           placeholder="api.example.com"
           autocomplete="off"
           spellcheck="false"
@@ -237,7 +252,7 @@
     {#if !editing}
       <div class="cred-field" data-testid="credential-access">
         <p class="micro-label">Who may use it</p>
-        {#if hasSite}
+        {#if hasHost}
           <CredentialAccessFields
             {rooms}
             bind:scope
@@ -246,6 +261,10 @@
             bind:allowHttp
             error={errors.access}
           />
+        {:else if revealable}
+          <p class="caption">
+            Without a site there is no access to choose. Your tasks can read the secret in any room.
+          </p>
         {:else}
           <p class="caption">Add a site to choose who may use it.</p>
         {/if}

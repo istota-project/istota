@@ -15,7 +15,7 @@ Do not type a password into a chat. It would stay in the history. If you are on 
 1. Open Settings > Credentials and choose Add credential.
 2. Enter a name in lower case, such as `portal_token`. The bot sees the name, so make it say what it is for.
 3. Enter the secret, and the username if the site needs one. For a site with two-factor codes, enter the setup key it shows, the one an authenticator app would take.
-4. Enter the site, such as `https://portal.example.com`. The credential is sent to this host and no other. It has to match exactly: `example.com` does not cover `portal.example.com`. Under More options you can add hosts, and headers for a service that uses one of its own.
+4. Enter the site, such as `https://portal.example.com`. The credential is sent to this host and no other. It has to match exactly: `example.com` does not cover `portal.example.com`. Under More options you can add hosts, and headers for a service that uses one of its own. The site can stay empty only for a secret that [tasks may read](#let-a-task-read-the-value).
 5. Under Who may use it, choose All rooms or Selected rooms. Turn on Allow scheduled tasks only if a job needs it.
 6. Leave Allow HTTP off. With it on, the credential can be sent where others on the way can read it.
 7. Leave "Tasks may read the secret" off. See [below](#let-a-task-read-the-value) before you turn it on.
@@ -42,6 +42,7 @@ Open the menu of the credential:
 - **Edit access** changes the rooms, scheduled use and HTTP.
 - **Revoke access** ends all use. A running task is refused at its next request.
 - **Edit** changes the value, site or other fields. Leave the secret empty to keep it.
+- **Add a site** is there instead of Edit access when the credential has no site. After you save the site, you choose who may use it.
 
 To remove a site, revoke the access first.
 
@@ -69,7 +70,7 @@ History shows earlier versions of a credential, without values. After a wrong ed
 
 ## Check that it worked
 
-The row shows the site and, under it, where the credential may be used. "No access yet" or "No site" means that no task can use it. Then ask for something small in a room that has access, such as your account name at that site.
+The row shows the site and, under it, where the credential may be used. "No access yet" or "No site" means that no task can use it, except that a secret marked "Readable by tasks" needs no site to be read. Then ask for something small in a room that has access, such as your account name at that site.
 
 ## Related
 
