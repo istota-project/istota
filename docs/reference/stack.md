@@ -145,6 +145,7 @@ In `direct` mode, before the first certificate exists, nginx serves only the ACM
 | A chat attachment | 25 MB | `[web.chat] max_attachment_mb` |
 | A file in Files | 100 MB | `[web.workspace] max_upload_mb` |
 | Any request body at nginx | `101M` | `NGINX_CLIENT_MAX_BODY_SIZE` in `.env` |
+| `/istota/api/`, except the uploads and the routes that carry a file's or document's text | 1 MB | fixed |
 | `/istota/auth/` | 8k | fixed |
 | `/istota/public/api/`, the signed-out pages' calls | 32k, and 128k for `/istota/public/api/credential-link` | fixed |
 | `/webhooks/location` | 10m | fixed |
@@ -166,6 +167,15 @@ These hold for `INGRESS=direct`. Behind a proxy or a tunnel all visitors come fr
 | Pause within a request body | 30 seconds |
 
 Each HTTP/2 request counts as one, and so does each open chat stream. An IPv6 client counts by its full address. A connection that has not sent its headers yet is not counted.
+
+The web container has a memory limit, and its `/tmp` is memory that counts towards it. An upload in Files is held in `/tmp` while it arrives.
+
+| `.env` | Default | Purpose |
+|---|---|---|
+| `WEB_MEMORY_LIMIT` | `2G` | The container's memory limit, half of the smallest supported machine |
+| `WEB_TMP_SIZE` | `512M`, or `NGINX_CLIENT_MAX_BODY_SIZE` where you set it | The size of the container's `/tmp`, shared by the uploads in progress. An upload that finds it full is answered with a 503 |
+
+To take larger uploads, raise `NGINX_CLIENT_MAX_BODY_SIZE` and `WEB_MEMORY_LIMIT` together. Opening a KeePass file can take 1 GB of the container's memory, so keep the memory limit at least 1.25 GB above `WEB_TMP_SIZE`.
 
 A restart waits out the stop timeout when a browser tab holds the chat stream open.
 

@@ -44,7 +44,7 @@
     "bits-ui": "^2.18.0",
     "chart.js": "^4.5.1",
     "highlight.js": "^11.11.1",
-    "maplibre-gl": "^5.21.1",
+    "maplibre-gl": "^5.24.2",
     "markdown-it": "^14.2.0",
     "pdfjs-dist": "^6.4.299",
     "uqr": "^0.1.3"

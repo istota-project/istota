@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Request bodies and the web container have limits.** A request to the web API may carry at most 1 MB, except uploads and the routes that save a file's text, which have limits of their own. The web container has a 2 GB memory limit and a 512 MB `/tmp`, set with `WEB_MEMORY_LIMIT` and `WEB_TMP_SIZE` in `.env`. **Upgrade note:** if you set `NGINX_CLIENT_MAX_BODY_SIZE`, `/tmp` takes that size, so raise `WEB_MEMORY_LIMIT` with it.
+- **The maps show their attribution in full.** The line naming OpenStreetMap and the tile provider stays on screen as text and links, on the location maps and on shared location maps. The `attribution` you set for `custom` tiles under `[web.map]` is shown beside the style's own.
+
 - **The assistant does not read Istota's own sign-in mail.** Sign-in codes, invitations and password links are left out of what it sees in its own mailbox, in connected accounts and in Gmail. A bounced mail is shown only to the user whose mail it returns. Gmail is read through the email skill, not the Google Workspace skill.
 
 - **An ntfy or Karakeep server on a private address needs a grant.** **Upgrade note:** for a server in your local network or in a container beside Istota, add `"ntfy.example.internal" = ["ntfy"]` or `"karakeep.example.internal" = ["bookmarks"]` below `[private_hosts]` in `config.toml`, or add the name to the host's list if it is there, then restart. Until then nothing is sent to it, and `istota doctor --only services.user_addresses` lists each host with the line to add. A server address holds no user name, `?` or `#`: put the ntfy user name and password in their own fields.

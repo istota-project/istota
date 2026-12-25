@@ -83,6 +83,7 @@ These set the [browser watchdog](stack.md#the-health-verdict-and-the-watchdog). 
 | `ISTOTA_TAG_OBJECT`, `ISTOTA_PREVIOUS_TAG_OBJECT` | `update`, `rollback` | The tag object that each signed tag was verified as, and empty for an unsigned one. `rollback` returns to a tag that still names its recorded object, without checking the signature again |
 | `ISTOTA_IMAGE` | `local-layers`, `update`, `rollback` | When set, the image that `daemon` and `web` run in place of `istota:<ISTOTA_TAG>`: the tag's Claude Code layer, `istota:<ISTOTA_TAG>-cc` |
 | `NGINX_CLIENT_MAX_BODY_SIZE` | you | The [largest request](stack.md#upload-limits) that nginx takes, `101M` by default |
+| `WEB_MEMORY_LIMIT`, `WEB_TMP_SIZE` | you | The [web container's memory limit and the size of its `/tmp`](stack.md#upload-limits), `2G` and `512M` by default. A `NGINX_CLIENT_MAX_BODY_SIZE` that you set is the default of the second |
 | `WEB_PORT` | you | The port of the web service inside the stack, `8766` by default |
 | `VNC_PASSWORD` | you | The password of the browser's own console. It wins over the generated one. The browser and web services read it, and no task does |
 | `ISTOTA_BROWSER_VNC_URL` | you | The address of the noVNC page, for the viewer links the browser makes |

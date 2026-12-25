@@ -45,7 +45,8 @@ def _server_level(text: str) -> str:
 
 
 def _default_cap(path: Path) -> int:
-    found = re.findall(r"NGINX_CLIENT_MAX_BODY_SIZE:-(\w+)\}", path.read_text())
+    # Where nginx's own variable is set; the web container's /tmp reads it too.
+    found = re.findall(r"NGINX_CLIENT_MAX_BODY_SIZE[:=] ?\"?\$\{NGINX_CLIENT_MAX_BODY_SIZE:-(\w+)\}", path.read_text())
     assert len(found) == 1, path
     return nginx_size(found[0])
 
