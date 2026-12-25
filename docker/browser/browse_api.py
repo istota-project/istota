@@ -1774,7 +1774,7 @@ def _masked_screenshot(page, full_page):
     scroll_x, scroll_y = state.get("scroll") or (0, 0)
     if not full_page:
         scroll_x = scroll_y = 0
-    image = Image.open(io.BytesIO(png))
+    image = Image.open(io.BytesIO(png), formats=("PNG",))
     image.load()
     draw = ImageDraw.Draw(image)
     for box in boxes:
