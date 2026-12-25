@@ -212,6 +212,21 @@ Mail between a user and the bot alone is one room of the user's. Their first mai
 - `istota snapshot` leaves accounts out. A restored database has them.
 - On an install with several users and no sandbox, the web app takes no passwords.
 
+## Mail the bot does not read
+
+Istota's own [sign-in codes, invitations and reset links](../web-interface.md#signing-in) are for the user alone. The email skill, `email watch` and the briefing sources `email` and `my_email` leave them out, in the bot's mailbox, in connected IMAP accounts and in Gmail.
+
+| | |
+|---|---|
+| Lists and searches | The mail is not in them. `--limit` counts what is shown |
+| `read`, `thread`, `attachments`, `reply`, `reply-all`, `forward` | Refused with `sign_in_mail_withheld` |
+| `mark`, `delete` | Work, since they show nothing of the mail |
+| `email watch` | Passes over it and goes on with the next |
+
+Istota marks such a mail with the header `X-Istota-Auth-Mail` and keeps its Message-ID for 30 days, or as long as the longest link lives. Either is enough, so a copy whose Message-ID a relay replaced is still known. So are answers to it, and mails that carry it as an attachment. The text does not matter: a mail that only mentions a code is read as usual.
+
+A copy is not known when its text was pasted into a new mail, when a server took out the header and replaced the Message-ID too, or when it was sent before Istota marked such mail. When Istota's database cannot be read, the verbs refuse with `mail_check_unavailable` and read nothing.
+
 ## Watching an account
 
 `istota-skill email watch` is a [precheck](../files/cron-md.md#prechecks) for a scheduled job. Anywhere else it is refused.

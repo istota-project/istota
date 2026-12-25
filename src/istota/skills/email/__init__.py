@@ -29,6 +29,9 @@ from typing import NoReturn
 from istota.sandbox import deferred
 from istota.mail import connect as mail_connect
 from istota.mail import job_posture
+from istota.mail.marks import (
+    MessageMarks, gmail_marks, is_auth_mail, looks_like_message, marks_of, marks_of_bytes,
+)
 from istota.lib.filenames import (
     filename_parts, numbered_name, safe_filename,
 )
@@ -147,6 +150,8 @@ class EmailEnvelope:
     # Carried for ownership resolution as well: a thread's first mail names its
     # room by its own id alone.
     message_id: str | None = None
+    # What `mail.marks` reads off the message; never in JSON output.
+    marks: MessageMarks = field(default_factory=MessageMarks)
 
 
 @dataclass
@@ -188,6 +193,10 @@ class Email:
     # Whether Gmail's own DMARC check passed for the From domain, where `email
     # watch` asked it (`_gmail_sender_verified`); None everywhere else.
     sender_verified: bool | None = None
+    # Gmail's label ids on the message; empty everywhere else.
+    labels: tuple = ()
+    # What `mail.marks` reads off the message; never in JSON output.
+    marks: MessageMarks = field(default_factory=MessageMarks)
 
     @property
     def authentication_results_headers(self) -> tuple[str, ...]:
@@ -480,6 +489,7 @@ def _msg_to_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
         references=_decoded_header_str(msg, "references"),
         in_reply_to=_decoded_header_str(msg, "in-reply-to"),
         message_id=_decoded_header_str(msg, "message-id"),
+        marks=marks_of(getattr(msg, "obj", None)),
     )
 
 
@@ -594,6 +604,7 @@ def _bare_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
         references=field(lambda: _decoded_header_str(msg, "references"), None),
         in_reply_to=field(lambda: _decoded_header_str(msg, "in-reply-to"), None),
         message_id=field(lambda: _decoded_header_str(msg, "message-id"), None),
+        marks=marks_of(getattr(msg, "obj", None)),
     )
 
 
@@ -725,6 +736,7 @@ def _msg_to_email(msg) -> Email:
         authentication_results_all=_header_all(msg, "authentication-results"),
         display_names=display_names,
         calendar_parts=_calendar_parts(getattr(msg, "obj", None)),
+        marks=marks_of(getattr(msg, "obj", None)),
     )
 
 
@@ -1244,6 +1256,8 @@ def build_message(
     msg["From"] = _from_header(from_addr, from_name)
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = mail.message_id or _generate_message_id(domain)
+    for name, value in mail.headers:
+        msg[name] = _sanitize_header(value)
     if mail.reply_to:
         msg["Reply-To"] = _sanitize_header(mail.reply_to)
     if mail.in_reply_to:
@@ -1905,6 +1919,9 @@ ACCOUNT_REASONS = (
     # A job answering mail as a correspondent asked for something other than its
     # trigger, or Google would not mint its Gmail-only token.
     "posture_refused", "gmail_narrowing_refused",
+    # A sign-in code or password link Istota mailed (`mail.marks`), and a check
+    # for one that could not be made.
+    "sign_in_mail_withheld", "mail_check_unavailable",
 )
 
 # The channel's refusals that are the channel's own business rather than the
@@ -2531,12 +2548,55 @@ def _scope_conn(app_config):
             pass
 
 
+@contextmanager
+def _auth_mail_check():
+    """Yield ``withheld(email)``: whether a task may not see the message at all.
+
+    For a verb on a connected account, whose mail is asked nothing else. Without
+    the database the verb refuses, as the bot mailbox's verbs do.
+    """
+    import sqlite3
+
+    from ... import db
+    try:
+        with db.get_db(_account_settings().db_path) as conn:
+            yield lambda email: is_auth_mail(conn, email)
+    except sqlite3.Error as e:
+        logger.warning("email: sign-in mail check unavailable: %s", type(e).__name__)
+        raise AccountError(
+            "mail_check_unavailable",
+            "The database could not be read to check for sign-in mail, so nothing "
+            "was read.",
+        ) from e
+
+
+def _auth_mail_error(email_id) -> dict:
+    return error_envelope(
+        "that message is a sign-in code or password link Istota sent, or carries "
+        "one. It is for the user to open in their own mail and is not shown here",
+        reason="sign_in_mail_withheld", id=email_id,
+    )
+
+
+def _shown(fetch, limit: int | None, withheld) -> list:
+    """``fetch(limit)``'s messages less the withheld ones, ``limit`` of them when
+    the mailbox has that many: a short page would say that one was left out."""
+    window = limit
+    while True:
+        found = fetch(window)
+        kept = [item for item in found if not withheld(item)]
+        if not limit or limit < 1 or len(kept) >= limit or len(found) < window:
+            return kept[:limit] if limit and limit > 0 else kept
+        window *= 2
+
+
 def _scope_filter(app_config, user_id, scope, conn, items):
     """Keep only items owned by ``user_id`` (mine) / nobody (shared) / both (all).
 
     Mail owned by another user is dropped in every scope, and so is mail on a
-    thread the bot is switched off in (#1377). ``items`` may be EmailEnvelope or
-    Email — both duck-type for ownership resolution.
+    thread the bot is switched off in (#1377) and Istota's own auth mail.
+    ``items`` may be EmailEnvelope or Email — both duck-type for ownership
+    resolution.
     """
     from istota.mail.ownership import owner_in_scope, resolve_email_owner
     from istota.transport.email.threads import in_switched_off_thread
@@ -2545,8 +2605,9 @@ def _scope_filter(app_config, user_id, scope, conn, items):
         owner = resolve_email_owner(app_config, conn, item)
         if not owner_in_scope(owner, scope, user_id):
             continue
-        if not in_switched_off_thread(conn, app_config, item):
-            kept.append(item)
+        if is_auth_mail(conn, item) or in_switched_off_thread(conn, app_config, item):
+            continue
+        kept.append(item)
     return kept
 
 
@@ -2720,14 +2781,15 @@ def _listing(
 # `search` and nothing else reads it.
 
 def _gmail_parts_fields(depth: int) -> str:
-    fields = "filename,mimeType"
+    fields = "filename,mimeType,headers"
     for _ in range(depth):
-        fields = f"filename,mimeType,parts({fields})"
+        fields = f"filename,mimeType,headers,parts({fields})"
     return fields
 
 
-# What `list` asks of each message: headers and the parts tree's filenames,
-# which say whether it has attachments, and no body.
+# What `list` asks of each message: headers, and the parts tree's filenames,
+# which say whether it has attachments, and headers, which `mail.marks` reads.
+# No body.
 _GMAIL_LIST_FIELDS = (
     "id,threadId,labelIds,snippet,internalDate,"
     f"payload(headers,{_gmail_parts_fields(4)})"
@@ -2821,6 +2883,8 @@ def _gmail_email(message: dict) -> Email:
         ],
         display_names=display_names,
         thread_id=thread_id if isinstance(thread_id, str) else None,
+        labels=tuple(message.get("labelIds") or ()),
+        marks=gmail_marks(message.get("payload") or {}),
     )
 
 
@@ -2898,6 +2962,8 @@ def _gmail_envelope(message: dict) -> EmailEnvelope:
         cc=email.cc,
         references=email.references,
         in_reply_to=email.in_reply_to,
+        message_id=email.message_id,
+        marks=email.marks,
     )
 
 
@@ -2930,31 +2996,41 @@ def _gmail_label_id(account: Account, folder: str, client) -> str:
 def _gmail_list(account: Account, folder: str | None, *, q: str, limit: int) -> list[EmailEnvelope]:
     """Envelopes for the messages ``q`` matches under the label ``folder``.
 
-    A message removed between the listing and its own read is left out.
+    A message removed between the listing and its own read is left out. A
+    withheld one is made up for from the next page (`_shown`).
     """
     from ...mail import gmail_api
     page = max(1, min(int(limit or 20), _GMAIL_MAX_PAGE))
+    page_token = None
     envelopes: list[EmailEnvelope] = []
-    with gmail_api.new_client() as client:
+    with gmail_api.new_client() as client, _auth_mail_check() as withheld:
         label_ids = [_gmail_label_id(account, folder, client)] if folder else []
-        listed = gmail_api.list_messages(
-            account.gmail_token, q=q or None, label_ids=label_ids, max_results=page,
-            client=client,
-        )
-        for item in (listed.get("messages") or [])[:page]:
-            message_id = item.get("id") if isinstance(item, dict) else None
-            if not isinstance(message_id, str):
-                continue
-            try:
-                message = gmail_api.get_message(
-                    account.gmail_token, message_id, format="full",
-                    fields=_GMAIL_LIST_FIELDS, client=client,
-                )
-            except gmail_api.GmailError as e:
-                if e.reason == "not_found":
+        while page:
+            listed = gmail_api.list_messages(
+                account.gmail_token, q=q or None, label_ids=label_ids, max_results=page,
+                page_token=page_token, client=client,
+            )
+            missing = 0
+            for item in (listed.get("messages") or [])[:page]:
+                message_id = item.get("id") if isinstance(item, dict) else None
+                if not isinstance(message_id, str):
                     continue
-                raise
-            envelopes.append(_gmail_envelope(message))
+                try:
+                    message = gmail_api.get_message(
+                        account.gmail_token, message_id, format="full",
+                        fields=_GMAIL_LIST_FIELDS, client=client,
+                    )
+                except gmail_api.GmailError as e:
+                    if e.reason == "not_found":
+                        continue
+                    raise
+                envelope = _gmail_envelope(message)
+                if withheld(envelope):
+                    missing += 1
+                else:
+                    envelopes.append(envelope)
+            page_token = listed.get("nextPageToken")
+            page = missing if page_token else 0
     return envelopes
 
 
@@ -2994,7 +3070,12 @@ def _gmail_thread(account: Account, email_id) -> tuple[list[Email] | None, dict 
             return None, {"status": "not_found", "id": email_id, "account": account.slug}
         raise
     thread = gmail_api.get_thread(account.gmail_token, found.get("threadId"), format="full")
-    return [_gmail_email(m) for m in thread.get("messages") or [] if isinstance(m, dict)], None
+    members = [_gmail_email(m) for m in thread.get("messages") or [] if isinstance(m, dict)]
+    with _auth_mail_check() as withheld:
+        shown = [m for m in members if not withheld(m)]
+    if any(m.id == email_id for m in members) and not any(m.id == email_id for m in shown):
+        return None, {**_auth_mail_error(email_id), "account": account.slug}
+    return shown, None
 
 
 def _gmail_download(account: Account, message: dict, dest: Path, *, max_count) -> list[Path]:
@@ -3002,8 +3083,8 @@ def _gmail_download(account: Account, message: dict, dest: Path, *, max_count) -
     from ...mail import gmail_api
     email_id = str(message.get("id") or "")
     mkdir_resolved(dest)
-    with gmail_api.new_client() as client:
-        def payload_of(part: dict):
+    with gmail_api.new_client() as client, _auth_mail_check() as withheld:
+        def bytes_of(part: dict) -> bytes:
             body = part.get("body") or {}
             attachment_id = body.get("attachmentId")
             if attachment_id:
@@ -3012,6 +3093,16 @@ def _gmail_download(account: Account, message: dict, dest: Path, *, max_count) -
                 )
                 return gmail_api.b64url_bytes(answer.get("data") or "")
             return gmail_api.b64url_bytes(body.get("data") or "")
+
+        def payload_of(part: dict) -> bytes:
+            data = bytes_of(part)
+            if looks_like_message(part.get("mimeType"), part.get("filename")) and withheld(
+                Email(id=email_id, subject="", sender="", date="", body="", attachments=[],
+                      marks=marks_of_bytes(data))
+            ):
+                error = _auth_mail_error(email_id)
+                raise AccountError(error["reason"], error["error"], account.slug)
+            return data
 
         parts = [
             (part["filename"], lambda part=part: payload_of(part))
@@ -3051,10 +3142,11 @@ def cmd_list(args):
         crit_terms["seen"] = False
 
     if not account.is_bot:
-        envelopes = list_emails(
-            folder=folder, limit=args.limit, config=account.config,
-            criteria=AND(**crit_terms) if crit_terms else None,
-        )
+        with _auth_mail_check() as withheld:
+            envelopes = _shown(lambda limit: list_emails(
+                folder=folder, limit=limit, config=account.config,
+                criteria=AND(**crit_terms) if crit_terms else None,
+            ), args.limit, withheld)
         return _listing(account, folder, None, envelopes)
 
     app_config, user_id = _scope_context()
@@ -3077,9 +3169,9 @@ def cmd_list(args):
         else:
             criteria = AND(**crit_terms) if crit_terms else None
 
-        envelopes = list_emails(
-            folder=folder, limit=args.limit, config=email_config, criteria=criteria,
-        )
+        envelopes = _shown(lambda limit: list_emails(
+            folder=folder, limit=limit, config=email_config, criteria=criteria,
+        ), args.limit, lambda email: is_auth_mail(conn, email))
         envelopes = _scope_filter(app_config, user_id, scope, conn, envelopes)
         left_out = _threads_left_out(conn, user_id, scope)
 
@@ -3091,7 +3183,8 @@ def _read_scoped(app_config, user_id, scope, email_config, email_id, folder=_DEF
     """Fetch one email and enforce scope. Returns (email, error_dict_or_None).
 
     ``shows_text`` False is for ``mark`` and ``delete``, which return nothing of
-    the message and so still work on a thread the bot is switched off in.
+    the message and so still work on a thread the bot is switched off in, and
+    on Istota's own auth mail.
     """
     try:
         email = read_email(email_id, folder=folder, config=email_config)
@@ -3107,6 +3200,8 @@ def _read_scoped(app_config, user_id, scope, email_config, email_id, folder=_DEF
         if not owner_in_scope(owner, scope, user_id):
             # Never reveal that another user's mail exists.
             return None, {"status": "not_found", "id": email_id}
+        if shows_text and is_auth_mail(conn, email):
+            return None, _auth_mail_error(email_id)
         if shows_text and in_switched_off_thread(conn, app_config, email):
             return None, _room_switched_off_error(email_id)
     return email, None
@@ -3119,8 +3214,8 @@ def _read_one(account: Account, scope: str, folder: str, email_id):
     all the user's.
     """
     if _is_gmail_account(account):
-        message, err = _gmail_message(account, email_id)
-        return (_gmail_email(message) if message is not None else None), err
+        _, email, err = _gmail_one(account, email_id)
+        return email, err
     if account.is_bot:
         app_config, user_id = _scope_context()
         email, err = _read_scoped(
@@ -3131,9 +3226,29 @@ def _read_one(account: Account, scope: str, folder: str, email_id):
             email, err = read_email(email_id, folder=folder, config=account.config), None
         except RuntimeError:
             email, err = None, {"status": "not_found", "id": email_id}
+        email, err = _checked(email, err, email_id)
     if err is not None:
         err = {**err, "account": account.slug}
     return email, err
+
+
+def _checked(email: Email | None, err: dict | None, email_id):
+    """One message of a connected account, refused when it is Istota's auth mail."""
+    if err is None:
+        with _auth_mail_check() as withheld:
+            if withheld(email):
+                return None, _auth_mail_error(email_id)
+    return email, err
+
+
+def _gmail_one(account: Account, email_id) -> tuple[dict | None, Email | None, dict | None]:
+    """One Gmail message, raw and parsed: ``(message, email, None)`` or an envelope last."""
+    message, err = _gmail_message(account, email_id)
+    email = _gmail_email(message) if message is not None else None
+    email, refused = _checked(email, err, email_id)
+    if refused is not None:
+        return None, None, {**refused, "account": account.slug}
+    return message, email, None
 
 
 def cmd_read(args):
@@ -3142,7 +3257,10 @@ def cmd_read(args):
     email, err = _read_one(account, scope, folder, args.id)
     if err is not None:
         return err
-    thread = {"thread_id": email.thread_id} if _is_gmail_account(account) else {}
+    gmail_fields = (
+        {"thread_id": email.thread_id, "labels": list(email.labels)}
+        if _is_gmail_account(account) else {}
+    )
     return {
         "status": "ok",
         "account": account.slug,
@@ -3151,7 +3269,7 @@ def cmd_read(args):
         "notice": _UNTRUSTED_NOTICE,
         "email": {
             "id": email.id,
-            **thread,
+            **gmail_fields,
             "subject": email.subject,
             "from": email.sender,
             "to": list(email.to),
@@ -3199,18 +3317,23 @@ def cmd_search(args):
         label = folder if getattr(args, "folder", None) is not None else None
         envelopes = _gmail_list(account, label, q=args.query, limit=args.limit)
         return _listing(account, label, None, envelopes)
-    envelopes = search_emails(
-        args.query, folder=folder, limit=args.limit, config=account.config,
-    )
-    left_out = None
-    if account.is_bot:
-        app_config, user_id = _scope_context()
-        with _scope_conn(app_config) as conn:
-            if conn is None:
-                return _ownership_unavailable_error()
-            envelopes = _scope_filter(app_config, user_id, scope, conn, envelopes)
-            left_out = _threads_left_out(conn, user_id, scope)
-    return _listing(account, folder, scope, envelopes, left_out)
+    return _scoped_listing(account, scope, folder, args.limit, lambda limit: search_emails(
+        args.query, folder=folder, limit=limit, config=account.config,
+    ))
+
+
+def _scoped_listing(account: Account, scope, folder: str, limit: int | None, fetch) -> dict:
+    """`_listing` of what ``fetch(limit)`` finds and the caller may see."""
+    if not account.is_bot:
+        with _auth_mail_check() as withheld:
+            return _listing(account, folder, None, _shown(fetch, limit, withheld))
+    app_config, user_id = _scope_context()
+    with _scope_conn(app_config) as conn:
+        if conn is None:
+            return _ownership_unavailable_error()
+        envelopes = _shown(fetch, limit, lambda email: is_auth_mail(conn, email))
+        envelopes = _scope_filter(app_config, user_id, scope, conn, envelopes)
+        return _listing(account, folder, scope, envelopes, _threads_left_out(conn, user_id, scope))
 
 
 def _thread_members(root: Email, candidates: list[Email]) -> list[Email]:
@@ -3283,6 +3406,9 @@ def cmd_thread(args):
             if conn is None:
                 return _ownership_unavailable_error()
             members = _scope_filter(app_config, user_id, scope, conn, members)
+    else:
+        with _auth_mail_check() as withheld:
+            members = [m for m in members if not withheld(m)]
 
     return _thread_envelope(account, folder, members)
 
@@ -3334,8 +3460,9 @@ def _posture_thread(account: Account, trigger: dict) -> tuple[list[Email], dict]
     first_send = min(known_send_times) if known_send_times else None
     unverified = 0
     kept = []
-    for message in messages:
-        email = _gmail_email(message)
+    with _auth_mail_check() as withheld:
+        readable = [(m, e) for m, e in ((m, _gmail_email(m)) for m in messages) if not withheld(e)]
+    for message, email in readable:
         labels = set(message.get("labelIds") or [])
         received = _gmail_received_at(message)
         later_from_the_sender = (
@@ -3446,8 +3573,7 @@ def cmd_attachments(args):
     account, scope, folder = _reading(args)
     gmail_message = None
     if _is_gmail_account(account):
-        gmail_message, err = _gmail_message(account, args.id)
-        email = _gmail_email(gmail_message) if gmail_message is not None else None
+        gmail_message, email, err = _gmail_one(account, args.id)
     else:
         email, err = _read_one(account, scope, folder, args.id)
     if err is not None:
@@ -3514,19 +3640,9 @@ def cmd_from_senders(args):
     criteria = _senders_criteria(senders, since)
     limit = args.limit if args.limit and args.limit > 0 else None
 
-    envelopes = list_emails(
-        folder=folder, limit=limit, config=account.config, criteria=criteria,
-    )
-    left_out = None
-    if account.is_bot:
-        app_config, user_id = _scope_context()
-        with _scope_conn(app_config) as conn:
-            if conn is None:
-                return _ownership_unavailable_error()
-            envelopes = _scope_filter(app_config, user_id, scope, conn, envelopes)
-            left_out = _threads_left_out(conn, user_id, scope)
-
-    return _listing(account, folder, scope, envelopes, left_out)
+    return _scoped_listing(account, scope, folder, limit, lambda window: list_emails(
+        folder=folder, limit=window, config=account.config, criteria=criteria,
+    ))
 
 
 def cmd_newsletters(args):
@@ -4568,7 +4684,7 @@ def _watch_is_own(app_config, user_id: str, account: Account):
 
 def _watch_gmail(account: Account, folder: str, cursor, filters, is_own):
     from ...mail import gmail_api, watch
-    with gmail_api.new_client() as client:
+    with gmail_api.new_client() as client, _auth_mail_check() as withheld:
         label_id = _gmail_label_id(account, folder, client)
 
         def read_full(message_id: str):
@@ -4581,6 +4697,8 @@ def _watch_gmail(account: Account, folder: str, cursor, filters, is_own):
                     return None
                 raise
             email = _gmail_email(message)
+            if withheld(email):
+                return None
             email.sender_verified = _gmail_sender_verified(message)
             return email
 
@@ -4595,7 +4713,7 @@ def _watch_imap(account: Account, folder: str, cursor, filters, is_own):
 
     from ...mail import watch
     config = account.config
-    with imap_session(config) as mailbox:
+    with imap_session(config) as mailbox, _auth_mail_check() as withheld:
         _select(mailbox, folder, config)
         uidvalidity = _folder_uidvalidity(mailbox, folder)
         uidnext = _folder_uidnext(mailbox, folder)
@@ -4613,15 +4731,20 @@ def _watch_imap(account: Account, folder: str, cursor, filters, is_own):
         # The headers each UID showed, for the stand-in when its body will not parse.
         seen_by_uid: dict[str, watch.Seen] = {}
 
+        # Asked of the headers too: the stand-in shows a subject.
+        def seen_of(msg):
+            return None if withheld(_bare_envelope(msg)) else _watch_seen(msg)
+
         def fetch_seen(uids: list[int]):
             seen = _fetch_each(
                 mailbox, AND(uid=",".join(str(uid) for uid in uids)), limit=None,
-                reverse=False, headers_only=True, build=_watch_seen,
+                reverse=False, headers_only=True, build=seen_of,
                 unparsed=lambda uid: (
                     watch.Seen(ref=str(uid), sender="", unreadable=True)
                     if str(uid).isdecimal() else None
                 ),
             )
+            seen = [s for s in seen if s is not None]
             seen_by_uid.update((s.ref, s) for s in seen)
             return seen
 
@@ -4631,7 +4754,7 @@ def _watch_imap(account: Account, folder: str, cursor, filters, is_own):
                 build=_msg_to_email,
                 unparsed=lambda _uid: _unreadable_email(uid, seen_by_uid.get(str(uid))),
             )
-            return found[0] if found else None
+            return found[0] if found and not withheld(found[0]) else None
 
         return watch.imap_next(
             cursor, uidvalidity=uidvalidity, uidnext=uidnext, account=account.slug,

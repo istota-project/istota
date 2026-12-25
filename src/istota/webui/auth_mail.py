@@ -72,24 +72,51 @@ def can_send(config: Config) -> bool:
 
 
 def send_auth_email(config: Config, to: str, subject: str, plain: str, html: str) -> bool:
-    """Send both parts; never log recipient, token or SMTP exception text."""
+    """Send both parts; never log recipient, token or SMTP exception text.
+
+    Every auth mail goes out here, marked (`mail.marks`) so that no task reads it
+    out of the mailbox it arrives in.
+    """
     if not can_send(config):
         logger.warning("Auth email is not configured")
         return False
     try:
+        from istota.mail.marks import AUTH_HEADER
         from istota.mail.send import OutboundMail, bot_sender, deliver
         from istota.mail.support import get_email_config
+        from istota.skills.email import _address_domain, _generate_message_id
 
+        email_config = get_email_config(config)
+        message_id = _generate_message_id(_address_domain(email_config.bot_email))
+        _record_sent_id(config, message_id)
         # Sent before an identity has a user, so the seam is given none.
         deliver(
-            config, user_id="", sender=bot_sender(get_email_config(config)),
-            mail=OutboundMail(to=(to,), subject=subject, body=plain, html_body=html),
+            config, user_id="", sender=bot_sender(email_config),
+            mail=OutboundMail(to=(to,), subject=subject, body=plain, html_body=html,
+                              message_id=message_id, headers=((AUTH_HEADER, "1"),)),
             origin="system", limited=False, system_caller="auth_mail",
         )
         return True
     except Exception:
         logger.warning("Auth email could not be sent")
         return False
+
+
+def _record_sent_id(config: Config, message_id: str) -> None:
+    """Record the id before the send, so no copy arrives ahead of it. A failure
+    costs one of the two marks, not the mail: the header is still set."""
+    from istota import db
+    from istota.mail import marks
+
+    if not db.database_present(config.db_path):
+        return
+    longest_link_hours = max(config.web.auth_enrol_ttl_hours, config.web.auth_reset_ttl_hours)
+    keep_days = max(marks.AUTH_ID_KEEP_DAYS, longest_link_hours // 24 + 1)
+    try:
+        with db.get_db(config.db_path, busy_timeout_ms=5000) as conn:
+            marks.record_auth_mail(conn, message_id, keep_days=keep_days)
+    except Exception as e:
+        logger.warning("Auth email id could not be recorded: %s", type(e).__name__)
 
 
 def build_step_up_email(bot_name: str, display_name: str, code: str, action_label: str,

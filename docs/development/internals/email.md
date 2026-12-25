@@ -122,4 +122,14 @@ The bot's plain-address mail: `email list --scope mine` finds mail to the plus a
 
 In a bound job, `thread` on Gmail shows the message being answered, the job's own mail, and what Gmail received from that sender's address after the job's first reply. It never shows the user's own mail. Times are Gmail's. On an IMAP account `thread` is refused, because headers the sender wrote decide what belongs to it. The answer is not indexed for recall.
 
-Sending through the `google_workspace` skill is refused. The email skill is the only way out for Gmail.
+The `google_workspace` skill neither sends nor reads Gmail. The email skill is the one way in and out, so its gate and the check below hold for every account.
+
+## Istota's own auth mail
+
+`mail/marks.py` decides whether a task may see a message. `MessageMarks` is built where a message is parsed (`marks_of` for MIME, `gmail_marks` for a Gmail payload) and carried on `Email` and `EmailEnvelope`. `is_auth_mail(conn, email)` is the one question, and every reader asks it.
+
+`webui/auth_mail.send_auth_email` is the one sender of auth mail. It sets `X-Istota-Auth-Mail`, chooses the Message-ID and records it in `auth_mail_ids` before the send, so a new kind of auth mail is covered by going through it. There are two marks because a provider can lose either one: some relays and mail APIs write a Message-ID of their own, and some forwarders drop headers they do not know. Neither is a secret. A stranger who writes one hides their own mail and nothing else.
+
+The check looks at the message, at what it answers (`In-Reply-To`, `References`) and at the messages it carries, a `.eml` file included, to a depth of three. It never looks at the text. Gmail does not open a `.eml` file, so that one is checked when it is downloaded.
+
+The library functions (`list_emails`, `search_emails`, `fetch_emails_full`) drop nothing, because the poller keeps its own cursor over them. The verbs and the briefing sources ask. `_shown` fetches further when mail was withheld, so a page is as long as `--limit` allows and its length says nothing. `tests/test_auth_mail_reads.py` lists every function that fetches mail and fails on a new one.
