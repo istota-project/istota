@@ -8212,17 +8212,21 @@ def build_prompt(
     # text reaches the system half. The user half's group heading carries
     # both, so a question naming the group can be matched to its folder.
     group_folder_lines = []
+    from istota.groups.system import task_read_only_groups
+    read_only_groups = task_read_only_groups(config, task.user_id, group_ids, conn)
     groups_root = config.workspace_root() / "Groups" if config.has_workspace else None
     for group_id in group_ids or ():
         folder = scoped_user_dir(groups_root, group_id) if groups_root is not None else None
         if folder is not None and folder.is_dir():
             group_folder_lines.append(
                 f"  - {_header_scalar(group_id)}: '{_one_line(str(folder))}/'"
+                + (" (read-only for this task; only an admin's task writes it)"
+                   if group_id in read_only_groups else "")
             )
     if group_folder_lines:
         resource_sections.append(
             "Group folders (every current member of the group can read and write "
-            "its folder):\n" + "\n".join(group_folder_lines) + "\n"
+            "its folder" + (", except where noted" if read_only_groups else "") + "):\n" + "\n".join(group_folder_lines) + "\n"
             "A group's folder holds that group's shared files: its notes, documents "
             "and anything a member saved there for the group. GROUP.md in it is only "
             "the part loaded into your context automatically, so an empty or short "

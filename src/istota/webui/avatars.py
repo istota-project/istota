@@ -41,6 +41,8 @@ import logging
 import sqlite3
 from dataclasses import dataclass
 
+from istota.lib.image_formats import openable_formats
+
 from .request_guards import BodyError
 
 logger = logging.getLogger(__name__)
@@ -154,19 +156,8 @@ def normalize(
         logger.error("Pillow is unavailable; avatar normalization cannot run")
         raise AvatarError(500, "image support is unavailable") from None
 
-    # Optional HEIC/HEIF support — iPhone photos arrive in this format. The
-    # registration mutates process-global Pillow dicts and is already called
-    # from the executor's worker threads; it is idempotent and each write is
-    # GIL-atomic, so calling it from a second thread is safe.
     try:
-        import pillow_heif  # type: ignore[import-not-found]
-
-        pillow_heif.register_heif_opener()
-    except ImportError:
-        pass
-
-    try:
-        img = Image.open(io.BytesIO(raw))
+        img = Image.open(io.BytesIO(raw), formats=openable_formats())
     except UnidentifiedImageError:
         # SVG lands here and needs no special case: Pillow has no SVG decoder.
         raise AvatarError(415, "could not read that image") from None
@@ -243,11 +234,11 @@ def normalize(
 
             # `exif_transpose` writes the source EXIF back onto its result and
             # `resize` copies `info` forward, so the image handed to `save`
-            # carries the uploader's EXIF and ICC profile. Pillow 12's WebP
-            # writer reads neither from `info` — but `pyproject.toml` permits
-            # any Pillow >= 10, and the failure mode of trusting that is a
-            # photograph's GPS coordinates served to every co-member. Dropped
-            # here so the guarantee is this module's rather than the writer's.
+            # carries the uploader's EXIF and ICC profile. Whether the WebP
+            # writer reads them from `info` is Pillow's to change, and the
+            # failure mode of trusting it is a photograph's GPS coordinates
+            # served to every co-member. Dropped here so the guarantee is this
+            # module's rather than the writer's.
             for key in ("exif", "icc_profile", "xmp", "XML:com.adobe.xmp"):
                 img.info.pop(key, None)
 

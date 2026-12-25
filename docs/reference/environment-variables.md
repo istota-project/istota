@@ -288,6 +288,7 @@ The model cannot read these or change them. Every skill's program gets them:
 | `ISTOTA_DB_PATH` | The framework database |
 | `ISTOTA_TASK_ATTEMPT` | Which attempt of the task this is, from 1. `istota-skill tasks transcript` leaves out the transcript of this attempt |
 | `ISTOTA_TASK_GROUPS` | The ids of the [groups](groups.md) that the task may use, with commas. Absent means none |
+| `ISTOTA_READ_ONLY_GROUPS` | Those of them that the task may read and not change, with commas |
 | `ISTOTA_TURN_AUTHOR` | Who wrote the turn: `own`, `guest` or `correspondent` |
 | `ISTOTA_WITHHELD_SCOPES` | What the task may not reach, with commas. Absent when nothing is withheld ([Shared rooms](shared-rooms.md)) |
 | `ISTOTA_WORKSPACE_FSTYPE`, `ISTOTA_WORKSPACE_MARKER_REQUIRED` | The daemon's values, so that a reindex of the memory index can tell a missing mount from deleted files. Absent when the daemon has none |

@@ -75,6 +75,7 @@ from pathlib import Path
 
 from istota import db
 from istota.lib.untrusted import frame_untrusted
+from istota.lib.url_redact import redact_one_use_links
 from istota.relay.requests import (
     CLAIM_RECOVERY_SECONDS,
     ROOM_KINDS,
@@ -371,17 +372,29 @@ def is_job_approval_reference(reference: object) -> bool:
     return isinstance(reference, str) and reference.startswith(JOB_APPROVAL_REFERENCE_PREFIX)
 
 
-def reply_snapshot(body: str | None, reference: object) -> str:
-    """The prompt snapshot of a quoted parent: its body capped, fixed text for
-    a secret link, a held mail notice or a job's approval notice, fenced as
-    untrusted for an assignment notice."""
+def text_for_model(body: str | None, reference: object) -> str:
+    """What a model may read of a room or Talk message: fixed text for a secret
+    link, a held mail notice or a job's approval notice, else the body with the
+    query of any one-use link taken out.
+
+    The one rule for every reader that hands a stored or fetched message to a
+    model. ``reference`` is the `messages.delivery_reference` or the Talk
+    `referenceId`; `db.talk_message_reference` finds it for a reader that has
+    only the message's id. The second half covers a message with no reference.
+    """
     if is_secret_link_reference(reference):
         return SECRET_LINK_SNAPSHOT
     if is_draft_review_reference(reference):
         return DRAFT_REVIEW_SNAPSHOT
     if is_job_approval_reference(reference):
         return JOB_APPROVAL_SNAPSHOT
-    snapshot = (body or "")[:REPLY_SNAPSHOT_CHARS]
+    return redact_one_use_links(body or "")
+
+
+def reply_snapshot(body: str | None, reference: object) -> str:
+    """The prompt snapshot of a quoted parent: `text_for_model`, capped, and
+    fenced as untrusted for an assignment notice."""
+    snapshot = text_for_model(body, reference)[:REPLY_SNAPSHOT_CHARS]
     if isinstance(reference, str) and reference.startswith(ASSIGNMENT_NOTICE_REFERENCE_PREFIX):
         return frame_untrusted(snapshot, ASSIGNMENT_NOTICE_LABEL)
     return snapshot
@@ -1049,14 +1062,16 @@ def transcript_context(conn, config, room_token: str, *, heading: str, intro: st
     cap bites.
     """
     rows = conn.execute(
-        "SELECT role, body, author_user_id, author_label, created_at FROM messages "
+        "SELECT role, body, author_user_id, author_label, created_at, "
+        "delivery_reference FROM messages "
         "WHERE room_token = ? ORDER BY id DESC LIMIT ?",
         (room_token, PARENT_CONTEXT_MESSAGES),
     ).fetchall()
     lines: list[str] = []
     used = 0
     for row in rows:
-        line = f"[{row['created_at']}] {_speaker(config, row)}: {row['body']}"
+        body = text_for_model(row["body"], row["delivery_reference"])
+        line = f"[{row['created_at']}] {_speaker(config, row)}: {body}"
         if used + len(line) > PARENT_CONTEXT_CHARS and lines:
             break
         lines.append(line[:PARENT_CONTEXT_CHARS])
