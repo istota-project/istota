@@ -78,7 +78,7 @@ Refused before `gws` runs, with `gws_argument_refused`:
 | Refused | Instead |
 |---|---|
 | Sending Gmail: `+send`, `+reply`, `+reply-all`, `+forward`, `users messages send`, `users drafts send` | The email skill, where approval applies |
-| Reading Gmail: `+read`, `+triage`, `+watch`, `users messages list` and `get`, their `attachments`, `users threads list` and `get`, `users drafts get`, `workflow +email-to-task` | The email skill: `list`, `search`, `read`, `thread` and `attachments` with `--account gmail` |
+| Reading Gmail: `+read`, `+triage`, `+watch`, `users messages list` and `get`, their `attachments`, `users threads list` and `get`, `users drafts get`, `workflow +email-to-task` | The email skill: `list`, `search`, `read` (with `--headers` or `--raw` for all headers or the source), `thread` and `attachments` with `--account gmail` |
 | `gmail users watch` and `stop` | [Watching a mailbox](../how-to/automate/watch-a-mailbox.md) |
 | `modelarmor`, `--sanitize` | Nothing |
 

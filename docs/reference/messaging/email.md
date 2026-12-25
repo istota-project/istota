@@ -214,6 +214,29 @@ Mail between a user and the bot alone is one room of the user's. Their first mai
 - `istota snapshot` leaves accounts out. A restored database has them.
 - On an install with several users and no sandbox, the web app takes no passwords.
 
+## Checking where a mail came from
+
+You can ask the bot whether a mail is genuine. `istota-skill email read` has two options for that, in the bot's mailbox, in connected IMAP accounts and in Gmail. They show no mail that `read` does not show, and do not mark it as read. `--raw` is also refused, with `sign_in_mail_withheld`, when any part of the mail holds one of Istota's own sign-in mails.
+
+| Option | Shows |
+|---|---|
+| `--headers` | Every header in the order it arrived, repeated ones too, up to 32 KiB. Also what the receiving mail server recorded about the sender |
+| `--raw` | The source of the mail, up to 128 KiB, and its full size |
+
+Whatever is longer is cut, and the answer says so. A byte that is not UTF-8 is shown as a replacement character.
+
+A sender can write a server's verdict into the mail themselves. The bot gets a verdict only where Istota knows which header the server added:
+
+| Mailbox | Verdict |
+|---|---|
+| The bot's | When [`authserv_id`](../configuration/messaging.md#email) is set and the topmost header has that name. This relies on the server to [remove such headers](../../how-to/connect/set-up-the-bot-mailbox.md) from mail that arrives with them |
+| Gmail | When Gmail took the mail in itself. Mail that was imported, or fetched from another mailbox, has none |
+| A connected IMAP account | Never. The headers are shown without one |
+
+`pass` means that the server confirmed the domain in From (DMARC). It does not say which person there wrote the mail, nor that the domain is the one you think of. `fail`, `none` and `misaligned` mean that the domain was not confirmed. Other words mostly mean that the header gives no clear answer, and a note says so. Real mail can end there too, when it was forwarded or its domain has no DMARC policy.
+
+The headers of a mail that belongs to nobody can name the address it was delivered to, and every user can read such mail. A job that [answers one message](#watching-an-account) as a correspondent has neither option.
+
 ## Mail the bot does not read
 
 Istota's own [sign-in codes, invitations and reset links](../web-interface.md#signing-in) are for the user alone. The email skill, `email watch` and the briefing sources `email` and `my_email` leave them out, in the bot's mailbox, in connected IMAP accounts and in Gmail.
