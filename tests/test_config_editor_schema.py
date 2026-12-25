@@ -151,6 +151,13 @@ class TestRiskyAndTables:
     def test_a_setting_that_lowers_a_protection_is_risky(self, dotted):
         assert tuple(dotted.split(".")) in schema.RISKY_KEYS
 
+    @pytest.mark.parametrize("dotted,marked", [
+        ("providers", True), ("providers.local.base_url", True), ("web.auth", True),
+        ("providers.local.api_key", False), ("web.port", False),
+    ])
+    def test_a_field_is_marked_when_an_edit_of_it_can_be_risky(self, dotted, marked):
+        assert schema.may_be_risky(tuple(dotted.split("."))) is marked
+
     def test_any_private_address_grant_is_risky(self):
         assert ("private_hosts",) in schema.RISKY_KEYS
         for consumer in PRIVATE_HOST_CONSUMERS:

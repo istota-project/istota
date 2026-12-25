@@ -172,6 +172,15 @@ RISKY_KEYS: frozenset[tuple[str, ...]] = frozenset({
 })
 
 
+def may_be_risky(path: tuple[str, ...] | list[str]) -> bool:
+    """Whether the field at `path` is a risky key, or a table that can hold one."""
+    path = tuple(path)
+    return any(
+        len(path) <= len(pattern) and all(want in ("*", got) for want, got in zip(pattern, path))
+        for pattern in RISKY_KEYS
+    )
+
+
 @dataclasses.dataclass(frozen=True)
 class ModelField:
     """How a field that names a model is picked and checked.
