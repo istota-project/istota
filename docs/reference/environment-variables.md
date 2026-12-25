@@ -92,7 +92,7 @@ These set the [browser watchdog](stack.md#the-health-verdict-and-the-watchdog). 
 | `ISTOTA_TALK_SIGNALING_SECRET`, `ISTOTA_TALK_SIGNALING_BACKEND_URLS` | you | The [Talk signaling server](../how-to/connect/run-the-talk-signaling-server.md): the secret it shares with Nextcloud, and the Nextcloud addresses it accepts |
 | `ISTOTA_TALK_SIGNALING_HASH_KEY`, `ISTOTA_TALK_SIGNALING_BLOCK_KEY`, `ISTOTA_TALK_SIGNALING_INTERNAL_SECRET` | you | The signaling server's other keys. Without them it makes its own at each start |
 | `ISTOTA_TALK_SIGNALING_BIND`, `ISTOTA_TALK_SIGNALING_PORT` | you | Where it is published, `127.0.0.1` and `8081` by default |
-| `ISTOTA_TALK_SIGNALING_IMAGE_TAG` | you | The version of its image |
+| `ISTOTA_TALK_SIGNALING_IMAGE_TAG` | you | The version of its image, in place of the one the stack pins |
 | `ISTOTA_BAILEYS_LOG_LEVEL` | you | How much the paired WhatsApp sidecar logs, `info` by default |
 
 [The browser container](stack.md#the-browser-container) has the limits of the browser, which go in this file too.
