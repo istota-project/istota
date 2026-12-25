@@ -1681,8 +1681,10 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 
 # An install served at localhost:<port> can also be served at a public name:
 # `public_hostname`, a bare DNS name with no scheme or port. Links then use it,
-# and the Mac app keeps signing in at localhost. `tunnel = "cloudflare"` has the
+# and the Mac app keeps signing in on this computer. `tunnel = "cloudflare"` has the
 # stack run the tunnel; empty means you run the proxy in front yourself.
+# localhost:<port> is also served at 127.0.0.1:<port>, which is where links and
+# `istota-stack open` go when there is no public name. Each has its own sign-in.
 
 # [site]
 # hostname = "istota.example.com"
@@ -1728,7 +1730,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # Optional overrides (defaults derive from oauth2_provider):
 # oauth2_token_endpoint = ""                       # server-to-server token URL
 # oauth2_userinfo_endpoint = ""                    # server-to-server identity URL
-# oauth2_redirect_uri = ""                         # explicit override; otherwise derived from request
+# oauth2_redirect_uri = ""                         # explicit override; otherwise from [site]
 #
 # "ephemeral" discards each user's Nextcloud OAuth token after login;
 # "encrypted" keeps it, under ISTOTA_WEB_TOKEN_KEY, for posting to Talk as the

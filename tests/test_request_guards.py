@@ -3,7 +3,7 @@
 import pytest
 
 from istota.config import Config, SiteConfig
-from istota.webui.origin import external_origin
+from istota.webui.origin import external_origin, site_origins
 from istota.webui.request_guards import origin_key, origin_refusal, published_authority
 
 
@@ -94,4 +94,5 @@ class TestExternalOriginScheme:
     ])
     def test_only_a_loopback_name_is_plain_http(self, hostname, scheme):
         config = Config(site=SiteConfig(hostname=hostname))
-        assert external_origin(config) == (hostname, scheme)
+        assert site_origins(config) == [(hostname, scheme)]
+        assert external_origin(config)[1] == scheme

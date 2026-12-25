@@ -6401,9 +6401,9 @@ function mockPublicAddress() {
     label: 'Public address',
     status: state === 'off' ? 'off' : 'configured',
     address: state === 'off' ? '' : 'https://home.example.net',
-    local_address: 'http://localhost:8080',
+    local_address: 'http://127.0.0.1:8080',
     tunnel: own || state === 'off' ? '' : 'cloudflare',
-    service_url: own ? 'http://localhost:8080' : 'http://istota:8080',
+    service_url: own ? 'http://127.0.0.1:8080' : 'http://istota:8080',
     check:
       state in checks
         ? checks[state]
@@ -6473,6 +6473,7 @@ function mockAdminConnections() {
         client_secret_set: !problems,
         redirect_uris: [
           'https://istota.example.com/istota/google/callback',
+          'http://127.0.0.1:8080/istota/google/callback',
           'http://localhost:8080/istota/google/callback',
         ],
         services: [

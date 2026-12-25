@@ -102,7 +102,7 @@ A link is followed first, and capitals make no difference. A folder on an extern
 3. Writes the VM's `host.env`: `STORAGE=host-folder`, `INGRESS=local`, `HOST_LOOPBACK_BLOCK=1`, `HOST_GATEWAY_ADDR=192.168.5.2` and `LOCAL_FORWARD_PORT`.
 4. Builds the images with the VM's `istota-stack update`.
 5. Runs the setup and starts the stack.
-6. Brings this command up to the same release, as [`update`](#setup-and-update) does, copies the master key into your login Keychain (service `istota.local`, account `secret-key-<instance>`), and prints a one-use link for your password. A link that is not at `http://localhost:<port>/` is not shown.
+6. Brings this command up to the same release, as [`update`](#setup-and-update) does, copies the master key into your login Keychain (service `istota.local`, account `secret-key-<instance>`), and prints a one-use link for your password. A link that is not at `http://127.0.0.1:<port>/`, or at `localhost` with the same port, is not shown.
 
 A failed step is printed with its command and its last 20 lines. Run `create` again, and it goes on from there with the release that is installed, unless you give `--tag`. It stops with 78 when the Keychain has a different key for this VM. **The backups in the folder can only be read with their own key**, so rename the old item and do not delete it.
 
@@ -128,7 +128,7 @@ istota-stack size
 
 ### Ports between the Mac and the VM
 
-The Mac forwards two ports of the VM to its own `localhost`: the web port and 6080, the [browser's console](../stack.md#the-browser-container). Nothing else that listens in the VM is on the Mac.
+The Mac forwards two ports of the VM to its own `127.0.0.1`: the web port and 6080, the [browser's console](../stack.md#the-browser-container). Nothing else that listens in the VM is on the Mac.
 
 ```bash
 istota-stack allow-host-port N

@@ -1739,12 +1739,11 @@ WEB_AUTH_METHODS = ("nextcloud", "email", "local_code", "none")
 def local_login_hosts(hostname: str) -> frozenset[str]:
     """The ``Host`` values a ``local_code`` install answers at, from ``[site] hostname``.
 
-    Only ``localhost`` with an explicit port qualifies (``localhost:8181``),
-    the address the Mac app opens: the origin check compares the page's name
-    with this hostname, so ``127.0.0.1:8181`` would refuse every POST from
-    it. The install then answers at both loopback names on that port; empty
-    for any other hostname. Port 80 also admits the bare names, which is how
-    a browser sends them.
+    Only ``localhost`` with an explicit port qualifies (``localhost:8181``).
+    The install then answers at both loopback names on that port, a page at
+    each posting to its own alone (`webui.origin.request_origin`); empty for
+    any other hostname. Port 80 also admits the bare names, which is how a
+    browser sends them.
     """
     name, sep, port = hostname.strip().lower().rpartition(":")
     if not sep or name != "localhost":
@@ -1752,6 +1751,16 @@ def local_login_hosts(hostname: str) -> frozenset[str]:
     if not (port.isascii() and port.isdigit()) or port.startswith("0") or not 0 < int(port) < 65536:
         return frozenset()
     return _loopback_hosts(int(port), ("localhost", "127.0.0.1"))
+
+
+def loopback_address(hostname: str) -> str:
+    """The ``host:port`` to open for ``hostname``: ``127.0.0.1`` in place of ``localhost``.
+
+    ``localhost`` may resolve to ``::1`` first, where a local install does not
+    listen and another program can. Any other hostname, and one without a
+    port, is returned as it is.
+    """
+    return f"127.0.0.1:{hostname.rpartition(':')[2]}" if local_login_hosts(hostname) else hostname
 
 
 def is_loopback_hostname(hostname: str) -> bool:
@@ -1917,7 +1926,7 @@ class WebConfig:
     oauth2_client_secret: str = ""
     oauth2_token_endpoint: str = ""
     oauth2_userinfo_endpoint: str = ""
-    oauth2_redirect_uri: str = ""       # explicit override; otherwise derived from request
+    oauth2_redirect_uri: str = ""       # explicit override; otherwise from [site]
     # "ephemeral" (default): the OAuth pair is discarded after login.
     # "encrypted": retain it in web_user_tokens, encrypted with the web-only
     # ISTOTA_WEB_TOKEN_KEY — enables post-as-user Talk mirroring + read sync.
@@ -1958,8 +1967,9 @@ class SiteConfig:
     ``hostname`` is where the install itself is served: a public DNS name, or
     ``localhost:<port>`` on a local one. Such a local install may also answer
     at ``public_hostname``, through a tunnel or a front in front of it. What a
-    request is held to follows the name it came in at (`webui.origin`); what
-    is written for somebody else to open uses ``link_hostname``.
+    request is held to follows the name it came in at, and a link is written
+    with `webui.origin.external_origin`; an id that others keep uses
+    ``link_hostname``.
 
     The agent-writable static web root (``enabled`` / ``base_path``) was
     removed in ISSUE-194: a publicly-served directory the agent could write
@@ -1974,7 +1984,7 @@ class SiteConfig:
 
     @property
     def link_hostname(self) -> str:
-        """The name to put in a link."""
+        """The name this install is known by: the public one when there is one."""
         return self.public_hostname or self.hostname
 
 

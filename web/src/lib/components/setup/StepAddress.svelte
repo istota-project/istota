@@ -62,6 +62,9 @@
     return ['localhost', '127.0.0.1', '[::1]'].includes(bareHost(value).toLowerCase());
   }
 
+  // The hostname that is saved is `localhost`; what Istota opens and links to
+  // is 127.0.0.1, as `loopback_address` in `src/istota/config.py` has it.
+  const localUrl = $derived(`http://${localAddress.replace(/^localhost(?=:)/, '127.0.0.1')}`);
   const browserHost = $derived(bareHost(host));
   const openedHere = $derived(isLoopback(host));
 
@@ -149,7 +152,7 @@
 
 {#snippet localAnswer()}
   <p class="muted">
-    Istota will answer at <code>http://{localAddress}</code> on this {mac ? 'Mac' : 'machine'}.
+    Istota will answer at <code>{localUrl}</code> on this {mac ? 'Mac' : 'machine'}.
     {#if publicAddress}
       Its public address, <code>https://{publicAddress}</code>, stays as it is.
     {:else if mac === 'app'}

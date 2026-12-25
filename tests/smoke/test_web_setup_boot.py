@@ -236,13 +236,14 @@ class TestTheStackBootsFromTheWebSetup:
 
     def test_the_first_admin_signs_in_with_the_setup_password(self, web_booted):
         port = web_booted.stack.published_port("nginx", 80)
-        with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=30, trust_env=False) as browser:
+        # The site is `localhost:8080`, whatever port Docker published it on.
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=30, trust_env=False,
+                          headers={"Host": "localhost:8080"}) as browser:
             # The address setup hands over; the page fills the field from it.
             page = browser.get("/istota/login", params={"email": EMAIL})
             assert page.status_code == 200, page.text[-2000:]
             context = browser.get(web_sign_in.CONTEXT, params={"page": "login"})
             assert "email" in context.json()["methods"], context.text
-            # The page posts with the site's origin, which setup wrote as `localhost:8080`.
             signed_in = web_sign_in.sign_in_sync(browser, EMAIL, PASSWORD, "http://localhost:8080")
             assert web_sign_in.redirected(signed_in), signed_in.text[-2000:]
             me = browser.get("/istota/api/me")

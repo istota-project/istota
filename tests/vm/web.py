@@ -19,7 +19,7 @@ from . import lima
 #: `lima.local_mode` publishes nginx on the VM's 127.0.0.1:8080 with the site
 #: hostname `localhost:8080`; `host/lima/istota.yaml` forwards it here.
 BASE_URL = "http://127.0.0.1:8080"
-ORIGIN = "http://localhost:8080"
+ORIGIN = BASE_URL
 API = "/istota/api"
 EMAIL = f"{lima.USER}@example.test"
 

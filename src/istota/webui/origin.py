@@ -1,9 +1,11 @@
 """The names an install answers at: which one a link uses, and which one a request came in at.
 
 An install has one name, `[site] hostname`, or two: a local one may also be
-served at `[site] public_hostname`. Every rule that depends on the name takes
-it from here, and only ever as one of those two configured names; the `Host`
-header picks between them and is never used itself.
+served at `[site] public_hostname`. One at ``localhost`` answers at
+``127.0.0.1`` on the same port as well, which is the address Istota links to
+and opens: ``localhost`` can also mean ``::1``, which the install does not hold.
+Every rule that depends on the name takes it from here, and only ever as one
+of those; the `Host` header picks between them and is never used itself.
 """
 
 from __future__ import annotations
@@ -12,29 +14,51 @@ import re
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from istota.config import is_loopback_hostname
+from istota.config import is_loopback_hostname, loopback_address
 
 if TYPE_CHECKING:
     from istota.config import Config
 
 
 def external_origin(config: Config | None) -> tuple[str, str]:
-    """The hostname and scheme to put in a link: the public name when there is one."""
-    return site_origins(config)[0]
+    """The hostname and scheme to put in a link: the first of `browser_origins`."""
+    return browser_origins(config)[0]
 
 
 def request_origin(config: Config | None, host_header: str | None) -> tuple[str, str]:
-    """The configured hostname and scheme of the name a request came in at.
+    """The hostname and scheme of the name of this install a request came in at.
 
-    The public name when ``host_header`` is it, else `[site] hostname`, for a
-    header naming neither too.
+    The public name when ``host_header`` is it, ``127.0.0.1`` when it is that
+    and the install is at ``localhost``, else `[site] hostname`, for a header
+    naming none of them too.
     """
     origins = site_origins(config)
-    return origins[0] if is_public_request(config, host_header) else origins[-1]
+    if is_public_request(config, host_header):
+        return origins[0]
+    hostname, scheme = origins[-1]
+    return _loopback_name(hostname, host_header) or hostname, scheme
+
+
+def _loopback_name(hostname: str, host_header: str | None) -> str | None:
+    """``127.0.0.1`` with ``hostname``'s port, when ``host_header`` is that and ``hostname`` is ``localhost``.
+
+    A ``hostname`` without a port says nothing about the one that is
+    published, so any is taken and none is returned.
+    """
+    name, _, port = hostname.lower().partition(":")
+    sent = re.fullmatch(r"127\.0\.0\.1(?::([0-9]+))?", (host_header or "").strip().lower())
+    if name != "localhost" or sent is None:
+        return None
+    if not port:
+        return "127.0.0.1"
+    return f"127.0.0.1:{port}" if (sent[1] or "80") == port else None
 
 
 def site_origins(config: Config | None) -> list[tuple[str, str]]:
-    """Every hostname and scheme the web app is served at, the public one first."""
+    """The configured names and their schemes, the public one first and `[site] hostname` last.
+
+    `browser_origins` has the ``127.0.0.1`` of a ``localhost`` install too.
+    """
     if not config or not config.site.hostname:
         raise ValueError("site.hostname must be configured when web app is enabled")
     host = config.site.hostname
@@ -42,6 +66,36 @@ def site_origins(config: Config | None) -> list[tuple[str, str]]:
     if config.site.public_hostname:
         origins.insert(0, (config.site.public_hostname, "https"))
     return origins
+
+
+def browser_origins(config: Config | None) -> list[tuple[str, str]]:
+    """Every hostname and scheme a page of this install can be at, the one to link to first.
+
+    A ``localhost`` without a port has no ``127.0.0.1`` here: the port a browser
+    needs is not known.
+    """
+    origins = site_origins(config)
+    hostname, scheme = origins[-1]
+    address = loopback_address(hostname)
+    if address != hostname:
+        origins.insert(-1, (address, scheme))
+    return origins
+
+
+def other_loopback_origin(config: Config | None, host_header: str | None, address: str) -> str | None:
+    """The origin of ``address`` when it is this install's other loopback name, else None.
+
+    For a request at one of the two, about an address at the other: a cookie
+    set at one is not sent to the other.
+    """
+    here = "{1}://{0}".format(*request_origin(config, host_header))
+    local = [f"{scheme}://{hostname.lower()}" for hostname, scheme in browser_origins(config) if scheme == "http"]
+    try:
+        parts = urlsplit(address)
+    except ValueError:
+        return None
+    there = f"{parts.scheme}://{parts.netloc.lower()}"
+    return there if here.lower() in local and there in local and there != here.lower() else None
 
 
 def public_hosts(config: Config | None) -> frozenset[str]:

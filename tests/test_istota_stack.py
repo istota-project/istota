@@ -6137,7 +6137,7 @@ class TestPublicAddressSet:
         result = public.verb("set", self.NAME, "--proxy", **env)
         assert result.returncode == 0, result.stdout + result.stderr
         assert public.site()["public_hostname"] == self.NAME
-        assert "http://localhost:8181" in result.stdout and "X-Forwarded-Proto" in result.stdout
+        assert "http://127.0.0.1:8181" in result.stdout and "X-Forwarded-Proto" in result.stdout
         assert public.acts() == ["config", "remove", "up", "restart"]
         assert public.verb("set", self.NAME, "--proxy", **env).returncode == 0
         assert public.acts() == ["config", "remove"]
@@ -6261,7 +6261,7 @@ class TestPublicAddressStatus:
 
     def test_a_tunnel_that_works(self, on):
         assert self._json(on, STUB_DOCTOR=self._doctor("ok", "", "https://istota.example.com answers with Istota", "")) == {
-            "hostname": "istota.example.com", "local_address": "http://localhost:8080", "tunnel": "cloudflare",
+            "hostname": "istota.example.com", "local_address": "http://127.0.0.1:8080", "tunnel": "cloudflare",
             "tunnel_state": "connected", "tunnel_problem": "", "reachable": True, "problem": "",
             "message": "https://istota.example.com answers with Istota.",
         }
@@ -6339,7 +6339,7 @@ class TestPublicAddressStatus:
     def test_its_port_is_the_published_one(self, public):
         with (public.fx.stack / ".env").open("a") as env:
             env.write("NGINX_PUBLISH=127.0.0.1:8181:80\n")
-        assert self._json(public)["local_address"] == "http://localhost:8181"
+        assert self._json(public)["local_address"] == "http://127.0.0.1:8181"
 
     def test_an_install_with_an_address_of_its_own(self, public):
         path = public.fx.stack / "host.env"
@@ -6398,7 +6398,7 @@ class TestPublicAddressStatus:
     def test_for_a_person(self, on):
         result = on.verb(STUB_DOCTOR=self._doctor("ok", "", "https://istota.example.com answers with Istota", ""))
         assert result.returncode == 0
-        for said in ("https://istota.example.com", "http://localhost:8080", "Cloudflare tunnel", "connected", "answers with Istota"):
+        for said in ("https://istota.example.com", "http://127.0.0.1:8080", "Cloudflare tunnel", "connected", "answers with Istota"):
             assert said in result.stdout, result.stdout
         on.config(on.OFF)
         assert "no public address" in on.verb(STUB_TUNNEL_CONTAINER="").stdout
@@ -8891,7 +8891,7 @@ class TestSetupWebLocal:
         assert (staged / "setup-code").exists()
         assert not (staged / "cert.pem").exists() and not (staged / "key.pem").exists()
         code = (staged / "setup-code").read_text().strip()
-        assert f"  http://localhost:8080/istota/setup#code={code}\n" in result.stdout
+        assert f"  http://127.0.0.1:8080/istota/setup#code={code}\n" in result.stdout
         assert "fingerprint" not in result.stdout
 
     def test_local_publishes_on_the_port_lima_forwards(self, web):
@@ -8900,7 +8900,7 @@ class TestSetupWebLocal:
         assert result.returncode == 0, result.stdout + result.stderr
         assert " -p 127.0.0.1:8181:8080 " in _setup_call(web)
         code = (_staged(web) / "setup-code").read_text().strip()
-        assert f"  http://localhost:8181/istota/setup#code={code}\n" in result.stdout
+        assert f"  http://127.0.0.1:8181/istota/setup#code={code}\n" in result.stdout
 
     @pytest.mark.parametrize("value", ["", "0", "eighty"])
     def test_no_usable_forward_keeps_8080(self, web, value):

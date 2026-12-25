@@ -47,14 +47,15 @@ def test_delivered_sign_in_code_and_password_login(stack):
 
     port = stack.published_port("nginx", 80)
     origin = f"http://127.0.0.1:{port}"
-    # The pages post with the site's own origin, which `_verify_origin` checks.
+    # The pages post with the site's own origin, which `_verify_origin` compares with `Host`.
     site = "http://" + tomllib.loads(stack.exec(["cat", CONTAINER_CONFIG]).stdout)["site"]["hostname"]
+    host = {"Host": site.removeprefix("http://")}
     service = stack.service("mail")
     with service.session(mail.EXTERNAL_ADDRESS) as inbox:
         since = max(inbox.uids(), default=0)
 
     try:
-        with httpx.Client(base_url=origin, timeout=30, trust_env=False) as browser:
+        with httpx.Client(base_url=origin, timeout=30, trust_env=False, headers=host) as browser:
             context = browser.get(page.CONTEXT, params={"page": "login"})
             assert context.status_code == 200
             assert {"nextcloud", "email"} <= set(context.json()["methods"])
@@ -66,7 +67,7 @@ def test_delivered_sign_in_code_and_password_login(stack):
 
             # The code is bound to the browser that asked: another client that
             # started its own request cannot spend it.
-            with httpx.Client(base_url=origin, timeout=30, trust_env=False) as other:
+            with httpx.Client(base_url=origin, timeout=30, trust_env=False, headers=host) as other:
                 assert page.request_code_sync(other, "someone-else@ext.test", site).json()["state"] == "sent"
                 stolen = page.enter_code_sync(other, code, site)
                 assert stolen.status_code == 400
@@ -84,7 +85,7 @@ def test_delivered_sign_in_code_and_password_login(stack):
 
         # Operator recovery: the CLI prints a code for the user's own pending
         # request, which still works only in the browser that made it.
-        with httpx.Client(base_url=origin, timeout=30, trust_env=False) as browser:
+        with httpx.Client(base_url=origin, timeout=30, trust_env=False, headers=host) as browser:
             requested = page.request_code_sync(browser, address, site)
             assert requested.status_code == 200
             printed = stack.exec(command + ["sign-in-code", user_id])
@@ -102,7 +103,7 @@ def test_delivered_sign_in_code_and_password_login(stack):
             assert changed.returncode == 0, changed.stderr
             assert browser.get("/istota/api/me").status_code == 401
 
-        with httpx.Client(base_url=origin, timeout=30, trust_env=False) as browser:
+        with httpx.Client(base_url=origin, timeout=30, trust_env=False, headers=host) as browser:
             signed_in = page.sign_in_sync(browser, address, password, site)
             assert page.redirected(signed_in), signed_in.text
             me = browser.get("/istota/api/me")

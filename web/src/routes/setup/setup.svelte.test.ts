@@ -834,7 +834,7 @@ describe('the Web address screen', () => {
     });
     __history.reset('/setup/?step=address');
     render(Page);
-    expect(await screen.findByText('http://localhost:8181')).toBeInTheDocument();
+    expect(await screen.findByText('http://127.0.0.1:8181')).toBeInTheDocument();
 
     const cards = await screen.findAllByRole('radio');
     await fireEvent.click(cards[1]);
@@ -1895,7 +1895,7 @@ describe('Finishing', () => {
 
   it('says under a minute with no browser and no subscription, and asks for no certificate locally', async () => {
     vi.mocked(finishSetup).mockResolvedValue({
-      login_url: 'http://localhost:8080/istota/login',
+      login_url: 'http://127.0.0.1:8080/istota/login',
       email: 'ada@example.com',
     });
     await finish({ ...ANSWERED, ingress: 'local', hostname: 'localhost:8080', profiles: [] });

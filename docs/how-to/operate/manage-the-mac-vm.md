@@ -113,7 +113,7 @@ A re-run writes the whole `config.toml` from its answers, so any setting it does
 
 The browser re-run stops Istota while the page is open. To give up, press Ctrl-C or run `istota-stack setup-cancel`; the previous setup is put back and started.
 
-If `istota-stack status` says that nginx publishes on another port than the one the Mac forwards, run `istota-stack setup --web --force` and keep the `localhost:<port>` address it shows.
+If `istota-stack status` says that nginx publishes on another port than the one the Mac forwards, run `istota-stack setup --web --force` and keep the address it shows.
 
 ## Remove it
 

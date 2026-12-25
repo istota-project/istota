@@ -81,11 +81,6 @@ def _cookie_header(jar: dict[str, str]) -> dict[str, str]:
     return {"cookie": "; ".join(f"{k}={v}" for k, v in jar.items())} if jar else {}
 
 
-# The site's origin as setup wrote it (`localhost:8080`), which the sign-in
-# page's posts carry and `_verify_origin` checks.
-SITE_ORIGIN = "http://localhost:8080"
-
-
 def _post_password(browser: httpx.Client, jar: dict[str, str]) -> httpx.Response:
     """What the sign-in page does: read its CSRF token from the context, post JSON."""
     context = browser.get(web_sign_in.CONTEXT, params={"page": "login"}, headers=_cookie_header(jar))
@@ -93,7 +88,7 @@ def _post_password(browser: httpx.Client, jar: dict[str, str]) -> httpx.Response
     _cookies(context, jar)
     signed_in = browser.post(
         web_sign_in.SIGN_IN, json={"email": EMAIL, "password": PASSWORD},
-        headers={**_cookie_header(jar), "Origin": SITE_ORIGIN, "X-CSRF-Token": context.json()["csrf"]},
+        headers={**_cookie_header(jar), "Origin": ORIGIN, "X-CSRF-Token": context.json()["csrf"]},
     )
     _cookies(signed_in, jar)
     return signed_in
@@ -135,7 +130,7 @@ systemd-run --unit {UNIT} --property=Type=exec --property=RemainAfterExit=yes \\
             lambda: "#code=" in vm.out(f"{lima.STACK_COMMAND} setup-code 2>/dev/null || true", check=False),
             timeout=SERVER_TIMEOUT, what="istota-stack setup-code to print the address")
         instructions = vm.out(f"{lima.STACK_COMMAND} setup-code")
-        match = re.search(r"http://localhost:8080/istota/setup#code=([0-9A-Z-]+)", instructions)
+        match = re.search(r"http://127\.0\.0\.1:8080/istota/setup#code=([0-9A-Z-]+)", instructions)
         assert match, instructions
         code = match.group(1)
 
@@ -198,7 +193,7 @@ class TestSetupWebLocal:
 
     def test_finish_names_the_local_login_address(self, web_setup):
         assert web_setup.finish.status_code == 200, web_setup.finish.text
-        assert web_setup.finish.json() == {"login_url": "http://localhost:8080/istota/login", "email": EMAIL}
+        assert web_setup.finish.json() == {"login_url": "http://127.0.0.1:8080/istota/login", "email": EMAIL}
 
     def test_istota_stack_installs_and_starts_the_stack(self, web_setup):
         assert (web_setup.unit_state, web_setup.unit_status) == ("exited", "0")
@@ -261,7 +256,7 @@ def _rerun_code(vm: lima.Vm) -> str:
         lambda: "#code=" in vm.out(f"{lima.STACK_COMMAND} setup-code 2>/dev/null || true", check=False),
         timeout=SERVER_TIMEOUT, what="istota-stack setup-code to print the re-run's address")
     instructions = vm.out(f"{lima.STACK_COMMAND} setup-code")
-    match = re.search(r"http://localhost:8080/istota/setup#code=([0-9A-Z-]+)", instructions)
+    match = re.search(r"http://127\.0\.0\.1:8080/istota/setup#code=([0-9A-Z-]+)", instructions)
     assert match, instructions
     return match.group(1)
 
@@ -406,7 +401,7 @@ class TestSetupWebRerunFinished:
 
     def test_finish_answers_without_an_email(self, web_rerun):
         assert web_rerun.finish.status_code == 200, web_rerun.finish.text
-        assert web_rerun.finish.json() == {"login_url": "http://localhost:8080/istota/login"}
+        assert web_rerun.finish.json() == {"login_url": "http://127.0.0.1:8080/istota/login"}
 
     def test_the_change_is_written_and_the_stack_starts(self, web_rerun):
         assert web_rerun.finish_unit == ("exited", "0")

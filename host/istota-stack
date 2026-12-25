@@ -2000,7 +2000,7 @@ cmd_public_address_status() {
         reason="$(setting_field "$settings" problem)"
         if [ -n "$settings" ]; then front="$(setting_field "$settings" tunnel)"; front="${front:-proxy}"; fi
         if [ -z "$ingress" ] || [ "$ingress" = local ]; then
-            local_address="http://localhost:$(local_port)"
+            local_address="http://127.0.0.1:$(local_port)"
         fi
         if [ "$front" = cloudflare ]; then
             lines="$(tunnel_state "$settings")"
@@ -4277,7 +4277,7 @@ print("-".join(chars[i:i + 5] for i in range(0, 20, 5)))
     if [ -n "$local_mode" ]; then
         suffix=":${port}"
         if [ "$port" = 80 ]; then suffix=""; fi
-        urls=("http://localhost${suffix}/istota/setup#code=${code}")
+        urls=("http://127.0.0.1${suffix}/istota/setup#code=${code}")
     else
         suffix=":${port}"
         if [ "$port" = 443 ]; then suffix=""; fi

@@ -289,7 +289,7 @@ def _require_origin(state: SetupState, request: Request) -> None:
     # loopback name stops a page the operator visits from rebinding its own
     # name to 127.0.0.1 and passing the same-host Origin check.
     if state.local and _host_name(host).lower() not in _LOOPBACK_HOSTS:
-        raise _Refusal(_error(403, "forbidden", "Open the setup page at localhost."))
+        raise _Refusal(_error(403, "forbidden", "Open the setup page at 127.0.0.1."))
     if origin_refusal(request.headers, host):
         raise _Refusal(_error(403, "forbidden", "This request did not come from the setup page."))
 
@@ -1145,7 +1145,9 @@ def db_path_under(data_dir: Path) -> Path:
 
 
 def login_url(a: setup_wizard.ContainerAnswers) -> str:
-    return f"{a.public_scheme}://{a.hostname}/istota/login"
+    from istota.config import loopback_address  # noqa: PLC0415
+
+    return f"{a.public_scheme}://{loopback_address(a.hostname)}/istota/login"
 
 
 def auth_email(raw: str) -> str:

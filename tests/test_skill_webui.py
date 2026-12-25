@@ -33,7 +33,7 @@ class TestTheAddress:
         assert web_ui_url(_config()) == "https://app.example.com/istota"
 
     def test_loopback_is_http(self):
-        assert web_ui_url(_config(hostname="localhost:8766")) == "http://localhost:8766/istota"
+        assert web_ui_url(_config(hostname="localhost:8766")) == "http://127.0.0.1:8766/istota"
 
     @pytest.mark.parametrize("kw", [{"enabled": False}, {"hostname": ""}],
                              ids=["web_off", "no_hostname"])

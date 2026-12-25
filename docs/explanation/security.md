@@ -154,9 +154,11 @@ On a Mac the stack runs in a VM, with a folder in your home (`~/Istota` by defau
 
 ## A public name for a local install
 
-An install that answers at `localhost` is protected first of all by where it is: nobody else can open it. [Giving it a public address](../how-to/operate/reach-a-local-install-from-outside.md) gives that up. Turning it on is refused while nobody could sign in from outside, because the way out of that would be a weaker sign-in.
+An install that answers only on its own computer is protected first of all by where it is: nobody else can open it. [Giving it a public address](../how-to/operate/reach-a-local-install-from-outside.md) gives that up. Turning it on is refused while nobody could sign in from outside, because the way out of that would be a weaker sign-in.
 
 **The sign-in page is then open to the internet.** Anyone can try passwords there. Istota limits attempts for each email address and each visitor, and a password that is used elsewhere or can be guessed is the most likely way in. The webhooks, the calendar feed and the folder-share addresses are open as well. They have to be, since programs without a sign-in call them. Each checks a token or a signature of its own, except for folder offers, which wait for the user to accept.
+
+**Istota opens `127.0.0.1`, not `localhost`.** On a Mac, `localhost` can also mean `::1`, a second address of the same computer. The install listens at `127.0.0.1` alone, so a program of another account on the Mac could answer at `::1`. `localhost` works for bookmarks, with a sign-in of its own.
 
 **The two names stay apart.** A sign-in at one is not a sign-in at the other, and a page at one cannot act at the other. The Mac app's one-use codes, which stand for being on this Mac, are refused at the public name. While those codes are on, a request that a second proxy has passed on under the name `localhost` is refused, so that a wrong setting does not make a visitor look like you.
 
@@ -172,7 +174,7 @@ An install that answers at `localhost` is protected first of all by where it is:
 
 The [Mac app](../how-to/install/install-the-mac-app.md) is the local VM with a window, so everything in the section above holds for it. The app is a separate project, whose own documentation covers how it confines its windows and tools.
 
-It signs you in without a password, by asking the VM for a one-use code that is valid for 60 seconds. The code is not in any address a server logs. This way of signing in works only on an install that is reached at `localhost`, and only from the app's own address. An install with a public name too refuses the codes there. Whoever can run commands in the VM can get such a code. That is the macOS user who owns it, who could be root in the VM anyway.
+It signs you in without a password, by asking the VM for a one-use code that is valid for 60 seconds. The code is not in any address a server logs. This way of signing in works only on an install that is reached on its own computer, and only from the app's own address. An install with a public name too refuses the codes there. Whoever can run commands in the VM can get such a code. That is the macOS user who owns it, who could be root in the VM anyway.
 
 The model's key is typed into the setup page, which runs in the VM, so it is on no command line and in no file on the Mac.
 

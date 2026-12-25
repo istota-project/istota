@@ -61,10 +61,10 @@
         {connection.client_secret_set ? 'Set' : 'Not set'}
       </dd>
       {#if connection.redirect_uris.length > 1}
-        <dt>Public callback URL</dt>
-        <dd>{connection.redirect_uris[0]}</dd>
-        <dt>Local callback URL</dt>
-        <dd>{connection.redirect_uris[1]}</dd>
+        {#each connection.redirect_uris as uri (uri)}
+          <dt>{uri.startsWith('https:') ? 'Public callback URL' : 'Local callback URL'}</dt>
+          <dd>{uri}</dd>
+        {/each}
       {:else}
         <dt>Callback URL</dt>
         <dd class:unset={connection.redirect_uris.length === 0}>
@@ -74,7 +74,7 @@
     </dl>
     {#if connection.redirect_uris.length > 1}
       <p class="caption">
-        Add both to the OAuth app. A connection returns to the address it was started from.
+        Add all of them to the OAuth app. A connection returns to the address it was started from.
       </p>
     {/if}
   </div>
