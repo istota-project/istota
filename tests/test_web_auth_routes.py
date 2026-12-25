@@ -193,7 +193,7 @@ async def test_setup_state_says_configured_without_a_session(client):
     # here and shows "already set up" with a Sign in button.
     response = await client.get("/istota/api/setup/state")
     assert response.status_code == 200
-    assert response.json() == {"phase": "configured"}
+    assert response.json() == {"phase": "configured", "public_name": False}
 
 
 @pytest.mark.parametrize(("method", "path"), [
