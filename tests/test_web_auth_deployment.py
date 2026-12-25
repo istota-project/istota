@@ -65,7 +65,7 @@ def assert_nginx_suppression(text):
         assert "access_log off;" in block, f"token access logging enabled: {path}"
         assert QUIET_ERROR_LOG in block, f"token error logging enabled: {path}"
         assert "proxy_pass http://" in block
-        for header in ("Host $http_host", "X-Real-IP $remote_addr", "X-Forwarded-For $proxy_add_x_forwarded_for"):
+        for header in ("Host $forwarded_host", "X-Real-IP $remote_addr", "X-Forwarded-For $proxy_add_x_forwarded_for"):
             assert f"proxy_set_header {header};" in block
         # The compose nginx forwards the scheme its ingress mode set.
         assert "proxy_set_header X-Forwarded-Proto $forwarded_proto;" in block
