@@ -497,7 +497,7 @@ def delete_source(
 
 
 @router.get("/browse-presets")
-def get_browse_presets() -> dict:
+def get_browse_presets(_user: dict = Depends(require_auth)) -> dict:
     return {"presets": pickers.browse_presets()}
 
 
