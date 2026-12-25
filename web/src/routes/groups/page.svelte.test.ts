@@ -525,6 +525,18 @@ it('explains automatic membership and future history beside shared content', asy
   expect(screen.getByRole('heading', { name: 'Shared files' })).toBeTruthy();
 });
 
+it('shows the notebook without an editor to a member who may not change it', async () => {
+  api.getGroup.mockResolvedValue({
+    ...group,
+    system_key: 'all_users',
+    capabilities: { ...group.capabilities, edit_memory: false },
+  });
+  render(Groups);
+  await screen.findByText('Shared plans');
+  expect(screen.getByRole('button', { name: 'Recorded changes' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Edit notebook' })).toBeNull();
+});
+
 it('opens group briefings through Groups when personal Briefings is disabled', async () => {
   api.getGroup.mockResolvedValue({
     ...group,
