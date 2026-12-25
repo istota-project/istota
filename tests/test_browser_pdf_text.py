@@ -80,7 +80,7 @@ def make_pdf(pages, title=None) -> bytes:
 @pytest.fixture
 def pdf_text(monkeypatch):
     monkeypatch.syspath_prepend(str(BROWSER))
-    for name in ("lib", "lib.istota_net_guard", "lib.istota_vpn_route"):
+    for name in ("lib", "lib.istota_capped_decode", "lib.istota_net_guard", "lib.istota_vpn_route"):
         monkeypatch.delitem(sys.modules, name, raising=False)
     spec = importlib.util.spec_from_file_location("_pdf_text", BROWSER / "pdf_text.py")
     module = importlib.util.module_from_spec(spec)
@@ -374,6 +374,12 @@ class TestTheFetch:
         server.routes["/br.pdf"] = _send(b"\x0b\x02", headers={"Content-Encoding": "br"})
         body, failure = pdf_text.fetch(server.url("/br.pdf"), deadline=_later(), **_local())
         assert failure.reason == "pdf_fetch_failed"
+
+    def test_a_body_that_is_not_in_its_encoding_is_refused(self, pdf_text, server):
+        for encoding in ("gzip", "deflate"):
+            server.routes["/x.pdf"] = _send(make_pdf(["plain"]), headers={"Content-Encoding": encoding})
+            body, failure = pdf_text.fetch(server.url("/x.pdf"), deadline=_later(), **_local())
+            assert body is None and failure.reason == "pdf_fetch_failed"
 
     def test_a_declared_length_over_the_cap_is_refused_unread(self, pdf_text, server, monkeypatch):
         monkeypatch.setattr(pdf_text, "MAX_PDF_BYTES", 10)
