@@ -1842,6 +1842,17 @@ def check_egress_rules(config: "Config", probe: bool) -> CheckResult:
     said = os.environ.get(EGRESS_RULES_ENV, "").strip()
     if said == "1":
         return CheckResult(name, OK, "the machine's egress rules were in when the stack started", scope=DEPLOYMENT)
+    if said == "private":
+        return CheckResult(
+            name, FAIL,
+            "HOST_PRIVATE_BLOCK or HOST_PRIVATE_ALLOW in host.env was not valid when the "
+            "stack started, so the containers reach no address in the local network",
+            remedy=(
+                "On the VM: `journalctl -u istota-devbox-egress` names the value. Correct it, "
+                "run `systemctl restart istota-devbox-egress`, then `istota-stack up`."
+            ),
+            scope=DEPLOYMENT,
+        )
     if said != "0":
         return CheckResult(name, SKIP, "istota-stack did not start this, so nothing says", scope=DEPLOYMENT)
     return CheckResult(
