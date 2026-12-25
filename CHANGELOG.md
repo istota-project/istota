@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The assistant does not read Istota's own sign-in mail.** Sign-in codes, invitations and password links are left out of what it sees in its own mailbox, in connected accounts and in Gmail. A bounced mail is shown only to the user whose mail it returns. Gmail is read through the email skill, not the Google Workspace skill.
+
 - **An ntfy or Karakeep server on a private address needs a grant.** **Upgrade note:** for a server in your local network or in a container beside Istota, add `"ntfy.example.internal" = ["ntfy"]` or `"karakeep.example.internal" = ["bookmarks"]` below `[private_hosts]` in `config.toml`, or add the name to the host's list if it is there, then restart. Until then nothing is sent to it, and `istota doctor --only services.user_addresses` lists each host with the line to add. A server address holds no user name, `?` or `#`: put the ntfy user name and password in their own fields.
 
 - **Large uploads go straight through nginx, up to 101 MB.** nginx passes an upload to the web app as it arrives, and its default request limit is 101M. **Upgrade note:** if you set `max_upload_mb` or `max_attachment_mb` above 100, set `NGINX_CLIENT_MAX_BODY_SIZE` in `.env` to at least one megabyte more. With direct ingress one address can have 256 requests in progress at once, and the access log has no URL for a request that nginx refuses before it has read the headers.
