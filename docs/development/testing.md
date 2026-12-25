@@ -80,7 +80,7 @@ A test that reads source text executes none of the lines it reads, so testmon ca
 scripts/qtest uv run pytest
 ```
 
-Both suites start one worker per core. Two of them at once, in two worktrees, fail on timeouts that have nothing to do with the code. `scripts/qtest` starts a run when the machine has enough free workers for it, and makes the others wait in the order they came. A run claims the number its `-n` or `--maxWorkers` gives, so several `-n 3` runs can go at once. Without a number it claims the whole machine. A script always does, unless you say what it needs: `QTEST_NEED=3 scripts/qtest bash close.sh`. A single test file, `ruff`, `svelte-check` and `format:check` can run without it.
+Both suites start one worker per core. Two of them at once, in two worktrees, fail on timeouts that have nothing to do with the code. `scripts/qtest` starts a run when the machine has enough free workers for it, and makes the others wait in the order they came. A run claims the number its `-n` or `--maxWorkers` gives, so several `-n 3` runs can go at once. Without a number it claims the whole machine, and starts once three quarters of it is free. A script always does, unless you say what it needs: `QTEST_NEED=3 scripts/qtest bash close.sh`. A single test file, `ruff`, `svelte-check` and `format:check` can run without it.
 
 It ends with one line on stderr, so the result is clear even if stdout went through a pipe: `PASS`, `FAIL`, `KILLED-SIGKILL` or `NO-SLOT`, with the exit code, the time and the command. The exit code is that of the command, with two exceptions: 75 means that its turn did not come and the command did not run, and 2 is a usage error.
 
