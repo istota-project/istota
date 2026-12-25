@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The browser and a proxied nginx start only with the firewall's rules in place.** `istota-stack up` starts them only while the machine's firewall unit is active, and `istota doctor` reports the unit as `runtime.egress_rules`. `systemctl status istota-devbox-egress` says why when it is not. The rest of the stack starts either way.
+- **More settings in the web config editor ask for a typed confirmation.** These are the ones that lower a protection. Settings that name a program are shown but not changed there; edit those in `config.toml`. The first-run setup server stops after an hour with nobody on it, unlocked or not.
+
 - **An ntfy or Karakeep server on a private address needs a grant.** **Upgrade note:** for a server in your local network or in a container beside Istota, add `"ntfy.example.internal" = ["ntfy"]` or `"karakeep.example.internal" = ["bookmarks"]` below `[private_hosts]` in `config.toml`, or add the name to the host's list if it is there, then restart. Until then nothing is sent to it, and `istota doctor --only services.user_addresses` lists each host with the line to add. A server address holds no user name, `?` or `#`: put the ntfy user name and password in their own fields.
 
 - **Large uploads go straight through nginx, up to 101 MB.** nginx passes an upload to the web app as it arrives, and its default request limit is 101M. **Upgrade note:** if you set `max_upload_mb` or `max_attachment_mb` above 100, set `NGINX_CLIENT_MAX_BODY_SIZE` in `.env` to at least one megabyte more. With direct ingress one address can have 256 requests in progress at once, and the access log has no URL for a request that nginx refuses before it has read the headers.
