@@ -192,6 +192,19 @@ CONSOLE_DIRECTIVES = [
 NO_APP_MODES = {"direct-acme-before-the-first-certificate"}
 
 
+LONGEST_NAME = ".".join(["a" * 63, "b" * 63, "c" * 63, "d" * 57, "com"])
+
+
+def test_the_longest_dns_name_is_served(nginx_image, tmp_path, cert_pair):
+    """nginx's own table takes a name of about 45 characters and refuses to start with a
+    longer one, which takes `localhost` down with it."""
+    assert len(LONGEST_NAME) == 253
+    _ok(_render(
+        nginx_image, tmp_path, env={"INGRESS": "local", "ISTOTA_PUBLIC_HOSTNAME": LONGEST_NAME},
+        cert_layout="none", cert_pair=cert_pair, root=ROOT_VARIANTS["shipped"],
+    ))
+
+
 def _effective_config(nginx_image, tmp_path, *, env, cert_layout, cert_pair) -> str:
     """`nginx -T`: every file nginx actually loaded, after the script rendered them."""
     argv = [

@@ -88,8 +88,12 @@ export DOMAIN ISTOTA_PUBLIC_HOSTNAME WEB_PORT NGINX_CLIENT_MAX_BODY_SIZE TLS_CER
 
 mkdir -p "$OUT"
 # http level: the websocket upgrade map, and the scheme an upstream proxy
-# reports (https when it sends none, since proxied always sits behind TLS).
+# reports (https when it sends none, since proxied always sits behind TLS). And
+# room for a server_name of any length: nginx does not start with one of more
+# than about 45 characters otherwise.
 cat > "$CONF" <<'MAPS'
+server_names_hash_bucket_size 512;
+
 map $http_upgrade $connection_upgrade {
     default upgrade;
     ''      close;
