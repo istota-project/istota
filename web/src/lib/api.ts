@@ -1598,13 +1598,32 @@ export interface AdminVpnConnection {
   check: AdminNextcloudCheck | null;
 }
 
-/** Deployment connections in order: Nextcloud, WhatsApp, Google Workspace, Servarr, VPN. */
+/** The public name of an install that answers at `localhost`; no other install
+ *  sends one. Whether the name leads here is `check`. */
+export interface AdminPublicAddressConnection {
+  id: 'public_address';
+  label: string;
+  status: 'off' | 'configured';
+  /** With its scheme; empty while off. */
+  address: string;
+  local_address: string;
+  /** `cloudflare` for the tunnel the stack runs, empty for a front of the person's own. */
+  tunnel: string;
+  /** Where the tunnel or the front must send requests. */
+  service_url: string;
+  /** The daemon's last `web.public_address` row; null until it has run. */
+  check: AdminNextcloudCheck | null;
+}
+
+/** Deployment connections in order: Nextcloud, WhatsApp, Google Workspace, Servarr, VPN,
+ *  the public address. */
 export type AdminConnection =
   | AdminNextcloudConnection
   | AdminWhatsAppConnection
   | AdminGoogleWorkspaceConnection
   | AdminServarrConnection
-  | AdminVpnConnection;
+  | AdminVpnConnection
+  | AdminPublicAddressConnection;
 
 export interface AdminBrowsers {
   status: 'ok' | 'disabled' | 'unavailable';
@@ -7893,6 +7912,8 @@ export interface SetupState {
   host?: string;
   /** Where "Only on this computer" answers: `localhost:<the port the VM forwards>`. */
   local_address?: string;
+  /** Set on a Mac's VM, by what set it up. Only `local_address` reaches one. */
+  mac?: '' | 'app' | 'cli';
   /** The module toggles this image can offer; `field` is the answer's name. */
   modules_available?: { field: string; module: string }[];
   memory_total_mib?: number;

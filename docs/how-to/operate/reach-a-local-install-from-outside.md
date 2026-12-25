@@ -160,7 +160,7 @@ If you change Istota's port later with `istota-stack set-port`, point your progr
 istota-stack public-address
 ```
 
-The last line says whether the address reached this install from outside. The Mac app shows the same in Settings > Public Address, and `istota doctor --only web` has it as `web.public_address`. The check runs from your own network, so the phone on mobile data is the better proof.
+The last line says whether the address reached this install from outside. The Mac app shows the same in Settings > Public Address. In the web UI, Admin > Connections has the last check on the Public address card, and `istota doctor --only web` has it as `web.public_address`. The check runs from your own network, so the phone on mobile data is the better proof.
 
 | It says | What to do |
 |---|---|

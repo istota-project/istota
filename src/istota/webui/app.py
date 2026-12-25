@@ -8546,6 +8546,36 @@ def _vpn_connection_payload(config: Config) -> dict:
     }
 
 
+def _public_address_connection_payload(config: Config) -> dict | None:
+    """The public name of an install that answers at `localhost`, or None on any other.
+
+    Fetches nothing: whether the name leads here is the daemon's last
+    ``web.public_address`` row, and complete settings do not say it does.
+    """
+    from istota import doctor
+    from istota.config import is_loopback_hostname
+
+    site = config.site
+    if not is_loopback_hostname(site.hostname):
+        return None
+    check = None
+    if site.public_hostname:
+        check = _recorded_checks(config, "web.public_address", card="public_address").get("web.public_address")
+        # Recorded before the name was set.
+        if check and check["status"] == doctor.SKIP:
+            check = None
+    return {
+        "id": "public_address",
+        "label": "Public address",
+        "status": "configured" if site.public_hostname else "off",
+        "address": f"https://{site.public_hostname}" if site.public_hostname else "",
+        "local_address": f"http://{site.hostname}",
+        "tunnel": site.tunnel,
+        "service_url": doctor.TUNNEL_SERVICE_URL if site.tunnel else doctor.own_front_service(config),
+        "check": check,
+    }
+
+
 def _whatsapp_connection_payload() -> dict:
     """One card's worth of facts about the deployment's WhatsApp link.
 
@@ -8621,7 +8651,8 @@ async def admin_connections(_: dict = Depends(_require_admin)):
     google = await asyncio.to_thread(_google_workspace_connection_payload, config)
     servarr = await asyncio.to_thread(_servarr_connection_payload, config)
     vpn = await asyncio.to_thread(_vpn_connection_payload, config)
-    return {"connections": [nextcloud, payload, google, servarr, vpn]}
+    public = await asyncio.to_thread(_public_address_connection_payload, config)
+    return {"connections": [nextcloud, payload, google, servarr, vpn, *([public] if public else [])]}
 
 
 @api_router.get("/admin/connections/whatsapp/pairing")

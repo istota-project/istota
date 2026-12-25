@@ -81,7 +81,7 @@ def index(config, monkeypatch):
 def google_entry(response):
     assert response.status_code == 200, response.text
     entries = response.json()["connections"]
-    assert [entry["id"] for entry in entries] == [
+    assert [entry["id"] for entry in entries][:5] == [
         "nextcloud", "whatsapp", "google_workspace", "servarr", "vpn",
     ]
     return entries[2]

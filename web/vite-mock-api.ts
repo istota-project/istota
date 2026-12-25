@@ -6375,6 +6375,36 @@ function mockVpnCheck() {
   }
 }
 
+/** `VITE_MOCK_PUBLIC_ADDRESS`: `working` (the default), `off`, `proxy`, `unchecked` or `failed`. */
+function mockPublicAddress() {
+  const state = process.env.VITE_MOCK_PUBLIC_ADDRESS ?? 'working';
+  const own = state === 'proxy';
+  const checks: Record<string, ReturnType<typeof mockCheck> | null> = {
+    off: null,
+    unchecked: mockDoctorAnswered
+      ? mockCheck('ok', 'https://home.example.net answers with Istota')
+      : null,
+    failed: mockCheck(
+      'warn',
+      'Cloudflare has home.example.net and no connected tunnel for it',
+      'Check that the tunnel is running, and that its token is for the tunnel this name is published on.',
+    ),
+  };
+  return {
+    id: 'public_address',
+    label: 'Public address',
+    status: state === 'off' ? 'off' : 'configured',
+    address: state === 'off' ? '' : 'https://home.example.net',
+    local_address: 'http://localhost:8080',
+    tunnel: own || state === 'off' ? '' : 'cloudflare',
+    service_url: own ? 'http://localhost:8080' : 'http://istota:8080',
+    check:
+      state in checks
+        ? checks[state]
+        : mockCheck('ok', 'https://home.example.net answers with Istota'),
+  };
+}
+
 function mockAdminConnections() {
   const problems = MOCK_CONNECTIONS_PROBLEMS;
   return {
@@ -6539,6 +6569,7 @@ function mockAdminConnections() {
         preshared_key_set: false,
         check: mockVpnCheck(),
       },
+      mockPublicAddress(),
     ],
   };
 }
@@ -9044,10 +9075,13 @@ const setupHandler: MockHandler = ({ url, method, body }) => {
     return {
       phase: mockSetup.finished ? 'finishing' : mockSetup.unlocked ? 'open' : 'locked',
       ...(MOCK_SETUP_RERUN
-        ? { rerun: true, user_id: 'alex', public_address: 'istota.example.com' }
+        ? { rerun: true, user_id: 'alex', public_address: 'home.example.net' }
         : {}),
       local: true,
       host: 'localhost:5173',
+      local_address: 'localhost:5173',
+      // VITE_MOCK_SETUP_MAC=app or cli: setup inside a Mac's VM.
+      mac: process.env.VITE_MOCK_SETUP_MAC ?? '',
       modules_available: [
         { field: 'feeds_enabled', module: 'feeds' },
         { field: 'money_enabled', module: 'money' },

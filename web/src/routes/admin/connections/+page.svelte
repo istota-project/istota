@@ -12,6 +12,7 @@
     type AdminGoogleWorkspaceConnection,
     type AdminNextcloudConnection,
     type AdminPairingState,
+    type AdminPublicAddressConnection,
     type AdminServarrConnection,
     type AdminVpnConnection,
     type AdminWhatsAppConnection,
@@ -25,6 +26,7 @@
   import GoogleWorkspaceCard from './GoogleWorkspaceCard.svelte';
   import ServarrCard from './ServarrCard.svelte';
   import VpnCard from './VpnCard.svelte';
+  import PublicAddressCard from './PublicAddressCard.svelte';
 
   /** The five small fields the stream carries. Never the pairing code. */
   interface PairingFrame {
@@ -80,6 +82,9 @@
     connections?.find((c): c is AdminServarrConnection => c.id === 'servarr') ?? null,
   );
   let vpn = $derived(connections?.find((c): c is AdminVpnConnection => c.id === 'vpn') ?? null);
+  let publicAddress = $derived(
+    connections?.find((c): c is AdminPublicAddressConnection => c.id === 'public_address') ?? null,
+  );
   let link = $derived(whatsapp?.link ?? null);
 
   /** The pairing state to render: the live stream frame where one has arrived,
@@ -669,7 +674,7 @@
     loading={loading && !connections}
     error={connections ? null : error}
     loadingLabel="Loading connections…"
-    empty={!(nextcloud || whatsapp || google || servarr || vpn)}
+    empty={!(nextcloud || whatsapp || google || servarr || vpn || publicAddress)}
   >
     {#snippet emptyState()}
       <!-- Each card reads its own entry by id rather than iterating, so an
@@ -865,6 +870,9 @@
       {/if}
       {#if vpn}
         <VpnCard connection={vpn} onchecked={() => load({ quiet: true })} />
+      {/if}
+      {#if publicAddress}
+        <PublicAddressCard connection={publicAddress} onchecked={() => load({ quiet: true })} />
       {/if}
     </div>
   </LoadState>
