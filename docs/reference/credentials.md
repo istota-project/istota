@@ -264,7 +264,7 @@ Never to a shared room, SMS, mail or the bell. With no private room, none is sen
 
 The server stores a digest of the link's token and deletes the record seven days after the link expires. Logs have the number of the link and the name of the credential, and never the token, the value or the username. The page is not cached, sends no referrer, cannot be framed and is not indexed.
 
-A reply that quotes the link's message shows the bot "the secret link message" in its place. The iOS app's alert for a link in a web room does not show it. Talk and WhatsApp may show the link in their own notifications, also on a locked screen.
+A reply that quotes the link's message shows the bot "the secret link message" in its place, and so does reading the conversation back from Talk. The iOS app's alert for a link in a web room does not show it. Talk and WhatsApp may show the link in their own notifications, also on a locked screen.
 
 ## KeePass files
 

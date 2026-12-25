@@ -148,7 +148,7 @@ A draft whose sending was interrupted is not listed, because nobody can tell whe
 
 ## Search
 
-`!search` looks in the conversations of this room and in your memory, and on Talk also in Talk's own search. Messages from a room where the bot is [switched off](shared-rooms.md#while-the-bot-is-off) are left out of Talk's results.
+`!search` looks in the conversations of this room and in your memory, and on Talk also in Talk's own search. Messages from a room where the bot is [switched off](shared-rooms.md#while-the-bot-is-off) are left out of Talk's results. A message with a one-use link, such as a held mail notice, is shown as a fixed text without the link.
 
 | Option | Effect |
 |---|---|

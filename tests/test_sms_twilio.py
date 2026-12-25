@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
@@ -349,6 +350,54 @@ def test_twilio_route_rejects_oversize_and_bad_signatures(tmp_path, monkeypatch)
     assert bad_signature.status_code == 403
     with db.get_db(config.db_path) as conn:
         assert conn.execute("SELECT count(*) FROM processed_sms").fetchone()[0] == 0
+
+
+def test_twilio_reads_a_repeated_field_in_order():
+    from istota.transport.sms.providers.twilio import _FormFields
+
+    fields = _FormFields([("A", "1"), ("B", "x"), ("A", "2")])
+    assert list(fields) == ["A", "B"]
+    assert fields.getlist("A") == ["1", "2"]
+    assert fields["A"] == fields.get("A") == "2"
+    assert fields.getlist("C") == [] and fields.get("C", "none") == "none"
+    with pytest.raises(KeyError):
+        fields["C"]
+
+
+def test_twilio_signs_every_value_of_a_repeated_field(tmp_path):
+    from istota.transport.sms.providers.twilio import build_adapter
+
+    params = _inbound_params(MediaUrl0=["https://a.example/1", "https://a.example/2"])
+    signature = RequestValidator("webhook-secret").compute_signature(
+        PUBLIC_URL, _MultiValued(params),
+    )
+    body = urlencode(params, doseq=True).encode()
+    result = build_adapter(_config(tmp_path)).parse_webhook(_signed_request({}, body=body, signature=signature))
+    assert result.event is not None
+
+
+class _MultiValued(dict):
+    def getlist(self, name):
+        value = self[name]
+        return value if isinstance(value, list) else [value]
+
+
+@pytest.mark.parametrize("count,status", [(100, 403), (101, 400), (1024, 400)])
+def test_twilio_refuses_an_unsigned_form_cheaply(tmp_path, count, status):
+    from istota.transport.sms.providers.twilio import TwilioWebhookError, build_adapter
+
+    adapter = build_adapter(_config(tmp_path))
+    body = "&".join(f"{'x' * 50}{i}=" for i in range(count)).encode()
+    request = _signed_request({}, body=body, signature="wrong")
+    took = []
+    for _ in range(5):
+        started = time.perf_counter()
+        with pytest.raises(TwilioWebhookError) as err:
+            adapter.parse_webhook(request)
+        took.append(time.perf_counter() - started)
+        assert err.value.status_code == status
+    # The best of five, so a busy machine is not what is measured.
+    assert min(took) < 0.005
 
 
 class TestTheInboundCallbackDiscrimination:

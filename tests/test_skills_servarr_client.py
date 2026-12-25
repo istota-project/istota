@@ -9,6 +9,7 @@ the CLI would print it, and the API key must not appear in it.
 
 from __future__ import annotations
 
+import gzip
 import json
 
 import httpx
@@ -552,6 +553,19 @@ class TestErrorMapping:
         monkeypatch.setattr(client_module, "MAX_RESPONSE_BYTES", 10)
         fake = FakeArr().on("radarr", "GET", "movie", httpx.Response(200, json=["x" * 50]))
         assert refused(make(fake), "GET", "movie").reason == "response_too_large"
+
+    def test_an_encoded_body_is_measured_as_it_is_decoded(self, monkeypatch):
+        monkeypatch.setattr(client_module, "MAX_RESPONSE_BYTES", 1000)
+
+        def answer(encoding, body):
+            response = httpx.Response(200, headers={"Content-Encoding": encoding}, stream=httpx.ByteStream(body))
+            return FakeArr().on("radarr", "GET", "movie", response)
+
+        assert make(answer("gzip", gzip.compress(b'["ok"]'))).request("GET", "movie") == ["ok"]
+        big = answer("gzip", gzip.compress(b"0" * 5000))
+        assert refused(make(big), "GET", "movie").reason == "response_too_large"
+        brotli = answer("br", b"\x0b\x02\x80text\x03")
+        assert refused(make(brotli), "GET", "movie").reason == "bad_response"
 
     def test_every_envelope_carries_the_app_and_never_the_key(self):
         fake = FakeArr().on("radarr", "GET", "system/status", httpx.Response(401))
