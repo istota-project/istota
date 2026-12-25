@@ -435,16 +435,19 @@ class ArrClient:
     def _send(self, request: httpx.Request) -> tuple[httpx.Response, bytes]:
         response = self._http.send(request, stream=True)
         try:
-            buffer = bytearray()
-            for chunk in response.iter_bytes():
-                buffer.extend(chunk)
-                if len(buffer) > MAX_RESPONSE_BYTES:
-                    raise self._error(
-                        f"{self.app}'s answer was larger than "
-                        f"{MAX_RESPONSE_BYTES // (1024 * 1024)} MiB and was not read.",
-                        "response_too_large",
-                    )
-            return response, bytes(buffer)
+            return response, guarded_http.read_capped(response, MAX_RESPONSE_BYTES)
+        except guarded_http.GuardRefused as exc:
+            if exc.code == "too_large":
+                raise self._error(
+                    f"{self.app}'s answer was larger than "
+                    f"{MAX_RESPONSE_BYTES // (1024 * 1024)} MiB and was not read.",
+                    "response_too_large",
+                ) from None
+            raise self._error(
+                f"{self.app}'s answer was in a content encoding that cannot be read "
+                f"(only gzip and deflate can).",
+                "bad_response",
+            ) from None
         finally:
             response.close()
 

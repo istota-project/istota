@@ -56,11 +56,11 @@ import ssl
 import subprocess
 import sys
 import time
-import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
+from lib.istota_capped_decode import ACCEPT_ENCODING, BadEncoding, BodyDecoder
 from lib.istota_net_guard import checked_addresses, first_non_public, normal_host
 from lib.istota_vpn_route import (
     MAX_REPLY_HEAD_BYTES, VpnRoute, connect_accepted, connect_request, vpn_addresses,
@@ -294,39 +294,21 @@ def _target(url, *, resolve, private_hosts, deny_address=None, vpn=VpnRoute()):
 
 def _read_capped(response, deadline):
     """The body, decoded from gzip or deflate, never more than MAX_PDF_BYTES."""
-    encoding = (response.getheader("content-encoding") or "identity").strip().lower()
-    if encoding in ("identity", ""):
-        inflate = None
-    elif encoding in ("gzip", "x-gzip", "deflate"):
-        # 47 reads a gzip or a zlib header; raw deflate is what some servers
-        # send for `deflate`, and is tried if that fails.
-        inflate = zlib.decompressobj(47)
-    else:
-        raise _Refused("pdf_fetch_failed")
+    decoder = BodyDecoder(response.getheader("content-encoding"))
     out = bytearray()
-    raw_deflate_tried = False
-    while True:
-        if time.monotonic() > deadline:
-            raise _Refused("pdf_no_time")
-        chunk = response.read(READ_CHUNK)
-        if not chunk:
-            break
-        if inflate is None:
-            out += chunk
-        else:
-            try:
-                out += inflate.decompress(chunk, MAX_PDF_BYTES + 1 - len(out))
-            except zlib.error:
-                if encoding != "deflate" or raw_deflate_tried or out:
-                    raise _Refused("pdf_fetch_failed")
-                raw_deflate_tried = True
-                inflate = zlib.decompressobj(-15)
-                out += inflate.decompress(chunk, MAX_PDF_BYTES + 1 - len(out))
-            if inflate.unconsumed_tail:
-                raise _Refused("pdf_too_large")
-        if len(out) > MAX_PDF_BYTES:
-            raise _Refused("pdf_too_large")
-    return bytes(out)
+    try:
+        while True:
+            if time.monotonic() > deadline:
+                raise _Refused("pdf_no_time")
+            raw = response.read(READ_CHUNK)
+            if not raw:
+                return bytes(out)
+            for piece in decoder.feed(raw):
+                out += piece
+                if len(out) > MAX_PDF_BYTES:
+                    raise _Refused("pdf_too_large")
+    except BadEncoding:
+        raise _Refused("pdf_fetch_failed") from None
 
 
 def _cookie_header(cookies_for, url):
@@ -371,7 +353,7 @@ def fetch(url, *, deadline, user_agent=None, cookies_for=None,
                 connection = _PinnedHTTPConnection(host, port, addresses, timeout, vpn_proxy)
             headers = {
                 "Accept": "application/pdf,*/*;q=0.8",
-                "Accept-Encoding": "gzip, deflate",
+                "Accept-Encoding": ACCEPT_ENCODING,
             }
             if user_agent:
                 headers["User-Agent"] = user_agent

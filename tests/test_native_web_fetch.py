@@ -8,10 +8,13 @@ No real network: an httpx ``MockTransport`` is injected via the module's
 from __future__ import annotations
 
 import asyncio
+import gzip
 import ipaddress
 import json
 import socket
 import time
+import tracemalloc
+import zlib
 from pathlib import Path
 
 import httpx
@@ -388,6 +391,49 @@ class TestFetch:
         assert res.is_error is True
         assert "abort" in res.content[0].text.lower()
         assert "data-data" not in res.content[0].text
+
+    def _fetch_encoded(self, monkeypatch, encoding, body, **policy):
+        _install_resolver(monkeypatch, {"example.com": "93.184.216.34"})
+        asked = []
+
+        def handler(request):
+            asked.append(request.headers["accept-encoding"])
+            return httpx.Response(
+                200, headers={"content-type": "text/plain", "content-encoding": encoding},
+                stream=_SlowStream([body], 0),
+            )
+
+        _install_transport(monkeypatch, handler)
+        res = _run_tool(self._env(**policy), "https://example.com/x")
+        assert asked == ["gzip, deflate"]
+        return res
+
+    def test_a_gzip_body_is_decoded(self, monkeypatch):
+        res = self._fetch_encoded(monkeypatch, "gzip", gzip.compress(b"the words of the page"))
+        assert res.is_error is False
+        assert "the words of the page" in res.content[0].text
+
+    def test_a_gzip_body_over_the_cap_is_truncated_within_its_memory(self, monkeypatch):
+        compressor = zlib.compressobj(9, zlib.DEFLATED, 31)
+        block = b"a" * (1024 * 1024)
+        body = b"".join(compressor.compress(block) for _ in range(100)) + compressor.flush()
+        tracemalloc.start()
+        try:
+            res = self._fetch_encoded(monkeypatch, "gzip", body, max_bytes=100_000, max_content_chars=200_000)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert res.is_error is False
+        assert "truncated at size cap" in res.content[0].text
+        assert res.content[0].text.count("a" * 1000) == 100
+        assert peak < 8 * 1024 * 1024
+
+    @pytest.mark.parametrize("encoding", ["br", "zstd", "gzip, gzip"])
+    def test_an_encoding_it_does_not_undo_is_an_error(self, monkeypatch, encoding):
+        res = self._fetch_encoded(monkeypatch, encoding, gzip.compress(gzip.compress(b"hidden words")))
+        assert res.is_error is True
+        assert "encoding" in res.content[0].text
+        assert "hidden words" not in res.content[0].text
 
     def test_non_text_note(self, monkeypatch):
         _install_resolver(monkeypatch, {"example.com": "93.184.216.34"})
