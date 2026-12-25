@@ -56,7 +56,7 @@ HOST_LOOPBACK_BLOCK=1
 HOST_GATEWAY_ADDR=192.168.5.2
 HOST_LOOPBACK_ALLOW=11434 1234
 HOST_PRIVATE_BLOCK=1
-HOST_PRIVATE_ALLOW=192.168.1.20,10.0.0.0/24:443 10.1.0.9
+HOST_PRIVATE_ALLOW=192.168.1.20 10.0.0.0/24:443
 ISTOTA_BROWSER_SUBNET=
 APT_MIRROR=
 APT_SNAPSHOT=
@@ -276,6 +276,15 @@ def test_host_env_round_trips_through_the_roles_own_derivation():
     assert written == live
     assert rendered["istota_stack_env"]["COMPOSE_PROFILES"] == "browser,whatsapp-baileys"
     assert result.vars["istota_release"] == "v0.45.0"
+
+
+def test_the_local_network_block_is_read_as_the_firewall_unit_reads_it():
+    """Commas or spaces separate entries, and any switch value but 0 or empty blocks."""
+    for value, on in (("1", True), ("yes", True), ("0", False), ("", False)):
+        out = _convert(host_env={"HOST_PRIVATE_BLOCK": value,
+                                 "HOST_PRIVATE_ALLOW": "10.0.0.5, 10.0.0.0/24:443 10.1.0.9"}).vars
+        assert out["istota_host_private_block"] is on, value
+        assert out["istota_host_private_allow"] == ["10.0.0.5", "10.0.0.0/24:443", "10.1.0.9"]
 
 
 def test_every_role_variable_in_host_env_is_mapped():
