@@ -793,6 +793,13 @@ STEP_UP_ACTIONS = (
     "admin_config_backup",
 )
 
+# A code mailed to say a WhatsApp number is still its user's (#1384). Not a
+# web action: whoever holds the number can ask for one and guess at it, so it
+# spends budgets of its own and never the user's web ones.
+NUMBER_ACTION = "whatsapp_number"
+NUMBER_MAIL_MAX = 5
+_NUMBER_FAILURE_KIND = "whatsapp_number_code"
+
 
 def _open_step_up(conn: sqlite3.Connection, policy: Policy, identity: Identity, action: str, session_key: str,
                   request_id: str, method: str, code_hash: str) -> None:
@@ -821,25 +828,26 @@ class StepUpMailBudgetSpent(Exception):
 _STEP_UP_MAIL_WINDOW = 3600
 
 
-def _spend_step_up_mail(conn: sqlite3.Connection, policy: Policy, user_id: str) -> None:
-    """Spend one unit of the user's hourly confirmation-code budget, or raise.
+def _spend_step_up_mail(conn: sqlite3.Connection, limit: int, key: str) -> None:
+    """Spend one unit of the hourly confirmation-code budget under ``key``, or raise.
 
-    Apart from the public forms' `mail_link` budget, and keyed by user id: only
+    Apart from the public forms' `mail_link` budget, and keyed by user id
+    (`open_number_code` has a key of its own): only
     a signed-in user can ask, and the code goes to their own address, so there
     is no stranger's inbox to protect and no account to hide by refusing quietly.
     """
     since = _timestamp(-_STEP_UP_MAIL_WINDOW)
     conn.execute("DELETE FROM web_auth_attempts WHERE kind = 'step_up_mail' AND at <= ?", (since,))
     rows = conn.execute("SELECT at FROM web_auth_attempts WHERE kind = 'step_up_mail' AND key = ? AND at > ? "
-                        "ORDER BY at", (user_id, since)).fetchall()
-    if not rows and policy.step_up_mail_max < 1:
+                        "ORDER BY at", (key, since)).fetchall()
+    if not rows and limit < 1:
         raise StepUpMailBudgetSpent(_STEP_UP_MAIL_WINDOW)
-    if len(rows) >= policy.step_up_mail_max:
+    if len(rows) >= limit:
         oldest = datetime.strptime(rows[0]["at"], "%Y-%m-%d %H:%M:%S.%f").replace(tzinfo=timezone.utc)
         frees = oldest + timedelta(seconds=_STEP_UP_MAIL_WINDOW) - datetime.now(timezone.utc)
         raise StepUpMailBudgetSpent(max(1, int(frees.total_seconds()) + 1))
     conn.execute("INSERT INTO web_auth_attempts (kind, key, at) VALUES ('step_up_mail', ?, ?)",
-                 (user_id, _timestamp()))
+                 (key, _timestamp()))
 
 
 def start_step_up(db_path, policy, user_id: str, action: str, session_key: str,
@@ -852,7 +860,7 @@ def start_step_up(db_path, policy, user_id: str, action: str, session_key: str,
         identity = _get_identity(conn, user_id)
         if identity is None or identity.disabled or not _has_profile(conn, user_id):
             return None
-        _spend_step_up_mail(conn, policy, user_id)
+        _spend_step_up_mail(conn, policy.step_up_mail_max, user_id)
         request_id = request_id or secrets.token_urlsafe(18)
         code = f"{secrets.randbelow(10**6):06d}"
         _open_step_up(conn, policy, identity, action, session_key, request_id, "email",
@@ -928,6 +936,95 @@ def _step_up_identity(conn: sqlite3.Connection, row: sqlite3.Row | None, user_id
     return identity
 
 
+def _code_matches(row: sqlite3.Row, code: str) -> bool:
+    typed = re.sub(r"[\s-]", "", code)
+    return typed.isascii() and typed.isdigit() and hmac.compare_digest(
+        row["code_hash"], _code_digest(row["request_id"], typed))
+
+
+def _number_identity(conn: sqlite3.Connection, user_id: str, address: str) -> Identity | None:
+    """Who a number code is mailed to: the sign-in address, else ``address``.
+
+    A user with no web login has no identity row, so theirs is made up here
+    with epoch 0. A disabled login gets no code: an admin has to decide.
+    """
+    identity = _get_identity(conn, user_id)
+    if identity is not None:
+        return None if identity.disabled else identity
+    if "@" not in address:
+        return None
+    return Identity(user_id, normalize_email(address), "", 0, False, "", None)
+
+
+def number_code_live(conn: sqlite3.Connection, user_id: str, hold_id: str) -> bool:
+    return _live_number_code(conn, user_id, hold_id) is not None
+
+
+def _live_number_code(conn: sqlite3.Connection, user_id: str, hold_id: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM web_auth_step_ups WHERE user_id=? AND action=? AND session_hash=? "
+        "AND method='email' AND used_at IS NULL AND expires_at>? AND attempts<? "
+        "ORDER BY id DESC LIMIT 1",
+        (user_id, NUMBER_ACTION, _digest(hold_id), _timestamp(), SIGN_IN_CODE_ATTEMPTS)).fetchone()
+
+
+def open_number_code(conn: sqlite3.Connection, policy: Policy, user_id: str, hold_id: str,
+                     address: str) -> tuple[str, str, str] | None:
+    """``(request_id, code, address)`` on the caller's transaction, or ``None``
+    when no code can be offered: nobody to mail, or a budget is spent.
+
+    ``hold_id`` names the contested account, so a code opened for one is dead
+    once the number is contested by another.
+    """
+    if not hold_id or policy.step_up_ttl_seconds <= 0:
+        return None
+    identity = _number_identity(conn, user_id, address)
+    if identity is None or _attempts(conn, _NUMBER_FAILURE_KIND, user_id, 86400) >= SIGN_IN_CODE_DAILY_FAILURES:
+        return None
+    try:
+        _spend_step_up_mail(conn, NUMBER_MAIL_MAX, f"{NUMBER_ACTION}:{user_id}")
+    except StepUpMailBudgetSpent:
+        return None
+    request_id = secrets.token_urlsafe(18)
+    code = f"{secrets.randbelow(10**6):06d}"
+    _open_step_up(conn, policy, identity, NUMBER_ACTION, hold_id, request_id, "email",
+                  _code_digest(request_id, code))
+    return request_id, code, identity.email
+
+
+def retire_number_codes(conn: sqlite3.Connection, user_id: str) -> None:
+    conn.execute("UPDATE web_auth_step_ups SET used_at=? WHERE user_id=? AND action=? AND used_at IS NULL",
+                 (_timestamp(), user_id, NUMBER_ACTION))
+
+
+def redeem_number_code(conn: sqlite3.Connection, user_id: str, hold_id: str, code: str) -> str:
+    """``ok``, ``bad`` or ``dead`` (no code is live, or that was the last try)."""
+    row = _live_number_code(conn, user_id, hold_id)
+    if row is None:
+        return "dead"
+    identity = _get_identity(conn, user_id)
+    if identity is None:
+        if row["credential_epoch"] != 0:
+            return "dead"
+    elif identity.disabled or identity.credential_epoch != row["credential_epoch"]:
+        return "dead"
+    failures = _attempts(conn, _NUMBER_FAILURE_KIND, user_id, 86400)
+    if failures >= SIGN_IN_CODE_DAILY_FAILURES:
+        return "dead"
+    now = _timestamp()
+    if _code_matches(row, code):
+        conn.execute("UPDATE web_auth_step_ups SET used_at=? WHERE id=?", (now, row["id"]))
+        return "ok"
+    spent = row["attempts"] + 1 >= SIGN_IN_CODE_ATTEMPTS or failures + 1 >= SIGN_IN_CODE_DAILY_FAILURES
+    conn.execute("UPDATE web_auth_step_ups SET attempts=attempts+1, used_at=? WHERE id=?",
+                 (now if spent else None, row["id"]))
+    conn.execute("DELETE FROM web_auth_attempts WHERE kind=? AND at<=?",
+                 (_NUMBER_FAILURE_KIND, _timestamp(-86400)))
+    conn.execute("INSERT INTO web_auth_attempts (kind, key, at) VALUES (?, ?, ?)",
+                 (_NUMBER_FAILURE_KIND, user_id, now))
+    return "dead" if spent else "bad"
+
+
 def redeem_step_up(db_path, request_id: str, user_id: str, action: str, session_key: str, code: str) -> str:
     if (not isinstance(request_id, str) or len(request_id) > 64
             or not isinstance(code, str) or len(code) > 64 or not session_key):
@@ -941,9 +1038,7 @@ def redeem_step_up(db_path, request_id: str, user_id: str, action: str, session_
         failures = _attempts(conn, "step_up_code", identity.email, 86400)
         if failures >= SIGN_IN_CODE_DAILY_FAILURES:
             return "dead"
-        typed = re.sub(r"[\s-]", "", code)
-        matched = typed.isascii() and typed.isdigit() and hmac.compare_digest(row["code_hash"], _code_digest(request_id, typed))
-        if matched:
+        if _code_matches(row, code):
             conn.execute("UPDATE web_auth_step_ups SET used_at=? WHERE id=?", (_timestamp(), row["id"]))
             return "ok"
         return _step_up_failure(conn, row, identity, failures)

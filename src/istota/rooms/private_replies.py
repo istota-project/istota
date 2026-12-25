@@ -223,6 +223,10 @@ def _web_room(conn, user_id: str) -> PrivateDestination | None:
 def _whatsapp_room(conn, user_id: str) -> PrivateDestination | None:
     from istota.transport.routing import private_phone_room
 
+    binding = db.get_whatsapp_binding(conn, user_id)
+    if binding is not None and binding.held_at is not None:
+        # Nothing is sent to a number on hold, so another room has to do.
+        return None
     # `private_phone_room` does not look at `archived`; the predicate does.
     token = private_phone_room(conn, "whatsapp", user_id)
     return _checked(conn, token, user_id, surface="whatsapp", allow_phone=True)

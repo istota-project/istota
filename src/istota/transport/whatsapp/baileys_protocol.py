@@ -64,6 +64,7 @@ from ._types import (
     WhatsAppGroupContext,
     WhatsAppGroupMember,
     WhatsAppGroupRoster,
+    WhatsAppIdentityChange,
     WhatsAppInboundMedia,
     WhatsAppMention,
     WhatsAppSendFailure,
@@ -91,6 +92,8 @@ MSG_SEND_RESULT = "send_result"
 MSG_FATAL = "fatal"
 #: A WhatsApp group's roster, read from `groupMetadata` (multiplayer D6).
 MSG_GROUP_ROSTER = "group_roster"
+#: A contact's main phone changed (#1384).
+MSG_IDENTITY_CHANGED = "identity_changed"
 
 MSG_SEND = "send"
 MSG_SHUTDOWN = "shutdown"
@@ -119,7 +122,7 @@ MSG_MEDIA_RESULT = "media_result"
 #: Sidecar to daemon.
 UP_MESSAGES: frozenset[str] = frozenset({
     MSG_HELLO, MSG_READY, MSG_QR, MSG_INBOUND, MSG_RECEIPT,
-    MSG_SEND_RESULT, MSG_FATAL, MSG_GROUP_ROSTER, MSG_MEDIA_RESULT,
+    MSG_SEND_RESULT, MSG_FATAL, MSG_GROUP_ROSTER, MSG_MEDIA_RESULT, MSG_IDENTITY_CHANGED,
 })
 
 #: Daemon to sidecar.
@@ -627,6 +630,11 @@ def inbound_event(payload: dict[str, Any]) -> InboundWhatsAppEvent:
     sender_lid = _bounded_text(
         payload.get("sender_lid"), "sender_lid", MAX_JID_CHARS,
     ) or ""
+    # A sha256 in hex, checked where it is compared. Anything else is no key,
+    # never a refused message.
+    sender_key = payload.get("sender_key")
+    if not isinstance(sender_key, str) or len(sender_key) != 64:
+        sender_key = ""
     group = None
     if payload.get("group") is True:
         # A group message names its sender beside the chat (multiplayer D6).
@@ -662,6 +670,7 @@ def inbound_event(payload: dict[str, Any]) -> InboundWhatsAppEvent:
             ),
             jid=sender,
             lid=sender_lid,
+            key=sender_key,
         ),
         message_type=message_type,
         text=text,
@@ -672,6 +681,15 @@ def inbound_event(payload: dict[str, Any]) -> InboundWhatsAppEvent:
         group=group,
         unsupported_kind=unsupported_kind,
     )
+
+
+def identity_change(payload: dict[str, Any]) -> WhatsAppIdentityChange:
+    """One `identity_changed` line. It names the contact by number, LID or both."""
+    jid = _bounded_text(payload.get("jid"), "jid", MAX_JID_CHARS) or ""
+    lid = _bounded_text(payload.get("lid"), "lid", MAX_JID_CHARS) or ""
+    if not (jid or lid):
+        raise BaileysProtocolError("an identity_changed line names nobody")
+    return WhatsAppIdentityChange(jid=jid, lid=lid, changed_at=_event_time(payload))
 
 
 def group_roster(payload: dict[str, Any]) -> WhatsAppGroupRoster:
@@ -871,6 +889,7 @@ __all__ = [
     "MSG_FETCH_ROSTER",
     "MSG_GROUP_ROSTER",
     "MSG_HELLO",
+    "MSG_IDENTITY_CHANGED",
     "MSG_LEAVE_GROUP",
     "MSG_INBOUND",
     "MSG_QR",
@@ -894,6 +913,7 @@ __all__ = [
     "delivery_event",
     "encode",
     "group_roster",
+    "identity_change",
     "hello_version",
     "inbound_event",
     "local_failure",

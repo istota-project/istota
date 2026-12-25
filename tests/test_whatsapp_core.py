@@ -816,7 +816,7 @@ class TestWhatsAppTypes:
 
         assert LOCAL_TERMINAL_STATES == frozenset({
             "window_closed", "budget_exhausted", "billing_blocked",
-            "opted_out", "unconfigured", "unknown",
+            "opted_out", "unconfigured", "unknown", "number_held",
         })
         assert REACHED_META == frozenset({"accepted", "sent", "delivered", "read"})
 
@@ -878,6 +878,9 @@ class TestWhatsAppSchemaMigration:
             "send_id", "username",
             "opted_out_at", "last_user_message_at", "enrolled_at", "last_seen_at",
             "updated_at",
+            # The hold on a number set up on another phone (#1384).
+            "identity_key", "held_at", "hold_reason", "hold_id", "hold_lid",
+            "hold_key", "hold_bsuid", "hold_replied_at", "number_confirmed_at",
         } == binding
         assert {
             "id", "message_id", "user_id", "task_id", "disposition",
@@ -1313,6 +1316,7 @@ def _ensure_args(config_path: Path, **overrides) -> SimpleNamespace:
         "whatsapp_bsuid": None,
         "clear_whatsapp": False,
         "reset_whatsapp_identity": False,
+        "confirm_whatsapp_number": False,
     }
     defaults.update(overrides)
     return SimpleNamespace(**defaults)
@@ -1365,6 +1369,29 @@ class TestWhatsAppOperatorCommands:
         with db.get_db(path) as conn:
             assert db.get_whatsapp_binding(conn, "alice") is None
         capsys.readouterr()
+
+    def test_user_ensure_confirms_a_number_on_hold(self, tmp_path, capsys):
+        """The admin's way out of the hold (#1384), and what it says without one."""
+        from istota.cli import cmd_user_ensure
+
+        path, config_path = self._setup(tmp_path)
+        cmd_user_ensure(_ensure_args(config_path, whatsapp_number="+15551234567"))
+        with db.get_db(path) as conn:
+            db.set_whatsapp_hold(
+                conn, "alice", hold_id="h1", reason="key", key="b" * 64,
+            )
+        cmd_user_ensure(_ensure_args(config_path))
+        assert "whatsapp_hold: since" in capsys.readouterr().out
+
+        cmd_user_ensure(_ensure_args(config_path, confirm_whatsapp_number=True))
+        output = capsys.readouterr().out
+        assert "whatsapp: hold ended" in output and "STATE: updated" in output
+        with db.get_db(path) as conn:
+            binding = db.get_whatsapp_binding(conn, "alice")
+        assert (binding.held_at, binding.identity_key) == (None, "b" * 64)
+
+        cmd_user_ensure(_ensure_args(config_path, confirm_whatsapp_number=True))
+        assert "whatsapp: was not on hold" in capsys.readouterr().out
 
     def test_a_whatsapp_only_change_reports_a_state_the_role_acts_on(
         self, tmp_path, capsys

@@ -314,6 +314,7 @@ def _register_all() -> None:
             "assignment",
             "egress_refused",
             "cron_entry",
+            "whatsapp_hold",
         ):
             try:
                 module = importlib.import_module(

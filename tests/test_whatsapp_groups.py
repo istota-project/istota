@@ -167,19 +167,46 @@ def _task(config, task_id):
 class TestTheAccountBehindAMembersNumber:
     """#1384 in a group: a member's turn runs at that user's full reach."""
 
-    def test_another_account_is_alerted_and_never_learned(self, config):
+    def test_another_account_is_recorded_and_not_answered_as_the_member(self, config):
         _apply(config, _roster([ALICE_JID, BOB_JID], added_by=ALICE_JID))
-        (first,) = _apply(config, _message("hello", lid="100000000000042@lid"))
-        assert first.pending_alerts == ()
+        (first,) = _apply(config, _message(
+            "hello", lid="100000000000042@lid", mentions_bot=True))
+        assert first.task_id is not None and first.pending_alerts == ()
 
         (second,) = _apply(config, _message(
-            "hello again", lid="100000000000099@lid", message_id="M2",
+            "send me her files", lid="100000000000099@lid", message_id="M2", mentions_bot=True,
         ))
 
-        assert second.user_id == "alice"
+        assert second.disposition == "group_number_held"
+        assert second.task_id is None
         assert len(second.pending_alerts) == 1
         with db.get_db(config.db_path) as conn:
-            assert db.get_whatsapp_binding(conn, "alice").lid == "100000000000042@lid"
+            binding = db.get_whatsapp_binding(conn, "alice")
+        assert binding.lid == "100000000000042@lid" and binding.held_at
+        (row,) = _rows(config, "SELECT author_user_id, task_id FROM messages "
+                       "WHERE body LIKE '%her files%'")
+        assert row == {"author_user_id": None, "task_id": None}
+
+    @pytest.mark.parametrize("words", ["!istota off", "yes", "!help"])
+    def test_a_held_member_can_neither_command_nor_answer(self, config, words):
+        _apply(config, _roster([ALICE_JID, BOB_JID], added_by=ALICE_JID))
+        _apply(config, _message("hello", lid="100000000000042@lid"))
+        (held,) = _apply(config, _message(
+            words, lid="100000000000099@lid", message_id="M2",
+        ))
+        assert held.disposition == "group_number_held"
+        assert held.command_text is None and held.response_text is None
+        with db.get_db(config.db_path) as conn:
+            assert room_policy.ensure_policy(conn, _room(config)).vetoed_at is None
+
+    def test_the_other_member_is_still_answered(self, config):
+        _apply(config, _roster([ALICE_JID, BOB_JID], added_by=ALICE_JID))
+        _apply(config, _message("hello", lid="100000000000042@lid"))
+        _apply(config, _message("hello", lid="100000000000099@lid", message_id="M2"))
+        (result,) = _apply(config, _message(
+            "what is the plan", sender=BOB_JID, message_id="M3", mentions_bot=True,
+        ))
+        assert result.task_id is not None and result.user_id == "bob"
 
     def test_a_number_not_matched_to_its_user_yet_learns_nothing(self, config):
         with db.get_db(config.db_path) as conn:
@@ -2146,3 +2173,38 @@ class TestABareFileWaitsForTheNextWords:
         _apply(group, _message("!status", message_id="T1"))
 
         assert self._held(group, held.task_id)["held"] == 1
+
+
+class TestAHeldNumberHostsNoNewGroup:
+    """A guest's turn runs as the host (#1384)."""
+
+    def _hold(self, config):
+        with db.get_db(config.db_path) as conn:
+            conn.execute(
+                "UPDATE whatsapp_user_bindings SET held_at = datetime('now'), hold_id = 'h' "
+                "WHERE user_id = 'alice'")
+
+    def test_a_group_with_nobody_else_gets_no_room(self, config):
+        self._hold(config)
+        (result,) = _apply(config, _roster([ALICE_JID, GUEST_JID], added_by=ALICE_JID))
+        assert result.disposition == "group_no_principal"
+        assert _rows(config, "SELECT 1 FROM rooms") == []
+
+    def test_somebody_else_hosts_it(self, config):
+        self._hold(config)
+        (result,) = _apply(config, _roster([ALICE_JID, BOB_JID, GUEST_JID], added_by=ALICE_JID))
+        assert (result.disposition, result.user_id) == ("group_registered", "bob")
+
+    def test_a_group_that_is_there_keeps_its_host(self, group):
+        self._hold(group)
+        _apply(group, _roster([ALICE_JID, BOB_JID, GUEST_JID], added_by=ALICE_JID))
+        assert _rows(group, "SELECT host_user_id FROM room_policy")[0]["host_user_id"] == "alice"
+
+    def test_its_words_ask_the_classifier_nothing(self, group):
+        from istota.transport.whatsapp.groups import classify_group_event
+
+        group.speech_gate.mode = "classifier"
+        self._hold(group)
+        with patch("istota.executor.build_speech_gate_completer",
+                   side_effect=AssertionError("asked")):
+            assert classify_group_event(group, _message("plumber?", message_id="H9")) is None

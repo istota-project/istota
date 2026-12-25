@@ -101,6 +101,7 @@ Istota sends each text once. Nothing is sent again by itself, or through the oth
 | Failed | Refused by the provider or the carrier |
 | Delivery unknown | The connection broke during sending. **It may have arrived** |
 | Blocked by opt-out | Not tried |
+| Blocked by a hold on the number | Not tried. The number is also the user's on WhatsApp, where it is [on hold](whatsapp.md#a-number-on-another-phone). Until it is confirmed, texts from it are ignored too, except `STOP` and `START` |
 | Unconfigured | Not tried. No number, or settings are missing |
 
 A text that was not delivered raises an alert on another channel. The answer is in the room in any case.

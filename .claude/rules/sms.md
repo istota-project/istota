@@ -49,6 +49,8 @@ The replay goes back through `apply_delivery_event` rather than writing the row,
 
 **Relay questions use this ledger too**, under `relay-question:<relay id>`, with `deliver_sms(..., relay_question_id=)` and a two-pass admission; `!relay reply` is intercepted in the webhook before confirmation parsing and command dispatch. The rules are in `.claude/rules/relay.md`.
 
+**A number on hold on WhatsApp is held here** (#1384, `whatsapp.md`): when the user's SMS number is the one their WhatsApp binding holds, an inbound text is claimed as `number_held` with no task and no reply, and a send settles `number_held`. STOP and START still apply, since they belong to the number.
+
 STOP and START state is stored by phone number in `sms_opt_outs`, outside the provider namespace. Switching providers preserves user bindings, routes, conversation history, opt-outs, and common ledger rows. Keep the old complete provider block until its outstanding callbacks settle if later delivery state matters.
 
 The webhook receiver mounts `/webhooks/sms/twilio` and `/webhooks/sms/telnyx`. The stack's `web` service runs one receiver for location, active SMS, complete callback-only provider configuration, or WhatsApp. The combined `istota serve` process includes each configured surface's router on its web port, and no other — location, SMS and WhatsApp are three independent gates over one mount. Provider setup is in `docs/how-to/connect/connect-sms.md`, the behaviour in `docs/reference/messaging/sms.md`.

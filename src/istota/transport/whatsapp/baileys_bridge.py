@@ -3835,6 +3835,7 @@ class BaileysBridge:
             self._resolve_fetch(payload)
         elif message_type in (
             proto.MSG_INBOUND, proto.MSG_RECEIPT, proto.MSG_GROUP_ROSTER,
+            proto.MSG_IDENTITY_CHANGED,
         ):
             # A roster rides the inbound queue so it is applied in order with
             # the messages around it: the sidecar sends a group's roster ahead
@@ -4286,6 +4287,8 @@ class BaileysBridge:
                 event = proto.inbound_event(payload)
             elif message_type == proto.MSG_GROUP_ROSTER:
                 event = proto.group_roster(payload)
+            elif message_type == proto.MSG_IDENTITY_CHANGED:
+                event = proto.identity_change(payload)
             else:
                 event = proto.delivery_event(payload)
         except proto.BaileysProtocolError as exc:

@@ -107,6 +107,26 @@ def build_step_up_email(bot_name: str, display_name: str, code: str, action_labe
             ])))
 
 
+def build_number_hold_email(bot_name: str, display_name: str, code: str,
+                            ttl_minutes: int) -> tuple[str, str, str]:
+    """The code that says a held WhatsApp number is still its user's (#1384)."""
+    greeting = f"Hello {display_name}," if display_name else "Hello,"
+    lead = (f"The WhatsApp number {bot_name} knows you by was set up on another phone or account, "
+            f"so {bot_name} has stopped answering it. If that was you, reply with this code in your "
+            f"WhatsApp chat with {bot_name}:")
+    detail = (f"It expires in {ttl_minutes} minutes. Do not give the code to anyone who asks for it. "
+              "If you did not set up a new phone, the number may belong to somebody else now: do not "
+              "use the code, and tell the person who runs this install.")
+    return (f"{code} is your {bot_name} code to confirm your WhatsApp number",
+            f"{greeting}\n\n{lead}\n\n{code}\n\n{detail}\n",
+            wrap_document("\n".join([
+                _p(escape(greeting)),
+                _p(escape(lead)),
+                _p(f"<strong>{escape(code)}</strong>", _CODE_STYLE),
+                _p(escape(detail)),
+            ])))
+
+
 def build_export_notice_email(bot_name: str, display_name: str, when: str,
                               ip: str | None, user_agent: str) -> tuple[str, str, str]:
     greeting = f"Hello {display_name}," if display_name else "Hello,"

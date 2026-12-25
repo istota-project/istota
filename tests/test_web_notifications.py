@@ -522,3 +522,67 @@ class TestSeen:
             cookies=cookies, headers=ORIGIN,
         )
         assert resp.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# A WhatsApp number on hold (#1384)
+# ---------------------------------------------------------------------------
+
+
+class TestAWhatsAppNumberOnHold:
+    def _hold(self, user_id="alice"):
+        from istota.transport.whatsapp import holds
+        from istota.transport.whatsapp._types import WhatsAppUserIdentity
+
+        def wrote(key):
+            return WhatsAppUserIdentity(
+                bsuid="", wa_id=None, username=None, jid="15551234567@s.whatsapp.net",
+                lid="100000000000042@lid", key=key,
+            )
+
+        with db.get_db(_db_path()) as conn:
+            db.set_whatsapp_binding(conn, user_id, bootstrap_phone_number="+15551234567")
+            db.latch_whatsapp_jid(conn, user_id, jid="15551234567@s.whatsapp.net")
+            holds.note_account(conn, user_id, wrote("a" * 64))
+            holds.note_account(conn, user_id, wrote("b" * 64))
+            return db.get_whatsapp_binding(conn, user_id).hold_id
+
+    def _binding(self, user_id="alice"):
+        with db.get_db(_db_path()) as conn:
+            return db.get_whatsapp_binding(conn, user_id)
+
+    async def test_the_bell_offers_it_and_the_button_ends_it(self, client):
+        hold_id = self._hold()
+        cookies = await _login(client, "alice")
+        (row,) = (await client.get("/istota/api/notifications", cookies=cookies)).json()[
+            "notifications"]
+        (action,) = [a for a in row["actions"] if a["method"] == "POST"]
+        assert action["endpoint"] == f"/settings/whatsapp/hold/{hold_id}/confirm"
+        assert "15551234567" not in str(row)
+
+        resp = await client.post(
+            f"/istota/api{action['endpoint']}", cookies=cookies, headers=ORIGIN,
+        )
+
+        assert resp.status_code == 200
+        assert (self._binding().held_at, self._binding().identity_key) == (None, "b" * 64)
+        listed = await client.get("/istota/api/notifications", cookies=cookies)
+        assert listed.json()["notifications"] == []
+
+    async def test_only_its_own_user_and_only_the_account_shown(self, client):
+        hold_id = self._hold()
+        path = f"/istota/api/settings/whatsapp/hold/{hold_id}/confirm"
+        assert (await client.post(path, headers=ORIGIN)).status_code == 401
+        bob = await _login(client, "bob")
+        assert (await client.post(path, cookies=bob, headers=ORIGIN)).status_code == 404
+
+        client.cookies.clear()
+        alice = await _login(client, "alice")
+        evil = {"origin": "https://evil.example"}
+        assert (await client.post(path, cookies=alice, headers=evil)).status_code == 403
+        old = await client.post(
+            "/istota/api/settings/whatsapp/hold/an-older-one/confirm",
+            cookies=alice, headers=ORIGIN,
+        )
+        assert old.status_code == 409
+        assert self._binding().held_at

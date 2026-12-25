@@ -1169,9 +1169,8 @@ class TestIdentityAndEnrollment:
         """Rule 5. The bootstrap number matches; the stored BSUID does not.
 
         Either the line was reassigned by the carrier or the identity changed
-        under us. Both are reasons to stop, not to rebind: latching the new
-        BSUID would hand a stranger the Istota user's tasks, memory and
-        confirmations.
+        under us. The number is held until the user confirms it (#1384), and
+        nothing rebinds before that.
         """
         config = _config(tmp_path)
         _bind(config, bootstrap_phone_number=USER_NUMBER, bsuid=USER_BSUID)
@@ -1181,10 +1180,11 @@ class TestIdentityAndEnrollment:
             messages=[_text_message(sender=OTHER_BSUID)],
         )))
 
-        assert _dispositions(results) == ["identity_mismatch"]
-        assert _counts(config, "processed_whatsapp", "tasks") == [0, 0]
+        assert _dispositions(results) == ["number_held"]
+        assert _counts(config, "tasks") == [0]
         with db.get_db(config.db_path) as conn:
-            assert db.get_whatsapp_binding(conn, "alice").bsuid == USER_BSUID
+            binding = db.get_whatsapp_binding(conn, "alice")
+        assert binding.bsuid == USER_BSUID and binding.held_at
 
     def test_the_recycled_number_alert_is_written_once_and_never_over_whatsapp(
         self, tmp_path,
@@ -1208,7 +1208,8 @@ class TestIdentityAndEnrollment:
                 "SELECT source, dedup_key, title, body FROM notifications"
             ).fetchall()
         assert len(rows) == 1, "the second sighting must bump, never duplicate"
-        assert second[0].disposition == "identity_mismatch"
+        assert second[0].disposition == "number_held"
+        assert second[0].pending_alerts == ()
         for row in rows:
             for field in ("dedup_key", "title", "body"):
                 assert OTHER_BSUID not in row[field]

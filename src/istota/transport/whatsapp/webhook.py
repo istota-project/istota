@@ -48,6 +48,7 @@ from istota.lib.http_headers import header_value
 from ..ingest import describe_attachment_only_message, record_phone_turn
 from . import (
     bsuid_fingerprint,
+    holds,
     identity as identity_rules,
     media as media_rules,
     message_fingerprint,
@@ -59,6 +60,7 @@ from ._types import (
     WhatsAppDeliveryStatus,
     WhatsAppEvent,
     WhatsAppGroupRoster,
+    WhatsAppIdentityChange,
     WhatsAppInboundMedia,
     WhatsAppUserIdentity,
 )
@@ -218,6 +220,11 @@ class WhatsAppEventResult:
     # a disposition check at the send site, so the one exception is declared
     # where it is decided and cannot be widened by a string comparison drifting.
     response_ignores_opt_out: bool = False
+    # The held number's id, when its message is owed the hold's own reply
+    # (`holds.issue_challenge`, after the commit). That reply and the one to a
+    # wrong code are the only sends a hold lets through.
+    number_hold_id: str | None = None
+    response_ignores_hold: bool = False
     # The room a group member's `!command` acts on; None for a direct chat,
     # whose commands act on the user's own WhatsApp conversation.
     conversation_token: str | None = None
@@ -1021,12 +1028,28 @@ def _handle_inbound(
         _report_stranded_media(event, "duplicate")
         return WhatsAppEventResult("duplicate", user_id=user_id)
 
-    account_alerts = identity_rules.note_account(conn, event.from_user)
+    account_alerts = holds.note_account(conn, user_id, event.from_user)
     binding = db.get_whatsapp_binding(conn, user_id)
+    held = None
+    if binding is not None and binding.held_at is not None:
+        _report_stranded_media(event, "number_held")
+        held = _handle_held(conn, event, user_id, binding)
+        if held.disposition != "number_confirmed":
+            _set_disposition(conn, event, held.disposition)
+            logger.info(
+                "whatsapp.inbound.held disposition=%s message=%s",
+                held.disposition, message_fingerprint(event.message_id),
+            )
+            return replace(held, pending_alerts=account_alerts)
     # Both values come off the resolution rather than off the event, because
     # both are per-adapter answers. `send_id` is Meta's opaque destination and
     # Baileys has none; `last_user_message_at` opens *Meta's* 24-hour service
     # window, which a Baileys message does not — see `identity.Resolution`.
+    # The message with the code is the first one from the Cloud account that is
+    # trusted now, so it opens the window the release has just cleared.
+    opens_window = resolution.writes_service_window or bool(
+        held is not None and binding.hold_bsuid
+    )
     send_id_applied = db.touch_whatsapp_binding(
         conn, user_id,
         send_id=resolution.send_id,
@@ -1034,12 +1057,12 @@ def _handle_inbound(
         last_seen_at=_sql_datetime(datetime.now(timezone.utc)),
         last_user_message_at=(
             _window_stamp(event.sent_at)
-            if resolution.writes_service_window
+            if opens_window
             else None
         ),
     )
 
-    result = _dispatch_inbound(
+    result = held if held is not None else _dispatch_inbound(
         conn, config, _media_for_user(event, user_id), user_id, binding,
         offer_reply=offer_reply,
     )
@@ -1067,6 +1090,40 @@ def _handle_inbound(
         result.disposition, message_fingerprint(event.message_id), result.task_id,
     )
     return result
+
+
+def _handle_held(
+    conn, event: InboundWhatsAppEvent, user_id: str, binding,
+) -> WhatsAppEventResult:
+    """A message from a number on hold: a code, or nothing but the challenge.
+
+    Nothing of it is stored. STOP and START change nothing either, since
+    whoever wrote may not be the person whose choice it is.
+    """
+    quiet = WhatsAppEventResult("number_held", user_id=user_id)
+    text = (event.text or "").strip()
+    if (
+        event.message_type in SILENT_TYPES or binding.opted_out_at is not None
+        or text.upper() == "STOP"
+    ):
+        return quiet
+    key = f"number-hold:{event.message_id}"
+    if event.message_type in _TEXT_TYPES and holds.looks_like_code(text):
+        answer = holds.redeem(conn, binding, text)
+        if answer == "ok":
+            return WhatsAppEventResult(
+                "number_confirmed", user_id=user_id,
+                response_text=holds.CONFIRMED_REPLY, response_logical_key=key,
+            )
+        if answer == "bad":
+            return replace(
+                quiet, response_text=holds.WRONG_CODE_REPLY,
+                response_logical_key=key, response_ignores_hold=True,
+            )
+    return replace(
+        quiet, number_hold_id=binding.hold_id,
+        response_logical_key=key, response_ignores_hold=True,
+    )
 
 
 def _report_stranded_media(event: InboundWhatsAppEvent, reason: str) -> None:
@@ -1602,6 +1659,20 @@ def _handle_roster(
     return apply_roster(conn, config, roster)
 
 
+def _handle_identity_change(
+    conn, config: Config, notice: WhatsAppIdentityChange, *, provider: str,
+) -> WhatsAppEventResult:
+    if not config.whatsapp.enabled:
+        return WhatsAppEventResult("unconfigured")
+    if provider != config.whatsapp.provider:
+        return WhatsAppEventResult("inactive_provider")
+    user_id, alerts = holds.note_notice(conn, notice)
+    return WhatsAppEventResult(
+        "identity_changed" if user_id else "unknown_sender",
+        user_id=user_id, pending_alerts=alerts,
+    )
+
+
 def handle_whatsapp_batch(
     conn,
     config: Config,
@@ -1658,6 +1729,8 @@ def handle_whatsapp_batch(
             results.append(_handle_delivery(conn, config, event))
         elif isinstance(event, WhatsAppGroupRoster):
             results.append(_handle_roster(conn, config, event, provider=provider))
+        elif isinstance(event, WhatsAppIdentityChange):
+            results.append(_handle_identity_change(conn, config, event, provider=provider))
         else:
             message_id = getattr(event, "message_id", "")
             results.append(_handle_inbound(
@@ -1697,6 +1770,11 @@ async def resolve_event_response(
             result.command_text, surface="whatsapp",
         )
         return command.text or None
+    if result.number_hold_id is not None and result.user_id is not None:
+        # Mails the code, which blocks on SMTP.
+        return await asyncio.to_thread(
+            holds.issue_challenge, config, result.user_id, result.number_hold_id,
+        )
     if result.release_draft_id is not None:
         # The user's approval committed with the batch; the send blocks on
         # SMTP, so it runs off the loop, and its report is the ack.
@@ -1749,7 +1827,7 @@ async def deliver_event_responses(
 
     Every reply is keyed off the *inbound* message id (`help:<id>`,
     `opt-out:<id>`, `command:<id>`, `unsupported:<id>`,
-    `confirmation-answer:<id>`, `draft-answer:<id>`), which is what makes a redelivered webhook cost
+    `confirmation-answer:<id>`, `draft-answer:<id>`, `number-hold:<id>`), which is what makes a redelivered webhook cost
     nothing: the ledger already holds that logical key in a settled state and
     refuses a second send. Never raises — the 200 has already gone out, and a
     reply that cannot be sent is a ledger row and a log line, not a retry Meta
@@ -1783,6 +1861,7 @@ async def deliver_event_responses(
                 text=text,
                 task_id=result.task_id,
                 ignore_opt_out=result.response_ignores_opt_out,
+                ignore_hold=result.response_ignores_hold,
                 group_room=result.group_post_room,
             )
         except Exception:

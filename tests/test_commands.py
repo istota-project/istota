@@ -4120,7 +4120,7 @@ _WEAK_TABLE = {
     "retry": "refused", "resume": "refused",
     "memory": "refused", "search": "refused", "export": "refused",
     "trust": "refused", "flagged": "refused", "unflag": "refused",
-    "arr": "refused",
+    "arr": "refused", "whatsapp": "refused",
 }
 
 _CHECKED_REFUSAL_TAIL = "can't be done by SMS. Use the web, Talk or WhatsApp."

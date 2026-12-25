@@ -287,7 +287,7 @@ def enqueue_self_send(conn, config, *, actor_user_id: str, task_id: int,
         adapter = active_adapter(config)
         binding = db.get_whatsapp_binding(conn, actor_user_id)
         if (adapter is None or binding is None or binding.provider != config.whatsapp.provider
-                or not _destination(binding, adapter.caps)):
+                or binding.held_at is not None or not _destination(binding, adapter.caps)):
             raise RequestError("recipient_unavailable")
         service, truncated = render_whatsapp_result(text, limit=adapter.caps.service_body_limit)
         if not service or truncated:
@@ -319,16 +319,19 @@ def logical_key(row) -> str:
 def _check_binding(conn, config, row):
     binding = db.get_whatsapp_binding(conn, row["recipient_user_id"])
     if (row["provider"] != config.whatsapp.provider or binding is None
-            or binding.provider != row["provider"]
+            or binding.provider != row["provider"] or binding.held_at is not None
             or binding_fingerprint(config.whatsapp.provider, binding) != row["binding_fingerprint"]):
         raise RequestError("binding_changed")
     return binding
 
 
-def _check_sms_number(config, row) -> str:
+def _check_sms_number(conn, config, row) -> str:
     """The recipient's number, read once and matched against the frozen hash."""
+    from istota.transport.whatsapp.holds import sms_number_held
+
     number = config.sms_phone_number_for(row["recipient_user_id"]) if config.sms.enabled else None
-    if not number or text_hash(number) != row["binding_fingerprint"]:
+    if (not number or text_hash(number) != row["binding_fingerprint"]
+            or sms_number_held(conn, config, row["recipient_user_id"])):
         raise RequestError("binding_changed")
     return number
 
@@ -368,7 +371,7 @@ def admit_request(conn, config, *, request_id: str, user_id: str,
         room = relay_destinations.check_room(conn, config, recipient_user_id=user_id,
                                              fingerprint=row["binding_fingerprint"])
     elif surface == "sms":
-        number = _check_sms_number(config, row)
+        number = _check_sms_number(conn, config, row)
     else:
         _check_binding(conn, config, row)
     if row["kind"] == "relay_question":

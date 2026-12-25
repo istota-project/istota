@@ -33,6 +33,8 @@ The `notifications` table: the durable open set of what is waiting on a user, be
 
 - **A mistake in CRON.md** (`resolvers/cron_entry.py`, #1387) stores the parser's sentence and pushes the title and fixed text through `_common.pushing_only`, since the sentence quotes a file a task can write. `cron_entry.sync` runs after every CRON.md sync with `cron_loader.owner_problems`, or `unloaded_file_problems` where the whole file does not load: one row per distinct sentence, keyed by its digest, five open or dismissed at a time. A mistake that is still there writes nothing, so it is told once, also after a dismissal; one that is gone closes its row, dismissed ones included, so the same one made again is told again.
 
+- **A WhatsApp number on hold** (`resolvers/whatsapp_hold.py`, #1384) stores and pushes fixed text that names no number, one row per user, open while `held_at` is set. Its one action is `detail_only` and names the `hold_id`, so a page left open cannot confirm an account that wrote afterwards.
+
 No generic check can tell whether a string is "the answer", so each producer has a test that drives its real path and asserts the answer is absent from what `send_notification` was handed: `test_private_channel_push.TestThePark`, `test_talk_result_undelivered`, `test_email_self_reply_residue`, `test_private_replies.TestTheBellFallback` and `test_notification_shared_source` (an OCM offer's folder name and sender). A new alert producer that has somebody's words to carry follows the same split and gets the same test.
 
 ## notifications/sources.py
