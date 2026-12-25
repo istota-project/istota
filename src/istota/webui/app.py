@@ -814,6 +814,9 @@ def _login_icon_src() -> str | None:
 _AUTH_PAGE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 _LOGIN_FAILURE_SECONDS = 0.150
 _password_slots = asyncio.Semaphore(4)
+# How many may wait for a slot: about a second of work at the shipped cost.
+_PASSWORD_QUEUE_MAX = 32
+_password_waiting = 0
 # Bounded memory and per-key windows: random addresses cannot spend a global
 # quota. This cheap gate precedes the database's authoritative reservation.
 _login_ingress: OrderedDict[tuple, deque] = OrderedDict()
@@ -834,8 +837,31 @@ def _check_csrf(request: Request, purpose: str, submitted: object) -> bool:
 
 
 def _client_ip(request: Request) -> str | None:
-    """The client as every attempt budget counts it."""
-    return _client_address(request)
+    """The client as every per-address limit counts it, the calendar feed's and OCM's included (`_network_key`)."""
+    address = _client_address(request)
+    return None if address is None else _network_key(address)
+
+
+def _network_key(address: str) -> str:
+    """An IPv4 address as it is, an IPv6 one as its /64: the least a network hands out."""
+    ip = ipaddress.ip_address(address)
+    if ip.version == 4:
+        return str(ip)
+    if ip.ipv4_mapped is not None:
+        return str(ip.ipv4_mapped)
+    return str(ipaddress.ip_network((ip.packed[:8] + bytes(8), 64)))
+
+
+def _handoff_source(request: Request) -> str:
+    """Whom a phone handoff attempt is counted against, a proxy in front or not."""
+    source = _client_ip(request)
+    if source is not None:
+        return source
+    host = request.client.host if request.client else "unknown"
+    try:
+        return _network_key(host)
+    except ValueError:
+        return host
 
 
 def _client_address(request: Request) -> str | None:
@@ -852,16 +878,20 @@ def _client_address(request: Request) -> str | None:
         return None
 
 
-def _admit_password_request(email: str, ip: str | None, policy: web_auth.Policy) -> float | None:
+def _admit_password_request(email: str, ip: str | None, policy: web_auth.Policy, *,
+                            budget: str = "") -> float | None:
     """The reservation's stamp (a positive monotonic time), or None when refused.
+
+    ``budget`` names a separate count with the same limits, for a form whose
+    requests are no password attempts.
 
     Called without an await on the event loop: check and reservation are one
     operation. Refusals never extend either window.
     """
     now = time.monotonic()
-    keys = [(str(_config.db_path), "email", email, policy.throttle_max_email)]
+    keys = [(str(_config.db_path), f"{budget}email", email, policy.throttle_max_email)]
     if ip is not None:
-        keys.append((str(_config.db_path), "ip", ip, policy.throttle_max_ip))
+        keys.append((str(_config.db_path), f"{budget}ip", ip, policy.throttle_max_ip))
     for root, kind, value, maximum in keys:
         times = _login_ingress.get((root, kind, value))
         if times is not None:
@@ -941,10 +971,14 @@ async def login_email(request: Request):
         email = web_auth.normalize_email(email)
         ip = _client_ip(request)
         policy = web_auth.policy_from_config(_config)
-        if _admit_password_request(email, ip, policy):
-            status, identity = await _run_password_work(
-                web_auth.authenticate, _config.db_path, policy, email, password, ip=ip,
-            )
+        admitted = _admit_password_request(email, ip, policy)
+        if admitted is not None:
+            try:
+                status, identity = await _run_password_work(
+                    web_auth.authenticate, _config.db_path, policy, email, password, ip=ip,
+                )
+            except _PasswordQueueFull:
+                _release_password_request(email, ip, admitted)
     if status == "ok" and identity is not None:
         # authenticate has already checked the live profile atomically with
         # the credential. Never seed one here, even after an operator deletion.
@@ -961,10 +995,24 @@ async def login_email(request: Request):
     return _public_answer("failed", 400)
 
 
+class _PasswordQueueFull(Exception):
+    """`_PASSWORD_QUEUE_MAX` requests already wait for a KDF slot."""
+
+
 async def _run_password_work(function, *args, **kwargs):
-    """Keep a KDF slot until the worker ends, including on client disconnect."""
+    """Keep a KDF slot until the worker ends, including on client disconnect.
+
+    Raises `_PasswordQueueFull`, with nothing run, past the queue's bound.
+    """
+    global _password_waiting
     slots = _password_slots
-    await slots.acquire()
+    if slots.locked() and _password_waiting >= _PASSWORD_QUEUE_MAX:
+        raise _PasswordQueueFull
+    _password_waiting += 1
+    try:
+        await slots.acquire()
+    finally:
+        _password_waiting -= 1
     work = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
 
     def finished(task):
@@ -1063,7 +1111,7 @@ def _mobile_error(exc) -> JSONResponse:
 async def mobile_request(request: Request):
     try:
         fields = await read_handoff_fields(request, _config, json_body=True, names={"challenge", "state"})
-        source = _client_ip(request) or (request.client.host if request.client else "unknown")
+        source = _handoff_source(request)
         attempt = await asyncio.to_thread(mobile_auth.create_request, _config.db_path, source=source, **fields)
     except (BodyError, mobile_auth.HandoffError, sqlite3.Error) as exc:
         return _mobile_error(exc)
@@ -1082,7 +1130,7 @@ async def mobile_pair(request: Request):
     try:
         fields = await read_handoff_fields(request, _config, json_body=True,
                                            names={"pairing", "challenge", "state"})
-        source = _client_ip(request) or (request.client.host if request.client else "unknown")
+        source = _handoff_source(request)
         approval = await asyncio.to_thread(mobile_auth.redeem_pairing, _config, source=source, **fields)
     except (BodyError, mobile_auth.HandoffError, sqlite3.Error) as exc:
         return _mobile_error(exc)
@@ -1256,8 +1304,9 @@ async def set_password_submit(request: Request):
 
     ``{token, password, confirm_password}``. ``redirect`` with the server's
     landing; ``mismatch`` (400) and ``weak`` (400, with the policy's
-    ``message``) leave the link live; ``dead`` (400) for a link that is not,
-    and for a write or a session that failed.
+    ``message``) leave the link live, and so does ``unavailable`` (503) while
+    too many passwords are being checked; ``dead`` (400) for a link that is
+    not, and for a write or a session that failed.
     """
     if not _config.web.has_method("email"):
         return _public_answer("method_off", 404)
@@ -1281,6 +1330,8 @@ async def set_password_submit(request: Request):
         result = await _run_password_work(
             web_auth.consume_and_set_password, _config.db_path, token, record.purpose, password, policy,
         )
+    except _PasswordQueueFull:
+        return _public_answer("unavailable", 503)
     except Exception:
         logger.warning("Auth link password update failed")
         return _public_answer("dead", 400)
@@ -2773,7 +2824,8 @@ async def reset_submit(request: Request):
     """Ask for a password reset link: ``{email}``, CSRF purpose ``reset``.
 
     Always ``sent``, the lookup and the mail running after the response, so
-    nothing says whether the address can sign in.
+    nothing says whether the address can sign in or whether the caller's
+    budget was spent, which drops the request.
     """
     if not _config.web.has_method("email"):
         return _public_answer("method_off", 404)
@@ -2783,8 +2835,11 @@ async def reset_submit(request: Request):
         return _public_answer(refusal.state, refusal.status)
     response = _public_answer("sent")
     email = body["email"]
-    if len(email) <= 320:
-        email = web_auth.normalize_email(email)
+    if len(email) > 320:
+        return response
+    email = web_auth.normalize_email(email)
+    # A budget of its own: a run of wrong passwords is when a reset is needed.
+    if _admit_password_request(email, _client_ip(request), web_auth.policy_from_config(_config), budget="reset-"):
         key = (str(_config.db_path), email)
         # Reserve after the last await, so a cancelled request cannot leave a
         # marker for a background task that was never handed off.
@@ -3564,12 +3619,15 @@ async def api_account_password(request: Request):
     started = time.monotonic()
     ip = _client_ip(request)
     changed = False
-    if _admit_password_request(identity.email, ip, policy):
+    admitted = _admit_password_request(identity.email, ip, policy)
+    if admitted is not None:
         try:
             changed = await _run_password_work(
                 web_auth.change_password, _config.db_path, policy, identity,
                 payload["current_password"], payload["new_password"], ip=ip,
             )
+        except _PasswordQueueFull:
+            _release_password_request(identity.email, ip, admitted)
         except Exception:
             logger.warning("Account password update failed")
             raise HTTPException(status_code=503, detail="Password could not be changed. Try again later.")
@@ -20045,11 +20103,15 @@ async def _redeem_password_step_up(request: Request, identity, action: str, proo
     reason = "throttled"
     admitted = _admit_password_request(identity.email, ip, policy)
     if admitted is not None:
-        reason = await _run_password_work(
-            web_auth.redeem_password_step_up, _config.db_path, policy, proof.get("request_id"),
-            identity.user_id, action, _step_up_session(request), password, ip=ip)
-        if reason == "ok":
-            # A right password is not a sign-in attempt: hand the slot back.
+        checked = True
+        try:
+            reason = await _run_password_work(
+                web_auth.redeem_password_step_up, _config.db_path, policy, proof.get("request_id"),
+                identity.user_id, action, _step_up_session(request), password, ip=ip)
+        except _PasswordQueueFull:
+            checked = False
+        if reason == "ok" or not checked:
+            # Neither a right password nor one nobody checked is a sign-in attempt.
             _release_password_request(identity.email, ip, admitted)
     if reason != "ok":
         await asyncio.sleep(max(0, _LOGIN_FAILURE_SECONDS - (time.monotonic() - started)))
