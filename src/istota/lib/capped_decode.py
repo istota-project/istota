@@ -7,9 +7,10 @@ bytes instead and yields at most `PIECE_BYTES` of output at a time, so a caller
 that stops between pieces never holds more than its cap plus one piece.
 
 It undoes one gzip or one deflate encoding and nothing else, and a request read
-through it says so by sending `ACCEPT_ENCODING`. A stack of encodings, or one it
-does not know (``br``, ``zstd``), is `BadEncoding` on the first byte of body,
-so an answer with no body is not refused for its header.
+through it says so by sending `ACCEPT_ENCODING`. A stack of encodings, or one of
+`_REFUSED` (``br``, ``zstd``), is `BadEncoding` on the first byte of body, so
+an answer with no body is not refused for its header. A name that is no
+encoding at all (``utf-8``, ``none``) is ignored, as HTTP clients do.
 
 stdlib-only, imports nothing from istota: vendored byte for byte into
 ``docker/browser/lib/istota_capped_decode.py`` by ``scripts/sync-devbox-lib.sh``.
@@ -25,6 +26,14 @@ PIECE_BYTES = 64 * 1024
 
 _GZIP = 16 + zlib.MAX_WBITS
 _RAW_DEFLATE = -zlib.MAX_WBITS
+_GZIP_MAGIC = b"\x1f\x8b"
+
+_READ = frozenset({"gzip", "x-gzip", "deflate"})
+#: The other registered content codings, with the aliases seen for them.
+_REFUSED = frozenset({
+    "br", "zstd", "compress", "x-compress", "dcb", "dcz", "exi", "pack200-gzip",
+    "aes128gcm", "bzip2", "x-bzip2", "xz", "lzma",
+})
 
 
 class BadEncoding(ValueError):
@@ -33,7 +42,7 @@ class BadEncoding(ValueError):
 
 def _codings(header: str | None) -> list[str]:
     names = [name.strip().lower() for name in (header or "").split(",")]
-    return [name for name in names if name and name != "identity"]
+    return [name for name in names if name in _READ or name in _REFUSED]
 
 
 def _is_zlib_header(head: bytes) -> bool:
@@ -49,8 +58,10 @@ class BodyDecoder:
     def __init__(self, content_encoding: str | None) -> None:
         codings = _codings(content_encoding)
         self._coding = codings[0] if codings else ""
-        self._readable = len(codings) <= 1 and self._coding in ("", "gzip", "x-gzip", "deflate")
+        self._readable = len(codings) <= 1 and self._coding not in _REFUSED
         self._inflate = None
+        self._begun = False
+        self._ended = False
         self._head = b""
         self._trailing = 0
 
@@ -63,20 +74,34 @@ class BodyDecoder:
             for start in range(0, len(raw), PIECE_BYTES):
                 yield raw[start:start + PIECE_BYTES]
             return
-        if self._inflate is None:
-            if self._coding == "deflate":
-                # Two bytes tell a zlib header from the raw deflate some servers send.
-                self._head += raw
-                if len(self._head) < 2:
+        raw, self._head = self._head + raw, b""
+        while raw and not self._ended:
+            if self._inflate is None:
+                # Two bytes tell a zlib header from raw deflate, and another
+                # gzip member from padding.
+                if len(raw) < 2:
+                    self._head = raw
                     return
-                raw, self._head = self._head, b""
-                wbits = zlib.MAX_WBITS if _is_zlib_header(raw) else _RAW_DEFLATE
-            else:
-                wbits = _GZIP
-            self._inflate = zlib.decompressobj(wbits)
-        if self._inflate.eof:
-            self._skip_trailing(len(raw))
-            return
+                if self._begun and (self._coding == "deflate" or raw[:2] != _GZIP_MAGIC):
+                    self._ended = True
+                    break
+                self._begun = True
+                self._inflate = zlib.decompressobj(self._wbits(raw))
+            yield from self._inflated(raw)
+            if not self._inflate.eof:
+                return
+            raw, self._inflate = self._inflate.unused_data, None
+        # Padding after the encoded body is ignored, but not without end.
+        self._trailing += len(raw)
+        if self._trailing > PIECE_BYTES:
+            raise BadEncoding("data after the end of the encoded body")
+
+    def _wbits(self, head: bytes) -> int:
+        if self._coding != "deflate":
+            return _GZIP
+        return zlib.MAX_WBITS if _is_zlib_header(head) else _RAW_DEFLATE
+
+    def _inflated(self, raw: bytes) -> Iterator[bytes]:
         while True:
             try:
                 piece = self._inflate.decompress(raw, PIECE_BYTES)
@@ -84,16 +109,7 @@ class BodyDecoder:
                 raise BadEncoding("the body does not match its content encoding") from None
             if piece:
                 yield piece
-            if self._inflate.eof:
-                self._skip_trailing(len(self._inflate.unused_data))
-                return
             raw = self._inflate.unconsumed_tail
             # A full piece can leave output inside zlib with no input left over.
-            if not raw and len(piece) < PIECE_BYTES:
+            if self._inflate.eof or (not raw and len(piece) < PIECE_BYTES):
                 return
-
-    def _skip_trailing(self, size: int) -> None:
-        """Ignore padding after the encoded stream, as clients do, but not without end."""
-        self._trailing += size
-        if self._trailing > PIECE_BYTES:
-            raise BadEncoding("data after the end of the encoded body")

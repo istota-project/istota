@@ -85,3 +85,18 @@ def test_a_reader_that_stops_holds_no_more_than_a_piece():
         tracemalloc.stop()
     assert len(first) == PIECE_BYTES
     assert peak < 2 * 1024 * 1024
+
+
+@pytest.mark.parametrize("name", ["utf-8", "none", "binary"])
+def test_a_name_that_is_no_encoding_is_ignored(name):
+    assert b"".join(BodyDecoder(name).feed(b"<rss/>")) == b"<rss/>"
+
+
+@pytest.mark.parametrize("size", [1, 7, 10**6])
+def test_every_member_of_a_gzip_body_is_read(size):
+    second = os.urandom(200_000) if size > 7 else b"B" * 300
+    body = gzip.compress(b"A" * 10) + gzip.compress(second) + b"\0" * 20
+    decoder = BodyDecoder("gzip")
+    out = b"".join(piece for start in range(0, len(body), size)
+                   for piece in decoder.feed(body[start:start + size]))
+    assert out == b"A" * 10 + second
