@@ -13,12 +13,17 @@ message is withheld when it, or a message carried inside it, has the header, or
 when it is, answers or carries a recorded id. Neither mark is a secret, and a
 stranger who writes one hides only that stranger's own mail. The text is never
 looked at, so mail that quotes a code stays readable.
+
+**A delivery report** (a bounce, a read receipt) carries the mail it is about, so
+`mail.ownership` places it by that mail. `report` and `reported_id` are what it
+needs: whether the message is one, and the Message-ID of the mail returned.
 """
 
 from __future__ import annotations
 
 import binascii
 import logging
+import re
 from base64 import b64decode
 from dataclasses import dataclass
 from email import message_from_bytes
@@ -34,6 +39,8 @@ _ID_HEADERS = ("message-id", "in-reply-to", "references")
 # A message forwarded as an attachment of a forwarded message, and one more.
 _MAX_DEPTH = 3
 _QUERY_IDS = 500
+# The header block some mail servers copy into the text of a plain bounce.
+_ID_LINE = re.compile(r"^[> \t]*message-id:\s*(<[^>\s]+>)", re.IGNORECASE | re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -42,12 +49,19 @@ class MessageMarks:
     auth_mail: bool = False
     #: The Message-ID, In-Reply-To and References of the messages it carries.
     nested_ids: tuple[str, ...] = ()
+    #: A `multipart/report`, or a message sent with the null return path.
+    report: bool = False
+    #: On a report, the Message-ID of the mail it is about, when it says.
+    reported_id: str | None = None
 
 
 class _Found:
     def __init__(self) -> None:
         self.auth_mail = False
         self.nested_ids: list[str] = []
+        self.report = False
+        self.reported_id: str | None = None
+        self.id_in_text: str | None = None
 
     def headers(self, headers, *, nested: bool) -> None:
         from istota.mail.ownership import parse_message_ids
@@ -57,10 +71,23 @@ class _Found:
             if name == AUTH_HEADER.lower():
                 self.auth_mail = True
             elif nested and name in _ID_HEADERS:
-                self.nested_ids.extend(parse_message_ids(str(value)))
+                ids = parse_message_ids(str(value))
+                self.nested_ids.extend(ids)
+                if name == "message-id" and ids and self.reported_id is None:
+                    self.reported_id = ids[0]
+            elif not nested and name == "return-path":
+                self.report = self.report or str(value).strip() == "<>"
+
+    def text(self, text: str) -> None:
+        match = _ID_LINE.search(text) if self.id_in_text is None else None
+        if match:
+            self.id_in_text = match.group(1)
 
     def marks(self) -> MessageMarks:
-        return MessageMarks(self.auth_mail, tuple(dict.fromkeys(self.nested_ids)))
+        return MessageMarks(
+            self.auth_mail, tuple(dict.fromkeys(self.nested_ids)), self.report,
+            (self.reported_id or self.id_in_text) if self.report else None,
+        )
 
 
 def marks_of(message) -> MessageMarks:
@@ -90,6 +117,10 @@ def _read_message(message, found: _Found, *, nested: bool, depth: int) -> None:
         for index, part in enumerate(message.walk()):
             try:
                 found.headers(part.items(), nested=nested or index > 0)
+                if not nested and index == 0 and part.get_content_type() == "multipart/report":
+                    found.report = True
+                if found.report and part.get_content_type() == "text/plain":
+                    found.text((part.get_payload(decode=True) or b"").decode("latin-1"))
                 raw = _carried_bytes(part)
                 if raw:
                     _read_bytes(raw, found, depth=depth + 1)
@@ -144,6 +175,8 @@ def gmail_marks(payload: dict) -> MessageMarks:
              if isinstance(h, dict)),
             nested=not top,
         )
+        if top and str(part.get("mimeType", "")).lower() == "multipart/report":
+            found.report = True
         top = False
         data = (part.get("body") or {}).get("data")
         if isinstance(data, str) and looks_like_message(part.get("mimeType"), part.get("filename")):

@@ -105,6 +105,8 @@ An answer to the host's own question goes out unheld only for the task that mail
 
 The bot's plain-address mail: `email list --scope mine` finds mail to the plus address, mail from the user's own addresses, and replies to threads the user started. For the last, `list` looks back over about the last 25 sent mails, while `search` filters the whole window.
 
+**Delivery reports.** A report carries the text of the mail it is about, so `mail.ownership.resolve_email_owner` places it by that mail and never calls it shared. A `multipart/report` and a message with the null return path are placed before the sender is looked at, since a server may write one under a user's own address. A `MAILER-DAEMON` or `postmaster` sender counts only when the address is no user's. The Message-ID of the returned mail decides, looked up in `sent_emails`; the report's own `References` and `In-Reply-To` count only when it returns none. With no owner the answer is a private one that is in no user's scope.
+
 ## Connected accounts and watching
 
 `mail/accounts.py` is the store and `mail/connect.py` the one place where an IMAP or SMTP connection is made: verified TLS, and for a host that a user typed, an address check with the connection going to the address that was checked. The daemon connects, never the web process. The account test goes through a queue in the database (`mail/account_tests.py`). `SSL_CERT_FILE` and `SSL_CERT_DIR` in a process's environment name a private CA. On the stack both come from `host.env`, for the daemon and the web service alike. `httpx` reads `SSL_CERT_FILE` alone when it is set, so the file has to hold the system's certificates too.

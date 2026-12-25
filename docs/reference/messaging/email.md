@@ -30,6 +30,8 @@ The first line that applies decides:
 6. A reply to a mail the bot sent belongs to the user it was sent for.
 7. Anything else is ignored. It stays in the mailbox until it is deleted there.
 
+When a user asks the bot about its mailbox, it finds that user's mail and the mail that belongs to nobody. A **delivery report**, such as "Undelivered Mail Returned to Sender", contains the mail it is about, so the bot finds it only for the user that mail was sent for. A report that names no user's mail, such as one on an invitation, is shown to nobody. The operator finds it in the mailbox itself.
+
 ## Which incoming mail waits
 
 | Mail | What happens |
