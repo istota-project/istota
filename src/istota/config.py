@@ -1887,7 +1887,7 @@ class WebConfig:
     # routes — on the declared Content-Length before the body is read, and
     # again on the running total as the stream arrives — because
     # `UploadFile.read()` materializes whatever nginx let through, and nginx is
-    # sized for chat attachments (100 MB), not for a 192px avatar. The two
+    # sized for a Files upload (101 MB), not for a 192px avatar. The two
     # limits are different numbers on purpose and neither substitutes for the
     # other.
     max_avatar_kb: int = 4096

@@ -65,6 +65,7 @@ from fastapi.responses import (
 )
 from starlette.background import BackgroundTask
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.requests import ClientDisconnect
 
 from istota import db as _db
 from istota import user_profiles
@@ -663,6 +664,14 @@ async def _handle_unauthorized(request: Request, exc: _UnauthorizedException):
 @app.exception_handler(_LoginRedirectException)
 async def _handle_login_redirect(request: Request, exc: _LoginRedirectException):
     return RedirectResponse(url="/istota/login", status_code=302)
+
+
+@app.exception_handler(ClientDisconnect)
+async def _handle_client_disconnect(request: Request, exc: ClientDisconnect):
+    # nginx streams uploads, so one that stops halfway ends inside whichever
+    # route was reading it. Nobody is left to read this answer; it keeps a
+    # traceback per cancelled upload out of the log.
+    return JSONResponse({"error": "the upload was interrupted"}, status_code=400)
 
 
 # ============================================================================

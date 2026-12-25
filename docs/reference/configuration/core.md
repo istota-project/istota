@@ -137,7 +137,7 @@ A user may store a CARTO key of their own in the Location settings. That user's 
 
 | Setting | Default | Description |
 |---|---|---|
-| `max_upload_mb` | `100` | Largest file one upload in Files may carry |
+| `max_upload_mb` | `100` | Largest file one upload in Files may carry. Above 100, raise nginx's own limit on the stack too ([upload limits](../stack.md#upload-limits)) |
 
 ## `[i18n]`
 

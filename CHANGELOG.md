@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Large uploads go straight through nginx, up to 101 MB.** nginx passes an upload to the web app as it arrives, and its default request limit is 101M. **Upgrade note:** if you set `max_upload_mb` or `max_attachment_mb` above 100, set `NGINX_CLIENT_MAX_BODY_SIZE` in `.env` to at least one megabyte more. With direct ingress one address can have 256 requests in progress at once, and the access log has no URL for a request that nginx refuses before it has read the headers.
+
 - **A login email is changed with a confirmation.** Setting or changing a user's login email in Admin > Users asks for the admin's own password or a mailed code, and the address it replaces gets a mail about it. An admin who signs in with Nextcloud only sets login emails on the server, with `istota auth add <user> --email <address> --print-link`. Sign-in limits count an IPv6 /64 network as one address, and password reset requests have limits of their own.
 
 - **KeePass imports, All users and push devices have limits.** A KeePass file is opened in a process of its own, with 15 seconds and 1 GiB of memory, and a user can preview or import 12 times in ten minutes. If a file is refused for its key derivation settings, lower them in your password manager. Only an admin's tasks can change the files, notebook and stored values of All users, and everybody's can read them. An account can register 20 devices for push notifications.
