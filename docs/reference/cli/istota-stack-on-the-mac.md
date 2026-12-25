@@ -124,7 +124,7 @@ istota-stack size
 - `set-size` keeps what you do not give. **A disk can grow and never shrink.**
 - `set-port` and `set-size` restart a VM that runs. `set-port` starts a stopped one for the change and stops it again. Both can be run again after a failure.
 
-## Ports between the Mac and the VM
+### Ports between the Mac and the VM
 
 The Mac forwards two ports of the VM to its own `localhost`: the web port and 6080, the [browser's console](../stack.md#the-browser-container). Nothing else that listens in the VM is on the Mac.
 
@@ -142,7 +142,8 @@ Two settings are behind this. The VM's firewall lets containers through to the l
 - The list is kept on the Mac, as `HOST_PORTS` beside the options of `create`. Writing `HOST_LOOPBACK_ALLOW` in the VM's `host.env` does not turn the Lima setting on.
 - A VM made by `create` or `restore` has no port allowed.
 - An existing VM takes both settings at its next `stop` or `start`, or when `set-port` or `set-size` restarts it. The ports in its `host.env` stay allowed. When the VM is stopped and its ports are not known yet, `start` closes the forwards and reads the ports, and the following `stop` does the rest. `status` has a `Network:` line until then.
-- With a Lima older than 2.3, a made VM still starts and stops, without the settings, and `status` says so.
+- A VM with `HOST_LOOPBACK_BLOCK` other than `1` in its `host.env`, and no list on the Mac yet, keeps its access to every program on the Mac's `localhost`. The `Network:` line says so.
+- With a Lima older than 2.3, an existing VM still starts and stops, without the settings, and `status` says so. A VM that was made with Lima 2.3 needs that version.
 
 This does not cover the Mac's address in the local network. A program on the Mac that listens on all addresses is reachable from the VM there. A proxy in the Mac's network settings that listens on `localhost` cannot be reached from the VM.
 

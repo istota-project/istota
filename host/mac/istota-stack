@@ -195,8 +195,15 @@ forward() {
 }
 
 # The instance's status (Running, Stopped, ...), or nothing when there is none.
+# Lima gives none either for an instance whose minimumLimaVersion it is below,
+# which is not a missing VM.
 instance_status() {
-    limactl list --format '{{.Status}}' "$INSTANCE" 2>/dev/null | tail -n 1 || true
+    local status
+    status="$(limactl list --format '{{.Status}}' "$INSTANCE" 2>/dev/null | tail -n 1 || true)"
+    if [ -z "$status" ] && [ -f "${LIMA_HOME:-${HOME}/.lima}/${INSTANCE}/lima.yaml" ] && ! lima_is_current; then
+        fail "$EX_UNAVAILABLE" "${INSTANCE} needs Lima ${MIN_LIMA} or later, and limactl is $(lima_version): \`brew upgrade lima\`, then run this again."
+    fi
+    printf '%s\n' "$status"
 }
 
 require_running() {
@@ -451,7 +458,7 @@ is_state_file() {
         $1 == "WORKSPACE" { workspace = 1; next }
         $1 == "PORT" || $1 == "TAG" || $1 == "REPO" || $1 == "SIGNING_KEY" { next }
         $1 == "DEPLOYED_TAG" || $1 == "DEPLOYED_UNSIGNED" || $1 == "UNSIGNED_OK" { next }
-        $1 == "CPUS" || $1 == "MEMORY" || $1 == "DISK" || $1 == "APPLIANCE" { next }
+        $1 == "CPUS" || $1 == "MEMORY" || $1 == "DISK" || $1 == "APPLIANCE" || $1 == "HOST_PORTS" { next }
         { other = 1 }
         END { exit !(workspace && !other) }
     ' "$1"
@@ -1532,6 +1539,7 @@ cmd_create() {
         fi
     fi
     run_step "write host.env" "istota-stack host-env ..." vm_stack host-env "${host_env[@]}"
+    learn_host_ports
 
     # What to install: a tag given now; else, on a new VM, the tag this Mac
     # last saw deployed; else the one the VM bootstraps from. A VM with a tag
@@ -1812,7 +1820,8 @@ stop_vm() {
             log "WARNING: \`istota-stack down\` did not finish (exit ${rc}); stopping the VM regardless"
         fi
     fi
-    limactl stop "$INSTANCE"
+    # Callers use this under ||, where set -e does not stop a failure here.
+    limactl stop "$INSTANCE" || return $?
     settle_network
 }
 
@@ -1861,7 +1870,7 @@ network_change() {
     want="$(wanted_loopback "${facts%%,*}")"
     [ "${facts##*,}" = true ] || change=" | ${CLOSE_FORWARDS}"
     [ "$want" = "${facts%%,*}" ] || change="${change} | .networkOpts.hostLoopback = ${want}"
-    [ -z "$change" ] || printf '.minimumLimaVersion = "%s"%s\n' "$MIN_LIMA" "$change"
+    printf '%s\n' "${change# | }"
 }
 
 # On a stopped VM. A failure is a warning: the VM still stops and starts, and
@@ -1905,6 +1914,8 @@ network_note() {
         old_lima_words
     elif [ -n "$(network_change)" ]; then
         printf '%s' "${INSTANCE} takes new network settings at its next stop: \`istota-stack stop\`, then \`istota-stack start\`."
+    elif [ -z "$(state_get HOST_PORTS)" ] && case "$(network_facts)" in true,*) true ;; *) false ;; esac; then
+        printf '%s' "${INSTANCE} reaches every program on this Mac's localhost. With HOST_LOOPBACK_BLOCK=1 in its host.env, \`istota-stack stop\` and then \`istota-stack start\` closes it unless a port is allowed."
     fi
 }
 
@@ -2020,7 +2031,7 @@ set_port_exit() {
     trap - EXIT
     if [ -n "$SET_PORT_STARTED" ]; then
         stop_vm Running || log "WARNING: the VM did not stop; \`istota-stack stop\` stops it."
-    elif [ -n "$SET_PORT_STOPPED" ]; then
+    elif [ -n "$SET_PORT_STOPPED" ] && [ "$(instance_status)" != Running ]; then
         start_vm || log "WARNING: the VM did not start again; \`istota-stack start\` starts it."
     fi
     if [ -n "$SET_PORT_REFUSED" ]; then
@@ -2054,8 +2065,8 @@ cmd_set_port() {
         # and the containers with it, onto the new config.
         record_port_in_vm "$port"
         if [ "$port" != "$old" ]; then
-            stop_vm Running
             SET_PORT_STOPPED=1
+            stop_vm Running
             move_forward "$port"
             warn_console_port_held
             run_step "start the VM" "limactl start ${INSTANCE}" start_vm

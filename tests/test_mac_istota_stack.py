@@ -244,7 +244,7 @@ if verb == "edit":
         sys.exit(state["edit_rc"])
     if "--set" in argv:
         expression = argv[argv.index("--set") + 1]
-        if "minimumLimaVersion" in expression:
+        if "hostLoopback" in expression or '"ignore"' in expression:
             if state.get("network_edit_rc"):
                 sys.exit(state["network_edit_rc"])
             instance.setdefault("network_edits", []).append(expression)
@@ -1987,7 +1987,7 @@ class TestTheVmsNetwork:
         assert running.run("stop").returncode == 0
         assert _instance(running)["loopback"] is False and _instance(running)["closed"] is True
         (edit,) = self._edits(running)
-        assert edit.startswith('.minimumLimaVersion = "2.3.0" | .portForwards += [')
+        assert edit.startswith(".portForwards += [")
         assert edit.endswith(" | .networkOpts.hostLoopback = false")
         calls = running.calls("limactl")
         assert calls.index(["stop", "istota"]) < next(i for i, c in enumerate(calls) if c[:1] == ["edit"])
@@ -2017,6 +2017,30 @@ class TestTheVmsNetwork:
         assert _instance(running)["loopback"] is True and _instance(running)["closed"] is True
         assert "HOST_LOOPBACK_BLOCK is not 1" in result.stdout
         assert "HOST_PORTS" not in _state_file(running)
+        assert running.run("start").returncode == 0
+        assert "Network:    istota reaches every program on this Mac's localhost" in running.run("status").stdout
+
+    def test_create_on_a_stopped_older_vm_reads_its_ports(self, running):
+        _older_vm(running, "Stopped", allow="11434")
+        assert _create(running).returncode == 0
+        assert "HOST_PORTS=11434\n" in _state_file(running)
+
+    def test_a_vm_lima_is_too_old_for_is_not_called_missing(self, running):
+        """Lima lists an instance below its minimumLimaVersion with no status."""
+        made = running.home / ".lima" / "istota"
+        made.mkdir(parents=True)
+        (made / "lima.yaml").write_text("minimumLimaVersion: 2.3.0\n")
+        running.set(version="2.2.1", instance={"name": "istota", "status": ""})
+        result = running.run("start")
+        assert result.returncode == 69, result.stdout + result.stderr
+        assert "istota needs Lima 2.3.0 or later" in result.stderr
+
+    def test_a_vm_that_does_not_stop_is_said_so(self, running):
+        """set-port stops a VM it started; the edit after a stop hides no failure."""
+        running.set(instance={"name": "istota", "status": "Stopped"}, setup_rc=3, stop_rc=1)
+        result = running.run("set-port", "8282")
+        assert result.returncode == 3, result.stdout + result.stderr
+        assert "the VM did not stop" in result.stdout
 
     def test_starting_a_stopped_older_vm_closes_the_forwards_and_reads_its_ports(self, running):
         """host.env is readable only once the VM runs, so the loopback waits."""
