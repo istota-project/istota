@@ -35,6 +35,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from istota.agent.tools import AgentTool, ToolResult
+from istota.lib.capped_decode import ACCEPT_ENCODING, BadEncoding, BodyDecoder
 from istota.lib.egress_log import append_refusal
 from istota.llm.types import TextContent, ToolParameter, ToolSchema
 from istota.sandbox import vpn_transport
@@ -458,6 +459,7 @@ def _build_pinned_request(scheme, host, port, url, ip, policy, remaining):
         "User-Agent": policy.user_agent,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,"
         "text/plain;q=0.8,application/json;q=0.8,*/*;q=0.5",
+        "Accept-Encoding": ACCEPT_ENCODING,
     }
     request = httpx.Request("GET", target, headers=headers)
     ext = dict(request.extensions or {})
@@ -473,22 +475,36 @@ def _build_pinned_request(scheme, host, port, url, ip, policy, remaining):
     return request
 
 
+async def _decoded_pieces(resp):
+    """`guarded_http.decoded_pieces` for an async answer."""
+    if resp.is_stream_consumed:
+        yield resp.content
+        return
+    decoder = BodyDecoder(resp.headers.get("content-encoding"))
+    async for raw in resp.aiter_raw():
+        yield b""
+        for piece in decoder.feed(raw):
+            yield piece
+
+
 async def _read_capped(resp, policy, deadline, abort, loop):
     buf = bytearray()
-    truncated = False
-    async for chunk in resp.aiter_bytes():
-        if abort is not None and abort.is_set():
-            raise WebFetchAborted()
-        if loop.time() > deadline:
-            raise WebFetchTimeout()
-        if len(buf) >= policy.max_bytes:
-            truncated = True
-            break
-        buf.extend(chunk[: policy.max_bytes - len(buf)])
-        if len(buf) >= policy.max_bytes:
-            truncated = True
-            break
-    return bytes(buf), truncated
+    try:
+        async for piece in _decoded_pieces(resp):
+            if abort is not None and abort.is_set():
+                raise WebFetchAborted()
+            if loop.time() > deadline:
+                raise WebFetchTimeout()
+            buf.extend(piece[: policy.max_bytes - len(buf)])
+            if len(buf) >= policy.max_bytes:
+                return bytes(buf), True
+    except BadEncoding:
+        # The encoding's name is the server's text, on a line outside any fence.
+        raise WebFetchError(
+            "the server sent the page in a content encoding that cannot be read "
+            "(only gzip and deflate can)."
+        ) from None
+    return bytes(buf), False
 
 
 async def _send_through_vpn(client, target, ips, policy, deadline, loop):

@@ -113,6 +113,7 @@ A text that was not delivered raises an alert on another channel. The answer is 
 | Address | `https://<hostname>/webhooks/sms/twilio` | `https://<hostname>/webhooks/sms/telnyx` |
 | Checked | Signature over the address and all fields, account, Messaging Service, number | Signature over the body and time, Messaging Profile, number |
 | Delivery reports | To the same address. Istota names it with each text it sends | The same |
+| Largest request | 64 KiB and 100 form fields | 64 KiB |
 
 `<hostname>` is `[site] hostname`. A wrong signature or id gets 403.
 
