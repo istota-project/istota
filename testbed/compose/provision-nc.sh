@@ -58,7 +58,7 @@ $OCC app:enable files_external || true
 # on when `[talk.signaling] enabled` is true. It does not fail quietly.
 if [ -n "${ISTOTA_TALK_SIGNALING_SERVER:-}" ] && [ -n "${ISTOTA_TALK_SIGNALING_SECRET:-}" ]; then
     echo "[istota-provision] Registering Talk signaling server: ${ISTOTA_TALK_SIGNALING_SERVER}"
-    $OCC talk:signaling:add "${ISTOTA_TALK_SIGNALING_SERVER}" "${ISTOTA_TALK_SIGNALING_SECRET}" --verify || true
+    $OCC talk:signaling:add --verify -- "${ISTOTA_TALK_SIGNALING_SERVER}" "${ISTOTA_TALK_SIGNALING_SECRET}" || true
 else
     echo "[istota-provision] No Talk signaling server configured; Talk stays in internal signaling mode."
 fi
