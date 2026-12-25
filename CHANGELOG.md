@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A shared location token needs at least 32 characters.** One that is already stored keeps working; the log names its user, so that you can set up those devices again. A batch of points may hold up to 5,000 points and 2 MB, and after 20 wrong short tokens from one network in 15 minutes, further short ones from there are refused for a while.
+- **Every download from the web app carries a sandbox policy.** A client that shows a downloaded file as a page runs no scripts in it. The file viewer works as before.
+
 - **Large uploads go straight through nginx, up to 101 MB.** nginx passes an upload to the web app as it arrives, and its default request limit is 101M. **Upgrade note:** if you set `max_upload_mb` or `max_attachment_mb` above 100, set `NGINX_CLIENT_MAX_BODY_SIZE` in `.env` to at least one megabyte more. With direct ingress one address can have 256 requests in progress at once, and the access log has no URL for a request that nginx refuses before it has read the headers.
 
 - **A login email is changed with a confirmation.** Setting or changing a user's login email in Admin > Users asks for the admin's own password or a mailed code, and the address it replaces gets a mail about it. An admin who signs in with Nextcloud only sets login emails on the server, with `istota auth add <user> --email <address> --print-link`. Sign-in limits count an IPv6 /64 network as one address, and password reset requests have limits of their own.
