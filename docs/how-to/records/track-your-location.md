@@ -19,6 +19,8 @@ The operator turns tracking on for the install, with "GPS location tracking" in 
 3. Allow the location when iOS asks. Choose "Always" when it offers that. If you allow it only while you use the app, nothing is recorded in the background. The card then shows "Allow always".
 4. Choose a profile. Detailed draws a continuous line, sends every minute and uses more battery. Places records only arrivals and departures and sends every five minutes.
 
+If the app says that the code is for a different server or address, it was connected before the operator turned tracking on. Open App settings in the app, choose Disconnect, and [sign in with a new code](../connect/connect-the-iphone-app.md#sign-in-with-a-code). Signing out is not enough. Disconnecting deletes what the phone has not sent yet.
+
 If you refused the location before, iOS does not ask again. Tap "Open iOS Settings" and allow it there. If the button is missing, the app is too old for this. Update it.
 
 The card also shows "Queued points", "Last sent" and "Last error". "Paused" means that iOS stopped the updates because the phone does not move. It goes on when you move.

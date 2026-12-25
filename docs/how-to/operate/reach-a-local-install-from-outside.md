@@ -90,6 +90,7 @@ Istota writes the public address into every link that it makes from now on. What
 | To use | Do this |
 |---|---|
 | The iPhone app | [Show a new sign-in code](../connect/connect-the-iphone-app.md#sign-in-with-a-code) and scan it, or type the public address in the app |
+| Location from the iPhone app | Nothing more. Location tracking has to be [on for the install](../records/track-your-location.md#before-you-start), or the app has no Location page. Turn it on before you connect the phone |
 | Location with Overland | [Create a code](../records/track-your-location.md#track-with-another-app) and copy the new address into Overland. An address made before works too, once you replace its `http://localhost:8080` with the public address |
 | Text messages | Set `https://istota.example.com/webhooks/sms/twilio`, or the same with `/telnyx`, [at the provider](../connect/connect-sms.md) |
 | WhatsApp through Meta | Set `https://istota.example.com/webhooks/whatsapp` as the [callback address](../connect/connect-whatsapp-through-meta.md). A phone [linked by pairing](../connect/connect-whatsapp-by-pairing.md) does not need the public address |
