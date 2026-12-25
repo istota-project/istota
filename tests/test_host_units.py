@@ -2941,9 +2941,17 @@ class TestTheLimaTemplate:
         # Not params: Lima reads them as numbers before it expands one, so a
         # caller sets them with `--cpus`, `--memory` and `--set`.
         assert doc["cpus"] == 4 and doc["memory"] == "4GiB"
-        # `--set '.portForwards[0]...'` moves this one forward, both sides.
+
+    def test_the_vms_network(self, doc):
+        """Lima ignores hostLoopback before 2.3, and takes the first forward
+        that matches."""
+        assert doc["minimumLimaVersion"] == "2.3.0"
+        assert doc["networkOpts"] == {"hostLoopback": False}
         assert doc["portForwards"] == [
+            # `--set '.portForwards[0]...'` moves this one, both sides.
             {"guestIP": "127.0.0.1", "guestPort": 8080, "hostIP": "127.0.0.1", "hostPort": 8080},
+            {"guestIP": "127.0.0.1", "guestPort": 6080, "hostIP": "127.0.0.1", "hostPort": 6080},
+            {"guestIP": "0.0.0.0", "guestIPMustBeZero": False, "proto": "any", "ignore": True},
         ]
 
     def test_every_param_is_read_by_the_provision_script(self, doc):

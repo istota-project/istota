@@ -134,7 +134,9 @@ On a Mac the stack runs in a VM, with a folder in your home (`~/Istota` by defau
 
 **Files the bot writes skip a check.** macOS marks files that a browser downloads, and looks at marked programs before it first runs them. Files from the VM arrive without the mark, `com.apple.quarantine`. This is accepted and not mitigated, since marking them would need a program watching the folder on the Mac. Open a program from the folder only if you would run it from any other download.
 
-**Containers cannot reach services on the Mac's own loopback**, such as a development database, except for name lookups and the ports you open. The browser and a devbox get neither. If a setting for this is not valid, it blocks. The VM itself is not filtered, and no self-check reports whether the block is in force, because the daemon cannot see the firewall.
+**The VM cannot reach services on the Mac's own loopback**, such as a development database. Lima holds that setting on the Mac, so nothing in the VM can change it. When you open a port, for a model server for example, a firewall in the VM lets containers reach only that port and name lookups. The browser and a devbox get neither. If a setting for the firewall is not valid, it blocks. Two limits remain. While any port is open, root in the VM is not filtered and reaches every service on the Mac's loopback. And a service on the Mac that listens on all addresses is reachable at the Mac's address in the local network. No self-check reports whether the firewall is in force, because the daemon cannot see it.
+
+**Only two ports of the VM appear on the Mac**, the web UI's and the browser console's. A program in the VM that listens on another port cannot be reached at the Mac's `localhost`.
 
 **The browser's console is on a port of the Mac.** Any process on the Mac can reach it, those of other accounts included, so it asks for a password that every install generates. The password has eight characters, which is all that its protocol reads. The console's index lists the user IDs with a live browser to anyone who reaches the port.
 

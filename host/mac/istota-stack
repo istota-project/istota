@@ -42,7 +42,10 @@
 #   istota-stack autostart on|off
 #                               start the VM when you log in, or not
 #   istota-stack allow-host-port N | deny-host-port N
-#                               let containers reach TCP port N on the Mac's loopback, or not
+#                               let containers reach TCP port N on the Mac's loopback, or not.
+#                               The first port allowed and the last one denied restart the VM:
+#                               while any is allowed, root in the VM reaches the Mac's
+#                               loopback, and otherwise nothing in the VM does
 #   istota-stack setup [--web] [--force] [setup's options]
 #                               the VM's setup, after writing the port Lima forwards
 #                               into its host.env; --web runs it in the browser,
@@ -139,6 +142,8 @@ KEYCHAIN_ACCOUNT="secret-key-${INSTANCE}"
 MARKER=.istota-workspace
 # Lima's user-mode network: the Mac's loopback as the guest sees it.
 HOST_GATEWAY_ADDR=192.168.5.2
+# host/lima/istota.yaml's minimumLimaVersion.
+MIN_LIMA=2.3.0
 DEFAULT_PORT=8080
 STOP_TIMEOUT="${ISTOTA_STOP_TIMEOUT:-60}"
 # Where an appliance VM sees the directory of unpacked releases, read-only.
@@ -252,17 +257,27 @@ require_mac() {
     fi
 }
 
+lima_version() {
+    limactl --version 2>/dev/null | sed -n 's/^limactl version v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -n 1
+}
+
+# Whether limactl is MIN_LIMA or later, the first with networkOpts.hostLoopback;
+# an older one ignores the setting with a warning.
+lima_is_current() {
+    lima_version | awk -F. -v min="$MIN_LIMA" '
+        BEGIN { split(min, want, ".") }
+        { major = $1 + 0; minor = $2 + 0; ok = major > want[1] || (major == want[1] && minor >= want[2]) }
+        END { exit !ok }'
+}
+
 require_limactl() {
     command -v limactl >/dev/null 2>&1 \
         || fail "$EX_UNAVAILABLE" "limactl is not installed: \`brew install lima\`, then run this again."
-    local version major
-    version="$(limactl --version 2>/dev/null | sed -n 's/^limactl version v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -n 1)"
-    major="${version%%.*}"
-    case "$major" in
-        ""|*[!0-9]*) fail "$EX_UNAVAILABLE" "could not read limactl's version; Lima 2.0 or later is needed." ;;
-    esac
-    [ "$major" -ge 2 ] \
-        || fail "$EX_UNAVAILABLE" "limactl ${version} is too old; Lima 2.0 or later is needed (\`brew upgrade lima\`)."
+    local version
+    version="$(lima_version)"
+    [ -n "$version" ] || fail "$EX_UNAVAILABLE" "could not read limactl's version; Lima ${MIN_LIMA} or later is needed."
+    lima_is_current \
+        || fail "$EX_UNAVAILABLE" "limactl ${version} is too old; Lima ${MIN_LIMA} or later is needed (\`brew upgrade lima\`)."
 }
 
 lower() {
@@ -391,12 +406,12 @@ ${advice}"
     fi
 }
 
-# Lima also forwards every port the VM listens on at its loopback: the
-# browser's VNC and API ports, and the ephemeral one nginx's unused TLS slot
-# usually takes. Lima skips one that is taken and starts anyway; only the web
-# port breaks the window, so these are warned about.
+# The ports the browser container publishes on the VM's loopback. Lima forwards
+# only its console, 6080, beside the web port. Lima skips a port that is taken
+# and starts anyway, and only the web port breaks the window, so 6080 is warned
+# about.
 BROWSER_PORTS="6080 9223"
-OTHER_FORWARDED_PORTS="${BROWSER_PORTS} 32768"
+CONSOLE_PORT=6080
 
 # nginx publishes the web port on the guest's loopback, where the browser
 # container already publishes its two.
@@ -406,13 +421,11 @@ refuse_browser_port() {
     esac
 }
 
-warn_other_ports_held() {
+warn_console_port_held() {
     command -v lsof >/dev/null 2>&1 || return 0
-    local port holders
-    for port in $OTHER_FORWARDED_PORTS; do
-        holders="$(port_holders "$port" | awk 'NR > 1 { print $1 }' | sort -u | tr '\n' ' ')"
-        [ -z "$holders" ] || log "WARNING: port ${port} on this Mac is held by ${holders}so Lima will not forward the VM's ${port} to it."
-    done
+    local holders
+    holders="$(port_holders "$CONSOLE_PORT" | awk 'NR > 1 { print $1 }' | sort -u | tr '\n' ' ')"
+    [ -z "$holders" ] || log "WARNING: port ${CONSOLE_PORT} on this Mac is held by ${holders}so Lima will not forward the VM's browser console to it."
 }
 
 # Drop the named keys from the state and keep every other line.
@@ -1374,7 +1387,7 @@ create_settings() {
     fi
 }
 
-# The template's one forward, both sides on the web port, as a `--set`
+# The template's first forward, both sides on the web port, as a `--set`
 # expression: Lima reads port numbers before it expands a param.
 forward_expression() {
     printf '.portForwards[0].guestPort = %s | .portForwards[0].hostPort = %s' "$1" "$1"
@@ -1444,7 +1457,8 @@ cmd_create() {
     # The signing key is public; kept so a re-run or a restore can make the VM
     # again. A made VM's own key is recorded once its host.env is read.
     local record=("WORKSPACE=${folder}" "PORT=${port}" "TAG=${tag}" "REPO=${repo}" "APPLIANCE=${appliance}")
-    [ -n "$made" ] || record+=("SIGNING_KEY=${key}")
+    # A new VM reaches none of this Mac's ports, whatever one before it did.
+    [ -n "$made" ] || record+=("SIGNING_KEY=${key}" "HOST_PORTS=none")
     state_set "${record[@]}"
 
     if [ -z "$status" ]; then
@@ -1487,7 +1501,7 @@ cmd_create() {
         status=Stopped
     fi
     if [ "$status" != Running ]; then
-        run_step "start the VM" "limactl start ${INSTANCE}" limactl start --tty=false "$INSTANCE"
+        run_step "start the VM" "limactl start ${INSTANCE}" start_vm
     fi
 
     local host_env=(STORAGE=host-folder INGRESS=local HOST_LOOPBACK_BLOCK=1 "HOST_GATEWAY_ADDR=${HOST_GATEWAY_ADDR}"
@@ -1748,13 +1762,18 @@ cmd_start() {
     fi
     if [ "$status" = Running ]; then
         log "${INSTANCE} is already running"
+        log_network_note
         return 0
     fi
     # A running VM holds its own port; a stopped one's may have been taken
     # since, and Lima would start with whatever holds it answering the web UI.
     require_port_free "$(port_or_default)" "Stop that, then run \`istota-stack start\` again."
-    warn_other_ports_held
-    exec limactl start --tty=false "$INSTANCE"
+    warn_console_port_held
+    settle_network
+    [ -z "$(state_get HOST_PORTS)" ] || exec limactl start --tty=false "$INSTANCE"
+    limactl start --tty=false "$INSTANCE" || exit $?
+    learn_host_ports
+    log_network_note
 }
 
 # The stack first, so SQLite closes cleanly, bounded so a hung stack cannot
@@ -1767,24 +1786,169 @@ cmd_stop() {
     stop_vm "$status"
 }
 
+# Run an external command for at most STOP_TIMEOUT seconds, for its status. The
+# command itself is in the background, so $! is it and the watchdog's kill
+# reaches it.
+run_bounded() {
+    local pid watchdog rc=0
+    "$@" </dev/null &
+    pid=$!
+    ( sleep "$STOP_TIMEOUT"; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+    watchdog=$!
+    wait "$pid" || rc=$?
+    kill "$watchdog" 2>/dev/null || true
+    wait "$watchdog" 2>/dev/null || true
+    return "$rc"
+}
+
 # $1 is the instance's status.
 stop_vm() {
-    local status="$1" pid watchdog rc=0
+    local status="$1" rc=0
     if [ "$status" = Running ]; then
+        learn_host_ports
         log "stopping the stack (at most ${STOP_TIMEOUT}s)"
-        # A plain command, so $! is limactl itself and the watchdog's kill reaches it.
-        limactl shell --workdir / "$INSTANCE" sudo istota-stack down </dev/null &
-        pid=$!
-        ( sleep "$STOP_TIMEOUT"; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
-        watchdog=$!
-        wait "$pid" || rc=$?
-        kill "$watchdog" 2>/dev/null || true
-        wait "$watchdog" 2>/dev/null || true
+        run_bounded limactl shell --workdir / "$INSTANCE" sudo istota-stack down || rc=$?
         if [ "$rc" -ne 0 ]; then
             log "WARNING: \`istota-stack down\` did not finish (exit ${rc}); stopping the VM regardless"
         fi
     fi
     limactl stop "$INSTANCE"
+    settle_network
+}
+
+# --- the VM's network ----------------------------------------------------------
+
+# Lima holds two settings of a made VM's network, and edits them only while it
+# is stopped. networkOpts.hostLoopback says whether the VM reaches what listens
+# on this Mac's localhost: only while HOST_PORTS names a port. The forwards end
+# with a rule that ignores every port no earlier one names; Lima takes the first
+# that matches. HOST_PORTS is this Mac's own list, "none" for an empty one: root
+# in the VM can write host.env, so that is read only for a VM with no list here.
+NETWORK_QUERY='[.config.networkOpts.hostLoopback, ([.config.portForwards[] | select(.ignore == true and .guestIP == "0.0.0.0" and .guestIPMustBeZero == false and .proto == "any" and .guestPortRange[0] == 1 and .guestPortRange[1] == 65535)] | length > 0)] | @csv'
+CLOSE_FORWARDS='.portForwards += [{"guestIP": "127.0.0.1", "guestPort": 6080, "hostIP": "127.0.0.1", "hostPort": 6080}, {"guestIP": "0.0.0.0", "guestIPMustBeZero": false, "proto": "any", "ignore": true}]'
+OLD_LIMA_WARNED=""
+
+# "LOOPBACK,CLOSED", each true or false, as Lima has them; nothing when unknown.
+network_facts() {
+    local facts
+    facts="$(limactl list --format json --yq "$NETWORK_QUERY" "$INSTANCE" 2>/dev/null | tail -n 1 || true)"
+    case "$facts" in true,true|true,false|false,true|false,false) printf '%s\n' "$facts" ;; esac
+}
+
+# What hostLoopback should be, given what it is ($1): that, with no list here.
+wanted_loopback() {
+    case "$(state_get HOST_PORTS)" in
+        "") printf '%s\n' "$1" ;;
+        none) echo false ;;
+        *) echo true ;;
+    esac
+}
+
+# Whether hostLoopback is not what HOST_PORTS asks for.
+loopback_differs() {
+    local facts
+    facts="$(network_facts)"
+    [ -n "$facts" ] || return 1
+    [ "$(wanted_loopback "${facts%%,*}")" != "${facts%%,*}" ]
+}
+
+# The `--set` expression that brings the VM's network to what it should be, or
+# nothing when it is there.
+network_change() {
+    local facts want change=""
+    facts="$(network_facts)"
+    [ -n "$facts" ] || return 0
+    want="$(wanted_loopback "${facts%%,*}")"
+    [ "${facts##*,}" = true ] || change=" | ${CLOSE_FORWARDS}"
+    [ "$want" = "${facts%%,*}" ] || change="${change} | .networkOpts.hostLoopback = ${want}"
+    [ -z "$change" ] || printf '.minimumLimaVersion = "%s"%s\n' "$MIN_LIMA" "$change"
+}
+
+# On a stopped VM. A failure is a warning: the VM still stops and starts, and
+# the next stop or start tries again.
+settle_network() {
+    local change
+    if ! lima_is_current; then
+        [ -n "$OLD_LIMA_WARNED" ] || log "WARNING: $(old_lima_words)"
+        OLD_LIMA_WARNED=1
+        return 0
+    fi
+    if [ -z "$(network_facts)" ]; then
+        log "WARNING: could not read ${INSTANCE}'s network settings from Lima; they stay as they are"
+        return 0
+    fi
+    change="$(network_change)"
+    [ -n "$change" ] || return 0
+    if ! limactl edit --tty=false --set "$change" "$INSTANCE"; then
+        log "WARNING: Lima did not take ${INSTANCE}'s network settings; the next \`istota-stack stop\` or \`start\` tries again."
+        return 0
+    fi
+    case "$change" in *portForwards*)
+        log "this Mac forwards the web port and the browser console's ${CONSOLE_PORT} from ${INSTANCE}, and no other port." ;;
+    esac
+    case "$change" in
+        *"hostLoopback = false")
+            log "programs that listen on this Mac's localhost are closed to ${INSTANCE}; \`istota-stack allow-host-port N\` opens a port." ;;
+        *"hostLoopback = true")
+            log "programs that listen on this Mac's localhost are open to ${INSTANCE}; its containers reach only the allowed ports." ;;
+    esac
+}
+
+old_lima_words() {
+    printf "limactl %s cannot close this Mac's localhost to the VM; Lima %s or later can (\`brew upgrade lima\`)." \
+        "$(lima_version)" "$MIN_LIMA"
+}
+
+# What is still to come for a running VM's network, or nothing.
+network_note() {
+    if ! lima_is_current; then
+        old_lima_words
+    elif [ -n "$(network_change)" ]; then
+        printf '%s' "${INSTANCE} takes new network settings at its next stop: \`istota-stack stop\`, then \`istota-stack start\`."
+    fi
+}
+
+log_network_note() {
+    local note
+    note="$(network_note)"
+    [ -z "$note" ] || log "$note"
+}
+
+# The valid ports of a list separated by spaces or commas, each once.
+port_list() {
+    local word list=""
+    for word in $(printf '%s' "$1" | tr ',' ' '); do
+        valid_port "$word" || continue
+        case " ${list} " in *" ${word} "*) continue ;; esac
+        list="${list:+${list} }${word}"
+    done
+    printf '%s\n' "$list"
+}
+
+# The ports a running VM's host.env allows, into the state when there is no
+# list here yet. A VM with the block off, or one that does not answer, leaves
+# none, and with none the loopback stays as it is.
+learn_host_ports() {
+    [ -z "$(state_get HOST_PORTS)" ] || return 0
+    local block list
+    if ! block="$(run_bounded limactl shell --workdir / "$INSTANCE" sudo istota-stack host-env HOST_LOOPBACK_BLOCK)" \
+            || ! list="$(run_bounded limactl shell --workdir / "$INSTANCE" sudo istota-stack host-env HOST_LOOPBACK_ALLOW)"; then
+        log "WARNING: could not read which of this Mac's ports ${INSTANCE} may use; its access to this Mac's localhost stays as it is"
+        return 0
+    fi
+    if [ "$block" != 1 ]; then
+        log "WARNING: HOST_LOOPBACK_BLOCK is not 1 in the VM, so its access to this Mac's localhost stays open"
+        return 0
+    fi
+    list="$(port_list "$list")"
+    state_set "HOST_PORTS=${list:-none}"
+    [ -z "$list" ] || log "this Mac's localhost stays open to ${INSTANCE} for port ${list}; \`istota-stack deny-host-port N\` closes one."
+}
+
+# Start a stopped VM with the network it should have.
+start_vm() {
+    settle_network
+    limactl start --tty=false "$INSTANCE"
 }
 
 # --- set-port ------------------------------------------------------------------
@@ -1857,7 +2021,7 @@ set_port_exit() {
     if [ -n "$SET_PORT_STARTED" ]; then
         stop_vm Running || log "WARNING: the VM did not stop; \`istota-stack stop\` stops it."
     elif [ -n "$SET_PORT_STOPPED" ]; then
-        limactl start --tty=false "$INSTANCE" || log "WARNING: the VM did not start again; \`istota-stack start\` starts it."
+        start_vm || log "WARNING: the VM did not start again; \`istota-stack start\` starts it."
     fi
     if [ -n "$SET_PORT_REFUSED" ]; then
         echo "[istota-stack] ${SET_PORT_REFUSED}" >&2
@@ -1893,8 +2057,8 @@ cmd_set_port() {
             stop_vm Running
             SET_PORT_STOPPED=1
             move_forward "$port"
-            warn_other_ports_held
-            run_step "start the VM" "limactl start ${INSTANCE}" limactl start --tty=false "$INSTANCE"
+            warn_console_port_held
+            run_step "start the VM" "limactl start ${INSTANCE}" start_vm
             SET_PORT_STOPPED=""
             stack_as_before "$was_up"
         elif [ -n "$SETUP_REDONE" ] && [ -n "$was_up" ]; then
@@ -1909,9 +2073,9 @@ cmd_set_port() {
         # Started on the old forward, so a VM that refuses the change is as it
         # was. The stack an enabled unit starts at boot is taken down at once,
         # since nothing should run on the old config.
-        warn_other_ports_held
+        warn_console_port_held
         SET_PORT_STARTED=1
-        run_step "start the VM" "limactl start ${INSTANCE}" limactl start --tty=false "$INSTANCE"
+        run_step "start the VM" "limactl start ${INSTANCE}" start_vm
         stack_as_before ""
         record_port_in_vm "$port"
         SET_PORT_STARTED=""
@@ -1958,7 +2122,7 @@ set_size_exit() {
     local rc="$1" back=1
     trap - EXIT
     if [ -n "$SET_SIZE_STOPPED" ]; then
-        if [ "$(instance_status)" != Running ] && ! limactl start --tty=false "$INSTANCE"; then
+        if [ "$(instance_status)" != Running ] && ! start_vm; then
             back=""
             log "WARNING: the VM did not start again; \`istota-stack start\` starts it."
         elif ! ( stack_as_before "$SET_SIZE_WAS_UP" ); then
@@ -2046,7 +2210,7 @@ cmd_set_size() {
     state_set "${changed[@]}"
     SET_SIZE_RECORDED=1
     if [ "$status" = Running ]; then
-        run_step "start the VM" "limactl start ${INSTANCE}" limactl start --tty=false "$INSTANCE"
+        run_step "start the VM" "limactl start ${INSTANCE}" start_vm
         stack_as_before "$SET_SIZE_WAS_UP"
         SET_SIZE_STOPPED=""
         trap - EXIT
@@ -2059,7 +2223,7 @@ cmd_set_size() {
 
 cmd_status() {
     [ "$#" -eq 0 ] || usage_error
-    local status folder port marker autostart probe holders published
+    local status folder port marker autostart network probe holders published
     status="$(instance_status)"
     folder="$(workspace_or_default)"
     port="$(port_or_default)"
@@ -2074,6 +2238,8 @@ cmd_status() {
     echo "Web UI:     http://localhost:${port}/istota"
     echo "Autostart:  ${autostart}"
     [ "$status" = Running ] || return 0
+    network="$(network_note)"
+    [ -z "$network" ] || echo "Network:    ${network}"
     probe="$(vm sh -c "$VM_PROBE" </dev/null || true)"
     echo "Deployed:   $(probe_value "$probe" tag)"
     if command -v lsof >/dev/null 2>&1; then
@@ -2126,8 +2292,26 @@ cmd_autostart() {
     esac
 }
 
-# HOST_LOOPBACK_ALLOW in the VM's host.env, then the egress unit re-run so
-# the rules follow it.
+HOST_PORT_COMMAND="" HOST_PORT_WAS_UP=""
+
+# A failure once the VM began to stop for Lima's setting: it is started again,
+# and the stack put back as it was, in a subshell since run_step exits.
+host_port_exit() {
+    local rc="$1"
+    trap - EXIT
+    if [ "$(instance_status)" != Running ]; then
+        start_vm || log "WARNING: the VM did not start again; \`istota-stack start\` starts it."
+    fi
+    ( stack_as_before "$HOST_PORT_WAS_UP" ) || log "WARNING: the stack is not as it was; \`istota-stack up\` or \`down\` puts it back."
+    [ "$rc" -eq 0 ] \
+        || echo "[istota-stack] \`istota-stack ${HOST_PORT_COMMAND}\` again goes on from where this stopped." >&2
+    exit "$rc"
+}
+
+# Two layers: HOST_LOOPBACK_ALLOW in the VM's host.env, with the egress unit
+# re-run so the rules for containers follow it, and Lima's hostLoopback, on
+# while any port is allowed. Lima takes that only from a stopped VM, so the
+# first port allowed and the last one denied restart it.
 cmd_host_port() {
     local action="$1"
     shift
@@ -2135,17 +2319,42 @@ cmd_host_port() {
         usage_error "${action}-host-port takes one TCP port, 1 to 65535"
     fi
     local port="$1" current word list=""
-    current="$(vm_stack host-env HOST_LOOPBACK_ALLOW </dev/null)" || fail 1 "could not read host.env in the VM."
-    for word in $(printf '%s' "$current" | tr ',' ' '); do
+    require_running
+    current="$(state_get HOST_PORTS)"
+    if [ -z "$current" ]; then
+        current="$(vm_stack host-env HOST_LOOPBACK_ALLOW </dev/null)" || fail 1 "could not read host.env in the VM."
+    fi
+    for word in $(port_list "$current"); do
         [ "$word" != "$port" ] || continue
         list="${list:+${list} }${word}"
     done
     if [ "$action" = allow ]; then list="${list:+${list} }${port}"; fi
     if [ "$(vm_stack host-env HOST_LOOPBACK_BLOCK </dev/null)" != 1 ]; then
-        log "WARNING: HOST_LOOPBACK_BLOCK is not 1 in the VM, so every port on the Mac's loopback is open to containers"
+        log "WARNING: HOST_LOOPBACK_BLOCK is not 1 in the VM, so containers may reach every port on the Mac's loopback while one is allowed"
     fi
     vm_stack host-env "HOST_LOOPBACK_ALLOW=${list}" </dev/null
     vm systemctl restart istota-devbox-egress.service </dev/null
+    state_set "HOST_PORTS=${list:-none}"
+    if lima_is_current && loopback_differs; then
+        if [ -n "$list" ]; then
+            log "restarting ${INSTANCE} to open this Mac's localhost to it: root in the VM can then reach every program that listens there, and containers only the allowed ports"
+        else
+            log "restarting ${INSTANCE} to close this Mac's localhost to it"
+        fi
+        if stack_running; then HOST_PORT_WAS_UP=1; fi
+        HOST_PORT_COMMAND="${action}-host-port ${port}"
+        trap 'host_port_exit $?' EXIT
+        stop_vm Running
+        run_step "start the VM" "limactl start ${INSTANCE}" start_vm
+        stack_as_before "$HOST_PORT_WAS_UP"
+        if loopback_differs; then
+            log "Lima did not take the setting"
+            exit 1
+        fi
+        trap - EXIT
+    fi
+    [ -n "$(network_facts)" ] || ! lima_is_current \
+        || log "WARNING: could not read from Lima whether ${INSTANCE} reaches this Mac's localhost"
     log "containers may reach these ports on the Mac's loopback: ${list:-none}"
 }
 
@@ -2193,6 +2402,8 @@ cmd_update() {
     else
         log "WARNING: could not read the deployed tag back from the VM; until a create or update records it, a new VM made from this Mac installs the tag recorded before this update"
     fi
+    learn_host_ports
+    log_network_note
     refresh_scripts "$tag" "$unsigned"
 }
 
