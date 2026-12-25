@@ -9,14 +9,15 @@ request's own ``Host``.
 The ``Host`` check is ``web_app``'s alone, on an install with local login
 codes or no-auth.
 
-Stdlib only at import; Starlette's ``ClientDisconnect`` is imported where it
-is caught.
+Stdlib only at import; what comes from Starlette and itsdangerous is imported
+where it is used.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -224,6 +225,38 @@ class DrainRefusedBody:
             await send({"type": "http.response.body", "body": b"", "more_body": False})
 
         await self.inner(scope, tracked_receive, draining_send)
+
+
+# How old a session cookie gets before a request is answered with a new one.
+_SESSION_RENEW_SECONDS = 60 * 60
+
+
+class RenewSession:
+    """ASGI middleware: a session in use gets a new cookie, so it lasts from its last use.
+
+    ``SessionMiddleware`` signs a cookie only when the session changed. Once an
+    hour rather than on every answer, because an answer that read the session
+    says ``Vary: Cookie``: a cookie that kept changing would leave the browser
+    nothing it could reuse. Goes inside ``SessionMiddleware``, which has checked
+    the cookie by then.
+    """
+
+    def __init__(self, inner, *, secret_key: str, session_cookie: str) -> None:
+        from itsdangerous import TimestampSigner
+
+        self.inner = inner
+        self.signer = TimestampSigner(secret_key)
+        self.session_cookie = session_cookie
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http" and scope["session"]:
+            from starlette.requests import HTTPConnection
+
+            cookie = HTTPConnection(scope).cookies[self.session_cookie]
+            _, signed_at = self.signer.unsign(cookie, return_timestamp=True)
+            if time.time() - signed_at.timestamp() >= _SESSION_RENEW_SECONDS:
+                scope["session"].mark_modified()
+        await self.inner(scope, receive, send)
 
 
 # Room for the multipart envelope and a handful of short text fields beside
