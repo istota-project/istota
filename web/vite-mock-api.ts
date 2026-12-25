@@ -2874,7 +2874,7 @@ const mockSubscription = {
 
 const mockAdminStats = {
   system: {
-    version: '0.58.0',
+    version: '0.59.0',
     uptime_seconds: 345600,
     db_size_bytes: 119447552,
     python_version: '3.12.3',

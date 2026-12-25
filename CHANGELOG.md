@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.59.0] - 2026-12-25
+
 An Istota on your own computer can now have a public address. Until now a local install answered only at `localhost`, so the iPhone app, a location tracker, text messages and WhatsApp through Meta could not reach it. In the Mac app's settings, or with `istota-stack public-address` on a Mac or Linux, you give it a name such as `istota.example.com`, and Istota runs a Cloudflare tunnel that leads there, or you point a proxy of your own at it. You can sign out everywhere, and a sign-in from a new browser is announced to you. The Files page has a Recent list of what you and the bot changed last, and you can delete your location history for the last hour, a week or any dates.
 
 Websites that refuse your server's address can be read through a VPN, for the sites and the country you choose. Jobs and assignments without a room can ask for a stored credential, and you approve it for that one alone. Setup asks which models to use, the bot's principles and worldview are rewritten as short rules, a new `editing` skill covers changing a text somebody else wrote, and the documentation has seven tutorials. The rest of the 440 commits since 0.58.0 went mostly into a security audit of installs that can be reached from the internet, and into fixes across chat, money, briefings and WhatsApp.
@@ -3996,7 +3998,8 @@ Breaking changes this release:
 - Hybrid context selection: recent N messages always included, older messages triaged by Haiku/Sonnet.
 - Native `imap-tools` + `smtplib` email backend with RFC 5322 References-header threading (replacing the pre-fork himalaya CLI).
 
-[Unreleased]: https://github.com/istota-project/istota/compare/v0.58.0...main
+[Unreleased]: https://github.com/istota-project/istota/compare/v0.59.0...main
+[0.59.0]: https://github.com/istota-project/istota/releases/tag/v0.59.0
 [0.58.0]: https://github.com/istota-project/istota/releases/tag/v0.58.0
 [0.57.0]: https://github.com/istota-project/istota/releases/tag/v0.57.0
 [0.56.3]: https://github.com/istota-project/istota/releases/tag/v0.56.3
