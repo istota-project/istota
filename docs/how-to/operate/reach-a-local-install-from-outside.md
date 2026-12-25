@@ -44,6 +44,8 @@ Istota runs the tunnel's program itself. You make the tunnel in Cloudflare's das
 
 **Whoever has the token can run your tunnel**, and can then receive what is sent to your address, passwords included. Treat it like a password. Use one tunnel for one install: with the same token in two places, Cloudflare spreads the requests over both.
 
+Whoever can sign in to your Cloudflare account can do the same, so turn on two-factor authentication there. Leave Bot Fight Mode off for the domain. It can block text messages, WhatsApp and the iPhone app, and Cloudflare's free plan cannot make an exception for one address.
+
 ## Turn it on
 
 Turning it on restarts Istota, which interrupts a task that is running.
@@ -171,6 +173,7 @@ The last line says whether the address reached this install from outside. The Ma
 | Cloudflare has the name and no connected tunnel for it | The tunnel is stopped, or its token is that of another tunnel. The `tunnel:` line says more. If it stays at "connecting", [replace the token](#replace-the-token) |
 | the front could not reach Istota | At Cloudflare, correct the Service URL to `http://istota:8080`: `http` and not `https`, and `istota` and not `localhost`, which would be the tunnel's own container. For your own proxy, check the port |
 | the front sends requests on under another name | Clear HTTP Host Header at Cloudflare, or have your proxy pass `Host` on unchanged |
+| the proxy in front does not say who visits | Have your proxy set `X-Forwarded-For` to the visitor's address, or add it at the end. Until then Istota cannot limit sign-in attempts per address |
 | Cloudflare Access is in front | Remove the Access application for this name |
 | Cloudflare refused the request | A firewall or bot setting of the domain blocks it. Look in the domain's security events |
 | the address redirects | Remove the redirect rule for this name |
@@ -196,7 +199,8 @@ Istota keeps running while the tunnel is replaced.
 
 ## Turn it off
 
-1. In the Mac app, choose Turn Off… in Settings > Public Address. In a terminal:
+1. On each phone, sign out of the iPhone app and stop Overland. A phone that still has the address goes on sending its sign-in and your location to that name.
+2. In the Mac app, choose Turn Off… in Settings > Public Address. In a terminal:
 
    ```bash
    istota-stack public-address off --forget-token
@@ -204,8 +208,8 @@ Istota keeps running while the tunnel is replaced.
 
    Without `--forget-token` the token is kept, and turning the address on again does not ask for it.
 
-2. In the Cloudflare dashboard, delete the tunnel and the DNS record for the name. For a proxy of your own, take the name out of it.
-3. Remove the address from the services in the [table above](#point-your-phone-and-services-at-it). The iPhone app and location stop working until they have another address.
+3. In the Cloudflare dashboard, delete the tunnel and the DNS record for the name. For a proxy of your own, take the name out of it.
+4. Remove the address from the other services in the [table above](#point-your-phone-and-services-at-it).
 
 ## Related
 

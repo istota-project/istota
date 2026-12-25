@@ -3619,6 +3619,8 @@ def _public_address_guide(config) -> list[str]:
             "  Pass the Host header on unchanged.",
             "  Send X-Forwarded-For with the visitor's address and X-Forwarded-Proto with the scheme they used.",
         ]
+    if config.web.has_method("email"):
+        lines.append("Anyone can open the sign-in page there: change a password that was only good enough for this computer.")
     if config.web.has_method("nextcloud"):
         lines += [
             "For sign-in with Nextcloud at this name, its OAuth client needs this redirect address:",
