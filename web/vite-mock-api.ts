@@ -6435,7 +6435,10 @@ function mockAdminConnections() {
         enabled: true,
         client_id: problems ? '' : '1234567890-abc123def456.apps.googleusercontent.com',
         client_secret_set: !problems,
-        redirect_uris: ['https://istota.example.com/istota/google/callback'],
+        redirect_uris: [
+          'https://istota.example.com/istota/google/callback',
+          'http://localhost:8080/istota/google/callback',
+        ],
         services: [
           { service: 'gmail', label: 'Gmail', max_level: 'readonly' },
           { service: 'calendar', label: 'Calendar', max_level: 'full' },
@@ -9040,7 +9043,9 @@ const setupHandler: MockHandler = ({ url, method, body }) => {
     if (process.env.VITE_MOCK_SETUP_PHASE === 'configured') return { phase: 'configured' };
     return {
       phase: mockSetup.finished ? 'finishing' : mockSetup.unlocked ? 'open' : 'locked',
-      ...(MOCK_SETUP_RERUN ? { rerun: true, user_id: 'alex' } : {}),
+      ...(MOCK_SETUP_RERUN
+        ? { rerun: true, user_id: 'alex', public_address: 'istota.example.com' }
+        : {}),
       local: true,
       host: 'localhost:5173',
       modules_available: [
