@@ -66,6 +66,11 @@ def _read_only() -> dict[tuple[str, ...], str]:
         "Its name must equal host.env's DOMAIN, or the stack refuses to start. Change it on "
         "the host: host.env and `provision.sh`, then `istota-stack setup --force`."
     )
+    for name in ("public_hostname", "tunnel"):
+        found[("site", name)] = (
+            "The public address of a local install, with the tunnel in front of it. Change it on "
+            "the host with `istota-stack public-address`, or in the Mac app's settings."
+        )
     mount = (
         "The Nextcloud mount reads rclone.conf, which setup writes from this, so "
         f"a change here would leave the mount on the old account. {_ON_THE_HOST}"

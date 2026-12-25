@@ -111,6 +111,22 @@ class TestTheExitCodes:
         assert tomllib.loads(config_path.read_text()) == PLAN_CONFIG
         assert "+[site]" in out
 
+    def test_a_plan_may_set_the_public_address(self, monkeypatch, capsys, tmp_path, config_path):
+        """Read-only in the web editor alone: a plan is the host's own (spec:
+        public-address). One the daemon would refuse is refused here too."""
+        site = {"hostname": "localhost:8080", "public_hostname": "istota.example.com", "tunnel": "cloudflare"}
+        plan = _write_plan(tmp_path / "plan.toml", dict(PLAN_CONFIG, site=site))
+        code, _, _ = _invoke(monkeypatch, capsys, config_path, "-f", str(plan))
+        assert code == 2
+        written = config_path.read_bytes()
+        assert tomllib.loads(written.decode())["site"] == site
+
+        site["public_hostname"] = "https://istota.example.com"
+        plan = _write_plan(tmp_path / "plan2.toml", dict(PLAN_CONFIG, site=site))
+        code, _, err = _invoke(monkeypatch, capsys, config_path, "-f", str(plan))
+        assert code == 1 and "does not load" in err
+        assert config_path.read_bytes() == written
+
     def test_the_same_plan_again_answers_0_and_leaves_the_file(self, monkeypatch, capsys, tmp_path, config_path):
         plan = _write_plan(tmp_path / "plan.toml")
         _invoke(monkeypatch, capsys, config_path, "-f", str(plan))

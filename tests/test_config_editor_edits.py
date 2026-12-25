@@ -349,6 +349,25 @@ class TestPreview:
         found, _ = _preview(CURRENT, {"ops": [{"op": "set", "path": ["db_path"], "value": "/tmp/x.db"}]})
         assert found.errors and found.errors[0].startswith("db_path is not edited here.")
 
+    @pytest.mark.parametrize("change", ["set", "unset", "raw", "raw unset"])
+    @pytest.mark.parametrize("key,value", [("public_hostname", "other.example.com"), ("tunnel", "")])
+    def test_the_public_address_is_changed_on_the_host(self, change, key, value):
+        """In both editors, and a document that keeps it stays editable."""
+        held = CURRENT + '\n[site]\nhostname = "localhost:8080"\n' if "[site]" not in CURRENT else CURRENT
+        held = held.replace("[site]\n", '[site]\npublic_hostname = "istota.example.com"\ntunnel = "cloudflare"\n')
+        lines = [line for line in held.splitlines(True) if not line.startswith(f"{key} =")]
+        request = {
+            "set": {"ops": [{"op": "set", "path": ["site", key], "value": value}]},
+            "unset": {"ops": [{"op": "unset", "path": ["site", key]}]},
+            "raw": {"raw": "".join(lines).replace("[site]\n", f'[site]\n{key} = "{value}"\n')},
+            "raw unset": {"raw": "".join(lines)},
+        }[change]
+        found, _ = _preview(held, request)
+        assert [error for error in found.errors
+                if error.startswith(f"site.{key} is not edited here.") and "istota-stack public-address" in error]
+        found, _ = _preview(held, {"raw": held + '\n[users.sam]\ndisplay_name = "Sam"\n'})
+        assert found.errors == []
+
     def test_a_read_only_credential_is_refused(self):
         found, _ = _preview(CURRENT, {"secrets": {"istota_web_session_secret_key": "x" * 40}})
         assert any("istota_web_session_secret_key" in error for error in found.errors)
