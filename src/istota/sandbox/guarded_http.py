@@ -24,7 +24,12 @@ shared-source fetchers: ICS feeds, OCM discovery and WebDAV):
   listed and is the original request's host, so a public feed cannot bounce
   the daemon onto an internal one, and a hop to another origin carries no
   ``auth`` and no ``Authorization`` header;
-- the body read to at most ``max_bytes``.
+- the body read to at most ``max_bytes``, counted as it is decoded, a piece at
+  a time (`lib.capped_decode`): one gzip or deflate encoding, and any other is
+  ``bad_encoding``.
+
+`decoded_pieces` and `read_capped` are that reader alone, for the two skill
+clients and their own send loops.
 
 `guarded_stream` is the same first hop for a body too large to hold in
 memory (a file the web process passes on to a browser): no redirect at all,
@@ -55,12 +60,13 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from istota.lib.capped_decode import ACCEPT_ENCODING, BadEncoding, BodyDecoder
 from istota.sandbox import net_guard, vpn_transport
 from istota.sandbox.vpn_route import VpnRoute, vpn_addresses
 
 CODES = (
     "host_refused", "too_large", "redirect_refused", "connection_failed", "timeout",
-    "vpn_unavailable", "vpn_no_ipv4",
+    "vpn_unavailable", "vpn_no_ipv4", "bad_encoding",
 )
 
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
@@ -127,7 +133,8 @@ def pinned_request(
     """``method url`` sent to ``address``, with the Host header and SNI on the name.
 
     The caller's headers go first, so they can never replace ``Host``, nor
-    ``Authorization`` when ``auth`` (a username and password) is given.
+    ``Authorization`` when ``auth`` (a username and password) is given. With no
+    ``Accept-Encoding`` of the caller's, it names what `read_capped` undoes.
     """
     parts = urlsplit(url)
     scheme = (parts.scheme or "").lower()
@@ -138,6 +145,8 @@ def pinned_request(
     target = base.copy_with(host=address, port=port)
     replaced = {"host"} | ({"authorization"} if auth is not None else set())
     merged = _without(headers, replaced)
+    if not any(key.lower() == "accept-encoding" for key in merged):
+        merged["Accept-Encoding"] = ACCEPT_ENCODING
     merged["Host"] = host_header(host, port, scheme)
     if auth is not None:
         credentials = f"{auth[0]}:{auth[1]}".encode()
@@ -177,14 +186,35 @@ def _remaining(deadline: float) -> float:
     return left
 
 
-def _read_capped(response: httpx.Response, max_bytes: int, deadline: float) -> bytes:
-    # A per-read timeout alone lets a server drip one byte inside it forever.
+def decoded_pieces(response: httpx.Response) -> Iterator[bytes]:
+    """The body decoded in bounded pieces, or `BadEncoding`; ``b""`` for a read with no output.
+
+    Never `httpx.Response.iter_bytes`, which decodes a whole network read before
+    the caller can count it.
+    """
+    if response.is_stream_consumed:
+        # Already in memory and decoded, as a mock transport's answer is.
+        yield response.content
+        return
+    decoder = BodyDecoder(response.headers.get("content-encoding"))
+    for raw in response.iter_raw():
+        yield b""
+        yield from decoder.feed(raw)
+
+
+def read_capped(response: httpx.Response, max_bytes: int, deadline: float | None = None) -> bytes:
+    """The decoded body, or a `GuardRefused`: ``too_large`` or ``bad_encoding``."""
     buffer = bytearray()
-    for chunk in response.iter_bytes():
-        buffer.extend(chunk)
-        if len(buffer) > max_bytes:
-            raise GuardRefused("too_large")
-        _remaining(deadline)
+    try:
+        for piece in decoded_pieces(response):
+            buffer.extend(piece)
+            if len(buffer) > max_bytes:
+                raise GuardRefused("too_large")
+            # A per-read timeout alone lets a server drip one byte inside it forever.
+            if deadline is not None:
+                _remaining(deadline)
+    except BadEncoding:
+        raise GuardRefused("bad_encoding") from None
     return bytes(buffer)
 
 
@@ -221,7 +251,7 @@ def _send_pinned(client, method, url, addresses, *, headers, content, auth, time
                                      content=content, auth=auth, timeout=timeout,
                                      deadline=deadline, via_vpn=via_vpn)
     try:
-        body = _read_capped(response, max_bytes, deadline)
+        body = read_capped(response, max_bytes, deadline)
     except httpx.TimeoutException:
         raise GuardRefused("timeout") from None
     except httpx.TransportError:
@@ -348,7 +378,7 @@ def guarded_stream(
 
     The address rule is `guarded_send`'s first hop. A 3xx with a ``Location``
     is ``redirect_refused``. ``chunks`` raises ``too_large`` past
-    ``max_bytes`` and ``timeout`` past the deadline, so a caller that has
+    ``max_bytes``, ``timeout`` past the deadline and ``bad_encoding``, so a caller that has
     already sent its own headers can only end its body short. The response is
     closed when the block exits.
     """
@@ -373,12 +403,15 @@ def guarded_stream(
         def chunks() -> Iterator[bytes]:
             total = 0
             try:
-                for chunk in response.iter_bytes():
-                    total += len(chunk)
+                for piece in decoded_pieces(response):
+                    total += len(piece)
                     if total > max_bytes:
                         raise GuardRefused("too_large")
                     _remaining(deadline)
-                    yield chunk
+                    if piece:
+                        yield piece
+            except BadEncoding:
+                raise GuardRefused("bad_encoding") from None
             except httpx.TimeoutException:
                 raise GuardRefused("timeout") from None
             except httpx.TransportError:

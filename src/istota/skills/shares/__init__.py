@@ -100,6 +100,8 @@ _MESSAGES = {
     "exists": "Something already exists there; pass --overwrite to replace it.",
     "not_a_folder": "That path is a file, not a folder.",
     "too_large": "The file is larger than the transfer limit.",
+    "bad_encoding": "The sharer's server sent its answer in a compression format that "
+                    "cannot be read.",
     "not_a_file": "A local source is not a regular file.",
     "confirmation_required": "Deleting from a share needs --confirmed; nothing was deleted.",
     "invalid_response": "The sharer's server answered something that is not WebDAV.",

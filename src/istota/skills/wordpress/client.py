@@ -169,16 +169,19 @@ class WordPressClient:
     def _send(self, request: httpx.Request) -> tuple[httpx.Response, bytes]:
         response = self._http.send(request, stream=True)
         try:
-            buffer = bytearray()
-            for chunk in response.iter_bytes():
-                buffer.extend(chunk)
-                if len(buffer) > MAX_RESPONSE_BYTES:
-                    raise WordPressError(
-                        f"The response was larger than {MAX_RESPONSE_BYTES // (1024 * 1024)} MiB "
-                        f"and was not read.",
-                        "response_too_large",
-                    )
-            return response, bytes(buffer)
+            return response, guarded_http.read_capped(response, MAX_RESPONSE_BYTES)
+        except guarded_http.GuardRefused as exc:
+            if exc.code == "too_large":
+                raise WordPressError(
+                    f"The response was larger than {MAX_RESPONSE_BYTES // (1024 * 1024)} MiB "
+                    f"and was not read.",
+                    "response_too_large",
+                ) from None
+            raise WordPressError(
+                "The response was in a content encoding that cannot be read "
+                "(only gzip and deflate can).",
+                "bad_response",
+            ) from None
         finally:
             response.close()
 
@@ -230,7 +233,7 @@ class WordPressClient:
             try:
                 response, body = self._send(request)
             except WordPressError as exc:
-                # Too large to read: the server answered, so a write applied.
+                # Unreadable, not unanswered: the server answered, so a write applied.
                 if not idempotent:
                     raise self._outcome_unknown(method, route, exc.reason) from None
                 raise
