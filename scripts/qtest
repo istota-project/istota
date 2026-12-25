@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a command while holding a machine-wide slot, so test suites queue instead of colliding.
+"""Run a command once the machine has room for it, so test suites queue instead of colliding.
 
 Several worktrees each running `pytest -n auto` ask for `cpu_count()` workers
 apiece. On a 12-core laptop three concurrent jobs is 36 workers, and the result
@@ -11,23 +11,40 @@ gets an honest answer.
     scripts/qtest npm --prefix web run test
     scripts/qtest rtk test uv run pytest
 
+Each run claims the workers it is going to use, read from its `-n N` or
+`--maxWorkers=N`, and starts when that many are free. A command that names no
+number (`uv run pytest` here means `-n auto`, and a script could be anything)
+claims the whole machine. So four `-n 3` runs share twelve cores, and a whole
+suite has them to itself. Say what a script needs with QTEST_NEED:
+
+    QTEST_NEED=3 scripts/qtest bash close.sh
+
+Runs start in the order they queued. A small run does not pass a big one that
+came first, or a stream of small runs would keep a whole suite waiting.
+
 qtest takes no flags of its own; everything after the program name belongs to
 the command. It is configured by environment variable instead:
 
-    QTEST_SLOTS      how many runs may hold the machine at once (default 1)
-    QTEST_TIMEOUT    seconds to wait for a slot before giving up (default 1800)
-    QTEST_LOCK_DIR   where the slot files live (default ~/.cache/qtest)
-    QTEST_DISABLE    set to 1 to run straight through without taking a slot
+    QTEST_NEED       workers this run claims (default: read from the command)
+    QTEST_WORKERS    workers the machine has (default: its CPU count)
+    QTEST_TIMEOUT    seconds to wait for a turn before giving up (default 1800)
+    QTEST_LOCK_DIR   where the lock files live (default ~/.cache/qtest)
+    QTEST_DISABLE    set to 1 to run straight through without queueing
+
+A qtest started by a command that qtest is running goes straight through. Its
+parent already holds the machine, so it could only wait for itself.
 
 The lock is deliberately outside any repository: the contended resource is the
 machine, so every worktree and every project has to queue against the same
-slots. Two repos sharing the default lock dir is the intended behaviour, not a
-collision.
+workers. Two repos sharing the default lock dir is the intended behaviour, not
+a collision. A copy of qtest from before runs were counted in workers takes
+`slot-0.lock` exclusively; this one takes it shared, so the two exclude each
+other, though not in queue order.
 
-Slots are `flock` advisory locks, which the kernel releases when the holding
-process exits -- including when it is killed. There is no stale lock to clean
-up, which matters here because a lock that outlived its holder would wedge
-every worktree on the machine.
+Workers and places in the queue are `flock` advisory locks, which the kernel
+releases when the holding process exits -- including when it is killed. There
+is no stale lock to clean up, which matters here because a lock that outlived
+its holder would wedge every worktree on the machine.
 
 The command runs as the leader of its own process group, and an interrupt or a
 normal exit sweeps that whole group. A test run has no business leaving workers
@@ -52,13 +69,15 @@ passthrough for the command's own output, so nothing that reads it has to learn
 about qtest.
 
 Exit codes: the command's own, or 2 for a usage error, or 75 (EX_TEMPFAIL) if
-no slot came free before the timeout. On 75 the command has NOT been run, which
+its turn did not come before the timeout. On 75 the command has NOT been run, which
 is why it gets its own verdict label rather than being reported as a failure.
 """
 
+import contextlib
 import errno
 import fcntl
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -69,7 +88,6 @@ from pathlib import Path
 EXIT_USAGE = 2
 EXIT_NO_SLOT = 75  # EX_TEMPFAIL
 
-DEFAULT_SLOTS = 1
 DEFAULT_TIMEOUT = 1800.0
 POLL_INTERVAL = 0.25
 
@@ -137,18 +155,41 @@ def lock_dir():
     return Path(os.environ.get("XDG_CACHE_HOME", "~/.cache")).expanduser() / "qtest"
 
 
-def open_slots(directory, slots):
-    """Open one file per slot. Python marks these non-inheritable, so the child
-    never gets a copy of the descriptor and can't hold the lock past our exit."""
-    directory.mkdir(parents=True, exist_ok=True)
-    return [
-        os.open(directory / f"slot-{i}.lock", os.O_CREAT | os.O_RDWR, 0o644) for i in range(slots)
-    ]
+def workers_needed(command, workers):
+    """How many of the machine's `workers` the command will use.
+
+    Only a number the command states counts. pytest's `-n` is read only where
+    pytest is what runs, since `-n` means something else to most programs.
+    """
+    need = workers
+    runs_pytest = False
+    for i, arg in enumerate(command):
+        if os.path.basename(arg) in ("pytest", "py.test"):
+            runs_pytest = True
+        following = command[i + 1] if i + 1 < len(command) else ""
+        stated = None
+        if runs_pytest and arg in ("-n", "--numprocesses"):
+            stated = following
+        elif runs_pytest and (match := re.fullmatch(r"(?:-n|--numprocesses=)(\w+)", arg)):
+            stated = match[1]
+        elif arg == "--maxWorkers":
+            stated = following
+        elif arg.startswith("--maxWorkers="):
+            stated = arg.partition("=")[2]
+        if stated is not None:
+            need = int(stated) if stated.isdecimal() else workers
+    return max(1, min(need, workers))
 
 
-def try_lock(fd):
+def open_lock(path):
+    """Python marks this non-inheritable, so the child never gets a copy of the
+    descriptor and can't hold the lock past our exit."""
+    return os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
+
+
+def try_lock(fd, how=fcntl.LOCK_EX):
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, how | fcntl.LOCK_NB)
         return True
     except OSError as exc:
         if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
@@ -156,31 +197,102 @@ def try_lock(fd):
         raise
 
 
-def acquire(fds, timeout, on_wait=None):
-    """Poll the slots until one is free. Returns seconds waited, or None on timeout.
+@contextlib.contextmanager
+def queue_mutex(directory):
+    """Held only for the moment it takes to read or change the queue."""
+    fd = open_lock(directory / "queue.lock")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def join_queue(directory):
+    """Take the next place in the queue: a numbered file, locked while we live."""
+    queue = directory / "queue"
+    queue.mkdir(parents=True, exist_ok=True)
+    with queue_mutex(directory):
+        last = max((int(ticket.name) for ticket in queue.iterdir()), default=0)
+        path = queue / f"{last + 1:09d}"
+        fd = open_lock(path)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    return path, fd
+
+
+def leave_queue(ticket):
+    path, fd = ticket
+    path.unlink(missing_ok=True)
+    os.close(fd)
+
+
+def is_next(ticket):
+    """Whether nobody ahead is still waiting. Call with the mutex held."""
+    path, _fd = ticket
+    for ahead in sorted(path.parent.iterdir()):
+        if ahead.name >= path.name:
+            return True
+        fd = open_lock(ahead)
+        try:
+            if not try_lock(fd):
+                return False
+            ahead.unlink()  # its owner was killed
+        finally:
+            os.close(fd)
+    return True
+
+
+def take_workers(directory, workers, need):
+    """Lock `need` of the machine's workers, or none of them."""
+    held = []
+    older_copies = open_lock(directory / "slot-0.lock")
+    if try_lock(older_copies, fcntl.LOCK_SH):
+        held.append(older_copies)
+        for i in range(workers):
+            fd = open_lock(directory / f"worker-{i}.lock")
+            if not try_lock(fd):
+                os.close(fd)
+                continue
+            held.append(fd)
+            if len(held) == need + 1:
+                return held
+    else:
+        os.close(older_copies)
+    for fd in held:
+        os.close(fd)
+    return None
+
+
+def acquire(directory, workers, need, timeout, on_wait=None):
+    """Wait for our turn and for enough workers. Returns the locks, which last
+    as long as this process keeps them open, or None on timeout.
 
     Polling rather than a blocking flock(2) is what buys the timeout: Python
     exposes no blocking flock with a deadline that is safe against signals.
 
-    `on_wait` fires once, the first time every slot is busy. Announcing the
-    wait up front rather than only in hindsight is the difference between a
-    caller seeing a queued run and a caller seeing a command that has printed
-    nothing for ten minutes.
+    `on_wait` fires once, when the first try fails. Announcing the wait up
+    front rather than only in hindsight is the difference between a caller
+    seeing a queued run and a caller seeing a command that has printed nothing
+    for ten minutes.
     """
     deadline = time.monotonic() + timeout
-    started = time.monotonic()
+    ticket = join_queue(directory)
     announced = False
-    while True:
-        for fd in fds:
-            if try_lock(fd):
-                return time.monotonic() - started
-        if time.monotonic() >= deadline:
-            return None
-        if not announced:
-            announced = True
-            if on_wait is not None:
-                on_wait()
-        time.sleep(POLL_INTERVAL)
+    try:
+        while True:
+            with queue_mutex(directory):
+                held = take_workers(directory, workers, need) if is_next(ticket) else None
+            if held is not None:
+                return held
+            if time.monotonic() >= deadline:
+                return None
+            if not announced:
+                announced = True
+                if on_wait is not None:
+                    on_wait()
+            time.sleep(POLL_INTERVAL)
+    finally:
+        leave_queue(ticket)
 
 
 def spawn(command):
@@ -325,35 +437,36 @@ def main(argv):
     if os.environ.get("QTEST_DISABLE", "").lower() in ("1", "true", "yes"):
         raise SystemExit(run_and_report(command))
 
-    slots = env_int("QTEST_SLOTS", DEFAULT_SLOTS, minimum=1)
+    directory = lock_dir()
+    if os.environ.get("QTEST_HELD") == str(directory):
+        raise SystemExit(run_and_report(command))
+
+    workers = env_int("QTEST_WORKERS", os.cpu_count() or 1, minimum=1)
+    need = env_int("QTEST_NEED", workers_needed(command, workers), minimum=1)
+    need = min(need, workers)
     timeout = env_float("QTEST_TIMEOUT", DEFAULT_TIMEOUT, minimum=0.0)
 
-    fds = open_slots(lock_dir(), slots)
-
     def announce_wait():
-        print(
-            f"qtest: all {slots} slot(s) busy, queueing (up to {timeout:g}s)",
-            file=sys.stderr,
-            flush=True,
+        write_stderr(
+            f"qtest: no room yet for {need} of {workers} workers, queueing (up to {timeout:g}s)\n"
         )
 
-    waited = acquire(fds, timeout, on_wait=announce_wait)
-    if waited is None:
+    started = time.monotonic()
+    held = acquire(directory, workers, need, timeout, on_wait=announce_wait)
+    waited = time.monotonic() - started
+    if held is None:
         fail(
-            f"timed out after {timeout:g}s waiting for one of {slots} slot(s); "
-            f"command not run. Another test suite is still going -- retry, or set "
+            f"timed out after {timeout:g}s waiting for {need} of {workers} workers; "
+            f"command not run. Other test runs are still going -- retry, or set "
             f"QTEST_DISABLE=1 to bypass the queue.",
             code=EXIT_NO_SLOT,
             label="NO-SLOT",
             detail="command not run",
         )
     if waited >= POLL_INTERVAL:
-        print(
-            f"qtest: got a slot after waiting {waited:.0f}s",
-            file=sys.stderr,
-            flush=True,
-        )
+        write_stderr(f"qtest: started after waiting {waited:.0f}s\n")
 
+    os.environ["QTEST_HELD"] = str(directory)
     raise SystemExit(run_and_report(command))
 
 

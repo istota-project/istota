@@ -36,6 +36,7 @@ import pytest
 import yaml
 
 from tests.support import rotation as rotation_records
+from tests.support.host_stubs import write_stub
 
 REPO = Path(__file__).resolve().parent.parent
 # A negative control hands a broken copy in here (scripts/test-stack-negative-control.sh).
@@ -532,8 +533,7 @@ def mac(tmp_path) -> Mac:
     stubs = tmp_path / "stubs"
     stubs.mkdir()
     stub = stubs / "stub"
-    stub.write_text(STUB.replace("{python}", sys.executable))
-    stub.chmod(0o755)
+    write_stub(stub, STUB.replace("{python}", sys.executable))
     for name in ("limactl", "security", "lsof", "netstat", "open", "uname", "git", "curl", "sysctl", "df", "du", "zstd"):
         (stubs / name).symlink_to(stub)
     state = tmp_path / "state.json"
@@ -614,7 +614,7 @@ class TestPublicAddress:
         real = tmp_path / "real" / "limactl"
         real.parent.mkdir()
         stub.rename(real)
-        stub.write_text(
+        write_stub(stub,
             "#!/bin/bash\n"
             'case " $* " in *" public-address "*)\n'
             f'  if [ -t 0 ]; then echo terminal; read -r line; else line="$(cat)"; fi\n'
@@ -622,7 +622,6 @@ class TestPublicAddress:
             "esac\n"
             f'exec "{real}" "$@" </dev/null\n'
         )
-        stub.chmod(0o755)
         mac.set(instance={"name": "istota", "status": "Running"})
         return kept
 
@@ -2458,7 +2457,9 @@ def _run_in_terminal(mac: Mac, *args: str, timeout: float = 60, typed: str = "",
     finally:
         if proc.poll() is None:
             proc.kill()
-    reader.join(5)
+    reader.join(10)
+    # Closing the terminal now would wait for whatever still has it open.
+    assert not reader.is_alive(), "a process the script left behind still holds the terminal"
     os.close(master)
     return rc, b"".join(chunks).decode(errors="replace")
 

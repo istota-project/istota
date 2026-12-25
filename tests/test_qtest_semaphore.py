@@ -8,11 +8,14 @@ stops that.
 Its failure modes are the reason these tests are careful: a lock that never
 releases wedges every worktree on the machine, and a lock that never holds
 looks exactly like a working one until the day it matters. So mutual
-exclusion and release-on-crash both get a positive control, and the
-multi-slot case gets one too -- otherwise a qtest that simply ran everything
+exclusion and release-on-crash both get a positive control, and so do small
+runs that share the machine -- otherwise a qtest that simply ran everything
 serially for the wrong reason would pass.
 """
 
+import fcntl
+import importlib.machinery
+import importlib.util
 import os
 import signal
 import subprocess
@@ -78,10 +81,10 @@ def hold_slot(lock_dir, tmp_path):
     """
     started = []
 
-    def start(name="holder"):
+    def start(name="holder", env=None):
         marker = tmp_path / f"{name}.held"
         proc = popen_qtest(
-            "sh", "-c", f'touch "{marker}"; sleep 30', lock_dir=lock_dir
+            "sh", "-c", f'touch "{marker}"; sleep 30', lock_dir=lock_dir, env=env
         )
         started.append(proc)
         deadline = time.monotonic() + 30
@@ -261,37 +264,144 @@ class TestMutualExclusion:
         assert waiter.returncode == 0
         assert "waiting" in err.lower()
 
-    def test_two_slots_let_two_runs_overlap(self, lock_dir, tmp_path):
-        """Without this, a qtest that serialized everything would still pass."""
-        rendezvous = tmp_path / "rv"
-        rendezvous.mkdir()
-        # Each child announces itself, then waits up to 10s to see its peer.
-        # Both can only succeed if both hold a slot at the same time.
+    def _rendezvous(self, lock_dir, tmp_path, need, workers="4"):
+        """Two runs that each wait up to 10s to see the other. Both can only
+        succeed if both hold their workers at the same time."""
+        meeting = tmp_path / "rv"
+        meeting.mkdir()
         script = textwrap.dedent(
             f"""
-            touch "{rendezvous}/$1"
+            touch "{meeting}/$1"
             i=0
             while [ $i -lt 100 ]; do
-                if [ "$(ls "{rendezvous}" | wc -l)" -ge 2 ]; then exit 0; fi
+                if [ "$(ls "{meeting}" | wc -l)" -ge 2 ]; then exit 0; fi
                 sleep 0.1
                 i=$((i + 1))
             done
             exit 1
             """
         )
+        env = {"QTEST_WORKERS": workers, "QTEST_NEED": need}
         procs = [
-            popen_qtest(
-                "sh",
-                "-c",
-                script,
-                "sh",
-                name,
-                lock_dir=lock_dir,
-                env={"QTEST_SLOTS": "2"},
-            )
+            popen_qtest("sh", "-c", script, "sh", name, lock_dir=lock_dir, env=env)
             for name in ("a", "b")
         ]
-        assert [p.wait(timeout=60) for p in procs] == [0, 0]
+        return sorted(p.wait(timeout=60) for p in procs)
+
+    def test_two_small_runs_share_the_machine(self, lock_dir, tmp_path):
+        """Without this, a qtest that serialized everything would still pass."""
+        assert self._rendezvous(lock_dir, tmp_path, need="2") == [0, 0]
+
+    def test_two_runs_that_do_not_fit_together_take_turns(self, lock_dir, tmp_path):
+        """The first times out waiting for a peer that is still queued."""
+        assert self._rendezvous(lock_dir, tmp_path, need="3") == [0, 1]
+
+
+def load_qtest():
+    loader = importlib.machinery.SourceFileLoader("qtest", str(QTEST))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("qtest", loader))
+    loader.exec_module(module)
+    return module
+
+
+class TestHowManyWorkersARunNeeds:
+    @pytest.mark.parametrize(
+        "command, need",
+        [
+            (["uv", "run", "pytest"], 12),
+            (["uv", "run", "pytest", "-n", "auto", "tests/test_a.py"], 12),
+            (["uv", "run", "pytest", "-n", "3", "tests/test_a.py"], 3),
+            (["uv", "run", "pytest", "-n3"], 3),
+            (["uv", "run", "pytest", "--numprocesses=3"], 3),
+            (["uv", "run", "pytest", "-n", "auto", "-n", "2"], 2),
+            (["uv", "run", "pytest", "-n0"], 1),
+            (["uv", "run", "pytest", "-n", "64"], 12),
+            ([".venv/bin/pytest", "-n", "4"], 4),
+            (["npm", "--prefix", "web", "run", "test", "--", "--run", "--maxWorkers=3"], 3),
+            (["npm", "--prefix", "web", "run", "test"], 12),
+            # Not pytest's -n, and a script says nothing about what it runs.
+            (["head", "-n", "3"], 12),
+            (["bash", "close.sh"], 12),
+        ],
+    )
+    def test_read_from_the_command(self, command, need):
+        assert load_qtest().workers_needed(command, 12) == need
+
+
+class TestTheQueueIsInOrder:
+    def test_runs_start_in_the_order_they_queued(self, lock_dir, hold_slot, tmp_path):
+        log = tmp_path / "order.log"
+        holder = hold_slot()
+        waiters = []
+        for name in "abcde":
+            waiter = popen_qtest("sh", "-c", f'echo {name} >> "{log}"', lock_dir=lock_dir)
+            assert "queueing" in waiter.stderr.readline()
+            waiters.append(waiter)
+        holder.kill()
+        for waiter in waiters:
+            waiter.communicate(timeout=60)
+        assert log.read_text().split() == list("abcde")
+
+    def test_a_small_run_does_not_pass_a_big_one_that_came_first(
+        self, lock_dir, hold_slot, tmp_path
+    ):
+        """Otherwise a stream of small runs keeps a whole suite waiting."""
+        log = tmp_path / "order.log"
+        two_of_four = {"QTEST_WORKERS": "4", "QTEST_NEED": "2"}
+        holder = hold_slot(env=two_of_four)
+        big = popen_qtest(
+            "sh", "-c", f'echo big >> "{log}"', lock_dir=lock_dir, env={"QTEST_WORKERS": "4"}
+        )
+        assert "queueing" in big.stderr.readline()
+        small = popen_qtest(
+            "sh", "-c", f'echo small >> "{log}"', lock_dir=lock_dir, env=two_of_four
+        )
+        assert "queueing" in small.stderr.readline()
+        holder.kill()
+        big.communicate(timeout=60)
+        small.communicate(timeout=60)
+        assert log.read_text().split() == ["big", "small"]
+
+    def test_a_waiter_that_was_killed_does_not_hold_up_the_rest(self, lock_dir, hold_slot):
+        holder = hold_slot()
+        dead = popen_qtest("true", lock_dir=lock_dir)
+        assert "queueing" in dead.stderr.readline()
+        dead.kill()
+        dead.wait(timeout=10)
+        holder.kill()
+        holder.wait(timeout=10)
+        result = run_qtest("true", lock_dir=lock_dir, env={"QTEST_TIMEOUT": "10"})
+        assert result.returncode == 0
+
+    def test_nothing_is_left_in_the_queue(self, lock_dir, hold_slot):
+        hold_slot()
+        assert run_qtest("true", lock_dir=lock_dir, env={"QTEST_TIMEOUT": "0.1"}).returncode == 75
+        assert list((lock_dir / "queue").iterdir()) == []
+
+
+class TestAnOlderQtestOnTheSameMachine:
+    """Other repositories carry a copy that takes `slot-0.lock` exclusively."""
+
+    def test_its_run_keeps_this_one_waiting(self, lock_dir):
+        with open(lock_dir / "slot-0.lock", "w") as theirs:
+            fcntl.flock(theirs, fcntl.LOCK_EX)
+            result = run_qtest("true", lock_dir=lock_dir, env={"QTEST_TIMEOUT": "0.1"})
+        assert result.returncode == EXIT_NO_SLOT
+
+    def test_this_run_keeps_it_waiting(self, lock_dir, hold_slot):
+        hold_slot(env={"QTEST_WORKERS": "4", "QTEST_NEED": "1"})
+        with open(lock_dir / "slot-0.lock", "w") as theirs, pytest.raises(BlockingIOError):
+            fcntl.flock(theirs, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+class TestNesting:
+    def test_a_qtest_inside_a_qtest_runs(self, lock_dir):
+        """The inner one would otherwise wait for its own parent."""
+        result = run_qtest(
+            sys.executable, str(QTEST), "echo", "inner",
+            lock_dir=lock_dir, env={"QTEST_TIMEOUT": "2"},
+        )
+        assert (result.returncode, result.stdout) == (0, "inner\n")
 
 
 class TestSlotExhaustion:
@@ -325,11 +435,12 @@ class TestSlotExhaustion:
         assert result.returncode == EXIT_NO_SLOT
         assert not marker.exists()
 
-    def test_rejects_a_nonsense_slot_count(self, lock_dir):
-        result = run_qtest("true", lock_dir=lock_dir, env={"QTEST_SLOTS": "0"})
+    @pytest.mark.parametrize("name", ["QTEST_WORKERS", "QTEST_NEED"])
+    def test_rejects_a_nonsense_worker_count(self, lock_dir, name):
+        result = run_qtest("true", lock_dir=lock_dir, env={name: "0"})
         assert result.returncode == EXIT_USAGE
         # Name the offending setting, so an unrelated exit-2 can't pass this.
-        assert "QTEST_SLOTS" in result.stderr
+        assert name in result.stderr
 
 
 class TestLockRelease:
