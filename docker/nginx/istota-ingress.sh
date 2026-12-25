@@ -15,8 +15,12 @@
 #            certificate nginx cannot load a 443 block, so it serves port 80
 #            alone until certbot's deploy hook restarts it.
 #
-# Everything an operator writes (DOMAIN, UPSTREAM_PROXY) is checked for the
-# characters it may contain before it is substituted into the configuration.
+# ISTOTA_PUBLIC_HOSTNAME ([site] public_hostname, from istota-stack) adds
+# listen-public.conf to `local`, and is refused beside the other two.
+#
+# Everything an operator writes (DOMAIN, UPSTREAM_PROXY, the public name) is
+# checked for the characters it may contain before it is substituted into the
+# configuration.
 # tests/image/test_nginx_ingress.py renders every mode with this script and
 # runs `nginx -t` on the result.
 set -eu
@@ -41,6 +45,7 @@ NGINX_CLIENT_MAX_BODY_SIZE="${NGINX_CLIENT_MAX_BODY_SIZE:-512M}"
 # server_name takes no port; DOMAIN may carry one in local mode.
 DOMAIN="${DOMAIN:-localhost}"
 DOMAIN="${DOMAIN%%:*}"
+ISTOTA_PUBLIC_HOSTNAME="${ISTOTA_PUBLIC_HOSTNAME:-}"
 TLS_CERT_DIR=""
 PROXIED_LISTEN=""
 UPSTREAM_ALLOW=""
@@ -51,6 +56,12 @@ refuse() { echo "[istota-ingress] REFUSE: $*" >&2; exit 1; }
 case "$DOMAIN" in
     *[!A-Za-z0-9.-]*|"") refuse "DOMAIN '${DOMAIN}' is not a hostname." ;;
 esac
+case "$ISTOTA_PUBLIC_HOSTNAME" in
+    *[!A-Za-z0-9.-]*) refuse "ISTOTA_PUBLIC_HOSTNAME '${ISTOTA_PUBLIC_HOSTNAME}' is not a hostname." ;;
+esac
+if [ -n "$ISTOTA_PUBLIC_HOSTNAME" ] && [ "$INGRESS" != local ]; then
+    refuse "[site] public_hostname is for INGRESS=local; INGRESS=${INGRESS} is served at its own name already."
+fi
 case "$WEB_PORT" in
     *[!0-9]*|"") refuse "WEB_PORT must be a number." ;;
 esac
@@ -60,7 +71,7 @@ esac
 
 render() {
     # An explicit list, so nginx's own variables pass through untouched.
-    envsubst '${DOMAIN} ${WEB_PORT} ${NGINX_CLIENT_MAX_BODY_SIZE} ${TLS_CERT_DIR} ${PROXIED_LISTEN} ${UPSTREAM_ALLOW}' < "$SRC/$1"
+    envsubst '${DOMAIN} ${WEB_PORT} ${NGINX_CLIENT_MAX_BODY_SIZE} ${TLS_CERT_DIR} ${PROXIED_LISTEN} ${UPSTREAM_ALLOW} ${ISTOTA_PUBLIC_HOSTNAME}' < "$SRC/$1"
 }
 
 have_cert() {
@@ -73,7 +84,7 @@ case "$TLS_CERT_SOURCE" in
     "") ;;
     *) refuse "TLS_CERT_SOURCE '${TLS_CERT_SOURCE}' is not acme, files or self-signed." ;;
 esac
-export DOMAIN WEB_PORT NGINX_CLIENT_MAX_BODY_SIZE TLS_CERT_DIR
+export DOMAIN ISTOTA_PUBLIC_HOSTNAME WEB_PORT NGINX_CLIENT_MAX_BODY_SIZE TLS_CERT_DIR
 
 mkdir -p "$OUT"
 # http level: the websocket upgrade map, and the scheme an upstream proxy
@@ -95,6 +106,7 @@ case "$INGRESS" in
     local)
         [ -z "$TLS_CERT_SOURCE" ] || refuse "INGRESS=local terminates no TLS; leave TLS_CERT_SOURCE empty."
         render listen-local.conf >> "$CONF"
+        if [ -n "$ISTOTA_PUBLIC_HOSTNAME" ]; then render listen-public.conf >> "$CONF"; fi
         ;;
     proxied)
         [ -n "${UPSTREAM_PROXY:-}" ] || refuse "INGRESS=proxied needs UPSTREAM_PROXY, the reverse proxy's address(es); without it any client could forge X-Forwarded-For."
@@ -138,4 +150,4 @@ cp "$ROOT_LOCATIONS" "$OUT/root.conf"
 if [ "$ROOT_LOCATIONS" = "$SRC/root-locations-site.conf" ] && [ ! -f /srv/site/index.html ]; then
     log "SITE_DIR is set and has no index.html; / answers 404."
 fi
-log "INGRESS=${INGRESS} rendered for ${DOMAIN}."
+log "INGRESS=${INGRESS} rendered for ${DOMAIN}${ISTOTA_PUBLIC_HOSTNAME:+ and ${ISTOTA_PUBLIC_HOSTNAME}}."

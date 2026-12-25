@@ -2,17 +2,15 @@
 #
 # Rendered by istota-ingress.sh to /etc/nginx/istota/server.conf and included
 # by the mode's server block (listen-local.conf, listen-proxied.conf,
-# listen-direct.conf), which sets `$forwarded_proto` before the include. The
-# location blocks exist only here.
+# listen-direct.conf) and by listen-public.conf's, each of which names itself and
+# sets `$forwarded_proto` before the include. The location blocks exist only here.
 #
 # Substituted at container start, and only these names are (the script passes
 # envsubst an explicit list, so nginx's own `$host`, `$remote_addr` and the rest
 # pass through):
-#   ${DOMAIN}                       server_name
 #   ${WEB_PORT}                     the web service's port
 #   ${NGINX_CLIENT_MAX_BODY_SIZE}   the upload cap
 
-server_name ${DOMAIN};
 client_max_body_size ${NGINX_CLIENT_MAX_BODY_SIZE};
 charset utf-8;
 
