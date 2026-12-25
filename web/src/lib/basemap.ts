@@ -22,7 +22,11 @@
 //             afterwards. That is the price of vector tiles and it is paid in
 //             `applyBasemapTheme`, not here.
 
-import type { StyleSpecification, RasterSourceSpecification } from 'maplibre-gl';
+import type {
+  RasterSourceSpecification,
+  RequestTransformFunction,
+  StyleSpecification,
+} from 'maplibre-gl';
 
 export type MapTheme = 'light' | 'dark';
 
@@ -74,6 +78,18 @@ export type RasterBasemapStyle = Omit<StyleSpecification, 'sources'> & {
 export function isRaster(spec: BasemapSpec): boolean {
   return spec.kind === 'raster';
 }
+
+/**
+ * Every request a map makes names this app's origin and no path.
+ *
+ * The pages are served with `Referrer-Policy: same-origin`, and a map host may
+ * answer by it: OpenStreetMap's tile server refuses a request that names none,
+ * and a provider can limit a key to a site.
+ */
+export const mapRequest: RequestTransformFunction = (url) => ({
+  url,
+  referrerPolicy: 'strict-origin-when-cross-origin',
+});
 
 /** The style URL for one theme, falling back to the other rather than to nothing. */
 export function styleUrlFor(spec: BasemapSpec, theme: MapTheme): string {

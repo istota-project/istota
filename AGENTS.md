@@ -211,6 +211,7 @@ src/istota/
 │   ├── setup_app.py      # The first-run setup server (`istota setup --web`): runs with no config, one-use setup code, in-memory draft → install.md
 │   ├── setup_checks.py   # Its connection checks (model, Nextcloud, email, calendar, address) against the config setup would write, plain messages only → install.md
 │   ├── request_guards.py # The origin check and the bounded body reader, shared by `app.py` and `setup_app.py`; the middleware that renews the session cookie
+│   ├── response_headers.py  # The middleware both apps put on every answer: the frame and referrer policy, `nosniff`, `no-store` for the API, no session cookie on an asset → web-ui.md
 │   ├── shutdown.py       # Whether the web process is stopping, where the three SSE generators can see it → leaf-modules.md
 │   ├── router_stubs.py   # The auth/CSRF stubs and the user-context factory every module router shares → leaf-modules.md
 │   ├── map_basemap.py    # Where the map's background tiles come from → leaf-modules.md

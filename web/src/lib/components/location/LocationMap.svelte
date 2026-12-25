@@ -28,6 +28,7 @@
     DEFAULT_BASEMAP,
     buildRasterStyle,
     isRaster,
+    mapRequest,
     styleUrlFor,
     type BasemapSpec,
   } from '$lib/basemap';
@@ -451,6 +452,7 @@
       center: center as [number, number],
       zoom,
       attributionControl: false,
+      transformRequest: mapRequest,
     });
 
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');

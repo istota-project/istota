@@ -1,5 +1,6 @@
 import adapter from '@sveltejs/adapter-static';
 import { relative, sep } from 'node:path';
+import { directives } from './csp.js';
 
 /** @type {import('@sveltejs/kit').Config} */
 const config = {
@@ -21,6 +22,7 @@ const config = {
     paths: {
       base: '/istota',
     },
+    csp: { mode: 'hash', directives },
     serviceWorker: {
       // Kit registers `src/service-worker.ts` for every visitor by default,
       // which is the one thing this must not do (ISSUE-202). The worker is for
