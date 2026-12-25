@@ -124,6 +124,12 @@ Three smaller things there, each of which is a defect if reversed. The hash is q
 
 **`GET /api/map/basemap`** hands the frontend the resolved tile spec for the calling user — style URLs and attribution, a CARTO key only already embedded in the URL, never as a field (ISSUE-334). It is a thin read over `webui/map_basemap.py`, which is deliberately the **only** place the URL shapes exist: doctor's `web.basemap` check reads the same resolver, and a second copy there would let the check pass while the map rendered CARTO's "API KEY REQUIRED" watermark. A user's own stored `location`/`carto` key selects CARTO for them, overriding the operator's `[web.map] provider`. See `.claude/rules/config.md` under `WebMapConfig` for why the check opens no socket.
 
+## Request bodies
+
+`_ApiBodyAuthGuard` (`webui/app.py`) sits in front of every `/istota/api/` route. It refuses a body with no live session (401), then reads the body up to `API_BODY_LIMIT` (1 MiB), declared length or not, and replays it to the route, or answers 413. That 413 carries no `max_bytes`, which a client shows as the route's own cap. So an ordinary JSON route calls `await request.json()` with no cap of its own.
+
+`LARGE_BODY_ROUTES` names the routes that get the unread stream: the uploads, and the JSON that carries a file's or a document's text (the config restore, the briefing preview, quick notes, the text editor, the config files and the group notebook). The exception is by route, never by content type, since a JSON route parses its body whatever type the request declares. A route on the list reads through `request_guards.read_bounded_body` or `read_bounded_upload` with a cap of its own; `tests/test_web_body_limits.py` fails on an upload route missing from the list. Add a route there only when a real body can pass 1 MiB. A public route outside `/istota/api/` has no guard and bounds its own read.
+
 ## Search routes
 
 `GET /istota/api/search?q=&sources=&limit=&offset=` authenticates through `_require_api_auth`, takes the user from the session and delegates to `search.core.run_search`. Module gates run per request. Unknown or unavailable sources return no group; money is listed under `on_demand` until explicitly selected. Full source scope and deadline rules are in `.claude/rules/search.md`.
