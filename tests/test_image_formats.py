@@ -96,10 +96,12 @@ class TestTheList:
             assert opened.size == (32, 24)
 
     def test_every_accepted_extension_has_a_format(self):
+        # First, because it registers the HEIF extensions the lookup reads.
+        openable = set(image_formats.openable_formats())
         formats = {
             Image.registered_extensions()[f".{ext}"] for ext in image_attachments.IMAGE_EXTENSIONS
         }
-        assert formats == set(image_formats.openable_formats())
+        assert formats == openable
 
     def test_the_avatar_formats_are_in_it(self):
         assert avatars.ACCEPTED_FORMATS <= set(image_formats.openable_formats())
