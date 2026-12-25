@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Admins can confirm a configuration change, a backup, a browser console or a changed login address with their password again, and a mailed code stays the alternative. 0.59.0 took only the code where mail is set up. Exporting stored credentials still takes the code.
+
 ### Fixed
 
 - The progress list shows a private step as "🔒 Private request". It was called a relay request, without an icon, even when it was a wallet, location or room message step.

@@ -272,7 +272,7 @@ Sign-in with an email address, for an install whose `[web] auth` has it. `invite
 
 `sign-in-code` is for a user whose mail does not arrive. The code works only in the browser that asked for it. Anyone can ask in a user's name, so compare the time it prints with the user before you read the code out.
 
-`step-up-code` is the same for an admin whom the web app asks for a mailed code: for a configuration change, a backup with credentials, a browser console, or a user's login address. It prints which action waits and since when. The code works only in the session that asked. It prints none for exports and other actions on a user's credentials.
+`step-up-code` is the same for an admin who asked the web app for a mailed code to confirm an admin action, such as a configuration change or a backup with credentials. It prints which action waits and since when. The code works only in the session that asked. It prints none for exports and other actions on a user's credentials.
 
 A password from a short list of common ones is refused, here as in the web app.
 

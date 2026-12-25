@@ -6674,16 +6674,6 @@ function adminBrowsersHandler({ url, method, body }: MockReq): unknown | undefin
 function configEditorHandler({ url, method, body }: MockReq): unknown | undefined {
   if (url === '/istota/api/settings/step-up' && method === 'POST') {
     const { action, method: asked } = (body ?? {}) as { action?: string; method?: string };
-    if (/^admin_(config_|browser_|identity_)/.test(action ?? '')) {
-      return {
-        method: 'email',
-        methods: ['email'],
-        request_id: 'mock-step-up',
-        email_hint: 's•••@example.com',
-        server_command: 'istota auth step-up-code alice',
-        expires_at: mockIso(Date.now() + 600_000),
-      };
-    }
     // The password first, a code when asked, as the server answers an
     // account that has both.
     return {
@@ -6691,6 +6681,9 @@ function configEditorHandler({ url, method, body }: MockReq): unknown | undefine
       methods: ['password', 'email'],
       request_id: 'mock-step-up',
       email_hint: 's•••@example.com',
+      ...(asked === 'email' && action?.startsWith('admin_')
+        ? { server_command: 'istota auth step-up-code alice' }
+        : {}),
       expires_at: mockIso(Date.now() + 600_000),
     };
   }

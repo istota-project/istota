@@ -44,7 +44,7 @@ The site has to run on another machine than Istota: the browser cannot reach ser
 When a site needs a person, for a code or a puzzle, sign in on the bot's own screen:
 
 1. As a web admin, open Admin > Browsers and choose View on the user's live browser. If there is none, have the user ask the bot to open the site first.
-2. Confirm with the code sent to you, or with your password where mail is not set up.
+2. Confirm with your password or a code sent to you.
 3. Sign in. The login is kept for that user only, and the bot's later tasks for that user have it.
 
 The console closes after an hour. Do not give console links to users.

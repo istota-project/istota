@@ -928,13 +928,6 @@ STEP_UP_ACTIONS = (
     "admin_config_change", "admin_briefing_delete", "admin_cron_delete", "admin_browser_console",
     "admin_config_backup", "admin_identity_change",
 )
-# What gives an admin the installation's credentials, its settings or another
-# user's signed-in browser. The account password alone does not confirm these
-# where the install can mail a code. A sign-in address is where the codes go,
-# so the password must not move it either.
-MAILED_CODE_ADMIN_ACTIONS = frozenset({
-    "admin_config_backup", "admin_config_change", "admin_browser_console", "admin_identity_change",
-})
 
 # A code mailed to say a WhatsApp number is still its user's (#1384). Not a
 # web action: whoever holds the number can ask for one and guess at it, so it

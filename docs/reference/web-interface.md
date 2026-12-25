@@ -211,7 +211,7 @@ Changing your password and "Sign out everywhere" end every session, also the one
 | Configuration | The [config editor](config-editor.md), with backup and restore |
 | Connections | Whether WhatsApp, Google and other services are set up. Google's card has the callback address and the allowed access. It does not test the credentials |
 | Languages | [Translations](languages.md) |
-| Browsers | Running browsers of users. View shows and controls one, after the admin gives a mailed code, or their password where mail is not set up. "View only" takes no input. It closes after an hour, or when the admin's rights change. [A proxy of your own](../how-to/operate/set-up-ingress-and-tls.md#behind-a-reverse-proxy) has to pass WebSockets |
+| Browsers | Running browsers of users. View shows and controls one, after the admin gives their password or a mailed code. "View only" takes no input. It closes after an hour, or when the admin's rights change. [A proxy of your own](../how-to/operate/set-up-ingress-and-tls.md#behind-a-reverse-proxy) has to pass WebSockets |
 | Logs | The service's log and those of tasks, which hold parts of requests and answers |
 
 "Last active" in the list of users counts only what they did themselves, not their jobs and briefings. A cost is shown only where money was charged.
@@ -223,7 +223,7 @@ Admin > Users > Edit settings. [How to manage users](../how-to/operate/manage-us
 | Part | Contents |
 |---|---|
 | Identity | Display name, timezone. Whether they are an admin, to read only |
-| Login | The login address. It has a Save of its own, which asks for a code mailed to the admin's own address, or their password where mail is not set up. "Also add to email addresses" lists it for mail to the bot as well |
+| Login | The login address. It has a Save of its own, which asks for the admin's own password or a mailed code. "Also add to email addresses" lists it for mail to the bot as well |
 | Email | Addresses, trusted and quiet senders, and whether outgoing mail waits for approval. "Deployment default" follows [`outbound_approval_default`](configuration/messaging.md#email). A level below `outbound_approval_floor` is refused |
 | Phone | SMS and WhatsApp numbers, as `+` with country code, shown where that service is on. "Reset identity" forgets the phone and keeps the number, for a user who moved it to a new phone |
 | Access and limits | Modules and skills to turn off, how many tasks run at once (empty for the server's value), and the first briefings |

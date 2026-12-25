@@ -17,7 +17,7 @@ Before you change how people sign in, make sure that you can get a shell on the 
 3. Read the review. It shows what changes in `config.toml`, and the credentials by name. Fix what it lists as a problem: Apply stays closed until then. A problem can be in a setting that you did not touch.
 4. Look at the number of running tasks. Every applied change restarts Istota, which interrupts them.
 5. Choose Apply. If you changed a setting that could lock people out or weaken a limit, the page asks you to type `apply`. [The risky settings](../../reference/config-editor.md#settings-that-need-a-typed-confirmation) are listed.
-6. Confirm with the code sent to you, or with your password where mail is not set up. If no mail arrives, `sudo istota auth step-up-code <you>` on the server prints the code.
+6. Confirm with your password or a code sent to you. If you asked for a code and no mail arrives, `sudo istota auth step-up-code <you>` on the server prints the code.
 
 Keep the page open. It follows the change through the restart, and reports "Applied. Istota restarted with the new configuration."
 

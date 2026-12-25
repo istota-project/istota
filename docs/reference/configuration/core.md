@@ -87,7 +87,7 @@ Istota uses `127.0.0.1` because `localhost` can also mean the IPv6 address `::1`
 | `oauth2_redirect_uri` | `""` | Redirect URI. Empty uses `public_hostname` when the browser is at it, else `[site] hostname`. One on either of those two gives way to the other when the browser is there. On a [local install](#a-local-install) it can name `127.0.0.1` in place of `localhost` |
 | `auth_enrol_ttl_hours` | `168` | Lifetime of an enrolment link |
 | `auth_reset_ttl_hours` | `1` | Lifetime of a password reset link |
-| `auth_step_up_ttl_minutes` | `10` | Lifetime of a confirmation for a sensitive action: an emailed code, or the account password where mail is not set up. Deleting a user's job or briefing takes either |
+| `auth_step_up_ttl_minutes` | `10` | Lifetime of a confirmation for a sensitive action: an emailed code, or the account password for admin actions and wherever mail is not set up |
 | `auth_session_max_days` | `30` | Days from a sign-in to the next one, however often the session is used. Seven days without use end a session sooner; those are fixed |
 | `auth_sign_in_code_ttl_minutes` | `10` | Lifetime of an emailed sign-in code. A code works only in the browser that asked for it |
 | `auth_min_password_length` | `12` | Shortest password. A value under 8 counts as 8. With a value above 128 no password can be set. A password from a short list of common ones is refused at any length |

@@ -31,7 +31,7 @@ Finished requests are kept for 180 days, with a diff that shows no credential, a
 
 ## Confirmation
 
-A change, and a backup with credentials, need a code sent to the admin's sign-in address. Without mail on the install, they need the account password. Where mail is set up and does not arrive, [`istota auth step-up-code`](cli/istota.md#web-login-identities) prints the code on the server. An admin with no email sign-in can do neither.
+A change, and a backup with credentials, need the account password of the admin or a code sent to their sign-in address. Without mail on the install, only the password works. Where mail is set up and does not arrive, [`istota auth step-up-code`](cli/istota.md#web-login-identities) prints the code on the server. An admin with no email sign-in can do neither.
 
 ### Settings that need a typed confirmation
 

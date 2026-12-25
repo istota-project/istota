@@ -20401,9 +20401,9 @@ _ADMIN_STEP_UP_ACTIONS = frozenset({"admin_config_change", "admin_briefing_delet
 # second factor, since a phished password must not export or reveal it
 # (credentials-single-store's decision). Without mail every action takes the
 # password, the only proof left.
-# So do the admin actions in `MAILED_CODE_ADMIN_ACTIONS`. Where mail is set up
-# and does not deliver, `istota auth step-up-code` prints their code.
-_PASSWORD_STEP_UP_ACTIONS = _ADMIN_STEP_UP_ACTIONS - web_auth.MAILED_CODE_ADMIN_ACTIONS
+# The installation backup takes the password too, unlike a vault export: it is
+# the recovery file, and mail that is set up may not be delivering.
+_PASSWORD_STEP_UP_ACTIONS = _ADMIN_STEP_UP_ACTIONS
 
 
 def _step_up_session(request: Request) -> str:

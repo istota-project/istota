@@ -51,26 +51,27 @@ async def _put(client, user_id, **body):
 
 async def _proof(client, mail, action=ACTION):
     """A mailed code's proof; the mail it took is dropped from ``mail``."""
-    started = await client.post(STEP_UP, json={"action": action}, headers=ORIGIN)
-    assert started.status_code == 200 and started.json()["methods"] == ["email"]
+    started = await client.post(STEP_UP, json={"action": action, "method": "email"}, headers=ORIGIN)
+    assert started.status_code == 200
     code = re.search(r"\b[0-9]{6}\b", mail.pop()[2])[0]
     return {"request_id": started.json()["request_id"], "code": code}
 
 
-async def test_the_password_cannot_move_the_address_codes_go_to(admin, configured, mail):
-    refused = await admin.post(STEP_UP, json={"action": ACTION, "method": "password"}, headers=ORIGIN)
-    assert refused.status_code == 400
-    configured._config.email.enabled = False
+async def test_the_admins_password_confirms_it_where_mail_can_send(admin, configured, mail):
     proof = await page.step_up(admin, ACTION, PASSWORD)
-    configured._config.email.enabled = True
-    assert (await _put(admin, "alice", email="new@example.com", step_up=proof)).status_code == 403
+    assert mail == []
+    wrong = {**proof, "password": "not it"}
+    assert (await _put(admin, "alice", email="new@example.com", step_up=wrong)).status_code == 403
     assert _identity(configured, "alice").email == "alice@example.com"
+    assert (await _put(admin, "alice", email="new@example.com", step_up=proof)).status_code == 200
+    assert _identity(configured, "alice").email == "new@example.com"
+    assert [args[1] for args in mail] == ["alice@example.com"]
 
 
-def test_the_action_is_an_admin_one_a_mailed_code_confirms(configured):
+def test_the_action_is_an_admin_one_the_password_confirms(configured):
     assert ACTION in web_auth.STEP_UP_ACTIONS
     assert ACTION in configured._ADMIN_STEP_UP_ACTIONS
-    assert ACTION not in configured._PASSWORD_STEP_UP_ACTIONS
+    assert ACTION in configured._PASSWORD_STEP_UP_ACTIONS
     assert ACTION in configured._STEP_UP_LABELS
 
 
