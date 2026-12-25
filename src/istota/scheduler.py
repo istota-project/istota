@@ -12318,7 +12318,7 @@ def build_interval_gates(
     def _credential_maintenance(now: float) -> None:
         from istota.config_editor import requests as config_requests
         from istota.credentials import audit, store
-        from istota.webui.auth import prune_step_ups
+        from istota.webui.auth import prune_ended_sessions, prune_step_ups
         from istota.webui import secret_links
         from istota.webui.mobile_auth import prune_requests
 
@@ -12340,6 +12340,8 @@ def build_interval_gates(
             ("credential audit log", audit_log),
             ("configuration requests", change_requests),
             ("step-up codes", lambda: prune_step_ups(config.db_path)),
+            ("ended web sessions", lambda: prune_ended_sessions(
+                config.db_path, config.web.auth_session_max_days * 86400)),
             ("mobile sign-in requests", lambda: prune_requests(config.db_path)),
             ("secret links", lambda: secret_links.prune(config.db_path)),
         ):

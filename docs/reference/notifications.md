@@ -148,7 +148,7 @@ A device is registered while iOS allows notifications, and again each time the a
 
 - logging out in the app, for the sign-in that registered it
 - Remove, until the app is next opened there while signed in
-- a changed password, "Sign out everywhere" by an admin, or a disabled sign-in: nothing more is sent to devices that signed in before
+- a changed password, "Sign out everywhere" by you or an admin, or a disabled sign-in: nothing more is sent to devices that signed in before
 - deleting the app, once Apple reports it
 
 A session that runs out does not end it.

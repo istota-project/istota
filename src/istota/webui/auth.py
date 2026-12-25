@@ -31,6 +31,8 @@ LOCAL_LOGIN_TTL_SECONDS = 60
 # per-address daily cap is what bounds a guesser: 20 a day, about 2e-5.
 SIGN_IN_CODE_ATTEMPTS = 5
 SIGN_IN_CODE_DAILY_FAILURES = 20
+# How long a session cookie stays good with no request made; each answer renews it.
+SESSION_IDLE_SECONDS = 7 * 86400
 
 
 @dataclass(frozen=True)
@@ -207,11 +209,18 @@ def get_retired_epoch(db_path: Path, user_id: str) -> int:
 
 
 def validate_session_credential(db_path: Path, user_id: str, method: str, epoch: int, web_config,
-                                *, conn: sqlite3.Connection | None = None) -> Identity | None:
-    """Validate authority, optionally inside the caller's consumption transaction."""
+                                *, conn: sqlite3.Connection | None = None,
+                                session_id: str | None = None) -> Identity | None:
+    """Validate authority, optionally inside the caller's consumption transaction.
+
+    With ``session_id``, for a web session's own cookie, one that signed out is refused too.
+    """
     if conn is None:
         with get_db(db_path) as opened:
-            return validate_session_credential(db_path, user_id, method, epoch, web_config, conn=opened)
+            return validate_session_credential(db_path, user_id, method, epoch, web_config,
+                                               conn=opened, session_id=session_id)
+    if session_id is not None and session_ended(conn, session_id):
+        raise ValueError("Session was signed out")
     if method not in ("nextcloud", "email", "local_code") or not web_config.has_method(method):
         raise ValueError("Authentication method is unavailable")
     identity = _get_identity(conn, user_id)
@@ -410,7 +419,55 @@ def set_disabled(db_path: Path, user_id: str, disabled: bool, *, protected_admin
 
 
 def bump_epoch(db_path: Path, user_id: str) -> int:
-    return _change_credential(db_path, user_id)
+    """End every session of a user who has a login email or a profile."""
+    with get_db(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if _get_identity(conn, user_id) is None and not _has_profile(conn, user_id):
+            raise ValueError("No such user")
+        return _bump_epoch(conn, user_id)
+
+
+def sign_out_everywhere(db_path: Path, user_id: str) -> int:
+    """`bump_epoch` for the user's own live session, which proves who they are with no row to check."""
+    with get_db(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        return _bump_epoch(conn, user_id)
+
+
+def _bump_epoch(conn: sqlite3.Connection, user_id: str) -> int:
+    identity = _get_identity(conn, user_id)
+    if identity is None:
+        # A Nextcloud-only session carries the retired epoch.
+        _retire_epoch(conn, user_id, 0)
+        return _retired_epoch(conn, user_id)
+    conn.execute("UPDATE web_auth_identities SET credential_epoch = credential_epoch + 1, updated_at = ? "
+                 "WHERE user_id = ?", (_timestamp(), user_id))
+    return identity.credential_epoch + 1
+
+
+def end_session(db_path: Path, user_id: str, session_id: str) -> None:
+    """Record that one browser signed out, so no copy of its cookie is taken again."""
+    with get_db(db_path) as conn:
+        conn.execute("INSERT OR IGNORE INTO web_auth_ended_sessions (session_id, user_id, ended_at) VALUES (?, ?, ?)",
+                     (session_id, user_id, _timestamp()))
+
+
+def session_ended(conn: sqlite3.Connection, session_id: str) -> bool:
+    return conn.execute("SELECT 1 FROM web_auth_ended_sessions WHERE session_id = ?",
+                        (session_id,)).fetchone() is not None
+
+
+def prune_ended_sessions(db_path: Path, max_age_seconds: int) -> int:
+    """Forget a sign-out once no cookie of that session can still be good.
+
+    An answer renews the cookie until the session's maximum age, and the last
+    one stays good for the idle time after that.
+    """
+    if max_age_seconds <= 0:
+        raise ValueError("Retention must be positive")
+    with get_db(db_path) as conn:
+        return conn.execute("DELETE FROM web_auth_ended_sessions WHERE ended_at <= ?",
+                            (_timestamp(-(max_age_seconds + SESSION_IDLE_SECONDS)),)).rowcount
 
 
 class LastAdminError(ValueError):

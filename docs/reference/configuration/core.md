@@ -67,6 +67,7 @@ On the stack, `istota setup --hostname` writes it. In `direct` and `proxied` ing
 | `auth_enrol_ttl_hours` | `168` | Lifetime of an enrolment link |
 | `auth_reset_ttl_hours` | `1` | Lifetime of a password reset link |
 | `auth_step_up_ttl_minutes` | `10` | Lifetime of a confirmation for a sensitive action: an emailed code, or the account password for admin actions and wherever mail is not set up |
+| `auth_session_max_days` | `30` | Days from a sign-in to the next one, however often the session is used. Seven days without use end a session sooner; those are fixed |
 | `auth_sign_in_code_ttl_minutes` | `10` | Lifetime of an emailed sign-in code. A code works only in the browser that asked for it |
 | `auth_min_password_length` | `12` | Shortest password. A value under 8 counts as 8. With a value above 128 no password can be set |
 | `auth_throttle_window_seconds` | `900` | Window for the two limits below |
@@ -77,7 +78,7 @@ On the stack, `istota setup --hostname` writes it. In `direct` and `proxied` ing
 | `max_avatar_kb` | `4096` | Largest profile picture upload, in KB. `0` turns uploads off for users and admins (503); stored pictures are still served and `istota bot-icon set` still works |
 | `avatar_import_from_nextcloud` | `true` | Import the profile pictures users set in Nextcloud, every `[scheduler] avatar_import_interval`. A picture Nextcloud generated is not imported. No effect with local storage |
 
-The four lifetimes, `auth_throttle_max_email`, `auth_throttle_max_ip`, `auth_mail_link_max_email` and `auth_step_up_mail_max` must be at least 1. A `0` is refused with a warning and the default kept. It never means unlimited.
+The four lifetimes, `auth_session_max_days`, `auth_throttle_max_email`, `auth_throttle_max_ip`, `auth_mail_link_max_email` and `auth_step_up_mail_max` must be at least 1. A `0` is refused with a warning and the default kept. It never means unlimited.
 
 ### Sign-in methods
 

@@ -38,7 +38,7 @@ The file has every credential on the page in full: values, two-factor secrets, r
 4. **Save the password before you close the dialog.** Istota shows it once and does not keep it. If you lose it, delete the file and export again.
 5. Open the file in KeePassXC to see that the password works. To add the entries to a database of your own, merge the file into it.
 
-Istota sends a mail and a notice for each export. If you get one that you did not make, somebody is using your account: change your password in Settings, which ends every session, then change the passwords that were in the export.
+Istota sends a mail and a notice for each export. If you get one that you did not make, somebody is using your account: change your password in Settings, which ends every session, or press "Sign out everywhere" there if you have none, then change the passwords that were in the export.
 
 ### From the machine
 

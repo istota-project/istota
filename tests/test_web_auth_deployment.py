@@ -187,6 +187,8 @@ def test_nginx_caps_every_sign_in_form_just_above_the_app():
 
     routers = (web_app.auth_router, web_app.public_router)
     posts = sorted(route.path for router in routers for route in router.routes if "POST" in route.methods)
+    # Signing out reads no body.
+    posts.remove("/istota/logout")
     # Every sign-in posts JSON on the signed-out prefix, whose location keeps
     # no access log: set-password's body carries its link's token, the Mac
     # app's its login code. The iOS app's approval is posted there too.

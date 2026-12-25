@@ -1959,6 +1959,8 @@ def cmd_auth(args):
             state = "updated" if web_auth.delete_identity(
                 db_path, user_id, protected_admins=guarded,
             ) else "unchanged"
+        elif action == "logout-all":
+            web_auth.bump_epoch(db_path, user_id)
         else:
             if identity is None:
                 raise ValueError("No email identity for this user; use `istota auth add` first")
@@ -1980,8 +1982,6 @@ def cmd_auth(args):
                           "Confirm the request time with the user before reading it out.", file=sys.stderr)
             elif action in ("disable", "enable"):
                 web_auth.set_disabled(db_path, user_id, action == "disable", protected_admins=admins)
-            elif action == "logout-all":
-                web_auth.bump_epoch(db_path, user_id)
         print(f"state={state}")
     except web_auth.LastAdminError as exc:
         print(f"Error: {exc}. Use --force to do it anyway.", file=sys.stderr)
