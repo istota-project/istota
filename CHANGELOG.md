@@ -63,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A location setup the iPhone app refuses leaves no device behind.** When the app does not accept the token that "Turn on location tracking" made for this phone, the token is removed from Devices again and the card shows the app's reason. If it cannot be removed, it stays in the list, where you can delete it.
 - **`istota task` no longer accepts a user who does not exist.** Without `-u` it ran as `testuser`, and a mistyped name was taken as typed, so the task ran and was billed under a name nobody has. It now needs `-u`, and like `istota repl` it refuses a name that is not a configured user. **Upgrade note:** a script that calls `istota task` without `-u` stops working until you add it.
 - **A chat room that cannot be loaded says so.** When the server refused a room's messages, the page kept its loading picture or showed the room as empty. It now says that the messages could not be loaded, with a Try again button.
 - **A chat room opens at its newest message when approval cards load after it.** The cards made the room taller just after it opened, and the page took that for you scrolling up, so it stopped short of the end.
