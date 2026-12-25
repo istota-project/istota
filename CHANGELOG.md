@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **nginx, Pillow and Brotli are updated.** `istota-stack update` brings the new images. A picture is read as JPEG, PNG, GIF, WebP, BMP, TIFF or HEIC; a file in another format under one of those names is an ordinary attachment.
+
 - **One-use links in Talk are for you alone.** When Istota reads or searches a Talk conversation, a message with a one-use link (a secret link, held mail, a job approval) shows to it as a fixed text, and `!search` shows the same text. You open and use the link in Talk as usual.
 
 - **Size limits on pages, feeds, calendars and shared folders count uncompressed data.** A server may send its answer compressed with gzip or deflate, and one that uses another compression gets a clear error on the feed, calendar or share. Share requests from other servers have a limit of their own: two at a time with four waiting, and 429 beyond that.
@@ -62,6 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The docs say why Istota takes no pull requests.** A new page, About contributions, gives the reasons and what you can do instead: fork it, publish a plugin, or report a security hole or a bug by mail. The "Edit this page" link is gone from the docs site, since it led to a pull request.
 
 ### Fixed
+
+- **Text is read from a HEIC photo of a lab report.** The health module's text extraction got nothing from an iPhone photo before it was converted.
 
 - **`istota task` no longer accepts a user who does not exist.** Without `-u` it ran as `testuser`, and a mistyped name was taken as typed, so the task ran and was billed under a name nobody has. It now needs `-u`, and like `istota repl` it refuses a name that is not a configured user. **Upgrade note:** a script that calls `istota task` without `-u` stops working until you add it.
 - **A chat room that cannot be loaded says so.** When the server refused a room's messages, the page kept its loading picture or showed the room as empty. It now says that the messages could not be loaded, with a Try again button.
