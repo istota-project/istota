@@ -2715,7 +2715,8 @@
     "limits",
     "what-doctor-checks",
     "used-by",
-    "mail-the-bot-does-not-read"
+    "mail-the-bot-does-not-read",
+    "checking-where-a-mail-came-from"
   ],
   "/reference/messaging/sms/": [
     "who-can-text-the-bot",
