@@ -22,7 +22,7 @@ A release is a signed tag, not a set of images in a registry. The machine checks
 
 macOS has no bubblewrap, so the sandbox needs a Linux kernel. The VM provides one, and keeps the bot's programs apart from the rest of the Mac.
 
-That boundary has a direction. It protects the Mac from the VM: the workspace folder is the only place on the Mac the VM can write, links in that folder that point elsewhere lead nowhere, and containers cannot reach services on the Mac's loopback. It does not protect the VM from the Mac. Anything that runs as you on the Mac can already run commands as root in the VM, so a compromised Mac account is a compromised Istota.
+That boundary has a direction. It protects the Mac from the VM: the workspace folder is the only place on the Mac the VM can write, links in that folder that point elsewhere lead nowhere, and the VM cannot reach services on the Mac's loopback unless you open a port. It does not protect the VM from the Mac. Anything that runs as you on the Mac can already run commands as root in the VM, so a compromised Mac account is a compromised Istota.
 
 Inside the VM, tasks are kept to their own user's folder by the sandbox, as on a server. The folder's own permissions do not do it, since every process in the VM can write anywhere in the folder.
 

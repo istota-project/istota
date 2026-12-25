@@ -11,7 +11,7 @@ This guide shows you how to install Istota in a Lima VM on an Apple silicon Mac 
 You need:
 
 - A Mac with Apple silicon. An Intel Mac is refused.
-- [Lima](https://lima-vm.io/) 2.0 or later: `brew install lima`. The installer does not install Homebrew or Lima.
+- [Lima](https://lima-vm.io/) 2.3 or later: `brew install lima`. The installer does not install Homebrew or Lima.
 - 25 GiB (about 27 GB) free on the disk, and preferably more: the VM's disk can grow to 40 GiB. If the Mac's disk fills up, the VM cannot write and Istota stops working until you free space.
 - Room for the VM to use up to 4 GiB of memory and 4 CPU cores.
 - A way to pay for a model: a Claude Code token from `claude setup-token`, an Anthropic or OpenRouter API key, or an OpenAI-compatible server. For a server of your own, add `--terminal-setup` in step 1; the browser setup does not offer it. If it runs on the Mac itself, also [open its port](../operate/manage-the-mac-vm.md#reach-a-service-on-the-mac).

@@ -1846,13 +1846,24 @@ def check_egress_rules(config: "Config", probe: bool) -> CheckResult:
     said = os.environ.get(EGRESS_RULES_ENV, "").strip()
     if said == "1":
         return CheckResult(name, OK, "the machine's egress rules were in when the stack started", scope=DEPLOYMENT)
+    if said == "private":
+        return CheckResult(
+            name, FAIL,
+            "HOST_PRIVATE_BLOCK or HOST_PRIVATE_ALLOW in host.env was not valid when the "
+            "stack started, so the containers reach no address in the local network",
+            remedy=(
+                "On the VM: `journalctl -u istota-devbox-egress` names the value. Correct it, "
+                "run `systemctl restart istota-devbox-egress`, then `istota-stack up`."
+            ),
+            scope=DEPLOYMENT,
+        )
     if said != "0":
         return CheckResult(name, SKIP, "istota-stack did not start this, so nothing says", scope=DEPLOYMENT)
     return CheckResult(
         name, FAIL,
         "istota-devbox-egress.service was not active when the stack started, so the "
         "firewall's rules may not be in: the browser is not started, nor nginx behind "
-        "a proxy, and a devbox can reach the local network",
+        "a proxy, nor the public address's tunnel, and a devbox can reach the local network",
         remedy=(
             "On the VM: `systemctl status istota-devbox-egress` says why. Correct that, "
             "then run `istota-stack up`."
@@ -6592,6 +6603,8 @@ def check_web_auth(config: "Config", probe: bool = True) -> list[CheckResult]:
     results.append(CheckResult(
         "web.auth.mail", OK if config.email.enabled else WARN,
         ("Mail enabled (delivery not probed)" if config.email.enabled else "Mail disabled")
+        + ("; auth_new_browser_code has no effect without mail"
+           if config.web.auth_new_browser_code and not config.email.enabled else "")
         + f"; {passwordless if passwordless is not None else 'unknown number of'} enabled identities without passwords",
         "Enable email delivery for self-service reset links and sign-in codes; use istota auth sign-in-code <user> for operator recovery."
         if not config.email.enabled else "",

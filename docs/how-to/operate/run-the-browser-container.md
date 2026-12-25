@@ -44,7 +44,7 @@ The site has to run on another machine than Istota: the browser cannot reach ser
 When a site needs a person, for a code or a puzzle, sign in on the bot's own screen:
 
 1. As a web admin, open Admin > Browsers and choose View on the user's live browser. If there is none, have the user ask the bot to open the site first.
-2. Confirm with your password or the code sent to you.
+2. Confirm with the code sent to you, or with your password where mail is not set up.
 3. Sign in. The login is kept for that user only, and the bot's later tasks for that user have it.
 
 The console closes after an hour. Do not give console links to users.
@@ -62,7 +62,7 @@ The console closes after an hour. Do not give console links to users.
 
 Do not publish port 6080. Its first page lists user names to anyone who can reach it.
 
-On a Mac, run the first command inside `istota-stack shell`. Port 6080 is already on the Mac, so it needs no tunnel.
+On a Mac, run the first command inside `istota-stack shell`. The Mac forwards port 6080, so it needs no tunnel.
 
 ## Clear what it remembers
 

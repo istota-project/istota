@@ -15,7 +15,7 @@
 # The first session creates the VM and builds every image in it (tens of
 # minutes); later sessions reuse both. The VM is stopped at the end, unless
 # ISTOTA_VM_KEEP_RUNNING=1. scripts/test-vm-negative-control.sh runs the
-# controls. Needs limactl (Lima 2.x) on an Apple silicon Mac; skips without it.
+# controls. Needs limactl (Lima 2.3 or later) on an Apple silicon Mac; skips without it.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

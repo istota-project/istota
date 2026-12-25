@@ -136,6 +136,8 @@ RISKY_KEYS: frozenset[tuple[str, ...]] = frozenset({
     # Hands the raw forge tokens to everything running in those users' devboxes.
     ("devbox", "forge_users"),
     ("web", "auth"),
+    # Off drops the second proof; on locks out whoever cannot read their mail.
+    ("web", "auth_new_browser_code"),
     ("web", "oauth2_provider"),
     ("web", "oauth2_client_id"),
     # The file credential istota_web_oauth2_client_secret.

@@ -338,7 +338,8 @@ location = /webhooks/whatsapp {
 
 # Overland sends the device's ingest token as `?token=` on every ping, so the
 # access log for this path goes, as for /webhooks/whatsapp (ISSUE-1024). A
-# prefix, so a hand-typed trailing slash is covered too.
+# prefix, so a hand-typed trailing slash is covered too. The cap is the
+# receiver's own (`MAX_LOCATION_BODY` in webui/webhook_receiver.py).
 location ^~ /webhooks/location {
     access_log off;
     error_log stderr crit;
@@ -349,7 +350,7 @@ location ^~ /webhooks/location {
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
-    client_max_body_size 10m;
+    client_max_body_size 2m;
 }
 
 # Provider callbacks share one receiver. The cap is twice the app's 64 KiB

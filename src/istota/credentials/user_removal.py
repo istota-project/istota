@@ -30,6 +30,8 @@ BY = "user_removed"
 
 # Credential tables keyed by user_id with no side effects of their own.
 _TABLES = (
+    "web_auth_browser_watch",
+    "web_auth_ended_sessions",
     "web_auth_step_ups",
     "web_auth_sign_ins",
     "web_mobile_auth_requests",

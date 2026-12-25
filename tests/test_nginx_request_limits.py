@@ -79,6 +79,12 @@ def test_the_provider_callbacks_cap_is_just_above_the_apps():
     assert MAX_WEBHOOK_BODY < cap <= 4 * MAX_WEBHOOK_BODY
 
 
+def test_the_location_cap_is_the_receivers():
+    from istota.webui.webhook_receiver import MAX_LOCATION_BODY
+
+    assert _cap(_locations(_template())["^~ /webhooks/location"]) == MAX_LOCATION_BODY
+
+
 def _location_blocks(path: Path) -> dict[str, str]:
     text = _directives(path.read_text())
     if path == TEMPLATE:

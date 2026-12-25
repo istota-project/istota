@@ -354,8 +354,9 @@ class TestLabels:
 @pytest.mark.parametrize("name", [
     "auth", "auth_enrol_ttl_hours", "auth_reset_ttl_hours",
     "auth_sign_in_code_ttl_minutes", "auth_min_password_length",
+    "auth_new_browser_code",
     "auth_throttle_window_seconds", "auth_throttle_max_email",
-    "auth_throttle_max_ip", "auth_mail_link_max_email",
+    "auth_throttle_max_ip", "auth_mail_link_max_email", "auth_session_max_days",
 ])
 def test_web_auth_settings_are_visible(name):
     cfg = Config()

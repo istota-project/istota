@@ -215,10 +215,11 @@ class TestTheGates:
         assert response.json()["field"] == "code"
         assert _exports(install) == [] and _notices(install) == []
 
-    async def test_the_password_confirms_it_where_mail_can_send(self, alice, install, monkeypatch):
-        """Mail that is configured but not delivered must not leave an admin
-        unable to make the recovery file: the password is offered first, as
-        for the other admin actions, and the code stays the alternative."""
+    async def test_the_password_confirms_it_only_without_mail(self, alice, install, monkeypatch):
+        refused = await alice.post("/istota/api/settings/step-up", headers=ORIGIN,
+                                   json={"action": "admin_config_backup", "method": "password"})
+        assert refused.status_code == 400
+        install["config"].email.enabled = False
         password = "a long example passphrase"
         monkeypatch.setattr(web_auth, "_N", 1024)
         with db.get_db(install["config"].db_path) as conn:
@@ -230,7 +231,7 @@ class TestTheGates:
         )
         assert started.status_code == 200, started.text
         assert started.json()["method"] == "password"
-        assert started.json()["methods"] == ["password", "email"]
+        assert started.json()["methods"] == ["password"]
         request_id = started.json()["request_id"]
         wrong = await alice.post(BACKUP, headers=ORIGIN, json={
             "step_up": {"request_id": request_id, "password": "not the password"}})
@@ -302,4 +303,4 @@ def test_the_backup_action_is_an_admin_step_up():
 
     assert "admin_config_backup" in web_auth.STEP_UP_ACTIONS
     assert "admin_config_backup" in mod._ADMIN_STEP_UP_ACTIONS
-    assert "admin_config_backup" in mod._PASSWORD_STEP_UP_ACTIONS
+    assert "admin_config_backup" not in mod._PASSWORD_STEP_UP_ACTIONS

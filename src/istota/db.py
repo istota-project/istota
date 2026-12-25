@@ -11150,9 +11150,11 @@ def _migrate_mobile_auth_requests(conn: sqlite3.Connection) -> None:
             auth_epoch INTEGER,
             code_digest TEXT,
             code_expires_at TEXT,
-            consumed_at TEXT
+            consumed_at TEXT,
+            session_started_at INTEGER
         )
     """)
+    _add_columns(conn, "web_mobile_auth_requests", {"session_started_at": "INTEGER"})
     conn.execute("CREATE INDEX IF NOT EXISTS idx_web_mobile_auth_expiry ON web_mobile_auth_requests(expires_at)")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_web_mobile_auth_code ON web_mobile_auth_requests(code_digest)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_web_mobile_auth_source ON web_mobile_auth_requests(source, expires_at)")
@@ -11171,9 +11173,11 @@ def _migrate_mobile_pairings(conn: sqlite3.Connection) -> None:
             expires_at TEXT NOT NULL,
             redeemed_at TEXT,
             cancelled_at TEXT,
-            request_id TEXT
+            request_id TEXT,
+            session_started_at INTEGER
         )
     """)
+    _add_columns(conn, "web_mobile_pairings", {"session_started_at": "INTEGER"})
     conn.execute("CREATE INDEX IF NOT EXISTS idx_web_mobile_pairings_user ON web_mobile_pairings(user_id, expires_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_web_mobile_pairings_expiry ON web_mobile_pairings(expires_at)")
 

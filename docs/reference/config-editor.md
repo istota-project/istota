@@ -31,13 +31,13 @@ Finished requests are kept for 180 days, with a diff that shows no credential, a
 
 ## Confirmation
 
-A change, and a backup with credentials, need the account password of the admin or a code sent to their sign-in address. Without mail on the install, only the password works. An admin with no email sign-in can do neither.
+A change, and a backup with credentials, need a code sent to the admin's sign-in address. Without mail on the install, they need the account password. Where mail is set up and does not arrive, [`istota auth step-up-code`](cli/istota.md#web-login-identities) prints the code on the server. An admin with no email sign-in can do neither.
 
 ### Settings that need a typed confirmation
 
 | Table | Settings |
 |---|---|
-| `[web]` | `auth`, `oauth2_provider`, `oauth2_client_id`, `oauth2_client_secret`, `oauth2_token_endpoint`, `oauth2_userinfo_endpoint`, `trusted_proxy_hops`, `auth_throttle_window_seconds`, `auth_throttle_max_email`, `auth_throttle_max_ip` |
+| `[web]` | `auth`, `auth_new_browser_code`, `oauth2_provider`, `oauth2_client_id`, `oauth2_client_secret`, `oauth2_token_endpoint`, `oauth2_userinfo_endpoint`, `trusted_proxy_hops`, `auth_throttle_window_seconds`, `auth_throttle_max_email`, `auth_throttle_max_ip` |
 | `[email]` | `outbound_approval_floor`, `outbound_approval_default`, `answer_unknown_senders_default`, `confirm_sender_match` |
 | `[security]` | `sandbox_enabled`, `sandbox_ro_paths`, `passthrough_env_vars`, `scheduled_job_max_unapproved`, `skill_proxy_enabled`, `allow_unsandboxed_multi_user_vaults`, `enabled` and `extra_hosts` in `[security.network]`, `enabled` and `enforce_reveal` in `[security.credential_broker]` |
 | `[brain]` | `kind`, `fallback`, `room_selectable`, and `base_url` in `[brain.native]` |

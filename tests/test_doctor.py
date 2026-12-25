@@ -2399,6 +2399,13 @@ class TestEgressRules:
         doc = yaml.safe_load((Path(__file__).resolve().parent.parent / "docker" / "docker-compose.yml").read_text())
         assert doc["services"]["daemon"]["environment"]["ISTOTA_EGRESS_RULES"] == "${ISTOTA_EGRESS_RULES:-}"
 
+    def test_invalid_local_network_settings_are_named(self, make_config, monkeypatch):
+        monkeypatch.setenv("ISTOTA_EGRESS_RULES", "private")
+        result = run_checks(make_config(), only=("runtime.egress_rules",))[0]
+        assert result.status == FAIL
+        assert "HOST_PRIVATE_ALLOW" in result.detail and "browser" not in result.detail
+        assert "journalctl -u istota-devbox-egress" in result.remedy
+
 
 class TestVpn:
     """`runtime.vpn`: the settings, the keys `istota-stack` vouches for, and the

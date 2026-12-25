@@ -91,7 +91,7 @@ The pair route answers `{"error": "mobile_handoff_failed"}`, as the other handof
 
 | Status | When |
 | --- | --- |
-| 400 | Malformed body or proofs, an unknown code, or the minting credential is no longer valid (password changed, "log out everywhere", identity disabled or removed, the sign-in method turned off). |
+| 400 | Malformed body or proofs, an unknown code, or the minting credential is no longer valid (password changed, "Sign out everywhere", identity disabled or removed, the sign-in method turned off). |
 | 403 | A cross-site `Origin`. |
 | 409 | The code was already spent. |
 | 410 | The code expired or was cancelled. |
@@ -110,7 +110,7 @@ The pair route answers `{"error": "mobile_handoff_failed"}`, as the other handof
 | Pair attempts per source | 10 per 10 minutes (`MAX_PAIR_ATTEMPTS`), counted in `web_auth_attempts` with kind `mobile_pair`. An attempt is counted before the code is looked up, so failed guesses spend the budget. The source is the forwarded client address when `web.trusted_proxy_hops` is set, and the connecting address otherwise, as for the other handoff routes. All of an IPv6 /64 network is one source. With it at 0 behind a reverse proxy, every phone shares the proxy's address and one client's attempts spend everyone's budget. |
 | Handoff request created by a spend | Lives 600 seconds; its approval code lives 60 seconds, which the app spends at once on the exchange. |
 
-The code stays valid if the browser that showed it signs out, because it carries the credential's epoch, not the browser's session. "Log out everywhere" and a password change bump the epoch and kill it.
+The code stays valid if the browser that showed it signs out, because it carries the credential's epoch, not the browser's session. "Sign out everywhere" and a password change bump the epoch and kill it. The app's session keeps the time of the browser's sign-in, so its maximum age (`auth_session_max_days`) counts from there.
 
 ## What the app checks
 

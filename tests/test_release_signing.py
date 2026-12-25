@@ -8,6 +8,7 @@ architecture without pushing anything anywhere.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -23,6 +24,9 @@ from tests.support import rotation
 fx = stack_tests.fx
 
 REPO = Path(__file__).resolve().parent.parent
+# What the Mac's istota-stack takes from a release, with a digest in its tag.
+MAC_FILES = tuple(re.findall(
+    r'^MAC_FILES="([^"\n]+)"$', (REPO / "host" / "mac" / "istota-stack").read_text(), re.M)[0].split())
 RELEASE_SH = (REPO / "scripts" / "release.sh").read_text()
 WORKFLOW = yaml.safe_load((REPO / ".github" / "workflows" / "release.yml").read_text())
 
@@ -108,12 +112,13 @@ def test_a_tag_it_signs_verifies_with_an_install_flags(tmp_path):
     git("config", "gpg.format", "ssh")
     git("config", "user.signingkey", str(key))
 
-    script = 'TAG=v9.9.9\nCODENAME="Dumbo octopus"\nNOTES="### Fixed\n\n- A last bullet."\n' + block.group(0)
+    script = ('TAG=v9.9.9\nCODENAME="Dumbo octopus"\nNOTES="### Fixed\n\n- A last bullet."\n'
+              "MAC_DIGESTS=$'istota-mac-sha256 0 a\\nistota-mac-sha256 1 b\\n'\n") + block.group(0)
     r = subprocess.run(["bash", "-c", script], cwd=repo, env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
 
     body = git("cat-file", "tag", "v9.9.9").stdout
-    assert "\n- A last bullet.\n-----BEGIN SSH SIGNATURE-----\n" in body
+    assert "\n- A last bullet.\n\nistota-mac-sha256 0 a\nistota-mac-sha256 1 b\n-----BEGIN SSH SIGNATURE-----\n" in body
     assert body.splitlines()[5] == "Release v9.9.9 (Dumbo octopus)"
     verified = git(
         "-c", "gpg.format=ssh",
@@ -172,6 +177,9 @@ class TestReleaseShVerifiesBeforeItPushes:
         shutil.copy(REPO / "scripts" / "release.sh", work / "scripts" / "release.sh")
         (work / "host").mkdir()
         shutil.copy(REPO / "host" / "istota-stack", work / "host" / "istota-stack")
+        for rel in MAC_FILES:
+            (work / rel).parent.mkdir(exist_ok=True)
+            shutil.copy(REPO / rel, work / rel)
         (work / "host" / "release-signing-key.pub").write_text(rotation.pub(previous_key or tree_key) + "\n")
         (work / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "9.9.8"\n')
         (work / "CHANGELOG.md").write_text(
@@ -211,6 +219,28 @@ class TestReleaseShVerifiesBeforeItPushes:
         result, origin, env = self._cut(tmp_path, sign_with=key, tree_key=key)
         assert result.returncode == 0, result.stdout + result.stderr
         assert self._origin(origin, env, "tag", "--list") == ["v9.9.9", ""]
+
+    @needs_ssh_keygen
+    def test_the_tag_carries_the_digest_of_each_file_a_mac_takes(self, tmp_path):
+        """Checked by the Mac CLI's own function, on the tag as pushed."""
+        key = rotation.keygen(tmp_path / "release_key")
+        result, origin, env = self._cut(tmp_path, sign_with=key, tree_key=key)
+        assert result.returncode == 0, result.stdout + result.stderr
+        body = "\n".join(self._origin(origin, env, "cat-file", "tag", "v9.9.9"))
+        digests = dict(re.findall(r"^istota-mac-sha256 ([0-9a-f]{64}) (\S+)$", body, re.M))
+        assert sorted(digests.values()) == sorted(MAC_FILES)
+        for digest, name in digests.items():
+            assert digest == hashlib.sha256((REPO / name).read_bytes()).hexdigest(), name
+
+        (tmp_path / "tag").write_text(body)
+        script = (REPO / "host" / "mac" / "istota-stack").read_text()
+        function = script[script.index("\nverify_release_tag_object() {"):]
+        function = function[:function.index("\n}\n") + 3]
+        check = f"verifying_release_key() {{ printf '%s\\n' '{rotation.pub(key)}'; }}\n{function}\n"
+        for tag, code in (("v9.9.9", 0), ("v9.9.8", 1)):
+            verified = subprocess.run(["bash", "-c", check + f'verify_release_tag_object {tag} "$1"', "_",
+                                       str(tmp_path / "tag")], env=env, capture_output=True, text=True)
+            assert verified.returncode == code, (tag, verified.stderr)
 
     @needs_ssh_keygen
     def test_a_tag_signed_by_another_key_is_not_pushed(self, tmp_path):

@@ -31,7 +31,7 @@ If it says that this server isn't set up for the app, the install has no public 
 
 Do all of this from another device. One step alone is not enough.
 
-1. Change your password in Settings, on the Account section, under Security. This ends the sign-in on every device, this one too. If you have no password for Istota, ask an admin to [sign you out everywhere](../operate/manage-users.md#keep-someone-out-of-the-web-app) instead, also if you sign in with Nextcloud: a new Nextcloud password does not end the sign-in on the phone. If you use one, change it as well, or whoever has the phone may be able to sign in again.
+1. Change your password in Settings, on the Account section, under Security. This ends the sign-in on every device, this one too. If you have no password for Istota, press "Sign out everywhere" there instead, also if you sign in with Nextcloud: a new Nextcloud password does not end the sign-in on the phone. If you use one, change it as well, or whoever has the phone may be able to sign in again.
 2. Sign in again. In Settings > Devices, press Revoke beside the phone. It can then no longer send notes, recordings or your location.
 3. In Settings > Notifications, press Remove beside it.
 

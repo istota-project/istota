@@ -85,10 +85,31 @@ class TestSecretEnsureCreate:
         cfg, db_path = cfg_with_db
         cmd_secret(_FakeArgs(
             action="ensure", config=str(cfg), user="alice",
-            service="overland", key="ingest_token", value="ovl-tok",
+            service="overland", key="ingest_token", value="ovl-tok-" * 4,
         ))
         assert "STATE: created" in capsys.readouterr().out
-        assert secrets_store.get_secret(db_path, "alice", "overland", "ingest_token") == "ovl-tok"
+        assert secrets_store.get_secret(db_path, "alice", "overland", "ingest_token") == "ovl-tok-" * 4
+
+    def test_a_short_location_token_is_refused_unless_it_is_the_stored_one(self, cfg_with_db, capsys):
+        from istota.cli import cmd_secret
+
+        cfg, db_path = cfg_with_db
+        secrets_store.set_secret(db_path, "alice", "overland", "ingest_token", "stored-short")
+
+        def ensure(value):
+            cmd_secret(_FakeArgs(
+                action="ensure", config=str(cfg), user="alice",
+                service="overland", key="ingest_token", value=value,
+            ))
+
+        with pytest.raises(SystemExit):
+            ensure("another-short")
+        captured = capsys.readouterr()
+        assert "at least 32 characters" in captured.err
+        assert "another-short" not in captured.out + captured.err
+        ensure("stored-short")
+        assert "STATE: noop" in capsys.readouterr().out
+        assert secrets_store.get_secret(db_path, "alice", "overland", "ingest_token") == "stored-short"
 
 
 class TestSecretEnsureIdempotency:

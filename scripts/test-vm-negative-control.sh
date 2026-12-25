@@ -20,8 +20,10 @@
 #              secret-owned-by-root (row 12),
 #              apparmor-unconfined, apparmor-unnarrowed (row 20), no-egress-unit (row 10),
 #              every-cred-volume-everywhere (row 11), exec-socket-symlink (row 11),
+#              private-block-off (HOST_PRIVATE_BLOCK),
 #              devbox-repos-bind (the devbox's repositories mount),
 #              browser-on-default-network, no-browser-firewall (row 17),
+#              mac-network-unsettled (what the VM and the Mac reach of each other),
 #              browser-uid-unhardened (#902), no-vm-reach-rule (#903),
 #              no-vpn-firewall, vpn-control-open, vpn-state-unbound (the VPN for web reads),
 #              update-without-up, update-without-reprovision (istota-stack update),
@@ -121,6 +123,10 @@ control every-cred-volume-everywhere \
 control exec-socket-symlink \
     "row 11: the skill without the no-follow open at the exec socket's leaf" \
     "$D::TestAPlantedSocketSymlinkDoesNotReachAnotherDevbox::test_admins_socket_linked_to_bobs_is_refused"
+
+control private-block-off \
+    "HOST_PRIVATE_BLOCK=0, the egress unit re-run" \
+    "$D::TestTheLocalNetworkBlock::test_the_daemon_reaches_the_listed_address_only"
 
 control devbox-repos-bind \
     "the devbox's repositories bound by host path rather than as a volume's subpath" \
@@ -244,6 +250,11 @@ control no-tunnel-firewall \
     "$T::test_it_reaches_no_listener_on_the_vm" \
     "$T::test_it_reaches_no_port_on_the_mac" \
     "$T::test_it_reaches_no_private_range"
+
+control mac-network-unsettled \
+    "the VM without hostLoopback off and without the forward that ignores the rest" \
+    "$VM/test_mac_network.py::TestTheMacsLocalhost::test_root_in_the_vm_does_not_reach_it" \
+    "$VM/test_mac_network.py::TestTheForwardedPorts::test_another_listener_in_the_vm_is_not"
 
 P="$VM/test_proxied.py"
 control no-allow-list \

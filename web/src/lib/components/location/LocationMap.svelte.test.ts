@@ -57,6 +57,7 @@ vi.mock('$lib/api', () => api);
 const { fillApiDouble } = await import('$lib/test/apiDouble');
 await fillApiDouble(api, { basemapOnce: vi.fn(async () => Promise.reject(new Error('offline'))) });
 
+import { mapRequest } from '$lib/basemap';
 import LocationMap from './LocationMap.svelte';
 
 beforeEach(() => {
@@ -72,6 +73,17 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('LocationMap', () => {
+  it('asks the map host with the origin, which the page policy leaves out', async () => {
+    render(LocationMap);
+    await waitFor(() => expect(ml.maps).toHaveLength(1));
+    const { transformRequest } = ml.maps[0].options as unknown as { transformRequest: unknown };
+    expect(transformRequest).toBe(mapRequest);
+    expect(mapRequest('https://tiles.example.test/1/2/3.png')).toEqual({
+      url: 'https://tiles.example.test/1/2/3.png',
+      referrerPolicy: 'strict-origin-when-cross-origin',
+    });
+  });
+
   it("draws the tile provider's attribution as text and links in the corner", async () => {
     const { container } = render(LocationMap);
     await waitFor(() => expect(ml.maps).toHaveLength(1));

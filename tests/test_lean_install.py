@@ -150,6 +150,7 @@ def _all_imports(path: Path) -> frozenset[str]:
 # message. `test_the_import_map_names_only_declared_distributions` keeps the
 # entries honest.
 IMPORT_TO_DISTRIBUTION = {
+    "argon2": "argon2-cffi",
     "yaml": "pyyaml",
     "PIL": "pillow",
     "dotenv": "python-dotenv",

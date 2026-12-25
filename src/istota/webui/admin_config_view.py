@@ -89,11 +89,13 @@ NON_SECRET_KEYS = frozenset({
     "web.auth_reset_ttl_hours",
     "web.auth_sign_in_code_ttl_minutes",
     "web.auth_min_password_length",
+    "web.auth_new_browser_code",
     "web.auth_throttle_window_seconds",
     "web.auth_throttle_max_email",
     "web.auth_throttle_max_ip",
     "web.auth_mail_link_max_email",
     "web.auth_step_up_mail_max",
+    "web.auth_session_max_days",
 
     "web.token_storage",              # "ephemeral" | "encrypted" — a mode, not a token
     "web.oauth2_token_endpoint",      # a URL

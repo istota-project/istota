@@ -256,9 +256,10 @@ istota auth set-password USER [--password-stdin]   # asks for it, or reads it fr
 istota auth invite USER [--send | --print-link]    # a link to set the first password
 istota auth reset USER [--send | --print-link]     # a link to set a new one
 istota auth sign-in-code USER                # a code for the sign-in the user has open
+istota auth step-up-code USER                # a code for the admin action the user is confirming
 istota auth disable USER [--force]           # refuse sign-in and end the sessions
 istota auth enable USER
-istota auth logout-all USER                  # end the sessions
+istota auth logout-all USER                  # end the sessions, of a Nextcloud-only user too
 istota auth remove USER [--force]            # take the sign-in away; the user and their data stay
 istota web login-code [--user USER]          # a one-use code for the Mac app
 ```
@@ -270,6 +271,10 @@ Sign-in with an email address, for an install whose `[web] auth` has it. `invite
 `disable` and `remove` refuse the last admin with an enabled email sign-in, as the Users page does. The message names the admin, and the exit code is 1. `--force` does it anyway. `istota auth enable USER` undoes a `disable`.
 
 `sign-in-code` is for a user whose mail does not arrive. The code works only in the browser that asked for it. Anyone can ask in a user's name, so compare the time it prints with the user before you read the code out.
+
+`step-up-code` is the same for an admin whom the web app asks for a mailed code: for a configuration change, a backup with credentials, a browser console, or a user's login address. It prints which action waits and since when. The code works only in the session that asked. It prints none for exports and other actions on a user's credentials.
+
+A password from a short list of common ones is refused, here as in the web app.
 
 `web login-code` exits 1 unless `[web] auth` has `local_code`. See [how to set up sign-in](../../how-to/operate/set-up-sign-in.md).
 

@@ -84,7 +84,7 @@ To see what the disk takes now, run `du -sh ~/.lima/istota`. Finder may show the
 
 ## Reach a service on the Mac
 
-Containers in the VM cannot reach anything that listens on the Mac's loopback, such as a development database or a local model server. To open one port, for example Ollama's:
+The VM cannot reach anything that listens on the Mac's loopback, such as a development database or a local model server. To open one port, for example Ollama's:
 
 ```bash
 istota-stack allow-host-port 11434     # LM Studio is 1234
@@ -93,6 +93,10 @@ istota-stack allow-host-port 11434     # LM Studio is 1234
 In the app, choose the service under Add-ons in Settings.
 
 Then use `http://192.168.5.2:11434` as its address in Istota's settings, with `/v1` added for a model server. Open only ports you need, since the port is open to the whole daemon, not to one user. The bot's browser and a devbox still cannot reach it. To close the port again, run `istota-stack deny-host-port 11434`.
+
+The first port you open and the last one you close restart the VM, which takes a minute or two. While any port is open, root in the VM can reach every program on the Mac's loopback. [Ports between the Mac and the VM](../../reference/cli/istota-stack-on-the-mac.md#ports-between-the-mac-and-the-vm) has the details.
+
+If `istota-stack status` has a `Network:` line that asks for a stop and a start, run `istota-stack stop` and then `istota-stack start`. Ports you opened stay open.
 
 ## Change the setup
 
@@ -126,7 +130,8 @@ To remove the VM and keep the folder, its backups and the master key, so that yo
 2. Remove the commands:
 
    ```bash
-   rm ~/.local/bin/istota-stack ~/.local/bin/istota ~/.local/share/istota/istota.yaml
+   rm ~/.local/bin/istota-stack ~/.local/bin/istota
+   rm -f ~/.local/share/istota/istota.yaml ~/.local/share/istota/scripts-release
    ```
 
 To delete everything, use `istota-stack destroy --purge` in step 1. It deletes the workspace folder with all your files and backups, the master key and the saved settings, and nothing is left to restore from. It lists what it will delete before you confirm.

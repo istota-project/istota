@@ -1237,6 +1237,13 @@ def cmd_secret(args):
         if not value:
             print("Error: --value or --value-stdin is required for ensure", file=sys.stderr)
             sys.exit(1)
+        from istota.credentials.schema import value_refusal
+
+        refusal = value_refusal(args.service, args.key, value)
+        # The value already stored is left alone, so a repeated run stays a no-op.
+        if refusal and value != secrets_store.get_secret(db_path, args.user, args.service, args.key):
+            print(f"Error: {refusal}", file=sys.stderr)
+            sys.exit(1)
         state = secrets_store.upsert_secret(
             db_path, args.user, args.service, args.key, value,
         )
@@ -1959,6 +1966,8 @@ def cmd_auth(args):
             state = "updated" if web_auth.delete_identity(
                 db_path, user_id, protected_admins=guarded,
             ) else "unchanged"
+        elif action == "logout-all":
+            web_auth.bump_epoch(db_path, user_id)
         else:
             if identity is None:
                 raise ValueError("No email identity for this user; use `istota auth add` first")
@@ -1978,10 +1987,12 @@ def cmd_auth(args):
                 if minted.pending > 1:
                     print(f"warning: {minted.pending} pending sign-ins for this address; the code is for the newest. "
                           "Confirm the request time with the user before reading it out.", file=sys.stderr)
+            elif action == "step-up-code":
+                waiting, minted = web_auth.mint_step_up_code(db_path, user_id)
+                print(f"code={minted.code} action={waiting} requested_at={minted.requested_at} UTC "
+                      f"expires_at={minted.expires_at} UTC")
             elif action in ("disable", "enable"):
                 web_auth.set_disabled(db_path, user_id, action == "disable", protected_admins=admins)
-            elif action == "logout-all":
-                web_auth.bump_epoch(db_path, user_id)
         print(f"state={state}")
     except web_auth.LastAdminError as exc:
         print(f"Error: {exc}. Use --force to do it anyway.", file=sys.stderr)
@@ -6294,6 +6305,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print a fresh code for the user's pending email sign-in (it works only in their browser)",
     )
     auth_code.add_argument("user_id")
+    auth_step_up = auth_subparsers.add_parser(
+        "step-up-code", allow_abbrev=False,
+        help="Print a fresh code for the admin action the user is confirming (it works only in their session)",
+    )
+    auth_step_up.add_argument("user_id")
     for verb in ("disable", "enable", "logout-all", "remove"):
         auth_mutation = auth_subparsers.add_parser(verb, allow_abbrev=False)
         auth_mutation.add_argument("user_id")

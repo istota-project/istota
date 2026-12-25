@@ -9,14 +9,16 @@ the setup server compares it with the request's own ``Host``.
 The ``Host`` check is ``web_app``'s alone, on an install with local login
 codes or no-auth, and so is ``forwarded_chain_refusal``.
 
-Stdlib only at import; Starlette's ``ClientDisconnect`` is imported where it
-is caught.
+Stdlib only at import; what comes from Starlette and itsdangerous is imported
+where it is used.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
+import time
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -159,6 +161,35 @@ def forwarded_chain_refusal(headers) -> str | None:
     return None
 
 
+def forwarded_address(request, hops: int) -> str | None:
+    """The client's address, when ``hops`` trusted proxies in front name it."""
+    if hops <= 0:
+        return None
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")
+    if len(forwarded) < hops:
+        return None
+    try:
+        return str(ipaddress.ip_address(forwarded[-hops].strip()))
+    except ValueError:
+        return None
+
+
+def network_key(address: str) -> str:
+    """An IPv4 address as it is, an IPv6 one as its /64: the least a network hands out."""
+    ip = ipaddress.ip_address(address)
+    if ip.version == 4:
+        return str(ip)
+    if ip.ipv4_mapped is not None:
+        return str(ip.ipv4_mapped)
+    return str(ipaddress.ip_network((ip.packed[:8] + bytes(8), 64)))
+
+
+def client_network(request, hops: int) -> str | None:
+    """The network a request is counted against, or None when no trusted proxy names it."""
+    address = forwarded_address(request, hops)
+    return None if address is None else network_key(address)
+
+
 async def read_bounded_body(request, limit: int, *, require_length: bool = True) -> bytes:
     """Read the request body, refusing before it exists in memory.
 
@@ -249,6 +280,38 @@ class DrainRefusedBody:
             await send({"type": "http.response.body", "body": b"", "more_body": False})
 
         await self.inner(scope, tracked_receive, draining_send)
+
+
+# How old a session cookie gets before a request is answered with a new one.
+_SESSION_RENEW_SECONDS = 60 * 60
+
+
+class RenewSession:
+    """ASGI middleware: a session in use gets a new cookie, so it lasts from its last use.
+
+    ``SessionMiddleware`` signs a cookie only when the session changed. Once an
+    hour rather than on every answer, because an answer that read the session
+    says ``Vary: Cookie``: a cookie that kept changing would leave the browser
+    nothing it could reuse. Goes inside ``SessionMiddleware``, which has checked
+    the cookie by then.
+    """
+
+    def __init__(self, inner, *, secret_key: str, session_cookie: str) -> None:
+        from itsdangerous import TimestampSigner
+
+        self.inner = inner
+        self.signer = TimestampSigner(secret_key)
+        self.session_cookie = session_cookie
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http" and scope["session"]:
+            from starlette.requests import HTTPConnection
+
+            cookie = HTTPConnection(scope).cookies[self.session_cookie]
+            _, signed_at = self.signer.unsign(cookie, return_timestamp=True)
+            if time.time() - signed_at.timestamp() >= _SESSION_RENEW_SECONDS:
+                scope["session"].mark_modified()
+        await self.inner(scope, receive, send)
 
 
 # Room for the multipart envelope and a handful of short text fields beside

@@ -136,7 +136,7 @@ export function getPublicContext(page?: ContextPage): Promise<PublicAnswer & Pub
 /**
  * A sign-in's answer: `redirect` with the server's landing, which the page
  * navigates to, or a fixed state. The password form's every refusal is
- * `failed`; the code request's are `invalid_email`, `throttled` and
+ * `failed`, and its `code_required` means a code was mailed to finish with; the code request's are `invalid_email`, `throttled` and
  * `unavailable`; a code's are `bad` (try again) and `dead` (ask again).
  * `method_off` when email sign-in is off, and the convention's own states.
  */

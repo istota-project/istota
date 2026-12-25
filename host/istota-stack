@@ -506,11 +506,22 @@ cmd_hold() {
 
 EGRESS_UNIT=istota-devbox-egress.service
 
-# Whether the unit that writes the firewall's rules is active: 1 or 0, or empty
-# on a machine without systemd, which has no units.
+# host/istota-devbox-egress.sh writes this file, under the same name, when a bad
+# HOST_PRIVATE_BLOCK or HOST_PRIVATE_ALLOW is all that failed the unit.
+EGRESS_GATED_MARK="${ISTOTA_EGRESS_GATED_MARK:-/run/istota-egress-gated-rules-in}"
+
+# Whether the unit that writes the firewall's rules is active: 1 or 0, `private`
+# when it failed on the local network's settings alone and the other rules are in,
+# or empty on a machine without systemd, which has no units.
 egress_rules_state() {
     command -v systemctl >/dev/null 2>&1 || return 0
-    if systemctl is-active --quiet "$EGRESS_UNIT" 2>/dev/null; then echo 1; else echo 0; fi
+    if systemctl is-active --quiet "$EGRESS_UNIT" 2>/dev/null; then
+        echo 1
+    elif [ -e "$EGRESS_GATED_MARK" ]; then
+        echo private
+    else
+        echo 0
+    fi
 }
 
 # The compose services started only while those rules are in, one per line. A
@@ -2846,10 +2857,13 @@ stack_up() {
     # The unit is wanted by istota-stack.service; this covers an `up` by hand,
     # and a unit that failed at boot and would succeed now.
     # Before the grants unit below, which writes the same chain.
-    if [ "$(egress_rules_state)" = 0 ]; then
+    case "$(egress_rules_state)" in 0|private)
         systemctl start "$EGRESS_UNIT" 2>/dev/null || true
-        [ "$(egress_rules_state)" != 0 ] || withheld="$(egress_gated_services)"
-    fi
+        case "$(egress_rules_state)" in
+            0) withheld="$(egress_gated_services)" ;;
+            private) log "WARNING: HOST_PRIVATE_BLOCK or HOST_PRIVATE_ALLOW in host.env is not valid, so the containers reach no address in the local network. \`journalctl -u istota-devbox-egress\` names it. Correct it, then run \`systemctl restart istota-devbox-egress\`." ;;
+        esac ;;
+    esac
     # A changed browser grant need not wait for the timer. Not a child of
     # this: that unit asks this script for the addresses, and takes no lock to do it.
     systemctl start --no-block istota-browser-grants.service 2>/dev/null || true
@@ -4769,8 +4783,8 @@ cmd_import_bare_metal() {
 # What a restore takes from the backup's stack.env and host.env. They are plain
 # files in the workspace, which more than root can write, so only what describes
 # the install comes back: the ingress, the ports and the optional services, each
-# in the form setup writes it. What this machine trusts, runs, serves or lets in
-# stays its own, and so does what it alone knows (IGNORED). A proxied way in
+# in the form setup writes it. What this machine trusts, runs, serves, lets in or
+# lets out stays its own, and so does what it alone knows (IGNORED). A proxied way in
 # needs an address to listen on and the proxies to accept, which are this
 # machine's: with both in host.env the rest of it comes back too, and with either
 # there the machine is a proxied one, whatever the backup says. A machine that
@@ -4922,7 +4936,7 @@ restore_settings() {
     done
     log "the backup's own copies of the two files are in ${dir}"
     [ "${#kept[@]}" -gt 0 ] || return 0
-    log "not restored, because they decide what this machine trusts, runs or lets in, or are not in the form setup writes. This machine has its own values, or none:"
+    log "not restored, because they decide what this machine trusts, runs, lets in or lets out, or are not in the form setup writes. This machine has its own values, or none:"
     for line in "${kept[@]}"; do log "  ${line}"; done
     log "To set one of host.env's after checking it, run \`istota-stack host-env 'KEY=VALUE'\`, then ${SRC}/host/provision.sh. One of .env's is a line in ${ENV_FILE}, read at the next \`istota-stack up\`."
 }

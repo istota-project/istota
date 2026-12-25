@@ -126,13 +126,15 @@ See [notifications and the inbox](web.md#notifications).
 | Table | Purpose |
 |---|---|
 | `web_auth_identities` | Native web login identities: email, scrypt `password_hash`, `credential_epoch` (bumped to revoke sessions), `disabled`. Separate from inbound email routing addresses |
-| `web_auth_retired_epochs` | Epochs of deleted email identities and removed users, so their sessions stay revoked |
+| `web_auth_retired_epochs` | The epoch of a user with no email identity: one whose identity was deleted, who was removed, or who signed out everywhere. Sessions with an older one stay revoked |
+| `web_auth_ended_sessions` | Ids of web sessions that logged out, so a copy of the cookie is refused. Kept for `[web] auth_session_max_days` and seven days more |
+| `web_auth_browser_watch` | Users whose sign-ins from a new browser are announced: everyone from their first sign-in on |
 | `web_auth_tokens` | One-use enrol, reset and login links, stored as digests |
 | `web_auth_sign_ins` | Pending email sign-ins: a code and a client secret, both stored as digests |
 | `web_auth_attempts` | Sign-in attempts by kind and key, for throttling |
 | `web_auth_step_ups` | Step-up confirmations for sensitive actions, bound to the session and the action |
 | `web_mobile_auth_requests` | Short-lived browser approvals for the iOS app's sign-in; raw codes and verifiers are never stored |
-| `web_mobile_pairings` | QR sign-in codes a signed-in browser shows for the iOS app ([mobile pairing](../../reference/protocols/mobile-pairing-v1.md)): a digest of each five-minute, single-use code, the minting user's sign-in method and credential epoch, and the handoff request a spend created |
+| `web_mobile_pairings` | QR sign-in codes a signed-in browser shows for the iOS app ([mobile pairing](../../reference/protocols/mobile-pairing-v1.md)): a digest of each five-minute, single-use code, the minting user's sign-in method, credential epoch and time of sign-in, and the handoff request a spend created |
 | `secret_links` | One-purpose links that let a user enter a secret without a web session (`webui/secret_links.py`); token digests only, and `params` never holds a secret |
 | `push_devices` | Native push registrations: platform token, auth binding, encryption keys, relay route and enrolment state |
 | `push_state` | Per-user chat watermark: the last message pushed |

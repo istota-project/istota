@@ -61,6 +61,16 @@ def is_public_request(config: Config | None, host_header: str | None) -> bool:
     return bool(name) and host.removesuffix(".") == name
 
 
+def proxy_hops(config: Config | None, host_header: str | None) -> int:
+    """How many trusted proxies stand in front of a request with this ``Host``.
+
+    One more at the public name: the tunnel, or the person's own. Without it
+    everybody there is one address, and shares one rate limit.
+    """
+    hops = config.web.trusted_proxy_hops if config else 0
+    return hops + 1 if hops > 0 and is_public_request(config, host_header) else hops
+
+
 def is_on_the_other_name(config: Config | None, host_header: str | None, address: str) -> bool:
     """Whether ``address`` is at the name of this install the request did not come in at.
 

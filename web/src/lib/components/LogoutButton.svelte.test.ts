@@ -11,12 +11,15 @@ vi.mock('@minot/ui/stores/notices', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@minot/ui/stores/notices')>()),
   notifyError: notices.notifyError,
 }));
+const api = vi.hoisted(() => ({ signOut: vi.fn<() => Promise<void>>() }));
+vi.mock('$lib/api', () => api);
 const lastUser = vi.hoisted(() => ({ forgetLastUserId: vi.fn() }));
 vi.mock('$lib/offline/lastUser', () => lastUser);
 
 beforeEach(() => {
   vi.clearAllMocks();
   app.signOutOfApp.mockResolvedValue('unavailable');
+  api.signOut.mockResolvedValue();
 });
 
 // The dialog holds a body scroll lock whose reset runs after unmount; ending a
@@ -40,6 +43,7 @@ describe('LogoutButton', () => {
   it('does not log out on the first tap', async () => {
     const { navigate, trigger } = mount();
     await fireEvent.click(trigger);
+    expect(api.signOut).not.toHaveBeenCalled();
     expect(navigate).not.toHaveBeenCalled();
   });
 
@@ -50,14 +54,27 @@ describe('LogoutButton', () => {
     expect(screen.getByText(/are you sure you want to log out/i)).not.toBeNull();
   });
 
-  it('navigates to the logout endpoint once confirmed', async () => {
+  it('ends the session, then leaves by the logout address', async () => {
     const { navigate, trigger } = mount();
     await fireEvent.click(trigger);
     const dialog = await screen.findByRole('dialog');
     // The trigger carries the same label, so scope the lookup to the dialog.
     const confirm = within(dialog).getByRole('button', { name: 'Log out' });
     await fireEvent.click(confirm);
-    expect(navigate).toHaveBeenCalledWith('/logout');
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/logout'));
+    expect(api.signOut).toHaveBeenCalledOnce();
+    expect(lastUser.forgetLastUserId).toHaveBeenCalledOnce();
+  });
+
+  it('stays, and says so, when the session could not be ended', async () => {
+    api.signOut.mockRejectedValue(new Error('Could not log out.'));
+    const { navigate, trigger } = mount();
+    await fireEvent.click(trigger);
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Log out' }));
+    expect(await within(dialog).findByText('Could not log out.')).not.toBeNull();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(lastUser.forgetLastUserId).not.toHaveBeenCalled();
   });
 
   it('cancelling leaves the session alone', async () => {

@@ -262,7 +262,7 @@ class TestTheCookie:
     def cookies_built_with(self, two_names, monkeypatch):
         """Rebuild the app's middleware with `https_only` as the environment would set it."""
         def build(https_only):
-            entry = next(m for m in two_names.app.user_middleware if "secret_key" in m.kwargs)
+            entry = next(m for m in two_names.app.user_middleware if "https_only" in m.kwargs)
             monkeypatch.setitem(entry.kwargs, "https_only", https_only)
             monkeypatch.setattr(two_names.app, "middleware_stack", None)
         return build
@@ -282,6 +282,31 @@ class TestTheCookie:
         assert ("; secure" in cookie) is secure
         for part in ("path=/istota/", "max-age=604800", "httponly", "samesite=lax"):
             assert part in cookie
+
+    @pytest.mark.parametrize("https_only, host, origin, secure", [
+        (False, LOCAL, LOCAL_ORIGIN, False), (False, PUBLIC, PUBLIC_ORIGIN, True), (True, LOCAL, LOCAL_ORIGIN, True),
+    ])
+    async def test_the_known_browser_cookie_follows_the_same_rule(
+        self, two_names, monkeypatch, https_only, host, origin, secure,
+    ):
+        monkeypatch.setattr(two_names, "_https_only", https_only)
+        async with _client(two_names, host) as client:
+            answer = await _sign_in(client, origin)
+        cookie = next(value for value in answer.headers.get_list("set-cookie") if "known_browser" in value).lower()
+        assert ("; secure" in cookie) is secure
+
+    @pytest.mark.parametrize("host, origin, other", [
+        (LOCAL, LOCAL_ORIGIN, PUBLIC_ORIGIN), (PUBLIC, PUBLIC_ORIGIN, LOCAL_ORIGIN),
+    ])
+    async def test_logging_out_works_at_its_own_name_and_from_no_page_of_the_other(
+        self, two_names, host, origin, other,
+    ):
+        async with _client(two_names, host) as client:
+            assert page.redirected(await _sign_in(client, origin))
+            assert (await client.post("/istota/logout", headers={"Origin": other})).status_code == 403
+            assert (await client.get("/istota/api/me")).status_code == 200
+            assert (await client.post("/istota/logout", headers={"Origin": origin})).status_code < 400
+            assert (await client.get("/istota/api/me")).status_code == 401
 
     async def test_a_session_works_at_the_name_it_was_made_at(self, two_names):
         for host, origin in ((LOCAL, LOCAL_ORIGIN), (PUBLIC, PUBLIC_ORIGIN)):
@@ -337,6 +362,17 @@ class TestTheClientAddress:
         async with _client(two_names, host, **{"X-Forwarded-For": forwarded}) as client:
             await _sign_in(client, PUBLIC_ORIGIN if host == PUBLIC else LOCAL_ORIGIN)
         assert seen.call_args.args[1] == expected
+
+    async def test_one_visitor_at_the_public_name_does_not_spend_anothers_attempts(self, two_names):
+        two_names._config.web.auth_throttle_max_ip = 3
+        async with _client(two_names, PUBLIC, **{"X-Forwarded-For": f"203.0.113.9, {FRONT}"}) as stranger:
+            for n in range(3):
+                token = await page.csrf(stranger)
+                await stranger.post(page.SIGN_IN, json={"email": f"nobody{n}@example.com", "password": "wrong"},
+                                    headers={"Origin": PUBLIC_ORIGIN, "X-CSRF-Token": token})
+            assert not page.redirected(await _sign_in(stranger, PUBLIC_ORIGIN))
+        async with _client(two_names, PUBLIC, **{"X-Forwarded-For": f"{CLIENT}, {FRONT}"}) as client:
+            assert page.redirected(await _sign_in(client, PUBLIC_ORIGIN))
 
     @pytest.mark.parametrize("forwarded, visitor", [
         (f"{DOCTOR_FORWARDED_FOR}, {CLIENT}, {FRONT}", "known"),

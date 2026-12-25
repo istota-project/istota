@@ -53,7 +53,11 @@ The stored credentials are encrypted in the database, under a master key that no
 
 **An uploaded configuration backup or KeePass file** is decrypted in a separate process with a time limit of 30 seconds for a backup and 15 for a KeePass file, and a memory limit of 1 GiB, one at a time on the whole install. A file made to be very slow to open then cannot hold up the web service.
 
-**Exports ask again.** Exporting credentials from the web, showing the recovery secret, changing who a backup is encrypted for, and restoring or purging history need a fresh code. It goes to the address the user signs in with, not to one that a signed-in session could edit. Without mail set up, the account password is asked instead. Exports are announced in the web UI, and by mail where there is mail. Someone with a stolen session and also the mailbox gets through, as does someone with the session and the password where there is no mail.
+**Guessing is limited by address, and that has a price.** Password attempts, codes and mails are counted for each sign-in address, whoever makes them. Whoever knows an address can therefore use up its attempts, and the owner is refused with them. A browser that the owner has signed in from has attempts of its own, so it still gets in. A cookie marks that browser and signs nobody in. Someone who copies it gets at most one more set of attempts, since all browsers of a user share one. What stays open is the owner in a new browser, who is locked out until the time is over or the operator helps.
+
+**A sign-in from a new browser is announced**, in the web app and by mail. The mail goes to the sign-in address, and is hidden from the model as sign-in codes are, so a task cannot read it or tidy it away. Someone with the mailbox itself can delete it. An operator can also have a new browser asked for an emailed code after the password. That is off by default, because it makes signing in depend on mail that arrives.
+
+**Exports ask again.** Exporting credentials from the web, showing the recovery secret, changing who a backup is encrypted for, and restoring or purging history need a fresh code. It goes to the address the user signs in with, not to one that a signed-in session could edit. Without mail set up, the account password is asked instead. Exports are announced in the web UI, and by mail where there is mail. An admin's configuration change, backup with credentials, browser console and change of a login address ask for the same code, since each reaches credentials or the address that codes go to. For those, someone with a shell on the machine can print the code. Someone with a stolen session and also the mailbox gets through, as does someone with the session and the password where there is no mail.
 
 ## What a task may send out
 
@@ -66,6 +70,12 @@ Programs in the sandbox can reach only a short list of hosts, such as the packag
 **The list is of names, not of tenants.** A host that serves many customers, such as a forge or a storage service, also serves an attacker's account. The proxy also cannot see inside an encrypted connection, so a front end that serves several sites can be asked for another one through an allowed name.
 
 Some scheduled checks can run a shell or fetch from the daemon's own network. Only admins may set them up, because anyone who can edit that file, the bot included, would otherwise have that reach.
+
+### The daemon and the web service
+
+The limits above are on tasks. Except for the browser and the VPN, Istota's own services are not held to a list, because they have to reach whatever you connect, and that is often a Nextcloud or a model server in your own network. So code running in one of them, a skill plugin for example, can open a connection to any machine in the server's local network.
+
+**You can close that at the server's firewall**, except for the addresses you list. It is off on every install until you [turn it on](../how-to/operate/manage-the-stack.md#close-the-local-network-to-the-containers), because an address missing from the list stops a service that works. It also leaves three things open: name lookups to any address, services on the server itself, and the internet.
 
 ## Other people's words
 
@@ -128,11 +138,15 @@ On a Mac the stack runs in a VM, with a folder in your home (`~/Istota` by defau
 
 **The workspace folder is the only place on the Mac that the VM can write.** For a developer's checkout or the Mac app's release it also reads one more directory. A symbolic link in the folder is followed inside the VM, so a link to your home leads to nothing.
 
+**The Mac checks for itself what it takes from the VM.** An update brings the Mac's `istota-stack` and `istota` up to the VM's release, and the Mac installs them only when they match the release's signature under the key it has recorded. It records another key only when a signed rotation leads to it, or when you name the key on the Mac. So a VM that someone has taken over cannot choose which program you run next. [Setup and update](../reference/cli/istota-stack-on-the-mac.md#setup-and-update) has the rules.
+
 **Every process in the VM owns that folder.** The file sharing reports each file as belonging to whoever asks. So permissions in the folder separate nobody, and what keeps users apart there is the sandbox alone.
 
 **Files the bot writes skip a check.** macOS marks files that a browser downloads, and looks at marked programs before it first runs them. Files from the VM arrive without the mark, `com.apple.quarantine`. This is accepted and not mitigated, since marking them would need a program watching the folder on the Mac. Open a program from the folder only if you would run it from any other download.
 
-**Containers cannot reach services on the Mac's own loopback**, such as a development database, except for name lookups and the ports you open. The browser and a devbox get neither. If a setting for this is not valid, it blocks. The VM itself is not filtered, and no self-check reports whether the block is in force, because the daemon cannot see the firewall.
+**The VM cannot reach services on the Mac's own loopback**, such as a development database. Lima holds that setting on the Mac, so nothing in the VM can change it. When you open a port, for a model server for example, a firewall in the VM lets containers reach only that port and name lookups. The browser and a devbox get neither. If a setting for the firewall is not valid, it blocks. Two limits remain. While any port is open, root in the VM is not filtered and reaches every service on the Mac's loopback. And a service on the Mac that listens on all addresses is reachable at the Mac's address in the local network. No self-check reports whether the firewall is in force, because the daemon cannot see it.
+
+**Only two ports of the VM appear on the Mac**, the web UI's and the browser console's. A program in the VM that listens on another port cannot be reached at the Mac's `localhost`.
 
 **The browser's console is on a port of the Mac.** Any process on the Mac can reach it, those of other accounts included, so it asks for a password that every install generates. The password has eight characters, which is all that its protocol reads. The console's index lists the user IDs with a live browser to anyone who reaches the port.
 
