@@ -55,6 +55,25 @@ class TokenRecord:
 
 
 @dataclass(frozen=True)
+class Own:
+    """A budget one user's attempts are counted under, apart from the shared ones.
+
+    The shared budgets count by email address, whoever spends them. ``proof`` is
+    what the request showed before it was let into this one (a browser the user
+    signed in from), and the limits are the same as the shared budget's. Keyed
+    by user and never by browser, so holding several proofs adds nothing.
+    """
+
+    proof: str
+    user_id: str
+
+
+def _budget(kind: str, shared_key: str, own: Own | None) -> tuple[str, str]:
+    """The ``(kind, key)`` an attempt is counted under."""
+    return (kind, shared_key) if own is None else (f"{kind}:{own.proof}", own.user_id)
+
+
+@dataclass(frozen=True)
 class Policy:
     min_password_length: int
     throttle_window_seconds: int
@@ -370,10 +389,10 @@ def set_password(db_path: Path, user_id: str, password: str) -> int:
 
 
 def confirm_password(
-    db_path: Path, policy: Policy, identity: Identity, password: str, *, ip: str | None,
+    db_path: Path, policy: Policy, identity: Identity, password: str, *, ip: str | None, own: Own | None = None,
 ) -> bool:
     """Whether a signed-in user re-entered their own password, under the login throttle."""
-    if not check_and_record(db_path, policy, email=identity.email, ip=ip):
+    if not check_and_record(db_path, policy, email=identity.email, ip=ip, own=own):
         return False
     ok, _ = verify_password(password, identity.password_hash or DUMMY_HASH)
     return ok and bool(identity.password_hash) and not identity.disabled
@@ -381,13 +400,13 @@ def confirm_password(
 
 def change_password(
     db_path: Path, policy: Policy, identity: Identity,
-    current_password: str, new_password: str, *, ip: str | None,
+    current_password: str, new_password: str, *, ip: str | None, own: Own | None = None,
 ) -> bool:
     """Replace a verified credential only while its session snapshot is live."""
     error = password_policy_error(new_password, policy, email=identity.email, user_id=identity.user_id)
     if error:
         raise ValueError(error)
-    if not confirm_password(db_path, policy, identity, current_password, ip=ip):
+    if not confirm_password(db_path, policy, identity, current_password, ip=ip, own=own):
         return False
     encoded = hash_password(new_password)
     with get_db(db_path) as conn:
@@ -640,31 +659,37 @@ def prune_attempts(db_path: Path, older_than_seconds: int) -> int:
         return conn.execute("DELETE FROM web_auth_attempts WHERE at <= ?", (_timestamp(-older_than_seconds),)).rowcount
 
 
-def _login_budget_spent(conn: sqlite3.Connection, policy: Policy, email: str, ip: str | None) -> bool:
-    if _attempts(conn, "email", email, policy.throttle_window_seconds) >= policy.throttle_max_email:
+def _login_budget_spent(conn: sqlite3.Connection, policy: Policy, email: str, ip: str | None,
+                        own: Own | None) -> bool:
+    if _attempts(conn, *_budget("email", email, own), policy.throttle_window_seconds) >= policy.throttle_max_email:
         return True
-    return ip is not None and _attempts(conn, "ip", ip, policy.throttle_window_seconds) >= policy.throttle_max_ip
+    # The address is shared with strangers too, so a budget of one's own is apart from it.
+    return (own is None and ip is not None
+            and _attempts(conn, "ip", ip, policy.throttle_window_seconds) >= policy.throttle_max_ip)
 
 
-def _record_login_attempt(conn: sqlite3.Connection, policy: Policy, email: str, ip: str | None) -> None:
-    conn.execute("DELETE FROM web_auth_attempts WHERE kind IN ('email', 'ip') AND at <= ?", (_timestamp(-policy.throttle_window_seconds),))
+def _record_login_attempt(conn: sqlite3.Connection, policy: Policy, email: str, ip: str | None,
+                          own: Own | None) -> None:
+    conn.execute("DELETE FROM web_auth_attempts WHERE (kind IN ('email', 'ip') OR kind LIKE 'email:%') AND at <= ?",
+                 (_timestamp(-policy.throttle_window_seconds),))
     now = _timestamp()
-    conn.execute("INSERT INTO web_auth_attempts (kind, key, at) VALUES ('email', ?, ?)", (email, now))
-    if ip is not None:
+    conn.execute("INSERT INTO web_auth_attempts (kind, key, at) VALUES (?, ?, ?)", (*_budget("email", email, own), now))
+    if own is None and ip is not None:
         conn.execute("INSERT INTO web_auth_attempts (kind, key, at) VALUES ('ip', ?, ?)", (ip, now))
 
 
-def check_and_record(db_path: Path, policy: Policy, *, email: str, ip: str | None) -> bool:
+def check_and_record(db_path: Path, policy: Policy, *, email: str, ip: str | None, own: Own | None = None) -> bool:
     email = normalize_email(email)
     with get_db(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
-        if _login_budget_spent(conn, policy, email, ip):
+        if _login_budget_spent(conn, policy, email, ip, own):
             return False
-        _record_login_attempt(conn, policy, email, ip)
+        _record_login_attempt(conn, policy, email, ip, own)
         return True
 
 
-def _mailable_identity(conn: sqlite3.Connection, policy: Policy, email: str) -> Identity | None:
+def _mailable_identity(conn: sqlite3.Connection, policy: Policy, email: str,
+                       own: Own | None) -> Identity | None:
     """The identity a self-service mail may go to, spending one unit of its hourly budget.
 
     One budget across reset links and sign-in codes, so neither can flood an
@@ -673,20 +698,23 @@ def _mailable_identity(conn: sqlite3.Connection, policy: Policy, email: str) -> 
     identity = _identity(conn.execute("SELECT * FROM web_auth_identities WHERE email = ?", (email,)).fetchone())
     if identity is None or identity.disabled or not _has_profile(conn, identity.user_id):
         return None
-    if _attempts(conn, "mail_link", email, 3600) >= policy.mail_link_max_email:
+    kind, key = _budget("mail_link", email, own if own and own.user_id == identity.user_id else None)
+    if _attempts(conn, kind, key, 3600) >= policy.mail_link_max_email:
         return None
-    conn.execute("DELETE FROM web_auth_attempts WHERE kind = 'mail_link' AND at <= ?", (_timestamp(-3600),))
-    conn.execute("INSERT INTO web_auth_attempts (kind, key, at) VALUES ('mail_link', ?, ?)", (email, _timestamp()))
+    conn.execute("DELETE FROM web_auth_attempts WHERE (kind = 'mail_link' OR kind LIKE 'mail_link:%') AND at <= ?",
+                 (_timestamp(-3600),))
+    conn.execute("INSERT INTO web_auth_attempts (kind, key, at) VALUES (?, ?, ?)", (kind, key, _timestamp()))
     return identity
 
 
-def issue_mail_link_if_allowed(db_path: Path, policy: Policy, email: str, purpose: str) -> tuple[str, Identity] | None:
+def issue_mail_link_if_allowed(db_path: Path, policy: Policy, email: str, purpose: str,
+                               *, own: Own | None = None) -> tuple[str, Identity] | None:
     if purpose != "reset":
         raise ValueError("Mail link purpose must be reset")
     email = normalize_email(email)
     with get_db(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
-        identity = _mailable_identity(conn, policy, email)
+        identity = _mailable_identity(conn, policy, email, own)
         if identity is None:
             return None
         return _issue_token(conn, identity, purpose, policy.reset_ttl_seconds), identity
@@ -740,7 +768,8 @@ def _set_code(conn: sqlite3.Connection, row: sqlite3.Row, identity: Identity) ->
     return code
 
 
-def issue_sign_in_code_if_allowed(db_path: Path, policy: Policy, request_id: str) -> tuple[str, Identity] | None:
+def issue_sign_in_code_if_allowed(db_path: Path, policy: Policy, request_id: str,
+                                  *, own: Own | None = None) -> tuple[str, Identity] | None:
     """Mint the code to email for a pending request, once, within the mail budget.
 
     ``None`` for an unknown, disabled or over-budget address: that request then
@@ -752,7 +781,7 @@ def issue_sign_in_code_if_allowed(db_path: Path, policy: Policy, request_id: str
         row = _live_sign_in(conn, request_id)
         if row is None or row["code_hash"] is not None:
             return None
-        identity = _mailable_identity(conn, policy, row["email"])
+        identity = _mailable_identity(conn, policy, row["email"], own)
         if identity is None:
             return None
         conn.execute("UPDATE web_auth_sign_ins SET used_at = ? WHERE secret_hash = ? AND id != ? AND used_at IS NULL",
@@ -784,18 +813,21 @@ def mint_sign_in_code(db_path: Path, user_id: str) -> MintedCode:
                             (identity.email, _timestamp(), SIGN_IN_CODE_ATTEMPTS)).fetchall()
         if not rows:
             raise ValueError("No pending sign-in for this user; ask them to request a code on the sign-in page first")
-        conn.execute("DELETE FROM web_auth_attempts WHERE kind = 'sign_in_code' AND key = ?", (identity.email,))
+        conn.execute("DELETE FROM web_auth_attempts WHERE (kind = 'sign_in_code' AND key = ?) "
+                     "OR (kind LIKE 'sign_in_code:%' AND key = ?)", (identity.email, identity.user_id))
         return MintedCode(_set_code(conn, rows[0], identity), rows[0]["created_at"], rows[0]["expires_at"], len(rows))
 
 
-def redeem_sign_in_code(db_path: Path, secret: str, code: str) -> tuple[str, tuple[str, str, int] | None]:
+def redeem_sign_in_code(db_path: Path, secret: str, code: str,
+                        *, own: Own | None = None) -> tuple[str, tuple[str, str, int] | None]:
     """``("ok", (user_id, email, epoch))``, ``("bad", None)`` or ``("dead", None)``.
 
     Checks the newest of this client's live requests that has a code. A wrong
     secret is ``dead`` and costs no attempt, so a stranger cannot burn somebody
     else's request. Wrong codes are also counted per address over a day: a
     stranger can open requests for any address from their own browser, and
-    without that count the mail budget alone would bound their guesses.
+    without that count the mail budget alone would bound their guesses. With
+    ``own``, for a code minted for that user, the count is theirs.
     """
     if (not isinstance(secret, str) or not secret.isascii() or len(secret) > 256
             or not isinstance(code, str) or len(code) > 64):
@@ -809,7 +841,8 @@ def redeem_sign_in_code(db_path: Path, secret: str, code: str) -> tuple[str, tup
             return "dead", None
         row = next((r for r in rows if r["code_hash"] is not None), rows[0])
         now = _timestamp()
-        if _attempts(conn, "sign_in_code", row["email"], 86400) >= SIGN_IN_CODE_DAILY_FAILURES:
+        kind, key = _budget("sign_in_code", row["email"], own if own and own.user_id == row["user_id"] else None)
+        if _attempts(conn, kind, key, 86400) >= SIGN_IN_CODE_DAILY_FAILURES:
             conn.execute("UPDATE web_auth_sign_ins SET used_at = ? WHERE id = ?", (now, row["id"]))
             return "dead", None
         matched = (row["code_hash"] is not None and typed.isascii() and typed.isdigit()
@@ -819,9 +852,9 @@ def redeem_sign_in_code(db_path: Path, secret: str, code: str) -> tuple[str, tup
             spent = attempts >= SIGN_IN_CODE_ATTEMPTS
             conn.execute("UPDATE web_auth_sign_ins SET attempts = ?, used_at = ? WHERE id = ?",
                          (attempts, now if spent else None, row["id"]))
-            conn.execute("DELETE FROM web_auth_attempts WHERE kind = 'sign_in_code' AND at <= ?", (_timestamp(-86400),))
-            conn.execute("INSERT INTO web_auth_attempts (kind, key, at) VALUES ('sign_in_code', ?, ?)",
-                         (row["email"], now))
+            conn.execute("DELETE FROM web_auth_attempts WHERE (kind = 'sign_in_code' OR kind LIKE 'sign_in_code:%') "
+                         "AND at <= ?", (_timestamp(-86400),))
+            conn.execute("INSERT INTO web_auth_attempts (kind, key, at) VALUES (?, ?, ?)", (kind, key, now))
             return ("dead" if spent else "bad"), None
         conn.execute("UPDATE web_auth_sign_ins SET used_at = ? WHERE id = ?", (now, row["id"]))
         identity = _get_identity(conn, row["user_id"])
@@ -835,10 +868,11 @@ def redeem_sign_in_code(db_path: Path, secret: str, code: str) -> tuple[str, tup
         return "ok", (identity.user_id, identity.email, identity.credential_epoch)
 
 
-def authenticate(db_path: Path, policy: Policy, email: str, password: str, *, ip: str | None) -> tuple[str, Identity | None]:
+def authenticate(db_path: Path, policy: Policy, email: str, password: str, *, ip: str | None,
+                 own: Own | None = None) -> tuple[str, Identity | None]:
     try:
         email = normalize_email(email)
-        if not check_and_record(db_path, policy, email=email, ip=ip):
+        if not check_and_record(db_path, policy, email=email, ip=ip, own=own):
             return "throttled", None
         identity = get_identity_by_email(db_path, email)
         encoded = identity.password_hash if identity and identity.password_hash else DUMMY_HASH
@@ -1124,7 +1158,7 @@ def redeem_step_up(db_path, request_id: str, user_id: str, action: str, session_
 
 
 def redeem_password_step_up(db_path, policy: Policy, request_id: str, user_id: str, action: str,
-                            session_key: str, password: str, *, ip: str | None) -> str:
+                            session_key: str, password: str, *, ip: str | None, own: Own | None = None) -> str:
     """``ok``, ``bad``, ``dead`` or ``throttled`` for a password-method request.
 
     Refused while the login form's own budget is spent, and a wrong password
@@ -1148,7 +1182,7 @@ def redeem_password_step_up(db_path, policy: Policy, request_id: str, user_id: s
             # Retire it, or starting again would hand back this same row.
             conn.execute("UPDATE web_auth_step_ups SET used_at=? WHERE id=?", (_timestamp(), row["id"]))
             return "dead"
-        if _login_budget_spent(conn, policy, identity.email, ip):
+        if _login_budget_spent(conn, policy, identity.email, ip, own):
             return "throttled"
     ok, _ = verify_password(password, identity.password_hash)
     with get_db(db_path) as conn:
@@ -1163,7 +1197,7 @@ def redeem_password_step_up(db_path, policy: Policy, request_id: str, user_id: s
         if ok:
             conn.execute("UPDATE web_auth_step_ups SET used_at=? WHERE id=?", (_timestamp(), row["id"]))
             return "ok"
-        _record_login_attempt(conn, policy, current.email, ip)
+        _record_login_attempt(conn, policy, current.email, ip, own)
         return _step_up_failure(conn, row, current, failures)
 
 

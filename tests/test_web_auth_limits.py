@@ -108,7 +108,7 @@ async def test_a_sign_in_past_the_queue_fails_as_a_wrong_password_and_costs_no_a
         refused = await page.post(client, page.SIGN_IN, {"email": "alice@example.com", "password": PASSWORD}, token)
     assert (refused.status_code, refused.content) == (wrong.status_code, wrong.content)
     authenticate.assert_not_called()
-    assert [list(times) for times in configured._login_ingress.values()] == before
+    assert [list(times) for times in configured._login_ingress.values() if times] == before
     held.release.set()
     await asyncio.gather(*waiting)
     assert len(held.ran) == configured._PASSWORD_QUEUE_MAX + 1
@@ -135,7 +135,7 @@ async def test_a_password_change_past_the_queue_changes_nothing_and_costs_no_att
     refused = await client.post("/istota/api/account/password", headers=ORIGIN,
                                 json={"current_password": PASSWORD, "new_password": "another long passphrase"})
     assert refused.status_code == 400 and "not accepted" in refused.json()["detail"]
-    assert [list(times) for times in configured._login_ingress.values()] == before
+    assert [list(times) for times in configured._login_ingress.values() if times] == before
     held.release.set()
     await asyncio.gather(*waiting)
     assert signed_in(await sign_in(client))
@@ -150,7 +150,7 @@ async def test_a_step_up_past_the_queue_keeps_its_proof_and_costs_no_attempt(cli
     body = {"email": "alice@example.com", "step_up": proof}
     refused = await client.put(url, json=body, headers=ORIGIN)
     assert refused.status_code == 403 and refused.json()["reason"] == "throttled"
-    assert [list(times) for times in configured._login_ingress.values()] == before
+    assert [list(times) for times in configured._login_ingress.values() if times] == before
     held.release.set()
     await asyncio.gather(*waiting)
     assert (await client.put(url, json=body, headers=ORIGIN)).status_code == 200
@@ -172,7 +172,7 @@ def looked_up(configured, monkeypatch):
     configured._config.web.trusted_proxy_hops = 1
     calls = []
     real = web_auth.issue_mail_link_if_allowed
-    monkeypatch.setattr(web_auth, "issue_mail_link_if_allowed", lambda *args: calls.append(args[2]) or real(*args))
+    monkeypatch.setattr(web_auth, "issue_mail_link_if_allowed", lambda *args, **kw: calls.append(args[2]) or real(*args, **kw))
     return calls
 
 

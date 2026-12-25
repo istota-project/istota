@@ -167,6 +167,8 @@ The sign-in page shows the [methods that the operator chose](configuration/core.
 
 The times are the values unless the operator changed them. There are no passkeys. An address gets at most three mails with links or codes in an hour. The page answers the same for an address that nobody has.
 
+**A browser that you signed in from stays known**, for 400 days from the last sign-in, also after you log out. A cookie marks it, which signs nobody in. A known browser has limits of its own for passwords, codes and mails, so somebody who tries your address elsewhere does not lock you out of it. All your known browsers share these limits. A new browser counts with everyone else's attempts and can be locked out by them: for 15 minutes for passwords, and up to a day for codes. "Sign out everywhere" and a changed password or login address make every browser new again, except the one in which you changed the password.
+
 A sign-in lasts seven days from the last use, and at most 30 days, however often you use it. On the iPhone app too, you then sign in again. A phone that you add with a code or through a browser counts from the sign-in in that browser. It ends early when you log out; when you choose "Sign out everywhere", or your password or login address changes, on every device; when an admin signs you out or disables your sign-in; and when the operator turns off the method that you used.
 
 Log out ends the session of this browser only. Neither it nor "Sign out everywhere" signs you out of Nextcloud: whoever still uses your Nextcloud session in a browser can log in with it again. Messages that chat [stored in the browser](web-chat.md#without-a-connection) stay in it.

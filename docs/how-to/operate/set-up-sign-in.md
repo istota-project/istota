@@ -105,7 +105,7 @@ sudo istota auth sign-in-code alice
 
 It prints a code and when the sign-in was asked for. **Ask the user when they pressed "Email me a code", and compare the times before you read out the code.** Anyone can ask in their name, and the code signs in the browser that asked.
 
-This also helps when the page refuses every code. After 20 wrong ones for an address within a day it takes no more, whoever typed them.
+This also helps when the page refuses every code. After 20 wrong ones for an address within a day it takes no more, whoever typed them. A browser that the user has signed in from before is counted apart, so they can also use that one.
 
 ## Check that it worked
 

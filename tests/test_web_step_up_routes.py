@@ -197,7 +197,7 @@ async def test_a_password_is_not_accepted_on_an_email_request(client, configured
 
 
 async def test_wrong_passwords_are_throttled_with_the_login_form(client, configured, recovery):
-    configured._config.web.auth_throttle_max_email = 3
+    configured._config.web.auth_throttle_max_email = 2
     assert signed_in(await sign_in(client))
     body = await _start(client)
     reasons = []
