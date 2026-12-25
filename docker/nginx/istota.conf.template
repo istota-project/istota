@@ -16,9 +16,15 @@ server_name ${DOMAIN};
 client_max_body_size ${NGINX_CLIENT_MAX_BODY_SIZE};
 charset utf-8;
 
-# Not for search engines. root-locations-site.conf empties it for the
-# operator's own site; nginx sends no header whose value is empty.
-set $istota_robots "noindex, nofollow";
+# The access log for a request that no location has claimed: nginx refuses a
+# malformed or unfinished one before it picks a location, and some addresses here
+# carry a token. So the format (istota-ingress.sh) has no address in it, path
+# included, and each location whose address may be logged names `main` itself.
+access_log /var/log/nginx/access.log istota_no_address;
+
+# Not for search engines. The value is a map in istota-ingress.sh, so it is set
+# for a request refused that early too. root-locations-site.conf empties it for
+# the operator's own site; nginx sends no header whose value is empty.
 add_header X-Robots-Tag $istota_robots always;
 
 # Long-poll friendliness for Talk and the web UI.
@@ -47,6 +53,16 @@ set $upstream_webhooks  web:${WEB_PORT};
 # reverse proxy in front of it terminated TLS. Nothing the app decides about
 # security reads it.
 
+# `proxy_request_buffering off` in every location whose body cap is more than
+# 512k: nginx would otherwise write the whole body to this container's disk before
+# the app is asked whether it wants it. The app refuses by session, token or
+# declared length without reading, and `client_body_timeout` closes an upload
+# that stops arriving. After an early refusal the app reads on for a moment
+# (`DrainRefusedBody`), or its close would reach nginx as a failed upstream. The
+# smaller caps stay buffered, so a slow sender with no session holds a connection
+# here and not one in the app.
+# tests/test_nginx_request_limits.py holds the rule.
+
 # Compression, which only a location with `gzip on` does: /istota/api/chat/.
 # /istota/ leaves it off because some of its answers carry a password or a
 # recovery code (the credential export, the configuration backup), and the
@@ -65,6 +81,8 @@ gzip_vary on;
 # buffering off explicitly and lifts the read timeout so a long idle gap
 # between events doesn't drop the stream.
 location /istota/api/chat/ {
+    access_log /var/log/nginx/access.log main;
+    proxy_request_buffering off;
     gzip on;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
@@ -87,6 +105,7 @@ location /istota/api/chat/ {
 # all, once it is. Every sign-in, the Mac app's code and the iOS app's
 # approval included, posts JSON under /istota/public/api/ below.
 location /istota/auth/ {
+    access_log /var/log/nginx/access.log main;
     absolute_redirect off;
     client_max_body_size 8k;
     proxy_pass http://$upstream_web;
@@ -191,6 +210,7 @@ location ^~ /istota/calendar/ {
 # /ocs/v2.php/cloud/shares, which stay 404 with no location of their own. No
 # starting page, for the reason set-password has none.
 location = /.well-known/ocm {
+    access_log /var/log/nginx/access.log main;
     client_max_body_size 1k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
@@ -201,6 +221,7 @@ location = /.well-known/ocm {
 }
 
 location = /ocm-provider {
+    access_log /var/log/nginx/access.log main;
     client_max_body_size 1k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
@@ -211,6 +232,7 @@ location = /ocm-provider {
 }
 
 location ^~ /ocm-provider/ {
+    access_log /var/log/nginx/access.log main;
     client_max_body_size 1k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
@@ -223,6 +245,7 @@ location ^~ /ocm-provider/ {
 # Above the app's own 64 KiB offer cap, so an oversized offer is answered by
 # the app in the OCM error shape rather than by nginx's HTML page.
 location ^~ /ocm/ {
+    access_log /var/log/nginx/access.log main;
     client_max_body_size 128k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
@@ -237,6 +260,8 @@ location ^~ /ocm/ {
 # is the console's own limit. No starting page: a 502 on an upgrade is a failed
 # connection, not a page.
 location = /istota/api/admin/browsers/console {
+    access_log /var/log/nginx/access.log main;
+    proxy_request_buffering off;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
@@ -253,6 +278,8 @@ location = /istota/api/admin/browsers/console {
 # carries no path component and the URI is kept. `absolute_redirect off` for the
 # reason given at /standalone-signaling/: `/istota` is what people type.
 location /istota/ {
+    access_log /var/log/nginx/access.log main;
+    proxy_request_buffering off;
     absolute_redirect off;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
@@ -273,6 +300,7 @@ location /istota/ {
 # level's, so X-Robots-Tag is repeated. X-Istota-Upstream is what the page's
 # poll reads to tell this answer from the app's own.
 location = /_istota_starting {
+    access_log /var/log/nginx/access.log main;
     internal;
     alias /etc/istota-nginx/starting.html;
     default_type text/html;
@@ -287,16 +315,14 @@ location = /_istota_starting {
 # nginx has to hold, because the application cannot.
 #
 # The verify token is a shared secret and Meta sends it as a query value on the
-# GET subscription handshake, so the default `combined` format's $request would
-# write it into access.log verbatim. A log_format naming $uri instead would
-# keep the line, but log_format is only valid at http level, so the access log
-# for this path goes. The application logs the handshake itself, with a stable
-# event name and no token. `off` takes the signed POST's line with it; the
-# receiver records every refusal under its own event names, so what is lost is
-# the request rate on this path.
+# GET subscription handshake, and the `main` format's $request would write it into
+# access.log verbatim, so the access log for this path is off. The application
+# logs the handshake itself, with a stable event name and no token.
+# `off` takes the signed POST's line with it; the receiver records every refusal
+# under its own event names, so what is lost is the request rate on this path.
 #
-# The body limit sits above istota's own 256 KiB cap and far below the 10m
-# below, so an oversized POST is answered by the application (413) rather than
+# The body limit sits above istota's own 256 KiB cap and far below the
+# server's, so an oversized POST is answered by the application (413) rather than
 # by nginx with an HTML page Meta would retry against.
 location = /webhooks/whatsapp {
     access_log off;
@@ -316,6 +342,7 @@ location = /webhooks/whatsapp {
 location ^~ /webhooks/location {
     access_log off;
     error_log stderr crit;
+    proxy_request_buffering off;
     proxy_pass http://$upstream_webhooks;
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
@@ -325,15 +352,17 @@ location ^~ /webhooks/location {
     client_max_body_size 10m;
 }
 
-# Provider callbacks share one receiver.
+# Provider callbacks share one receiver. The cap is twice the app's 64 KiB
+# (`MAX_WEBHOOK_BODY` in transport/sms/providers/_types.py).
 location /webhooks/ {
+    access_log /var/log/nginx/access.log main;
     proxy_pass http://$upstream_webhooks;
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
-    client_max_body_size 10m;
+    client_max_body_size 128k;
 }
 
 # The Talk standalone signaling server, behind the `signaling` compose profile.
@@ -347,6 +376,8 @@ location /webhooks/ {
 # gets nginx's own 301, built from `$host` and `$scheme`, which loses the port
 # and says http even behind TLS. A relative `Location` cannot be wrong.
 location /standalone-signaling/ {
+    access_log /var/log/nginx/access.log main;
+    proxy_request_buffering off;
     absolute_redirect off;
     rewrite ^/standalone-signaling/(.*)$ /$1 break;
     proxy_pass http://$upstream_signaling;

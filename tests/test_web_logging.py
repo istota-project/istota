@@ -24,7 +24,14 @@ logging.getLogger("istota.webui.app").info("web-logging-probe")
 """
 
 
-def _run_stack_app_import(tmp_path: Path, log_file: Path) -> subprocess.CompletedProcess:
+WRAPPED = """
+from istota.webui import app, request_guards, stack_app
+assert isinstance(stack_app.app, request_guards.DrainRefusedBody)
+assert stack_app.app.inner is app.app
+"""
+
+
+def _run_stack_app_import(tmp_path: Path, log_file: Path, child: str = CHILD) -> subprocess.CompletedProcess:
     config = tmp_path / "config.toml"
     config.write_text(f'db_path = "{tmp_path / "istota.db"}"\n')
     env = dict(os.environ)
@@ -33,7 +40,7 @@ def _run_stack_app_import(tmp_path: Path, log_file: Path) -> subprocess.Complete
     # output = "both" with this file, which is the daemon's.
     env["ISTOTA_DEFAULT_LOG_FILE"] = str(log_file)
     return subprocess.run(
-        [sys.executable, "-c", CHILD],
+        [sys.executable, "-c", child],
         env=env, capture_output=True, text=True, timeout=120,
     )
 
@@ -51,6 +58,12 @@ class TestStackAppLogging:
         assert "INFO  [istota.webui.app" in lines[0]
         assert lines[0][:4].isdigit(), lines[0]
         assert not log_file.exists(), log_file.read_text()
+
+
+def test_the_stacks_process_reads_on_after_a_refusal(tmp_path):
+    """uvicorn runs this object, behind an nginx that streams uploads to it."""
+    result = _run_stack_app_import(tmp_path, tmp_path / "istota.log", WRAPPED)
+    assert result.returncode == 0, result.stderr
 
 
 class TestConsoleOnly:
