@@ -34,6 +34,8 @@ A machine that trusts one of these has not followed a rotation yet, and an updat
 | `host.env`, as `RELEASE_SIGNING_KEY` | The key `provision.sh` writes to `allowed_signers` | The first install, `trust-signer`, and an update that follows a rotation |
 | `release-key-history` | One line per change of key | `provision.sh`, `trust-signer`, and an update that follows a rotation |
 
+A Mac with the local VM keeps the key in `~/.config/istota-stack/<instance>.env`, as `SIGNING_KEY`. It takes over the VM's key when rotation records lead to it from the recorded one and the Mac has checked their signatures, or when you give the key to `trust-signer` or `create --signing-key` on the Mac. Any other key gets a warning and is not recorded.
+
 `istota-stack release-key` prints the key, its fingerprint, the last rotation the machine followed and every key it has retired. It changes nothing.
 
 `install.sh --server` run again with a different key is refused, unless that key is one the machine already moved away from.
@@ -52,6 +54,14 @@ A machine that trusts one of these has not followed a rotation yet, and an updat
 With no tag named, both take the newest `vX.Y.Z` tag and check it the same way, even when the machine already runs it. When it fails, they stop, and never fall back to an older tag.
 
 `istota-stack update --unsigned` is the only way past the check, and only for that run.
+
+The annotation of a release's tag ends with one line for each file that a Mac takes from the release (`host/mac/istota-stack`, `host/mac/istota`, `host/lima/istota.yaml`):
+
+```
+istota-mac-sha256 <SHA-256 digest> <path>
+```
+
+The Mac checks the tag's signature and these digests before it [replaces its copies](cli/istota-stack-on-the-mac.md#setup-and-update).
 
 ## Rotation records
 
@@ -123,7 +133,7 @@ A key is retired when either is true:
 | `install.sh --server`, run again | Keeps the machine's key, with a warning, when `--signing-key` names a key this machine retired. A key the machine never trusted is refused |
 | The [management role](../how-to/operate/manage-a-vm-with-ansible.md) | Writes its key to `host.env` only until the machine can answer `istota-stack release-key`. After that, its key changes nothing when it is the machine's key or a retired one, and is trusted with `trust-signer` otherwise |
 | The Lima template on a Mac | Keeps `host.env`'s key when its own was retired, on a boot that runs its provisioning again |
-| The Mac's `istota-stack` | Records the VM's key after `create`, after `update` and when it syncs the deployed release. When no VM can be read and the recorded key is one a published rotation replaced, it uses the project key it carries and says so. Its list of replaced keys comes from the same verified release as that key |
+| The Mac's `istota-stack` | Records the VM's key after `create`, after `update` and when it syncs the deployed release, by [the Mac's own check](#where-a-machine-keeps-it). It does not check a release or follow a record with a key that a published rotation replaced. When no VM can be read and the recorded key is one a published rotation replaced, it uses the project key it carries and says so. Its list of replaced keys comes from the same verified release as that key |
 
 ## Rollback
 
@@ -141,7 +151,7 @@ A `restore` keeps the machine's own object lines over those in a backup's `.env`
 
 - It is only as safe as the outgoing key at the moment of rotation. A later format version reserves a second signature from an offline root key. Today's code stops at such a record.
 - It does not revoke a compromised key. Replace one with `trust-signer` on each machine.
-- A key replaced with `trust-signer` is retired on that machine alone. No record says so, and the history is in no backup, so a new VM restored from an older `host.env` trusts the old key again. A Mac records the new key at the next `create` or `update`.
+- A key replaced with `trust-signer` is retired on that machine alone. No record says so, and the history is in no backup, so a new VM restored from an older `host.env` trusts the old key again. A Mac records the new key when `trust-signer` is run there.
 - On a Mac, it does not help a VM that was rolled back to a release signed by the old key, destroyed, and restored from that release's directory. That restore is refused, because the Mac checks the directory against the new key.
 
 ## Used by

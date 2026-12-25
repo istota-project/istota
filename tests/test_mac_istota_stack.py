@@ -27,10 +27,13 @@ import signal
 import subprocess
 import time
 import sys
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+
+from tests.support import rotation as rotation_records
 
 REPO = Path(__file__).resolve().parent.parent
 # A negative control hands a broken copy in here (scripts/test-stack-negative-control.sh).
@@ -276,6 +279,21 @@ if verb == "shell":
         vm["stack_up"] = True
         save()
         sys.exit(0)
+    if command[:1] == ["git"] and "cat-file" in command:
+        tag = command[-1].removeprefix("refs/tags/")
+        if tag not in state.get("tag_objects", {}):
+            sys.exit(128)
+        out(state["tag_objects"][tag])
+        sys.exit(0)
+    if command[:1] == ["head"]:
+        guest = command[-1]
+        text = state.get("guest_files", {}).get(guest)
+        if text is None and guest.endswith(("/host/mac/istota-stack", "/host/mac/istota", "/host/lima/istota.yaml")):
+            text = f"#!/bin/bash\n# copied from the VM: {guest}\n"
+        if text is None:
+            sys.exit(1)
+        out(text)
+        sys.exit(0)
     if command[:1] != ["istota-stack"]:
         sys.exit(0)
     stack = command[1:]
@@ -302,13 +320,17 @@ if verb == "shell":
                      if not w.startswith("--") and stack[i - 1] not in ("--bundle", "--images")]
             if vm.get("tag"):
                 vm["previous"], vm["previous_unsigned"] = vm["tag"], vm.get("unsigned", "")
-            vm["tag"] = words[-1] if words else stack[-1]
+            vm["tag"] = state.get("update_tag") or (words[-1] if words else stack[-1])
             vm["unsigned"] = "1" if "--unsigned" in stack else ""
             # The tag carried a rotation record the VM followed.
             if state.get("update_key"):
                 vm.setdefault("host_env", {})["RELEASE_SIGNING_KEY"] = state["update_key"]
         save()
         sys.exit(rc)
+    if stack[:1] == ["trust-signer"] and not state.get("forward_rc"):
+        vm.setdefault("host_env", {})["RELEASE_SIGNING_KEY"] = stack[-1]
+        save()
+        sys.exit(0)
     if stack == ["rollback"] and not state.get("forward_rc") and vm.get("previous"):
         vm["tag"], vm["previous"] = vm["previous"], vm["tag"]
         vm["unsigned"], vm["previous_unsigned"] = vm.get("previous_unsigned", ""), vm.get("unsigned", "")
@@ -1561,45 +1583,150 @@ class TestARollbackIsReadBack:
         assert f"DEPLOYED_TAG={APPLIANCE_TAG}\n" in state
 
 
+MAC_FILES = ("host/mac/istota-stack", "host/mac/istota", "host/lima/istota.yaml")
+VM_SRC = "/srv/app/istota/src"
+INSTALLED = "#!/bin/bash\n# installed\n"
+
+
+def _served(name: str) -> str:
+    """What the stub's VM prints for a checkout file."""
+    return f"#!/bin/bash\n# copied from the VM: {VM_SRC}/{name}\n"
+
+
+def _text_sha256(text: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _sign_release(mac: Mac, tag: str, key: Path, *, named: str | None = None,
+                  digests: dict[str, str] | None = None) -> None:
+    """The VM's checkout has the release `tag`, signed by `key` as
+    `scripts/release.sh` signs one: the digests of the Mac files in the tag."""
+    if digests is None:
+        digests = {name: _text_sha256(_served(name)) for name in MAC_FILES}
+    body = (f"object {'0' * 40}\ntype commit\ntag {named or tag}\ntagger r <r@example.invalid> 1700000000 +0000\n\n"
+            f"Release {tag}\n\n### Fixed\n\n- A fix.\n\n"
+            + "".join(f"istota-mac-sha256 {digest} {name}\n" for name, digest in digests.items()))
+    payload = mac.root / "tag-payload"
+    payload.write_text(body)
+    Path(f"{payload}.sig").unlink(missing_ok=True)
+    _ssh_keygen("-Y", "sign", "-f", str(key), "-n", "git", str(payload))
+    mac.set(tag_objects={**mac.state().get("tag_objects", {}), tag: body + Path(f"{payload}.sig").read_text()})
+
+
 class TestTheScriptsRefresh:
-    """After a verified update the Mac scripts are the ones from the VM's
-    checkout, written beside the old ones and renamed over them."""
+    """After an update to a signed release the Mac scripts are that release's,
+    written beside the old ones and renamed over them. This Mac checks each
+    file itself, against the digest in the release's signed tag and with the
+    key it holds; what does not check out leaves the scripts as they were,
+    and the update still succeeds."""
 
     @pytest.fixture
-    def installed(self, mac):
+    def key(self, tmp_path) -> Path:
+        return rotation_records.keygen(tmp_path / "mac_release_key")
+
+    @pytest.fixture
+    def installed(self, mac, key):
+        assert mac.run("create", "--tag", "v1.2.0", "--signing-key", rotation_records.pub(key),
+                       "--no-setup").returncode == 0
+        mac.calls_path.unlink()
         mac.bin_dir.mkdir(parents=True)
         for name in ("istota-stack", "istota"):
-            (mac.bin_dir / name).write_text("#!/bin/bash\n# installed\n")
+            (mac.bin_dir / name).write_text(INSTALLED)
+        mac.data_dir.mkdir(parents=True, exist_ok=True)
+        (mac.data_dir / "istota.yaml").write_text("installed: true\n")
         return mac
 
-    def test_update_refreshes_the_scripts_and_the_template(self, installed):
-        installed.set(instance={"name": "istota", "status": "Running"})
+    def _assert_unchanged(self, mac: Mac, result, said: str) -> None:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "the Mac scripts were not changed" in result.stdout and said in result.stdout, result.stdout
+        for name in ("istota-stack", "istota"):
+            assert (mac.bin_dir / name).read_text() == INSTALLED, name
+        assert (mac.data_dir / "istota.yaml").read_text() == "installed: true\n"
+        assert not list(mac.root.glob("istota-mac-files.*"))
+
+    def test_update_refreshes_the_scripts_and_the_template(self, installed, key):
+        _sign_release(installed, "v1.3.0", key)
         result = installed.run("update", "v1.3.0")
         assert result.returncode == 0, result.stdout + result.stderr
         assert installed.stack_calls() == [["update", "v1.3.0"]]
         for name in ("istota-stack", "istota"):
             path = installed.bin_dir / name
-            assert path.read_text() == f"#!/bin/bash\n# copied from the VM: /srv/app/istota/src/host/mac/{name}\n"
+            assert path.read_text() == _served(f"host/mac/{name}")
             assert os.access(path, os.X_OK)
-        template = installed.data_dir / "istota.yaml"
-        assert "/srv/app/istota/src/host/lima/istota.yaml" in template.read_text()
+        assert (installed.data_dir / "istota.yaml").read_text() == _served("host/lima/istota.yaml")
+        assert (installed.data_dir / "scripts-release").read_text() == "v1.3.0\n"
 
-    def test_a_failed_update_refreshes_nothing(self, installed):
-        installed.set(instance={"name": "istota", "status": "Running"}, update_rc=65)
+    def test_a_failed_update_refreshes_nothing(self, installed, key):
+        _sign_release(installed, "v1.3.0", key)
+        installed.set(update_rc=65)
         result = installed.run("update", "v1.3.0")
         assert result.returncode == 65
-        assert (installed.bin_dir / "istota-stack").read_text() == "#!/bin/bash\n# installed\n"
+        assert (installed.bin_dir / "istota-stack").read_text() == INSTALLED
 
-    def test_create_refreshes_them_too(self, installed):
-        assert _create(installed).returncode == 0
-        assert "copied from the VM" in (installed.bin_dir / "istota").read_text()
+    def test_create_refreshes_them_too(self, installed, key):
+        _sign_release(installed, "v1.2.0", key)
+        assert installed.run("create").returncode == 0
+        assert (installed.bin_dir / "istota").read_text() == _served("host/mac/istota")
 
-    def test_a_copy_that_is_not_a_script_is_not_installed(self, installed):
-        installed.set(instance={"name": "istota", "status": "Running"},
-                      guest_files={"/srv/app/istota/src/host/mac/istota-stack": ""})
+    @pytest.mark.parametrize("name", MAC_FILES)
+    def test_a_file_that_is_not_the_signed_one_changes_none(self, installed, key, name):
+        _sign_release(installed, "v1.3.0", key)
+        installed.set(guest_files={f"{VM_SRC}/{name}": "#!/bin/bash\n# another file\n"})
+        self._assert_unchanged(installed, installed.run("update", "v1.3.0"), f"{name} in the VM is not the file")
+
+    def test_a_release_with_no_tag_object_to_read(self, installed):
+        self._assert_unchanged(installed, installed.run("update", "v1.3.0"), "is not signed by the release key")
+
+    def test_a_release_signed_by_a_key_only_the_vm_names(self, installed, key, tmp_path):
+        other = rotation_records.keygen(tmp_path / "other_key")
+        _sign_release(installed, "v1.3.0", other)
+        installed.set(update_key=rotation_records.pub(other))
+        self._assert_unchanged(installed, installed.run("update", "v1.3.0"), rotation_records.fp(key))
+        assert _recorded_key(installed) == rotation_records.pub(key)
+
+    def test_a_changed_tag_message_is_not_signed(self, installed, key):
+        _sign_release(installed, "v1.3.0", key)
+        objects = installed.state()["tag_objects"]
+        installed.set(tag_objects={"v1.3.0": objects["v1.3.0"].replace("- A fix.", "- Another fix.")})
+        self._assert_unchanged(installed, installed.run("update", "v1.3.0"), "is not signed by the release key")
+
+    def test_another_releases_tag_object_is_refused(self, installed, key):
+        _sign_release(installed, "v1.3.0", key, named="v1.2.9")
+        self._assert_unchanged(installed, installed.run("update", "v1.3.0"), "is not signed by the release key")
+
+    def test_a_release_without_digests_says_how_to_update_them(self, installed, key):
+        _sign_release(installed, "v1.3.0", key, digests={})
         result = installed.run("update", "v1.3.0")
-        assert result.returncode != 0
-        assert (installed.bin_dir / "istota-stack").read_text() == "#!/bin/bash\n# installed\n"
+        self._assert_unchanged(installed, result, "carries no signed digests")
+        assert "install.sh | bash -s -- --local --scripts-only" in result.stdout
+
+    def test_a_release_that_leaves_one_file_out(self, installed, key):
+        _sign_release(installed, "v1.3.0", key, digests={
+            name: _text_sha256(_served(name)) for name in MAC_FILES[:2]})
+        self._assert_unchanged(installed, installed.run("update", "v1.3.0"), "host/lima/istota.yaml")
+
+    def test_an_unsigned_update_leaves_them_and_says_how(self, installed, key):
+        _sign_release(installed, "v1.3.0", key)
+        result = installed.run("update", "--unsigned", "v1.3.0")
+        self._assert_unchanged(installed, result, "without a signature")
+        assert "--scripts-only" in result.stdout
+
+    def test_an_older_release_than_the_installed_scripts_is_refused(self, installed, key):
+        _sign_release(installed, "v1.3.0", key)
+        (installed.data_dir / "scripts-release").write_text("v1.10.0\n")
+        self._assert_unchanged(installed, installed.run("update", "v1.3.0"), "they are from v1.10.0")
+        assert (installed.data_dir / "scripts-release").read_text() == "v1.10.0\n"
+
+    def test_an_rsa_key_signs_one_too(self, installed, tmp_path):
+        rsa = tmp_path / "rsa_key"
+        _ssh_keygen("-t", "rsa", "-b", "3072", "-N", "", "-C", "releases", "-f", str(rsa))
+        _set_recorded_key(installed, rotation_records.pub(rsa))
+        installed.set(update_key=rotation_records.pub(rsa))
+        _sign_release(installed, "v1.3.0", rsa)
+        assert installed.run("update", "v1.3.0").returncode == 0
+        assert (installed.bin_dir / "istota").read_text() == _served("host/mac/istota")
 
 
 class TestTheVmsLife:
@@ -3502,8 +3629,8 @@ class TestInstallLocal:
         assert create[-1] == str(template)
         assert "--param=ISTOTA_TAG=v1.2.0" in create
         assert ".portForwards[0].hostPort = 8282" in create[create.index("--set") + 1]
-        # create refreshed the scripts from the VM's checkout after the update.
-        assert "copied from the VM" in (mac.bin_dir / "istota-stack").read_text()
+        # The stubbed VM has no signed release to refresh them from.
+        assert (mac.bin_dir / "istota-stack").read_text() == (REPO / "host" / "mac" / "istota-stack").read_text()
         assert ["setup", "--web", "--local"] in mac.stack_calls()
 
     def test_terminal_setup_is_passed_to_create(self, mac):
@@ -3517,6 +3644,41 @@ class TestInstallLocal:
         setups = [c for c in mac.stack_calls() if c[:1] == ["setup"]]
         assert setups == [["setup", "--storage", "host-folder", "--ingress", "local",
                            "--hostname", "localhost:8080"]]
+
+    def test_scripts_only_makes_no_vm(self, mac):
+        result = subprocess.run(
+            [BASH, str(REPO / "install.sh"), "--local", "--scripts-only"],
+            capture_output=True, text=True, env=mac.env, input="", timeout=120, start_new_session=True,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (mac.bin_dir / "istota").read_text() == MAC_SHIM.read_text()
+        assert (mac.data_dir / "istota.yaml").read_text() == TEMPLATE.read_text()
+        assert mac.calls("limactl") == [] and mac.calls("git") == []
+
+    def test_scripts_only_is_the_macs(self, mac):
+        result = subprocess.run([BASH, str(REPO / "install.sh"), "--server", "--scripts-only"],
+                                capture_output=True, text=True, env=mac.env, input="", timeout=60)
+        assert result.returncode != 0 and "--scripts-only goes with --local" in result.stdout + result.stderr
+
+    @pytest.mark.parametrize("args,branch", [((), "main"), (("--tag", "v1.3.0"), "v1.3.0")])
+    def test_scripts_only_from_a_pipe_takes_main_or_the_release_named(self, mac, args, branch):
+        """The stubbed curl fails, so what it was asked for is what is held;
+        with a file:// source the copies land, with the release they belong to."""
+        script = (REPO / "install.sh").read_text()
+        command = [BASH, "-s", "--", "--local", "--scripts-only", *args]
+        asked = subprocess.run(command, capture_output=True, text=True, env=mac.env, input=script, timeout=120,
+                               cwd=mac.root, start_new_session=True)
+        assert asked.returncode != 0
+        assert mac.calls("curl")[0][1] == (
+            f"https://raw.githubusercontent.com/istota-project/istota/{branch}/host/mac/istota-stack")
+        (mac.root / "stubs" / "curl").unlink()
+        done = subprocess.run(command, capture_output=True, text=True, input=script, timeout=120, cwd=mac.root,
+                              env={**mac.env, "ISTOTA_RAW_URL": REPO.as_uri()}, start_new_session=True)
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert (mac.bin_dir / "istota").read_text() == MAC_SHIM.read_text()
+        version = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["version"]
+        assert (mac.data_dir / "scripts-release").read_text() == f"v{version}\n"
+        assert not list(mac.data_dir.glob(".scripts-release*"))
 
     def test_it_refuses_a_machine_that_is_not_an_apple_silicon_mac(self, mac):
         mac.set(system="Linux")
@@ -3614,6 +3776,101 @@ def _made_vm(mac: Mac) -> bool:
 
 def _state_text(mac: Mac) -> str:
     return (mac.home / ".config" / "istota-stack" / "istota.env").read_text()
+
+
+class TestAnApplianceRecoversFromItsReleases:
+    """A VM made from a release directory: the releases on this Mac decide
+    what a new one is made from, whatever the running VM reports."""
+
+    @pytest.fixture
+    def made(self, mac, release):
+        assert _appliance_create(mac, release).returncode == 0
+        _back_up(mac)
+        return mac
+
+    @staticmethod
+    def _reports(mac: Mac, **values: str) -> None:
+        mac.set(vm={**mac.state()["vm"], **values})
+
+    @staticmethod
+    def _restore(mac: Mac, release: ReleaseDir, *args: str) -> subprocess.CompletedProcess:
+        return mac.run("restore", "--appliance", str(release.dir), *args, stdin="istota\n")
+
+    @pytest.mark.parametrize("unsigned", ["", "1"])
+    def test_a_tag_with_no_release_here_does_not_stop_a_restore(self, made, release, unsigned):
+        self._reports(made, tag="v999.0.0", unsigned=unsigned)
+        made.calls_path.unlink()
+        result = self._restore(made, release)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert f"--param=IMAGE={_staged_raw(made)}" in _limactl_create(made)
+        assert "v999.0.0" not in _state_text(made)
+        assert f"reports v999.0.0, and the new VM gets {APPLIANCE_TAG}" in result.stdout
+
+    def test_a_key_nothing_vouches_for_does_not_stop_a_restore(self, made, release, tmp_path):
+        _vm_trusts(made, rotation_records.pub(rotation_records.keygen(tmp_path / "other_key")))
+        made.calls_path.unlink()
+        result = self._restore(made, release)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert f"--param=RELEASE_SIGNING_KEY={release.public}" in _limactl_create(made)
+
+    def test_an_update_from_a_release_records_that_release(self, made, release):
+        newer = TestUpdateFromARelease._another(release.root / "v1.4.0")
+        made.set(update_tag="v999.0.0")
+        assert made.run("update", "--appliance", str(newer)).returncode == 0
+        state = _state_text(made)
+        assert "DEPLOYED_TAG=v1.4.0\n" in state and f"APPLIANCE={_resolved(newer)}\n" in state
+
+    def test_a_newer_release_that_is_here_still_stops_an_older_one(self, made, release):
+        TestUpdateFromARelease._another(release.root / "v1.4.0")
+        self._reports(made, tag="v1.4.0")
+        made.calls_path.unlink()
+        result = self._restore(made, release)
+        assert result.returncode == 78 and "last ran v1.4.0" in result.stderr
+        assert not any(c[:1] == ["delete"] for c in made.calls("limactl"))
+
+
+class TestADestroyForgetsTheRelease:
+    """A plain destroy keeps where the workspace is and drops the release and
+    the key the VM ran on, so the next VM starts from this Mac's own."""
+
+    def test_the_state_keeps_the_workspace_alone_of_the_two(self, mac):
+        assert _create(mac).returncode == 0
+        before = _state_text(mac)
+        assert "DEPLOYED_TAG=v1.2.0\n" in before
+        assert mac.run("destroy", stdin="istota\n").returncode == 0
+        after = _state_text(mac)
+        assert [line for line in before.splitlines() if line.startswith("WORKSPACE=")][0] in after.splitlines()
+        for name in ("DEPLOYED_TAG", "DEPLOYED_UNSIGNED", "UNSIGNED_OK", "SIGNING_KEY"):
+            assert f"{name}=" not in after, name
+
+    def test_a_restore_after_it_installs_the_newest_release(self, mac):
+        """Not the one the VM was first made from, whose schema may be older
+        than the backups'."""
+        assert _create(mac).returncode == 0
+        assert mac.run("update", "v1.3.0").returncode == 0
+        _back_up(mac)
+        assert mac.run("destroy", stdin="istota\n").returncode == 0
+        mac.set(ls_remote="".join(f"{0:040x}\trefs/tags/{t}\n" for t in ("v1.2.0", "v1.10.0", "v1.3.0")))
+        mac.calls_path.unlink()
+        result = mac.run("restore", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert [c for c in mac.stack_calls() if c[:1] == ["update"]] == [["update", "v1.10.0"]]
+
+    def test_a_destroy_not_confirmed_keeps_them(self, mac):
+        assert _create(mac).returncode == 0
+        before = _state_text(mac)
+        assert mac.run("destroy", stdin="no\n").returncode != 0
+        assert _state_text(mac) == before
+
+    @pytest.mark.parametrize("verb", ["create", "restore"])
+    def test_a_recorded_newer_release_does_not_outlive_the_vm(self, mac, release, verb):
+        assert _appliance_create(mac, release).returncode == 0
+        _back_up(mac)
+        state = mac.home / ".config" / "istota-stack" / "istota.env"
+        state.write_text(state.read_text().replace(f"DEPLOYED_TAG={APPLIANCE_TAG}", "DEPLOYED_TAG=v999.0.0"))
+        assert mac.run("destroy", stdin="istota\n").returncode == 0
+        result = mac.run(verb, "--appliance", str(release.dir), "--signing-key", release.public, stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
 
 
 class TestCreateFromARelease:
@@ -4075,28 +4332,185 @@ def _host_env_writes(mac: Mac) -> list[list[str]]:
     return [c for c in mac.stack_calls() if c[:1] == ["host-env"] and len(c) > 2]
 
 
+def _vm_trusts(mac: Mac, key: str) -> None:
+    state = mac.state()
+    state["vm"].setdefault("host_env", {})["RELEASE_SIGNING_KEY"] = key
+    mac.set(vm=state["vm"])
+
+
+def _serve_records(mac: Mac, directory: Path) -> None:
+    """The rotation records in `directory`, in the VM's checkout."""
+    mac.set(guest_files={f"{VM_SRC}/host/release-keys/{p.name}": p.read_text() for p in directory.iterdir()})
+
+
+class TestARotationIsCheckedOnTheMac:
+    """The records are the VM's and count by their signatures alone."""
+
+    @pytest.fixture
+    def keys(self, tmp_path) -> dict[str, Path]:
+        directory = tmp_path / "chain"
+        directory.mkdir()
+        return {name: rotation_records.keygen(directory / name) for name in ("a", "b", "c")}
+
+    @pytest.fixture
+    def on_a(self, mac, keys):
+        assert mac.run("create", "--tag", "v1.2.0", "--no-setup",
+                       "--signing-key", rotation_records.pub(keys["a"])).returncode == 0
+        return mac
+
+    def _update(self, mac: Mac, key: Path) -> tuple[str, str]:
+        mac.set(update_key=rotation_records.pub(key))
+        result = mac.run("update", "v1.3.0")
+        assert result.returncode == 0, result.stdout + result.stderr
+        return _recorded_key(mac), result.stdout
+
+    def test_a_chain_of_records_is_followed(self, on_a, keys, tmp_path):
+        records = tmp_path / "records"
+        rotation_records.write_record(records, 1, keys["a"], keys["b"])
+        rotation_records.write_record(records, 2, keys["b"], keys["c"])
+        _serve_records(on_a, records)
+        recorded, _ = self._update(on_a, keys["c"])
+        assert recorded == rotation_records.pub(keys["c"])
+
+    def test_a_refreshed_release_after_a_rotation_is_checked_with_the_new_key(self, on_a, keys, tmp_path):
+        rotation_records.write_record(tmp_path / "records", 1, keys["a"], keys["b"])
+        _serve_records(on_a, tmp_path / "records")
+        _sign_release(on_a, "v1.3.0", keys["b"])
+        on_a.bin_dir.mkdir(parents=True)
+        (on_a.bin_dir / "istota-stack").write_text(INSTALLED)
+        self._update(on_a, keys["b"])
+        assert (on_a.bin_dir / "istota-stack").read_text() == _served("host/mac/istota-stack")
+
+    def test_a_key_with_no_record_is_not_recorded(self, on_a, keys):
+        recorded, said = self._update(on_a, keys["b"])
+        assert recorded == rotation_records.pub(keys["a"])
+        assert rotation_records.fp(keys["b"]) in said and "was not recorded" in said
+
+    @pytest.mark.parametrize("broken", ["from", "to", "missing", "extra-line", "gap"])
+    def test_a_record_that_does_not_check_out_is_not_followed(self, on_a, keys, tmp_path, broken):
+        records = tmp_path / "records"
+        a, b, c = keys["a"], keys["b"], keys["c"]
+        if broken == "from":
+            rotation_records.write_record(records, 1, a, b, sign_from=c)
+        elif broken == "to":
+            rotation_records.write_record(records, 1, a, b, sign_to=c)
+        elif broken == "missing":
+            rotation_records.write_record(records, 1, a, b, unsigned=("from",))
+        elif broken == "extra-line":
+            text = (f"istota-release-key-rotation 1\nsequence 1\nfrom {rotation_records.fp(a)}\n"
+                    f"to {rotation_records.pub(b)}\nmore\n")
+            rotation_records.write_record(records, 1, a, b, text=text)
+        else:
+            rotation_records.write_record(records, 2, a, b)
+        _serve_records(on_a, records)
+        recorded, _ = self._update(on_a, b)
+        assert recorded == rotation_records.pub(a)
+
+    def test_a_record_signed_by_a_superseded_key_is_not_followed(self, mac, rotation, tmp_path):
+        """The project moved from old to new; old signs nothing after that."""
+        old = tmp_path / "rotation" / "old"
+        other = rotation_records.keygen(tmp_path / "other")
+        assert mac.run("create", "--tag", "v1.2.0", "--no-setup", "--signing-key", rotation.old,
+                       script=rotation.script).returncode == 0
+        rotation_records.write_record(tmp_path / "records", 1, old, other)
+        _serve_records(mac, tmp_path / "records")
+        mac.set(update_key=rotation_records.pub(other))
+        assert mac.run("update", "v1.3.0", script=rotation.script).returncode == 0
+        assert _recorded_key(mac) == rotation.old
+
+    def test_trust_signer_on_this_mac_records_the_key_named(self, on_a, keys):
+        key = rotation_records.pub(keys["b"])
+        result = on_a.run("trust-signer", key)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert ["trust-signer", key] in on_a.stack_calls()
+        assert _recorded_key(on_a) == key
+
+    def test_a_refused_trust_signer_records_nothing(self, on_a, keys):
+        on_a.set(forward_rc=65)
+        assert on_a.run("trust-signer", rotation_records.pub(keys["b"])).returncode == 65
+        assert _recorded_key(on_a) == rotation_records.pub(keys["a"])
+
+    def test_create_records_a_key_named_with_signing_key(self, on_a, keys):
+        key = rotation_records.pub(keys["b"])
+        _vm_trusts(on_a, key)
+        assert on_a.run("create", "--no-setup", "--signing-key", key).returncode == 0
+        assert _recorded_key(on_a) == key
+
+    def test_restore_waits_for_the_key_to_be_named(self, on_a, keys):
+        _back_up(on_a)
+        assert on_a.run("create").returncode == 0
+        _vm_trusts(on_a, rotation_records.pub(keys["b"]))
+        on_a.calls_path.unlink()
+        result = on_a.run("restore", stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "--signing-key" in result.stderr and rotation_records.fp(keys["b"]) in result.stderr
+        assert not any(c[:1] == ["delete"] for c in on_a.calls("limactl"))
+
+
+class TestAnUnsignedTagIsRecordedOnlyWhereItWasAskedFor:
+    """A new VM installs a tag recorded as unsigned with no signature check."""
+
+    @pytest.fixture
+    def made(self, mac):
+        assert _create(mac).returncode == 0
+        _back_up(mac)
+        return mac
+
+    def test_one_the_mac_never_asked_for_is_not_recorded(self, made):
+        made.set(vm={**made.state()["vm"], "tag": "v9.0.0", "unsigned": "1"})
+        made.calls_path.unlink()
+        result = made.run("restore", stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "v9.0.0" in result.stderr and "--tag" in result.stderr
+        assert not any(c[:1] == ["delete"] for c in made.calls("limactl"))
+        assert "DEPLOYED_TAG=v1.2.0\nDEPLOYED_UNSIGNED=\n" in _state_text(made)
+
+    def test_a_rollback_to_one_asked_for_earlier_is_recorded(self, made):
+        assert made.run("update", "--unsigned", "latest").returncode == 0
+        assert made.run("update", "v1.3.0").returncode == 0
+        assert made.run("rollback").returncode == 0
+        made.calls_path.unlink()
+        result = made.run("restore", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert ["update", "--unsigned", "latest"] in made.stack_calls()
+
+    def test_a_deployed_tag_that_is_no_tag_name_is_not_recorded(self, made):
+        made.set(vm={**made.state()["vm"], "tag": "../../elsewhere"})
+        assert made.run("create", "--no-setup").returncode == 0
+        assert "DEPLOYED_TAG=v1.2.0\n" in _state_text(made)
+
+
 class TestTheReleaseKeyIsReadBack:
     """The VM follows a key rotation on its own during `update`, so the key
     it trusts is read back with the deployed tag: a later `restore` or
     `create` of a new VM trusts the key the VM moved to, not the one this Mac
-    was first given (release-key-rotation, Stage 6)."""
+    was first given (release-key-rotation, Stage 6). It is recorded when this
+    Mac can check the way there (TestARotationIsCheckedOnTheMac)."""
 
-    def test_an_update_that_rotated_the_key_records_the_new_one(self, mac):
-        assert _create(mac).returncode == 0
-        mac.set(update_key=PROJECT_KEY)
+    @pytest.fixture
+    def rotated(self, mac, tmp_path) -> tuple[Mac, str]:
+        """A made VM on key a, and the record that leads from it to key b."""
+        a, b = (rotation_records.keygen(tmp_path / name) for name in ("key_a", "key_b"))
+        assert mac.run("create", "--tag", "v1.2.0", "--signing-key", rotation_records.pub(a)).returncode == 0
+        rotation_records.write_record(tmp_path / "records", 1, a, b)
+        _serve_records(mac, tmp_path / "records")
+        return mac, rotation_records.pub(b)
+
+    def test_an_update_that_rotated_the_key_records_the_new_one(self, rotated):
+        mac, new = rotated
+        mac.set(update_key=new)
         result = mac.run("update", "v1.3.0")
         assert result.returncode == 0, result.stdout + result.stderr
-        assert _recorded_key(mac) == PROJECT_KEY
+        assert _recorded_key(mac) == new
 
-    def test_a_refused_update_still_records_the_key_trust_signer_set(self, mac):
+    def test_a_refused_update_still_records_the_key_the_vm_moved_to(self, rotated):
         """An update with no release from the new key yet exits 65."""
-        assert _create(mac).returncode == 0
-        state = mac.state()
-        state["vm"]["host_env"]["RELEASE_SIGNING_KEY"] = PROJECT_KEY
-        mac.set(vm=state["vm"], update_rc=65)
+        mac, new = rotated
+        _vm_trusts(mac, new)
+        mac.set(update_rc=65)
         result = mac.run("update")
         assert result.returncode == 65, result.stdout + result.stderr
-        assert _recorded_key(mac) == PROJECT_KEY
+        assert _recorded_key(mac) == new
 
     def test_create_records_the_key_the_vm_holds(self, mac):
         mac.set(instance={"name": "istota", "status": "Running"},
@@ -4107,19 +4521,17 @@ class TestTheReleaseKeyIsReadBack:
         assert not any("RELEASE_SIGNING_KEY" in " ".join(c) for c in _host_env_writes(mac))
         assert "--signing-key reaches only a new VM" in result.stdout
 
-    def test_a_rotation_nothing_on_the_mac_watched_is_read_before_a_restore(self, mac):
+    def test_a_rotation_nothing_on_the_mac_watched_is_read_before_a_restore(self, rotated):
         """The role, or an update run in the VM, moved the key: restore reads
         it back before the old VM goes, and the new VM trusts it."""
-        assert _create(mac).returncode == 0
+        mac, new = rotated
         _back_up(mac)
-        state = mac.state()
-        state["vm"]["host_env"]["RELEASE_SIGNING_KEY"] = PROJECT_KEY
-        mac.set(vm=state["vm"])
+        _vm_trusts(mac, new)
         mac.calls_path.unlink()
         result = mac.run("restore", stdin="istota\n")
         assert result.returncode == 0, result.stdout + result.stderr
-        assert f"--param=RELEASE_SIGNING_KEY={PROJECT_KEY}" in _limactl_create(mac)
-        assert _recorded_key(mac) == PROJECT_KEY
+        assert f"--param=RELEASE_SIGNING_KEY={new}" in _limactl_create(mac)
+        assert _recorded_key(mac) == new
 
     def test_a_stopped_vm_keeps_the_recorded_key(self, mac):
         """Nothing to read: the recorded key stands, as it always did."""

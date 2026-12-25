@@ -25,14 +25,14 @@ Run it as yourself, never with `sudo`. The VM is the Lima instance `istota`, or 
 | `allow-host-port` | Lets containers reach one TCP port of programs on the Mac |
 | `deny-host-port` | Takes that back |
 | `setup` | Runs the VM's setup, in the terminal or with `--web` in the browser |
-| `update` | Runs the VM's update, and then brings this command up to the same release |
+| `update` | Runs the VM's update, and then brings this command up to the same release. See [Setup and update](#setup-and-update) |
 | `apply` | Applies a plan that is on the Mac |
 | `import-bare-metal` | Takes an export folder that is on the Mac |
 | `restore` | Makes a new VM from the backups in the workspace. See [Restore](#restore) |
 | `import-standalone` | Moves a standalone install into the VM. See [Import a standalone install](#import-a-standalone-install) |
 | `destroy` | Deletes the VM. See [Destroy](#destroy) |
 
-Every other verb runs in the VM, as root, with the same arguments and the same exit code: `istota-stack logs`, `istota-stack rollback` and so on. For `apply` with its `--secrets-file`, and for `import-bare-metal`, the file is copied into the VM for the call and deleted there afterwards.
+Every other verb runs in the VM, as root, with the same arguments and the same exit code: `istota-stack logs`, `istota-stack rollback` and so on. `trust-signer` also [records the key on the Mac](../release-signing.md#where-a-machine-keeps-it). For `apply` with its `--secrets-file`, and for `import-bare-metal`, the file is copied into the VM for the call and deleted there afterwards.
 
 `istota` on the Mac is [`istota`](istota.md) in the daemon's container.
 
@@ -100,7 +100,7 @@ A link is followed first, and capitals make no difference. A folder on an extern
 3. Writes the VM's `host.env`: `STORAGE=host-folder`, `INGRESS=local`, `HOST_LOOPBACK_BLOCK=1`, `HOST_GATEWAY_ADDR=192.168.5.2` and `LOCAL_FORWARD_PORT`.
 4. Builds the images with the VM's `istota-stack update`.
 5. Runs the setup and starts the stack.
-6. Copies this command from the verified release, copies the master key into your login Keychain (service `istota.local`, account `secret-key-<instance>`), and prints a one-use link for your password.
+6. Brings this command up to the same release, as [`update`](#setup-and-update) does, copies the master key into your login Keychain (service `istota.local`, account `secret-key-<instance>`), and prints a one-use link for your password. A link that is not at `http://localhost:<port>/` is not shown.
 
 A failed step is printed with its command and its last 20 lines. Run `create` again, and it goes on from there with the release that is installed, unless you give `--tag`. It stops with 78 when the Keychain has a different key for this VM. **The backups in the folder can only be read with their own key**, so rename the old item and do not delete it.
 
@@ -140,6 +140,20 @@ istota-stack update --appliance DIR          # for a VM made with --appliance
 
 `setup --web` opens the page once it answers. Ctrl-C ends it and puts the old setup back. `--appliance DIR` must be in the same releases folder that the VM was made with, and is refused with 78 otherwise. What `--force` resets is under [the VM's setup](istota-stack.md#setup). `update` takes the [options of the VM's `update`](istota-stack.md#update-and-rollback).
 
+After `update` and `create`, the Mac replaces `istota-stack`, `istota` and the VM's template with the copies of the release that the VM runs. It first checks them itself: the release's tag has to be signed by the key [recorded on the Mac](../release-signing.md#where-a-machine-keeps-it), and the tag has to name the digest of each file. When one of them does not match, all three stay as they are. They also stay when the release:
+
+- was installed with `--unsigned`
+- has no digests in its tag
+- is older than the one the Mac's copies are from
+
+The output then says `the Mac scripts were not changed` and why. The update in the VM still counts, and the exit code is 0. To bring the three files up to date without the VM:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/istota-project/istota/main/install.sh | bash -s -- --local --scripts-only
+```
+
+It takes them from `main`, or with `--tag TAG` from that release, and makes or changes no VM.
+
 ## Restore
 
 ```bash
@@ -154,7 +168,7 @@ istota-stack restore [--date YYYY-MM-DD] [--force] [--no-start] [the options of 
 | `--force` | Accepts a backup whose database is empty |
 | `--no-start` | Leaves the stack stopped, also at the next boot, and off the network until `istota-stack hold off`. `istota-stack create` lets it start with the VM again |
 
-It takes the recorded options of `create`, and installs the release that the VM last ran. `--port` cannot differ from the backup's. The credentials of the install (the key for the model, passwords for mail and Nextcloud) are not in the backups. Write them again with `istota-stack put-files`. Do not run the setup again for this: with `--force` it resets restored settings that no question covers. [How to back up and restore a Mac install](../../how-to/operate/back-up-and-restore-a-mac-install.md#restore) has the steps.
+It takes the recorded options of `create`, and installs the release that the VM last ran. It refuses with 78 when the running VM trusts a key that the Mac [cannot vouch for](../release-signing.md#where-a-machine-keeps-it), unless you give `--signing-key`, and when the VM runs an unsigned release that this Mac never asked for, unless you give `--tag`. A VM made with `--appliance` is replaced from a release in its releases folder instead, whichever release and key the VM reports. `--port` cannot differ from the backup's. The credentials of the install (the key for the model, passwords for mail and Nextcloud) are not in the backups. Write them again with `istota-stack put-files`. Do not run the setup again for this: with `--force` it resets restored settings that no question covers. [How to back up and restore a Mac install](../../how-to/operate/back-up-and-restore-a-mac-install.md#restore) has the steps.
 
 ## Destroy
 
@@ -162,7 +176,7 @@ It takes the recorded options of `create`, and installs the release that the VM 
 istota-stack destroy [--force] [--purge]
 ```
 
-**It deletes the VM with its database and settings.** It asks for the VM's name. The workspace folder and the key in the Keychain stay, and `restore` can make a VM from them.
+**It deletes the VM with its database and settings.** It asks for the VM's name. The workspace folder and the key in the Keychain stay, and `restore` can make a VM from them. The saved options stay too, except the release and the release key. A new VM takes the newest release and the project's key, unless you give `--tag` and `--signing-key`. A VM from a checkout keeps `--repo`, and one from `--appliance` its release directory. A `restore` refuses backups that are newer than the release it installs.
 
 It refuses when the Keychain has no copy of the master key, or when the running VM has another one. `--force` skips that check. The backups are then lost if you have no other copy of the key.
 

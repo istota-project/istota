@@ -128,6 +128,8 @@ On a Mac the stack runs in a VM, with a folder in your home (`~/Istota` by defau
 
 **The workspace folder is the only place on the Mac that the VM can write.** For a developer's checkout or the Mac app's release it also reads one more directory. A symbolic link in the folder is followed inside the VM, so a link to your home leads to nothing.
 
+**The Mac checks for itself what it takes from the VM.** An update brings the Mac's `istota-stack` and `istota` up to the VM's release, and the Mac installs them only when they match the release's signature under the key it has recorded. It records another key only when a signed rotation leads to it, or when you name the key on the Mac. So a VM that someone has taken over cannot choose which program you run next. [Setup and update](../reference/cli/istota-stack-on-the-mac.md#setup-and-update) has the rules.
+
 **Every process in the VM owns that folder.** The file sharing reports each file as belonging to whoever asks. So permissions in the folder separate nobody, and what keeps users apart there is the sandbox alone.
 
 **Files the bot writes skip a check.** macOS marks files that a browser downloads, and looks at marked programs before it first runs them. Files from the VM arrive without the mark, `com.apple.quarantine`. This is accepted and not mitigated, since marking them would need a program watching the folder on the Mac. Open a program from the folder only if you would run it from any other download.

@@ -81,7 +81,7 @@ Do this when the project says that its key is compromised, or when the machine s
    sudo istota-stack trust-signer 'ssh-rsa AAAA... comment'
    ```
 
-   It prints `release key:` with the new fingerprint and `replacing:` with the old one. It writes `host.env` and `allowed_signers`, and adds a line to `/srv/app/istota/release-key-history`.
+   It prints `release key:` with the new fingerprint and `replacing:` with the old one. It writes `host.env` and `allowed_signers`, and adds a line to `/srv/app/istota/release-key-history`. On a Mac, run it on the Mac and not in `istota-stack shell`: it then also records the key there, for the day the VM is lost.
 
 5. If you are changing to a fork, point the machine at the fork's repository too. `trust-signer` changes only the key, and updates would still fetch the old repository's releases and refuse them. On a Mac, run `istota-stack shell` first and give these two commands in the VM:
 
@@ -90,7 +90,7 @@ Do this when the project says that its key is compromised, or when the machine s
    sudo git -C /srv/app/istota/src remote -v
    ```
 
-6. Update, so that the machine runs a release signed by the new key. On a Mac this also records the key on the Mac, for the day the VM is lost:
+6. Update, so that the machine runs a release signed by the new key:
 
    ```bash
    sudo istota-stack update
