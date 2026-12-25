@@ -125,9 +125,10 @@ The 100 files in My files whose content changed last, newest first, whether you,
 | Markdown files | A change to the frontmatter alone (the properties at the top, between two lines of `---`) does not count. The text below it has to change |
 | Other files, and Markdown over 1 MB | Go by the time the file was last modified |
 | Left out | Names that start with a dot, Office lock files (`~$…`), `node_modules` and `__pycache__`, links |
-| Up to date | Within about [a minute](../configuration/scheduler.md) |
+| Up to date | Within about [a minute](../configuration/scheduler.md). Up to a day for a change made outside Nextcloud on external storage |
+| Very many files | Istota keeps track of the 50,000 files that changed last |
 
-Istota has to have read a file once to tell a frontmatter change from another one. After the update that brings this list, and for files that are new to it, it reads them in the background, the newest first. Until it has read a file, any change to that file counts.
+Istota has to have read a file once to tell a frontmatter change from another one. After the update that brings this list, and for files that are new to it, it reads them in the background, the newest first. Until it has read a file, any change to that file counts. The same goes for a file that it could not read for an hour.
 
 ### Scripts
 

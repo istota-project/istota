@@ -993,7 +993,8 @@ def remove_user(config: "Config", user_id: str) -> RemovalReport:
     in the archive's directory, which `delete_profile` makes when it changed a
     row and each later step when it has something to move.
     """
-    from istota import user_profiles
+    from istota import db, user_profiles
+    from istota.workspace import recent
 
     archive = open_archive(config.db_path, user_id)
     _reject_case_variant(config, user_id)
@@ -1019,6 +1020,10 @@ def remove_user(config: "Config", user_id: str) -> RemovalReport:
             "somebody else was in it cannot be told"
         )
     _archive_user_files(config, archive, user_id, report)
+    # Again, now that the home has gone: a pass of the recent-files gate that
+    # ran during the move may have written rows since `archive_records`.
+    with db.get_db(config.db_path) as conn:
+        recent.forget_user(conn, user_id)
     _archive_room_folders(config, archive, list(steps.get("private_room_refs") or []), report)
     _archive_module_databases(config, archive, user_id, report)
     _archive_browser_profile(config, archive, user_id, report)
