@@ -198,7 +198,7 @@ The public address does not answer between the two steps. Istota keeps running, 
 
 ## Turn it off
 
-1. On each phone, sign out of the iPhone app and stop Overland. A phone that still has the address goes on sending its sign-in and your location to that name.
+1. On each phone, open App settings in the Istota app and choose Disconnect, and stop Overland. A phone that still has the address goes on sending its sign-in, your location and queued notes to that name. For a phone that you do not have at hand, press Revoke beside it in Settings > Devices, and Remove beside it in [Location settings](../records/track-your-location.md#stop-or-remove-a-device).
 2. In the Mac app, choose Turn Off… in Settings > Public Address. In a terminal:
 
    ```bash
