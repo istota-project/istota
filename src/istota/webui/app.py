@@ -3317,14 +3317,18 @@ def _resolve_tz(client_tz: str, fallback: str) -> str:
 
 
 @api_router.get("/setup/state")
-async def setup_state():
+async def setup_state(request: Request):
     """The first-run setup page's question, answered by an app that is set up.
 
     The page is in this bundle too; asked here, it says so and offers Sign in.
     No session is needed, and no other setup route exists in this app: the
     setup server (`webui/setup_app.py`) is a separate process.
+
+    ``public_name`` is whether the request came in at `[site] public_hostname`.
+    Doctor's `web.public_address` asks there, so a no means that the front
+    replaced the Host header.
     """
-    return {"phase": "configured"}
+    return {"phase": "configured", "public_name": is_public_request(_config, request.headers.get("host"))}
 
 
 def _user_show_nav_unread_badges(username: str) -> bool:

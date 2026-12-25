@@ -6739,7 +6739,7 @@ def _fetch_public_state(url: str) -> tuple[int, bytes, dict[str, str]]:
     return box[0]
 
 
-def _own_front_service(config: "Config") -> str:
+def own_front_service(config: "Config") -> str:
     """Where a front the person runs themselves must send requests: the port `local` ingress publishes."""
     from istota.setup_wizard import local_publish_port
 
@@ -6829,14 +6829,20 @@ def _public_address_answer(found, config: "Config", status: int, body: bytes, he
 
     public, tunnel = config.site.public_hostname, bool(config.site.tunnel)
     cloudflare = headers.get("server", "").lower() == "cloudflare" or "cf-ray" in headers
+    renamed = False
     if status == 200:
         try:
             document = json.loads(body)
         except (ValueError, RecursionError):
             document = None
         if isinstance(document, dict) and document.get("phase") == "configured":
-            return found(OK, "", f"https://{public} answers with Istota", "")
-    if status == 421 or (status == 403 and body.strip() in (HOST_REWRITTEN.encode(), UNKNOWN_HOST.encode())):
+            # A web app from before `public_name` leaves it out.
+            renamed = document.get("public_name") is False
+            if not renamed:
+                return found(OK, "", f"https://{public} answers with Istota", "")
+    if renamed or status == 421 or (
+        status == 403 and body.strip() in (HOST_REWRITTEN.encode(), UNKNOWN_HOST.encode())
+    ):
         return found(
             FAIL, "host_rewritten", f"the proxy in front of {public} sends requests on under another name",
             "Pass the Host header on unchanged. In a Cloudflare tunnel, clear the published application's "
@@ -6870,7 +6876,7 @@ def _public_address_answer(found, config: "Config", status: int, body: bytes, he
             "published on." if tunnel else "Check that your cloudflared is running.",
         )
     if status in (502, 504) or (cloudflare and 520 <= status <= 527):
-        service = TUNNEL_SERVICE_URL if tunnel else _own_front_service(config)
+        service = TUNNEL_SERVICE_URL if tunnel else own_front_service(config)
         return found(
             FAIL, "service_unreachable", f"the front at {public} could not reach Istota (HTTP {status})",
             f"Set the published application's Service URL to {service} in the Cloudflare dashboard."
@@ -6887,7 +6893,7 @@ def _public_address_answer(found, config: "Config", status: int, body: bytes, he
         f"Check that the name is published on this tunnel, with {TUNNEL_SERVICE_URL} as its Service URL and no path."
         if tunnel else
         f"Check that the DNS record leads to your proxy, and that the proxy sends this name to "
-        f"{_own_front_service(config)}.",
+        f"{own_front_service(config)}.",
     )
 
 

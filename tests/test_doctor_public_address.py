@@ -78,6 +78,14 @@ def test_istotas_own_answer_is_ok(answer):
     assert f"https://{PUBLIC}" in result.detail
 
 
+@pytest.mark.parametrize("named, code", [(True, ""), (False, "host_rewritten"), (None, "")])
+def test_an_answer_at_another_name_is_a_rewritten_host(answer, named, code):
+    """An install without local codes answers at every name it has. None is a web app from before the field."""
+    document = {"phase": "configured"} if named is None else {"phase": "configured", "public_name": named}
+    result = answer(200, CLOUDFLARE, json.dumps(document).encode())
+    assert (result.status, result.code) == (doctor.OK if not code else doctor.FAIL, code)
+
+
 @pytest.mark.parametrize("status, headers, body, code, level", [
     # Cloudflare has the name and no connected tunnel for it.
     (530, CLOUDFLARE, b"error code: 1033", "tunnel_down", doctor.WARN),
@@ -156,7 +164,7 @@ def test_the_remedy_names_the_service_this_front_reaches(answer):
 
 def test_a_portless_local_name_is_served_on_the_default_port():
     config = Config(site=SiteConfig(hostname="localhost", public_hostname=PUBLIC))
-    assert doctor._own_front_service(config) == "http://localhost:8080"
+    assert doctor.own_front_service(config) == "http://localhost:8080"
 
 
 def test_an_answer_puts_none_of_its_own_words_in_the_result(answer):
