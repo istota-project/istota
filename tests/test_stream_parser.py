@@ -189,7 +189,7 @@ class TestParseStreamLine:
     def test_harness_mcp_bash_relay_is_redacted(self):
         event = self._mcp_tool_use(
             "mcp__istota__Bash", {"command": "istota-skill room whisper alice 'the code is 1234'"})
-        assert event.description == "Private relay request"
+        assert event.description == "🔒 Private request"
         assert event.invocation == ""
 
     def test_another_mcp_servers_tool_is_not_canonicalised(self):

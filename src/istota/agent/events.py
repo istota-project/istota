@@ -67,7 +67,7 @@ _TOOL_EMOJI = {
 # one file, because a copied literal is how the audit would silently start
 # reporting every image unread.
 READ_DESCRIPTION_PREFIX = f"{_TOOL_EMOJI['Read']} Reading "
-PRIVATE_RELAY_TOOL_DESCRIPTION = "Private relay request"
+PRIVATE_RELAY_TOOL_DESCRIPTION = "🔒 Private request"
 
 
 def _private_relay_tool(name: str, input_data: dict) -> bool:

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The progress list shows a private step as "🔒 Private request". It was called a relay request, without an icon, even when it was a wallet, location or room message step.
+
 ## [0.59.0] - 2026-12-25
 
 An Istota on your own computer can now have a public address. Until now a local install answered only at `localhost`, so the iPhone app, a location tracker, text messages and WhatsApp through Meta could not reach it. In the Mac app's settings, or with `istota-stack public-address` on a Mac or Linux, you give it a name such as `istota.example.com`, and Istota runs a Cloudflare tunnel that leads there, or you point a proxy of your own at it. You can sign out everywhere, and a sign-in from a new browser is announced to you. The Files page has a Recent list of what you and the bot changed last, and you can delete your location history for the last hour, a week or any dates.
