@@ -165,7 +165,7 @@
         detail.whatsapp.status !== 'unbound'),
   );
   const whatsappHasIdentity = $derived(
-    detail?.whatsapp.status === 'enrolled' || detail?.whatsapp.status === 'opted_out',
+    ['enrolled', 'opted_out', 'held'].includes(detail?.whatsapp.status ?? ''),
   );
 
   const locked = (field: string) => !!detail?.managed.includes(field);
@@ -221,6 +221,7 @@
   const whatsappStatus = $derived.by(() => {
     const w = detail?.whatsapp;
     if (!w) return { label: '', variant: 'neutral' as const };
+    if (w.status === 'held') return { label: 'On hold', variant: 'warn' as const };
     if (w.status === 'opted_out') return { label: 'Opted out', variant: 'warn' as const };
     if (w.status === 'awaiting_first_message')
       return { label: 'Waiting for first message', variant: 'info' as const };
