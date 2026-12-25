@@ -354,6 +354,10 @@ def fx(tmp_path) -> Fixture:
     (bindir / "setpriv").write_text('#!/bin/bash\nwhile [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"\n')
     (bindir / "setpriv").chmod(0o755)
     calls = tmp_path / "docker-calls"
+    # On a machine with systemd, never its own units: every one answers active.
+    if shutil.which("systemctl"):
+        (bindir / "systemctl").write_text("#!/bin/bash\nexit 0\n")
+        (bindir / "systemctl").chmod(0o755)
     env = {
         "PATH": f"{bindir}:{os.environ['PATH']}",
         "HOME": str(home),
@@ -3327,6 +3331,127 @@ def _source(fx: Fixture, script: str, **extra_env: str) -> subprocess.CompletedP
         ["bash", "-c", f'source "{SCRIPT}"; {script}'], capture_output=True, text=True,
         env={**fx.env, **extra_env}, timeout=60,
     )
+
+
+def _unit_changes(fx: Fixture) -> list[str]:
+    """The `systemctl` calls that do something; `compose` asks `is-active` each time."""
+    return [
+        call for call in fx.docker_calls()
+        if call.startswith("systemctl ") and not call.startswith("systemctl is-active ")
+    ]
+
+
+#: The egress unit as systemd has it: active while the state file exists, and a
+#: start makes it so unless STUB_EGRESS_BROKEN.
+EGRESS_SYSTEMCTL_STUB = r"""#!/bin/bash
+printf 'systemctl %s\n' "$*" >> "$STUB_CALLS"
+case "$*" in
+  "is-active --quiet istota-devbox-egress.service") [ -e "$STUB_EGRESS_STATE" ] ;;
+  "start istota-devbox-egress.service")
+    [ -z "${STUB_EGRESS_BROKEN:-}" ] || exit 1
+    touch "$STUB_EGRESS_STATE" ;;
+esac
+"""
+
+SERVICES = "daemon\\nweb\\nnginx\\nbrowser\\n"
+
+
+@pytest.fixture
+def ruled(fx) -> Fixture:
+    """A VM whose egress unit did not come up at boot, with the browser on."""
+    systemctl = fx.root / "bin" / "systemctl"
+    systemctl.write_text(EGRESS_SYSTEMCTL_STUB)
+    systemctl.chmod(0o755)
+    fx.env.update({"STUB_EGRESS_STATE": str(fx.root / "egress-active"), "STUB_SERVICES": SERVICES})
+    return fx
+
+
+class TestTheEgressRules:
+    """What the egress unit's rules hold is started only while that unit is active."""
+
+    @staticmethod
+    def _up(fx: Fixture) -> str:
+        return next(call for call in fx.docker_calls() if " up -d " in f"{call} ")
+
+    @staticmethod
+    def _told(fx: Fixture) -> str:
+        script = 'docker() { echo "rules=${ISTOTA_EGRESS_RULES-unset}"; }; compose ps'
+        return _source(fx, script).stdout.strip()
+
+    def test_an_active_unit_starts_everything(self, ruled):
+        Path(ruled.env["STUB_EGRESS_STATE"]).touch()
+        result = ruled.run("up")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._up(ruled).endswith("up -d --remove-orphans")
+        assert "systemctl start istota-devbox-egress.service" not in ruled.docker_calls()
+        assert self._told(ruled) == "rules=1"
+
+    def test_up_starts_the_unit_first(self, ruled):
+        result = ruled.run("up")
+        assert result.returncode == 0, result.stdout + result.stderr
+        calls = ruled.docker_calls()
+        rules = calls.index("systemctl start istota-devbox-egress.service")
+        # The grants unit writes the same chain, so it is asked for after.
+        assert rules < calls.index("systemctl start --no-block istota-browser-grants.service")
+        assert rules < calls.index(self._up(ruled))
+        assert self._up(ruled).endswith("up -d --remove-orphans")
+
+    @pytest.mark.parametrize("ingress,started,withheld", [
+        ("local", ["daemon", "web", "nginx"], "browser"),
+        ("direct", ["daemon", "web", "nginx"], "browser"),
+        ("proxied", ["daemon", "web"], "nginx browser"),
+        ('"proxied"', ["daemon", "web"], "nginx browser"),
+    ])
+    def test_a_unit_that_does_not_start_withholds_what_it_holds(self, ruled, ingress, started, withheld):
+        (ruled.stack / "host.env").write_text(f"INGRESS={ingress}\n")
+        result = ruled.run("up", STUB_EGRESS_BROKEN="1")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._up(ruled).split("--remove-orphans", 1)[1].split() == started
+        assert f"not started: {withheld}" in result.stdout
+        assert "systemctl status istota-devbox-egress" in result.stdout
+        assert self._told(ruled) == "rules=0"
+
+    def test_a_withheld_container_that_runs_is_removed_before_the_up(self, ruled):
+        """Docker's restart policy brings it back at boot, ahead of any unit."""
+        result = ruled.run("up", STUB_EGRESS_BROKEN="1",
+                           STUB_PROJECT_CONTAINERS="b1 browser\\nd1 daemon\\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        calls = ruled.docker_calls()
+        assert calls.index("rm -f b1") < calls.index(self._up(ruled))
+        assert "rm -f d1" not in calls
+
+    def test_a_withheld_container_that_cannot_be_removed_stops_the_up(self, ruled):
+        script = ('docker() { [ "$1" != rm ] || return 1; command docker "$@"; }; '
+                  'set -e; stack_up')
+        result = _source(ruled, script, STUB_EGRESS_BROKEN="1",
+                         STUB_PROJECT_CONTAINERS="b1 browser\\n")
+        assert result.returncode != 0
+        assert not any(" up -d " in f"{call} " for call in ruled.docker_calls())
+
+    def test_a_service_list_that_fails_starts_nothing(self, ruled):
+        """`stack_up || ...` runs with set -e off, so the failure has to be seen."""
+        script = ('compose() { echo "compose $*" >> "$STUB_CALLS"; [ "$1" != config ]; }; '
+                  'stack_up || echo "rc=$?"')
+        result = _source(ruled, script, STUB_EGRESS_BROKEN="1")
+        assert "rc=1" in result.stdout, result.stdout + result.stderr
+        assert not any(c.startswith("compose up") for c in ruled.docker_calls())
+
+    def test_the_release_of_a_vpn_that_fails_withholds_too(self, ruled):
+        """The second `up`, without the VPN, starts the same services as the first."""
+        script = ('vpn_can_start() { return 0; }; compose() { echo "compose $*" >> "$STUB_CALLS"; '
+                  'case "$*" in "config --services") printf "daemon\\nweb\\nbrowser\\n"; '
+                  '[ "$WITH_VPN" != 1 ] || echo vpn ;; up*) [ "$WITH_VPN" != 1 ] ;; esac; }; stack_up')
+        result = _source(ruled, script, STUB_EGRESS_BROKEN="1")
+        assert result.returncode == 0, result.stdout + result.stderr
+        ups = [c for c in ruled.docker_calls() if c.startswith("compose up")]
+        assert ups == ["compose up -d --remove-orphans daemon web vpn", "compose up -d --remove-orphans daemon web"]
+
+    @pytest.mark.skipif(shutil.which("systemctl") is not None, reason="needs a machine without systemd")
+    def test_without_systemd_there_is_no_unit_to_ask(self, fx):
+        result = fx.run("up", STUB_SERVICES=SERVICES)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._up(fx).endswith("up -d --remove-orphans")
+        assert self._told(fx) == "rules="
 
 
 class TestTheBrowsersFixedAddress:
@@ -7531,7 +7656,7 @@ class TestSetupWebUnfinished:
         assert (web.stack / "host.env").read_text() == host_before
         assert not (web.stack / ".setup").exists()
         assert list(web.stack.glob(".setup.*")) == []
-        assert not any(call.startswith("systemctl") for call in web.docker_calls())
+        assert _unit_changes(web) == []
         assert "setup did not finish; nothing was installed on the host" in result.stdout
         assert f"{web.stack}/config/config.toml" in result.stdout
         assert "ISTOTA_SETUP_PUBLISH" in result.stdout
@@ -7546,6 +7671,7 @@ class TestSetupWebUnfinished:
         result = web.run("setup", "--web", STUB_SETUP_RC="3")
         assert result.returncode == 3
         assert "timed out" in result.stdout
+        assert "Run `istota-stack setup --web` again" in result.stdout
         assert not (web.stack / ".setup").exists()
 
     def test_a_lockout_says_to_run_again_and_keeps_its_code(self, web):
@@ -7583,7 +7709,7 @@ class TestSetupWebFinished:
             f'ln -s "{elsewhere}" "$(ls -d "{web.stack}"/.setup.*)/setup-done"'))
         assert result.returncode == 1, result.stdout + result.stderr
         assert "rc=0" in Path(f"{web.calls}.during").read_text()
-        assert not any(call.startswith("systemctl") for call in web.docker_calls())
+        assert _unit_changes(web) == []
 
     def test_an_image_the_new_profile_needs_is_built_alone(self, web):
         result = web.run("setup", "--web", **_finished(
@@ -7651,7 +7777,7 @@ class TestSetupWebFinished:
             STUB_SERVICES="daemon\\nbrowser\\n", STUB_MISSING_IMAGES="istota-browser:v0", STUB_BUILD_RC="1"))
         assert result.returncode == 1
         assert "config is in place" in result.stderr
-        assert not any(call.startswith("systemctl") for call in web.docker_calls())
+        assert _unit_changes(web) == []
         assert not (web.stack / ".setup").exists()
 
     @pytest.fixture
@@ -7683,7 +7809,7 @@ class TestSetupWebFinished:
         result = fx.run("setup", "--web", **_finished(STUB_PROVISION_RC="1"))
         assert result.returncode == 1
         assert "provision.sh failed" in result.stderr
-        assert not any(call.startswith("systemctl") for call in fx.docker_calls())
+        assert _unit_changes(fx) == []
 
 
 #: Runs `istota-stack up` as the unit's ExecStart would, with no wait: an `up`

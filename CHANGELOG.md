@@ -31,31 +31,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The browser and a proxied nginx start only with the firewall's rules in place.** `istota-stack up` starts them only while the machine's firewall unit is active, and `istota doctor` reports the unit as `runtime.egress_rules`. `systemctl status istota-devbox-egress` says why when it is not. The rest of the stack starts either way.
+- **More settings in the web config editor ask for a typed confirmation.** These are the ones that lower a protection. Settings that name a program are shown but not changed there; edit those in `config.toml`. The first-run setup server stops after an hour with nobody on it, unlocked or not.
 - **Only admins edit the notebook of All users.** Every member still reads it on the Groups page. Notebooks of other groups are unchanged.
-
 - **Request bodies and the web container have limits.** A request to the web API may carry at most 1 MB, except uploads and the routes that save a file's text, which have limits of their own. The web container has a 2 GB memory limit and a 512 MB `/tmp`, set with `WEB_MEMORY_LIMIT` and `WEB_TMP_SIZE` in `.env`. **Upgrade note:** if you set `NGINX_CLIENT_MAX_BODY_SIZE`, `/tmp` takes that size, so raise `WEB_MEMORY_LIMIT` with it.
 - **The maps show their attribution in full.** The line naming OpenStreetMap and the tile provider stays on screen as text and links, on the location maps and on shared location maps. The `attribution` you set for `custom` tiles under `[web.map]` is shown beside the style's own.
-
 - **The assistant does not read Istota's own sign-in mail.** Sign-in codes, invitations and password links are left out of what it sees in its own mailbox, in connected accounts and in Gmail. A bounced mail is shown only to the user whose mail it returns. Gmail is read through the email skill, not the Google Workspace skill.
-
 - **An ntfy or Karakeep server on a private address needs a grant.** **Upgrade note:** for a server in your local network or in a container beside Istota, add `"ntfy.example.internal" = ["ntfy"]` or `"karakeep.example.internal" = ["bookmarks"]` below `[private_hosts]` in `config.toml`, or add the name to the host's list if it is there, then restart. Until then nothing is sent to it, and `istota doctor --only services.user_addresses` lists each host with the line to add. A server address holds no user name, `?` or `#`: put the ntfy user name and password in their own fields.
-
 - **Large uploads go straight through nginx, up to 101 MB.** nginx passes an upload to the web app as it arrives, and its default request limit is 101M. **Upgrade note:** if you set `max_upload_mb` or `max_attachment_mb` above 100, set `NGINX_CLIENT_MAX_BODY_SIZE` in `.env` to at least one megabyte more. With direct ingress one address can have 256 requests in progress at once, and the access log has no URL for a request that nginx refuses before it has read the headers.
-
 - **A login email is changed with a confirmation.** Setting or changing a user's login email in Admin > Users asks for the admin's own password or a mailed code, and the address it replaces gets a mail about it. An admin who signs in with Nextcloud only sets login emails on the server, with `istota auth add <user> --email <address> --print-link`. Sign-in limits count an IPv6 /64 network as one address, and password reset requests have limits of their own.
-
 - **KeePass imports, All users and push devices have limits.** A KeePass file is opened in a process of its own, with 15 seconds and 1 GiB of memory, and a user can preview or import 12 times in ten minutes. If a file is refused for its key derivation settings, lower them in your password manager. Only an admin's tasks can change the files, notebook and stored values of All users, and everybody's can read them. An account can register 20 devices for push notifications.
-
 - **nginx, Pillow and Brotli are updated.** `istota-stack update` brings the new images. A picture is read as JPEG, PNG, GIF, WebP, BMP, TIFF or HEIC; a file in another format under one of those names is an ordinary attachment.
-
 - **One-use links in Talk are for you alone.** When Istota reads or searches a Talk conversation, a message with a one-use link (a secret link, held mail, a job approval) shows to it as a fixed text, and `!search` shows the same text. You open and use the link in Talk as usual.
-
 - **Size limits on pages, feeds, calendars and shared folders count uncompressed data.** A server may send its answer compressed with gzip or deflate, and one that uses another compression gets a clear error on the feed, calendar or share. Share requests from other servers have a limit of their own: two at a time with four waiting, and 429 beyond that.
-
 - **The bot knows what it is for, and a new persona no longer drops its rules.** The emissaries (v0.7) now begin with a purpose: to help you thrive by your own goals, from health and home to rest and community, speak up when something bears on your health, security or peace of mind, and leave the decision to you. Checking before it says that something is done, and saving what it learns, no longer depend on the persona.
-
 - **How the bot writes is now a skill that every task loads.** The writing rules left the persona for the `writing` skill, and a new `editing` skill covers changing a text somebody else wrote. **Upgrade note:** an unedited `PERSONA.md` updates itself. An edited one is kept, so its writing rules are in the prompt twice until you delete that section. If you switched `writing` off, the bot now has no writing rules, and `editing` refers to a list it cannot see; switch `editing` off too, or `writing` on. A copy of `writing` of your own needs `always_include: true` to load with every task.
-
 - **The admin status page opens quickly.** It showed nothing until every figure was in, and counting backups on a Nextcloud mount alone could take seconds. The page now appears first, and the backup count and the Claude Code plan limits follow when they arrive.
 - **Servers install security updates by themselves.** The installer now turns on `unattended-upgrades` for Debian and Docker on a server, as it did on a Mac's VM. It never reboots the machine: `istota-stack update` says when a reboot is due. **Upgrade note:** an existing server gets this with its next update, unless apt there is set not to run `unattended-upgrades`. To opt out, set `SECURITY_UPDATES_ENABLED=0` in `host.env`, or `istota_security_updates_enabled: false` in the Ansible role, and run `provision.sh`.
 - **The documentation is sorted by what you need.** It now has tutorials to learn from, how-to guides for one job each, reference pages to look things up in, and pages that explain why things work as they do. Seven tutorials are new, from a first conversation to a start page for your day and a skill plugin. Old addresses of the site still lead to the page that has the content now, and those of main sections to the section.
@@ -75,7 +65,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The speech gate reads recent messages nearly whole.** The classifier that decides whether an unaddressed message in a shared room is for the bot saw at most 400 characters of each message. The newest message, the one before it and the bot's last message now get up to 8,000, set by `[speech_gate] recent_message_chars`. Older messages keep the 400 limit.
 - **Chat rooms show their messages sooner.** Opening chat waited for several requests in a row, and a slow connection held back even the messages saved on your device. A room now shows what is saved at once and takes the server's answer when it comes, and going back to a room you just had open does not wait at all. The messages also take less data to load.
 - **WhatsApp runs on Baileys 7.3.0.** It was on 7.0.0. The update brings the library's security fixes from 7.0.2 and 7.2.2, among them forged server certificates and crashes from malformed messages. Your pairing carries over.
-
 - **The docs say why Istota takes no pull requests.** A new page, About contributions, gives the reasons and what you can do instead: fork it, publish a plugin, or report a security hole or a bug by mail. The "Edit this page" link is gone from the docs site, since it led to a pull request.
 
 ### Fixed
