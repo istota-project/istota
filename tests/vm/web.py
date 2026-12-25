@@ -18,8 +18,8 @@ from . import lima
 
 #: `lima.local_mode` publishes nginx on the VM's 127.0.0.1:8080 with the site
 #: hostname `localhost:8080`; `host/lima/istota.yaml` forwards it here.
-BASE_URL = "http://127.0.0.1:8080"
-ORIGIN = BASE_URL
+HOST = f"127.0.0.1:{lima.WEB_PORT}"
+ORIGIN = f"http://{HOST}"
 API = "/istota/api"
 EMAIL = f"{lima.USER}@example.test"
 
@@ -33,6 +33,12 @@ DB_WRITE = (
 )
 
 
+def client(*, timeout: float, host: str = HOST) -> httpx.Client:
+    """A client of the test VM's nginx, which it asks for `host`."""
+    return httpx.Client(base_url=f"http://127.0.0.1:{lima.web_port(lima.Vm(lima.vm_name()))}", timeout=timeout,
+                        trust_env=False, headers={"Host": host})
+
+
 class WebSession:
     """An httpx client that carries `istota_session` itself, over plain http.
 
@@ -41,8 +47,7 @@ class WebSession:
     """
 
     def __init__(self, public_name: str = "") -> None:
-        self.client = httpx.Client(base_url=BASE_URL, timeout=60, trust_env=False,
-                                   headers={"Host": public_name} if public_name else None)
+        self.client = client(timeout=60, host=public_name or HOST)
         self.origin = f"https://{public_name}" if public_name else ORIGIN
         self.cookie = ""
         self.set_cookie = ""  # the last session cookie as it was sent

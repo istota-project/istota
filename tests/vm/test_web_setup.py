@@ -17,8 +17,8 @@ publish, a real `install_staged`, `provision_outdated` and
 
 The case removes `config/config.toml`, since setup refuses a configured stack,
 and the mode record, so the next module's mode is applied again with
-`istota-stack setup --force`. Port 8080 on the Mac must be free for the
-forward.
+`istota-stack setup --force`. Where another program holds port 8080 on the Mac,
+`lima.web_port` reaches the VM past it.
 
 The second case is `istota-stack setup --web --force --local` over the stack
 the first one set up, twice: once abandoned with `istota-stack setup-cancel`
@@ -39,12 +39,12 @@ import httpx
 import pytest
 
 from ..support import web_sign_in
-from . import lima
+from . import lima, web
 
 pytestmark = pytest.mark.vm
 
 UNIT = "istota-vmtier-websetup"
-ORIGIN = "http://127.0.0.1:8080"
+ORIGIN = web.ORIGIN
 EMAIL = f"{lima.USER}@example.test"
 PASSWORD = "a long enough passphrase for the vm tier"
 SERVER_TIMEOUT = 300
@@ -134,7 +134,7 @@ systemd-run --unit {UNIT} --property=Type=exec --property=RemainAfterExit=yes \\
         assert match, instructions
         code = match.group(1)
 
-        with httpx.Client(base_url=ORIGIN, timeout=30, trust_env=False) as client:
+        with web.client(timeout=30) as client:
             state = _wait(client, "/istota/api/setup/state", timeout=SERVER_TIMEOUT, what="the setup server")
             unlocked = client.post("/istota/api/setup/unlock", json={"code": code}, headers={"origin": ORIGIN})
             assert unlocked.status_code == 200, unlocked.text
@@ -161,7 +161,7 @@ systemd-run --unit {UNIT} --property=Type=exec --property=RemainAfterExit=yes \\
         setup_dir_left = vm.ok(f"test -e {lima.STACK}/.setup")
         code_after = vm.run(f"{lima.STACK_COMMAND} setup-code", check=False).stderr
 
-        with httpx.Client(base_url=ORIGIN, timeout=30, trust_env=False) as browser:
+        with web.client(timeout=30) as browser:
             login_page = _wait(browser, f"/istota/login?email={EMAIL}", timeout=STACK_TIMEOUT,
                                what="the stack's login page")
             jar = {}
@@ -283,7 +283,7 @@ def _watchdog(vm: lima.Vm) -> str:
 
 
 def _sign_in(vm: lima.Vm) -> tuple[httpx.Response, httpx.Response]:
-    with httpx.Client(base_url=ORIGIN, timeout=30, trust_env=False) as browser:
+    with web.client(timeout=30) as browser:
         login_page = _wait(browser, f"/istota/login?email={EMAIL}", timeout=STACK_TIMEOUT,
                            what="the stack's login page after the re-run")
         jar: dict[str, str] = {}
@@ -307,7 +307,7 @@ def web_rerun(vm, web_setup) -> RerunOnVm:
         code = _rerun_code(vm)
         abandon_daemon_during = lima.container(vm, "daemon")
         abandon_watchdog_during = _watchdog(vm)
-        with httpx.Client(base_url=ORIGIN, timeout=30, trust_env=False) as client:
+        with web.client(timeout=30) as client:
             abandon_state = _wait(client, "/istota/api/setup/state", timeout=SERVER_TIMEOUT,
                                   what="the re-run's setup server")
             headers = _unlock(client, code)
@@ -328,7 +328,7 @@ install -m 0400 -o 10001 -g 10001 /dev/null {HALF_WRITTEN_SECRET}
         # Finished: the seeded draft, one answer changed, Finish.
         _start_rerun(vm)
         code = _rerun_code(vm)
-        with httpx.Client(base_url=ORIGIN, timeout=30, trust_env=False) as client:
+        with web.client(timeout=30) as client:
             _wait(client, "/istota/api/setup/state", timeout=SERVER_TIMEOUT, what="the re-run's setup server")
             headers = _unlock(client, code)
             seeded = client.get("/istota/api/setup/draft", headers=headers)

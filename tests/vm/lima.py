@@ -30,6 +30,7 @@ script on stdin.
 
 from __future__ import annotations
 
+import atexit
 import base64
 import contextlib
 import hashlib
@@ -38,6 +39,8 @@ import os
 import re
 import shlex
 import shutil
+import signal
+import socket
 import subprocess
 import time
 import uuid
@@ -604,6 +607,46 @@ def container(vm: Vm, service: str) -> str:
         f"--filter label=com.docker.compose.service={shlex.quote(service)} "
         f"--filter label=com.docker.compose.oneoff=False | head -1"
     )
+
+
+#: The Mac port `host/lima/istota.yaml` forwards to nginx in the VM.
+WEB_PORT = 8080
+_web_forward: tuple[subprocess.Popen, int] | None = None
+
+
+def web_port(vm: Vm) -> int:
+    """The Mac port that reaches this VM's nginx.
+
+    `WEB_PORT` over Lima's own forward, unless another program holds it here,
+    such as the VM of an install in use: its web app would answer the tests'
+    requests, writes included. Then a port of this session's own over ssh.
+    """
+    global _web_forward
+    agent = Path.home() / ".lima" / vm.name / "ha.pid"
+    own = agent.read_text().strip() if agent.exists() else ""
+    holders = _run_host(["lsof", "-nP", "-t", f"-iTCP:{WEB_PORT}", "-sTCP:LISTEN"], check=False).stdout.split()
+    if all(pid == own for pid in holders):
+        return WEB_PORT
+    if _web_forward is None or _web_forward[0].poll() is not None:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        config = Path.home() / ".lima" / vm.name / "ssh.config"
+        # Again after a restart of the VM, on the same port.
+        loop = 'while :; do ssh "$@"; sleep 1; done'
+        process = subprocess.Popen(
+            ["sh", "-c", loop, "sh", "-F", str(config), "-o", "ControlMaster=no", "-o", "ControlPath=none",
+             "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=5", "-N",
+             "-L", f"127.0.0.1:{port}:127.0.0.1:{WEB_PORT}", f"lima-{vm.name}"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        atexit.register(_end_web_forward, process)
+        _web_forward = (process, port)
+    return _web_forward[1]
+
+
+def _end_web_forward(process: subprocess.Popen) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGTERM)
 
 
 def wait_healthy(vm: Vm, *, timeout: int = 900) -> None:
