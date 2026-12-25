@@ -1134,7 +1134,48 @@ def cmd_talk_participants(args):
     }
 
 
+def _talk_references(ids) -> dict[tuple[str, str], str | None]:
+    """The delivery reference of each ``(conversation, message id)``, for text
+    whose source names the message and leaves its `referenceId` out.
+
+    Empty with no registry configured (an operator's shell). Raises when the
+    registry cannot be read.
+    """
+    if not os.environ.get("ISTOTA_DB_PATH", ""):
+        return {}
+    from istota import db
+
+    with _registry() as conn:
+        return {key: db.talk_message_reference(conn, *key) for key in set(ids)}
+
+
+def _hit_key(entry: dict) -> tuple[str, str]:
+    attributes = entry.get("attributes") or {}
+    return str(attributes.get("conversation", "")), str(attributes.get("messageId", ""))
+
+
+def _hits_shown_whole(entries: list[dict]) -> list[dict]:
+    """The search hits whose text a model may read as it stands.
+
+    One it may not is left out rather than replaced: a hit says the words
+    searched for are in the message, so it would answer guesses at a link. Run
+    before the limit is applied, or the missing place would say the same.
+    """
+    from istota.rooms.private_replies import text_for_model
+
+    try:
+        references = _talk_references(_hit_key(e) for e in entries)
+    except Exception:
+        return []
+    return [
+        e for e in entries
+        if text_for_model(e.get("subline", ""), references.get(_hit_key(e))) == (e.get("subline") or "")
+    ]
+
+
 def cmd_talk_read(args):
+    from istota.rooms.private_replies import text_for_model
+
     if (refusal := _read_refusal(args.token, messages=True)) is not None:
         return refusal
     messages = _talk_run(lambda c: c.fetch_chat_history(args.token, limit=args.limit))
@@ -1151,7 +1192,8 @@ def cmd_talk_read(args):
                 "timestamp": m.get("timestamp"),
                 "actor_id": m.get("actorId", ""),
                 "actor_display_name": _frame_untrusted(m.get("actorDisplayName", "")),
-                "message": _frame_untrusted(m.get("message", "")),
+                "message": _frame_untrusted(
+                    text_for_model(m.get("message", ""), m.get("referenceId"))),
             }
             for m in messages
         ],
@@ -1268,22 +1310,18 @@ def cmd_talk_mentions(args):
 def cmd_talk_search(args):
     if args.token and (refusal := _read_refusal(args.token, messages=True)) is not None:
         return refusal
-    # From a task a search across conversations is filtered after the fetch,
-    # so ask for more than the limit and cut back to it.
-    filtering = not args.token and os.environ.get("ISTOTA_TASK_ID", "").strip()
-    fetch_limit = args.limit * 5 if filtering else args.limit
+
+    def keep(entries: list[dict]) -> list[dict]:
+        readable = _message_readable_conversations([_hit_key(e)[0] for e in entries])
+        if readable is not None:
+            entries = [e for e in entries if _hit_key(e)[0] in readable]
+        return _hits_shown_whole(entries)
+
     data = _talk_run(
-        lambda c: c.search_messages(args.query, conversation_token=args.token, limit=fetch_limit)
+        lambda c: c.search_messages(
+            args.query, conversation_token=args.token, limit=args.limit, keep=keep)
     )
     entries = data.get("entries", []) if isinstance(data, dict) else []
-    readable = _message_readable_conversations(
-        [(e.get("attributes") or {}).get("conversation", "") for e in entries]
-    )
-    if readable is not None:
-        entries = [
-            e for e in entries
-            if (e.get("attributes") or {}).get("conversation", "") in readable
-        ][:args.limit]
     return {
         "untrusted": True,
         "notice": _UNTRUSTED_NOTICE,
@@ -1326,13 +1364,29 @@ def cmd_talk_delete(args):
 # --- notify / activity ---
 
 
+def _notification_reference(item: dict) -> str | None:
+    """The delivery reference of the Talk message a notification quotes, if it quotes one."""
+    if item.get("app") != "spreed":
+        return None
+    token, message_id = [*str(item.get("object_id") or "").split("/"), ""][:2]
+    if not message_id:
+        return None
+    try:
+        return _talk_references([(token, message_id)]).get((token, message_id))
+    except Exception:
+        return None
+
+
 def _notification_summary(item: dict) -> dict:
+    from istota.rooms.private_replies import text_for_model
+
+    reference = _notification_reference(item)
     return {
         "id": item.get("notification_id"),
         "app": item.get("app", ""),
         "datetime": item.get("datetime", ""),
-        "subject": _frame_untrusted(item.get("subject", "")),
-        "message": _frame_untrusted(item.get("message", "")),
+        "subject": _frame_untrusted(text_for_model(item.get("subject", ""), None)),
+        "message": _frame_untrusted(text_for_model(item.get("message", ""), reference)),
         "link": item.get("link", ""),
         "object_type": item.get("object_type", ""),
         "object_id": item.get("object_id", ""),

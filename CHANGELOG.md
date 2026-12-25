@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **One-use links in Talk are for you alone.** When Istota reads or searches a Talk conversation, a message with a one-use link (a secret link, held mail, a job approval) shows to it as a fixed text, and `!search` shows the same text. You open and use the link in Talk as usual.
+
 - **Size limits on pages, feeds, calendars and shared folders count uncompressed data.** A server may send its answer compressed with gzip or deflate, and one that uses another compression gets a clear error on the feed, calendar or share. Share requests from other servers have a limit of their own: two at a time with four waiting, and 429 beyond that.
 
 - **The bot knows what it is for, and a new persona no longer drops its rules.** The emissaries (v0.7) now begin with a purpose: to help you thrive by your own goals, from health and home to rest and community, speak up when something bears on your health, security or peace of mind, and leave the decision to you. Checking before it says that something is done, and saving what it learns, no longer depend on the persona.
