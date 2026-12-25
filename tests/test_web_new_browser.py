@@ -85,6 +85,11 @@ async def test_each_code_link_and_nextcloud_result_leaves_one_line(client, confi
     assert lines() == ["sign_in method=nextcloud outcome=user_not_configured client=- user=-"]
 
 
+async def test_a_link_that_is_not_leaves_a_line_too(client, configured, lines):
+    await page.set_password(client, "no-such-link", PASSWORD)
+    assert lines() == ["sign_in method=link outcome=failed client=- user=-"]
+
+
 async def test_a_new_browser_raises_one_notice_and_one_mail_and_a_known_one_none(client, configured, mail):
     assert signed_in(await sign_in(client))
     assert notices(configured) == [] and mail == []   # the first sign-in is no news
@@ -197,6 +202,18 @@ async def test_the_code_is_out_of_a_strangers_reach(client, configured, asks_for
             conn.executemany("INSERT INTO web_auth_attempts (kind, key, at) VALUES (?, 'alice@example.com', ?)",
                              [(kind, web_auth._timestamp())] * count)
     await sign_in(client)
+    assert signed_in(await page.enter_code(client, last_code(asks_for_code)))
+
+
+async def test_asking_again_keeps_the_budget_the_password_opened(client, configured, asks_for_code):
+    await sign_in(client)
+    code = last_code(asks_for_code)
+    with db.get_db(configured._config.db_path) as conn:
+        for kind, count in (("mail_link", 3), ("sign_in_code", web_auth.SIGN_IN_CODE_DAILY_FAILURES)):
+            conn.executemany("INSERT INTO web_auth_attempts (kind, key, at) VALUES (?, 'alice@example.com', ?)",
+                             [(kind, web_auth._timestamp())] * count)
+    await page.request_code(client, "alice@example.com")
+    assert len(asks_for_code) == 2 and last_code(asks_for_code) != code
     assert signed_in(await page.enter_code(client, last_code(asks_for_code)))
 
 

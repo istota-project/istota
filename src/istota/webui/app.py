@@ -1286,8 +1286,8 @@ def _announce_new_browser(config, user_id: str, ip: str | None, browser: str) ->
 
     when = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     source = f" from {ip}" if ip else ""
-    detail = (f"Someone signed in to your account with {browser}{source} at {when}, in a browser that was not used "
-              "for it before. If this was not you, sign out everywhere in Settings → Account and change your password.")
+    detail = (f"Someone signed in to your account with {browser}{source} at {when}, in a browser that is new "
+              "or was signed out everywhere. If this was not you, sign out everywhere in Settings → Account and change your password.")
     try:
         with db.get_db(config.db_path) as conn:
             task_alert.write(conn, user_id, dedup_key=f"new-browser:{secrets.token_hex(8)}",
@@ -1549,6 +1549,7 @@ async def set_password_submit(request: Request):
     token, password = body["token"], body["password"]
     record = await _peek_auth_link(token)
     if record is None:
+        _log_sign_in(request, "link", "failed")
         return _public_answer("dead", 400)
     if password != body["confirm_password"]:
         return _public_answer("mismatch", 400)
@@ -1563,9 +1564,11 @@ async def set_password_submit(request: Request):
             web_auth.consume_and_set_password, _config.db_path, token, record.purpose, password, policy,
         )
     except _PasswordQueueFull:
+        _log_sign_in(request, "link", "busy", record.user_id)
         return _public_answer("unavailable", 503)
     except Exception:
         logger.warning("Auth link password update failed")
+        _log_sign_in(request, "link", "failed", record.user_id)
         return _public_answer("dead", 400)
     landing = await _email_session_landing(request, result) if result is not None else None
     if landing is None:
@@ -2936,12 +2939,19 @@ async def _open_code_request(request: Request, policy: web_auth.Policy, email: s
     # the code already sent working rather than stranding the user.
     previous = _pending_sign_in(request)
     secret = previous["secret"] if previous else secrets.token_urlsafe(32)
+    earned = _pending_budget(previous) if previous else None
     try:
+        account = (await asyncio.to_thread(web_auth.get_identity_by_email, _config.db_path, email)
+                   if own or earned else None)
+        epoch = account.credential_epoch if account else None
+        if own is None and earned and account and (earned.user_id, previous.get("epoch")) == (account.user_id, epoch):
+            own = earned   # asking again keeps the budget a right password opened
         request_id = await asyncio.to_thread(web_auth.start_sign_in, _config.db_path, policy, email, secret)
     except Exception:
         logger.warning("Sign-in request could not be recorded")
+        _log_sign_in(request, "code", "unavailable")
         return _public_answer("unavailable", 503)
-    request.session[_SIGN_IN_SESSION_KEY] = {"secret": secret, **({"own": [own.proof, own.user_id]} if own else {})}
+    request.session[_SIGN_IN_SESSION_KEY] = {"secret": secret, **({"own": [own.proof, own.user_id], "epoch": epoch} if own else {})}
     response = _public_answer(state)
     response.background = BackgroundTask(_send_sign_in_code, _config, request_id, own)
     return response
@@ -2982,6 +2992,7 @@ async def sign_in_code_submit(request: Request):
             account = await asyncio.to_thread(web_auth.sign_in_account, _config.db_path, pending["secret"])
         except Exception:
             logger.warning("Sign-in code redemption failed")
+            _log_sign_in(request, "code", "unavailable")
             return _public_answer("unavailable", 503)
     if status == "ok":
         landing = await _email_session_landing(request, result)
@@ -3025,6 +3036,7 @@ async def local_login_submit(request: Request):
         result = await asyncio.to_thread(web_auth.consume_local_login, _config.db_path, body["code"])
     except Exception:
         logger.warning("Local login code redemption failed")
+        _log_sign_in(request, "local_code", "unavailable")
         return _public_answer("unavailable", 503)
     landing = await _email_session_landing(request, result, "local_code") if result is not None else None
     if landing is None:

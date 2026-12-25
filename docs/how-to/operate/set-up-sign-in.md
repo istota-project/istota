@@ -37,7 +37,7 @@ A new install has email sign-in, unless you chose otherwise in setup. If you wan
 
    **Whoever has the link can set the password.** It works for seven days.
 
-4. Do the same for the others, here or in Admin > Users under Edit settings, which asks for your own password or a mailed code. [How to manage users](manage-users.md) has both.
+4. Do the same for the others, here or in Admin > Users under Edit settings, which asks for a code mailed to you, or your own password where mail is not set up. [How to manage users](manage-users.md) has both.
 
 A user with an address can sign in with a password, or with a six-digit code that is mailed to them. Codes, invitations and "Forgot password?" need [the bot's mail](../connect/set-up-the-bot-mailbox.md) to be set up.
 
@@ -125,7 +125,7 @@ An admin who is asked for a mailed code in the Admin pages gets one with `sudo i
 
 ## See who signed in
 
-Each attempt leaves a line in the log, with the method, the result, the client's address and the user. The user is `-` when the attempt matched nobody. What was typed is never logged.
+Each result of a sign-in leaves a line in the log, with the method, the result, the client's address and the user. The user is `-` when the attempt matched nobody. What was typed is never logged.
 
 ```bash
 sudo istota-stack logs --since 24h | grep sign_in

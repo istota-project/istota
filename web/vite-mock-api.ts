@@ -6639,7 +6639,7 @@ function adminBrowsersHandler({ url, method, body }: MockReq): unknown | undefin
 function configEditorHandler({ url, method, body }: MockReq): unknown | undefined {
   if (url === '/istota/api/settings/step-up' && method === 'POST') {
     const { action, method: asked } = (body ?? {}) as { action?: string; method?: string };
-    if (/^admin_(config_|browser_)/.test(action ?? '')) {
+    if (/^admin_(config_|browser_|identity_)/.test(action ?? '')) {
       return {
         method: 'email',
         methods: ['email'],

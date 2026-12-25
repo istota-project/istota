@@ -14,7 +14,7 @@ If email sign-in is on and Istota can send mail:
 
 1. Open Admin > Users and choose Add user.
 2. Give a user ID, their email address and a name. The ID also names their folder. It has 1 to 32 lower-case letters, digits, dots, underscores or hyphens, starts with a letter or digit, and cannot be changed later.
-3. Choose Add and invite. They get a mail with a link to set a password. For an ID that is in the admins file already, the page asks for your own password or a mailed code first.
+3. Choose Add and invite. They get a mail with a link to set a password. For an ID that is in the admins file already, the page asks for a code mailed to you first, or for your own password where mail is not set up.
 
 If the page says that the invitation could not be sent, the user exists all the same. Send it again from the menu in their row, or make a link and give it to them yourself:
 
@@ -42,7 +42,7 @@ The first time you add a second user, name an admin in [the admins file](#choose
 
 Open Admin > Users, and choose the user. Users change most of this themselves in Settings.
 
-To set or change a login email there, confirm with your own password or a mailed code. If you sign in with Nextcloud only, you have neither: give yourself a login email in the terminal once, with `sudo istota auth add <you> --email <address> --print-link`, or use that command for the user.
+To set or change a login email there, confirm with a code mailed to your own address, or with your password where mail is not set up. If you sign in with Nextcloud only, you have neither: give yourself a login email in the terminal once, with `sudo istota auth add <you> --email <address> --print-link`, or use that command for the user.
 
 A few settings are not on that page, or you may want to set them before the user first signs in. Use `istota user ensure`:
 

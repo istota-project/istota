@@ -66,7 +66,7 @@ On the stack, `istota setup --hostname` writes it. In `direct` and `proxied` ing
 | `oauth2_redirect_uri` | `""` | Redirect URI. Empty derives it from the request |
 | `auth_enrol_ttl_hours` | `168` | Lifetime of an enrolment link |
 | `auth_reset_ttl_hours` | `1` | Lifetime of a password reset link |
-| `auth_step_up_ttl_minutes` | `10` | Lifetime of a confirmation for a sensitive action: an emailed code, or the account password where mail is not set up. Deleting a user's job or briefing and changing a login address take either |
+| `auth_step_up_ttl_minutes` | `10` | Lifetime of a confirmation for a sensitive action: an emailed code, or the account password where mail is not set up. Deleting a user's job or briefing takes either |
 | `auth_session_max_days` | `30` | Days from a sign-in to the next one, however often the session is used. Seven days without use end a session sooner; those are fixed |
 | `auth_sign_in_code_ttl_minutes` | `10` | Lifetime of an emailed sign-in code. A code works only in the browser that asked for it |
 | `auth_min_password_length` | `12` | Shortest password. A value under 8 counts as 8. With a value above 128 no password can be set. A password from a short list of common ones is refused at any length |
