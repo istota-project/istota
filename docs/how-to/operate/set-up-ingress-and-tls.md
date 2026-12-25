@@ -84,6 +84,8 @@ sudo istota-stack up
 
 The app keeps its own paths, such as `/istota/` and `/webhooks/`. The bot cannot write to the site, so it changes only when you copy files. A file or directory whose name starts with a dot is never served.
 
+The site has the same address as the web UI, so a script on it runs with the web UI's access: it can read and change anything that a visitor who is signed in to Istota can. Put only pages and scripts there that you would trust with your own account, and leave out third-party scripts such as analytics or ads. Host any other site under a name of its own.
+
 If `up` prints a warning and `/` still leads to the web UI, the directory is missing, or it overlaps one that the stack writes. Choose a directory that is not inside, and does not contain, the stack's own.
 
 To go back, take the `SITE_DIR` line out of `/srv/app/istota/host.env` and run `sudo istota-stack up`.
