@@ -31,7 +31,7 @@ The explainer's prompt forbids a diagnosis, a prescription and a quantified risk
 
 A sandboxed task writes `task_<id>_health_ops.json`, and the scheduler applies it afterwards. `--ref NAME` names a record made in the same task, and `@NAME` refers to it.
 
-Source files are served only by `/panels/{id}/source` and documents by `/documents/{id}/file`, both to their signed-in owner. A document is always a download, with `nosniff`. A report's source is shown inline only when its bytes are a PDF or a picture.
+Source files are served only by `/panels/{id}/source` and documents by `/documents/{id}/file`, both to their signed-in owner. A document is always a download, with `nosniff` and the policy `default-src 'none'; sandbox`, so that a web view that shows it as a page runs nothing in it. A report's source is shown inline only when its bytes are a PDF or a picture, and is a download like that otherwise. The inline PDF carries no policy, since a browser does not show a PDF in a sandbox.
 
 The sweep of documents without a record runs when the module is opened, not on a schedule. It measures from the last link, unlink or upload.
 

@@ -1119,6 +1119,7 @@ class TestDocumentRoutes:
         assert resp.headers["content-type"].startswith("application/pdf")
         assert "attachment" in resp.headers["content-disposition"]
         assert resp.headers["x-content-type-options"] == "nosniff"
+        assert resp.headers["content-security-policy"] == "default-src 'none'; sandbox"
 
     def test_unsupported_mime_is_415(self, client):
         resp = _upload(

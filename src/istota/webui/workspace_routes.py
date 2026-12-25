@@ -23,6 +23,7 @@ from istota.credentials.google_tokens import access_token_for, usable_scopes
 from istota.google import drive
 from istota.nextcloud import OcsError, shares
 from istota.webui.chat_files import servable_roots
+from istota.webui.fd_response import SANDBOX_CSP
 from istota.groups.files import record_file_event
 from istota.workspace.pins import validate_pin, workspace_pin_kind
 from istota.webui.request_guards import BodyError, read_bounded_body
@@ -156,7 +157,7 @@ def _file_response(download):
         **download.headers,
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Content-Security-Policy": SANDBOX_CSP,
         "Content-Disposition": f"{disposition}; filename*=utf-8''{quote(download.name, safe='')}",
     }
     return StreamingResponse(
