@@ -1156,6 +1156,25 @@ async def test_the_largest_set_password_form_fits_under_the_limit(client, config
     assert page.redirected(response), response.text
 
 
+# The GET routes under /istota/api/ that answer with no session: whether an
+# install is set up, and what the phone app reads before anyone signs in.
+ANONYMOUS_API_GETS = {"/istota/api/setup/state", "/istota/api/mobile/config"}
+
+
+async def test_only_the_listed_api_reads_answer_without_a_session(client, configured):
+    paths = {
+        route.path for route in configured.app.routes
+        if "GET" in (getattr(route, "methods", None) or ()) and route.path.startswith("/istota/api/")
+    }
+    assert len(paths) > 100, "the app's routes were not found"
+    answered = set()
+    for path in sorted(paths):
+        response = await client.get(re.sub(r"\{[^}]+\}", "1", path))
+        if response.status_code != 401:
+            answered.add(path)
+    assert answered == ANONYMOUS_API_GETS
+
+
 # ISSUE-783: FastAPI reads a declared body parameter before any dependency
 # runs, so `require_auth` used to refuse an anonymous upload only after every
 # byte of it had arrived. A guard in front of the API refuses it unread.
@@ -1383,7 +1402,8 @@ def cookie_signed_ago(client, mod, monkeypatch, seconds):
     with monkeypatch.context() as patched:
         patched.setattr(TimestampSigner, "get_timestamp", lambda self: now - seconds)
         set_session(client, mod, {"user": {"username": "alice", "display_name": "Alice"},
-                                  "auth": {"method": "email", "epoch": epoch}})
+                                  "auth": {"method": "email", "epoch": epoch},
+                                  "session_id": "s1", "started_at": now - seconds})
     return client.cookies.get("istota_session")
 
 
@@ -1411,5 +1431,5 @@ async def test_a_cookie_unused_for_seven_days_is_not_renewed(client, configured,
 
 async def test_signing_out_with_an_old_cookie_clears_it(client, configured, built, monkeypatch):
     cookie_signed_ago(client, configured, monkeypatch, 2 * 60 * 60)
-    await client.get("/istota/logout")
+    await client.post("/istota/logout", headers={"origin": "https://example.com"})
     assert "istota_session" not in client.cookies

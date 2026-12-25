@@ -113,8 +113,8 @@ async def test_failed_registration_is_not_reported_as_success(client, monkeypatc
 
 async def test_logout_removes_only_session_registration(client):  # noqa: F811
     cookies = await _login(client, "alice")
-    first = await client.post(URL, cookies=cookies, headers=ORIGIN, json=BODY)
-    session = first.cookies
+    await client.post(URL, cookies=cookies, headers=ORIGIN, json=BODY)
+    session = cookies
     other_login = await _login(client, "alice")
     second = await client.post(URL, cookies=other_login, headers=ORIGIN, json={**BODY, "token": "cd" * 32})
     response = await client.post("/istota/logout", cookies=session, headers=ORIGIN)
@@ -127,14 +127,14 @@ async def test_logout_removes_only_session_registration(client):  # noqa: F811
 async def test_old_session_logout_cannot_remove_new_registration(client, new_user):  # noqa: F811
     cookies = await _login(client, "alice")
     first = await client.post(URL, cookies=cookies, headers=ORIGIN, json=BODY)
-    session = first.cookies
+    session = cookies
     cookies = await _login(client, new_user)
     second = await client.post(URL, cookies=cookies, headers=ORIGIN, json=BODY)
     assert second.json() == first.json()
     await client.post("/istota/logout", cookies=session, headers=ORIGIN)
     with db.get_db(_db_path()) as conn:
         assert conn.execute("SELECT user_id FROM push_devices").fetchone()[0] == new_user
-    await client.post("/istota/logout", cookies=second.cookies, headers=ORIGIN)
+    await client.post("/istota/logout", cookies=cookies, headers=ORIGIN)
     with db.get_db(_db_path()) as conn:
         assert conn.execute("SELECT COUNT(*) FROM push_devices").fetchone()[0] == 0
 

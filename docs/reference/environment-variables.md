@@ -119,6 +119,7 @@ These set the [browser watchdog](stack.md#the-health-verdict-and-the-watchdog). 
 | `ISTOTA_VPN_STATE_DIR` | `/srv/app/istota/vpn`, bound read-only at `/run/istota-vpn` in `daemon`, `web` and `browser`, where the host says that the [VPN](configuration/core.md#vpn) is suspended. Set only where `provision.sh` made it |
 | `ISTOTA_RCLONE_RC_DIR`, `ISTOTA_RCLONE_RC_ENV` | `/srv/app/istota/rclone-rc` and `/srv/app/istota/rclone-rc.env`, the rclone mount's control socket directory and its password file, bound into `daemon` alone. Set with `STORAGE=nextcloud` where `provision.sh` made them |
 | `ISTOTA_EGRESS_HOLD` | `1` while `istota-stack hold` keeps the containers off the network, for doctor, which cannot see the host's firewall |
+| `ISTOTA_EGRESS_RULES` | `1` when `istota-devbox-egress.service` is active, else `0`, for the same reason. Empty on a machine without systemd |
 | `ISTOTA_BROWSER_SUBNET`, `ISTOTA_BROWSER_GATEWAY`, `ISTOTA_BROWSER_ADDR`, `ISTOTA_BROWSER_IP_RANGE` | The browser network, from `host.env`'s `ISTOTA_BROWSER_SUBNET` (`172.29.0.0/24` by default): its `.1` gateway, the browser at `.2` and the rest from `.128/25` |
 | `CERTS_DIR`, `ACME_WEBROOT` | nginx's certificates (`letsencrypt/` with `TLS_CERT_SOURCE=acme`, else `certs/`) and the ACME webroot |
 | `ISTOTA_SITE_DIR` | `host.env`'s `SITE_DIR`, when nginx may serve it |
@@ -146,7 +147,7 @@ What the compose file and the images set. Do not set these yourself.
 | --- | --- | --- |
 | `ISTOTA_CONFIG_PATH`, `ISTOTA_ADMINS_FILE` | `daemon`, `web` | `/data/config/config.toml` and `/data/config/admins` |
 | `ISTOTA_WORKSPACE_FSTYPE`, `ISTOTA_WORKSPACE_MARKER_REQUIRED` | `daemon`, `web` | From `istota-stack`, above |
-| `ISTOTA_EGRESS_HOLD` | `daemon` | From `istota-stack`, above |
+| `ISTOTA_EGRESS_HOLD`, `ISTOTA_EGRESS_RULES` | `daemon` | From `istota-stack`, above |
 | `ISTOTA_VPN_KEY_SET`, `ISTOTA_VPN_PRESHARED_KEY_SET` | `daemon`, `web` | From `istota-stack`, above. Neither container has the keys |
 | `VPN_HOSTS` | `browser` | From `istota-stack`, above |
 | `ISTOTA_TASK_CGROUP_ROOT` | `daemon` | `/sys/fs/cgroup`, where each task gets a group of its own |

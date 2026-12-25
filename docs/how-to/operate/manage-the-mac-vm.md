@@ -122,7 +122,8 @@ To remove the VM and keep the folder, its backups and the master key, so that yo
 2. Remove the commands:
 
    ```bash
-   rm ~/.local/bin/istota-stack ~/.local/bin/istota ~/.local/share/istota/istota.yaml
+   rm ~/.local/bin/istota-stack ~/.local/bin/istota
+   rm -f ~/.local/share/istota/istota.yaml ~/.local/share/istota/scripts-release
    ```
 
 To delete everything, use `istota-stack destroy --purge` in step 1. It deletes the workspace folder with all your files and backups, the master key and the saved settings, and nothing is left to restore from. It lists what it will delete before you confirm.

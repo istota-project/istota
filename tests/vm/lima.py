@@ -1244,6 +1244,24 @@ PY
         vm.run(restore)
 
 
+@contextlib.contextmanager
+def egress_unit_that_fails(vm: Vm):
+    """The stack brought up while its egress unit cannot start, and put back after."""
+    dropin = "/run/systemd/system/istota-devbox-egress.service.d"
+    vm.run(f"""
+mkdir -p {dropin}
+printf '[Service]\\nExecStart=\\nExecStart=/bin/false\\n' > {dropin}/vmtier-fails.conf
+systemctl daemon-reload
+systemctl stop istota-devbox-egress.service
+""")
+    try:
+        yield vm.run("istota-stack up", timeout=900).stdout
+    finally:
+        vm.run(f"rm -rf {dropin} && systemctl daemon-reload && systemctl reset-failed istota-devbox-egress.service"
+               " && systemctl start istota-devbox-egress.service && istota-stack up", timeout=900)
+        wait_healthy(vm)
+
+
 def remove_browser_rules(vm: Vm) -> None:
     """The browser's DOCKER-USER rules gone, as on a VM that never ran the
     egress unit: `no-browser-firewall` (row 17) and its host-folder twin (L2)."""

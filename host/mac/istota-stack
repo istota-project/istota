@@ -79,7 +79,8 @@
 # the default LIMA_HOME so `limactl list` shows it. The template is the one
 # beside this script in a checkout (host/lima/istota.yaml), else the copy in
 # ~/.local/share/istota, which `install.sh --local` writes and every update
-# refreshes along with these scripts, from the checkout the VM verified.
+# to a signed release refreshes along with these scripts, once this Mac has
+# checked them against the digests in the release's signed tag.
 #
 # What `create` was given is kept in ~/.config/istota-stack/<instance>.env,
 # so a re-run needs no arguments and `open` and `status` know the port and
@@ -88,8 +89,10 @@
 # release is chosen (a forwarded rollback changes it): a new VM made by a
 # later `create` or `restore` installs that, not the release it bootstraps
 # from, since an older image refuses a newer database. The release key
-# (SIGNING_KEY) is read back with it: the VM follows a key rotation on its own
-# and is the authority on the key it trusts. Not ~/.config/istota/: that is the standalone install's directory
+# (SIGNING_KEY) is read back with it, and recorded when a signed rotation
+# leads to it from the key held here, or you named it on this Mac. A tag
+# installed without a signature is recorded only on a Mac that asked for one
+# (UNSIGNED_OK). Not ~/.config/istota/: that is the standalone install's directory
 # (config.toml, istota.env with its master key, install.json), and with the
 # default instance the state file there was its istota.env.
 #
@@ -182,6 +185,7 @@ vm_stack() {
 # Every verb this script does not handle: the VM's istota-stack, with its exit
 # status, by exec so nothing of this script stands between them.
 forward() {
+    [ "${1:-}" != trust-signer ] || forward_trust_signer "$@"
     exec limactl shell --workdir / "$INSTANCE" sudo istota-stack "$@"
 }
 
@@ -411,6 +415,20 @@ warn_other_ports_held() {
     done
 }
 
+# Drop the named keys from the state and keep every other line.
+state_unset() {
+    local file line name keep=()
+    file="$(state_source)"
+    while IFS= read -r line || [ -n "$line" ]; do
+        [ -n "$line" ] || continue
+        for name in "$@"; do
+            [ "${line%%=*}" != "$name" ] || continue 2
+        done
+        keep+=("$line")
+    done < "$file"
+    state_write ${keep[@]+"${keep[@]}"}
+}
+
 # A plain file of create's keys and no other: the test that keeps the
 # standalone install's istota.env from being read as this script's state.
 is_state_file() {
@@ -419,7 +437,7 @@ is_state_file() {
         /^[[:space:]]*$/ { next }
         $1 == "WORKSPACE" { workspace = 1; next }
         $1 == "PORT" || $1 == "TAG" || $1 == "REPO" || $1 == "SIGNING_KEY" { next }
-        $1 == "DEPLOYED_TAG" || $1 == "DEPLOYED_UNSIGNED" { next }
+        $1 == "DEPLOYED_TAG" || $1 == "DEPLOYED_UNSIGNED" || $1 == "UNSIGNED_OK" { next }
         $1 == "CPUS" || $1 == "MEMORY" || $1 == "DISK" || $1 == "APPLIANCE" { next }
         { other = 1 }
         END { exit !(workspace && !other) }
@@ -469,29 +487,76 @@ state_set() {
     state_write ${keep[@]+"${keep[@]}"} "$@"
 }
 
-# Whether this run read a release key from a VM's host.env: the key recorded
-# then is the VM's own, never one SUPERSEDED_SIGNING_KEYS replaces.
+# Whether this run read a release key from a VM's host.env that this Mac has
+# its own reason to trust: the key recorded then is the VM's own, never one
+# SUPERSEDED_SIGNING_KEYS replaces.
 VM_SIGNING_KEY_READ=""
+# What the VM reported and this Mac did not record, for restore to refuse on:
+# a key's fingerprint, and a tag installed without a signature.
+VM_KEY_UNVOUCHED="" VM_TAG_UNVOUCHED=""
+# The tag an appliance's VM reports that no release directory here holds.
+VM_TAG_ELSEWHERE=""
+# Set when this run asked for an install without a signature.
+UNSIGNED_GIVEN=""
 
 # The release key the VM's probe names, into the state. 0 when the state
-# changed; a probe that names no key leaves the recorded one.
+# changed; a probe that names no key, or one nothing here vouches for, leaves
+# the recorded one.
 record_signing_key() {
-    local key
+    local key vouched fp
     key="$(probe_value "$1" key)"
     [ -n "$key" ] || return 1
+    if ! vouched="$(vouched_release_key "$key")"; then
+        if [ -z "$VM_KEY_UNVOUCHED" ]; then
+            fp="$(signing_key_fingerprint "$key" || true)"
+            VM_KEY_UNVOUCHED="${fp:-(unreadable)}"
+            log "WARNING: ${INSTANCE} names the release key ${VM_KEY_UNVOUCHED}, and no signed rotation leads to it from the key this Mac holds, $(signing_key_fingerprint "$(held_signing_key)" || true). It was not recorded here. If you gave the VM that key yourself, run \`istota-stack trust-signer KEY\` with it on this Mac."
+        fi
+        return 1
+    fi
+    VM_KEY_UNVOUCHED=""
     VM_SIGNING_KEY_READ=1
-    [ "$key" != "$(state_get SIGNING_KEY)" ] || return 1
-    state_set "SIGNING_KEY=${key}"
+    [ "$vouched" != "$(state_get SIGNING_KEY)" ] || return 1
+    state_set "SIGNING_KEY=${vouched}"
 }
 
-# What the VM's probe says is deployed, into the state. A probe that names no
-# tag leaves the recorded one.
-record_deployed() {
-    local tag
-    record_signing_key "$1" || true
+# The tag the VM's probe says is deployed, into the state, 0 when recorded. A
+# new VM installs a tag recorded as unsigned with no signature check, so one
+# is recorded only where this Mac asked for such an install, now or before.
+# A VM made from a release directory runs a release that is on this Mac, so
+# only one of those is recorded for it, and any other leaves the record.
+record_deployed_tag() {
+    local tag unsigned record appliance
     tag="$(probe_value "$1" tag)"
-    [ -n "$tag" ] || return 0
-    state_set "DEPLOYED_TAG=${tag}" "DEPLOYED_UNSIGNED=$(probe_value "$1" unsigned)"
+    unsigned="$(probe_value "$1" unsigned)"
+    [ -n "$tag" ] || return 1
+    if ! tag_name_ok "$tag"; then
+        log "WARNING: ${INSTANCE} reports a deployed tag that is not a tag name; it was not recorded."
+        return 1
+    fi
+    appliance="$(state_get APPLIANCE)"
+    if [ -n "$appliance" ] && { [ -n "$unsigned" ] || [ ! -d "$(dirname "$appliance")/${tag}" ]; }; then
+        log "WARNING: ${INSTANCE} reports ${tag}, which is not one of the signed releases in $(dirname "$appliance"); it was not recorded, and a new VM is made from $(basename "$appliance")."
+        VM_TAG_ELSEWHERE="$tag"
+        return 1
+    fi
+    record=("DEPLOYED_TAG=${tag}" "DEPLOYED_UNSIGNED=${unsigned:+1}")
+    if [ -n "$UNSIGNED_GIVEN" ] || [ -n "$(state_get UNSIGNED_OK)" ] \
+            || [ -n "$(state_get DEPLOYED_UNSIGNED)" ] || [ -n "$(state_get REPO)" ]; then
+        record+=("UNSIGNED_OK=1")
+    elif [ -n "$unsigned" ]; then
+        VM_TAG_UNVOUCHED="$tag"
+        log "WARNING: ${INSTANCE} reports ${tag}, installed without a signature, and this Mac never asked for that. It was not recorded here; \`istota-stack update --unsigned\` on this Mac records it."
+        return 1
+    fi
+    VM_TAG_UNVOUCHED=""
+    state_set "${record[@]}"
+}
+
+# What the VM's probe says is deployed and the key it trusts, into the state.
+record_deployed() {
+    record_signing_key "$1" || true
+    record_deployed_tag "$1" || true
 }
 
 # What a running VM has deployed and the release key it trusts, into the
@@ -507,13 +572,13 @@ sync_deployed() {
     tag="$(probe_value "$probe" tag)"
     [ -n "$tag" ] || return "$changed"
     if [ "$tag" != "$(state_get DEPLOYED_TAG)" ]; then
-        record_deployed "$probe"
+        record_deployed_tag "$probe" || return "$changed"
         changed=0
     fi
     # Compared with the directory, not DEPLOYED_TAG: create's own read-back on
     # a VM it started records the tag without moving APPLIANCE.
     appliance="$(state_get APPLIANCE)"
-    if [ -n "$appliance" ] && [ "$(basename "$appliance")" != "$tag" ]; then
+    if [ -n "$appliance" ] && [ "$(basename "$appliance")" != "$tag" ] && [ -d "$(dirname "$appliance")/${tag}" ]; then
         state_set "APPLIANCE=$(dirname "$appliance")/${tag}"
         changed=0
     fi
@@ -665,10 +730,12 @@ valid_port() {
     [ "${#1}" -le 5 ] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
 }
 
+tag_name_ok() {
+    case "$1" in ""|-*|*[!A-Za-z0-9._-]*|*..*) return 1 ;; esac
+}
+
 check_tag_name() {
-    case "$1" in
-        ""|-*|*[!A-Za-z0-9._-]*|*..*) fail "$EX_USAGE" "'$1' is not a tag name." ;;
-    esac
+    tag_name_ok "$1" || fail "$EX_USAGE" "'$1' is not a tag name."
 }
 
 # --- newest release ---
@@ -839,36 +906,113 @@ template_path() {
     fi
 }
 
-# Copy one file out of the VM's checkout over a Mac copy, through a file
-# beside it and a rename, so a script running from the old copy reads on.
-refresh_one() {
-    local guest="$1" target="$2" mode="$3" first tmp
-    mkdir -p "$(dirname "$target")"
-    tmp="$(mktemp "$(dirname "$target")/.$(basename "$target").XXXXXX")"
-    if ! limactl copy "${INSTANCE}:${guest}" "$tmp" >/dev/null; then
-        rm -f "$tmp"
-        fail 1 "could not copy ${guest} out of the VM; the Mac scripts were not refreshed."
-    fi
-    first="$(head -c 64 "$tmp" | head -n 1)"
-    case "$target:$first" in
-        *.yaml:?*|*:'#!'*) ;;
-        *) rm -f "$tmp"; fail 1 "${guest} in the VM is not what it should be; the Mac scripts were not refreshed." ;;
-    esac
-    chmod "$mode" "$tmp"
-    mv -f "$tmp" "$target"
+# The files an install on this Mac takes from a release. scripts/release.sh
+# signs one `istota-mac-sha256 <digest> <path>` line for each into the tag;
+# tests/test_release_signing.py holds the two lists equal.
+MAC_FILES="host/mac/istota-stack host/mac/istota host/lima/istota.yaml"
+# The release the installed scripts are from, set by a refresh and by
+# `install.sh --local --scripts-only --tag`.
+SCRIPTS_RELEASE="${DATA_DIR}/scripts-release"
+SCRIPTS_ONLY='curl -fsSL https://raw.githubusercontent.com/istota-project/istota/main/install.sh | bash -s -- --local --scripts-only'
+
+# Release $1's tag object in file $2 split and its signature checked here,
+# against the key this Mac holds: 0 leaves the signed text in $2.signed. The
+# VM hands the object over, so nothing of it counts before that.
+verify_release_tag_object() {
+    local tag="$1" object="$2" marker='-----BEGIN SSH SIGNATURE-----'
+    command -v ssh-keygen >/dev/null 2>&1 || return 1
+    [ "$(LC_ALL=C grep -cxF -e "$marker" "$object" || true)" = 1 ] || return 1
+    LC_ALL=C sed "/^${marker}\$/,\$d" "$object" > "${object}.signed"
+    LC_ALL=C sed -n "/^${marker}\$/,\$p" "$object" > "${object}.sig"
+    printf 'releases namespaces="git" %s\n' "$(verifying_release_key)" > "${object}.signers"
+    ssh-keygen -Y verify -f "${object}.signers" -I releases -n git -s "${object}.sig" \
+        < "${object}.signed" >/dev/null 2>&1 || return 1
+    # A newer ref pointed at an older release's object names itself here.
+    [ "$(LC_ALL=C awk '/^$/ { exit } $1 == "tag" { print $2; exit }' "${object}.signed")" = "$tag" ]
 }
 
-# The scripts on PATH and the template, from the checkout the VM verified.
-# Only an existing install is refreshed, wherever this script runs from.
+# Release $1's Mac files into directory $3, each with the digest the release's
+# signed tag gives it. Prints why not and fails; $2 is not empty when the VM
+# installed the tag without a signature.
+fetch_mac_files() {
+    local tag="$1" unsigned="$2" dir="$3" file name digest installed
+    if ! tag_name_ok "$tag"; then
+        echo "the VM did not say which release it runs."
+        return 1
+    fi
+    if [ -n "$unsigned" ]; then
+        echo "${tag} was installed without a signature, so nothing vouches for its copies. To take the newest ones: ${SCRIPTS_ONLY}"
+        return 1
+    fi
+    if [ "$(newest_release_tag <<<"$tag" || true)" != "$tag" ]; then
+        echo "${tag} is not a vX.Y.Z release. To take the newest ones: ${SCRIPTS_ONLY}"
+        return 1
+    fi
+    installed="$(head -n 1 "$SCRIPTS_RELEASE" 2>/dev/null || true)"
+    if [ "$(printf '%s\n' "$installed" "$tag" | newest_release_tag)" != "$tag" ]; then
+        echo "they are from ${installed}, newer than the ${tag} in the VM."
+        return 1
+    fi
+    if ! vm git -C "$VM_SRC" cat-file tag "refs/tags/${tag}" </dev/null 2>/dev/null | head -c 1048576 > "${dir}/tag" \
+            || ! verify_release_tag_object "$tag" "${dir}/tag"; then
+        echo "the tag ${tag} in the VM is not signed by the release key this Mac holds, $(signing_key_fingerprint "$(verifying_release_key)" || true)."
+        return 1
+    fi
+    if ! LC_ALL=C grep -q '^istota-mac-sha256 ' "${dir}/tag.signed"; then
+        echo "${tag} carries no signed digests of them. To take the newest ones: ${SCRIPTS_ONLY}"
+        return 1
+    fi
+    for file in $MAC_FILES; do
+        name="$(basename "$file")"
+        # Two lines for one file print two digests, which equal no file's.
+        digest="$(LC_ALL=C awk -v f="$file" '$1 == "istota-mac-sha256" && $3 == f && NF == 3 { print $2 }' "${dir}/tag.signed")"
+        # Bytes on stdout, with a bound: `limactl copy` may run rsync, whose
+        # sending side is the VM's.
+        if ! vm head -c 4194304 "${VM_SRC}/${file}" </dev/null 2>/dev/null | head -c 4194304 > "${dir}/${name}"; then
+            echo "could not read ${file} from the VM."
+            return 1
+        fi
+        if [ -z "$digest" ] || [ "$(shasum -a 256 "${dir}/${name}" | cut -d' ' -f1)" != "$digest" ]; then
+            echo "${file} in the VM is not the file ${tag} was signed with."
+            return 1
+        fi
+    done
+}
+
+# Put file $1 in place of $2 with mode $3, through a file beside it and a
+# rename, so a script running from the old copy reads on.
+place_mac_file() {
+    local tmp
+    mkdir -p "$(dirname "$2")"
+    tmp="$(mktemp "$(dirname "$2")/.$(basename "$2").XXXXXX")"
+    cat "$1" > "$tmp"
+    chmod "$3" "$tmp"
+    mv -f "$tmp" "$2"
+}
+
+# The scripts on PATH and the template, from release $1 in the VM, all three
+# or none, each checked on this Mac first. Only an existing install is
+# refreshed, wherever this script runs from. What cannot be checked leaves
+# them as they are and says so: the VM's own update has already succeeded.
 refresh_scripts() {
+    local tag="$1" unsigned="${2:-}" dir reason
     if [ ! -e "${BIN_DIR}/istota-stack" ]; then
         log "no install in ${BIN_DIR}; the Mac scripts were not refreshed."
         return 0
     fi
-    refresh_one "${VM_SRC}/host/mac/istota-stack" "${BIN_DIR}/istota-stack" 0755
-    refresh_one "${VM_SRC}/host/mac/istota" "${BIN_DIR}/istota" 0755
-    refresh_one "${VM_SRC}/host/lima/istota.yaml" "${DATA_DIR}/istota.yaml" 0644
-    log "refreshed ${BIN_DIR}/istota-stack, ${BIN_DIR}/istota and the template from the VM's checkout"
+    dir="$(mktemp -d "${TMPDIR:-/tmp}/istota-mac-files.XXXXXX")"
+    if ! reason="$(fetch_mac_files "$tag" "$unsigned" "$dir")"; then
+        rm -rf "$dir"
+        log "the Mac scripts were not changed: ${reason}"
+        return 0
+    fi
+    printf '%s\n' "$tag" > "${dir}/release"
+    place_mac_file "${dir}/release" "$SCRIPTS_RELEASE" 0644
+    place_mac_file "${dir}/istota.yaml" "${DATA_DIR}/istota.yaml" 0644
+    place_mac_file "${dir}/istota" "${BIN_DIR}/istota" 0755
+    place_mac_file "${dir}/istota-stack" "${BIN_DIR}/istota-stack" 0755
+    rm -rf "$dir"
+    log "refreshed ${BIN_DIR}/istota-stack, ${BIN_DIR}/istota and the template from the signed release ${tag}"
 }
 
 # The SHA-256 fingerprint of public key $1, as `ssh-keygen -l` prints it.
@@ -891,6 +1035,111 @@ superseded_signing_key() {
         *" ${fp} "*) return 0 ;;
     esac
     return 1
+}
+
+# The release key this Mac holds: the recorded one, else the project's.
+held_signing_key() {
+    local key
+    key="$(state_get SIGNING_KEY)"
+    printf '%s\n' "${key:-$DEFAULT_SIGNING_KEY}"
+}
+
+# The key a signature is checked against here: the held one, or the project's
+# when the project rotated away from it.
+verifying_release_key() {
+    local held
+    held="$(held_signing_key)"
+    if superseded_signing_key "$held"; then held="$DEFAULT_SIGNING_KEY"; fi
+    printf '%s\n' "$held"
+}
+
+# The line to record for key $1, which the VM names, or failure when nothing
+# on this Mac vouches for it. What does: it is the held key, the one given on
+# this command line, the project's own in place of a key it rotated away from,
+# or the end of a chain of signed rotations.
+vouched_release_key() {
+    local key="$1" held verifying fp
+    held="$(held_signing_key)"
+    if [ "$key" = "$held" ] || { [ -n "$CREATE_KEY_GIVEN" ] && [ "$key" = "$CREATE_KEY" ]; }; then
+        printf '%s\n' "$key"
+        return 0
+    fi
+    verifying="$(verifying_release_key)"
+    if [ "$key" = "$verifying" ]; then
+        printf '%s\n' "$key"
+        return 0
+    fi
+    fp="$(signing_key_fingerprint "$key")" && [ -n "$fp" ] || return 1
+    if [ "$fp" = "$(signing_key_fingerprint "$verifying" || true)" ]; then
+        printf '%s\n' "$verifying"
+        return 0
+    fi
+    rotation_leads_to "$verifying" "$fp"
+}
+
+# Follow the rotation records in the VM's checkout from key $1 to the key with
+# fingerprint $2, and print that key. The records come from the VM and count
+# only by their signatures, by the outgoing key and the incoming one. The
+# rules are walk_release_key's in host/istota-stack, which is authoritative
+# and reads them out of a git tree; TestARotationIsCheckedOnTheMac runs this
+# copy on records the same helper writes. A subshell, so its scratch
+# directory goes with it.
+ROTATION_NAMESPACE=istota-key-rotation
+rotation_leads_to() (
+    current="$1" target="$2" num=0
+    bare_key='^(ssh-[a-z0-9-]+|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) [A-Za-z0-9+/]+=*( [^"\\[:cntrl:]]*)?$'
+    scratch="$(mktemp -d "${TMPDIR:-/tmp}/istota-rotation.XXXXXX")" || exit 1
+    trap 'rm -rf "$scratch"' EXIT
+    fetch() {
+        vm head -c 16385 "${VM_SRC}/host/release-keys/$1" </dev/null > "${scratch}/$1" 2>/dev/null || return 1
+        size="$(wc -c < "${scratch}/$1" | tr -d ' ')"
+        [ "$size" -gt 0 ] && [ "$size" -le 16384 ]
+    }
+    signed_by() {
+        printf '%s namespaces="%s" %s\n' "$1" "$ROTATION_NAMESPACE" "$2" > "${scratch}/signers"
+        ssh-keygen -Y verify -f "${scratch}/signers" -I "$1" -n "$ROTATION_NAMESPACE" -s "$3" \
+            < "$record" >/dev/null 2>&1
+    }
+    while [ "$num" -lt 100 ]; do
+        num=$((num + 1))
+        name="$(printf '%04d.rotation' "$num")"
+        record="${scratch}/${name}"
+        fetch "$name" || exit 1
+        from="$(sed -n '3s/^from //p' "$record")"
+        to="$(sed -n '4s/^to //p' "$record")"
+        printf 'istota-release-key-rotation 1\nsequence %s\nfrom %s\nto %s\n' "$num" "$from" "$to" > "${scratch}/expected"
+        cmp -s "$record" "${scratch}/expected" || exit 1
+        [ "$from" = "$(signing_key_fingerprint "$current")" ] || continue
+        [[ "$to" =~ $bare_key ]] || exit 1
+        fetch "${name}.from.sig" && fetch "${name}.to.sig" || exit 1
+        signed_by rotation-from "$current" "${scratch}/${name}.from.sig" || exit 1
+        signed_by rotation-to "$to" "${scratch}/${name}.to.sig" || exit 1
+        current="$to"
+        if [ "$(signing_key_fingerprint "$current")" = "$target" ]; then
+            printf '%s\n' "$current"
+            exit 0
+        fi
+    done
+    exit 1
+)
+
+# `trust-signer` is the VM's verb. A key given to it on this Mac is one its
+# user named, so it is recorded here once the VM has taken it.
+forward_trust_signer() {
+    local arg rc=0 probe
+    vm_stack "$@" || rc=$?
+    [ "$rc" -eq 0 ] || exit "$rc"
+    shift
+    for arg in "$@"; do
+        [ "$arg" = --force ] || CREATE_KEY="$arg"
+    done
+    CREATE_KEY_GIVEN=1
+    if probe="$(vm sh -c "$VM_PROBE" </dev/null)"; then
+        record_signing_key "$probe" || true
+    else
+        log "WARNING: could not read the VM's key back; the next \`istota-stack update\` or \`create\` reads it."
+    fi
+    exit 0
 }
 
 # Said once per run, when the project's key takes the place of superseded key $1.
@@ -996,6 +1245,7 @@ reconcile_port() {
 
 enrolment() {
     local admin="$1" port="$2" url listing line email="" link=""
+    local own_page="^http://localhost:${2}/istota/[A-Za-z0-9._~%/?=&+-]*\$"
     url="http://localhost:${port}/istota"
     if [ -z "$admin" ]; then
         log "open ${url}"
@@ -1020,6 +1270,10 @@ enrolment() {
             fi
             link="$(vm_stack exec istota auth add "$admin" --email "$email" --print-link </dev/null | grep -E '^https?://' | tail -n 1 || true)" ;;
     esac
+    if [ -n "$link" ] && ! [[ "$link" =~ $own_page ]]; then
+        log "the enrolment link the VM gave is not at http://localhost:${port}/, so it is not shown here; \`istota auth invite ${admin} --print-link\` prints one."
+        return 0
+    fi
     if [ -z "$link" ]; then
         log "no enrolment link came back; \`istota auth invite ${admin} --print-link\` makes one."
         return 0
@@ -1243,25 +1497,25 @@ cmd_create() {
     [ "$source" != appliance ] || host_env+=(ISTOTA_DESKTOP_APP=1)
     # Only a new VM takes the key from the template; an existing one may have
     # none. A recorded key stays, so a VM trusting a fork's key keeps it, and
-    # is the one recorded here. host-env has no retired-key check, so a key the
+    # is the one recorded here when this Mac can vouch for it. host-env has no retired-key check, so a key the
     # project rotated away from never goes in through it.
     if [ "$source" = release ] || [ "$source" = appliance ]; then
         local recorded_key
         recorded_key="$(vm_stack host-env RELEASE_SIGNING_KEY </dev/null)" || fail 1 "could not read the VM's host.env."
         if [ -n "$recorded_key" ]; then
+            record_signing_key "key=${recorded_key}" || true
             if [ -n "$made" ] && [ -n "$CREATE_KEY_GIVEN" ] && [ "$key" != "$recorded_key" ] \
                     && ! superseded_signing_key "$key"; then
                 log "${INSTANCE} trusts the release key its host.env names, $(signing_key_fingerprint "$recorded_key" || true); --signing-key reaches only a new VM."
             fi
-            key="$recorded_key"
         else
             if [ -n "$made" ] && superseded_signing_key "$key"; then
                 note_superseded_key "$key"
                 key="$DEFAULT_SIGNING_KEY"
             fi
             host_env+=("RELEASE_SIGNING_KEY=${key}")
+            state_set "SIGNING_KEY=${key}"
         fi
-        state_set "SIGNING_KEY=${key}"
     fi
     run_step "write host.env" "istota-stack host-env ..." vm_stack host-env "${host_env[@]}"
 
@@ -1289,15 +1543,17 @@ cmd_create() {
     if [ "$source" = appliance ]; then
         update+=(--bundle "${RELEASE_MOUNT}/${tag}/istota-${tag}.bundle" --images "${RELEASE_MOUNT}/${tag}")
     fi
+    [ "$source" != checkout ] || UNSIGNED_GIVEN=1
     if [ -z "$deployed" ] || { [ -n "$CREATE_TAG_GIVEN" ] && [ "$deployed" != "$tag" ]; }; then
         run_step "build ${target}" "istota-stack ${update[*]}" vm_stack "${update[@]}" </dev/null
         probe="$(vm sh -c "$VM_PROBE" </dev/null)" || fail 1 "could not read the VM's state."
+        [ "$source" != appliance ] || state_set "DEPLOYED_TAG=${target}" "DEPLOYED_UNSIGNED="
     fi
     record_deployed "$probe"
 
     if [ -z "$setup" ]; then
         run_step "provision the VM" "${VM_SRC}/host/provision.sh" vm "${VM_SRC}/host/provision.sh" </dev/null
-        refresh_scripts
+        refresh_scripts "$(probe_value "$probe" tag)" "$(probe_value "$probe" unsigned)"
         log "the VM is built and the stack is not set up (--no-setup); files are in ${folder}."
         return 0
     fi
@@ -1329,7 +1585,7 @@ cmd_create() {
             vm systemctl enable --now istota-stack </dev/null
     fi
 
-    refresh_scripts
+    refresh_scripts "$(probe_value "$probe" tag)" "$(probe_value "$probe" unsigned)"
     escrow_key
     probe="$(vm sh -c "$VM_PROBE" </dev/null)" || fail 1 "could not read the VM's state."
     reconcile_port "$probe" "$port"
@@ -1843,18 +2099,20 @@ cmd_open() {
     case "${1:-}" in
         "") open "http://localhost:$(port_or_default)/istota" ;;
         --files)
+            # -R selects the folder in Finder and starts nothing.
             folder="$(workspace_or_default)"
             users="${folder}/Users"
+            [ ! -L "$users" ] || fail "$EX_CONFIG" "${users} is a link, which Istota never makes; it was not opened."
             if [ -d "$users" ]; then
                 only="$(find "$users" -mindepth 1 -maxdepth 1 -type d ! -name '.*')"
                 if [ -n "$only" ] && [ "$(printf '%s\n' "$only" | wc -l | tr -d ' ')" = 1 ]; then
-                    open "$only"
+                    open -R "$only"
                     return
                 fi
-                open "$users"
+                open -R "$users"
                 return
             fi
-            open "$folder" ;;
+            open -R "$folder" ;;
         *) usage_error ;;
     esac
 }
@@ -1892,7 +2150,10 @@ cmd_host_port() {
 }
 
 cmd_update() {
-    local rc=0 probe appliance="" recorded update
+    local rc=0 probe appliance="" recorded update arg tag="" unsigned=""
+    for arg in "$@"; do
+        [ "$arg" != --unsigned ] || UNSIGNED_GIVEN=1
+    done
     if [ "${1:-}" = --appliance ]; then
         [ "$#" -eq 2 ] || usage_error "update --appliance takes one release directory and nothing else"
         recorded="$(state_get APPLIANCE)"
@@ -1915,16 +2176,24 @@ cmd_update() {
     [ "$rc" -ne "$EX_DATAERR" ] || sync_deployed || true
     [ "$rc" -eq 0 ] || exit "$rc"
     # A later create or restore makes the VM from the release now installed.
-    [ -z "$appliance" ] || state_set "APPLIANCE=${appliance}"
+    # Its tag is the one given here, which the VM's update --bundle verified
+    # and installed or failed.
+    [ -z "$appliance" ] \
+        || state_set "APPLIANCE=${appliance}" "DEPLOYED_TAG=${RELEASE_TAG}" "DEPLOYED_UNSIGNED="
     if probe="$(vm sh -c "$VM_PROBE" </dev/null)"; then
-        record_deployed "$probe"
+        if [ -n "$appliance" ]; then
+            record_signing_key "$probe" || true
+        else
+            record_deployed "$probe"
+        fi
+        tag="$(probe_value "$probe" tag)"
+        unsigned="$(probe_value "$probe" unsigned)"
     elif [ -n "$appliance" ]; then
-        # The VM's update --bundle installed this signed tag or failed.
-        state_set "DEPLOYED_TAG=${RELEASE_TAG}" "DEPLOYED_UNSIGNED="
+        tag="$RELEASE_TAG"
     else
         log "WARNING: could not read the deployed tag back from the VM; until a create or update records it, a new VM made from this Mac installs the tag recorded before this update"
     fi
-    refresh_scripts
+    refresh_scripts "$tag" "$unsigned"
 }
 
 cmd_destroy() {
@@ -1937,7 +2206,7 @@ cmd_destroy() {
         esac
         shift
     done
-    local status folder problem
+    local status folder problem deployed forget
     status="$(instance_status)"
     if [ -n "$purge" ]; then
         purge_instance "$status" "$force"
@@ -1949,7 +2218,17 @@ cmd_destroy() {
         problem="$(keychain_key_problem "$status" "$folder")"
         [ -z "$problem" ] || fail "$EX_CONFIG" "${problem}; --force deletes the VM regardless."
     fi
+    deployed="$(state_get DEPLOYED_TAG)"
     delete_instance
+    # What the deleted VM ran and trusted does not choose the next one's.
+    if [ -n "$(state_source)" ]; then
+        forget=(DEPLOYED_TAG DEPLOYED_UNSIGNED UNSIGNED_OK SIGNING_KEY)
+        # The release the VM was first made from, which updates left behind: a
+        # new VM takes the newest one, so its schema is not behind the backups.
+        [ -n "$(state_get REPO)" ] || forget+=(TAG)
+        state_unset "${forget[@]}"
+    fi
+    [ -z "$deployed" ] || log "it ran ${deployed}. A new VM takes the newest release and the project's key, unless you give --tag and --signing-key."
     log "deleted ${INSTANCE}. Left in place: the workspace ${folder} and the master key in the login Keychain (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT})."
 }
 
@@ -2178,13 +2457,57 @@ require_backups() {
     done
 }
 
+# The last date a backup can carry: tomorrow in UTC, as db_backup.latest_copy_date.
+latest_copy_date() {
+    date -u -v+1d +%F 2>/dev/null || date -u -d tomorrow +%F
+}
+
+# Refuses, before the old VM goes, the backup the VM's restore would refuse for
+# its date or its form (workspace_restore, db_backup.copy_rejection): one dated
+# in the future, or a plain copy where any backup is encrypted.
+refuse_doubtful_backups() {
+    local folder="$1" date="$2" latest root name suffix day dir other sealed="" config_day="" path
+    local pattern="[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
+    local configs="${folder}/Backups/config" snapshots="${folder}/Backups/db/snapshots"
+    latest="$(latest_copy_date)"
+    for other in "$configs"/$pattern/*.age "$snapshots"/$pattern/*.age \
+            "$configs"/$pattern/*/*.age "$snapshots"/$pattern/*/*.age; do
+        if [ -f "$other" ]; then sealed="$other"; break; fi
+    done
+    for name in config.toml admins framework/istota.db; do
+        root="$configs"; suffix=.age
+        if [ "$name" = framework/istota.db ]; then root="$snapshots"; suffix=.gz.age; fi
+        day="$date"
+        # The admins come from the config copy's day, whichever days have some.
+        if [ "$name" = admins ]; then day="$config_day"; fi
+        if [ -z "$day" ]; then
+            for dir in "$root"/$pattern; do
+                for path in "${dir}/${name}" "${dir}/${name}.gz" "${dir}/${name}${suffix}"; do
+                    if [ -f "$path" ]; then day="${dir##*/}"; fi
+                done
+            done
+        fi
+        [ "$name" != config.toml ] || config_day="$day"
+        path="${root}/${day}/${name}"
+        if [[ "$day" > "$latest" ]]; then
+            fail "$EX_CONFIG" "${path%/"$name"} is dated in the future. Check who wrote it, then name the day to restore with --date, or restore it anyway with --force. Nothing was changed."
+        fi
+        if [ -f "${path}${suffix}" ] || { [ ! -f "$path" ] && [ ! -f "${path}.gz" ]; }; then continue; fi
+        if [ -n "$sealed" ]; then
+            fail "$EX_CONFIG" "${path} is not encrypted, and other backups are (${sealed#"${folder}/"}). Check who wrote it, then name the day to restore with --date, or restore it anyway with --force. Nothing was changed."
+        fi
+    done
+}
+
 # The port the backed-up stack's nginx published on, from the .env copy the
 # VM's restore installs: the set in effect on the restored config's day, the
-# newest at or before it, else the newest (workspace_restore.stack_files). The
+# newest at or before it, else the newest (workspace_restore.stack_files), one
+# dated in the future only when forced ($3). The
 # config's day is --date, else the newest with a config copy. Prints nothing
 # without a copy, or for a publish that is not a port create would take.
 backup_publish_port() {
-    local root="$1/Backups/config" date="$2" dir day config_day="$2" chosen="" newest="" publish port
+    local root="$1/Backups/config" date="$2" force="$3" dir day config_day="$2" chosen="" newest="" publish port latest
+    latest="$(latest_copy_date)"
     if [ -z "$date" ]; then
         for dir in "$root"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]; do
             [ -d "$dir" ] || continue
@@ -2199,6 +2522,7 @@ backup_publish_port() {
         if [ -e "${dir}/stack.env" ] || [ -L "${dir}/stack.env" ] \
                 || [ -e "${dir}/host.env" ] || [ -L "${dir}/host.env" ]; then
             day="${dir##*/}"
+            if [ -z "$force" ] && [[ "$day" > "$latest" ]]; then continue; fi
             newest="$dir"
             if [ -n "$config_day" ] && ! [[ "$day" > "$config_day" ]]; then chosen="$dir"; fi
         fi
@@ -2242,7 +2566,7 @@ cmd_restore() {
     [ -n "$folder" ] || folder="$(workspace_or_default)"
     # The restored .env publishes nginx where the old VM did, and nothing on
     # this path moves it (#1223): the new VM forwards that port.
-    backup_port="$(backup_publish_port "$folder" "$date")"
+    backup_port="$(backup_publish_port "$folder" "$date" "$force")"
     if [ -n "$backup_port" ]; then
         if [ -z "$port" ]; then
             create_args+=(--port "$backup_port")
@@ -2259,6 +2583,7 @@ cmd_restore() {
     [ -f "${folder}/${MARKER}" ] \
         || fail "$EX_CONFIG" "${folder} has no ${MARKER}: it is not a workspace a stack backed up into. Nothing was changed."
     require_backups "$folder" "$date"
+    [ -n "$force" ] || refuse_doubtful_backups "$folder" "$date"
     keychain_has_item \
         || fail "$EX_CONFIG" "the login Keychain holds no copy of the master key (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT}): the snapshots in ${folder} cannot be decrypted without it. Nothing was changed."
     local key
@@ -2269,6 +2594,15 @@ cmd_restore() {
     # The release is chosen again from what the VM runs, before it is deleted.
     if sync_deployed; then
         create_settings ${create_args[@]+"${create_args[@]}"} --workspace "$folder" --no-setup
+    fi
+    # The new VM would take these from the record here, which is not what the
+    # VM about to be deleted runs, and might not be able to install it. A
+    # release directory is checked with this Mac's key whatever the VM says.
+    if [ -n "$VM_KEY_UNVOUCHED" ] && [ -z "$CREATE_KEY_GIVEN" ] && [ "$CREATE_SOURCE" != appliance ]; then
+        fail "$EX_CONFIG" "the running ${INSTANCE} trusts the release key ${VM_KEY_UNVOUCHED}, which this Mac cannot vouch for. Name the key the new VM should trust with --signing-key, or run \`istota-stack destroy\` first for the project's. Nothing was changed."
+    fi
+    if [ -n "$VM_TAG_UNVOUCHED" ] && [ -z "$CREATE_SOURCE_GIVEN" ]; then
+        fail "$EX_CONFIG" "the running ${INSTANCE} runs ${VM_TAG_UNVOUCHED}, installed without a signature, which this Mac never asked for. Name the release the new VM should install with --tag. Nothing was changed."
     fi
     # The new VM trusts what the old one did; with none to read, not a key
     # the project rotated away from. create's own settle comes to the same.
@@ -2300,6 +2634,8 @@ cmd_restore() {
     fi
     if [ -n "$status" ]; then
         log "a restore makes a new VM; ${INSTANCE} goes first, with anything it holds that is newer than the backup"
+        [ -z "$VM_TAG_ELSEWHERE" ] || [ "$CREATE_SOURCE" != appliance ] \
+            || log "WARNING: ${INSTANCE} reports ${VM_TAG_ELSEWHERE}, and the new VM gets ${CREATE_TAG}, which refuses a backup that a newer release wrote."
         delete_instance
     fi
     cmd_create ${create_args[@]+"${create_args[@]}"} --workspace "$folder" --no-setup
@@ -2317,7 +2653,6 @@ cmd_restore() {
     fi
     # printf is a builtin, so the key is on no command line.
     printf '%s\n' "$key" | run_step "restore the backups" "istota-stack ${restore[*]}" vm_stack "${restore[@]}"
-    # The backup's host.env may predate the key, or name an older VM's port.
     write_forward_port
     become_the_apps
     if [ -n "$no_start" ]; then
