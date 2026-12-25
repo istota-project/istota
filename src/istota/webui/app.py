@@ -20567,6 +20567,10 @@ async def settings_set_secret(
 
     value = (payload.get("value") or "").strip() if isinstance(payload, dict) else ""
 
+    if value:
+        problem = await asyncio.to_thread(_service_address_problem, service, key, value)
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)
 
     try:
         secrets_store.set_secret(_config.db_path, user["username"], service, key, value)
@@ -20584,6 +20588,22 @@ async def settings_set_secret(
         service, key, user["username"],
     )
     return {"ok": True, "service": service, "key": key, "configured": bool(value)}
+
+
+def _service_address_problem(service: str, key: str, value: str) -> str | None:
+    """Why the address of an ntfy or Karakeep server would be refused on use.
+
+    Asked at the save, where the user sees the answer; the request asks again.
+    """
+    from istota.sandbox import service_http
+
+    for consumer, address in service_http.ADDRESSES.items():
+        if address == (service, key):
+            return service_http.address_problem(
+                value, consumer=consumer,
+                private_hosts=getattr(_config, consumer).private_hosts,
+            )
+    return None
 
 
 def _signal_ingest_reload_if_needed(service: str, key: str) -> None:

@@ -85,6 +85,14 @@ EXEMPT: dict[str, str] = {
         "No section to write, the heartbeat reason. Its one field is set from an "
         "egress grant in [private_hosts], which the example documents."
     ),
+    "ntfy": (
+        "No section to write, the heartbeat reason. Its one field is set from an "
+        "ntfy grant in [private_hosts], which the example documents."
+    ),
+    "bookmarks": (
+        "No section to write, the heartbeat reason. Its one field is set from a "
+        "bookmarks grant in [private_hosts], which the example documents."
+    ),
 }
 
 
