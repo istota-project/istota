@@ -193,7 +193,7 @@ istota-stack vpn resume
 istota-stack browser-grant-addresses
 ```
 
-`down` interrupts running tasks. The stack starts again at the next boot unless `systemctl disable istota-stack` says otherwise. `up` refuses when there is no `config.toml`. When `istota-devbox-egress.service` is not active and cannot be started, `up` leaves out the browser, and nginx in `proxied` mode, with a warning, and starts the rest. `exec` runs as the daemon's user (uid 10001), and the stack must be up. **`compose` can delete containers and volumes**, as `docker compose` can.
+`down` interrupts running tasks. The stack starts again at the next boot unless `systemctl disable istota-stack` says otherwise. `up` refuses when there is no `config.toml`. When `istota-devbox-egress.service` is not active and cannot be started, `up` leaves out the browser, and nginx in `proxied` mode, with a warning, and starts the rest. It starts them too when the unit failed only on `HOST_PRIVATE_BLOCK` or `HOST_PRIVATE_ALLOW`, and warns. `exec` runs as the daemon's user (uid 10001), and the stack must be up. **`compose` can delete containers and volumes**, as `docker compose` can.
 
 ### What hold blocks
 

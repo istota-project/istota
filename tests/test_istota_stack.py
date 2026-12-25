@@ -3599,6 +3599,24 @@ class TestTheEgressRules:
         assert "systemctl status istota-devbox-egress" in result.stdout
         assert self._told(ruled) == "rules=0"
 
+    def test_a_unit_that_failed_on_the_local_network_settings_withholds_nothing(self, ruled):
+        """The rules the two rely on are in, and nginx is an admin's way in."""
+        (ruled.stack / "host.env").write_text("INGRESS=proxied\n")
+        mark = ruled.root / "gated-rules-in"
+        mark.touch()
+        ruled.env["ISTOTA_EGRESS_GATED_MARK"] = str(mark)
+        result = ruled.run("up", STUB_EGRESS_BROKEN="1")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._up(ruled).endswith("up -d --remove-orphans")
+        assert "HOST_PRIVATE_ALLOW" in result.stdout and "not started" not in result.stdout
+        assert "systemctl start istota-devbox-egress.service" in ruled.docker_calls()
+        assert self._told(ruled) == "rules=private"
+
+    def test_the_mark_has_one_name_in_both_scripts(self):
+        line = 'EGRESS_GATED_MARK="${ISTOTA_EGRESS_GATED_MARK:-/run/istota-egress-gated-rules-in}"\n'
+        assert line in SCRIPT.read_text()
+        assert line in (REPO / "host" / "istota-devbox-egress.sh").read_text()
+
     def test_a_withheld_container_that_runs_is_removed_before_the_up(self, ruled):
         """Docker's restart policy brings it back at boot, ahead of any unit."""
         result = ruled.run("up", STUB_EGRESS_BROKEN="1",

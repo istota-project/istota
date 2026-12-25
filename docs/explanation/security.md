@@ -69,7 +69,7 @@ Some scheduled checks can run a shell or fetch from the daemon's own network. On
 
 ### The daemon and the web service
 
-The limits above are on tasks. Istota's own services are not held to a list, because they have to reach whatever you connect, and that is often a Nextcloud or a model server in your own network. So code running in one of them, a skill plugin for example, can open a connection to any machine in the server's local network.
+The limits above are on tasks. Except for the browser and the VPN, Istota's own services are not held to a list, because they have to reach whatever you connect, and that is often a Nextcloud or a model server in your own network. So code running in one of them, a skill plugin for example, can open a connection to any machine in the server's local network.
 
 **You can close that at the server's firewall**, except for the addresses you list. It is off on every install until you [turn it on](../how-to/operate/manage-the-stack.md#close-the-local-network-to-the-containers), because an address missing from the list stops a service that works. It also leaves three things open: name lookups to any address, services on the server itself, and the internet.
 

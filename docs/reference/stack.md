@@ -242,7 +242,7 @@ The container starts in a short root phase. It delegates the container's cgroup 
 
 `[security.network] enabled` is on by default: each task gets `--unshare-net` and reaches the network only through a proxy with a `host:port` allowlist. A config written by a release that rendered it from environment variables may still say `enabled = false`.
 
-The proxy limits tasks, not the daemon. The daemon's own connections, and those of `web`, `nginx` and the other services, can go to any address in the server's local network unless [`HOST_PRIVATE_BLOCK`](environment-variables.md#hostenv-and-env) in `host.env` is on.
+The proxy limits tasks, not the daemon. The daemon's own connections, and those of every other service but the browser and the VPN, can go to any address in the server's local network unless [`HOST_PRIVATE_BLOCK`](environment-variables.md#hostenv-and-env) in `host.env` is on.
 
 [About where Istota runs](../explanation/deployment.md#why-the-machine-is-dedicated) says why these settings call for a dedicated machine.
 

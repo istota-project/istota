@@ -73,7 +73,7 @@ The daemon and the web UI can open connections to other machines in the server's
    sudo systemctl restart istota-devbox-egress
    ```
 
-3. If the last command fails, an entry is not valid, and no address is open. `sudo journalctl -u istota-devbox-egress -n 20` names it. Correct it and restart the unit again.
+3. If the last command fails, `sudo journalctl -u istota-devbox-egress -n 20` says why. When it names an entry of the list, none of your addresses is open. Correct the entry and restart the unit again.
 4. Run `sudo istota doctor`, and send the bot a message that uses one of those services.
 
 Add an address before you connect another service in the local network, and change it when a machine gets a new one. To turn this off, set `HOST_PRIVATE_BLOCK=0` and restart the unit. [`host.env`](../../reference/environment-variables.md#hostenv-and-env) says what the block leaves open.

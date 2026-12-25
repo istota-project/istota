@@ -500,7 +500,7 @@ def _first_verdict(chain: list[list[str]], src: str, dst: str, proto: str, dport
     import ipaddress
 
     for rule in chain:
-        if "--ctorigdst" in rule or "--ctstate" in rule:
+        if "--ctorigdst" in rule or "--ctstate" in rule or "--ctdir" in rule:
             continue
         matched = True
         negate = False
@@ -921,6 +921,7 @@ class TestTheHostLoopbackBlock:
             if not key.startswith(("HOST_", "INGRESS", "ISTOTA_DEVBOX_SUBNET", "ISTOTA_BROWSER_"))
         }
         run_env.update(PATH=f"{bindir}:{os.environ['PATH']}",
+                       ISTOTA_EGRESS_GATED_MARK=str(tmp_path / "gated-rules-in"),
                        IPT_STATE=str(tmp_path / "chain.json"), IPT_CALLS=str(tmp_path / "calls"))
         run_env.update(env)
         result = subprocess.run(["bash", str(EGRESS_SH), *args], capture_output=True,
@@ -1118,8 +1119,10 @@ class TestTheLocalNetworkBlock:
         rig._run(tmp_path, self.ON)
         assert self._verdict(rig, tmp_path, "172.18.0.4", src="192.168.1.50", iface=("eth0", self.BRIDGE)) != "DROP"
         rules = self._rules(rig, tmp_path)
-        assert rules[0][rules[0].index("--ctstate") + 1] == "ESTABLISHED,RELATED"
+        # By direction, so a connection a container opened before the block is cut.
+        assert rules[0][rules[0].index("--ctdir") + 1] == "REPLY"
         assert rules[0][rules[0].index("-j") + 1] == "RETURN"
+        assert not any("--ctstate" in r for r in rules)
         assert all(r[:5] == ["-i", "br-+", "!", "-o", "br-+"] for r in rules)
 
     def test_an_entry_opens_nothing_to_a_devbox_the_browser_or_the_vpn(self, rig, tmp_path):
@@ -1179,6 +1182,20 @@ class TestTheLocalNetworkBlock:
         assert result.returncode != 0
         assert "HOST_PRIVATE_BLOCK" in result.stderr
         assert self._verdict(rig, tmp_path, "192.168.1.1") == "DROP"
+
+    def test_the_mark_says_that_these_settings_alone_failed(self, rig, tmp_path):
+        """istota-stack keeps the browser and a proxied nginx on it."""
+        mark = tmp_path / "gated-rules-in"
+        bad = {**self.ON, "HOST_PRIVATE_ALLOW": "nas"}
+        rig._run(tmp_path, bad, ok=False)
+        assert mark.exists()
+        rig._run(tmp_path, self.ON)
+        assert not mark.exists()
+        for other in ({"ISTOTA_BROWSER_SUBNET": "nas"}, {"ISTOTA_DEVBOX_SUBNET": "nas"},
+                      {"INGRESS": "proxied", "LISTEN_ADDR": "10.0.0.5", "UPSTREAM_PROXY": ""}):
+            mark.touch()
+            rig._run(tmp_path, {**bad, **other}, ok=False)
+            assert not mark.exists(), other
 
 
 class TestProvision:

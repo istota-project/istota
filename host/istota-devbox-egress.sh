@@ -138,7 +138,9 @@ fi
 # from the container's address, and that upstream is often the local router.
 # Only what leaves the compose bridges matches (`-i br-+ ! -o br-+`), so the
 # containers' traffic to each other and to a published port passes, and so does the
-# VM's own. The replies' RETURN is for a client or proxy on the local network.
+# VM's own. The replies' RETURN is for a client or proxy on the local network, and
+# matches the direction so that a connection a container opened before the block, or
+# to an address since taken off the list, is dropped too.
 #
 # First of the DOCKER-USER sets, so it ends up behind the others, which decide
 # before it: an entry here opens nothing to a devbox, to the browser or on the
@@ -149,6 +151,9 @@ fi
 PRIVATE_COMMENT="istota-private: containers open private addresses only as listed"
 private_failed=0
 private_block="${HOST_PRIVATE_BLOCK:-0}"
+# Written when a bad value here is all that failed the unit: the sets the browser and
+# a proxied nginx rely on are in, so istota-stack does not take those two down.
+EGRESS_GATED_MARK="${ISTOTA_EGRESS_GATED_MARK:-/run/istota-egress-gated-rules-in}"
 private_allowed=()
 
 if [ "$private_block" != "0" ]; then
@@ -179,6 +184,7 @@ fi
 private_rule() {
     iptables -w 5 -I DOCKER-USER 1 -i br-+ ! -o br-+ "$@" -m comment --comment "$PRIVATE_COMMENT"
 }
+rm -f "$EGRESS_GATED_MARK"
 remove_rules_commented "$PRIVATE_COMMENT"
 if [ "$private_block" != "0" ]; then
     for dest in $PRIVATE_RANGES; do
@@ -194,7 +200,7 @@ if [ "$private_block" != "0" ]; then
     done
     private_rule -p udp --dport 53 -j RETURN
     private_rule -p tcp --dport 53 -j RETURN
-    private_rule -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+    private_rule -m conntrack --ctdir REPLY -j RETURN
 fi
 
 ensure_drop() {
@@ -384,5 +390,8 @@ if [ "${INGRESS:-}" = "proxied" ]; then
     done
 fi
 
-[ "$loopback_failed" = 0 ] && [ "$browser_failed" = 0 ] && [ "$devbox_failed" = 0 ] \
-    && [ "$private_failed" = 0 ] || exit 1
+[ "$loopback_failed" = 0 ] && [ "$browser_failed" = 0 ] && [ "$devbox_failed" = 0 ] || exit 1
+if [ "$private_failed" != 0 ]; then
+    : > "$EGRESS_GATED_MARK"
+    exit 1
+fi
