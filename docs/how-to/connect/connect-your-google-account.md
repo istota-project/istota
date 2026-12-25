@@ -19,7 +19,7 @@ This guide shows you how to let the bot use your Google Drive, Gmail, Calendar, 
 
 **With read and write, Istota does not hold a change back until you confirm it.** The bot is told to ask before it deletes or shares something, but it can make mistakes, and it reads text from other people. Start with read-only, and give more only where you need it.
 
-Gmail is different in one way: mail to people you have not trusted [waits for your approval](../chat/approve-or-discard-held-mail.md), unless your rule for sending mail says otherwise. With Gmail at read and write, the bot can also label mail and move it to the trash. It cannot delete mail for good.
+Gmail is different in one way: mail to people you have not trusted [waits for your approval](../chat/approve-or-discard-held-mail.md), unless your rule for sending mail says otherwise. With Gmail at read and write, the bot can also label mail and move it to the trash. It cannot delete mail for good. It never reads [the sign-in codes and links that Istota mails you](../../reference/messaging/email.md#mail-the-bot-does-not-read).
 
 ## Connect
 

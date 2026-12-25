@@ -5224,7 +5224,8 @@ async function saveRoomFile(
   }
   if (resp.status === 413) {
     const body = await resp.json().catch(() => ({}));
-    throw new Error(`Too long — the limit is ${Math.floor((body.max_bytes ?? 0) / 1024)} KB.`);
+    if (typeof body.max_bytes !== 'number') throw new Error('Too long to save.');
+    throw new Error(`Too long — the limit is ${Math.floor(body.max_bytes / 1024)} KB.`);
   }
   if (!resp.ok) throw new Error(`API error: ${resp.status}`);
   return resp.json();

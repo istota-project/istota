@@ -62,8 +62,9 @@ istota-skill google_workspace calendar +agenda
 istota-skill google_workspace calendar +insert --calendarId primary --summary "Meeting" --start "2025-01-15T10:00:00" --end "2025-01-15T11:00:00"
 istota-skill google_workspace calendar events list --calendarId primary --timeMin "2025-01-15T00:00:00Z" --timeMax "2025-01-16T00:00:00Z"
 
-# Gmail (reading; sending is the email skill's, below)
-istota-skill google_workspace gmail users.messages list --userId me --query "is:unread"
+# Gmail (labels and drafts; reading and sending are the email skill's, below)
+istota-skill google_workspace gmail users labels list --params '{"userId": "me"}'
+istota-skill google_workspace gmail users messages modify --params '{"userId": "me", "id": "MESSAGE_ID"}' --json '{"addLabelIds": ["STARRED"]}'
 
 # Chat
 istota-skill google_workspace chat spaces list
@@ -78,7 +79,7 @@ Any argument naming a file **on this machine** (`drive +upload /path/to/file.pdf
 
 Model Armor is not available through this skill: the `modelarmor` service and the `--sanitize` flag are refused before the command runs, with `"reason": "gws_argument_refused"`.
 
-### Sending Gmail goes through the email skill
+### Reading and sending Gmail go through the email skill
 
 This skill does not send mail. `gmail +send`, `+reply`, `+reply-all`, `+forward`, `users messages send` and `users drafts send` are refused before the command runs, with `"reason": "gws_argument_refused"`, and the message names the email verb to use. Send, reply and forward with the email skill's Gmail account instead, so the mail goes through the same approval check as any other mail:
 
@@ -88,9 +89,19 @@ istota-skill email reply MESSAGE_ID --account gmail --body "Thanks"
 istota-skill email forward MESSAGE_ID --account gmail --to user@example.com
 ```
 
-Reading, labels and `drafts create` stay here. A draft you create waits in the user's Gmail until they send it themselves.
+It does not read mail either. `+triage`, `+read`, `+watch`, `users messages list` and `get`, `users messages attachments get`, `users threads list` and `get`, `users drafts get` and `workflow +email-to-task` are refused with the same reason. The email skill does all of it:
 
-Gmail push notifications are not available either: `gmail users watch` and `users stop` are refused with the same reason. Read what changed with `gmail users history list` instead.
+```bash
+istota-skill email list --account gmail --unread                       # the inbox, or --folder LABEL
+istota-skill email search "from:anna@example.com newer_than:7d" --account gmail  # Gmail query, all mail
+istota-skill email read MESSAGE_ID --account gmail                     # adds thread_id and labels
+istota-skill email thread MESSAGE_ID --account gmail
+istota-skill email attachments MESSAGE_ID --account gmail --dest {workspace}/attachments
+```
+
+Labels, `messages modify`, moving to the trash and drafts (`create`, `update`, `delete`, `list`) stay here, with the message ids the email skill prints. A draft's own `message.id` from `users drafts list` can be read with `email read`. A draft you create waits in the user's Gmail until they send it themselves.
+
+Gmail push notifications are not available either: `gmail users watch` and `users stop` are refused with the same reason. List what changed with `gmail users history list` instead.
 
 Google's own identifiers are untouched: `--fileId`, `--parents FOLDER_ID`, spreadsheet ids and a `--query` containing a slash are not host paths and are passed through as written.
 
@@ -102,7 +113,6 @@ Relative input paths resolve against the user's workspace, so `+upload notes.pdf
 
 | Service | Command | Description |
 |---|---|---|
-| Gmail | `+triage` | Triage inbox |
 | Sheets | `+read` | Read a range |
 | Sheets | `+append` | Append rows |
 | Calendar | `+agenda` | Show upcoming events |
