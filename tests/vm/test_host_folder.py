@@ -65,9 +65,7 @@ import contextlib
 import json
 import os
 import shlex
-import socket
 import subprocess
-import threading
 import time
 import uuid
 from pathlib import Path
@@ -82,22 +80,13 @@ pytestmark = pytest.mark.vm
 
 
 @pytest.fixture(scope="module")
-def folder() -> Path:
-    path = lima.host_folder()
-    (path / lima.HOST_FOLDER_MARKER).write_text("")
-    return path
+def folder(mac_folder) -> Path:
+    return mac_folder
 
 
 @pytest.fixture(scope="module")
-def stack(vm, release, model, folder):
-    lima.share_host_folder(vm, release, folder)
-    try:
-        lima.ensure_mode(vm, release, lima.host_folder_mode(
-            model.vm_url, gateway=lima.mac_address(vm), allow_ports=[model.port]))
-        yield vm
-    finally:
-        (folder / lima.HOST_FOLDER_MARKER).write_text("")
-        lima.unshare_host_folder(vm, release)
+def stack(host_folder_stack):
+    return host_folder_stack
 
 
 @pytest.fixture(scope="module")
@@ -219,33 +208,6 @@ def _connect(vm: lima.Vm, targets: list[str], *, cid: str = "", user: str = "") 
         argv = f"docker exec {f'-u {user} ' if user else ''}{cid} {argv}"
     line = next(row for row in vm.out(argv).splitlines() if row.startswith("CONNECT="))
     return json.loads(line[len("CONNECT="):])
-
-
-@pytest.fixture(scope="module")
-def mac_listener():
-    """A listener on the Mac's loopback whose port no allow list names."""
-    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    server.bind(("127.0.0.1", 0))
-    server.listen(16)
-    server.settimeout(0.5)
-    stop = threading.Event()
-
-    def accept() -> None:
-        while not stop.is_set():
-            try:
-                conn, _ = server.accept()
-            except OSError:
-                continue
-            conn.close()
-
-    thread = threading.Thread(target=accept, daemon=True)
-    thread.start()
-    try:
-        yield server.getsockname()[1]
-    finally:
-        stop.set()
-        thread.join(timeout=2)
-        server.close()
 
 
 @pytest.fixture(scope="module")

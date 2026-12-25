@@ -1268,6 +1268,18 @@ done
 """)
 
 
+def remove_tunnel_rules(vm: Vm) -> None:
+    """The tunnel's DOCKER-USER and INPUT rules gone: `no-tunnel-firewall`
+    (`tests/vm/test_public_address.py`)."""
+    vm.run("""
+for chain in DOCKER-USER INPUT; do
+    iptables -w 5 -S "$chain" | { grep -F 'istota-tunnel:' || true; } | sed 's/^-A /-D /' | while read -r rule; do
+        eval "iptables -w 5 ${rule}"
+    done
+done
+""")
+
+
 #: `wireguard_peer`'s two ends of the link, on a documentation range no egress rule drops.
 WG_HOST, WG_PEER, WG_PORT = "203.0.113.1", "203.0.113.2", 51820
 

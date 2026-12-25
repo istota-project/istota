@@ -32,6 +32,9 @@ Variables:
 from __future__ import annotations
 
 import os
+import socket
+import threading
+from pathlib import Path
 
 import pytest
 
@@ -131,3 +134,51 @@ def nextcloud_stack(vm, release, model) -> dict:
     lima.ensure_mode(vm, release, lima.nextcloud_mode(
         model.vm_url, fixture["url"], fixture["BOT_PASSWORD"], fixture["rclone_conf"]))
     return fixture
+
+
+@pytest.fixture(scope="module")
+def mac_folder() -> Path:
+    """The workspace on the Mac, with the marker the stack asks it for."""
+    path = lima.host_folder()
+    (path / lima.HOST_FOLDER_MARKER).write_text("")
+    return path
+
+
+@pytest.fixture(scope="module")
+def host_folder_stack(vm, release, model, mac_folder):
+    """The local VM's shape (`lima.host_folder_mode`), taken apart again at the module's end."""
+    lima.share_host_folder(vm, release, mac_folder)
+    try:
+        lima.ensure_mode(vm, release, lima.host_folder_mode(
+            model.vm_url, gateway=lima.mac_address(vm), allow_ports=[model.port]))
+        yield vm
+    finally:
+        (mac_folder / lima.HOST_FOLDER_MARKER).write_text("")
+        lima.unshare_host_folder(vm, release)
+
+
+@pytest.fixture(scope="module")
+def mac_listener():
+    """A listener on the Mac's loopback whose port no allow list names."""
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.bind(("127.0.0.1", 0))
+    server.listen(16)
+    server.settimeout(0.5)
+    stop = threading.Event()
+
+    def accept() -> None:
+        while not stop.is_set():
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                continue
+            conn.close()
+
+    thread = threading.Thread(target=accept, daemon=True)
+    thread.start()
+    try:
+        yield server.getsockname()[1]
+    finally:
+        stop.set()
+        thread.join(timeout=2)
+        server.close()
