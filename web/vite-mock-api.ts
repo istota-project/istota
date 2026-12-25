@@ -11535,8 +11535,7 @@ const handlers: MockHandler[] = [
   ({ url }) => (url === '/istota/api/me' ? user : undefined),
   // The mock has no session to end: both answer, and the sign-in page opens.
   ({ url, method }) =>
-    method === 'POST' &&
-    ['/istota/logout', '/istota/api/account/sign-out-everywhere'].includes(url)
+    method === 'POST' && ['/istota/logout', '/istota/api/account/sign-out-everywhere'].includes(url)
       ? { signed_out: true }
       : undefined,
   ({ url }) =>
