@@ -9,6 +9,7 @@
     setAdminUserIdentity,
     type AdminUserDetail,
     type AdminUserProfile,
+    type StepUpProof,
   } from '$lib/api';
   import {
     Alert,
@@ -31,6 +32,7 @@
   import { ADMIN_MANAGED_BADGE, adminManagedHint } from '$lib/settings/managed';
   import { timezoneOptions } from '$lib/settings/timezones';
   import { signInStateLabel } from '$lib/admin/signInState';
+  import { StepUpDialog, isStepUpRefusal } from '$lib/components/settings';
   import ScopeWideningField from './ScopeWideningField.svelte';
   import { belowFloor, policyLabel } from '$lib/mail/outboundPolicy';
   import {
@@ -49,7 +51,8 @@
    * Two saves on purpose: the footer Save sends the changed fields to the
    * PATCH, and the Login section has its own button, because attaching or
    * changing a login email signs the user out and can send mail — side
-   * effects a field save must never carry.
+   * effects a field save must never carry. That button asks the admin to
+   * confirm who they are first.
    */
   interface Props {
     userId: string;
@@ -90,6 +93,7 @@
   let loginBusy = $state(false);
   let loginError = $state('');
   let loginNote = $state('');
+  let confirmingLogin = $state(false);
 
   function formFrom(d: AdminUserDetail): Form {
     return { ...d.profile, whatsapp_number: d.whatsapp.number };
@@ -308,16 +312,20 @@
     }
   }
 
-  async function saveLogin() {
+  async function saveLogin(proof: StepUpProof) {
     if (!detail || loginBusy || !loginDirty) return;
     loginBusy = true;
     loginError = loginNote = '';
     try {
-      const next = await setAdminUserIdentity(userId, {
-        email: typedLogin,
-        invite: loginInvite,
-        add_to_addresses: addToAddresses,
-      });
+      const next = await setAdminUserIdentity(
+        userId,
+        {
+          email: typedLogin,
+          invite: loginInvite,
+          add_to_addresses: addToAddresses,
+        },
+        proof,
+      );
       adopt(next, true);
       resetLogin(next);
       loginNote =
@@ -326,6 +334,8 @@
           : 'Login email saved.';
       onChanged();
     } catch (e) {
+      // The confirmation dialog shows its own refusals and stays open.
+      if (isStepUpRefusal(e)) throw e;
       loginError = failed(e, 'The login email could not be saved.');
       // A failed invitation still saved the identity (the 502 says so).
       await refresh();
@@ -459,7 +469,7 @@
               <Button
                 variant="secondary"
                 size="sm"
-                onclick={saveLogin}
+                onclick={() => (confirmingLogin = true)}
                 loading={loginBusy}
                 disabled={!loginDirty}
                 >{detail.identity ? 'Change login email' : 'Attach login email'}</Button
@@ -809,6 +819,16 @@
   confirmLabel="Reset identity"
   onConfirm={resetWhatsApp}
 />
+
+{#if confirmingLogin}
+  <StepUpDialog
+    action="admin_identity_change"
+    name={userId}
+    onConfirm={saveLogin}
+    onComplete={() => (confirmingLogin = false)}
+    onCancel={() => (confirmingLogin = false)}
+  />
+{/if}
 
 <ConfirmDialog
   bind:open={confirmDiscard}

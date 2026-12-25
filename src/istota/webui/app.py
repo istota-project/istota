@@ -834,6 +834,12 @@ def _check_csrf(request: Request, purpose: str, submitted: object) -> bool:
 
 
 def _client_ip(request: Request) -> str | None:
+    """The client as every attempt budget counts it."""
+    return _client_address(request)
+
+
+def _client_address(request: Request) -> str | None:
+    """The full client address, for what a person reads; budgets take `_client_ip`."""
     hops = _config.web.trusted_proxy_hops
     if hops <= 0:
         return None
@@ -3648,6 +3654,7 @@ async def _admin_send_auth_link(config, user_id: str, purpose: str):
 
 @api_router.post("/admin/users")
 async def admin_create_user(request: Request, _: dict = Depends(_require_admin), _csrf: None = Depends(_verify_origin)):
+    """Create a user and invite them. One who exists is refused: `admin_user_set_identity` changes theirs."""
     config = _config
     try:
         payload = await request.json()
@@ -3664,10 +3671,24 @@ async def admin_create_user(request: Request, _: dict = Depends(_require_admin),
     canonical = config.resolve_user_id(payload["user_id"])
     if canonical is not None and canonical != payload["user_id"]:
         raise HTTPException(status_code=400, detail=f"User ID differs only in case from {canonical!r}")
+
+    def refuse_taken():
+        with _db.get_db(config.db_path) as conn:
+            web_auth.reject_existing_user(conn, payload["user_id"])
+            web_auth.reject_address_conflicts(conn, payload["user_id"], email)
+
+    # `upsert_identity` repeats both under its lock; here they come before a confirmation is asked for.
+    await _admin_auth_write(refuse_taken)
+    if canonical is not None or config.is_named_admin(payload["user_id"]):
+        # No profile is needed for a name to carry access: the admins file and
+        # config.toml both give it some before anybody signs in as it.
+        refusal = await _require_step_up(request, payload, "admin_identity_change")
+        if refusal is not None:
+            return refusal
     identity = await _admin_auth_write(
         web_auth.upsert_identity, config.db_path, payload["user_id"], email,
         create_profile=True, display_name=payload.get("display_name", ""), reject_case_collision=True,
-        reject_address_holders=True,
+        reject_address_holders=True, reject_existing=True,
     )
     return await _admin_send_auth_link(config, identity.user_id, "enrol")
 
@@ -4008,14 +4029,26 @@ async def admin_user_whatsapp_reset(
     return detail
 
 
+def _refuse_admin_identity(config, admin: dict, user_id: str, email: str) -> None:
+    """The refusals a read can give, before the proof is spent; `_write_admin_identity` decides under its lock."""
+    with _db.get_db(config.db_path) as conn:
+        if user_profiles.get_profile(config.db_path, user_id, conn=conn) is None:
+            raise HTTPException(status_code=404, detail="No profile for this user.")
+        try:
+            web_auth.reject_address_conflicts(conn, user_id, email)
+        except ValueError as exc:
+            logger.info("admin_user_conflict admin=%s user=%s kind=email", admin["username"], user_id)
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
 def _write_admin_identity(
     config, admin: dict, user_id: str, email: str, add_to_addresses: bool,
-) -> tuple[dict, str, str | None, list[str]]:
+) -> tuple[dict, str, str | None, list[str], str | None]:
     """Attach or change the login email, in one transaction with the address append.
 
     Returns the GET body; ``attached``, ``changed`` or ``unchanged``; why an
-    asked-for append was skipped (``managed``), or None; and the contact
-    fields that changed.
+    asked-for append was skipped (``managed``), or None; the contact fields
+    that changed; and the login email a change replaced, or None.
     """
     from istota.notifications.resolvers import admin_profile_change
     from istota.notifications.store import hand_to_daemon
@@ -4059,7 +4092,8 @@ def _write_admin_identity(
                 conn, user_id, admin_name=_admin_display_name(admin), fields=fields,
             )])
         detail = _admin_user_detail(conn, config, user_id)
-    return _with_options(config, detail), outcome, skipped, fields
+    replaced = previous.email if outcome == "changed" else None
+    return _with_options(config, detail), outcome, skipped, fields, replaced
 
 
 @api_router.put("/admin/users/{user_id}/identity")
@@ -4067,8 +4101,12 @@ async def admin_user_set_identity(
     user_id: str, request: Request, admin: dict = Depends(_require_admin),
     _csrf: None = Depends(_verify_origin),
 ):
-    """Attach or change the login email. A change signs the user out everywhere
-    and voids their outstanding links; `upsert_identity` does both."""
+    """Attach or change the login email, with a step-up proof from the acting admin.
+
+    A change signs the user out everywhere and voids their outstanding links;
+    `upsert_identity` does both. The replaced address is mailed about it, the
+    admin's own included.
+    """
     config = _config
     try:
         payload = await request.json()
@@ -4084,7 +4122,17 @@ async def admin_user_set_identity(
     if not re.fullmatch(r"[^\s@]+@[^\s@]+", email):
         raise HTTPException(status_code=400, detail="Enter a valid email address.")
     try:
-        detail, outcome, skipped, fields = await asyncio.to_thread(
+        await asyncio.to_thread(_refuse_admin_identity, config, admin, user_id, email)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.warning("Admin identity update failed")
+        raise HTTPException(status_code=503, detail="Identity could not be updated. Try again later.")
+    refusal = await _require_step_up(request, payload, "admin_identity_change")
+    if refusal is not None:
+        return refusal
+    try:
+        detail, outcome, skipped, fields, replaced = await asyncio.to_thread(
             _write_admin_identity, config, admin, user_id, email,
             payload.get("add_to_addresses", False),
         )
@@ -4093,6 +4141,12 @@ async def admin_user_set_identity(
     except Exception:
         logger.warning("Admin identity update failed")
         raise HTTPException(status_code=503, detail="Identity could not be updated. Try again later.")
+    if replaced is not None:
+        # Before the invitation, whose failure ends the request.
+        await asyncio.to_thread(
+            web_auth_mail.notify_address_changed, config, replaced, detail["profile"]["display_name"],
+            changed_by=_admin_display_name(admin), ip=_client_address(request),
+        )
     invite = "skipped"
     try:
         if payload.get("invite", False):
@@ -7507,7 +7561,7 @@ async def admin_config_backup(
             logger.info("admin_config_backup admin=%s result=step_up_refused", user_id)
             return refusal
         payload, counts = await asyncio.to_thread(
-            _build_config_backup, user_id, keyfile, _client_ip(request),
+            _build_config_backup, user_id, keyfile, _client_address(request),
         )
     except _ConfigRefusal as refusal:
         logger.info("admin_config_backup admin=%s result=%s", user_id, refusal.error)
@@ -18830,7 +18884,7 @@ async def settings_credentials_export(request: Request, user: dict = Depends(_re
     refusal = await _require_step_up(request, body, "export")
     if refusal:
         return refusal
-    ip = _client_ip(request)
+    ip = _client_address(request)
     user_agent = " ".join(request.headers.get("user-agent", "")[:200].split())
     try:
         payload, when = await asyncio.to_thread(_build_credential_export, user["username"], keyfile, ip, user_agent)
@@ -19804,10 +19858,12 @@ _STEP_UP_LABELS = {
     "admin_cron_delete": "delete a scheduled job",
     "admin_browser_console": "open a user's browser console",
     "admin_config_backup": "download a backup of this instance's configuration and credentials",
+    "admin_identity_change": "set a sign-in address",
 }
 # Codes that guard no vault: an admin may ask for one without the vault gate.
 _ADMIN_STEP_UP_ACTIONS = frozenset({"admin_config_change", "admin_briefing_delete", "admin_cron_delete",
-                                    "admin_browser_console", "admin_config_backup"})
+                                    "admin_browser_console", "admin_config_backup",
+                                    "admin_identity_change"})
 # Actions the account password may confirm where the install can mail a code.
 # Opt-in, so a new action takes the code: for the vault the mailbox is the
 # second factor, since a phished password must not export or reveal it
@@ -19899,6 +19955,15 @@ def _step_up_methods(identity, action: str) -> list[str]:
     return methods
 
 
+def _no_step_up_identity(user_id: str, action: str) -> str:
+    """What a user with no usable email identity is told: only the operator can give them one."""
+    if action == "admin_identity_change":
+        return ("Setting a sign-in address is confirmed with your own email login, and your account has none. "
+                f"On the server, istota auth add {user_id} --email ADDRESS --print-link adds one.")
+    return ("This needs a code sent to your sign-in email address, and your account has none. "
+            "Ask the operator to add one.")
+
+
 def _email_hint(email: str) -> str:
     return email[0] + "•••@" + email.rsplit("@", 1)[-1]
 
@@ -19925,11 +19990,13 @@ async def settings_step_up(request: Request, user: dict = Depends(_require_api_a
     else:
         await _credential_isolation(user["username"])
     if (not isinstance(action, str) or action not in web_auth.STEP_UP_ACTIONS
-            or (name is not None and (not isinstance(name, str) or not re.fullmatch(r"[a-z0-9_.-]{1,128}", name)))):
+            or (name is not None and (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9 _.@'-]{1,128}", name)))):
         raise HTTPException(status_code=400, detail="invalid confirmation action")
     identity = await asyncio.to_thread(web_auth.get_identity, _config.db_path, user["username"])
     if identity is None or identity.disabled:
-        raise HTTPException(status_code=403, detail="step_up_unavailable")
+        detail = (_no_step_up_identity(user["username"], action) if action == "admin_identity_change"
+                  else "step_up_unavailable")
+        raise HTTPException(status_code=403, detail=detail)
     methods = _step_up_methods(identity, action)
     if not methods:
         raise HTTPException(status_code=403, detail=_no_step_up_method(user["username"]))
@@ -19963,7 +20030,7 @@ async def settings_step_up(request: Request, user: dict = Depends(_require_api_a
     payload["expires_at"] = web_auth._timestamp(_config.web.auth_step_up_ttl_minutes * 60)
     response = JSONResponse(payload, headers={"Cache-Control": "no-store"})
     response.background = BackgroundTask(_send_step_up, _config, user["username"], action, code, name,
-                                         _client_ip(request))
+                                         _client_address(request))
     return response
 
 
@@ -20002,8 +20069,7 @@ async def _require_step_up(request: Request, body: dict, action: str) -> JSONRes
     user_id = _require_api_auth(request)["username"]
     identity = await asyncio.to_thread(web_auth.get_identity, _config.db_path, user_id)
     reason, method = "unavailable", None
-    detail = ("This needs a code sent to your sign-in email address, and your account has none. "
-              "Ask the operator to add one.")
+    detail = _no_step_up_identity(user_id, action)
     if identity is not None and not identity.disabled:
         proof = body.get("step_up")
         if not isinstance(proof, dict):
