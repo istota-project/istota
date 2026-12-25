@@ -167,6 +167,12 @@ The sign-in page shows the [methods that the operator chose](configuration/core.
 
 The times are the values unless the operator changed them. There are no passkeys. An address gets at most three mails with links or codes in an hour. The page answers the same for an address that nobody has.
 
+**A browser that you signed in from stays known**, for 400 days from the last sign-in, also after you log out. A cookie marks it, which signs nobody in. A known browser has limits of its own for passwords, codes and mails, so somebody who tries your address elsewhere does not lock you out of it. All your known browsers share these limits. A new browser counts with everyone else's attempts and can be locked out by them: for 15 minutes for passwords, and up to a day for codes. "Sign out everywhere" and a changed password or login address make every browser new again, except the one in which you changed the password.
+
+**A sign-in from a new browser is announced** with a notice under the bell and, where mail is set up, a mail to your sign-in address. It gives the time, the kind of browser and, where the server can tell, the address. If it was not you, sign out everywhere and change your password. Your first sign-in is not announced, nor is one from the Mac app, nor the app on a phone that you let in from a browser. A browser that deletes its cookies is new each time.
+
+**A new browser can be asked for an emailed code after the password**, when the operator turned on [`auth_new_browser_code`](configuration/core.md#web). It does not apply to Nextcloud sign-in or to links that set a password.
+
 A sign-in lasts seven days from the last use, and at most 30 days, however often you use it. On the iPhone app too, you then sign in again. A phone that you add with a code or through a browser counts from the sign-in in that browser. It ends early when you log out; when you choose "Sign out everywhere", or your password or login address changes, on every device; when an admin signs you out or disables your sign-in; and when the operator turns off the method that you used.
 
 Log out ends the session of this browser only. Neither it nor "Sign out everywhere" signs you out of Nextcloud: whoever still uses your Nextcloud session in a browser can log in with it again. Messages that chat [stored in the browser](web-chat.md#without-a-connection) stay in it.
@@ -205,7 +211,7 @@ Changing your password and "Sign out everywhere" end every session, also the one
 | Configuration | The [config editor](config-editor.md), with backup and restore |
 | Connections | Whether WhatsApp, Google and other services are set up. Google's card has the callback address and the allowed access. It does not test the credentials |
 | Languages | [Translations](languages.md) |
-| Browsers | Running browsers of users. View shows and controls one, after the admin gives their password or a mailed code. "View only" takes no input. It closes after an hour, or when the admin's rights change. [A proxy of your own](../how-to/operate/set-up-ingress-and-tls.md#behind-a-reverse-proxy) has to pass WebSockets |
+| Browsers | Running browsers of users. View shows and controls one, after the admin gives a mailed code, or their password where mail is not set up. "View only" takes no input. It closes after an hour, or when the admin's rights change. [A proxy of your own](../how-to/operate/set-up-ingress-and-tls.md#behind-a-reverse-proxy) has to pass WebSockets |
 | Logs | The service's log and those of tasks, which hold parts of requests and answers |
 
 "Last active" in the list of users counts only what they did themselves, not their jobs and briefings. A cost is shown only where money was charged.
@@ -217,7 +223,7 @@ Admin > Users > Edit settings. [How to manage users](../how-to/operate/manage-us
 | Part | Contents |
 |---|---|
 | Identity | Display name, timezone. Whether they are an admin, to read only |
-| Login | The login address. It has a Save of its own, which asks for the admin's own password or a mailed code. "Also add to email addresses" lists it for mail to the bot as well |
+| Login | The login address. It has a Save of its own, which asks for a code mailed to the admin's own address, or their password where mail is not set up. "Also add to email addresses" lists it for mail to the bot as well |
 | Email | Addresses, trusted and quiet senders, and whether outgoing mail waits for approval. "Deployment default" follows [`outbound_approval_default`](configuration/messaging.md#email). A level below `outbound_approval_floor` is refused |
 | Phone | SMS and WhatsApp numbers, as `+` with country code, shown where that service is on. "Reset identity" forgets the phone and keeps the number, for a user who moved it to a new phone |
 | Access and limits | Modules and skills to turn off, how many tasks run at once (empty for the server's value), and the first briefings |

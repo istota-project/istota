@@ -10,7 +10,7 @@ from istota.webui import auth as web_auth
 from istota.config import Config
 
 PASSWORD = "a long example passphrase"
-VERBS = ["list", "add", "set-password", "invite", "reset", "sign-in-code",
+VERBS = ["list", "add", "set-password", "invite", "reset", "sign-in-code", "step-up-code",
          "disable", "enable", "logout-all", "remove"]
 
 
@@ -196,7 +196,7 @@ def test_parser_rejects_password_flag(invoke, verb):
     assert invoke(*args, "--password")[0] == 2
 
 
-@pytest.mark.parametrize("verb", ["set-password", "invite", "reset", "sign-in-code", "disable", "enable"])
+@pytest.mark.parametrize("verb", ["set-password", "invite", "reset", "sign-in-code", "step-up-code", "disable", "enable"])
 def test_missing_identity_refused(config, invoke, verb):
     user_profiles.ensure_profile(config.db_path, "alice")
     assert invoke(verb, "alice")[0] == 1
@@ -344,6 +344,25 @@ def test_sign_in_code_warns_when_several_requests_are_pending(config, identity, 
 def test_sign_in_code_without_a_pending_request_refuses(config, identity, invoke):
     code, out, err = invoke("sign-in-code", "alice")
     assert code == 1 and "No pending sign-in" in err and "code=" not in out
+
+
+def test_step_up_code_is_for_the_admin_action_the_user_has_open(config, identity, invoke):
+    code, out, err = invoke("step-up-code", "alice")
+    assert code == 1 and "start it in the web app" in err and "code=" not in out
+    request_id, _code = web_auth.start_step_up(config.db_path, web_auth.policy_from_config(config), "alice",
+                                    "admin_config_change", "s" * 32)
+    code, out, err = invoke("step-up-code", "alice")
+    assert (code, err) == (0, "") and "action=admin_config_change" in out and "requested_at=" in out
+    printed = out.split("code=", 1)[1].split()[0]
+    assert web_auth.redeem_step_up(config.db_path, request_id, "alice", "admin_config_change",
+                                   "s" * 32, printed) == "ok"
+
+
+@pytest.mark.parametrize("args", [("add", "alice", "--email", "alice@example.com"), ("set-password", "alice")])
+def test_a_common_password_is_refused(config, identity, invoke, args):
+    code, out, err = invoke(*args, "--password-stdin", stdin="Password1234\n")
+    assert code == 1 and "common" in err
+    assert not web_auth.get_identity(config.db_path, "alice").password_hash
 
 
 @pytest.mark.parametrize("verb", ["disable", "remove"])

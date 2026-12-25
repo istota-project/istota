@@ -11,7 +11,7 @@
    * `?email=` (first-run setup's last screen) fills it.
    *
    * A password sign-in answers the server's landing, which the page navigates
-   * to; a code request moves to the code page. Every other answer is a fixed
+   * to, or `code_required`, which moves to the code page; a code request moves to the code page. Every other answer is a fixed
    * sentence here, and a password refusal is one sentence whatever the reason.
    */
   import { onMount } from 'svelte';
@@ -116,7 +116,12 @@
     busy = true;
     refusal = null;
     const result = await signInWithPassword(email, password, csrf);
-    const address = result.state === 'redirect' ? webAddress(result.redirect) : null;
+    const address =
+      result.state === 'code_required'
+        ? `${base}/auth/sign-in-code`
+        : result.state === 'redirect'
+          ? webAddress(result.redirect)
+          : null;
     if (address) {
       leaving = true;
       navigate(address);

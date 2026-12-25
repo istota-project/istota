@@ -60,6 +60,8 @@ class Credential:
     method: str
     epoch: int
     started_at: int | None = None
+    # Begun by a pairing code, so no browser signed in on this phone.
+    paired: bool = False
 
 
 @dataclass(frozen=True)
@@ -237,7 +239,9 @@ def redeem_request(config, request_id: str, *, code: str, verifier: str) -> Cred
             raise HandoffError("expired")
         _validate_credential(conn, config, row["user_id"], row["auth_method"], row["auth_epoch"])
         conn.execute("UPDATE web_mobile_auth_requests SET consumed_at=? WHERE request_id=?", (now, request_id))
-        return Credential(row["user_id"], row["auth_method"], row["auth_epoch"], row["session_started_at"])
+        paired = conn.execute("SELECT 1 FROM web_mobile_pairings WHERE request_id=?", (request_id,)).fetchone()
+        return Credential(row["user_id"], row["auth_method"], row["auth_epoch"], row["session_started_at"],
+                          paired is not None)
 
 
 def pairing_server(config) -> str:

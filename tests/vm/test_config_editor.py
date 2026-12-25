@@ -26,9 +26,8 @@ setup's admin an email identity, and the password form signs in. Step-up: the
 local mode has no mail, so `webui.app._step_up_methods` offers the account
 password alone, and the proof is the request id and the password the case
 signed in with. The case asserts that method, so a mode that gains mail is
-noticed rather than silently switching paths: it asserts the methods offered
-as well, since the password comes first for an admin action either way. The mailed-code path is kept for
-that case: it asks for the code by name, reads the row's `code_hash` (sha256 of
+noticed rather than silently switching paths. With mail these actions take only
+the mailed code, and that path is kept for the case: it asks for the code by name, reads the row's `code_hash` (sha256 of
 `request_id:code`, `webui.auth._code_digest`) and finds the six digits offline,
 clearing the confirmation-code budget first. The session cookie is `Secure`, which httpx keeps
 off plain http, so it is carried by hand.

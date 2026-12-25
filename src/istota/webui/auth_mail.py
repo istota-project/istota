@@ -177,6 +177,12 @@ def notify_address_changed(config: Config, old_address: str, display_name: str, 
         config.bot_name, display_name, changed_by, when, ip))
 
 
+def build_new_browser_email(bot_name: str, display_name: str, detail: str) -> tuple[str, str, str]:
+    greeting = f"Hello {display_name}," if display_name else "Hello,"
+    return (f"{bot_name}: New sign-in to your account", f"{greeting}\n\n{detail}\n",
+            wrap_document(_p(escape(greeting)) + "\n" + _p(escape(detail))))
+
+
 def build_export_notice_email(bot_name: str, display_name: str, when: str,
                               ip: str | None, user_agent: str) -> tuple[str, str, str]:
     greeting = f"Hello {display_name}," if display_name else "Hello,"

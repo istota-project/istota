@@ -6846,6 +6846,8 @@ export interface StepUpStart {
   request_id: string;
   expires_at: string;
   email_hint?: string;
+  /** With a mailed code for an admin action: what prints one on the server when mail does not arrive. */
+  server_command?: string;
 }
 export interface CredentialHistory {
   id: number;

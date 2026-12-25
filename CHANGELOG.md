@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A code after the password, in a new browser.** `[web] auth_new_browser_code` is off by default.
+
 - **The containers can be kept off the server's local network.** `HOST_PRIVATE_BLOCK=1` in `host.env` drops what they open to private addresses, except DNS and the addresses you list in `HOST_PRIVATE_ALLOW`. It is off by default: before you turn it on, list your Nextcloud, mail server or model server if it is on the local network ([how to](docs/how-to/operate/manage-the-stack.md#close-the-local-network-to-the-containers)).
 
 - **Sign out everywhere.** The button is in Settings, under Security, and ends every session of your account, on phones too. Logging out ends that session on the server. A sign-in lasts at most 30 days, set by `auth_session_max_days` under `[web]`. **Upgrade note:** nobody is signed out by the update; in a tab that was open during it, reload the page before you log out.
@@ -34,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`istota doctor` warns when the browser stops getting through Cloudflare.** Each failed check looked like one more blocked site, so nobody noticed for two weeks when it broke in December. The new check warns after five failures in a row on at least two sites. It names no site and no user, and the count starts again when the browser restarts.
 
 ### Changed
+
+- **Admins confirm four actions with a mailed code, where mail is set up.** These are a configuration change, a configuration backup, a browser console and a change of a user's login address. If mail does not arrive, `istota auth step-up-code USER` on the server prints the code. Installs without mail keep the password.
+
+- **Signing in from a browser you have used before is not blocked by somebody else's attempts.** Such a browser has its own limits for passwords and codes. A new browser can still be locked out for a while. A sign-in from a new browser is announced in the web app and by mail, each result leaves a line in the web log, and a short list of common passwords is refused.
 
 - **The web app limits which scripts its pages run, and who can frame it.** Pages run only Istota's own scripts, and answers from the API are not kept in a cache. A page on another site, such as a dashboard, cannot show Istota in a frame, so link to it instead. If your reverse proxy sets `Content-Security-Policy` or `Referrer-Policy` itself, take that out and let Istota's own pass through.
 

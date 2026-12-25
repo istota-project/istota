@@ -12,7 +12,7 @@ You need to be an admin with an email sign-in.
 
 1. Open Admin > Configuration, and choose Back up configuration.
 2. Turn on Include installation secrets. If the password alone should not open the file, turn on Also require a key file.
-3. Confirm with your password, or with the code sent to your address. Your password is enough even when mail has stopped working.
+3. Confirm with the code sent to your address, or with your password where mail is not set up. If mail has stopped working, run `sudo istota auth step-up-code <you>` on the server while the dialog is open. It prints the code.
 4. Save the `.kdbx` file, and the key file if you asked for one.
 5. Copy the password into a password manager outside Istota. It is shown once and is not kept on the server. Without it, nothing opens the file.
 

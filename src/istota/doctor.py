@@ -6594,6 +6594,8 @@ def check_web_auth(config: "Config", probe: bool = True) -> list[CheckResult]:
     results.append(CheckResult(
         "web.auth.mail", OK if config.email.enabled else WARN,
         ("Mail enabled (delivery not probed)" if config.email.enabled else "Mail disabled")
+        + ("; auth_new_browser_code has no effect without mail"
+           if config.web.auth_new_browser_code and not config.email.enabled else "")
         + f"; {passwordless if passwordless is not None else 'unknown number of'} enabled identities without passwords",
         "Enable email delivery for self-service reset links and sign-in codes; use istota auth sign-in-code <user> for operator recovery."
         if not config.email.enabled else "",

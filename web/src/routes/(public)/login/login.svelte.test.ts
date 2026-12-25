@@ -232,6 +232,20 @@ describe('a password sign-in', () => {
   });
 });
 
+it('moves to the code page when the password is right and a code is asked for', async () => {
+  serve(context(), [[200, { state: 'code_required' }]]);
+  const navigate = vi.fn();
+  render(SignIn, { navigate });
+  await fireEvent.input(await screen.findByLabelText(/^Email/), {
+    target: { value: 'ada@example.com' },
+  });
+  await fireEvent.input(screen.getByLabelText(/^Password/, { selector: 'input' }), {
+    target: { value: 'a long example passphrase' },
+  });
+  await fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith('/auth/sign-in-code'));
+});
+
 describe('an email code', () => {
   async function askForCode(answers: Reply[]) {
     serve(context(), answers);

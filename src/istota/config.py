@@ -1858,6 +1858,9 @@ class WebConfig:
     # Days from sign-in to the next one, however often the session is used.
     auth_session_max_days: int = 30
     auth_min_password_length: int = 12
+    # After the password, a browser the user never signed in from is asked for a
+    # mailed code. Not asked where the install cannot mail.
+    auth_new_browser_code: bool = False
     auth_throttle_window_seconds: int = 900
     auth_throttle_max_email: int = 10
     auth_throttle_max_ip: int = 30

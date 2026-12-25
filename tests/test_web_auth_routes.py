@@ -738,13 +738,13 @@ async def test_mail_lookup_runs_after_response_and_pending_addresses_coalesce(cl
     calls = []
     event_loop_thread = threading.get_ident()
 
-    def issue(*args):
+    def issue(*args, **kwargs):
         assert threading.get_ident() != event_loop_thread
         assert response_sent.is_set(), "Identity lookup happened before the response body"
         calls.append(args[2])
         entered.set()
         assert release.wait(5)
-        return original(*args)
+        return original(*args, **kwargs)
 
     async def observed_app(scope, receive, send):
         async def observed_send(message):
@@ -900,6 +900,11 @@ async def test_account_password_guards(client, configured, case):
 async def test_account_password_throttle_skips_kdf(client, configured, monkeypatch, ingress):
     await sign_in(client)
     configured._config.web.auth_throttle_max_email = 1
+    # This browser's own budget, apart from the one the sign-in was counted under.
+    wrong = await client.post("/istota/api/account/password",
+        json={"current_password": "wrong", "new_password": PASSWORD + " changed"},
+        headers={"Origin": "https://example.com"})
+    assert wrong.status_code == 400
     if not ingress:
         configured._login_ingress.clear()
     from unittest.mock import Mock
@@ -1403,7 +1408,7 @@ def cookie_signed_ago(client, mod, monkeypatch, seconds):
         patched.setattr(TimestampSigner, "get_timestamp", lambda self: now - seconds)
         set_session(client, mod, {"user": {"username": "alice", "display_name": "Alice"},
                                   "auth": {"method": "email", "epoch": epoch},
-                                  "session_id": "s1", "started_at": now - seconds})
+                                  "session_id": "a" * 32, "started_at": now - seconds, "known_browser": True})
     return client.cookies.get("istota_session")
 
 
@@ -1431,5 +1436,5 @@ async def test_a_cookie_unused_for_seven_days_is_not_renewed(client, configured,
 
 async def test_signing_out_with_an_old_cookie_clears_it(client, configured, built, monkeypatch):
     cookie_signed_ago(client, configured, monkeypatch, 2 * 60 * 60)
-    await client.post("/istota/logout", headers={"origin": "https://example.com"})
+    await client.post("/istota/logout", headers={"Origin": "https://example.com"})
     assert "istota_session" not in client.cookies

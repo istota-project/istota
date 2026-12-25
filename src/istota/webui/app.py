@@ -70,6 +70,7 @@ from istota import user_profiles
 from istota.mail import correspondence
 from istota.webui import auth as web_auth
 from istota.webui import auth_mail as web_auth_mail
+from istota.webui import known_browser
 from istota.webui import mobile_auth
 from istota.webui import public_api
 from istota.webui.mobile_routes import read_handoff_fields
@@ -992,8 +993,33 @@ def _client_address(request: Request) -> str | None:
     return forwarded_address(request, _config.web.trusted_proxy_hops)
 
 
+async def _own_budget(request: Request, email: str) -> web_auth.Own | None:
+    """The budget of the user whose ``email`` it is, in a browser they have signed in from."""
+    known = known_browser.entries(request.cookies, _session_secret)
+    if not known:
+        return None
+    try:
+        identity = await asyncio.to_thread(web_auth.get_identity_by_email, _config.db_path, email)
+    except Exception:
+        logger.warning("Known browser lookup failed")
+        return None
+    return known_browser.own_budget(known, identity)
+
+
+def _identity_budget(request: Request, identity) -> web_auth.Own | None:
+    """`_own_budget` for a signed-in user, whose identity is already at hand."""
+    return known_browser.own_budget(known_browser.entries(request.cookies, _session_secret), identity)
+
+
+def _password_budget_keys(email: str, ip: str | None, own: web_auth.Own | None, budget: str = "") -> list[tuple]:
+    root = str(_config.db_path)
+    if own is not None:
+        return [(root, f"{budget}{own.proof}", own.user_id)]
+    return [(root, f"{budget}email", email)] + ([(root, f"{budget}ip", ip)] if ip is not None else [])
+
+
 def _admit_password_request(email: str, ip: str | None, policy: web_auth.Policy, *,
-                            budget: str = "") -> float | None:
+                            budget: str = "", own: web_auth.Own | None = None) -> float | None:
     """The reservation's stamp (a positive monotonic time), or None when refused.
 
     ``budget`` names a separate count with the same limits, for a form whose
@@ -1003,18 +1029,16 @@ def _admit_password_request(email: str, ip: str | None, policy: web_auth.Policy,
     operation. Refusals never extend either window.
     """
     now = time.monotonic()
-    keys = [(str(_config.db_path), f"{budget}email", email, policy.throttle_max_email)]
-    if ip is not None:
-        keys.append((str(_config.db_path), f"{budget}ip", ip, policy.throttle_max_ip))
-    for root, kind, value, maximum in keys:
-        times = _login_ingress.get((root, kind, value))
+    keys = _password_budget_keys(email, ip, own, budget)
+    for key in keys:
+        maximum = policy.throttle_max_ip if key[1] == f"{budget}ip" else policy.throttle_max_email
+        times = _login_ingress.get(key)
         if times is not None:
             while times and times[0] <= now - policy.throttle_window_seconds:
                 times.popleft()
         if maximum <= 0 or (times is not None and len(times) >= maximum):
             return None
-    for root, kind, value, _ in keys:
-        key = (root, kind, value)
+    for key in keys:
         if key not in _login_ingress:
             if len(_login_ingress) >= _LOGIN_INGRESS_KEYS:
                 _login_ingress.popitem(last=False)
@@ -1024,10 +1048,11 @@ def _admit_password_request(email: str, ip: str | None, policy: web_auth.Policy,
     return now
 
 
-def _release_password_request(email: str, ip: str | None, admitted_at: float) -> None:
+def _release_password_request(email: str, ip: str | None, admitted_at: float,
+                              own: web_auth.Own | None = None) -> None:
     """Give back the reservation `_admit_password_request` stamped `admitted_at`."""
-    for kind, value in (("email", email), ("ip", ip)):
-        times = _login_ingress.get((str(_config.db_path), kind, value)) if value is not None else None
+    for key in _password_budget_keys(email, ip, own):
+        times = _login_ingress.get(key)
         if times is not None and admitted_at in times:
             times.remove(admitted_at)
 
@@ -1068,7 +1093,9 @@ def _landing_after_login(request: Request) -> str:
 async def login_email(request: Request):
     """Sign in with an email and password: ``{email, password}``, CSRF purpose ``login``.
 
-    ``redirect`` with the server's landing, else one ``failed`` answer for a
+    ``redirect`` with the server's landing; ``code_required`` with
+    ``[web] auth_new_browser_code`` on, in a browser not known for the account,
+    where the emailed code finishes the sign-in; else one ``failed`` answer for a
     wrong password, an unknown or disabled address, an orphaned identity and
     the throttle alike, each held to `_LOGIN_FAILURE_SECONDS`.
     """
@@ -1080,19 +1107,25 @@ async def login_email(request: Request):
     except public_api.Refusal as refusal:
         return _public_answer(refusal.state, refusal.status)
     email, password = body["email"], body["password"]
-    status, identity = "bad", None
+    status, identity, own, needs_code = "bad", None, None, False
     if len(email) <= 320:
         email = web_auth.normalize_email(email)
         ip = _client_ip(request)
         policy = web_auth.policy_from_config(_config)
-        admitted = _admit_password_request(email, ip, policy)
-        if admitted is not None:
+        own = await _own_budget(request, email)
+        needs_code = own is None and _config.web.auth_new_browser_code and web_auth_mail.can_send(_config)
+        admitted = _admit_password_request(email, ip, policy, own=own)
+        if admitted is None:
+            status = "throttled"
+        else:
             try:
                 status, identity = await _run_password_work(
-                    web_auth.authenticate, _config.db_path, policy, email, password, ip=ip,
+                    web_auth.authenticate, _config.db_path, policy, email, password, ip=ip, own=own,
+                    signs_in=not needs_code,
                 )
             except _PasswordQueueFull:
-                _release_password_request(email, ip, admitted)
+                status = "busy"
+                _release_password_request(email, ip, admitted, own)
     if status == "ok" and identity is not None:
         # authenticate has already checked the live profile atomically with
         # the credential. Never seed one here, even after an operator deletion.
@@ -1101,10 +1134,16 @@ async def login_email(request: Request):
         except Exception:
             logger.warning("Login profile lookup failed", exc_info=True)
             profile = None
+        if profile is not None and needs_code:
+            _log_sign_in(request, "password", "code_required", identity.user_id)
+            # The right password was given, so the code has budgets no stranger can spend.
+            return await _open_code_request(
+                request, policy, email, web_auth.Own("password", identity.user_id), "code_required")
         if profile is not None:
             landing = await _mobile_login_target(request) or _landing_after_login(request)
             _start_session(request, identity.user_id, profile.display_name, "email", identity.credential_epoch)
-            return _public_answer("redirect", redirect=landing)
+            return await _signed_in(request, _public_answer("redirect", redirect=landing), "password")
+    _log_sign_in(request, "password", status if status in ("throttled", "busy") else "failed", await _account_of(email))
     await asyncio.sleep(max(0, _LOGIN_FAILURE_SECONDS - (time.monotonic() - started)))
     return _public_answer("failed", 400)
 
@@ -1195,6 +1234,80 @@ def _start_session(request: Request, user_id: str, display_name: str, method: st
     request.session["user"] = {"username": user_id, "display_name": display_name}
     request.session["auth"] = {"method": method, "epoch": epoch}
     request.session["session_id"] = secrets.token_hex(16)
+
+
+def _log_sign_in(request: Request, method: str, outcome: str, user_id: str | None = None) -> None:
+    """The one line each sign-in result leaves. Never what was typed: ``user_id`` is a user it matched."""
+    logger.info("sign_in method=%s outcome=%s client=%s user=%s",
+                method, outcome, _client_address(request) or "-", user_id or "-")
+
+
+async def _account_of(email: str) -> str | None:
+    try:
+        identity = await asyncio.to_thread(web_auth.get_identity_by_email, _config.db_path, email)
+    except Exception:
+        return None
+    return identity.user_id if identity else None
+
+
+async def _signed_in(request: Request, response: Response, method: str, *, known: bool | None = None,
+                     announce: bool = True) -> Response:
+    """The answer to a sign-in that just called `_start_session`: the browser is known now.
+
+    ``method`` is the log's word. ``announce`` is off where the sign-in is no
+    news: a code the machine's owner made, or an app that a browser let in.
+    ``known`` overrides the cookie, for a caller whose own write ended its entry.
+    """
+    user_id, epoch = request.session["user"]["username"], request.session["auth"]["epoch"]
+    if known is None:
+        known = known_browser.entries(request.cookies, _session_secret).get(user_id) == epoch
+    _log_sign_in(request, method, "ok", user_id)
+    watched = await _know_browser(request, response, user_id, epoch)
+    if watched and announce and not known:
+        response.background = BackgroundTask(
+            _announce_new_browser, _config, user_id, _client_address(request),
+            known_browser.describe(request.headers.get("user-agent", "")))
+    return response
+
+
+async def _know_browser(request: Request, response: Response, user_id: str, epoch: int) -> bool:
+    """Set the known-browser cookie; True when the user's new browsers are announced."""
+    known_browser.remember(response, known_browser.entries(request.cookies, _session_secret), user_id, epoch,
+                           secret=_session_secret, secure=_https_only)
+    request.session["known_browser"] = True
+    try:
+        return await asyncio.to_thread(web_auth.watch_browsers, _config.db_path, user_id)
+    except Exception:
+        logger.warning("Browser watch could not be recorded", exc_info=True)
+        return False
+
+
+def _announce_new_browser(config, user_id: str, ip: str | None, browser: str) -> None:
+    """A notice and, to the sign-in address, a mail. A failure of one leaves the other."""
+    from istota import db
+    from istota.notifications.resolvers import task_alert
+
+    when = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    source = f" from {ip}" if ip else ""
+    detail = (f"Someone signed in to your account with {browser}{source} at {when}, in a browser that is new "
+              "or was signed out everywhere. If this was not you, sign out everywhere in Settings → Account and change your password.")
+    try:
+        with db.get_db(config.db_path) as conn:
+            task_alert.write(conn, user_id, dedup_key=f"new-browser:{secrets.token_hex(8)}",
+                             title="New sign-in to your account", body=detail)
+    except Exception:
+        logger.warning("New browser notice could not be written", exc_info=True)
+    try:
+        identity = web_auth.get_identity(config.db_path, user_id)
+        if identity is None or not web_auth_mail.can_send(config):
+            return
+        profile = user_profiles.get_profile(config.db_path, user_id)
+        # Marked like a code, so no task reads or deletes it: whoever signed in
+        # could otherwise have the assistant clear it out of the mailbox.
+        web_auth_mail.send_auth_email(config, identity.email, *web_auth_mail.build_new_browser_email(
+            config.bot_name, profile.display_name if profile else "", detail))
+    except Exception:
+        logger.warning("New browser mail could not be sent")
 
 
 async def _mobile_login_target(request: Request) -> str | None:
@@ -1375,11 +1488,15 @@ async def mobile_exchange(request: Request):
         credential = await asyncio.to_thread(mobile_auth.redeem_request, _config, **fields)
         profile = await asyncio.to_thread(user_profiles.get_profile, _config.db_path, credential.user_id)
     except (BodyError, mobile_auth.HandoffError, sqlite3.Error) as exc:
+        _log_sign_in(request, "app", "failed")
         return _mobile_error(exc)
     _start_session(request, credential.user_id, profile.display_name if profile else credential.user_id,
                    credential.method, credential.epoch, credential.started_at)
     request.session["mobile_handoff_id"] = fields["request_id"]
-    return RedirectResponse(f"{_MOBILE_ROOT}/complete", status_code=303, headers=_AUTH_PAGE_HEADERS)
+    # A phone that a browser approved is that browser's news; a pairing code is its own.
+    return await _signed_in(
+        request, RedirectResponse(f"{_MOBILE_ROOT}/complete", status_code=303, headers=_AUTH_PAGE_HEADERS),
+        "pairing" if credential.paired else "app", announce=credential.paired)
 
 
 @auth_router.get("/auth/mobile/complete")
@@ -1435,6 +1552,7 @@ async def set_password_submit(request: Request):
     token, password = body["token"], body["password"]
     record = await _peek_auth_link(token)
     if record is None:
+        _log_sign_in(request, "link", "failed")
         return _public_answer("dead", 400)
     if password != body["confirm_password"]:
         return _public_answer("mismatch", 400)
@@ -1449,14 +1567,19 @@ async def set_password_submit(request: Request):
             web_auth.consume_and_set_password, _config.db_path, token, record.purpose, password, policy,
         )
     except _PasswordQueueFull:
+        _log_sign_in(request, "link", "busy", record.user_id)
         return _public_answer("unavailable", 503)
     except Exception:
         logger.warning("Auth link password update failed")
+        _log_sign_in(request, "link", "failed", record.user_id)
         return _public_answer("dead", 400)
     landing = await _email_session_landing(request, result) if result is not None else None
     if landing is None:
+        _log_sign_in(request, "link", "failed", record.user_id)
         return _public_answer("dead", 400)
-    return _public_answer("redirect", redirect=landing)
+    # The password just moved the epoch on by one, which ended this browser's entry.
+    known = known_browser.entries(request.cookies, _session_secret).get(result[0]) == result[2] - 1
+    return await _signed_in(request, _public_answer("redirect", redirect=landing), "link", known=known)
 
 
 # Secret links (`webui/secret_links.py`, issued by `istota-credential
@@ -2748,6 +2871,14 @@ async def google_link_answer(request: Request):
 _SIGN_IN_SESSION_KEY = "sign_in"
 
 
+def _pending_budget(pending: dict) -> web_auth.Own | None:
+    """The budget the pending sign-in was asked under; the session is signed, so it is ours."""
+    own = pending.get("own")
+    if isinstance(own, list) and len(own) == 2 and all(isinstance(part, str) for part in own):
+        return web_auth.Own(*own)
+    return None
+
+
 def _pending_sign_in(request: Request) -> dict | None:
     value = request.session.get(_SIGN_IN_SESSION_KEY)
     if isinstance(value, dict) and isinstance(value.get("secret"), str):
@@ -2755,12 +2886,12 @@ def _pending_sign_in(request: Request) -> dict | None:
     return None
 
 
-def _send_sign_in_code(config, request_id: str):
+def _send_sign_in_code(config, request_id: str, own: web_auth.Own | None = None):
     # BackgroundTask runs this after the response, so the identity lookup and
     # the mail cannot be timed from the page.
     try:
         issued = web_auth.issue_sign_in_code_if_allowed(
-            config.db_path, web_auth.policy_from_config(config), request_id,
+            config.db_path, web_auth.policy_from_config(config), request_id, own=own,
         )
         if issued is None:
             return
@@ -2796,21 +2927,36 @@ async def sign_in_code_request(request: Request):
         return _public_answer("invalid_email", 400)
     email = web_auth.normalize_email(email)
     policy = web_auth.policy_from_config(_config)
-    # Address-blind: the same gate as a password attempt, before any database work.
-    if not _admit_password_request(email, _client_ip(request), policy):
+    # Address-blind: the same gate as a password attempt.
+    own = await _own_budget(request, email)
+    if not _admit_password_request(email, _client_ip(request), policy, own=own):
+        _log_sign_in(request, "code", "throttled", await _account_of(email))
         return _public_answer("throttled", 429)
+    return await _open_code_request(request, policy, email, own, "sent")
+
+
+async def _open_code_request(request: Request, policy: web_auth.Policy, email: str, own: web_auth.Own | None,
+                             state: str) -> JSONResponse:
+    """Open the pending sign-in this browser's code page finishes, and mail the code after the answer."""
     # One secret per browser, so a repeat request past the mail budget leaves
     # the code already sent working rather than stranding the user.
     previous = _pending_sign_in(request)
     secret = previous["secret"] if previous else secrets.token_urlsafe(32)
+    earned = _pending_budget(previous) if previous else None
     try:
+        account = (await asyncio.to_thread(web_auth.get_identity_by_email, _config.db_path, email)
+                   if own or earned else None)
+        epoch = account.credential_epoch if account else None
+        if own is None and earned and account and (earned.user_id, previous.get("epoch")) == (account.user_id, epoch):
+            own = earned   # asking again keeps the budget a right password opened
         request_id = await asyncio.to_thread(web_auth.start_sign_in, _config.db_path, policy, email, secret)
     except Exception:
         logger.warning("Sign-in request could not be recorded")
+        _log_sign_in(request, "code", "unavailable")
         return _public_answer("unavailable", 503)
-    request.session[_SIGN_IN_SESSION_KEY] = {"secret": secret}
-    response = _public_answer("sent")
-    response.background = BackgroundTask(_send_sign_in_code, _config, request_id)
+    request.session[_SIGN_IN_SESSION_KEY] = {"secret": secret, **({"own": [own.proof, own.user_id], "epoch": epoch} if own else {})}
+    response = _public_answer(state)
+    response.background = BackgroundTask(_send_sign_in_code, _config, request_id, own)
     return response
 
 
@@ -2839,20 +2985,24 @@ async def sign_in_code_submit(request: Request):
     except public_api.Refusal as refusal:
         return _public_answer(refusal.state, refusal.status)
     pending = _pending_sign_in(request)
-    status, result = "dead", None
+    status, result, account = "dead", None, None
     if pending is not None:
         try:
             status, result = await asyncio.to_thread(
                 web_auth.redeem_sign_in_code, _config.db_path, pending["secret"], body["code"],
+                own=_pending_budget(pending),
             )
+            account = await asyncio.to_thread(web_auth.sign_in_account, _config.db_path, pending["secret"])
         except Exception:
             logger.warning("Sign-in code redemption failed")
+            _log_sign_in(request, "code", "unavailable")
             return _public_answer("unavailable", 503)
     if status == "ok":
         landing = await _email_session_landing(request, result)
         if landing is not None:
-            return _public_answer("redirect", redirect=landing)
-    elif status == "bad":
+            return await _signed_in(request, _public_answer("redirect", redirect=landing), "code")
+    _log_sign_in(request, "code", "failed", account)
+    if status == "bad":
         return _public_answer("bad", 400)
     request.session.pop(_SIGN_IN_SESSION_KEY, None)
     return _public_answer("dead", 400)
@@ -2889,18 +3039,21 @@ async def local_login_submit(request: Request):
         result = await asyncio.to_thread(web_auth.consume_local_login, _config.db_path, body["code"])
     except Exception:
         logger.warning("Local login code redemption failed")
+        _log_sign_in(request, "local_code", "unavailable")
         return _public_answer("unavailable", 503)
     landing = await _email_session_landing(request, result, "local_code") if result is not None else None
     if landing is None:
+        _log_sign_in(request, "local_code", "failed")
         return _public_answer("dead", 400)
-    return _public_answer("redirect", redirect=landing)
+    # The code came from a shell on this machine, and the Mac app uses one at every start.
+    return await _signed_in(request, _public_answer("redirect", redirect=landing), "local_code", announce=False)
 
 
-_mail_link_pending: set[tuple[str, str]] = set()
+_mail_link_pending: set[tuple] = set()
 _mail_link_lock = threading.Lock()
 
 
-def _send_requested_auth_link(config, email: str, pending_key: tuple[str, str]):
+def _send_requested_auth_link(config, email: str, pending_key: tuple, own: web_auth.Own | None = None):
     # BackgroundTask runs this synchronous function through anyio's threadpool.
     # Its finally also runs if the HTTP request is cancelled during delivery.
     try:
@@ -2908,7 +3061,7 @@ def _send_requested_auth_link(config, email: str, pending_key: tuple[str, str]):
 
         host, scheme = external_origin(config)
         issued = web_auth.issue_mail_link_if_allowed(
-            config.db_path, web_auth.policy_from_config(config), email, "reset",
+            config.db_path, web_auth.policy_from_config(config), email, "reset", own=own,
         )
         if issued is None:
             return
@@ -2957,14 +3110,16 @@ async def reset_submit(request: Request):
         return response
     email = web_auth.normalize_email(email)
     # A budget of its own: a run of wrong passwords is when a reset is needed.
-    if _admit_password_request(email, _client_ip(request), web_auth.policy_from_config(_config), budget="reset-"):
-        key = (str(_config.db_path), email)
+    own = await _own_budget(request, email)
+    if _admit_password_request(email, _client_ip(request), web_auth.policy_from_config(_config),
+                               budget="reset-", own=own):
+        key = (str(_config.db_path), email, own)
         # Reserve after the last await, so a cancelled request cannot leave a
         # marker for a background task that was never handed off.
         with _mail_link_lock:
             if key not in _mail_link_pending:
                 _mail_link_pending.add(key)
-                response.background = BackgroundTask(_send_requested_auth_link, _config, email, key)
+                response.background = BackgroundTask(_send_requested_auth_link, _config, email, key, own)
     return response
 
 
@@ -3034,6 +3189,10 @@ async def callback(request: Request):
     if _oauth is None or not hasattr(_oauth, "nextcloud"):
         return Response("Auth not configured", status_code=500)
 
+    def refused(reason: str, user_id: str | None = None) -> Response:
+        _log_sign_in(request, "nextcloud", reason, user_id)
+        return _public_error_redirect(reason)
+
     # A failure here is not a server fault and must not surface as a bare 500.
     # The common causes are all recoverable by starting again: the session
     # cookie carrying the OAuth ``state`` was cleared or never sent, a stale or
@@ -3047,16 +3206,16 @@ async def callback(request: Request):
             "OAuth2 callback state mismatch — session cookie missing or stale "
             "(client=%s)", request.client.host if request.client else "?",
         )
-        return _public_error_redirect("sign_in_expired")
+        return refused("sign_in_expired")
     except OAuthError as e:
         # The provider declined — a cancelled consent, a revoked client.
         logger.warning("OAuth2 callback rejected by provider: %s", e)
-        return _public_error_redirect("sign_in_declined")
+        return refused("sign_in_declined")
     except Exception:
         # Token-endpoint unreachable or misbehaving. Distinct from the above:
         # retrying may work, but nothing the user did caused it.
         logger.exception("OAuth2 token exchange failed")
-        return _public_error_redirect("sign_in_unavailable")
+        return refused("sign_in_unavailable")
 
     # NC's built-in OAuth2 returns the resource owner's username inline in
     # the token response (`user_id`), so we don't need a second HTTP round-trip.
@@ -3070,7 +3229,7 @@ async def callback(request: Request):
             data = await _nc_oauth2_userinfo(token)
         except Exception as e:
             logger.warning("OAuth2 userinfo fetch failed: %s", e)
-            return _public_error_redirect("identity_unverified")
+            return refused("identity_unverified")
         username = data.get("id") or data.get("user_id") or ""
         display_name = data.get("displayname") or data.get("display-name") or ""
     if not display_name:
@@ -3082,7 +3241,7 @@ async def callback(request: Request):
         await asyncio.to_thread(refresh_user_profiles_if_changed, _config)
         username = _config.resolve_user_id(username) or username
     if not username or (_config and _config.users and username not in _config.users):
-        return _public_error_redirect("user_not_configured")
+        return refused("user_not_configured")
 
     try:
         identity = await asyncio.to_thread(web_auth.get_identity, _config.db_path, username)
@@ -3091,9 +3250,9 @@ async def callback(request: Request):
         )
     except Exception:
         logger.warning("OAuth session credential lookup failed", exc_info=True)
-        return _public_error_redirect("sign_in_failed")
+        return refused("sign_in_failed", username)
     if identity and identity.disabled:
-        return _public_error_redirect("sign_in_failed")
+        return refused("sign_in_failed", username)
 
     # Phase 6: auto-seed the user_profiles row on first login.
     # Idempotent — existing rows are not overwritten on subsequent logins.
@@ -3122,7 +3281,7 @@ async def callback(request: Request):
                 _up.update_profile(_config.db_path, username, display_name=display_name)
         except ValueError:
             logger.warning("user_profile auto-seed refused user=%s", username)
-            return _public_error_redirect("sign_in_failed")
+            return refused("sign_in_failed", username)
         except Exception as e:  # noqa: BLE001
             logger.warning("user_profile auto-seed failed user=%s: %s", username, e)
 
@@ -3151,7 +3310,8 @@ async def callback(request: Request):
     # settings.
     landing = await _mobile_login_target(request) or _landing_after_login(request)
     _start_session(request, username, display_name, "nextcloud", epoch)
-    return RedirectResponse(url=landing, status_code=302, headers=_AUTH_PAGE_HEADERS)
+    return await _signed_in(
+        request, RedirectResponse(url=landing, status_code=302, headers=_AUTH_PAGE_HEADERS), "nextcloud")
 
 
 @auth_router.post("/logout")
@@ -3612,8 +3772,11 @@ async def mobile_pairing_cancel(request: Request, pairing_id: str, user: dict = 
 
 
 @api_router.get("/me")
-async def api_me(request: Request, user: dict = Depends(_require_api_auth)):
+async def api_me(request: Request, response: Response, user: dict = Depends(_require_api_auth)):
     method = "none" if _no_auth_mode() else request.session["auth"]["method"]
+    if method != "none" and not request.session.get("known_browser"):
+        # A session from before sign-ins set the cookie: its browser is no new one.
+        await _know_browser(request, response, user["username"], request.session["auth"]["epoch"])
     identity = getattr(request.state, "web_auth_identity", None)
     username = user["username"]
     show_nav_unread_badges = await asyncio.to_thread(_user_show_nav_unread_badges, username)
@@ -3730,7 +3893,7 @@ def _password_capability(method: str, identity) -> dict:
 
 
 @api_router.post("/account/password")
-async def api_account_password(request: Request):
+async def api_account_password(request: Request, response: Response):
     if not _config or not _config.web.has_method("email"):
         raise HTTPException(status_code=404)
     _require_api_auth(request)
@@ -3759,15 +3922,16 @@ async def api_account_password(request: Request):
     started = time.monotonic()
     ip = _client_ip(request)
     changed = False
-    admitted = _admit_password_request(identity.email, ip, policy)
+    own = _identity_budget(request, identity)
+    admitted = _admit_password_request(identity.email, ip, policy, own=own)
     if admitted is not None:
         try:
             changed = await _run_password_work(
                 web_auth.change_password, _config.db_path, policy, identity,
-                payload["current_password"], payload["new_password"], ip=ip,
+                payload["current_password"], payload["new_password"], ip=ip, own=own,
             )
         except _PasswordQueueFull:
-            _release_password_request(identity.email, ip, admitted)
+            _release_password_request(identity.email, ip, admitted, own)
         except Exception:
             logger.warning("Account password update failed")
             raise HTTPException(status_code=503, detail="Password could not be changed. Try again later.")
@@ -3775,6 +3939,11 @@ async def api_account_password(request: Request):
         await asyncio.sleep(max(0, _LOGIN_FAILURE_SECONDS - (time.monotonic() - started)))
         raise HTTPException(status_code=400, detail="Current password was not accepted. Try again later.")
     request.session.clear()
+    # The new epoch, one on: this browser just gave the old password, so it stays known.
+    known_browser.remember(
+        response, known_browser.entries(request.cookies, _session_secret), identity.user_id,
+        identity.credential_epoch + 1, secret=_session_secret, secure=_https_only,
+    )
     return {"signed_out": True}
 
 
@@ -20129,10 +20298,9 @@ _ADMIN_STEP_UP_ACTIONS = frozenset({"admin_config_change", "admin_briefing_delet
 # second factor, since a phished password must not export or reveal it
 # (credentials-single-store's decision). Without mail every action takes the
 # password, the only proof left.
-# The installation backup takes the password too, unlike a vault export: it is
-# the recovery file, and an install whose mail is configured but not
-# delivering would otherwise have no way to make one.
-_PASSWORD_STEP_UP_ACTIONS = _ADMIN_STEP_UP_ACTIONS
+# So do the admin actions in `MAILED_CODE_ADMIN_ACTIONS`. Where mail is set up
+# and does not deliver, `istota auth step-up-code` prints their code.
+_PASSWORD_STEP_UP_ACTIONS = _ADMIN_STEP_UP_ACTIONS - web_auth.MAILED_CODE_ADMIN_ACTIONS
 
 
 def _step_up_session(request: Request) -> str:
@@ -20288,6 +20456,8 @@ async def settings_step_up(request: Request, user: dict = Depends(_require_api_a
     request_id, code = issued
     payload["request_id"] = request_id
     payload["expires_at"] = web_auth._timestamp(_config.web.auth_step_up_ttl_minutes * 60)
+    if action in _ADMIN_STEP_UP_ACTIONS:
+        payload["server_command"] = f"istota auth step-up-code {user['username']}"
     response = JSONResponse(payload, headers={"Cache-Control": "no-store"})
     response.background = BackgroundTask(_send_step_up, _config, user["username"], action, code, name,
                                          _client_address(request))
@@ -20303,18 +20473,19 @@ async def _redeem_password_step_up(request: Request, identity, action: str, proo
     ip = _client_ip(request)
     started = time.monotonic()
     reason = "throttled"
-    admitted = _admit_password_request(identity.email, ip, policy)
+    own = _identity_budget(request, identity)
+    admitted = _admit_password_request(identity.email, ip, policy, own=own)
     if admitted is not None:
         checked = True
         try:
             reason = await _run_password_work(
                 web_auth.redeem_password_step_up, _config.db_path, policy, proof.get("request_id"),
-                identity.user_id, action, _step_up_session(request), password, ip=ip)
+                identity.user_id, action, _step_up_session(request), password, ip=ip, own=own)
         except _PasswordQueueFull:
             checked = False
         if reason == "ok" or not checked:
             # Neither a right password nor one nobody checked is a sign-in attempt.
-            _release_password_request(identity.email, ip, admitted)
+            _release_password_request(identity.email, ip, admitted, own)
     if reason != "ok":
         await asyncio.sleep(max(0, _LOGIN_FAILURE_SECONDS - (time.monotonic() - started)))
     return reason

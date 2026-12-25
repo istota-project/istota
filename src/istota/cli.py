@@ -1987,6 +1987,10 @@ def cmd_auth(args):
                 if minted.pending > 1:
                     print(f"warning: {minted.pending} pending sign-ins for this address; the code is for the newest. "
                           "Confirm the request time with the user before reading it out.", file=sys.stderr)
+            elif action == "step-up-code":
+                waiting, minted = web_auth.mint_step_up_code(db_path, user_id)
+                print(f"code={minted.code} action={waiting} requested_at={minted.requested_at} UTC "
+                      f"expires_at={minted.expires_at} UTC")
             elif action in ("disable", "enable"):
                 web_auth.set_disabled(db_path, user_id, action == "disable", protected_admins=admins)
         print(f"state={state}")
@@ -6288,6 +6292,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print a fresh code for the user's pending email sign-in (it works only in their browser)",
     )
     auth_code.add_argument("user_id")
+    auth_step_up = auth_subparsers.add_parser(
+        "step-up-code", allow_abbrev=False,
+        help="Print a fresh code for the admin action the user is confirming (it works only in their session)",
+    )
+    auth_step_up.add_argument("user_id")
     for verb in ("disable", "enable", "logout-all", "remove"):
         auth_mutation = auth_subparsers.add_parser(verb, allow_abbrev=False)
         auth_mutation.add_argument("user_id")

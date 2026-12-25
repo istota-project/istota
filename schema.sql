@@ -2647,6 +2647,13 @@ CREATE TABLE IF NOT EXISTS web_auth_ended_sessions (
     ended_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Users whose sign-ins from a new browser are announced: everyone after their
+-- first sign-in here. Known browsers themselves are in a signed cookie.
+CREATE TABLE IF NOT EXISTS web_auth_browser_watch (
+    user_id TEXT PRIMARY KEY,
+    since TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- Only digests of random, single-use credentials are stored.
 CREATE TABLE IF NOT EXISTS web_auth_tokens (
     id INTEGER PRIMARY KEY,
