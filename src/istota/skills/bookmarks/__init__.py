@@ -22,21 +22,25 @@ Environment variables:
 import argparse
 import os
 
-import httpx
-
 from istota.lib.egress_log import EGRESS_LIMITED_REASON, egress_limited, limited_refusal
+from istota.sandbox import service_http
+from istota.sandbox.service_http import path_segment
 from istota.skills._cli import fail, parse_and_resolve, run_skill_cli
 
 
 REQUEST_TIMEOUT = 30.0
+REQUEST_DEADLINE = 120.0
+# `get --include-content` answers with a page's whole HTML.
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 
 
 class KarakeepClient:
-    """Thin httpx client for the Karakeep REST API."""
+    """Thin client for the Karakeep REST API, through `service_http`."""
 
-    def __init__(self, base_url: str, api_key: str):
-        self.base_url = base_url.rstrip("/")
+    def __init__(self, base_url: str, api_key: str, *, private_hosts=()):
+        self.base_url = service_http.base_url(base_url)
         self.api_key = api_key
+        self.private_hosts = private_hosts
 
     def _request(self, method: str, path: str, **kwargs) -> dict:
         """Make an authenticated request and return parsed JSON."""
@@ -48,10 +52,14 @@ class KarakeepClient:
         if "json" in kwargs:
             headers["Content-Type"] = "application/json"
 
-        resp = httpx.request(
+        resp = service_http.send(
             method, url,
+            consumer="bookmarks",
+            private_hosts=self.private_hosts,
             headers=headers,
             timeout=REQUEST_TIMEOUT,
+            deadline_seconds=REQUEST_DEADLINE,
+            max_bytes=MAX_RESPONSE_BYTES,
             **kwargs,
         )
         if resp.status_code == 204:
@@ -93,7 +101,7 @@ class KarakeepClient:
 
     def get_bookmark(self, bookmark_id: str, include_content: bool = True) -> dict:
         params = {"includeContent": include_content}
-        return self._request("GET", f"/bookmarks/{bookmark_id}", params=params)
+        return self._request("GET", f"/bookmarks/{path_segment(bookmark_id)}", params=params)
 
     def list_bookmarks(
         self,
@@ -130,13 +138,13 @@ class KarakeepClient:
         return self._request("POST", "/bookmarks", json=body)
 
     def update_bookmark(self, bookmark_id: str, **fields) -> dict:
-        return self._request("PATCH", f"/bookmarks/{bookmark_id}", json=fields)
+        return self._request("PATCH", f"/bookmarks/{path_segment(bookmark_id)}", json=fields)
 
     def delete_bookmark(self, bookmark_id: str) -> dict:
-        return self._request("DELETE", f"/bookmarks/{bookmark_id}")
+        return self._request("DELETE", f"/bookmarks/{path_segment(bookmark_id)}")
 
     def summarize(self, bookmark_id: str) -> dict:
-        return self._request("POST", f"/bookmarks/{bookmark_id}/summarize")
+        return self._request("POST", f"/bookmarks/{path_segment(bookmark_id)}/summarize")
 
     # --- Tags ---
 
@@ -150,13 +158,13 @@ class KarakeepClient:
         body = {
             "tags": [{"tagName": name, "attachedBy": "human"} for name in tag_names],
         }
-        return self._request("POST", f"/bookmarks/{bookmark_id}/tags", json=body)
+        return self._request("POST", f"/bookmarks/{path_segment(bookmark_id)}/tags", json=body)
 
     def untag_bookmark(self, bookmark_id: str, tag_names: list[str]) -> dict:
         body = {
             "tags": [{"tagName": name} for name in tag_names],
         }
-        return self._request("DELETE", f"/bookmarks/{bookmark_id}/tags", json=body)
+        return self._request("DELETE", f"/bookmarks/{path_segment(bookmark_id)}/tags", json=body)
 
     def get_bookmarks_by_tag(self, tag_name: str, limit: int = 20) -> list[dict]:
         tags = self.list_tags(name_contains=tag_name)
@@ -164,7 +172,7 @@ class KarakeepClient:
         tag = next((t for t in tags if t["name"] == tag_name), None)
         if not tag:
             return []
-        return self._paginate(f"/tags/{tag['id']}/bookmarks", {}, limit)
+        return self._paginate(f"/tags/{path_segment(tag['id'])}/bookmarks", {}, limit)
 
     # --- Lists ---
 
@@ -173,7 +181,7 @@ class KarakeepClient:
         return data.get("lists", [])
 
     def get_list_bookmarks(self, list_id: str, limit: int = 20) -> list[dict]:
-        return self._paginate(f"/lists/{list_id}/bookmarks", {}, limit)
+        return self._paginate(f"/lists/{path_segment(list_id)}/bookmarks", {}, limit)
 
     def get_list_by_name(self, name: str) -> dict | None:
         """Find a list by name (case-insensitive)."""
@@ -194,7 +202,7 @@ class KarakeepClient:
 
     def get_bookmark_highlights(self, bookmark_id: str) -> list[dict]:
         return self._paginate(
-            f"/bookmarks/{bookmark_id}/highlights", {}, limit=0, key="highlights"
+            f"/bookmarks/{path_segment(bookmark_id)}/highlights", {}, limit=0, key="highlights"
         )
 
 
@@ -204,7 +212,9 @@ def get_client() -> KarakeepClient:
     api_key = os.environ.get("KARAKEEP_API_KEY")
     if not base_url or not api_key:
         raise ValueError("KARAKEEP_BASE_URL and KARAKEEP_API_KEY must be set")
-    return KarakeepClient(base_url, api_key)
+    return KarakeepClient(
+        base_url, api_key, private_hosts=service_http.granted_hosts("bookmarks"),
+    )
 
 
 def format_bookmark(bm: dict) -> dict:

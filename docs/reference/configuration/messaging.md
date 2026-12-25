@@ -286,7 +286,18 @@ istota secret ensure --user alice --service ntfy --key server_url --value https:
 istota secret ensure --user alice --service ntfy --key token --value tk_…
 ```
 
-It carries heartbeat alerts and the output of scheduled jobs with `output_target = "ntfy"`, always at priority `3`. It is one-way: nothing can be answered through it.
+Without a `server_url`, pushes go to `https://ntfy.sh`. The address may have a path, but no user name, `?` or `#`. A redirect is not followed.
+
+A server on a private, loopback or reserved address, such as one in the local network or in a container beside Istota, needs an `ntfy` grant in [`[private_hosts]`](core.md#private_hosts), whoever stored the address:
+
+```toml
+[private_hosts]
+"ntfy.example.internal" = ["ntfy"]
+```
+
+Without it, nothing is sent. Settings refuses to save the address and names the line to add. The log says the same for an address that is already stored, and so does the [`services.user_addresses`](../doctor-checks.md#connections-and-sharing) check.
+
+ntfy carries heartbeat alerts and the output of scheduled jobs with `output_target = "ntfy"`, always at priority `3`. It is one-way: nothing can be answered through it.
 
 ## Used by
 

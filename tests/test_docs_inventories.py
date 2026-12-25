@@ -1824,7 +1824,7 @@ class TestTheFeedsPage:
             "limits": {
                 "Feeds in one run": f"{feeds_models.DEFAULT_SCHEDULED_POLL_LIMIT}.",
                 "Between two requests to one host": f"{feeds_models.DEFAULT_HOST_GAP_SECONDS:g} seconds",
-                "One feed": f"{mib} MiB, {feeds_poller.FETCH_DEADLINE_SECONDS:g} seconds, "
+                "One feed": f"{mib} MiB uncompressed, {feeds_poller.FETCH_DEADLINE_SECONDS:g} seconds, "
                             f"{words[feeds_poller.MAX_REDIRECTS]} redirects",
                 "One run": f"after {feeds_models.DEFAULT_MAX_RUN_SECONDS / 60:g} minutes, or after waiting "
                            f"{feeds_models.DEFAULT_MAX_PACING_SECONDS:g} seconds",
@@ -1857,9 +1857,9 @@ class TestTheFeedsPage:
         wanted, doc = self.wanted(), self.PAGE.read_text()
         for old, new, problem in [
             ("| `90` |", "| `30` |", "entry_retention_days: 90"),
-            ("| 16 MiB,", "| 8 MiB,", "One feed: 16 MiB, 90 seconds, five redirects"),
+            ("| 16 MiB uncompressed,", "| 8 MiB uncompressed,", "One feed: 16 MiB uncompressed, 90 seconds, five redirects"),
             ("at 03:17:", "at 04:17:", "Once a day, at 03:17:"),
-            ("| 16 MiB,", "| 116 MiB,", "One feed: 16 MiB, 90 seconds, five redirects"),
+            ("| 16 MiB uncompressed,", "| 116 MiB uncompressed,", "One feed: 16 MiB uncompressed, 90 seconds, five redirects"),
         ]:
             assert doc.count(old) == 1, old
             assert self.problems(doc.replace(old, new), wanted) == [problem]
