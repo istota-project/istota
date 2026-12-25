@@ -90,13 +90,16 @@ class TestTheOrigins:
         assert external_origin(self.alone) == (LOCAL, "http")
         assert self.alone.site.link_hostname == LOCAL
 
-    @pytest.mark.parametrize("host", [PUBLIC, "ISTOTA.Example.com", f"{PUBLIC}:443", "ISTOTA.example.com:443"])
+    @pytest.mark.parametrize("host", [
+        PUBLIC, "ISTOTA.Example.com", f"{PUBLIC}:443", "ISTOTA.example.com:443",
+        f"{PUBLIC}:8443", f"{PUBLIC}:80", f"{PUBLIC}:", f"{PUBLIC}.", f"{PUBLIC}.:8443",
+    ])
     def test_the_public_name_in_any_spelling(self, host):
         assert is_public_request(self.config, host)
         assert request_origin(self.config, host) == (PUBLIC, "https")
 
     @pytest.mark.parametrize("host", [
-        LOCAL, "127.0.0.1:8181", "", None, f"{PUBLIC}:8443", f"{PUBLIC}:80", f"{PUBLIC}.",
+        LOCAL, "127.0.0.1:8181", "", None, f"{PUBLIC}..", f"{PUBLIC}:x",
         f"{PUBLIC}.evil.example", f"x{PUBLIC}", f"{PUBLIC}@evil.example", f"{PUBLIC},{LOCAL}",
     ])
     def test_anything_else_is_the_local_name_and_never_the_header(self, host):

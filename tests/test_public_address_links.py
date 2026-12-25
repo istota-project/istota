@@ -262,6 +262,8 @@ LOCAL_NAME_READERS = {
         "_verify_origin",             # whether there is a name to compare with at all
     },
     "webui/origin.py": {"site_origins"},
+    # Names the address a Nextcloud sign-in stops working at.
+    "setup_wizard.py": {"_public_address_guide"},
 }
 
 

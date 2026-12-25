@@ -1860,6 +1860,7 @@ message = {
     "not_set_up": "Istota is not set up yet.",
     "own_address": "This install is served at its own address already, so it takes no public address beside it.",
     "off": "This install has no public address.",
+    "off_unfinished": "A change of the public address is under way, or was interrupted and the address may still answer. If this stays, run `istota-stack public-address off` again.",
     "config": f"The public address in config.toml cannot be used: {reason}.",
     "stack_stopped": "The stack is not running: `istota-stack up` starts it.",
     "held": "The stack is held off the network: `istota-stack hold off` lifts that.",
@@ -1867,7 +1868,7 @@ message = {
     "tunnel_left_out": f"The tunnel does not run: {trouble}.",
     "tunnel_stopped": "The tunnel is stopped: `istota-stack up` starts it.",
 }.get(known, "")
-reachable = None if known in ("not_set_up", "own_address", "off") else False
+reachable = None if known in ("not_set_up", "own_address", "off", "off_unfinished") else False
 # The hold stops what goes out: the tunnel, and the question itself, but not a
 # front that reaches in.
 if known == "held" and front == "proxy":
@@ -1879,7 +1880,8 @@ if not known:
         if row["name"] != "web.public_address" or row["status"] == "skip" or row["code"] == "not_checked":
             raise ValueError
         problem = row["code"]
-        reachable = row["status"] == "ok"
+        # Asked and answered by this network, not by what visitors reach.
+        reachable = None if problem == "private_address" else row["status"] == "ok"
         message = ". ".join(part.strip().rstrip(".") for part in (row["detail"], row["remedy"]) if part.strip()) + "."
         if "." not in message.split()[0]:
             message = message[0].upper() + message[1:]
@@ -1937,6 +1939,7 @@ cmd_public_address_status() {
         if [ "$front" = off ]; then
             known=off
             [ -n "$local_address" ] || known=own_address
+            if address_owed || [ -n "$(tunnel_containers)" ]; then known=off_unfinished; fi
         elif [ -n "$reason" ]; then
             known=config
         elif [ -z "$local_address" ]; then
@@ -2030,16 +2033,24 @@ public_address_config() {
 # then bring a running stack onto both. $2 is the command to run after a failure
 # and the rest is public_address_config's, whose output goes into the caller's
 # `guide`; `stack_is_down` is the caller's too. RESTART_OWED is there from before the
-# first write until the restart is done, so the next run finishes one that died.
+# first write until the restart is done, so the next run finishes one that died, and
+# so does an `up` that finds this line in it. `status` reads the line too.
+ADDRESS_OWED="public-address"
+address_owed() { grep -qxF "$ADDRESS_OWED" "$RESTART_OWED" 2>/dev/null; }
+
 apply_public_address() {
-    local token="$1" again="$2" owed="" changed="" new_token="" rc=0
+    local token="$1" again="$2" owed="" marked="" changed="" new_token="" rc=0 running
     shift 2
-    if [ -e "$RESTART_OWED" ]; then owed=1; else touch "$RESTART_OWED"; fi
+    [ ! -e "$RESTART_OWED" ] || owed=1
+    if ! address_owed; then marked=1; echo "$ADDRESS_OWED" >> "$RESTART_OWED"; fi
     guide="$(public_address_config "$@")" || rc=$?
     case "$rc" in
         0) ;;
         3) changed=1 ;;
-        78) [ -n "$owed" ] || rm -f "$RESTART_OWED"; exit "$EXIT_REFUSED_ADDRESS" ;;
+        78)
+            # Nothing changed: what is left is a restart something else owes, whose mark is empty.
+            if [ -z "$owed" ]; then rm -f "$RESTART_OWED"; elif [ -n "$marked" ]; then : > "$RESTART_OWED"; fi
+            exit "$EXIT_REFUSED_ADDRESS" ;;
         *) printf '%s\n' "$guide" >&2
            die "the public address could not be changed (the one-shot container exited ${rc}). Run ${again} again." ;;
     esac
@@ -2057,7 +2068,10 @@ apply_public_address() {
     if [ -n "$new_token" ] || [ -z "$(setting_field "$(public_address_settings)" tunnel)" ]; then
         remove_tunnel_containers || die "the tunnel's container could not be removed. Run ${again} again."
     fi
-    if [ -z "$(compose ps -q "$(main_service)" 2>/dev/null)" ]; then
+    # web alone still serves the old settings, so the daemon is not the only one asked.
+    running="$(compose ps -q "$(main_service)" web nginx)" \
+        || die "the stack's containers could not be listed. Run ${again} again."
+    if [ -z "$running" ]; then
         rm -f "$RESTART_OWED"
         stack_is_down=1
         return 0
@@ -2159,7 +2173,10 @@ cmd_public_address_set() {
         return 0
     elif [ "$front" = cloudflare ]; then
         id="$(tunnel_containers | head -n 1)"
-        [ -n "$id" ] || die "https://${name} is set and its tunnel did not start: $(setting_field "$(tunnel_state "$(public_address_settings)")" problem). Run ${again} again."
+        if [ -z "$id" ]; then
+            problem="$(setting_field "$(tunnel_state "$(public_address_settings)")" problem)"
+            die "https://${name} is set and its tunnel did not start: ${problem:-Docker could not start its container, and the reason is above}. Run ${again} again."
+        fi
         log "waiting for the tunnel to connect"
         deadline=$(( SECONDS + TUNNEL_WAIT ))
         until tunnel_ready "$id"; do
@@ -2185,6 +2202,8 @@ cmd_public_address_off() {
         || refuse_address "istota is not set up yet, so it has no public address."
     take_stack_lock public-address
     [ -z "$(public_address_settings)" ] || had=1
+    # Before the config: a run that dies later has closed the address already.
+    remove_tunnel_containers || die "the tunnel's container could not be removed. Nothing else was changed. Run \`${again}\` again."
     apply_public_address "$token" "\`${again}\`" --no-public-address
     log "${had:+the public address is off. }Istota answers at its local address alone."
 }
@@ -2683,32 +2702,40 @@ refuse_older_checkout_on_pinned_browser_network() {
 
 # `up` for stack_up, whose `active` this keeps to what was started. Compose stops at
 # the first container that does not start, and neither the VPN's nor the tunnel's
-# must cost the rest of the stack. The VPN goes first: it has a device, an address
-# and a provider that can fail, and the tunnel's container has nothing.
+# must cost the rest of the stack, nor a broken one the other. The VPN goes first:
+# it has a device, an address and a provider that can fail.
 up_with_what_starts() {
-    local vpn="$1" tunnel="$2" arg status=0 args
+    local vpn="$1" tunnel="$2" try arg status=0 args tries
     shift 2
-    while :; do
-        WITH_VPN="$vpn" WITH_TUNNEL="$tunnel" compose "$@" && return 0
-        status=$?
-        if [ "$vpn" = 1 ]; then
-            log "WARNING: the stack did not start with the VPN; starting it without. Reads meant for the VPN fail, until \`istota-stack vpn watch\` suspends it and they do what when_down says; \`istota-stack up\` tries it again."
-            vpn=0
-        elif [ "$tunnel" = 1 ]; then
-            log "WARNING: the stack did not start with the tunnel; starting it without. The public address does not answer; \`istota-stack up\` tries it again."
-            tunnel=0
-        else
-            return "$status"
-        fi
+    case "${vpn}${tunnel}" in
+        11) tries="11 01 10 00" ;;
+        10) tries="10 00" ;;
+        01) tries="01 00" ;;
+        *) tries="00" ;;
+    esac
+    for try in $tries; do
         args=()
         for arg in "$@"; do
-            if [ "$arg" = vpn ] && [ "$vpn" = 0 ]; then continue; fi
-            if [ "$arg" = cloudflared ] && [ "$tunnel" = 0 ]; then continue; fi
+            if [ "$arg" = vpn ] && [ "${try%?}" = 0 ]; then continue; fi
+            if [ "$arg" = cloudflared ] && [ "${try#?}" = 0 ]; then continue; fi
             args+=("$arg")
         done
-        set -- "${args[@]}"
-        active="$(WITH_VPN="$vpn" WITH_TUNNEL="$tunnel" compose config --services)"
+        if [ "$try" != "${vpn}${tunnel}" ]; then
+            active="$(WITH_VPN="${try%?}" WITH_TUNNEL="${try#?}" compose config --services)"
+        fi
+        if WITH_VPN="${try%?}" WITH_TUNNEL="${try#?}" compose "${args[@]}"; then
+            if [ "$vpn" != "${try%?}" ]; then
+                log "WARNING: the stack did not start with the VPN and was started without. Reads meant for the VPN fail, until \`istota-stack vpn watch\` suspends it and they do what when_down says; \`istota-stack up\` tries it again."
+            fi
+            if [ "$tunnel" != "${try#?}" ]; then
+                log "WARNING: the stack did not start with the tunnel and was started without. The public address does not answer; \`istota-stack up\` tries it again."
+            fi
+            return 0
+        else
+            status=$?
+        fi
     done
+    return "$status"
 }
 
 # `up -d`, then the containers of services no active profile names removed:
@@ -5635,7 +5662,17 @@ cmd_up() {
     load_apparmor || die "the AppArmor profile did not load; the stack was not started."
     # Before the containers, so doctor's boot run finds the copies.
     copy_stack_env_out
-    stack_up
+    # A change of the public address that died: web would go on with its old settings.
+    if address_owed; then
+        if [ -n "$(compose ps -q web 2>/dev/null)" ]; then
+            restart_for_config
+        else
+            stack_up
+            rm -f "$RESTART_OWED"
+        fi
+    else
+        stack_up
+    fi
     # The first certificate: nginx serves the ACME challenge on port 80 from its
     # bootstrap template until one exists, and certbot's deploy hook restarts it
     # onto the full template.

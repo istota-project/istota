@@ -5243,9 +5243,10 @@ class TestTheTunnelOverlay:
 
     @pytest.mark.parametrize("broken,tried", [
         ((_VpnStack.OVERLAY,), [(True, True), (False, True)]),
-        ((_VpnStack.OVERLAY, _TunnelStack.OVERLAY), [(True, True), (False, True), (False, False)]),
+        ((_TunnelStack.OVERLAY,), [(True, True), (False, True), (True, False)]),
+        ((_VpnStack.OVERLAY, _TunnelStack.OVERLAY), [(True, True), (False, True), (True, False), (False, False)]),
     ])
-    def test_a_vpn_that_cannot_start_keeps_the_tunnel(self, tunnel, broken, tried):
+    def test_neither_of_them_costs_the_other(self, tunnel, broken, tried):
         tunnel.config(tunnel.CONFIG + _VpnStack.CONFIG)
         tunnel.fail_up_with(*broken)
         result = tunnel.fx.run("up")
@@ -5810,13 +5811,58 @@ class TestPublicAddressOff:
         result = public.verb("off", *(["--forget-token"] if forget else []))
         assert result.returncode == 0, result.stdout + result.stderr
         assert public.site() == {"hostname": "localhost:8181"}
-        assert public.acts() == ["config", "remove", "up", "restart"]
+        # Closed before anything that can fail, and once more after the config.
+        assert public.acts() == ["remove", "config", "remove", "up", "restart"]
         assert public.token() == ("" if forget else _tunnel_token())
 
     def test_twice_restarts_nothing(self, public):
         result = public.verb("off", STUB_TUNNEL_CONTAINER="")
         assert result.returncode == 0, result.stderr
         assert public.acts() == ["config"]
+
+    @pytest.mark.parametrize("fails", [{"STUB_PUBLIC_RC": "1"}, {"STUB_UP_RC": "1"}])
+    def test_one_that_fails_has_closed_the_tunnel_and_status_says_so(self, public, fails):
+        public.verb("set", "istota.example.com", "--tunnel", stdin=_tunnel_token())
+        if "STUB_PUBLIC_RC" in fails:
+            public.config(public.OFF)  # written before the one-shot died
+        result = public.verb("off", "--forget-token", **fails)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert public.acts()[0] == "remove" and public.owed()
+        state = json.loads(public.verb("status", "--json", STUB_TUNNEL_CONTAINER="").stdout)
+        assert (state["tunnel"], state["problem"], state["reachable"]) == ("off", "off_unfinished", None)
+        assert "public-address off" in state["message"]
+        assert public.verb("off", "--forget-token").returncode == 0
+        state = json.loads(public.verb("status", "--json", STUB_TUNNEL_CONTAINER="").stdout)
+        assert (state["problem"], public.owed()) == ("", False)
+
+    def test_a_tunnel_still_there_while_the_settings_say_off_is_reported(self, public):
+        assert json.loads(public.verb("status", "--json").stdout)["problem"] == "off_unfinished"
+
+    def test_containers_that_cannot_be_listed_are_not_a_stopped_stack(self, public):
+        stub = Path(public.fx.env["PATH"].split(":")[0]) / "docker"
+        stub.write_text(stub.read_text().replace(
+            'case "$args" in\n', 'case "$args" in\n  *" ps -q daemon web nginx "*) echo "no daemon" >&2; exit 1 ;;\n', 1))
+        result = public.verb("off")
+        assert result.returncode == 1 and "could not be listed" in result.stderr
+        assert public.owed()
+
+    @pytest.mark.parametrize("web, restarted", [("web1", True), ("", False)])
+    def test_an_up_finishes_a_change_that_died(self, public, web, restarted):
+        public.verb("set", "istota.example.com", "--proxy", STUB_UP_RC="1")
+        assert public.owed()
+        stub = Path(public.fx.env["PATH"].split(":")[0]) / "docker"
+        stub.write_text(stub.read_text().replace(
+            'case "$args" in\n', f'case "$args" in\n  *" ps -q web "*) echo "{web}"; exit 0 ;;\n', 1))
+        public.fx.calls.unlink()
+        assert public.fx.run("up").returncode == 0
+        assert "up" in public.acts() and ("restart all" in public.acts()) == restarted
+        assert not public.owed()
+
+    def test_a_refused_change_leaves_a_restart_owed_by_something_else(self, public):
+        mark = public.fx.stack / ".restart-owed"
+        mark.touch()
+        assert public.verb("set", "istota.example.com", "--proxy", STUB_PUBLIC_RC="78").returncode == 78
+        assert mark.read_text() == ""
 
 
 class TestPublicAddressStatus:
@@ -5922,7 +5968,7 @@ class TestPublicAddressStatus:
         assert (document["reachable"], document["problem"]) == (False, "service_unreachable")
 
     def test_no_public_address(self, public):
-        document = self._json(public)
+        document = self._json(public, STUB_TUNNEL_CONTAINER="")
         assert (document["hostname"], document["tunnel"], document["tunnel_state"]) == ("", "off", "")
         assert (document["reachable"], document["problem"]) == (None, "")
         assert not any("doctor" in call for call in public.fx.docker_calls())
@@ -5935,7 +5981,7 @@ class TestPublicAddressStatus:
     def test_an_install_with_an_address_of_its_own(self, public):
         path = public.fx.stack / "host.env"
         path.write_text(path.read_text().replace("INGRESS=local", "INGRESS=direct"))
-        document = self._json(public)
+        document = self._json(public, STUB_TUNNEL_CONTAINER="")
         assert (document["local_address"], document["tunnel"], document["problem"]) == ("", "off", "")
         assert "own address" in document["message"]
 
@@ -5985,7 +6031,11 @@ class TestPublicAddressStatus:
         for said in ("https://istota.example.com", "http://localhost:8080", "Cloudflare tunnel", "connected", "answers with Istota"):
             assert said in result.stdout, result.stdout
         on.config(on.OFF)
-        assert "no public address" in on.verb().stdout
+        assert "no public address" in on.verb(STUB_TUNNEL_CONTAINER="").stdout
+
+    def test_a_name_this_network_answers_itself_is_not_a_no(self, on):
+        document = self._json(on, STUB_DOCTOR=self._doctor("warn", "private_address", "leads to 192.168.1.10", "Try a phone"))
+        assert (document["reachable"], document["problem"]) == (None, "private_address")
 
 
 class TestThePublicAddressReader:
