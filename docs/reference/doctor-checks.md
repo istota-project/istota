@@ -157,6 +157,7 @@ These skip when the developer skill has no forge token configured.
 | `servarr.connection` | Each configured arr app answers with its key, one result per app |
 | `sharing.ics_feeds` | How the calendar feeds users shared with Istota are doing, as counts |
 | `sharing.ocm` | A remote server can reach the Open Cloud Mesh receiver at `[site] hostname` |
+| `services.user_addresses` | Every ntfy and Karakeep server that users entered may be reached. Warns for one on a private address with no grant, with the [`[private_hosts]`](configuration/core.md#private_hosts) line to add, and for an address that cannot be used, as a count. It names the host and no user. Skipped where the master key is missing |
 
 ## Users and configuration
 

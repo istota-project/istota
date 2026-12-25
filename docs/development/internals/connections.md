@@ -26,7 +26,7 @@ A Nextcloud hiccup must not fail the daemon's start, so those four keep the `Non
 
 **Talk from the CLI.** The skill is a one-shot process without the daemon's event loop, so it uses `nextcloud.talk.transient_client(config)`, the one exemption from the rule that no `TalkClient` is built outside the singleton. The transport keeps inbound polling and outbound delivery.
 
-**Searching one conversation.** Unified search's `from` parameter means "the page I am on" and leaves that conversation out. `talk search --token` therefore fetches more than asked for and filters on `attributes.conversation`.
+**Searching one conversation.** Unified search's `from` parameter means "the page I am on" and leaves that conversation out. `talk search --token` therefore fetches more than asked for and filters on `attributes.conversation`. A search that filters reads further pages until it has as many results as asked for, at most ten, so a message that is left out does not show as a missing result.
 
 **Link expiry** is computed from UTC, since the server judges it by its own clock. A server ahead of UTC can still take a one-day expiry for the same day.
 

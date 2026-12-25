@@ -165,6 +165,7 @@ src/istota/
 │   ├── peer_process.py   # Who connected to a Unix socket, and whether they descend from a task's root → sandbox.md
 │   ├── forge_cli.py      # The `gh` / `glab` wrapper: deny policy + server-side token injection → sandbox.md
 │   ├── guarded_http.py   # HTTP to a host somebody else chose: a request pinned to a checked address, and a guarded send with per-hop redirect checks → sandbox.md
+│   ├── service_http.py   # A user's own ntfy or Karakeep server through that guard: the address rule, the refusal text naming the grant, path quoting → sandbox.md
 │   ├── net_guard.py      # Whether an address is public: the SSRF rule shared by WebFetch and the wordpress skill → leaf-modules.md
 │   ├── vpn_exit.py       # The address web reads leave from, asked directly or through the `[vpn]` proxy: doctor's `runtime.vpn` and `istota-stack vpn` → sandbox.md
 │   ├── vpn_route.py      # Which web reads go through the `[vpn]` proxy, and the CONNECT that asks it; vendored into the browser image → leaf-modules.md
@@ -252,6 +253,7 @@ src/istota/
 │   ├── sqlite_util.py    # One SQLite open, each caller's pragma set as parameters; no journal_mode, deliberately → leaf-modules.md
 │   ├── du.py             # Du-style tree measurement and the first-level directory scan → leaf-modules.md
 │   ├── image_sniff.py    # Which bytes `/chat/files` will serve `inline` on the app's own origin → leaf-modules.md
+│   ├── image_formats.py  # The formats an `Image.open` offers its bytes to, and the one HEIF registration → leaf-modules.md
 │   ├── audio_sniff.py    # Which bytes are audio the transcription pipeline decodes, and `AUDIO_EXTENSIONS` → leaf-modules.md
 │   ├── video_sniff.py    # Which bytes are an MP4 the GIF frame extractor opens → leaf-modules.md
 │   ├── gif_frames.py     # The child that tiles a GIF-as-MP4's frames into one JPEG; stdlib, PyAV and Pillow → leaf-modules.md
@@ -275,10 +277,11 @@ src/istota/
 │   ├── workspace_marker.py  # The `.istota-workspace` a host folder's workspace carries, and whether the host requires it → leaf-modules.md
 │   ├── dav_xml.py        # Hardened DAV multistatus parsing, principal hrefs and path segments, for CardDAV and the web sharing module → leaf-modules.md
 │   ├── https_endpoint.py # The `host:port` a plain https URL names, strictly: the reaper's fetch and the devbox git credential → leaf-modules.md
-│   ├── url_redact.py     # A configured URL safe to print, userinfo replaced or removed: doctor, the admin cards and the servarr skill → leaf-modules.md
+│   ├── url_redact.py     # A configured URL safe to print, userinfo replaced or removed: doctor, the admin cards and the servarr skill; and one-use Istota links with their query taken out → leaf-modules.md
 │   ├── fixed_get.py      # One credentialed GET to a fixed URL, no redirect, no proxy: the usage poll and Anthropic's model list → leaf-modules.md
 │   ├── rate_limit.py     # A sliding-window hit counter per key, in bounded memory, for public routes with no table behind them → leaf-modules.md
 │   ├── browser_console.py  # A user's browser console socket name, shared by the browser pool and the web relay; vendored into the browser image → leaf-modules.md
+│   ├── capped_decode.py  # A gzip or deflate response body decoded in bounded pieces, for a caller with a cap; vendored into the browser image → leaf-modules.md
 │   ├── egress_log.py     # `egress-refused.jsonl`: what a task was refused, on its way from a seam with no database to the table → leaf-modules.md
 │   ├── skill_module.py   # A skill plugin's name and value rules, which package runs a skill with no index, and the tree check `istota-stack plugins sync` runs → leaf-modules.md
 │   └── unix_connect.py   # Connecting to a Unix socket without following a symlink at its leaf → leaf-modules.md

@@ -67,7 +67,7 @@ An install can have custom skills too: [plugins](plugin-packages.md), and skills
 | `wordpress` | [WordPress sites](wordpress.md) | Everyone | | |
 | `writing` | How the bot writes, in every reply and every text | Everyone | Always | |
 
-A skill that is offered may still have nothing to work with. `bookmarks`, for one, says that no Karakeep is connected until you enter your access in the web app's settings.
+A skill that is offered may still have nothing to work with. `bookmarks`, for one, says that no Karakeep is connected until you enter your access in the web app's settings. A Karakeep on a private address also needs a `bookmarks` grant from the operator in [`[private_hosts]`](configuration/core.md#private_hosts).
 
 ### What a skill needs
 

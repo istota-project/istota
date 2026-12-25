@@ -52,8 +52,8 @@ Everything crosses the hop from the proxy to the stack: passwords, session cooki
    - Apache: `mod_proxy_wstunnel`, or `ProxyPass ... upgrade=websocket` on Apache 2.4.47 and later.
    - Caddy, HAProxy and Traefik do it by default.
 
-5. Allow request bodies as large as the attachments you allow, [25 MB by default](../../reference/stack.md#upload-limits). Give `/istota/auth/` and `/istota/public/api/`, which anyone can post to, a limit as small as the stack's own.
-6. Keep `/istota/auth/set-password`, `/istota/secret` and `/istota/public/api/` out of the proxy's access log, or leave query strings out of it. Their addresses carry tokens that give access.
+5. Allow request bodies as large as the uploads you allow, [100 MB by default](../../reference/stack.md#upload-limits), and pass them on without storing them first (nginx: `proxy_request_buffering off;`). Otherwise the proxy keeps a whole upload before Istota can refuse it. Give `/istota/auth/` and `/istota/public/api/`, which anyone can post to, a limit as small as the stack's own.
+6. Keep `/istota/auth/set-password`, `/istota/secret` and `/istota/public/api/` out of the proxy's access log, or leave query strings out of it. Do the same for `/webhooks/location`, and keep `/istota/calendar/` out altogether, since its token is in the path. Their addresses carry tokens that give access. nginx applies a location's log setting only once it has read the headers, so a malformed request is logged by the server block's `access_log`. Give that one a format without the address.
 
 If the proxy verifies against a certificate authority of your own, choose `files` in step 1 and put `fullchain.pem` and `privkey.pem` in `/srv/app/istota/certs/` instead.
 

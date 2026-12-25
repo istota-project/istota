@@ -133,11 +133,14 @@ it('opens the editor on a user it has just created', async () => {
   });
   await fireEvent.click(within(dialog).getByRole('button', { name: 'Add and invite' }));
   await waitFor(() =>
-    expect(api.createAdminUser).toHaveBeenCalledWith({
-      user_id: 'carol',
-      email: 'carol@example.com',
-      display_name: '',
-    }),
+    expect(api.createAdminUser).toHaveBeenCalledWith(
+      {
+        user_id: 'carol',
+        email: 'carol@example.com',
+        display_name: '',
+      },
+      undefined,
+    ),
   );
   await waitFor(() => expect(api.getAdminUser).toHaveBeenCalledWith('carol'));
   expect(await screen.findByRole('dialog', { name: 'Settings for Carol' })).toBeTruthy();
@@ -174,6 +177,72 @@ it('keeps a create error and the entered email in the dialog', async () => {
   expect(within(dialog).getByLabelText('Email')).toHaveValue('dave@example.com');
   await waitFor(() => expect(api.getAdminUsers).toHaveBeenCalledTimes(2));
   expect(api.getAdminUser).not.toHaveBeenCalled();
+});
+
+async function submitNewUser(id: string) {
+  render(Page);
+  await fireEvent.click(await screen.findByRole('button', { name: 'Add user' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Add user' });
+  await fireEvent.input(within(dialog).getByLabelText('User ID'), { target: { value: id } });
+  await fireEvent.input(within(dialog).getByLabelText('Email'), {
+    target: { value: `${id}@example.com` },
+  });
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Add and invite' }));
+  return dialog;
+}
+
+it('asks the admin to confirm an ID that already carries access, then creates it', async () => {
+  api.startStepUp.mockResolvedValue({
+    method: 'password',
+    methods: ['password'],
+    request_id: 'r1',
+    expires_at: '',
+  });
+  api.createAdminUser.mockRejectedValueOnce(
+    new api.GroupApiError(403, '', 'This confirmation has expired. Start again.', 'dead'),
+  );
+  await submitNewUser('carol');
+  const confirm = await screen.findByRole('dialog', { name: 'Confirm sensitive action' });
+  expect(api.startStepUp).toHaveBeenCalledWith('admin_identity_change', 'carol');
+  await fireEvent.input(await within(confirm).findByLabelText('Account password'), {
+    target: { value: 'my passphrase' },
+  });
+  await fireEvent.click(within(confirm).getByRole('button', { name: 'Confirm' }));
+  await waitFor(() =>
+    expect(api.createAdminUser).toHaveBeenLastCalledWith(
+      { user_id: 'carol', email: 'carol@example.com', display_name: '' },
+      { request_id: 'r1', password: 'my passphrase' },
+    ),
+  );
+  expect(await screen.findByRole('dialog', { name: 'Settings for Carol' })).toBeTruthy();
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog', { name: 'Confirm sensitive action' })).toBeNull(),
+  );
+});
+
+it('closes the form on a user who was saved but not invited', async () => {
+  api.createAdminUser.mockRejectedValueOnce(
+    new api.GroupApiError(502, '', 'The identity is saved; try sending again.'),
+  );
+  const saved = { ...rows[1], user_id: 'carol', display_name: 'Carol' };
+  api.getAdminUsers
+    .mockResolvedValueOnce({ users: rows, orphans: [], email_enabled: true })
+    .mockResolvedValue({ users: [...rows, saved], orphans: [], email_enabled: true });
+  await submitNewUser('carol');
+  await waitFor(() =>
+    expect(notices.notifyError).toHaveBeenCalledWith('The identity is saved; try sending again.'),
+  );
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add user' })).toBeNull());
+  expect(screen.getByRole('row', { name: /Carol/ })).toBeTruthy();
+});
+
+it('says in the form why an admin with no email login cannot confirm', async () => {
+  api.createAdminUser.mockRejectedValueOnce(
+    new api.GroupApiError(403, '', 'On the server, istota auth add alice adds one.', 'unavailable'),
+  );
+  const dialog = await submitNewUser('carol');
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent('istota auth add alice');
+  expect(screen.queryByRole('dialog', { name: 'Confirm sensitive action' })).toBeNull();
 });
 
 it('explains removal in a confirmation and only acts after confirmation', async () => {

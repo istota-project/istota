@@ -232,10 +232,19 @@ def _preview(conn, user_id, read, entries):
                          dict(Counter(reason for _, reason in read.skipped)))
 
 
+def _read_upload(db_path, data: bytes, passphrase: str, keyfile: bytes | None) -> "VaultRead":
+    """The file parsed in the bounded worker, never in this process: its author
+    chooses what the key derivation costs."""
+    from istota.credentials import kdbx_worker
+
+    return kdbx_worker.read_vault(data, passphrase, keyfile,
+                                  lock_path=kdbx_worker.decrypt_lock_path(db_path))
+
+
 def preview(db_path, user_id, data: bytes, passphrase: str, *, keyfile: bytes | None = None) -> ImportPreview:
     if not store.secret_key_available():
         raise store.SecretKeyMissingError("The credential store is not configured")
-    read = parse_vault(data, passphrase, keyfile=keyfile)
+    read = _read_upload(db_path, data, passphrase, keyfile)
     with db.get_db(db_path) as conn:
         return _preview(conn, user_id, read, _entries(read))
 
@@ -249,7 +258,7 @@ def apply(db_path, user_id, data: bytes, passphrase: str, *, selected: Sequence[
         raise ValueError("import_nothing_selected")
     if hashlib.sha256(data).hexdigest() != expected_digest:
         raise ValueError("import_file_changed")
-    read = parse_vault(data, passphrase, keyfile=keyfile)
+    read = _read_upload(db_path, data, passphrase, keyfile)
     entries = _entries(read)
     imported, not_imported = [], {}
     with (nullcontext(connection) if connection is not None else db.get_db(db_path)) as conn:
@@ -373,6 +382,10 @@ class VaultCorrupt(VaultError):
     """Bytes that are not a readable KeePass database."""
 
 
+class VaultTooCostly(VaultCorrupt):
+    """The key derivation needs more memory than the process opening it has."""
+
+
 class VaultLocked(VaultError):
     """The stored credentials do not open the file."""
 
@@ -411,6 +424,41 @@ class VaultRead:
         )
 
 
+def vault_read_to_json(read: VaultRead) -> dict:
+    return {
+        "digest": read.digest,
+        "services": read.services,
+        "held": sorted(read.held),
+        "truncated": read.truncated,
+        "scoped": read.scoped,
+        "skipped": [list(pair) for pair in read.skipped],
+        "generated_count": read.generated_count,
+        "bindings": read.bindings,
+        "no_auto_grant": sorted(read.no_auto_grant),
+        "generated": read.generated,
+        "generated_bindings": read.generated_bindings,
+    }
+
+
+def vault_read_from_json(value: dict) -> VaultRead:
+    """The inverse. Raises `KeyError`, `TypeError` or `ValueError` on another shape."""
+    mappings = {key: value[key] for key in ("services", "bindings", "generated", "generated_bindings")}
+    if not all(isinstance(mapping, dict) for mapping in mappings.values()):
+        raise TypeError("not a vault read")
+    if not isinstance(value["digest"], str) or not isinstance(value["truncated"], str):
+        raise TypeError("not a vault read")
+    return VaultRead(
+        digest=value["digest"],
+        held=frozenset(value["held"]),
+        truncated=value["truncated"],
+        scoped=bool(value["scoped"]),
+        skipped=tuple((name, reason) for name, reason in value["skipped"]),
+        generated_count=int(value["generated_count"]),
+        no_auto_grant=frozenset(value["no_auto_grant"]),
+        **mappings,
+    )
+
+
 #: The reserved root group and manifest marker of an installation backup
 #: (`config_editor/backup.py`). Named here so a user import can refuse one.
 INSTALLATION_BACKUP_GROUP = "Istota installation backup"
@@ -434,6 +482,7 @@ def open_database(data: bytes, passphrase: str | None, *, keyfile: bytes | None 
             HeaderChecksumError,
             PayloadChecksumError,
         )
+        from argon2.exceptions import HashingError
     except ImportError as exc:
         raise VaultLibraryMissing(
             "the 'vault' extra is not installed on this host"
@@ -447,6 +496,8 @@ def open_database(data: bytes, passphrase: str | None, *, keyfile: bytes | None 
             "the supplied credentials do not open this vault — check the passphrase "
             "and key file; hardware keys are not supported"
         ) from exc
+    except (MemoryError, HashingError):
+        raise VaultTooCostly("the file's key derivation needs too much memory") from None
     except (HeaderChecksumError, PayloadChecksumError) as exc:
         raise VaultCorrupt("the file is not a readable KeePass database") from exc
     except Exception as exc:

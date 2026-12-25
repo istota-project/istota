@@ -9,6 +9,10 @@ group is in the task's resolved set, ``ISTOTA_TASK_GROUPS``. Absent means none.
 Every refusal reads the same, so a CLI built on this is no group-existence
 oracle: an invalid id, an unknown group, a group the caller is not in and one
 outside the resolved set all answer ``not a member of group '<id>'``.
+
+A write also asks ``group_write_refusal``: a group in ``ISTOTA_READ_ONLY_GROUPS``
+(All users, for a task whose user is not an admin) is read and not written. The
+caller can already read that group, so this refusal says why.
 """
 
 from __future__ import annotations
@@ -51,3 +55,15 @@ def group_access_denied(group_id: str) -> bool:
             return not db.is_group_member(conn, group_id, user_id)
     except Exception:  # noqa: BLE001
         return True
+
+
+def group_write_refusal(group_id: str) -> str | None:
+    """Why the caller may not write ``group_id``'s store, or None."""
+    from istota.sandbox.host_paths import READ_ONLY_GROUPS_VAR
+
+    if group_access_denied(group_id):
+        return group_refusal(group_id)
+    read_only = {g.strip() for g in os.environ.get(READ_ONLY_GROUPS_VAR, "").split(",")}
+    if group_id in read_only:
+        return f"only an admin's task can write to group '{group_id}'; this one can read it"
+    return None

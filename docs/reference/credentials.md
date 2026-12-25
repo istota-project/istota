@@ -76,6 +76,8 @@ The account is the user's. The values are encrypted under the master key in the 
 
 **The CARTO key reaches the browser.** It is part of the address of each map tile, so anybody who loads the map can see it. CARTO gives such keys out for this use.
 
+An ntfy or Karakeep server on a private address is used only when the operator [grants its host](configuration/core.md#private_hosts) to `ntfy` or `bookmarks`.
+
 A user's own mail accounts are in Settings > Connections too, when the install allows them. Google and [Garmin](../how-to/connect/connect-garmin.md) tokens refresh by themselves.
 
 ## Stored credentials
@@ -263,7 +265,7 @@ Never to a shared room, SMS, mail or the bell. With no private room, none is sen
 
 The server stores a digest of the link's token and deletes the record seven days after the link expires. Logs have the number of the link and the name of the credential, and never the token, the value or the username. The page is not cached, sends no referrer, cannot be framed and is not indexed.
 
-A reply that quotes the link's message shows the bot "the secret link message" in its place. The iOS app's alert for a link in a web room does not show it. Talk and WhatsApp may show the link in their own notifications, also on a locked screen.
+A reply that quotes the link's message shows the bot "the secret link message" in its place, and so does reading the conversation back from Talk. The iOS app's alert for a link in a web room does not show it. Talk and WhatsApp may show the link in their own notifications, also on a locked screen.
 
 ## KeePass files
 
@@ -272,6 +274,8 @@ A reply that quotes the link's message shows the bot "the secret link message" i
 | | |
 |---|---|
 | Size | At most 8 MiB, 512 entries and eight levels of groups |
+| Opening the file | In a process of its own, for up to 15 seconds and 1 GiB of memory, one at a time in the install, together with uploaded installation backups. A file whose key derivation needs more is refused; lower it in your password manager |
+| How often | 12 previews and imports in ten minutes for each user, in the web app |
 | Part of the file | The top-level group `istota`, if there is one. Otherwise everything but the recycle bin |
 | Names | The groups and the title, in lower case with underscores |
 | Fields | Password, username, address, two-factor secret and custom fields |

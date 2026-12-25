@@ -18,14 +18,18 @@ over `(request-target) content-length date digest host`).
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
 import os
 import re
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from email.utils import formatdate
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -432,6 +436,85 @@ class TestRoutes:
             answer = await c.get("/ocm-provider/", follow_redirects=False)
         assert answer.status_code == 200
         assert answer.json()["endPoint"] == "https://example.com/ocm"
+
+
+class TestRoutesUnderLoad:
+    """Offers wait on somebody else's server, in threads and places of their own."""
+
+    @pytest.fixture
+    def held(self, monkeypatch):
+        """`receive_share` replaced by one that waits, as on a slow sender."""
+        release = threading.Event()
+        running, bodies = [], []
+
+        def wait(conn, config, body, headers, *, client_address=None):
+            running.append(threading.current_thread().name)
+            bodies.append(json.loads(body))
+            assert release.wait(30)
+            return ocm.OcmAnswer(201, {"recipientDisplayName": "alice"})
+
+        monkeypatch.setattr(ocm, "receive_share", wait)
+        yield SimpleNamespace(release=release, running=running, bodies=bodies)
+        release.set()
+
+    @staticmethod
+    def _app(config):
+        from fastapi import FastAPI
+
+        from istota.sharing import ocm_routes
+
+        app = FastAPI()
+        app.include_router(ocm_routes.router)
+        app.dependency_overrides[ocm_routes.current_config] = lambda: config
+
+        @app.post("/signed-in")
+        async def signed_in():
+            return {"ok": await asyncio.to_thread(lambda: True)}
+
+        return app
+
+    async def test_waiting_offers_do_not_hold_up_other_requests(self, config, held):
+        from httpx import ASGITransport, AsyncClient
+
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=8))
+        transport = ASGITransport(app=self._app(config))
+        async with AsyncClient(transport=transport, base_url=f"https://{SITE}") as client:
+            offers = [asyncio.create_task(client.post("/ocm/shares", json={})) for _ in range(30)]
+            async with asyncio.timeout(20):
+                while sum(offer.done() for offer in offers) < 24:
+                    await asyncio.sleep(0.01)
+            answer = await asyncio.wait_for(client.post("/signed-in"), 5)
+            assert answer.json() == {"ok": True}
+            assert sum(offer.done() for offer in offers) == 24
+            held.release.set()
+            answers = await asyncio.gather(*offers)
+        statuses = sorted(a.status_code for a in answers)
+        assert statuses == [201] * 6 + [429] * 24
+        refused = next(a for a in answers if a.status_code == 429)
+        assert refused.json() == {"message": "rate_limited", "validationErrors": []}
+        assert refused.headers["cache-control"] == "no-store"
+        assert len(set(held.running)) <= 2
+
+    async def test_a_place_is_free_again_when_its_work_ends(self, config, held):
+        from httpx import ASGITransport, AsyncClient
+
+        from istota.sharing import ocm_routes
+
+        transport = ASGITransport(app=self._app(config))
+        async with AsyncClient(transport=transport, base_url=f"https://{SITE}") as client:
+            offers = [asyncio.create_task(client.post("/ocm/shares", json=n)) for n in range(6)]
+            async with asyncio.timeout(20):
+                while ocm_routes._places._value or len(held.bodies) < 2:
+                    await asyncio.sleep(0.01)
+            # The sender hanging up frees no place while its thread still waits.
+            running = offers[held.bodies[0]]
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+            assert (await client.post("/ocm/shares", json={})).status_code == 429
+            held.release.set()
+            await asyncio.gather(*offers, return_exceptions=True)
+            for _ in range(12):
+                assert (await client.post("/ocm/shares", json={})).status_code == 201
 
 
 # ---------------------------------------------------------- receiving: happy

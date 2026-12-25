@@ -81,7 +81,7 @@
   import { createUrlSelection } from '$lib/navigation/urlSelection.svelte';
   import { loadSetting, saveSetting } from '@minot/ui/ui/persisted';
   import { latest } from '@minot/ui/ui/latest';
-  import { onDocumentVisible } from '@minot/ui/ui/visibility';
+  import { usePolling } from '@minot/ui/ui/polling.svelte';
   import PlaceList from '$lib/components/workspace/PlaceList.svelte';
   import ReachPanel from '$lib/components/workspace/ReachPanel.svelte';
   import ReachBadge from '$lib/components/workspace/ReachBadge.svelte';
@@ -167,20 +167,38 @@
   }
   let recent = $state<WorkspaceRecent | null>(null);
   let recentError = $state('');
+  const RECENT_REFRESH_MS = 30_000;
   const recentLoads = latest();
+  let recentLoading = false;
   // Read when its view opens. A later read keeps the rows on screen meanwhile.
   async function loadRecent() {
-    const current = recentLoads.next();
     recentError = '';
+    if (await readRecent()) return;
+    if (recent) notifyError('Could not refresh your recent files.');
+    else recentError = 'Could not load your recent files.';
+  }
+  // False when the read failed and no later one took its place.
+  async function readRecent(): Promise<boolean> {
+    const current = recentLoads.next();
+    recentLoading = true;
     try {
       const result = await getWorkspaceRecent();
-      if (current()) recent = result;
+      if (current()) {
+        recent = result;
+        recentError = '';
+      }
+      return true;
     } catch {
-      if (!current()) return;
-      if (recent) notifyError('Could not refresh your recent files.');
-      else recentError = 'Could not load your recent files.';
+      return !current();
+    } finally {
+      if (current()) recentLoading = false;
     }
   }
+  // Files also change outside this page. A refresh nobody asked for fails quietly, and never
+  // takes the place of a read that would report its failure.
+  usePolling(() => {
+    if (view === 'recent' && !recentLoading) void readRecent();
+  }, RECENT_REFRESH_MS);
 
   let scriptWarnings = $derived({
     ...(scriptsIndex?.broken.some((item) => brokenKind(item) === 'script')
@@ -684,12 +702,8 @@
     void loadPins();
     void loadConfigFiles();
     void loadScripts();
-    const stopVisible = onDocumentVisible(() => {
-      if (view === 'recent') void loadRecent();
-    });
     return () => {
       active = false;
-      stopVisible();
       folderLoads.dispose();
       recentLoads.dispose();
     };

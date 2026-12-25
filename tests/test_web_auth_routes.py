@@ -340,6 +340,8 @@ def test_csrf_purposes_are_independent(configured):
     (1, "192.0.2.1, 192.0.2.2", "192.0.2.2"),
     (2, "192.0.2.1, 192.0.2.2", "192.0.2.1"),
     (3, "192.0.2.1", None), (1, "invalid", None),
+    (1, "2001:db8:1:1::7", "2001:db8:1:1::/64"), (1, "2001:db8:1:1:ffff::1", "2001:db8:1:1::/64"),
+    (1, "2001:db8:1:2::7", "2001:db8:1:2::/64"), (1, "::ffff:192.0.2.1", "192.0.2.1"),
 ])
 def test_client_ip_uses_only_configured_proxy_hop(configured, hops, forwarded, expected):
     configured._config.web.trusted_proxy_hops = hops

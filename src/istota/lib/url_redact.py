@@ -20,6 +20,27 @@ _WORD = re.compile(r"\S+")
 _TARGET_OPENERS = "\"'([=:,"
 
 
+# An address of this app with a `token` parameter: what a one-use link looks like
+# (`webui.secret_links.address`, a set-password link). Every repeat is bounded,
+# so a hostile message costs linear time.
+_ONE_USE_ADDRESS = re.compile(
+    r"(/istota/[^\s?#]{0,200}[?#])(?=(?:[\w\-.~%&=;+]{0,300}?[&;])?token=)[\w\-.~%&=;+]*[\w\-~%=]"
+)
+
+
+def _cut_starts() -> str:
+    """What is left of a one-use address when a search preview cuts its front."""
+    starts = {
+        whole[i:]
+        for whole in ("/istota/secret?token=", "/istota/auth/set-password?token=")
+        for i in range(len(whole) - len("en=") + 1)
+    }
+    return "|".join(re.escape(s) for s in sorted(starts, key=len, reverse=True))
+
+
+_CUT_ONE_USE_ADDRESS = re.compile(rf"((?:…|\.\.\.)(?:{_cut_starts()}))[\w\-.~%&=;+]*[\w\-~%=]")
+
+
 def redact_userinfo(url: str, *, remove: bool = False) -> str:
     """A URL safe to print: userinfo replaced, everything else intact.
 
@@ -95,3 +116,13 @@ def redact_web_addresses(text: str) -> str:
     """
     text = _WEB_ADDRESS.sub(_redact_address, text)
     return _WORD.sub(_redact_target, text)
+
+
+def redact_one_use_links(text: str) -> str:
+    """`text` with the query of each one-use link of this app replaced.
+
+    Any other address stays whole: this is for text a model works with, where
+    `redact_web_addresses` would break every ordinary link that has a query.
+    """
+    text = _ONE_USE_ADDRESS.sub(rf"\1{REDACTED}", text)
+    return _CUT_ONE_USE_ADDRESS.sub(rf"\1{REDACTED}", text)

@@ -136,6 +136,10 @@ BUSY_REFUSAL = {
 # line of argv, which the client's own `execve` limit keeps far under this.
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 REQUEST_DEADLINE_SECONDS = 30
+# The most values (arguments, lists, objects) one request may hold, counted
+# before it is parsed: a parsed value costs far more memory than its bytes, and
+# a parsed request is held while it waits for a slot.
+MAX_REQUEST_VALUES = 10_000
 
 # How often a call waiting for a slot checks whether the task has ended.
 SLOT_POLL_SECONDS = 0.25
@@ -393,7 +397,34 @@ def _log_code_review_result(task_id, stdout: str, returncode: int, *, why: str =
 
 
 class _RequestTooLarge(Exception):
-    """A request passed `MAX_REQUEST_BYTES`."""
+    """A request passed `MAX_REQUEST_BYTES` or `MAX_REQUEST_VALUES`."""
+
+
+class _ValueCounter:
+    """An upper bound on the JSON values in a request, fed chunk by chunk.
+
+    Every value but the first follows a comma or an opening bracket, so those
+    are counted, outside strings only: an argument's own text is not structure.
+    """
+
+    def __init__(self) -> None:
+        self.count = 0
+        self._in_string = False
+        self._escape = b""
+
+    def feed(self, chunk: bytes) -> int:
+        data = self._escape + chunk
+        trailing = len(data) - len(data.rstrip(b"\\"))
+        # An escape split across two chunks is finished with the next one.
+        self._escape = b"\\" if trailing % 2 else b""
+        if self._escape:
+            data = data[:-1]
+        parts = data.replace(b"\\\\", b"").replace(b'\\"', b"").split(b'"')
+        for part in parts[1::2] if self._in_string else parts[0::2]:
+            self.count += part.count(b",") + part.count(b"[") + part.count(b"{")
+        if len(parts) % 2 == 0:
+            self._in_string = not self._in_string
+        return self.count
 
 
 class SkillProxy:
@@ -698,7 +729,8 @@ class SkillProxy:
                     "error": "Request too large",
                     "reason": "request_too_large",
                     "stdout": "",
-                    "stderr": f"Skill request too large: over {MAX_REQUEST_BYTES} bytes\n",
+                    "stderr": (f"Skill request too large: over {MAX_REQUEST_BYTES} bytes "
+                               f"or {MAX_REQUEST_VALUES} arguments\n"),
                     "returncode": 1,
                 })
                 return
@@ -708,7 +740,9 @@ class SkillProxy:
 
             try:
                 request = json.loads(data)
-            except json.JSONDecodeError as e:
+                if not isinstance(request, dict):
+                    raise ValueError("a request is a JSON object")
+            except (ValueError, RecursionError) as e:
                 self._send_response(conn, {
                     "stdout": "",
                     "stderr": f"Invalid JSON request: {e}",
@@ -2345,6 +2379,7 @@ class SkillProxy:
         """Read until newline (protocol delimiter), bounded in size and time."""
         chunks = []
         total = 0
+        values = _ValueCounter()
         deadline = monotonic() + REQUEST_DEADLINE_SECONDS
         while True:
             try:
@@ -2356,7 +2391,7 @@ class SkillProxy:
                 break
             chunks.append(chunk)
             total += len(chunk)
-            if total > MAX_REQUEST_BYTES:
+            if total > MAX_REQUEST_BYTES or values.feed(chunk) > MAX_REQUEST_VALUES:
                 raise _RequestTooLarge()
             if b"\n" in chunk:
                 break

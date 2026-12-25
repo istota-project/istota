@@ -34,9 +34,18 @@ it('serves users and persists attachment and access actions through the mock mid
   expect(initial.status).toBe(200);
   const legacy = initial.body.users.find((user: any) => user.state === 'nextcloud_only');
   expect(legacy).toBeTruthy();
+  const login = { email: 'legacy@example.com', invite: false, add_to_addresses: false };
+  expect((await request('POST', '', { user_id: legacy.user_id, email: login.email })).status).toBe(
+    400,
+  );
+  const unproven = await request('PUT', `/${legacy.user_id}/identity`, login);
+  expect(unproven.status).toBe(403);
+  expect(unproven.body.reason).toBe('bad');
+  const step_up = { request_id: 'mock-step-up', password: 'anything' };
   expect(
-    (await request('POST', '', { user_id: legacy.user_id, email: 'legacy@example.com' })).body,
-  ).toEqual({ sent: true });
+    (await request('PUT', `/${legacy.user_id}/identity`, { ...login, step_up })).body.identity
+      .email,
+  ).toBe('legacy@example.com');
   const attached = (await request('GET')).body.users.find(
     (user: any) => user.user_id === legacy.user_id,
   );

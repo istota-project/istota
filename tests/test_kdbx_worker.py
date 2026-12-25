@@ -176,6 +176,75 @@ class TestTheRealChild:
         assert "ISTOTA_SECRET_KEY" not in kdbx_worker._child_env()
 
 
+class TestReadingAUsersVault:
+    """`read_vault`: a user's import, parsed in the same child behind the same slot."""
+
+    def _data(self):
+        from tests.test_kdbx_import import kdbx
+
+        return kdbx([
+            {"title": "portal", "username": "someone", "url": "https://portal.example.com",
+             "otp": "otpauth://totp/Example?secret=JBSWY3DPEHPK3PXP&issuer=Example"},
+            {"title": "empty", "password": ""},
+            {"title": "quiet", "tags": ["istota:nogrant"]},
+            {"title": "1 unusable"},
+            {"title": "account", "generated": True, "recovery": "one-1\ntwo-2"},
+        ])
+
+    def test_the_answer_is_what_the_parser_reads(self, lock_path):
+        from tests.test_kdbx_import import PASSPHRASE
+
+        data = self._data()
+        read = kdbx_worker.read_vault(data, PASSPHRASE, None, lock_path=lock_path)
+        # `==` on the dataclass covers every field, tuples and frozensets included.
+        assert read == kdbx_import.parse_vault(data, PASSPHRASE)
+        assert read.services["portal"] == "fixture-value"
+        assert read.generated["generated_account"]["recovery"]
+        assert read.skipped
+        assert not _held(lock_path)
+
+    def test_a_wrong_passphrase_is_locked(self, lock_path):
+        with pytest.raises(kdbx_import.VaultLocked):
+            kdbx_worker.read_vault(self._data(), "wrong", None, lock_path=lock_path)
+
+    def test_an_installation_backup_is_refused(self, cheap, lock_path):
+        data = _vault(group=kdbx_import.INSTALLATION_BACKUP_GROUP)
+        with pytest.raises(kdbx_import.InstallationBackupRefused):
+            kdbx_worker.read_vault(data, PASSWORD, None, lock_path=lock_path)
+
+    def test_a_held_slot_is_busy(self, lock_path):
+        with exclusive_lock(lock_path, timeout_seconds=0, nofollow=True):
+            with pytest.raises(kdbx_worker.WorkerBusy):
+                kdbx_worker.read_vault(b"x", "p", None, lock_path=lock_path)
+
+    @pytest.mark.parametrize("reply", [
+        '{"ok": true}',
+        '{"ok": true, "vault": {"digest": 1}}',
+        '{"ok": true, "vault": []}',
+    ])
+    def test_an_answer_of_another_shape_fails(self, lock_path, reply):
+        command = [sys.executable, "-c",
+                   f"import sys; sys.stdin.buffer.read(); sys.stdout.write({reply!r})"]
+        with pytest.raises(kdbx_worker.WorkerFailed):
+            kdbx_worker.read_vault(b"x", "p", None, lock_path=lock_path, command=command)
+
+    @pytest.mark.parametrize("error", ["memory", "kdf"])
+    def test_a_derivation_past_the_memory_cap_says_so(self, monkeypatch, error):
+        import argon2
+        from tests.test_kdbx_import import PASSPHRASE
+
+        data = self._data()
+
+        def refuse(**kwargs):
+            raise MemoryError if error == "memory" else argon2.exceptions.HashingError("Memory allocation error")
+
+        monkeypatch.setattr("argon2.low_level.hash_secret_raw", refuse)
+        reply = kdbx_worker._serve(kdbx_worker._vault_request(data, PASSPHRASE, None))
+        assert reply == {"ok": False, "error": "too_costly"}
+        with pytest.raises(kdbx_import.VaultTooCostly):
+            kdbx_worker._raise_refusal(reply)
+
+
 class TestTheParentsBounds:
     def test_output_past_the_bound_is_refused(self, lock_path):
         command = [sys.executable, "-c", "import sys; sys.stdin.buffer.read(); sys.stdout.write('x' * 10**6)"]

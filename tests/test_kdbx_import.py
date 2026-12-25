@@ -332,7 +332,11 @@ def test_a_field_the_file_no_longer_has_is_removed_and_named(database):
 def test_a_read_that_stopped_inside_an_entry_removes_nothing(database, monkeypatch):
     seed(database, "shop", "old-password")
     seed(database, "shop_pin", "1234", owner="shop")
+    from istota.credentials import kdbx_worker
+    # Parsed here, since a patched cap does not reach the child process.
     monkeypatch.setattr(credential_read, "VAULT_MAX_NAMES", 2)
+    monkeypatch.setattr(kdbx_worker, "read_vault", lambda data, passphrase, keyfile, **_:
+                        credential_read.parse_vault(data, passphrase, keyfile=keyfile))
     item = _import_all(database, kdbx([{"title": "shop", "password": "new"}]))["shop"]
     assert item.removed_fields == ()
     assert _stored(database, "shop_pin") == "1234"

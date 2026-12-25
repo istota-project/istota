@@ -30,6 +30,7 @@ What a user can share with Istota without the install's own Nextcloud, and what 
 | `host_refused` | A private address that is not allowed |
 | `too_large`, `too_many_feeds` | Over a limit |
 | `redirect_refused`, `connection_failed`, `timeout`, `http_<status>` | The server |
+| `bad_encoding` | The server sent the calendar compressed in a way other than gzip or deflate |
 
 ## Istota's calendar
 
@@ -95,10 +96,13 @@ The bot runs these itself. `mkdir`, `move` and `delete` are there too.
 | `secret_missing` | The user deleted the credential |
 | `secret_not_in_task` | Accepted after the task began |
 | `share_not_granted` | The credential does not allow this kind of task |
+| `bad_encoding` | The other server sent its answer compressed in a way other than gzip or deflate |
 
 ## Offers that are refused
 
 An offer to an address that does not exist is refused, five times a day for one server and 50 for all. After that it looks accepted to the sender and is dropped, with `ocm offer dropped` in the log, so that nobody can find out which users there are. A person who mistypes an address then sees no error. Istota never sends a user's display name to another server.
+
+Istota works on two requests from other servers at a time, and four more can wait. Any beyond that are answered 429, as are those over a rate limit, and the sender has to try again.
 
 ## Private hosts
 

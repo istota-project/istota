@@ -26,7 +26,7 @@ import sys
 from istota.sandbox import deferred
 from istota.sandbox.kv_namespaces import is_reserved_namespace
 from istota.skills._cli import fail as _fail, parse_and_resolve, run_skill_cli
-from istota.skills._group_access import group_access_denied, group_refusal
+from istota.skills._group_access import group_access_denied, group_refusal, group_write_refusal
 from istota.skills._turn_access import (
     INCOGNITO_HINT,
     INCOGNITO_REFUSAL,
@@ -733,6 +733,7 @@ _SET_OPS = frozenset({
     "set-contains", "set-size", "set-members", "set-add", "set-remove",
     "set-trim",
 })
+_WRITES = frozenset({"set", "delete", "set-add", "set-remove", "set-trim"})
 
 
 def main(argv=None):
@@ -759,6 +760,8 @@ def main(argv=None):
             _fail("--group and --shared cannot be combined")
         if group_access_denied(group):
             _fail(group_refusal(group))
+        if args.command in _WRITES and (refusal := group_write_refusal(group)):
+            _fail(refusal)
     # Shared KV reaches every user, a trusted shared block unfenced, so a turn
     # somebody else wrote (a correspondent's mail on an email thread room runs
     # as the host) may not write it. `--group` needs no such check: a room with

@@ -129,7 +129,7 @@ The `WebFetch` tool, which tasks on both brains get. A fetch leaves from the dae
 | `allow_http` | `false` | Allow plain `http://`. Anyone on the way can change such a page, and its text reaches the model |
 | `require_url_provenance` | `false` | Fetch only addresses that are in the task's prompt. It stops the model from putting data it read into an address, and also from opening what a web search found |
 | `timeout_seconds` | `20.0` | Seconds for the whole fetch |
-| `max_bytes` | `5000000` | Largest response |
+| `max_bytes` | `5000000` | Bytes of a page read, counted uncompressed. The rest is cut off. A page may be sent compressed with gzip or deflate, and no other way |
 | `max_content_chars` | `100000` | Characters of text given to the model |
 | `max_redirects` | `5` | Most redirects followed |
 | `user_agent` | `"IstotaBot/1.0"` | The `User-Agent` header |

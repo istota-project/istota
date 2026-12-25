@@ -43,14 +43,14 @@ class FakeTalk:
         self.reads.append(("mentions", token))
         return []
 
-    async def search_messages(self, query, conversation_token=None, limit=20):
+    async def search_messages(self, query, conversation_token=None, limit=20, *, keep):
         self.reads.append(("search", conversation_token))
         # Another user's hits first, as a busy bot's index would put them.
         tokens = [conversation_token] if conversation_token else ["dm-bob", "dm-bob", *CONVERSATIONS]
-        return {"entries": [
+        return {"entries": keep([
             {"title": t, "subline": query, "attributes": {"conversation": t, "messageId": "1"}}
             for t in tokens
-        ][:limit]}
+        ])[:limit]}
 
 
 @pytest.fixture(autouse=True)
