@@ -683,6 +683,92 @@ def modifier_held(key, *, display):
         )
 
 
+# Releasing a button or key that is up sends nothing, so this names them all.
+# 10 to 255 are X11 keycodes; xdotool reads a single digit as that digit's key.
+RELEASE_ALL_ARGV = (
+    "xdotool", "mouseup", "1", "mouseup", "2", "mouseup", "3",
+    "keyup", "--delay", "0", *(str(code) for code in range(10, 256)),
+)
+
+
+def _xdotool_windows(*search, display):
+    result = subprocess.run(
+        ["xdotool", "search", "--onlyvisible", *search],
+        env={**os.environ, "DISPLAY": display}, timeout=5, capture_output=True, text=True,
+    )
+    return result.stdout.split()
+
+
+def _open_dialogs(main, *, display):
+    """Chrome's dialogs in windows of their own (print, a file chooser).
+
+    By window type: a site's `window.open` popup is Chrome's too, and is not
+    something to close.
+    """
+    dialogs = []
+    for wid in _xdotool_windows("--class", "chrome", display=display):
+        if wid == main:
+            continue
+        shown = subprocess.run(
+            ["xprop", "-id", wid, "_NET_WM_WINDOW_TYPE"],
+            env={**os.environ, "DISPLAY": display}, timeout=5, capture_output=True, text=True,
+        )
+        if "_NET_WM_WINDOW_TYPE_DIALOG" in shown.stdout:
+            dialogs.append(wid)
+    return dialogs
+
+
+def _menu_open(main, *, display):
+    """Whether a menu is up. Chrome gives its menus no class, only a window at the root."""
+    known = {main, *_xdotool_windows("--maxdepth", "0", "--name", ".*", display=display),
+             *_xdotool_windows("--class", "chrome", display=display)}
+    top = _xdotool_windows("--maxdepth", "1", "--name", ".*", display=display)
+    return any(wid not in known for wid in top)
+
+
+def _escape(wid, *, display):
+    subprocess.run(
+        ["xdotool", "windowfocus", "--sync", wid, "key", "Escape"],
+        env={**os.environ, "DISPLAY": display}, timeout=5, capture_output=True,
+    )
+    time.sleep(0.3)
+
+
+def clear_blocked_input(*, menus=False, display):
+    """Undo what would keep Chrome from taking the next click or keystroke.
+
+    All of it is left by somebody else, usually a person on the VNC console:
+
+    - A button or key still held, because the console dropped between a press
+      and its release. The X server keeps it, and while a button is down
+      Chrome ignores the address bar and every click.
+    - A dialog. It is modal, and with no window manager it can sit behind the
+      browser window, where neither a screenshot nor the console shows it.
+    - With `menus`, an open menu. A typed URL would go into it, and its "p"
+      opens the print dialog. Only for a navigation: before any other action
+      the menu may be one the caller opened.
+
+    Never raises: it is a repair, and the action after it reports its own
+    failure.
+    """
+    try:
+        subprocess.run(
+            RELEASE_ALL_ARGV,
+            env={**os.environ, "DISPLAY": display}, timeout=5, capture_output=True,
+        )
+        main = chrome_wid(display=display)
+        if not main:
+            return
+        if menus and _menu_open(main, display=display):
+            log.info("Closing a menu left open")
+            _escape(main, display=display)
+        for wid in _open_dialogs(main, display=display):
+            log.warning("Closing a dialog that blocks the browser window")
+            _escape(wid, display=display)
+    except (OSError, subprocess.SubprocessError) as error:
+        log.warning("Could not clear blocked input: %s", error)
+
+
 def focus_chrome( *, display):
     """Give the Chrome window X11 input focus. Returns True on success."""
     wid = chrome_wid(display=display)
@@ -840,6 +926,7 @@ def navigate(url, timeout_s=30, *, display):
     wid = chrome_wid(display=display)
     if not wid:
         raise RuntimeError("Chrome window not found")
+    clear_blocked_input(menus=True, display=display)
     subprocess.run(
         ["xdotool", "windowfocus", "--sync", wid],
         env={**os.environ, "DISPLAY": display}, timeout=5, capture_output=True,

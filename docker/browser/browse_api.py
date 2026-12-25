@@ -2732,6 +2732,7 @@ def _foreground(page, action_type, others=(), owned=()):
     interleave selector and coordinate actions and because the tab in front is
     not this request's to assume between two of them.
     """
+    xdotool.clear_blocked_input(display=_request_instance().display)
     verdict = _bring_to_front(page, others, owned)
     if verdict.ok:
         if not verdict.confirmed:
@@ -3659,6 +3660,7 @@ def _selector_action(session, page, action, others=(), owned=()):
     # wrong page. The CDP call addresses the tab directly, so this is a
     # fallback rather than a refusal -- unlike the coordinate path, where
     # there is no correct alternative and the action must not run at all.
+    xdotool.clear_blocked_input(display=_request_instance().display)
     verdict = _bring_to_front(page, others, owned)
     if not verdict.ok:
         return _cdp_selector_action(page, action, "cdp", verdict.detail)

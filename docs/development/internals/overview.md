@@ -196,6 +196,8 @@ The headless browser runs in its own container (`docker/browser/`), the stack's 
 
 Chrome runs with no extension and no scripts injected into pages. Patchright connects lazily over CDP for content extraction. Navigation uses xdotool keystrokes into the omnibox rather than CDP commands, so no debugger is in the navigation path, and clicks go through X11 rather than CDP input events. Human simulation moves the mouse along Bezier curves with Gaussian-jittered pauses and scrolls before content is read.
 
+The X display is shared with whoever has the console open, and its state outlives them. `xdotool.clear_blocked_input` runs before every navigation and every X11 action: it releases held buttons and keys and closes dialogs, which are modal and can sit unseen behind the browser window, since the display has no window manager. Only a navigation also closes an open menu, because before any other action the menu may be one the task opened.
+
 ## Design decisions
 
 - **A plain Nextcloud user, not a bot account.** On Nextcloud the bot is an ordinary user, so files, calendars and Talk work over the standard protocols and the server needs no special setup.

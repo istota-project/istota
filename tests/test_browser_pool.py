@@ -531,6 +531,16 @@ def test_x11vnc_listens_on_the_console_socket_when_the_directory_exists(runtime,
     assert waited == [alice]
 
 
+def test_x11vnc_releases_what_a_departed_viewer_held(runtime):
+    pool, _, processes, _ = runtime
+    pool.acquire("alice")
+    pool.acquire("bob")
+    for display, argv in zip((":100", ":101"), _x11vnc_argv(processes)):
+        command = argv[argv.index("-gone") + 1]
+        assert command.startswith(f"DISPLAY={display} xdotool mouseup 1 ")
+        assert " keyup " in command
+
+
 def test_without_the_console_directory_x11vnc_starts_without_a_socket_and_logs_once(
         runtime, monkeypatch, caplog):
     pool, _, processes, _ = runtime

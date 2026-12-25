@@ -472,10 +472,11 @@ def pointer():
     with mock.patch.object(browse_api.browsing, "human_click_at") as click, \
          mock.patch.object(browse_api.browsing, "human_move_to") as move, \
          mock.patch.object(browse_api.xdotool, "key_native") as key, \
+         mock.patch.object(browse_api.xdotool, "clear_blocked_input") as clear, \
          mock.patch.object(browse_api.xdotool, "type_native") as typed:
         click.return_value = True
         move.return_value = True
-        yield types.SimpleNamespace(click=click, move=move, key=key, typed=typed)
+        yield types.SimpleNamespace(click=click, move=move, key=key, typed=typed, clear=clear)
 
 
 class TestTheCoordinateActions:
@@ -493,6 +494,14 @@ class TestTheCoordinateActions:
         pointer.click.assert_called_once()
         assert pointer.click.call_args[0] == (293, 337 + UI_INSET_Y)
         assert pointer.click.call_args[1] == {"button": 1, "display": ":100"}
+
+    def test_what_blocks_input_is_cleared_and_an_open_menu_is_left(self, window, pointer):
+        browse_api._coordinate_action(
+            {"capture": _record(), "tab_index": 0}, _SettlePage(),
+            {"type": "click_at", "x": 293, "y": 337},
+        )
+
+        pointer.clear.assert_called_once_with(display=":100")
 
     def test_the_delivered_picture_size_rides_the_action(self, window, pointer):
         # The half the skill supplies: a point on a downscaled picture is
@@ -844,6 +853,7 @@ def xdo_argv():
     and the focus call -- and the real entry points run.
     """
     with mock.patch.object(browse_api.xdotool.subprocess, "run") as run, \
+         mock.patch.object(browse_api.xdotool, "clear_blocked_input"), \
          mock.patch.object(browse_api.xdotool, "focus_chrome"):
         run.return_value = subprocess.CompletedProcess([], 0, b"", b"")
         yield run

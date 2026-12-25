@@ -18,6 +18,7 @@ import threading
 import time
 
 import chrome
+import xdotool
 from lib.istota_browser_console import console_socket_name
 from lib.istota_user_scope import scoped_user_dir
 
@@ -257,6 +258,8 @@ def _start_display(inst):
     args = [
         "x11vnc", "-display", inst.display, "-forever", "-shared",
         "-rfbport", str(inst.vnc_port),
+        # x11vnc leaves a departed viewer's buttons and keys pressed.
+        "-gone", f"DISPLAY={inst.display} {' '.join(xdotool.RELEASE_ALL_ARGV)}",
     ]
     console = CONSOLE_DIR.is_dir()
     if console:

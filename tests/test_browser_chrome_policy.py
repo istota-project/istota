@@ -32,6 +32,11 @@ def test_chrome_offers_to_save_nothing():
     assert policy["AutofillAddressEnabled"] is False
 
 
+def test_no_page_can_open_the_print_dialog():
+    # It is a window of its own, modal, and can sit unseen behind the browser's.
+    assert _policy()["PrintingEnabled"] is False
+
+
 def test_the_egress_policy_is_kept():
     assert _policy()["WebRtcIPHandling"] == "disable_non_proxied_udp"
 

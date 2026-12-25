@@ -353,6 +353,8 @@ With [`[vpn]`](configuration/core.md#vpn) on, one more container, `vpn`, holds t
 
 A console closes after an hour, and within 30 seconds of the admin's credentials changing or their admin rights being removed. Each open, refusal and close is logged by the web process with the admin, the user and the duration. An open console does not keep a browser alive: a browser with no browse activity closes when its idle time runs out.
 
+You and the bot share one mouse and keyboard. When a console closes, every button and key it held is released. Before the bot clicks or types it releases them again, so a drag of yours can end early, and closes any dialog Chrome has open. Before it opens a page it closes an open menu too. Printing is turned off.
+
 The noVNC certificate is self-signed and made again each time the container starts.
 
 ### The health verdict and the watchdog

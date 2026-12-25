@@ -621,6 +621,31 @@ def console_report(native_browser_image):
     return report
 
 
+def test_nothing_a_console_viewer_leaves_blocks_chrome(native_browser_image):
+    """A held button or key, a menu and a dialog, on the real X server.
+
+    A left-over of each kind kept every page on about:blank until the browser
+    was restarted. The `holding`, `menu` and `dialog` readings are the control:
+    they show the probe can see each state before it is cleared.
+    """
+    script = Path(__file__).with_name("browser_blocked_input_probe.py").read_text()
+    with _browser_service(native_browser_image.tag) as container:
+        _browse(container, "blocked-input")
+        result = subprocess.run(
+            ["docker", "exec", "-i", container, "python", "-"],
+            input=script, capture_output=True, text=True, timeout=180,
+        )
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert json.loads(result.stdout.strip().splitlines()[-1]) == {
+        "idle": [[[], False], 0, False],
+        "holding": [1, True], "dropped": [[], False],
+        "held_again": [[], True], "cleared": [[], False],
+        "menu": True, "menu_kept": True, "menu_cleared": False,
+        "dialog": 1, "dialog_cleared": 0,
+        "print_dialog": 0,
+    }
+
+
 def test_the_console_certificate_is_p256_and_short_lived(console_report):
     served = console_report["first"]["served_text"]
     assert "Public Key Algorithm: id-ecPublicKey" in served, served
