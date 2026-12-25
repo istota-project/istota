@@ -659,24 +659,22 @@ def parse_task_id(text: str) -> int | None:
     return int(text)
 
 
-# What `!stop` can act on. `pending` is deliberately absent: an unclaimed task
-# owns no worker to signal, and cancelling one is `!status`'s business rather
-# than the "stop what is happening now" this command means.
-_STOPPABLE_STATUSES = ("running", "locked", "pending_confirmation")
+# What `!stop` can act on.
+_STOPPABLE_STATUSES = ("running", "locked", "pending_confirmation", "pending")
 
 
 def _stop_usage() -> str:
     return (
-        "Usage: `!stop` cancels the task running in this room, or "
+        "Usage: `!stop` cancels your task in this room, or "
         "`!stop <task-id>` a specific one. `!status` lists the ids."
     )
 
 
 def _stop_listing(rows) -> str:
-    """One addressable line per active task: the id, and what kind of task it is.
+    """One addressable line per task: the id, and what kind of task it is.
 
     **No prompt text, deliberately.** This listing answers a bare `!stop` typed
-    in a room where nothing is running, so every task on it is by definition in
+    in a room with nothing to stop, so every task on it is by definition in
     some *other* room — and the reply is posted into the room the command was
     typed in, which on Talk can have other people in it. Rendering previews here
     would read one room's prompts out in another. Two of them would be worse
@@ -698,6 +696,61 @@ def _stop_listing(rows) -> str:
     return "\n".join(lines)
 
 
+def stop_task(
+    conn: sqlite3.Connection, config: Config, task_id: int,
+) -> Literal["cancelled", "cancelling"] | None:
+    """Stop a task that is queued or runs, for `!stop` and the web's Stop.
+
+    ``"cancelled"``: the task was ``pending``, waiting for a worker or for its
+    retry, and is over. Nothing reads ``cancel_requested`` on such a row, so the
+    flag alone would leave the next attempt to run (ISSUE-1485).
+    ``"cancelling"``: a worker has it and was told; its attempt ends the task.
+    None: neither, so nothing was changed. A parked question is the caller's,
+    since the two surfaces differ on who may decline one.
+
+    Commits, so that a signalled worker reads the flag.
+    """
+    if not db.cancel_pending_task(conn, task_id):
+        # Still in the transaction the update above opened, so the row cannot
+        # go back to `pending` in between.
+        row = conn.execute(
+            "UPDATE tasks SET cancel_requested = 1 "
+            "WHERE id = ? AND status IN ('locked', 'running') RETURNING worker_pid",
+            (task_id,),
+        ).fetchone()
+        conn.commit()
+        if row is None:
+            return None
+        # The whole group, since the CLI's children are where the work is
+        # (ISSUE-257). `worker_pid` is cleared on every way out of `running`, so
+        # a row outside these two statuses may name a pid the OS has reused.
+        # Only the scheduler's own process signals; from the web container the
+        # flag carries the stop (ISSUE-701).
+        if row["worker_pid"]:
+            signal_task_worker(row["worker_pid"], signal.SIGTERM)
+        return "cancelling"
+
+    db.log_task(conn, task_id, "info", "Task cancelled by user before its next attempt")
+    task = db.get_task(conn, task_id)
+    if task.scheduled_job_id:
+        from .scheduler import _stop_spent_once_job
+        _stop_spent_once_job(conn, config, task)
+    conn.commit()
+
+    # What the worker does for a cancelled attempt, as no worker will.
+    # `append_task_event`, since the attempt that just failed may still be writing
+    # its retry notice from a `seq` counter of its own.
+    if config.scheduler.event_log_enabled:
+        db.append_task_event(conn, task_id, "cancelled")
+        db.append_task_event(
+            conn, task_id, "done", {"stop_reason": "cancelled", "duration_seconds": 0},
+        )
+    db.delete_task_events_by_kind(conn, task_id, "text_delta")
+    db.delete_task_events_by_kind(conn, task_id, "thinking")
+    db.drop_pending_steers(conn, task_id)
+    return "cancelled"
+
+
 def _cancel_one(ctx: CommandContext, task_id: int) -> str:
     """Cancel one task and return the acknowledgement line.
 
@@ -710,27 +763,15 @@ def _cancel_one(ctx: CommandContext, task_id: int) -> str:
     `cancel_requested` never set, so nothing downstream would stop it either.
     One read, one dispatch.
 
-    A `pending_confirmation` task is **declined**, not flagged. `cancel_requested`
-    is only ever read for `running`/`locked` rows — `recover_orphaned_tasks`
-    filters on exactly those, and the executor's cancel check runs inside a live
-    attempt — so flipping it on a parked task told the user "Cancelling" and then
-    did nothing at all: the task sat in `pending_confirmation` with its inbox row
-    open until `expire_stale_confirmations` reaped it two hours later. The web
-    cancel button has always gone through `confirmations.decline` for this
-    (`web_app._chat_cancel_task`); this path was the copy that did not.
+    A `pending_confirmation` task is **declined**, not flagged, through the same
+    verb as the web's cancel: `cancel_requested` is read for a live attempt
+    alone, so a flagged park would wait out its two hours.
     """
     from . import confirmations
 
     conn = ctx.conn
     task = db.get_task(conn, task_id)
-    if task is None or task.status not in _STOPPABLE_STATUSES:
-        # Reachable as a race — the row finished or was reaped between the
-        # caller's select and this read. Say so rather than acknowledging a
-        # cancellation that did not happen, the rule `cmd_confirm` states for
-        # its own acks: key the reply on what happened, not on what was asked.
-        return f"Task #{task_id} is no longer active."
-
-    if task.status == "pending_confirmation":
+    if task is not None and task.status == "pending_confirmation":
         # `describe`, never the prompt: for a gated email `tasks.prompt` is the
         # withheld body, and this is the label rule `.claude/rules/notifications.md`
         # already settled for the same object.
@@ -739,46 +780,21 @@ def _cancel_one(ctx: CommandContext, task_id: int) -> str:
         conn.commit()
         return f"Discarded task #{task_id}: {label}"
 
+    outcome = stop_task(conn, ctx.config, task_id) if task is not None else None
+    if outcome is None:
+        # Reachable as a race — the row finished or was reaped between the
+        # caller's select and this read. Say so rather than acknowledging a
+        # cancellation that did not happen, the rule `cmd_confirm` states for
+        # its own acks: key the reply on what happened, not on what was asked.
+        return f"Task #{task_id} is no longer active."
     label = confirmations.describe_prompt(task.prompt)
-
-    # Read the pid before the flip, and gate the kill on a status that can still
-    # own a subprocess — `worker_pid` is cleared on every transition out of
-    # `running`, so a cancel racing a task that has just finished would signal a
-    # pid the OS may since have reused, and a *group* kill makes that mistake
-    # cost a whole group rather than one process. Same reasoning, and the same
-    # shape, as `web_app._chat_cancel_task`.
-    pid_row = conn.execute(
-        "SELECT worker_pid, status FROM tasks WHERE id = ?", (task_id,)
-    ).fetchone()
-
-    conn.execute(
-        "UPDATE tasks SET cancel_requested = 1 WHERE id = ?",
-        (task_id,),
-    )
-    conn.commit()
-
-    if (
-        pid_row and pid_row["worker_pid"]
-        and pid_row["status"] in ("running", "locked")
-    ):
-        # The whole group, not the pid alone: the CLI's children are where the
-        # work is, and a bare kill leaves them running after the user has
-        # visibly stopped the task (ISSUE-257). kill_process_group falls back
-        # to the single process when the pid leads no group of its own, so a
-        # recorded pid that is somebody else's child can never resolve to their
-        # group. The streaming CLI child leads its group, so `!stop` takes its
-        # whole command tree; the non-streaming CLI child does not, and is
-        # signalled alone. Only the scheduler's own
-        # process signals: from the web container the pid is another PID
-        # namespace's, and `cancel_requested` carries the stop (ISSUE-701).
-        signal_task_worker(pid_row["worker_pid"], signal.SIGTERM)
-
-    return f"Cancelling task #{task_id}: {label}"
+    verb = "Cancelled" if outcome == "cancelled" else "Cancelling"
+    return f"{verb} task #{task_id}: {label}"
 
 
 @command(
     "stop",
-    "Cancel the task running in this room: `!stop`, or `!stop <task-id>` for a "
+    "Cancel your task in this room: `!stop`, or `!stop <task-id>` for a "
     "specific one",
     weak="checked",
 )
@@ -794,6 +810,8 @@ async def cmd_stop(ctx: CommandContext):
     alongside this command as the other way to interrupt a run — has always
     resolved the room and filtered on it, and the two disagreeing about what
     "your running task" means is the defect.
+
+    A task that runs, or waits for an answer, goes before one that is queued.
 
     **An idle room does not widen to the user.** That fallback is the old
     behaviour wearing a safer name, so the reply lists the ids instead and lets
@@ -860,7 +878,7 @@ async def cmd_stop(ctx: CommandContext):
             SELECT id FROM tasks
             WHERE user_id = ? AND conversation_token = ?
               AND status IN ({", ".join("?" * len(_STOPPABLE_STATUSES))})
-            ORDER BY created_at DESC LIMIT 1
+            ORDER BY status = 'pending', created_at DESC LIMIT 1
             """,
             (user_id, room_token, *_STOPPABLE_STATUSES),
         ).fetchone()
@@ -883,8 +901,8 @@ async def cmd_stop(ctx: CommandContext):
     if not others:
         return "No active task to cancel."
     return (
-        f"No active task in this room. You have {len(others)} running "
-        f"elsewhere:\n{_stop_listing(others)}\n\n"
+        f"No active task in this room. You have {len(others)} running or "
+        f"waiting elsewhere:\n{_stop_listing(others)}\n\n"
         "Cancel one with `!stop <task-id>`, or `!status` to see what they are."
     )
 

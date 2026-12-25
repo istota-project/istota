@@ -108,7 +108,6 @@ from istota.location.logic import (
     resolve_timezone,
     utc_day_bounds,
 )
-from istota.sandbox.process_group import signal_task_worker
 
 logger = logging.getLogger("istota.webui.app")
 
@@ -16619,16 +16618,17 @@ async def chat_dismiss_draft(
     return {"status": "dismissed", "draft_id": draft_id}
 
 
-def _chat_cancel_task(task_id: int, actor_user_id: str | None = None) -> str | None:
-    """Cancel or decline. Returns the surface when the decline is refused
-    because the question is answered by text there."""
-    from istota import confirmations, db
+def _chat_cancel_task(
+    task_id: int, actor_user_id: str | None = None,
+) -> tuple[str, str | None]:
+    """Stop or decline: ``(status, None)``, the status being ``cancelled`` for a
+    task that is over, ``cancelling`` for one its worker still has to end, and
+    the task's own when there was nothing to stop, or ``("refused", surface)``
+    when the question is answered by text there."""
+    from istota import commands, confirmations, db
     with db.get_db(_config.db_path) as conn:
-        row = conn.execute(
-            "SELECT worker_pid, status, user_id FROM tasks WHERE id = ?", (task_id,)
-        ).fetchone()
-        status = row["status"] if row else None
-        if status == "pending_confirmation":
+        task = db.get_task(conn, task_id)
+        if task is not None and task.status == "pending_confirmation":
             # A parked confirmation isn't running — reject it outright rather
             # than flagging a worker that will never see the flag. Through the
             # shared verb, so this path records the same `task_logs` row the
@@ -16636,36 +16636,23 @@ def _chat_cancel_task(task_id: int, actor_user_id: str | None = None) -> str | N
             #
             # The owner's alone, as `!stop` has it: the admin exemption covers
             # a runaway running task, never discarding somebody's held one.
-            if row["user_id"] != actor_user_id:
+            if task.user_id != actor_user_id:
                 from fastapi import HTTPException
                 raise HTTPException(status_code=403, detail="not your task")
-            task = db.get_task(conn, task_id)
             # Declining is answering, and a question answered by text is
             # answered there (`_task_answered_by_text`'s rule, read on this
             # connection). Stopping a running one below is not an answer and
             # stays open.
-            if task is not None:
-                surface = confirmations.answered_by_text(conn, task)
-                if surface:
-                    return surface
-            if task is not None:
-                confirmations.decline(conn, task, by="web")
-            return None
-        conn.execute(
-            "UPDATE tasks SET cancel_requested = 1 WHERE id = ?", (task_id,)
-        )
-    # Best-effort subprocess kill; the scheduler's cancel_check ends the task
-    # and emits cancelled/done so the SSE stream closes cleanly.
-    # The group, not the pid alone — see cmd_stop / ISSUE-257. Gated on a status
-    # that can still own a subprocess, which `cmd_stop` already selects on and
-    # this path did not: `worker_pid` is cleared on every transition out of
-    # `running`, but a cancel racing a task that has just finished would read the
-    # pre-clear row and signal a pid the OS may since have reused — and a group
-    # kill makes that mistake cost a whole group rather than one process.
-    # On the Docker stack this process is not the scheduler and the pid is in
-    # the daemon's PID namespace, so nothing is signalled (ISSUE-701).
-    if row and row["worker_pid"] and status in ("running", "locked"):
-        signal_task_worker(row["worker_pid"], signal.SIGTERM)
+            surface = confirmations.answered_by_text(conn, task)
+            if surface:
+                return "refused", surface
+            confirmations.decline(conn, task, by="web")
+            return "cancelled", None
+        outcome = commands.stop_task(conn, _config, task_id)
+        if outcome is None:
+            task = db.get_task(conn, task_id)
+            return task.status if task is not None else "cancelled", None
+    return outcome, None
 
 
 @api_router.post("/chat/tasks/{task_id}/confirm")
@@ -16932,10 +16919,10 @@ async def chat_cancel_task(
     _csrf: None = Depends(_verify_origin),
 ):
     await _authorize_task_access(task_id, user, caller_in_room=False)
-    phone = await asyncio.to_thread(_chat_cancel_task, task_id, user["username"])
+    status, phone = await asyncio.to_thread(_chat_cancel_task, task_id, user["username"])
     if phone is not None:
         return _read_only_refusal(phone)
-    return {"status": "cancelling"}
+    return {"status": status}
 
 
 # --- the notification inbox ----------------------------------------------
