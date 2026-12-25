@@ -1796,12 +1796,13 @@ cmd_stop() {
 
 # Run an external command for at most STOP_TIMEOUT seconds, for its status. The
 # command itself is in the background, so $! is it and the watchdog's kill
-# reaches it.
+# reaches it. The watchdog's sleep outlives a kill of the watchdog, so it must
+# not hold the caller's terminal.
 run_bounded() {
     local pid watchdog rc=0
     "$@" </dev/null &
     pid=$!
-    ( sleep "$STOP_TIMEOUT"; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+    ( sleep "$STOP_TIMEOUT"; kill "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
     watchdog=$!
     wait "$pid" || rc=$?
     kill "$watchdog" 2>/dev/null || true

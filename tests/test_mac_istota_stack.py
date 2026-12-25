@@ -2412,7 +2412,9 @@ def _run_in_terminal(mac: Mac, *args: str, timeout: float = 60, **extra_env: str
     finally:
         if proc.poll() is None:
             proc.kill()
-    reader.join(5)
+    reader.join(10)
+    # Closing the terminal now would wait for whatever still has it open.
+    assert not reader.is_alive(), "a process the script left behind still holds the terminal"
     os.close(master)
     return rc, b"".join(chunks).decode(errors="replace")
 

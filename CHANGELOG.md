@@ -104,6 +104,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **On a Mac, a command that stops the VM lets go of the terminal when it is done.** A leftover timer kept the terminal in use for up to a minute afterwards.
+
 - **A restore on a busy or slow machine says so.** An encrypted backup that takes too much work to open right now is tried again a few times, and the message then names the machine and not the master key.
 
 - **Text is read from a HEIC photo of a lab report.** The health module's text extraction got nothing from an iPhone photo before it was converted.
