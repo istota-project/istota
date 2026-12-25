@@ -187,7 +187,7 @@ src/istota/
 │   ├── proxy_protocol.py # Wire protocol for the devbox proxy (single-line JSON, 16 MiB cap) → devbox.md
 │   ├── exec_protocol.py  # The exec transport's wire format → devbox.md
 │   └── exec_client.py    # The other end, copied into each task's shim directory → devbox.md
-├── workspace/            # Places, task reach, safe listing/writes and personal pins → web-ui.md
+├── workspace/            # Places, task reach, safe listing/writes, personal pins and the Recent index → web-ui.md
 ├── google/               # drive.py: the read-only Google Drive listing for the workspace page → web-ui.md
 ├── search/               # Federated web search: core, provider registry, framework sources and links → search.md
 ├── i18n/                 # Per-user language and the string catalog: languages (the setting, `language_for`), registry (the English templates), validate (the checks every translation passes), store (`i18n_strings`), render, dates (Babel), translate (the `i18n-translate` job) → i18n.md

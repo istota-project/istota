@@ -332,6 +332,7 @@ def archive_records(conn: sqlite3.Connection, archive: Archive, user_id: str) ->
     """
     from istota.credentials.user_removal import BY
     from istota.mail import drafts
+    from istota.workspace import recent
 
     for row in conn.execute(
         "SELECT id FROM outbound_drafts WHERE user_id = ? AND status = ?",
@@ -346,6 +347,7 @@ def archive_records(conn: sqlite3.Connection, archive: Archive, user_id: str) ->
     )
     for table in PERSONAL_TABLES:
         moved[table] = archive_rows(conn, archive, table, "user_id = ?", (user_id,))
+    moved["workspace_file_index_deleted"] = recent.forget_user(conn, user_id)
     # A participant row elsewhere records who is on that surface's roster. A
     # past one is the person's history and goes; a present one still counts
     # as a reader of the room until the surface says they left, so it stays,
@@ -991,7 +993,8 @@ def remove_user(config: "Config", user_id: str) -> RemovalReport:
     in the archive's directory, which `delete_profile` makes when it changed a
     row and each later step when it has something to move.
     """
-    from istota import user_profiles
+    from istota import db, user_profiles
+    from istota.workspace import recent
 
     archive = open_archive(config.db_path, user_id)
     _reject_case_variant(config, user_id)
@@ -1017,6 +1020,10 @@ def remove_user(config: "Config", user_id: str) -> RemovalReport:
             "somebody else was in it cannot be told"
         )
     _archive_user_files(config, archive, user_id, report)
+    # Again, now that the home has gone: a pass of the recent-files gate that
+    # ran during the move may have written rows since `archive_records`.
+    with db.get_db(config.db_path) as conn:
+        recent.forget_user(conn, user_id)
     _archive_room_folders(config, archive, list(steps.get("private_room_refs") or []), report)
     _archive_module_databases(config, archive, user_id, report)
     _archive_browser_profile(config, archive, user_id, report)

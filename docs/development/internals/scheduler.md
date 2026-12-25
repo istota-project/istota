@@ -56,6 +56,7 @@ Each periodic check is one `IntervalGate` row in `build_interval_gates` (`schedu
 | `sharing-ocm-expire` | 3600s | loop |
 | `shared-files` | `shared_file_check_interval` (120s); mount only | loop |
 | `tasks-file-poll` | `tasks_file_poll_interval` (30s) | loop |
+| `recent-files` | `recent_files_interval` (60s) | background |
 | `cleanup` | `briefing_check_interval` | loop |
 | `status-write` (PUTs on change, else every 300s) | 60s | loop |
 | `db-health` | `db_health_check_interval` (24h) | background |

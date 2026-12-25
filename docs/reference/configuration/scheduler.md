@@ -25,6 +25,7 @@ Seconds unless the name says otherwise. A `0` switches something off, or keeps t
 | `tasks_file_poll_interval` | `30` | Between reads of `TASKS.md`. `0` turns them off. With full Nextcloud integration, the file is read only after `tree_watch_interval` saw a change, or once an hour |
 | `shared_file_check_interval` | `120` | Between checks for files shared with the bot, with the same rule. `0` turns them off |
 | `tree_watch_interval` | `30` | Between checks, with full Nextcloud integration, of whether anything in the bot's files changed. `0` turns it off: `TASKS.md`, `CRON.md` and shared files are then read on their own intervals, and a change made in Nextcloud can take ten minutes to show on the VM's mount |
+| `recent_files_interval` | `60` | Between updates of the [Recent list](../files/workspace.md#recent) of the Files page. With full Nextcloud integration, only folders that changed are listed. `0` turns the list off |
 | `heartbeat_check_interval` | `60` | Between checks of `HEARTBEAT.md`. `0` turns them off |
 | `db_health_check_interval` | `86400` | Between SQLite checks (`quick_check`) of all databases, with a `REINDEX` where one helps. `0` turns them off |
 | `doctor_check_interval` | `3600` | Between runs of the `istota doctor` checks. `0` turns them off |

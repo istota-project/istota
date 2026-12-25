@@ -484,6 +484,24 @@ class TestFirstLoadInvariants:
         assert out["has_more"] is False
         assert out["oldest_cursor"] is None
 
+    @pytest.mark.parametrize("notes_only", [True, False])
+    def test_empty_spine_room_fills_a_page_of_rows(self, db_path, notes_only):
+        """The client asks for 25 turns and expects 50 rows. A room of alerts
+        would give half that, and older task-only turns have no cursor."""
+        with db.get_db(db_path) as conn:
+            db.register_room(conn, "tok", "u", origin="web")
+            for i in range(8):
+                if notes_only:
+                    _system(conn, "tok", f"alert {i}", created_at=_ts(i))
+                else:
+                    _turn(conn, "tok", f"q{i}", "a", created_at=_ts(i), spine=False)
+        out = _loader(db_path)("u", "tok", 3)
+        if notes_only:
+            assert [m["text"] for m in out["messages"]] == [f"alert {i}" for i in range(2, 8)]
+            assert out["has_more"] is True
+        else:
+            assert _user_texts(out) == [f"q{i}" for i in range(2, 8)]
+
     def test_active_task_only_on_first_load(self, db_path):
         with db.get_db(db_path) as conn:
             db.register_room(conn, "tok", "u", origin="talk")
@@ -550,7 +568,7 @@ class TestUntilBand:
             db.register_room(conn, "tok", "u", origin="web")
             ids = [_system(conn, "tok", str(i), created_at=_ts(0)) for i in range(12)]
         load = _loader(db_path)
-        head = load("u", "tok", 2)
+        head = load("u", "tok", 1)
         assert head["oldest_cursor"] == {"ts": _ts(0), "id": ids[-2]}
         assert head["has_more"] is True
         out = load("u", "tok", 2, (_ts(0), ids[-2]), (_ts(0), ids[1]))
@@ -581,3 +599,61 @@ def test_search_cursor_refills_a_system_note_inside_the_loaded_window(db_path):
                 (target["created_at"], target["msg_id"]))
     assert not band["truncated"]
     assert target["msg_id"] in {row.get("msg_id") for row in band["messages"]}
+
+
+@_needs_web
+class TestStreamCursorsOnTheFirstPage:
+    """The first page carries where the room stream starts from (ISSUE-1446)."""
+
+    def _seed(self, db_path):
+        with db.get_db(db_path) as conn:
+            db.register_room(conn, "tok", "u", origin="web")
+            _turn(conn, "tok", "q0", "a0", created_at=_ts(1))
+            _turn(conn, "tok", "q1", "a1", created_at=_ts(2))
+            gone = _system(conn, "tok", "a note", created_at=_ts(2))
+            assert db.delete_message(conn, gone, "u")
+
+    def test_the_first_page_names_both_cursors(self, db_path):
+        self._seed(db_path)
+        out = _loader(db_path)("u", "tok", 50)
+        with db.get_db(db_path) as conn:
+            assert out["event_cursor"] == db.max_message_id(conn) > 0
+            assert out["deletion_cursor"] == db.max_message_deletion_id(conn) > 0
+
+    def test_an_older_page_names_neither(self, db_path):
+        self._seed(db_path)
+        load = _loader(db_path)
+        cur = load("u", "tok", 1)["oldest_cursor"]
+        out = load("u", "tok", 1, (cur["ts"], cur["id"]))
+        assert out["messages"]
+        assert "event_cursor" not in out
+        assert "deletion_cursor" not in out
+
+    def test_a_row_committed_after_the_cursors_is_past_them(self, db_path, monkeypatch):
+        # The stream delivers everything past the cursor, so a row that lands
+        # between the two reads has to be past it, in the page or not.
+        self._seed(db_path)
+        load = _loader(db_path)
+        committed = {}
+        order = []
+
+        def commit_after(name):
+            real = getattr(db, name)
+
+            def read(conn):
+                value = real(conn)
+                order.append(name)
+                if name == "max_message_deletion_id":
+                    with db.get_db(db_path) as other:
+                        committed["id"] = _system(
+                            other, "tok", "landed in between", created_at=_ts(3))
+                return value
+
+            monkeypatch.setattr(db, name, read)
+
+        commit_after("max_message_id")
+        commit_after("max_message_deletion_id")
+        out = load("u", "tok", 50)
+        assert order == ["max_message_id", "max_message_deletion_id"]
+        assert out["event_cursor"] < committed["id"]
+        assert "landed in between" in [m["text"] for m in out["messages"]]

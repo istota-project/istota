@@ -12158,6 +12158,11 @@ def build_interval_gates(
         if organized:
             logger.info("Organized %d shared file(s)", len(organized))
 
+    def _recent_files(now: float) -> None:
+        from .workspace import recent
+
+        recent.run_pass(config)
+
     def _tasks_files(now: float) -> None:
         from .tasks_file_poller import poll_all_tasks_files
         tasks_file_tasks = poll_all_tasks_files(config)
@@ -12580,6 +12585,18 @@ def build_interval_gates(
             on_error="Error polling TASKS.md files: %s",
             one_shot=True,
             one_shot_on_error="Error polling TASKS.md files: %s",
+        ),
+        # The Files page's Recent list. After `tree-watch`, whose ETag for each
+        # home it asks. Off the dispatch thread: a first pass over a home on
+        # the Nextcloud mount makes a hundred requests and reads as many files.
+        IntervalGate(
+            name="recent-files",
+            run=_recent_files,
+            field="recent_files_interval",
+            enabled=lambda c: bool(c.scheduler.recent_files_interval) and c.has_workspace,
+            background=True,
+            overlap_expected=True,
+            on_error="Error updating recent files: %s",
         ),
         IntervalGate(
             name="cleanup",

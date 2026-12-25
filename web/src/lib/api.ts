@@ -483,9 +483,6 @@ export interface AdminStats {
   };
   modules: Record<string, Record<string, unknown>>;
   usage: AdminStatsUsage;
-  /** Absent unless there is a card to draw: Claude Code is the brain or the
-   *  fallback, and the endpoint returned windows. See `_admin_subscription_section`. */
-  subscription?: AdminSubscription;
   tasks: {
     total: number;
     last_24h: number;
@@ -504,7 +501,6 @@ export interface AdminStats {
   };
   storage: {
     db_size_bytes: number;
-    backups_count: number;
     last_backup: string | null;
     nextcloud_configured: boolean;
     nextcloud_mount_healthy: boolean;
@@ -542,6 +538,19 @@ export interface AdminStats {
 
 export async function getAdminStats(): Promise<AdminStats> {
   return apiFetch<AdminStats>('/admin/stats');
+}
+
+/** Undefined unless there is a card to draw: Claude Code is the brain or the
+ *  fallback, and the endpoint returned windows. See `_admin_subscription_section`. */
+export async function getAdminSubscription(): Promise<AdminSubscription | undefined> {
+  const { subscription } = await apiFetch<{ subscription?: AdminSubscription }>(
+    '/admin/stats/subscription',
+  );
+  return subscription;
+}
+
+export async function getAdminBackupCount(): Promise<number> {
+  return (await apiFetch<{ count: number }>('/admin/stats/backups')).count;
 }
 
 export interface AdminScheduledJobs {
@@ -4404,13 +4413,13 @@ export interface ChatHistoryMessage {
   // On a parked question: the action its declared ask named (#1345).
   approval_action?: string;
   created_at: string;
-  // Finished task-backed turns carry their tool-use descriptions (in order)
-  // and wall-clock duration so the action strip + timing persist across
-  // reloads (ISSUE-122).
+  // The tool-use descriptions (in order) of a finished turn with no
+  // `segments`; a row that has those does not repeat its steps here. Rows
+  // cached from an older server carry both.
   tools?: string[];
   // Ordered, interleaved segment list (`text` / `tool`) for a finished turn,
   // derived server-side from the execution trace, so history reconstructs the
-  // same interleaved layout as the live stream. `tools` is kept as a fallback.
+  // same interleaved layout as the live stream. `tools` is the fallback.
   // A `gate` is the question a task parked on, with how it was answered
   // (ISSUE-592); `outcome` is absent while it is still open.
   segments?: {
@@ -4594,6 +4603,10 @@ export interface ChatHistory {
   // RAW stored created_at (`YYYY-MM-DD HH:MM:SS`), never the display value —
   // the keyset breaks if it's round-tripped through a normalized timestamp.
   oldest_cursor?: { ts: string; id: number } | null;
+  // Where the room stream starts from, read by the server before the rows. On
+  // the first page only, and absent on a backend that predates them.
+  event_cursor?: number;
+  deletion_cursor?: number;
 }
 
 /**
@@ -5208,6 +5221,14 @@ async function saveRoomFile(
   return resp.json();
 }
 
+/**
+ * How many turns a room's page asks for. The server reads two stored rows per
+ * turn, so the first page is `CACHE_MESSAGES_PER_ROOM` rows: the saved copy and
+ * the page that lands over it are then the same rows.
+ */
+const FIRST_PAGE_TURNS = 25;
+const OLDER_PAGE_TURNS = 50;
+
 export function getRoomMessages(
   id: number,
   opts: {
@@ -5217,7 +5238,7 @@ export function getRoomMessages(
     timeoutMs?: number;
   } = {},
 ): Promise<ChatHistory> {
-  const limit = opts.limit ?? 50;
+  const limit = opts.limit ?? (opts.before ? OLDER_PAGE_TURNS : FIRST_PAGE_TURNS);
   const params = new URLSearchParams({ limit: String(limit) });
   // Both cursor params travel together (the backend rejects a half-cursor) and
   // `before.ts` is the raw stored created_at, passed back verbatim.
@@ -8245,6 +8266,23 @@ export interface WorkspaceScriptsIndex {
 }
 export function getWorkspaceScripts(): Promise<WorkspaceScriptsIndex> {
   return apiFetch('/workspace/scripts');
+}
+
+export interface WorkspaceRecentFile {
+  /** Below My files; `view_path` is what the viewer opens. */
+  path: string;
+  view_path: string;
+  size: number;
+  /** When the content last changed, which a frontmatter edit does not move. */
+  changed: string;
+}
+export interface WorkspaceRecent {
+  /** `indexing` until the server has been through the whole folder once. */
+  status: 'ready' | 'indexing' | 'off';
+  files: WorkspaceRecentFile[];
+}
+export function getWorkspaceRecent(): Promise<WorkspaceRecent> {
+  return apiFetch('/workspace/recent');
 }
 
 /** One of the user's own config files: USER.md, CRON.md, TASKS.md,

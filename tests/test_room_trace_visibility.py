@@ -62,7 +62,7 @@ async def _answers(client, person, token, query=""):  # noqa: F811
 def _assert_only_the_answer(message, text):
     assert message["text"] == text
     assert message["segments"] == [{"kind": "text", "text": text}]
-    assert message["tools"] == []
+    assert "tools" not in message
     assert message["duration_seconds"] is None and message["model"] is None
     assert message["status"] == "completed"
 
@@ -94,11 +94,11 @@ class TestTheTranscript:
         answers, resp = await _answers(client, later, token)
         _assert_only_the_answer(answers[before], "It closes friday.")
         assert "when does it close?" in resp.text
-        assert UNSHOWN in json.dumps(answers[after]["tools"])
+        assert UNSHOWN in json.dumps(answers[after]["segments"])
         assert answers[after]["model"] == "the-model"
 
         own, _ = await _answers(client, "alice", token)
-        assert UNSHOWN in json.dumps(own[before]["tools"])
+        assert UNSHOWN in json.dumps(own[before]["segments"])
         assert own[before]["model"] == "the-model"
 
     async def test_an_older_page_and_a_jump_are_cut_too(self, client):  # noqa: F811

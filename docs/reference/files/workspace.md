@@ -64,6 +64,7 @@ The bot's folder and `config/` in it must be real folders. When one of them is a
 |---|---|---|
 | Pinned | Files and folders you pinned, up to 50 | |
 | My files | Your folder, `Users/<you>` | Yes |
+| Recent | The files in My files that [changed last](#recent) | |
 | Rooms | A folder for each room you are in, while you are in it | No |
 | Groups | A folder for each of your groups | [Yes](../groups.md#shared-files). The one of All users only by admins |
 | Configuration, Skill instructions | `USER.md`, `CRON.md`, `TASKS.md`, `HEARTBEAT.md`, and the [overlays](skill-overlays.md) | Edit, with a check |
@@ -114,6 +115,20 @@ A pin is a reference and no copy. The bot is told the names with each task in yo
 | Delete | For good. A folder has to be empty |
 | `CRON.md`, `HEARTBEAT.md` | Not saved with an error in them, or with a `command` job by somebody who is not an admin |
 | Skill instructions | Up to 32 KB each. Skills that keep the bot safe take none and are not listed |
+
+### Recent
+
+The 100 files in My files whose content changed last, newest first, whether you, the bot or an app on another device changed them. Files in room, group and linked folders are not in the list.
+
+| | |
+|---|---|
+| Markdown files | A change to the frontmatter alone (the properties at the top, between two lines of `---`) does not count. The text below it has to change |
+| Other files, and Markdown over 1 MB | Go by the time the file was last modified |
+| Left out | Names that start with a dot, Office lock files (`~$…`), `node_modules` and `__pycache__`, links |
+| Up to date | Within about [a minute](../configuration/scheduler.md). Up to a day for a change made outside Nextcloud on external storage |
+| Very many files | Istota keeps track of the 50,000 files that changed last |
+
+Istota has to have read a file once to tell a frontmatter change from another one. After the update that brings this list, and for files that are new to it, it reads them in the background, the newest first. Until it has read a file, any change to that file counts. The same goes for a file that it could not read for an hour.
 
 ### Scripts
 

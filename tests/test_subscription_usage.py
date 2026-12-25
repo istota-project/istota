@@ -2046,7 +2046,7 @@ class TestFailureTimerFile:
 class TestFailureBackoff:
     """A failed reading is retried once per TTL, not once per caller.
 
-    The admin dashboard polls ``GET /istota/api/admin/stats`` every 60 seconds.
+    The admin dashboard polls ``GET /istota/api/admin/stats/subscription`` every 60 seconds.
     Without the timer a rejected credential is roughly 1,440 live 403s a day
     against api.anthropic.com per open dashboard, and a missing one is that many
     ``security`` subprocesses on macOS — because a failed snapshot is never

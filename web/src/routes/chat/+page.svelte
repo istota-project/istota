@@ -15,6 +15,7 @@
     Users,
     PowerOff,
     EyeOff,
+    TriangleAlert,
   } from '@lucide/svelte';
   import PhoneSurfaceIcon from '$lib/components/chat/PhoneSurfaceIcon.svelte';
   import ViewFilters from '$lib/components/ViewFilters.svelte';
@@ -85,6 +86,7 @@
     messages,
     status,
     loaded,
+    loadRefused,
     hasMore,
     loadingOlder,
     offlineTranscript,
@@ -105,6 +107,8 @@
     | { kind: 'view'; view: ChatView }
     | { kind: 'empty' };
   let selectionReady = $state(false);
+  // While the URL is read for `init`, which has the list to check a room against.
+  let trustUrlRoom = false;
 
   async function applyChatSelection(selection: ChatSelection): Promise<void> {
     if (selection.kind === 'empty') return;
@@ -137,7 +141,7 @@
     },
     decode(params) {
       if (params.room) {
-        if (!get(rooms).some((room) => room.token === params.room)) return null;
+        if (!trustUrlRoom && !get(rooms).some((room) => room.token === params.room)) return null;
         const selection: ChatSelection = { kind: 'room', room: params.room };
         const task = Number(params.task);
         const msg = Number(params.msg);
@@ -768,11 +772,24 @@
   }
 
   onMount(() => {
-    session.init().then(() => {
-      const selection = chatSel.current();
-      if (selection) void applyChatSelection(selection);
-      selectionReady = true;
-    });
+    trustUrlRoom = true;
+    const opening = chatSel.current();
+    trustUrlRoom = false;
+    session
+      .init({
+        userId: identity.live ? identity.user.username : null,
+        room: opening?.kind === 'room' ? opening.room : null,
+        view: opening?.kind === 'view' ? opening.view : null,
+      })
+      .then(() => {
+        // `init` opened the room or view itself. A task or message named in it
+        // is still to be found.
+        const selection = chatSel.current();
+        if (selection?.kind === 'room' && (selection.task ?? selection.msg) !== undefined) {
+          void applyChatSelection(selection);
+        }
+        selectionReady = true;
+      });
   });
 
   // Being offline, said once, in the notice band.
@@ -835,8 +852,14 @@
   // the bottom-pin effect re-run on scroll.
   let showJumpToLatest = $state(false);
 
+  // The offset the last pin left behind.
+  let pinnedTop = -1;
+
   function sampleAtBottom() {
     if (!listEl) return;
+    // The scroll event of a pin can arrive after the rows have grown again. The
+    // offset has not moved since, so nobody scrolled away from the bottom.
+    if (atBottom && listEl.scrollTop === pinnedTop) return;
     atBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight <= BOTTOM_THRESHOLD;
     showJumpToLatest = !atBottom;
   }
@@ -875,6 +898,7 @@
     // settle's last frame pins to the final height anyway.
     if (!repaint && settling) return;
     listEl.scrollTop = listEl.scrollHeight;
+    pinnedTop = listEl.scrollTop;
     if (!repaint || typeof requestAnimationFrame === 'undefined') return;
     // Until the last frame lands, a scroll event reports an offset the pin is
     // about to overwrite, so `onScroll` neither samples nor pages on it.
@@ -892,7 +916,10 @@
       if (maxTop <= 1) return settle(); // nothing to scroll, so nothing was jumped
       listEl.scrollTop = maxTop - 1;
       requestAnimationFrame(() => {
-        if (listEl && current()) listEl.scrollTop = listEl.scrollHeight;
+        if (listEl && current()) {
+          listEl.scrollTop = listEl.scrollHeight;
+          pinnedTop = listEl.scrollTop;
+        }
         settle();
       });
     });
@@ -1000,6 +1027,11 @@
     atBottom = true;
   });
 
+  // What the transcript's `{#each}` walks. Not `$messages` itself: over a store
+  // Svelte redraws every row on each emission, while over a derived a row whose
+  // object is unchanged is left alone.
+  const transcriptRows = $derived($messages);
+
   // Auto-scroll to the newest message when the list changes — but only if we
   // were at the bottom before the change (a streamed delta, a new send, a
   // notification append while reading the latest). A scroll-up prepend leaves
@@ -1008,7 +1040,9 @@
     const msgs = $messages;
     // Content after a switch: pin with the repaint pass. The empty render the
     // switch passes through doesn't count — it has nothing to paint and no
-    // offset to lose. Nor does the cached tail `loadHistory` paints first: it
+    // offset to lose. A room held in memory has no such render: its rows arrive
+    // with the new `$activeRoomId`, and the effect above, declared first, has set
+    // the flag by the time this one reads it. Nor does the cached tail `loadHistory` paints first: it
     // gets the repaint pass too, but the server page replaces every row a
     // moment later, and that is the larger swap. Consumed there, the latch left
     // the server paint a plain pin, which iOS WebKit drops, and the room opened
@@ -1472,6 +1506,12 @@
   }
 </script>
 
+{#snippet refusedLoad()}
+  <Icon icon={TriangleAlert} size="xl" />
+  <p role="alert">This room's messages could not be loaded.</p>
+  <Button onclick={() => session.reloadRoom()}>Try again</Button>
+{/snippet}
+
 {#snippet roomOffNotice(off: RoomOffView)}
   <!-- The room's current state, as the transcript's last row rather than a
        banner over it: nothing is recorded while the room is off, so this is
@@ -1777,8 +1817,16 @@
         onpointerup={onListPointerUp}
         onpointercancel={() => (tapStart = null)}
       >
-        {#if !$loaded}
-          <div class="chat-placeholder"><LoadingOctopus label="Loading messages…" /></div>
+        <!-- Rows show whenever there are any. Without them, the pane is loading
+             until the room is answered for, and only then empty. -->
+        {#if $messages.length === 0 && !$loaded}
+          <div class="chat-placeholder">
+            {#if $loadRefused}
+              {@render refusedLoad()}
+            {:else}
+              <LoadingOctopus label="Loading messages…" />
+            {/if}
+          </div>
         {:else if $messages.length === 0}
           <div class="chat-placeholder">
             {#if $view === 'unread'}
@@ -1821,12 +1869,15 @@
           <!-- Older-history affordance (B3): a spinner while a page loads, a
 				     quiet marker once the start of the conversation is reached. -->
           <div class="transcript" bind:this={transcriptEl}>
-            {#if $loadingOlder}
+            {#if $loadRefused}
+              <!-- Only messages waiting to be sent are on screen. -->
+              <div class="chat-placeholder beside-rows">{@render refusedLoad()}</div>
+            {:else if $loadingOlder}
               <div class="older-status" role="status">Loading older messages…</div>
-            {:else if !$hasMore && !$offlineTranscript}
+            {:else if $loaded && !$hasMore && !$offlineTranscript}
               <div class="older-status begin">Beginning of conversation</div>
             {/if}
-            {#each $messages as message, i (message.cid)}
+            {#each transcriptRows as message, i (message.cid)}
               {#if message.createdAt && startsNewDay(i)}
                 <div class="day-divider" role="separator">
                   <span class="day-label">{dayLabel(message.createdAt)}</span>
@@ -1901,10 +1952,10 @@
              exactly the composer's worth of space. Without it the empty
              scroller has no scroll range and `height: 100%` centres in the
              scrollport. -->
-        {#if $loaded && $messages.length > 0}
+        {#if $messages.length > 0}
           <div class="composer-reserve" aria-hidden="true"></div>
         {/if}
-        {#if !inViewMode && $loaded && $messages.length > 0}
+        {#if !inViewMode && $messages.length > 0}
           <!-- Fade layer, sized to the composer band it sits behind: content
                scrolling into that band dissolves into the pane fill instead of
                running under the pill at full strength. It is a child of the
@@ -2237,6 +2288,10 @@
 	     set their own larger type on the `<p>` below. */
     font-size: var(--text-sm);
     text-align: center;
+  }
+  .chat-placeholder.beside-rows {
+    height: auto;
+    padding-block: var(--space-6);
   }
   .chat-placeholder p {
     margin: 0.2rem 0 0;

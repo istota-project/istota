@@ -1,4 +1,4 @@
-"""The subscription section of `GET /istota/api/admin/stats`.
+"""`GET /istota/api/admin/stats/subscription`, the dashboard's plan limits.
 
 On a subscription deployment the dashboard's cost column is deliberately blank —
 a plan-equivalent list price is not spend — so the rate-limit windows are the
@@ -474,8 +474,8 @@ class TestSubscriptionSection:
     ):
         """Disabled, no credential and a dead fetch with no cache behind it.
 
-        All three return `None`, so `_gather_admin_stats` omits the key and the
-        card is absent. This used to emit `available: false` with the reason, so
+        All three return `None`, so `_gather_admin_subscription` omits the key and
+        the card is absent. This used to emit `available: false` with the reason, so
         an operator who expected the reading learned why it was missing — right
         while a missing reading meant something was wrong. It is not right on the
         deployment shapes that run: the endpoint does not serve the long-lived
@@ -613,7 +613,7 @@ class TestFetchedAtRendering:
 
 
 @_needs_web_deps
-class TestSubscriptionOnTheStatsEndpoint:
+class TestSubscriptionEndpoint:
     """The section as the dashboard actually receives it."""
 
     async def test_the_endpoint_carries_the_section(self, tmp_path, monkeypatch):
@@ -625,7 +625,7 @@ class TestSubscriptionOnTheStatsEndpoint:
             transport=ASGITransport(app=app), base_url="https://example.com"
         ) as client:
             cookies = await _login(client, "alice")
-            resp = await client.get("/istota/api/admin/stats", cookies=cookies)
+            resp = await client.get("/istota/api/admin/stats/subscription", cookies=cookies)
 
         assert resp.status_code == 200
         section = resp.json()["subscription"]
@@ -638,7 +638,7 @@ class TestSubscriptionOnTheStatsEndpoint:
         self, tmp_path, monkeypatch
     ):
         """Best-effort like every other section — an error string in the
-        payload, not a 500 on the whole dashboard."""
+        payload, not a 500."""
         config = _config(tmp_path)
         _patch_snapshot(monkeypatch, RuntimeError("boom"))
         app = _patch_app(config)
@@ -647,15 +647,10 @@ class TestSubscriptionOnTheStatsEndpoint:
             transport=ASGITransport(app=app), base_url="https://example.com"
         ) as client:
             cookies = await _login(client, "alice")
-            resp = await client.get("/istota/api/admin/stats", cookies=cookies)
+            resp = await client.get("/istota/api/admin/stats/subscription", cookies=cookies)
 
         assert resp.status_code == 200
-        payload = resp.json()
-        assert payload["subscription"] == {"error": "boom"}
-        # And the rest of the payload survived.
-        assert "tasks" in payload
-        assert "usage" in payload
-        assert "error" not in payload
+        assert resp.json() == {"subscription": {"error": "boom"}}
 
     async def test_the_key_is_absent_when_there_is_nothing_to_report(
         self, tmp_path, monkeypatch
@@ -682,7 +677,7 @@ class TestSubscriptionOnTheStatsEndpoint:
             transport=ASGITransport(app=app), base_url="https://example.com"
         ) as client:
             cookies = await _login(client, "alice")
-            resp = await client.get("/istota/api/admin/stats", cookies=cookies)
+            resp = await client.get("/istota/api/admin/stats/subscription", cookies=cookies)
 
         assert "subscription" not in resp.json()
 
@@ -710,7 +705,7 @@ class TestSubscriptionOnTheStatsEndpoint:
             transport=ASGITransport(app=app), base_url="https://example.com"
         ) as client:
             cookies = await _login(client, "alice")
-            resp = await client.get("/istota/api/admin/stats", cookies=cookies)
+            resp = await client.get("/istota/api/admin/stats/subscription", cookies=cookies)
 
         assert resp.status_code == 200
         assert _TOKEN_SENTINEL not in resp.text
@@ -764,7 +759,7 @@ class TestSubscriptionOnTheStatsEndpoint:
             transport=ASGITransport(app=app), base_url="https://example.com"
         ) as client:
             cookies = await _login(client, "alice")
-            resp = await client.get("/istota/api/admin/stats", cookies=cookies)
+            resp = await client.get("/istota/api/admin/stats/subscription", cookies=cookies)
 
         assert resp.status_code == 200
         # No card on a failed fetch; the credential must not be anywhere in the

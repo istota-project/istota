@@ -80,6 +80,7 @@ it('collects the bot folder entries under one section named for the bot', async 
     .map((link) => link.querySelector('.ui-list-row-label')?.textContent);
   expect(labels).toEqual([
     'My files',
+    'Recent',
     'Rooms',
     'Groups',
     'Configuration',
@@ -160,7 +161,7 @@ it('leaves out the entries with nothing behind them', async () => {
       within(section)
         .getAllByRole('link')
         .map((link) => link.querySelector('.ui-list-row-label')?.textContent),
-    ).toEqual(['My files', 'Configuration', 'Scripts']),
+    ).toEqual(['My files', 'Recent', 'Configuration', 'Scripts']),
   );
 });
 

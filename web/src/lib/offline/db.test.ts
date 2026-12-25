@@ -311,6 +311,16 @@ describe('offline cache — rooms, config and pruning', () => {
     expect(await db.readTranscript('alice:room:x', 'gone')).not.toBeNull();
   });
 
+  it('walks the keys of the transcripts without loading their rows', async () => {
+    const db = await freshDb();
+    await db.writeTranscript('alice', { roomId: 1, roomToken: 'gone', messages: [row(1)] });
+    const rows = vi.spyOn(IDBObjectStore.prototype, 'openCursor');
+    await db.keepTranscripts('alice', ['kept']);
+    expect(rows).not.toHaveBeenCalled();
+    rows.mockRestore();
+    expect(await db.readTranscript('alice', 'gone')).toBeNull();
+  });
+
   it('does not let one user id run into another across the key separator', async () => {
     const db = await freshDb();
     // `${userId}:${roomToken}` has no infix, so `a` + `b:tok` and `a:b` + `tok`
