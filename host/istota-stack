@@ -489,6 +489,31 @@ cmd_hold() {
     fi
 }
 
+# --- the egress rules --------------------------------------------------------
+
+EGRESS_UNIT=istota-devbox-egress.service
+
+# Whether the unit that writes the firewall's rules is active: 1 or 0, or empty
+# on a machine without systemd, which has no units.
+egress_rules_state() {
+    command -v systemctl >/dev/null 2>&1 || return 0
+    if systemctl is-active --quiet "$EGRESS_UNIT" 2>/dev/null; then echo 1; else echo 0; fi
+}
+
+# The compose services started only while those rules are in, one per line. A
+# new container that relies on them is added here and nowhere else.
+egress_gated_services() {
+    echo browser
+    # Unquoted as systemd reads it for the unit.
+    if [ "$(env_get "$HOST_ENV" INGRESS | tr -d "\"'")" = proxied ]; then echo nginx; fi
+}
+
+# The lines of $1 that are not lines of $2.
+lines_without() {
+    if [ -z "$2" ]; then printf '%s\n' "$1"; return 0; fi
+    grep -vxF -f <(printf '%s\n' "$2") <<<"$1" || true
+}
+
 # --- compose -----------------------------------------------------------------
 
 # Refuse a file this script would act on as root unless it is a regular file
@@ -615,6 +640,8 @@ compose() {
     # For doctor, which cannot see the host's nft tables.
     local hold=""
     if egress_held; then hold=1; fi
+    local rules
+    rules="$(egress_rules_state)"
     (
         # Only a pin that is set: compose passes an empty variable as an empty
         # build arg, which overrides the Dockerfile's default and fails the build.
@@ -667,6 +694,7 @@ compose() {
         ISTOTA_WORKSPACE_FSTYPE="$fstype" \
         ISTOTA_WORKSPACE_MARKER_REQUIRED="$marker" \
         ISTOTA_EGRESS_HOLD="$hold" \
+        ISTOTA_EGRESS_RULES="$rules" \
         ISTOTA_HOST_ENV="$HOST_ENV" \
         CERTS_DIR="$certs" \
         ACME_WEBROOT="${STACK}/acme" \
@@ -2130,12 +2158,32 @@ refuse_older_checkout_on_pinned_browser_network() {
     die "${tag} predates the browser's fixed network, and cannot build while the stack runs on it. Run \`istota-stack down\`, then this update again; nothing was changed."
 }
 
+# "id service" for each of the stack's containers, one-off ones left out.
+stack_containers() {
+    docker ps -a --filter "label=com.docker.compose.project=${PROJECT}" --filter label=com.docker.compose.oneoff=False \
+        --format '{{.ID}} {{.Label "com.docker.compose.service"}}'
+}
+
+# Remove the containers of the services in $1; $2 is the reason the log gives.
+# Fails when one could not be removed.
+remove_containers_of() {
+    local services="$1" reason="$2" id service failed=0
+    while read -r id service; do
+        [ -n "$id" ] || continue
+        if grep -qxF -- "$service" <<<"$services"; then
+            log "removing the ${service} container: ${reason}"
+            docker rm -f "$id" >/dev/null || { log "WARNING: could not remove the ${service} container (${id})"; failed=1; }
+        fi
+    done < <(stack_containers)
+    return "$failed"
+}
+
 # `up -d`, then the containers of services no active profile names removed:
 # compose counts a service whose profile was turned off as defined, so neither
 # `down` nor `--remove-orphans` stops its container. One-off containers (setup,
 # apply) are left alone.
 stack_up() {
-    local active id service tag missing arg status vpn=0 without_vpn=() up_args=(up -d --remove-orphans)
+    local active services tag missing="" withheld="" arg status vpn=0 without_vpn=() up_args=(up -d --remove-orphans)
     if egress_held && ! egress_hold_table_present; then
         die "the stack is held (${EGRESS_HOLD_FILE}), but ${HELD_WITHOUT_TABLE}"
     fi
@@ -2149,6 +2197,13 @@ stack_up() {
         render_devbox_compose "$tag" \
             || die "the devbox compose file could not be rendered; the stack was not started."
     fi
+    # The unit is wanted by istota-stack.service; this covers an `up` by hand,
+    # and a unit that failed at boot and would succeed now.
+    # Before the grants unit below, which writes the same chain.
+    if [ "$(egress_rules_state)" = 0 ]; then
+        systemctl start "$EGRESS_UNIT" 2>/dev/null || true
+        [ "$(egress_rules_state)" != 0 ] || withheld="$(egress_gated_services)"
+    fi
     # A changed browser grant need not wait for the timer. Not a child of
     # this: that unit asks this script for the addresses, and takes no lock to do it.
     systemctl start --no-block istota-browser-grants.service 2>/dev/null || true
@@ -2157,7 +2212,18 @@ stack_up() {
     # Decided once, for the service list and the `up` alike. Left out, a running
     # vpn container is an orphan to this `up`, which removes it.
     if vpn_can_start; then vpn=1; fi
-    active="$(WITH_VPN="$vpn" compose config --services)"
+    # Checked: with set -e off, an empty list would withhold nothing.
+    services="$(WITH_VPN="$vpn" compose config --services)" \
+        || { log "compose could not list the stack's services (above); the stack was not started."; return 1; }
+    active="$(lines_without "$services" "$withheld")"
+    withheld="$(lines_without "$services" "$active")"
+    if [ -n "$withheld" ]; then
+        log "WARNING: ${EGRESS_UNIT} is not active, so the firewall's rules may not be in; not started: $(echo "$withheld" | tr '\n' ' ')"
+        log "\`systemctl status istota-devbox-egress\` says why. Correct that, then run \`istota-stack up\`."
+        # Docker restarts a container of the last run by itself, so one may be up.
+        remove_containers_of "$withheld" "the firewall's rules are not in" \
+            || { log "a container that needs the firewall's rules is still there; the stack was not started."; return 1; }
+    fi
     # The app's images came from a release archive: an `up` that built one
     # would fetch from the network (Chrome, for the browser's), which a VM
     # with none fails half-way. What a local layer has not made yet waits
@@ -2167,9 +2233,11 @@ stack_up() {
         missing="$(missing_service_images "$tag")"
         if [ -n "$missing" ]; then
             log "no image for $(echo "$missing" | tr '\n' ' ')on ${tag} yet (\`istota-stack local-layers\` makes it); starting the rest"
-            # shellcheck disable=SC2207
-            up_args+=($(grep -vxF -f <(printf '%s\n' "$missing") <<<"$active" || true))
         fi
+    fi
+    if [ -n "${missing}${withheld}" ]; then
+        # shellcheck disable=SC2207
+        up_args+=($(lines_without "$active" "$missing"))
     fi
     # Explicit: a caller on the left of `||` runs this with set -e off.
     WITH_VPN="$vpn" compose "${up_args[@]}" || {
@@ -2179,17 +2247,10 @@ stack_up() {
         # must not cost the rest of the stack.
         log "WARNING: the stack did not start with the VPN; starting it without. Reads meant for the VPN fail, until \`istota-stack vpn watch\` suspends it and they do what when_down says; \`istota-stack up\` tries it again."
         for arg in "${up_args[@]}"; do [ "$arg" = vpn ] || without_vpn+=("$arg"); done
-        active="$(WITH_VPN=0 compose config --services)"
+        active="$(lines_without "$(WITH_VPN=0 compose config --services)" "$withheld")"
         WITH_VPN=0 compose "${without_vpn[@]}" || return $?
     }
-    docker ps -a --filter "label=com.docker.compose.project=${PROJECT}" --filter label=com.docker.compose.oneoff=False \
-            --format '{{.ID}} {{.Label "com.docker.compose.service"}}' | while read -r id service; do
-        [ -n "$id" ] || continue
-        if ! grep -qxF -- "$service" <<<"$active"; then
-            log "removing the ${service} container: no active profile names it"
-            docker rm -f "$id" >/dev/null || log "WARNING: could not remove the ${service} container (${id})"
-        fi
-    done
+    remove_containers_of "$(lines_without "$(stack_containers | sed 's/^[^ ]* //')" "$active")" "no active profile names it" || true
 }
 
 # An update or a rollback runs the outgoing release's istota-stack, and
