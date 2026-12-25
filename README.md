@@ -42,7 +42,7 @@ Requires a Mac with Apple silicon (M1 or later); Intel Macs are not supported. T
 
 [Install the Mac app](docs/how-to/install/install-the-mac-app.md)
 
-To run the same VM from the command line instead, you need Lima 2.0 or later. With Homebrew installed:
+To run the same VM from the command line instead, you need Lima 2.3 or later. With Homebrew installed:
 
 ```bash
 brew install lima

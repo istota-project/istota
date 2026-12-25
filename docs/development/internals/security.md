@@ -20,6 +20,7 @@ Where the security behaviour that the published pages describe is written, and w
 | Chrome's own sandbox is on, and its user cannot get the API's token | `docker/browser/` | `tests/image/test_browser_image.py`, control `browser-uid` |
 | With `HOST_PRIVATE_BLOCK=1`, containers open no private address but the listed ones and DNS | `host/istota-devbox-egress.sh` | `tests/test_host_units.py`, `tests/vm/test_devbox.py`, control `private-block-off` |
 | Containers cannot reach the Mac's loopback, and what the folder lets through | `host/istota-devbox-egress.sh`, `host/lima/istota.yaml` | `tests/vm/test_host_folder.py` |
+| The VM reaches nothing on the Mac's loopback, and only two of its ports are on the Mac | `host/lima/istota.yaml`, `host/mac/istota-stack` | `tests/vm/test_mac_network.py` |
 | An uploaded backup or KeePass file is decrypted in a bounded child, one at a time | `src/istota/credentials/kdbx_worker.py` | `tests/test_kdbx_worker.py`, `tests/linux/test_kdbx_worker_address_space.py` |
 | A task writes the store of All users only for an admin | `src/istota/groups/system.py` | `tests/test_all_users_task_writes.py` |
 | Release tags, rotation records, retired keys | `host/istota-stack`, `scripts/rotate-release-key.sh` | `tests/test_release_signing.py`, `tests/test_host_units.py` |

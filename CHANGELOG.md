@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **On a Mac, the VM reaches nothing on the Mac's `localhost` unless you allow a port, and only the web port and the browser console's 6080 appear on the Mac.** `istota-stack allow-host-port` opens a port, and the first one allowed and the last one denied restart the VM. **Upgrade note:** this needs Lima 2.3 or later (`brew upgrade lima`); after the update run `istota-stack stop` and then `istota-stack start` once, and ports you had already allowed stay allowed.
+
 - **Request bodies and the web container have limits.** A request to the web API may carry at most 1 MB, except uploads and the routes that save a file's text, which have limits of their own. The web container has a 2 GB memory limit and a 512 MB `/tmp`, set with `WEB_MEMORY_LIMIT` and `WEB_TMP_SIZE` in `.env`. **Upgrade note:** if you set `NGINX_CLIENT_MAX_BODY_SIZE`, `/tmp` takes that size, so raise `WEB_MEMORY_LIMIT` with it.
 - **The maps show their attribution in full.** The line naming OpenStreetMap and the tile provider stays on screen as text and links, on the location maps and on shared location maps. The `attribution` you set for `custom` tiles under `[web.map]` is shown beside the style's own.
 

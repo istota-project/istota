@@ -23,6 +23,7 @@
 #              private-block-off (HOST_PRIVATE_BLOCK),
 #              devbox-repos-bind (the devbox's repositories mount),
 #              browser-on-default-network, no-browser-firewall (row 17),
+#              mac-network-unsettled (what the VM and the Mac reach of each other),
 #              browser-uid-unhardened (#902), no-vm-reach-rule (#903),
 #              no-vpn-firewall, vpn-control-open, vpn-state-unbound (the VPN for web reads),
 #              update-without-up, update-without-reprovision (istota-stack update),
@@ -240,6 +241,11 @@ control default-mounts-in-template \
 control mac-shim-without-drop \
     "row L4: the Mac CLI's exec sent to compose exec daemon, past istota-drop" \
     "$VM/test_host_folder.py::TestTheMacCliExecsAsTheDaemon::test_the_mac_cli_execs_as_10001_with_no_capabilities"
+
+control mac-network-unsettled \
+    "the VM without hostLoopback off and without the forward that ignores the rest" \
+    "$VM/test_mac_network.py::TestTheMacsLocalhost::test_root_in_the_vm_does_not_reach_it" \
+    "$VM/test_mac_network.py::TestTheForwardedPorts::test_another_listener_in_the_vm_is_not"
 
 P="$VM/test_proxied.py"
 control no-allow-list \

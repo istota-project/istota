@@ -15,7 +15,7 @@ The tests that an ordinary `uv run pytest` leaves out: what each marker needs, h
 | `smoke` | Docker | `uv run pytest -m smoke -n0` |
 | `full` | Docker and the network | `uv run pytest -m full -n0` |
 | `testbed` | Docker, but no Istota image | `uv run pytest -m testbed -n0` |
-| `vm` | `limactl` (Lima 2.x) on an Apple silicon Mac, and the network | `scripts/test-vm.sh` |
+| `vm` | `limactl` (Lima 2.3 or later) on an Apple silicon Mac, and the network | `scripts/test-vm.sh` |
 | `ml` | The `memory-search` or `whisper` extra | `uv sync --all-extras && uv run pytest -m ml` |
 
 A tenth marker, `requires_dac`, is not left out. Its tests skip themselves where the process can bypass permission bits, which is the case for root in the Linux container.
