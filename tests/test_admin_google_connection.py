@@ -91,14 +91,14 @@ async def test_configured_facts_and_exact_secret_safe_shape(index):
     response = await index()
     entry = google_entry(response)
     assert set(entry) == {
-        "id", "label", "enabled", "client_id", "client_secret_set", "redirect_uri",
+        "id", "label", "enabled", "client_id", "client_secret_set", "redirect_uris",
         "services", "additional_scopes", "narrowed_users", "missing", "status",
     }
     assert entry["label"] == "Google Workspace"
     assert entry["enabled"] is True
     assert entry["client_id"] == "example-google-client"
     assert entry["client_secret_set"] is True
-    assert entry["redirect_uri"] == "https://example.com/istota/google/callback"
+    assert entry["redirect_uris"] == ["https://example.com/istota/google/callback"]
     assert entry["status"] == "configured"
     assert entry["missing"] == []
     assert SECRET not in response.text
@@ -137,7 +137,7 @@ async def test_disabled_or_incomplete_with_ordered_missing_fields(config, index,
     assert entry["status"] == ("incomplete" if enabled else "disabled")
     assert entry["missing"] == ["client_id", "client_secret", "site_hostname", "scopes"]
     assert entry["client_secret_set"] is False
-    assert entry["redirect_uri"] is None
+    assert entry["redirect_uris"] == []
 
 
 async def test_disabled_even_with_complete_configuration(config, index):
@@ -152,14 +152,14 @@ async def test_missing_hostname_keeps_other_cards_available(config, index):
     entry = google_entry(await index())
     assert entry["status"] == "incomplete"
     assert entry["missing"] == ["site_hostname"]
-    assert entry["redirect_uri"] is None
+    assert entry["redirect_uris"] == []
 
 
 @pytest.mark.parametrize("hostname", ["localhost:8766", "127.0.0.1:8766"])
 async def test_loopback_callback_uses_canonical_origin(config, index, hostname):
     config.site.hostname = hostname
     entry = google_entry(await index())
-    assert entry["redirect_uri"] == f"http://{hostname}/istota/google/callback"
+    assert entry["redirect_uris"] == [f"http://{hostname}/istota/google/callback"]
     assert entry["status"] == "configured"
 
 

@@ -1499,7 +1499,8 @@ export interface AdminGoogleWorkspaceConnection {
   enabled: boolean;
   client_id: string;
   client_secret_set: boolean;
-  redirect_uri: string | null;
+  /** Every address to register with Google: the public name's first, when there are two. */
+  redirect_uris: string[];
   services: GoogleOfferedService[];
   additional_scopes: string[];
   /** Users whose grant holds scopes the ceiling no longer covers; their tasks

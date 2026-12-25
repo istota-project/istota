@@ -12,7 +12,7 @@ from urllib.parse import parse_qsl, urlsplit
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from istota.webui.origin import external_origin
+from istota.webui.origin import request_origin
 from istota.webui.request_guards import BodyError, origin_key, read_bounded_body, unique_fields
 
 
@@ -25,7 +25,7 @@ HANDOFF_BODY_LIMIT = 4096
 async def mobile_config(request: Request) -> JSONResponse:
     config = getattr(request.app.state, "istota_config", None)
     try:
-        _, scheme = external_origin(config)
+        _, scheme = request_origin(config, request.headers.get("host"))
     except ValueError:
         scheme = None
     if scheme != "https":
@@ -82,7 +82,7 @@ async def read_handoff_fields(request: Request, config, *, json_body: bool, name
         raise BodyError(415, "unsupported content type")
     origins = request.headers.getlist("origin")
     try:
-        host, scheme = external_origin(config)
+        host, scheme = request_origin(config, request.headers.get("host"))
         if origins:
             origin = urlsplit(origins[0])
             seen = origin_key(origins[0])

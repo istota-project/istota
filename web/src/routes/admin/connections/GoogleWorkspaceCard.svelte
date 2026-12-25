@@ -60,9 +60,23 @@
       <dd class:unset={!connection.client_secret_set}>
         {connection.client_secret_set ? 'Set' : 'Not set'}
       </dd>
-      <dt>Callback URL</dt>
-      <dd class:unset={!connection.redirect_uri}>{connection.redirect_uri ?? 'Not set'}</dd>
+      {#if connection.redirect_uris.length > 1}
+        <dt>Public callback URL</dt>
+        <dd>{connection.redirect_uris[0]}</dd>
+        <dt>Local callback URL</dt>
+        <dd>{connection.redirect_uris[1]}</dd>
+      {:else}
+        <dt>Callback URL</dt>
+        <dd class:unset={connection.redirect_uris.length === 0}>
+          {connection.redirect_uris[0] ?? 'Not set'}
+        </dd>
+      {/if}
     </dl>
+    {#if connection.redirect_uris.length > 1}
+      <p class="caption">
+        Add both to the OAuth app. A connection returns to the address it was started from.
+      </p>
+    {/if}
   </div>
 
   <div class="panel">

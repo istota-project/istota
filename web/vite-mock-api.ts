@@ -6435,7 +6435,7 @@ function mockAdminConnections() {
         enabled: true,
         client_id: problems ? '' : '1234567890-abc123def456.apps.googleusercontent.com',
         client_secret_set: !problems,
-        redirect_uri: 'https://istota.example.com/istota/api/settings/google/callback',
+        redirect_uris: ['https://istota.example.com/istota/google/callback'],
         services: [
           { service: 'gmail', label: 'Gmail', max_level: 'readonly' },
           { service: 'calendar', label: 'Calendar', max_level: 'full' },

@@ -19,7 +19,7 @@ function connection(
     enabled: true,
     client_id: 'example.apps.googleusercontent.com',
     client_secret_set: true,
-    redirect_uri: 'https://server.example.com/istota/google/callback',
+    redirect_uris: ['https://server.example.com/istota/google/callback'],
     services: [
       { service: 'drive', label: 'Drive', max_level: 'readonly' },
       { service: 'gmail', label: 'Gmail', max_level: 'full' },
@@ -116,10 +116,24 @@ describe('the admin Google Workspace card', () => {
     expect(q.queryByText('No services are allowed')).toBeNull();
   });
 
+  it('names both callbacks on an install with a public and a local address', async () => {
+    const q = await mount({
+      redirect_uris: [
+        'https://istota.example.com/istota/google/callback',
+        'http://localhost:8181/istota/google/callback',
+      ],
+    });
+    const value = (label: string) => q.getByText(label).nextElementSibling?.textContent;
+    expect(value('Public callback URL')).toBe('https://istota.example.com/istota/google/callback');
+    expect(value('Local callback URL')).toBe('http://localhost:8181/istota/google/callback');
+    expect(q.queryByText('Callback URL')).toBeNull();
+    expect(q.getByText(/Add both to the OAuth app/)).toBeTruthy();
+  });
+
   it('renders the client ID and callback as inert text', async () => {
     const clientId = '<img src=x onerror=alert(1)>';
     const callback = 'javascript:alert(1)';
-    const q = await mount({ client_id: clientId, redirect_uri: callback });
+    const q = await mount({ client_id: clientId, redirect_uris: [callback] });
     expect(q.getByText(clientId).closest('a')).toBeNull();
     expect(q.getByText(callback).closest('a')).toBeNull();
     expect(q.queryByRole('img')).toBeNull();
@@ -131,7 +145,7 @@ describe('the admin Google Workspace card', () => {
       status: 'incomplete',
       client_id: '',
       client_secret_set: false,
-      redirect_uri: null,
+      redirect_uris: [],
       missing: ['client_id', 'client_secret', 'site_hostname', 'scopes'],
       services: connection().services.map((service) => ({ ...service, max_level: 'off' })),
     });

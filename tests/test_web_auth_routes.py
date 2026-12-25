@@ -101,8 +101,7 @@ def assert_public_headers(response):
 
 
 def set_session(client, mod, session):
-    secret = next(m.kwargs["secret_key"] for m in mod.app.user_middleware
-                  if m.cls.__name__ == "SessionMiddleware")
+    secret = mod._session_secret
     value = TimestampSigner(str(secret)).sign(base64.b64encode(json.dumps(session).encode())).decode()
     client.cookies.set("istota_session", value, domain="example.com", path="/istota/")
 
