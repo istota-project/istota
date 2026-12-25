@@ -119,7 +119,7 @@ The manifest asks for a portrait orientation. The layout is a single column with
 
 | Answer | Header |
 |---|---|
-| All | `Content-Security-Policy: frame-ancestors 'self'`, `Referrer-Policy: same-origin`, `X-Content-Type-Options: nosniff` |
+| All, except the plain-text 500 of an unhandled error | `Content-Security-Policy: frame-ancestors 'self'`, `Referrer-Policy: same-origin`, `X-Content-Type-Options: nosniff` |
 | The signed-out pages | `frame-ancestors 'none'`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` |
 | A download | `Content-Security-Policy: default-src 'none'; sandbox` |
 | `/istota/api/`, where the route sets none | `Cache-Control: private, no-store` |
@@ -128,7 +128,7 @@ The manifest asks for a portrait orientation. The layout is a single column with
 
 The API sends a JavaScript file as `application/octet-stream`. Map requests and the video players in feeds send Istota's address as the referrer, because some of those hosts ask for one.
 
-Each built page also carries a script policy in a `<meta>`, written by SvelteKit from `web/csp.js`. Scripts come from the bundle, or are inline ones named by their hash. Frames are the app's own and the YouTube and Vimeo players, and forms go to the app. `npm run build` checks every page against its own policy (`web/scripts/check-csp.mjs`). The policy does not limit pictures, media, styles or the hosts a page connects to, since feeds and map styles name any host. A site served at the root through `SITE_DIR` gets no header and no policy from the app.
+Each built page also carries a script policy in a `<meta>`, written by SvelteKit from `web/csp.js`. Scripts come from the bundle, or are inline ones named by their hash. Frames are the app's own and the YouTube and Vimeo players, and forms go to the app. `npm run build` checks the scripts of every page against its policy (`web/scripts/check-csp.mjs`). The policy does not limit pictures, media, styles or the hosts a page connects to, since feeds and map styles name any host. A site served at the root through `SITE_DIR` gets no header and no policy from the app.
 
 ## Chat tasks and rooms
 

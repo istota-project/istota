@@ -2,7 +2,9 @@
 
 Set here and not in nginx, where a location with an ``add_header`` of its own
 drops the inherited ones, and where a checkout and the setup server have none.
-Added outermost, so a refusal from another middleware has them as well.
+Added outermost, so a refusal from another middleware has them as well. Only
+Starlette's own answer to an unhandled exception, a fixed line of plain text,
+is made outside it.
 
 A header the answer already has is left alone: the signed-out pages say
 ``frame-ancestors 'none'`` and ``no-referrer``, a download has its sandbox
@@ -68,8 +70,10 @@ def _apply(path: str, message) -> None:
     headers.setdefault("X-Content-Type-Options", "nosniff")
     if path.startswith(_API_PREFIX):
         headers.setdefault("Cache-Control", "private, no-store")
-        media_type = headers.get("content-type", "").split(";")[0].strip().lower()
-        if media_type in _SCRIPT_TYPES:
+        # A browser splits the value on commas and may use any part, and an
+        # upload's own type can come back here.
+        parts = headers.get("content-type", "").lower().split(",")
+        if any(part.split(";")[0].strip() in _SCRIPT_TYPES for part in parts):
             headers["Content-Type"] = "application/octet-stream"
     elif path.startswith(_ASSET_PREFIX):
         del headers["set-cookie"]

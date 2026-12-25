@@ -82,6 +82,7 @@ def test_an_event_stream_is_passed_on_as_it_arrives(bundle):
 
 @pytest.mark.parametrize("media_type", [
     "text/javascript", "text/javascript; charset=utf-8", "Application/JavaScript", "application/x-javascript",
+    "x/x, text/javascript", "text/javascript, */*",
 ])
 def test_the_api_never_answers_with_a_script(bundle, media_type):
     script = Response("alert(1)", headers={"Content-Type": media_type})

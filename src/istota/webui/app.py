@@ -533,7 +533,7 @@ class _LocalLoginHostGuard:
 
 
 app.add_middleware(_LocalLoginHostGuard)
-# Last, so it is outermost and sees every answer, the refusals above included.
+# Last, so it is outermost and the refusals above have the headers too.
 app.add_middleware(ResponseHeaders)
 
 
@@ -933,8 +933,8 @@ def _login_icon_src() -> str | None:
         # as though that column were untrusted (it tolerates a NULL). Only
         # `put_bot_avatar` writes it and it binds the literal `NORMALIZED_MIME`,
         # so nothing shipped can put a quote in there — but this lands in an
-        # image's `src` on the pages an anonymous browser sees, and the app has
-        # no CSP behind it. Escaped so the guarantee is this line's
+        # image's `src` on the pages an anonymous browser sees, and the
+        # script policy does not limit images. Escaped so the guarantee is this line's
         # rather than a different function's. The base64 needs none: it is
         # `[A-Za-z0-9+/=]` by construction.
         src = f"data:{escape(icon.mime, quote=True)};base64,{encoded}"

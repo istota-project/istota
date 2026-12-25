@@ -46,7 +46,7 @@ export const directives = {
 };
 
 /**
- * What a page's own policy would refuse in it, one line each.
+ * The scripts in a page that its own policy would refuse, one line each.
  * @param {string} html
  * @returns {string[]}
  */
@@ -66,6 +66,11 @@ export function policyProblems(html) {
   for (const body of inlineScripts(html)) {
     if (!scripts.includes(`'${scriptHash(body)}'`)) {
       problems.push(`inline script not in the policy: ${body.trim().slice(0, 60)}`);
+    }
+  }
+  for (const [, source] of html.matchAll(/<script\b[^>]*\ssrc\s*=\s*["']?([^"'\s>]*)/gi)) {
+    if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(source)) {
+      problems.push(`script from another origin: ${source}`);
     }
   }
   const markup = html.replace(/<script\b[\s\S]*?<\/script>/gi, '').replace(/<!--[\s\S]*?-->/g, '');

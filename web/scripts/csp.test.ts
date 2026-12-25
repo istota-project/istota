@@ -50,6 +50,12 @@ describe('policyProblems', () => {
     expect(policyProblems(page(`<script>${body}</script>`, "'self'"))).toHaveLength(1);
   });
 
+  it('reports a script from another origin', () => {
+    for (const src of ['https://cdn.example.test/x.js', '//cdn.example.test/x.js']) {
+      expect(policyProblems(page(`<script src="${src}"></script>`, "'self'"))).toHaveLength(1);
+    }
+  });
+
   it('reports an inline handler, but not one in a comment', () => {
     expect(policyProblems(page('<img src="x" onload="a()">', "'self'"))).toHaveLength(1);
     expect(policyProblems(page('<!-- <img onload="a()"> -->', "'self'"))).toEqual([]);
