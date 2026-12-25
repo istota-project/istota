@@ -28,6 +28,9 @@ from ._types import (
     header_value,
 )
 
+# A message with ten media files has about 40 fields.
+MAX_FORM_FIELDS = 100
+
 _TWIML_RESPONSE = b'<?xml version="1.0" encoding="UTF-8"?><Response></Response>'
 _STATUS_MAP: dict[str, SmsDeliveryStatus] = {
     "accepted": "accepted",
@@ -58,10 +61,12 @@ class _FormFields:
     """Minimal multi-dict preserving every signed form field and value."""
 
     def __init__(self, pairs: list[tuple[str, str]]) -> None:
-        self._pairs = pairs
+        self._values: dict[str, list[str]] = {}
+        for name, value in pairs:
+            self._values.setdefault(name, []).append(value)
 
     def __iter__(self) -> Iterator[str]:
-        return iter({name for name, _value in self._pairs})
+        return iter(self._values)
 
     def __getitem__(self, name: str) -> str:
         values = self.getlist(name)
@@ -74,7 +79,7 @@ class _FormFields:
         return values[-1] if values else default
 
     def getlist(self, name: str) -> list[str]:
-        return [value for key, value in self._pairs if key == name]
+        return list(self._values.get(name, ()))
 
 
 def _parse_fields(request: SmsWebhookRequest) -> _FormFields:
@@ -86,7 +91,7 @@ def _parse_fields(request: SmsWebhookRequest) -> _FormFields:
     try:
         body = request.raw_body.decode("utf-8", errors="strict")
         pairs = parse_qsl(
-            body, keep_blank_values=True, strict_parsing=True, max_num_fields=1024,
+            body, keep_blank_values=True, strict_parsing=True, max_num_fields=MAX_FORM_FIELDS,
         )
     except (UnicodeDecodeError, ValueError):
         raise TwilioWebhookError("invalid form body", 400) from None

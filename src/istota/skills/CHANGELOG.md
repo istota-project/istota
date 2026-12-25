@@ -1,5 +1,8 @@
 # Skills Changelog
 
+## 2026-12-25
+- `istota-skill nextcloud talk read` shows a message that carries a one-use link for the user (a secret link, held mail, a job approval) as a fixed text such as `the job approval notice`, and `talk search` leaves it out. Point the user to the message in Talk; the link is theirs to open
+
 ## 2026-12-24
 - `writing` now loads with every task and is how you write, whatever the text is. The part on changing somebody else's text is a new skill, `editing`: load it with `istota-skill skills show editing` before you edit, rewrite, tighten or proofread a text, or write one in somebody's name
 - Save what you learn about the user or the room that will matter again without waiting to be asked; the `memory` skill says where it goes

@@ -19488,6 +19488,7 @@ _FEED_REFUSALS = {
     "not_a_calendar": "That address did not return a calendar.",
     "too_large": "That calendar is too large.",
     "redirect_refused": "That address redirects too many times.",
+    "bad_encoding": "That calendar is sent in a compression format that Istota does not read.",
     "connection_failed": "Istota could not connect to that host.",
     "timeout": "That host did not answer in time.",
     "too_many_feeds": "You have reached the limit of calendar feeds on this server.",

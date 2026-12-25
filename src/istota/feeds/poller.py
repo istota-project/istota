@@ -109,6 +109,7 @@ _REFUSAL_MESSAGES = {
     "timeout": "The feed took too long to answer.",
     "vpn_unavailable": "Could not read the feed through the VPN.",
     "vpn_no_ipv4": "The feed's host has no IPv4 address, and the VPN carries IPv4 only.",
+    "bad_encoding": "The feed was sent in a compression format that Istota does not read.",
 }
 
 #: What counts as no answer at all, for `FetchResult.unreachable`: the guard's
@@ -123,7 +124,7 @@ _UNREACHABLE_ERRORS = (
 #: A listed host's failure, for `FetchResult.vpn_failed`.
 _VPN_CODES = frozenset({"vpn_unavailable", "vpn_no_ipv4"})
 #: And what counts as the host answering, for `FetchResult.host_answered`.
-_ANSWERED_CODES = frozenset({"too_large", "redirect_refused"})
+_ANSWERED_CODES = frozenset({"too_large", "redirect_refused", "bad_encoding"})
 _ANSWERED_ERRORS = (httpx.HTTPStatusError, requests.HTTPError)
 
 

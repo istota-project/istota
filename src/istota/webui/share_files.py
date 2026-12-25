@@ -50,6 +50,9 @@ _REFUSALS = {
     "secret_missing": (410, "The share's credential was deleted, so the share was removed."),
     "secret_unreadable": (503, "The share's credential cannot be read right now."),
     "too_large": (502, "This shared folder is too large to list."),
+    "bad_encoding": (
+        502, "The sharing server sent its answer in a compression format that Istota does not read.",
+    ),
 }
 _UNREACHABLE = "The sharing server could not be reached."
 

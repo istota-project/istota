@@ -2,6 +2,7 @@
 
 import logging
 import re
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 
 import httpx
@@ -10,6 +11,9 @@ from istota.config import Config
 from .ocs import OcsError, ocs_data
 
 logger = logging.getLogger("istota.nextcloud.talk")
+
+# Pages of a filtered search read before giving a short answer.
+_SEARCH_MAX_PAGES = 10
 
 # Backward-compat exports: a few tests / callers still import these. The
 # resolver no longer drives off them — it walks messageParameters and
@@ -471,6 +475,7 @@ class TalkClient:
 
     async def search_messages(
         self, query: str, conversation_token: str | None = None, limit: int = 20,
+        *, keep: Callable[[list[dict]], list[dict]] | None = None,
     ) -> dict:
         """Search Talk messages through the unified-search provider.
 
@@ -482,29 +487,44 @@ class TalkClient:
         means "the page I am currently on" and makes it *exclude* that
         conversation — passing the token there returned every room except the
         one asked for, which is worse than not filtering at all.
+
+        ``keep`` filters each page's entries. With either filter, pages are read
+        until ``limit`` entries are left, the results end or
+        ``_SEARCH_MAX_PAGES`` is reached, so an entry left out neither takes a
+        place in the answer nor shows as a gap in it.
         """
         url = f"{self.base_url}/ocs/v2.php/search/providers/talk-message/search"
-        # Over-fetch when filtering, so the caller's limit applies to the
-        # matching subset rather than to the pre-filter page.
         wanted = max(1, limit)
+        filtering = bool(conversation_token or keep)
         params: dict[str, str] = {
             "term": query,
-            "limit": str(wanted * 5 if conversation_token else wanted),
+            "limit": str(wanted * 5 if filtering else wanted),
         }
         client = await self._ensure_open()
-        response = await client.get(
-            url, auth=self.auth, headers=self._headers(), params=params,
-        )
-        response.raise_for_status()
-        data = ocs_data(response, f"search messages for {query!r}", default={})
-
-        if conversation_token and isinstance(data, dict):
+        kept: list[dict] = []
+        data: dict = {}
+        for _ in range(_SEARCH_MAX_PAGES if filtering else 1):
+            response = await client.get(
+                url, auth=self.auth, headers=self._headers(), params=params,
+            )
+            response.raise_for_status()
+            data = ocs_data(response, f"search messages for {query!r}", default={})
+            if not filtering or not isinstance(data, dict):
+                return data
+            page = data.get("entries") or []
             entries = [
-                e for e in (data.get("entries") or [])
-                if (e.get("attributes") or {}).get("conversation") == conversation_token
+                e for e in page
+                if not conversation_token
+                or (e.get("attributes") or {}).get("conversation") == conversation_token
             ]
-            data = {**data, "entries": entries[:wanted]}
-        return data
+            kept += keep(entries) if keep else entries
+            cursor = data.get("cursor")
+            if len(kept) >= wanted or not page or not data.get("isPaginated"):
+                break
+            if cursor is None or str(cursor) == params.get("cursor"):
+                break
+            params = {**params, "cursor": str(cursor)}
+        return {**data, "entries": kept[:wanted]}
 
     async def mark_conversation_read(
         self, conversation_token: str, *, raise_on_error: bool = False,

@@ -21,7 +21,7 @@ The phone binding is an identity credential, and the weakest one Istota takes tu
 
 The bell and the chat card are where a question SMS may not approve is approved: `confirmations.answered_by_text` answers None for it, so both offer Confirm and Discard, a relay hold with its fenced preview and the digest route (`.claude/rules/web-chat.md`, "Phone rooms are read-only"). A question SMS may approve keeps "Reply by SMS" with no buttons, and the web confirm and decline routes refuse it.
 
-Provider adapters own signature verification, provider payloads, account or profile checks, acknowledgements, send calls, exception classification, and status mapping. Common code sees only `SmsProviderEvent`, `SmsSendRequest`, `SmsSendResult`, and public error codes. A complete inactive adapter may authenticate late delivery callbacks, but its inbound messages create no task.
+Provider adapters own signature verification, provider payloads (Twilio's form is held to `MAX_FORM_FIELDS`, 100, before the signature is checked), account or profile checks, acknowledgements, send calls, exception classification, and status mapping. Common code sees only `SmsProviderEvent`, `SmsSendRequest`, `SmsSendResult`, and public error codes. A complete inactive adapter may authenticate late delivery callbacks, but its inbound messages create no task.
 
 Outbound work is ledger-backed and one-send. The caller supplies a stable logical id, the row claims one provider before the network call, and a timeout or other ambiguous outcome becomes `unknown` with no retry or provider failover. The renderer sends one provider message within the configured GSM-7 or UCS-2 segment budget. Provider acceptance is not handset delivery.
 

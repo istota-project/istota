@@ -18,6 +18,7 @@ from istota.rooms.private_replies import (
     DRAFT_REVIEW_REFERENCE_PREFIX,
     JOB_APPROVAL_REFERENCE_PREFIX,
     SECRET_LINK_REFERENCE_PREFIX,
+    text_for_model,
 )
 
 # What a triage inference reports it spent. The caller supplies the sink because
@@ -602,7 +603,10 @@ def build_talk_context(
         is_bot = actor_id == bot_username
 
         # Clean content (resolve placeholders)
-        content = clean_message_content(msg, bot_username=bot_username if not is_bot else None)
+        content = text_for_model(
+            clean_message_content(msg, bot_username=bot_username if not is_bot else None),
+            ref_id,
+        )
 
         # Determine message role and enrich with task metadata
         actions_taken = None

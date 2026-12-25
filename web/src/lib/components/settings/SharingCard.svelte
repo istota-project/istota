@@ -52,6 +52,7 @@
     too_large: 'Too large to read',
     host_refused: 'Host not allowed',
     redirect_refused: 'Too many redirects',
+    bad_encoding: 'Compression not supported',
     connection_failed: 'Host not reachable',
     timeout: 'Host did not answer',
     secret_unreadable: 'Address could not be read',

@@ -47,4 +47,4 @@ Errors carry a `reason`:
 - `secret_not_in_task`: the share was accepted after this task started; it works from the next task.
 - `share_not_granted`: the user's credential settings do not allow this share here (for example in a scheduled job, or in this room). The user changes that in Settings > Credentials.
 - `invalid_path`, `mixed_shares`, `not_found`, `exists`, `too_large`, `confirmation_required`: the call itself; fix it and try again.
-- `connection_failed`, `timeout`, `host_refused` or `http_<status>`: the sharer's server could not be used. Say so; do not retry in a loop.
+- `connection_failed`, `timeout`, `host_refused`, `bad_encoding` or `http_<status>`: the sharer's server could not be used. Say so; do not retry in a loop.

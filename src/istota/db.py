@@ -7930,6 +7930,32 @@ def find_message_by_external_id(
     return None
 
 
+def talk_message_reference(
+    conn: sqlite3.Connection, talk_token: str, message_id: object,
+) -> str | None:
+    """The delivery reference a Talk message was posted under, or None.
+
+    For a reader that has a message's id and not its `referenceId`, as a search
+    hit and a notification do. The poll's cache answers by key; a message it
+    never held, or has pruned, is looked up by the id stamped on its room row.
+    """
+    row = conn.execute(
+        "SELECT reference_id FROM talk_messages WHERE conversation_token = ? AND message_id = ?",
+        (talk_token, str(message_id)),
+    ).fetchone()
+    if row is not None and row[0]:
+        return row[0]
+    room_token = resolve_room_token(conn, "talk", talk_token) or talk_token
+    row = conn.execute(
+        "SELECT delivery_reference FROM messages "
+        "WHERE room_token = ? AND delivery_reference IS NOT NULL "
+        "AND CASE WHEN json_valid(external_ids) "
+        "THEN CAST(json_extract(external_ids, '$.talk') AS TEXT) = ? ELSE 0 END LIMIT 1",
+        (room_token, str(message_id)),
+    ).fetchone()
+    return row[0] if row is not None else None
+
+
 def message_has_external_id(
     conn: sqlite3.Connection,
     room_token: str,
