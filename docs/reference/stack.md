@@ -173,9 +173,11 @@ What each devbox gets, and nothing else:
 | `devbox-home-<user>` | `/home/dev` | Its persistent home |
 | `devbox-exec-<user>` | `/run/istota-exec` | The exec transport's socket, which the server inside the box creates and the daemon reaches at `[developer.container] exec_socket_dir`/`<user>` |
 | `devbox-cred-<user>` | `/run/istota-cred` | The credential proxy's socket, which Istota creates at `[developer] devbox_proxy_socket_dir`/`<user>`. The proxy answers on it as that user, whoever connects. No other container mounts it, and no task sandbox binds a credential socket directory |
-| The user's repositories | `/data/repos/<user>` | The same path on both sides |
+| The user's folder in `devbox-state-…`, a volume over `/srv/app/istota/data` | `/data/repos/<user>` | The user's repositories, at the same path on both sides |
 
 The credential proxy has no forge token to give unless `[devbox] forge_users` names the user. Then any code in that devbox can read the token.
+
+`/data/repos/<user>` has to be a folder inside `/data`. If it is a link to a place outside, Docker refuses to start that devbox. Removing the `devbox-state-…` volume does not remove the repositories.
 
 Setup writes both socket directories under `/data/devbox/` when the developer skill is on. A socket directory or `repos_dir` outside `/data` is refused, because only mounts there are handed to uid 10001 at start.
 
