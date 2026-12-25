@@ -3898,6 +3898,11 @@ def _write_admin_profile(config, admin: dict, user_id: str, updates: dict) -> tu
             except ValueError as exc:
                 raise _admin_conflict(admin_id, user_id, "sms_phone_number", str(exc))
         if whatsapp_changed:
+            from istota.transport.whatsapp import holds
+
+            kept_sms = updates.get("sms_phone_number", stored.sms_phone_number)
+            if holds.sms_left_behind(binding, kept_sms):
+                raise _FieldRefusal(409, "number_on_hold", ["sms_phone_number"], holds.SMS_LEFT_BEHIND)
             # An unchanged number is never rewritten: `set_whatsapp_binding`
             # discards the latched identity on any change, so a resubmit would
             # reset an enrolled user.

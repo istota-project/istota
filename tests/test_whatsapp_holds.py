@@ -24,6 +24,7 @@ from istota.transport.whatsapp._types import (
 )
 from istota.transport.whatsapp.providers import WhatsAppProviderAdapter
 from istota.transport.whatsapp.providers.baileys import BAILEYS_CAPS as CAPS
+from istota.transport.whatsapp.providers.whatsapp_cloud import CLOUD_CAPS
 from istota.transport.whatsapp.webhook import (
     deliver_event_responses,
     handle_whatsapp_batch,
@@ -261,6 +262,29 @@ class TestTheCode:
             _say(config, wrong, key=NEW_KEY)
         assert _say(config, good, key=NEW_KEY).disposition == "number_held"
 
+    def test_the_guesses_of_a_day_run_out_across_codes(self, config, sent, mailed):
+        """Another code does not buy more guesses than the day has."""
+        self._held(config)
+        hold_id = _binding(config).hold_id
+        policy = auth.policy_from_config(config)
+        with db.get_db(config.db_path) as conn:
+            conn.executemany(
+                "INSERT INTO web_auth_attempts (kind, key, at) VALUES (?, 'alice', ?)",
+                [(auth._NUMBER_FAILURE_KIND, auth._timestamp())] * auth.SIGN_IN_CODE_DAILY_FAILURES,
+            )
+            assert auth.redeem_number_code(conn, "alice", hold_id, _code(mailed)) == "dead"
+            assert auth.open_number_code(conn, policy, "alice", hold_id, "alice@example.com") is None
+
+    def test_the_mails_of_an_hour_run_out(self, config, sent, mailed):
+        self._held(config)
+        policy = auth.policy_from_config(config)
+        with db.get_db(config.db_path) as conn:
+            opened = [
+                auth.open_number_code(conn, policy, "alice", f"hold-{n}", "alice@example.com")
+                for n in range(auth.NUMBER_MAIL_MAX)
+            ]
+        assert opened[-1] is None and opened[0] is not None
+
     def test_a_notice_learns_the_account_from_the_next_message(self, config, sent, mailed):
         _say(config)
         _apply(config, _notice())
@@ -312,6 +336,34 @@ class TestNothingIsSentToAHeldNumber:
         ))
         assert record.status == "number_held" and len(sent) == count
         assert outbound.is_whatsapp_configured(config, "alice") is False
+
+    def test_a_hold_between_the_claim_and_the_send_stops_it(self, config, sent, monkeypatch):
+        _say(config)
+        count, adapter = len(sent), outbound.active_adapter(config)
+        gate = outbound._gate
+
+        def then_held(*args, **kwargs):
+            answer = gate(*args, **kwargs)
+            args[0].execute(
+                "UPDATE whatsapp_user_bindings SET held_at = datetime('now'), hold_id = 'h'")
+            return answer
+
+        monkeypatch.setattr(outbound, "_gate", then_held)
+        record = asyncio.run(outbound.deliver_whatsapp(
+            config, logical_key="push:2", user_id="alice", text="your report",
+        ))
+        assert adapter is not None and len(sent) == count
+        assert record.status == "number_held"
+
+    def test_its_file_is_copied_to_no_inbox(self, config, sent):
+        from istota.transport.whatsapp import identity
+
+        _say(config)
+        with db.get_db(config.db_path) as conn:
+            assert identity.resolve_for_precheck(
+                conn, _message().from_user, provider=BAILEYS) == "alice"
+            assert identity.resolve_for_precheck(
+                conn, _message(key=NEW_KEY).from_user, provider=BAILEYS) is None
 
     def test_a_group_member_in_doubt_is_no_member(self, config, sent):
         from istota.transport.whatsapp import identity
@@ -389,6 +441,35 @@ class TestTheOtherWaysToConfirm:
         for secret in ("15551234567", LID.split("@")[0], KEY, NEW_KEY):
             assert secret not in repr(alert) + repr(_bell(config))
 
+    @pytest.mark.parametrize("whatsapp_op,number", [("clear", None), ("set", "+15557770000")])
+    def test_the_number_cannot_stay_behind_on_sms(self, config, sent, whatsapp_op, number):
+        """The hold is on the WhatsApp binding: without it a text from the
+        number would run as the user again."""
+        from istota.user_profiles import ProvisioningRefused, provision_user
+
+        self._held(config)
+        provision_user(config.db_path, "alice", {"sms_phone_number": NUMBER})
+        with pytest.raises(ProvisioningRefused) as refused:
+            provision_user(config.db_path, "alice", {}, whatsapp_op=whatsapp_op, whatsapp_number=number)
+        assert refused.value.lines == [holds.SMS_LEFT_BEHIND]
+        assert _binding(config).held_at
+
+        provision_user(
+            config.db_path, "alice", {"sms_phone_number": ""},
+            whatsapp_op=whatsapp_op, whatsapp_number=number,
+        )
+        binding = _binding(config)
+        assert binding is None or binding.held_at is None
+
+    def test_a_third_account_raises_the_bell_again(self, config, sent):
+        self._held(config)
+        with db.get_db(config.db_path) as conn:
+            conn.execute("UPDATE notifications SET seen_at = datetime('now')")
+        before = _bell(config)[0]
+        (result,) = _apply(config, _message(key=THIRD_KEY))
+        assert result.pending_alerts
+        assert _bell(config)[0]["occurrences"] == before["occurrences"] + 1
+
     @pytest.mark.parametrize("operation", ["reset", "clear"])
     def test_an_admin_reset_ends_it_too(self, config, sent, operation):
         self._held(config)
@@ -438,6 +519,26 @@ class TestAnotherBusinessIdentityOnCloud:
         (done,) = _apply(config, message(_code(mailed), "US.222"), provider=CLOUD)
         assert done.disposition == "number_confirmed"
         assert _binding(config).bsuid == "US.222"
+
+        # The release cleared the old identity's window, and this reply is
+        # inside the one the message with the code opened.
+        requests = []
+
+        async def send(request):
+            requests.append(request)
+            return WhatsAppSendResult(message_id="BOT1")
+
+        monkeypatch.setattr(outbound, "active_adapter", lambda config: WhatsAppProviderAdapter(
+            name=CLOUD, caps=CLOUD_CAPS, parse_webhook=None, send=send, verify_signature=None,
+        ))
+        asyncio.run(deliver_event_responses(config, [done]))
+        assert [(r.to, r.text) for r in requests] == [("US.222", holds.CONFIRMED_REPLY)]
+
+    def test_the_challenge_goes_to_the_account_that_wrote(self, tmp_path):
+        class Binding:
+            hold_bsuid = "US.222"
+
+        assert holds.contested_address(Binding, "US.111") == "US.222"
 
 
 class TestATextFromAHeldNumber:

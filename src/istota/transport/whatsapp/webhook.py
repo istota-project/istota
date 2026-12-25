@@ -1045,6 +1045,11 @@ def _handle_inbound(
     # both are per-adapter answers. `send_id` is Meta's opaque destination and
     # Baileys has none; `last_user_message_at` opens *Meta's* 24-hour service
     # window, which a Baileys message does not — see `identity.Resolution`.
+    # The message with the code is the first one from the Cloud account that is
+    # trusted now, so it opens the window the release has just cleared.
+    opens_window = resolution.writes_service_window or bool(
+        held is not None and binding.hold_bsuid
+    )
     send_id_applied = db.touch_whatsapp_binding(
         conn, user_id,
         send_id=resolution.send_id,
@@ -1052,7 +1057,7 @@ def _handle_inbound(
         last_seen_at=_sql_datetime(datetime.now(timezone.utc)),
         last_user_message_at=(
             _window_stamp(event.sent_at)
-            if resolution.writes_service_window
+            if opens_window
             else None
         ),
     )

@@ -57,11 +57,12 @@ To the next message in the private chat, Istota replies that the number was set 
 |---|---|
 | The user | Send the code from the mail in the same chat |
 | The user | "It's my number" on the notification, or `!whatsapp confirm` in a private Talk room or web chat |
-| An admin | [`istota user ensure --name NAME --confirm-whatsapp-number`](../cli/istota.md), or `--clear-whatsapp` if the number belongs to somebody else now |
+| An admin | [`istota user ensure --name NAME --confirm-whatsapp-number`](../cli/istota.md), or `--clear-whatsapp` if the number belongs to somebody else now. If it is also the user's SMS number, that has to be changed or cleared with it |
 
 - A code is valid for as long as [`auth_step_up_ttl_minutes`](../configuration/core.md#web) says, and for five attempts. Istota mails at most five in an hour. If the number is set up on yet another phone in the meantime, the code no longer works, and a new one is mailed.
 - When there is no address, or mail is off, the reply says to confirm in the web app or in Talk.
 - The hold does not end by itself.
+- A group that the bot joins in the meantime gets no room through this user.
 
 What Istota cannot notice: a number that changed hands before the user's own phone had written to the bot, and somebody who has both the number and the mailbox. **Remove a number from the user's account before it is given up.**
 

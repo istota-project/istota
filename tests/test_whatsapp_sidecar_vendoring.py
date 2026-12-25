@@ -4451,6 +4451,89 @@ class TestAContactsMainPhone:
         assert int(change.changed_at.timestamp()) == 1757000123
 
 
+    def test_an_opened_session_reports_both(self, tmp_path):
+        """`open_` itself, against a stand-in library: the raw stanza handler
+        is installed, and a message carries the key from the store it opened."""
+        program = tmp_path / "index.js"
+        program.write_text(PROGRAM.read_text())
+        library = tmp_path / "node_modules" / "@whiskeysockets" / "baileys"
+        library.mkdir(parents=True)
+        (library / "package.json").write_text(
+            '{"name": "@whiskeysockets/baileys", "type": "module", "main": "index.js"}'
+        )
+        (library / "index.js").write_text("""
+import { EventEmitter } from 'node:events';
+export const initAuthCreds = () => ({ registered: true });
+export const BufferJSON = {
+  replacer: (k, v) => v,
+  reviver: (k, v) => (v && v.type === 'Buffer' ? Buffer.from(v.data) : v),
+};
+export const proto = { Message: { AppStateSyncKeyData: { fromObject: (v) => v } } };
+export const makeCacheableSignalKeyStore = (keys) => keys;
+export const makeWASocket = () => {
+  globalThis.sock = {
+    ev: new EventEmitter(), ws: new EventEmitter(),
+    user: { id: '15550001111:9@s.whatsapp.net' },
+    signalRepository: { lidMapping: {
+      async getLIDForPN(jid, options) {
+        globalThis.lookup = [jid, options];
+        return '100000000000042:0@lid';
+      },
+    } },
+  };
+  return globalThis.sock;
+};
+""")
+        session = tmp_path / "session"
+        session.mkdir()
+        (session / "identity-key-100000000000042_1.0.json").write_text(
+            json.dumps({"type": "Buffer", "data": [7] * 32})
+        )
+        chat = "15551234567@s.whatsapp.net"
+        message = {"key": {"id": "K1", "remoteJid": chat}, "message": {"conversation": "hi"}}
+        node = {
+            "tag": "notification", "content": [{"tag": "identity"}],
+            "attrs": {"type": "encrypt", "from": chat, "t": "1757000123"},
+        }
+        out = TestTheLoggedOutBackoff._run(
+            f"const m = require({json.dumps(str(program))});"
+            "const writes = [];"
+            "const link = new m.Link('unused'); link.socket = { destroyed: false,"
+            " writable: true, write(raw) { writes.push(JSON.parse(raw.toString('utf8'))); } };"
+            "link.greet(); const s = new m.Session(link);"
+            "s.open_().then(async () => {"
+            f" globalThis.sock.ws.emit('CB:notification', {json.dumps(node)});"
+            f" globalThis.sock.ev.emit('messages.upsert', {{type: 'notify', messages: [{json.dumps(message)}]}});"
+            " for (let i = 0; i < 200 && writes.length < 3; i++)"
+            " await new Promise((done) => setTimeout(done, 5));"
+            " process.stdout.write(JSON.stringify({writes: writes.slice(1),"
+            " lookup: globalThis.lookup})); process.exit(0); });",
+            session_dir=session,
+        )
+        notice, inbound = out["writes"]
+        assert (notice["type"], notice["jid"]) == (proto.MSG_IDENTITY_CHANGED, chat)
+        assert inbound["type"] == proto.MSG_INBOUND
+        assert inbound["sender_key"] == hashlib.sha256(b"\x07" * 32).hexdigest()
+        # The key was found through the mapping, which was not asked of WhatsApp.
+        assert inbound["sender_lid"] == "" and out["lookup"] == [chat, {"useUSync": False}]
+
+    def test_a_held_notice_outlives_the_messages_beside_it(self):
+        """WhatsApp does not repeat it, and a message can be sent again."""
+        out = self._run(
+            "const writes = []; let now = 1000;"
+            "const link = new m.Link('unused'); link.now = () => now;"
+            "const s = new m.Session(link);"
+            "for (let i = 0; i <= m.HOLD_LIMIT; i++) link.hold(m.MSG_INBOUND, {message_id: 'M' + i});"
+            "s.onIdentityNotice({jid: '15551234567@s.whatsapp.net', lid: '', timestamp: 5})"
+            ".then(() => { now += m.HOLD_MAX_AGE_MS + 1;"
+            " link.socket = { destroyed: false, writable: true,"
+            " write(raw) { writes.push(JSON.parse(raw.toString('utf8'))); } };"
+            " link.greet();"
+            " process.stdout.write(JSON.stringify(writes.slice(1).map((w) => w.type))); });"
+        )
+        assert out == [proto.MSG_IDENTITY_CHANGED]
+
+
 class TestAClientVersionRefusalIsBounded:
     """WhatsApp refusing the client version must not become a login loop.
 

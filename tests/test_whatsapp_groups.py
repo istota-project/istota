@@ -2173,3 +2173,38 @@ class TestABareFileWaitsForTheNextWords:
         _apply(group, _message("!status", message_id="T1"))
 
         assert self._held(group, held.task_id)["held"] == 1
+
+
+class TestAHeldNumberHostsNoNewGroup:
+    """A guest's turn runs as the host (#1384)."""
+
+    def _hold(self, config):
+        with db.get_db(config.db_path) as conn:
+            conn.execute(
+                "UPDATE whatsapp_user_bindings SET held_at = datetime('now'), hold_id = 'h' "
+                "WHERE user_id = 'alice'")
+
+    def test_a_group_with_nobody_else_gets_no_room(self, config):
+        self._hold(config)
+        (result,) = _apply(config, _roster([ALICE_JID, GUEST_JID], added_by=ALICE_JID))
+        assert result.disposition == "group_no_principal"
+        assert _rows(config, "SELECT 1 FROM rooms") == []
+
+    def test_somebody_else_hosts_it(self, config):
+        self._hold(config)
+        (result,) = _apply(config, _roster([ALICE_JID, BOB_JID, GUEST_JID], added_by=ALICE_JID))
+        assert (result.disposition, result.user_id) == ("group_registered", "bob")
+
+    def test_a_group_that_is_there_keeps_its_host(self, group):
+        self._hold(group)
+        _apply(group, _roster([ALICE_JID, BOB_JID, GUEST_JID], added_by=ALICE_JID))
+        assert _rows(group, "SELECT host_user_id FROM room_policy")[0]["host_user_id"] == "alice"
+
+    def test_its_words_ask_the_classifier_nothing(self, group):
+        from istota.transport.whatsapp.groups import classify_group_event
+
+        group.speech_gate.mode = "classifier"
+        self._hold(group)
+        with patch("istota.executor.build_speech_gate_completer",
+                   side_effect=AssertionError("asked")):
+            assert classify_group_event(group, _message("plumber?", message_id="H9")) is None

@@ -85,9 +85,13 @@ def note_account(conn, user_id: str, identity) -> tuple[object, ...]:
     if binding.held_at is not None:
         recorded = ((binding.hold_lid, lid), (binding.hold_key, key), (binding.hold_bsuid, bsuid))
         if any(old and new and old != new for old, new in recorded):
+            from istota.notifications.resolvers import whatsapp_hold
+
             _contest(conn, binding, binding.hold_reason, lid=lid, key=key, bsuid=bsuid)
-        else:
-            db.fill_whatsapp_hold(conn, user_id, lid=lid, key=key)
+            # Unread again: what the user would confirm is another account now.
+            raised = whatsapp_hold.write(conn, user_id)
+            return () if raised is None else (raised,)
+        db.fill_whatsapp_hold(conn, user_id, lid=lid, key=key)
         return ()
     reason = account_change(binding, identity)
     if not reason:
@@ -147,7 +151,8 @@ def _open(conn, binding, reason: str, **identity) -> tuple[object, ...]:
                 "Nothing from it runs as this user, and nothing is sent to it, until they confirm "
                 "it is still theirs. If you know that it is, run `istota user ensure --name "
                 f"{user_id} --confirm-whatsapp-number`. If the number belongs to somebody else "
-                f"now, run `istota user ensure --name {user_id} --clear-whatsapp`."
+                f"now, run `istota user ensure --name {user_id} --clear-whatsapp`, with "
+                "`--clear-sms-number` if they had the same number for SMS."
             ),
         ))
     return tuple(alert for alert in alerts if alert is not None)
@@ -245,19 +250,33 @@ def contested_address(binding, address: str) -> str:
     return binding.hold_bsuid or address
 
 
+def sms_left_behind(binding, sms_number: str) -> bool:
+    """Whether taking the held number off WhatsApp would leave it, unheld, as
+    the user's SMS number. `sms_number_held` can only see a hold on a binding."""
+    return bool(
+        binding is not None and binding.held_at is not None and sms_number
+        and sms_number in (binding.bootstrap_phone_number, jid_number(binding.jid))
+    )
+
+
+SMS_LEFT_BEHIND = (
+    "This number is on hold on WhatsApp and is also the user's SMS number. "
+    "Change or clear the SMS number too, or whoever has the number now could "
+    "text as this user. If it is still theirs, confirm it first."
+)
+
+
 def sms_number_held(conn, config, user_id: str) -> bool:
     """Whether the user's SMS number is the WhatsApp number on hold.
 
     Whoever has the number now gets its texts as well.
     """
     number = config.sms_phone_number_for(user_id)
-    binding = db.get_whatsapp_binding(conn, user_id) if number else None
-    if binding is None or binding.held_at is None:
-        return False
-    return number in (binding.bootstrap_phone_number, jid_number(binding.jid))
+    return bool(number) and sms_left_behind(db.get_whatsapp_binding(conn, user_id), number)
 
 
 __all__ = [
+    "SMS_LEFT_BEHIND",
     "contested_address",
     "issue_challenge",
     "looks_like_code",
@@ -265,5 +284,6 @@ __all__ = [
     "note_notice",
     "redeem",
     "release",
+    "sms_left_behind",
     "sms_number_held",
 ]

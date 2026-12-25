@@ -321,6 +321,11 @@ def _users(people: list[tuple[str, str, str | None, str | None]]) -> list[str]:
     return list(dict.fromkeys(user_id for _, _, user_id, _ in people if user_id))
 
 
+def _number_on_hold(conn, user_id: str) -> bool:
+    binding = db.get_whatsapp_binding(conn, user_id)
+    return binding is not None and binding.held_at is not None
+
+
 def _kept_roster(
     conn, token: str, host: str | None,
     people: list[tuple[str, str, str | None, str | None]], everyone_named: bool,
@@ -376,11 +381,16 @@ def _register(
     users = _users(people)
     adder = identity_rules.group_member_user(conn, roster.added_by)
     kept_host = lifted.host_user_id if lifted is not None else None
-    host = next((user for user in (kept_host, adder) if user in users),
-                users[0] if users else None)
+    # A guest's turn runs as the host, so a number on hold makes nobody one
+    # (#1384). A room that is there already keeps the host it has.
+    hosts = [user for user in users
+             if user == kept_host or not _number_on_hold(conn, user)]
+    host = next((user for user in (kept_host, adder) if user in hosts),
+                hosts[0] if hosts else None)
     if host is None:
         logger.info(
-            "whatsapp.group.not_registered group=%s: no istota user is in it",
+            "whatsapp.group.not_registered group=%s: no istota user is in it "
+            "who can host it",
             jid_fingerprint(group_jid),
         )
         return WhatsAppEventResult("group_no_principal")

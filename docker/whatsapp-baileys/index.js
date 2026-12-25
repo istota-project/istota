@@ -72,6 +72,8 @@ const MAX_LINE_BYTES = 256 * 1024;
 // can name a staged file that sweep would otherwise unlink first.
 const HOLD_LIMIT = 100;
 const HOLD_MAX_AGE_MS = 240_000;
+// For the frames kept for as long as the daemon is away.
+const HOLD_KEPT_LIMIT = 1000;
 
 const MSG_HELLO = 'hello';
 const MSG_READY = 'ready';
@@ -497,8 +499,12 @@ class Link {
    * Over the limit the new frame is refused rather than the oldest evicted,
    * because evicting from the front could drop a roster and keep the message
    * that needs it.
+   *
+   * `keep` frames expire never and have a limit of their own: a notice that a
+   * number is on another phone is what stops the daemon sending to it, and
+   * WhatsApp does not repeat it (#1384).
    */
-  hold(type, fields, onDelivered = null, onDropped = null) {
+  hold(type, fields, onDelivered = null, onDropped = null, keep = false) {
     this.pruneHeld();
     if (this.writable() && this.held.length === 0) {
       if (!this.send(type, fields)) {
@@ -508,14 +514,15 @@ class Link {
       if (onDelivered) onDelivered();
       return true;
     }
-    if (this.held.length >= HOLD_LIMIT) {
+    const alike = this.held.filter((entry) => entry.keep === keep).length;
+    if (alike >= (keep ? HOLD_KEPT_LIMIT : HOLD_LIMIT)) {
       log('warn', 'an inbound frame reached nobody', {
         frame: type, why: 'hold_full', held: this.held.length,
       });
       if (onDropped) onDropped();
       return null;
     }
-    this.held.push({ type, fields, onDelivered, onDropped, at: this.now() });
+    this.held.push({ type, fields, onDelivered, onDropped, keep, at: this.now() });
     log('info', 'an inbound frame is held for the daemon', {
       frame: type, held: this.held.length,
     });
@@ -524,11 +531,11 @@ class Link {
 
   pruneHeld() {
     const cutoff = this.now() - HOLD_MAX_AGE_MS;
-    let dropped = 0;
-    while (this.held.length && this.held[0].at < cutoff) {
-      const entry = this.held.shift();
+    const expired = this.held.filter((entry) => !entry.keep && entry.at < cutoff);
+    const dropped = expired.length;
+    if (dropped) this.held = this.held.filter((entry) => !expired.includes(entry));
+    for (const entry of expired) {
       if (entry.onDropped) entry.onDropped();
-      dropped += 1;
     }
     if (dropped) {
       log('warn', 'held inbound frames reached nobody', {
@@ -3067,7 +3074,19 @@ class Session {
       jid: jid.endsWith(USER_JID_DOMAIN) ? jid : '',
       lid: notice.lid,
       timestamp: notice.timestamp,
-    });
+    }, null, null, true);
+  }
+
+  // The LID this side has for a number whose message named none. Local only:
+  // Baileys decrypts under the same mapping, so the key found by it is the
+  // one that just signed.
+  async knownLid(jid) {
+    try {
+      const lidMapping = this.sock.signalRepository.lidMapping;
+      return (await lidMapping.getLIDForPN(jid, { useUSync: false })) || '';
+    } catch (err) {
+      return '';
+    }
   }
 
   // The paired account's own JIDs, phone and LID, as Baileys reports them.
@@ -3304,7 +3323,9 @@ class Session {
         group,
         sender_jid: sender.jid,
         sender_lid: sender.lid,
-        sender_key: await senderKeyFingerprint(this.keys, sender.lid),
+        sender_key: await senderKeyFingerprint(
+          this.keys, sender.lid || await this.knownLid(group ? sender.jid : jid),
+        ),
         mentions_bot: group ? mentionsBot(message, this.botIds()) : false,
         mentions: group
           ? groupMentions(message, this.botIds(), this.groupRosters.get(jid))
