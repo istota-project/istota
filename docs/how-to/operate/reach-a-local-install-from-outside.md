@@ -40,7 +40,7 @@ Istota runs the tunnel's program itself. You make the tunnel in Cloudflare's das
    http://istota:8080
    ```
 
-   Enter it exactly like this, with `http` and `istota`, also when your `localhost` address has another port. The name `istota` exists only inside the tunnel, so a browser cannot open this address. Leave the HTTP Host Header setting empty.
+   Enter it exactly like this, with `http` and `istota`, also when your `localhost` address has another port. The name `istota` exists only inside the tunnel, so a browser cannot open this address. Leave HTTP Host Header, under Additional application settings > HTTP, empty.
 
 **Whoever has the token can run your tunnel**, and can then receive what is sent to your address, passwords included. Treat it like a password. Use one tunnel for one install: with the same token in two places, Cloudflare spreads the requests over both.
 
@@ -170,9 +170,9 @@ The last line says whether the address reached this install from outside. The Ma
 | the name could not be looked up from here | The computer is offline, or its DNS does not answer |
 | no secure connection could be made | The name is more than one level below the domain, or the certificate is not ready yet |
 | on this network the name leads to a private address | Your router or DNS server answers the name itself, often through a wildcard record for the domain. Visitors from outside are not affected. To use the name at home, make an exception for it there |
-| Cloudflare has the name and no connected tunnel for it | The tunnel is stopped, or its token is that of another tunnel. The `tunnel:` line says more. If it stays at "connecting", [replace the token](#replace-the-token) |
+| Cloudflare has the name and no connected tunnel for it | The tunnel is stopped, or its token is that of another tunnel or was rotated at Cloudflare. The `tunnel:` line says more: `Invalid tunnel secret` means the token no longer works. If it stays at "connecting", [replace the token](#replace-the-token) |
 | the front could not reach Istota | At Cloudflare, correct the Service URL to `http://istota:8080`: `http` and not `https`, and `istota` and not `localhost`, which would be the tunnel's own container. For your own proxy, check the port |
-| the front sends requests on under another name | Clear HTTP Host Header at Cloudflare, or have your proxy pass `Host` on unchanged |
+| the front sends requests on under another name | At Cloudflare, edit the route and clear HTTP Host Header under Additional application settings > HTTP, or have your proxy pass `Host` on unchanged |
 | the proxy in front does not say who visits | Have your proxy set `X-Forwarded-For` to the visitor's address, or add it at the end. Until then Istota cannot limit sign-in attempts per address |
 | Cloudflare Access is in front | Remove the Access application for this name |
 | Cloudflare refused the request | A firewall or bot setting of the domain blocks it. Look in the domain's security events |
@@ -186,16 +186,14 @@ The last line says whether the address reached this install from outside. The Ma
 
 If the token may have been seen by someone else:
 
-1. In the Cloudflare dashboard, open the tunnel and choose Rotate token on its Overview tab.
+1. In the Cloudflare dashboard, open the tunnel and choose Rotate token on its Overview tab. Select "Also disconnect existing replicas", then confirm. Without it, a program already connected with the old token stays connected until it restarts.
 2. Give Istota the new one. In the Mac app, choose Replace Token… in Settings > Public Address. In a terminal, run the same command as before and paste it:
 
    ```bash
    istota-stack public-address set istota.example.com --tunnel
    ```
 
-3. A program that is already connected with the old token stays connected at Cloudflare. Remove any connector that you do not know there.
-
-Istota keeps running while the tunnel is replaced.
+The public address does not answer between the two steps. Istota keeps running, and `localhost` works throughout.
 
 ## Turn it off
 
