@@ -14,6 +14,8 @@ sandboxed process nor a holder of the user's secrets*. This tool:
   private/loopback/link-local/reserved blocklist before connecting, on the
   initial request and on every redirect hop, with the connection pinned to the
   validated IP (DNS-rebinding mitigation);
+- refuses the install's own names (`WebFetchPolicy.own_hosts`), by name and on
+  every hop too, since a public name of ours resolves to a public address;
 - returns content wrapped in an explicit untrusted-content delimiter.
 
 It does not eliminate model-driven exfiltration (a GET query string is a
@@ -39,7 +41,7 @@ from istota.lib.capped_decode import ACCEPT_ENCODING, BadEncoding, BodyDecoder
 from istota.lib.egress_log import append_refusal
 from istota.llm.types import TextContent, ToolParameter, ToolSchema
 from istota.sandbox import vpn_transport
-from istota.sandbox.net_guard import ip_is_public as _ip_is_public, normal_host
+from istota.sandbox.net_guard import ip_is_public as _ip_is_public, is_own_host, normal_host
 from istota.sandbox.vpn_route import VpnRoute, host_suffix_match, vpn_addresses
 from istota.lib.untrusted import frame_untrusted
 
@@ -119,7 +121,8 @@ def _validate_url(
     """Validate a URL against the policy. Returns ``(scheme, host, port)``.
 
     Raises ``WebFetchError`` on any rejection (bad scheme, userinfo, missing
-    host, disallowed port, host allow/block, or provenance miss).
+    host, the install's own name, disallowed port, host allow/block, or
+    provenance miss).
 
     ``enforce_provenance`` gates the provenance check per hop — the caller
     passes ``True`` only for the initial, model-supplied URL (server-driven
@@ -143,6 +146,10 @@ def _validate_url(
     host = parts.hostname
     if not host:
         raise WebFetchError("URL has no host")
+    if is_own_host(host, policy.own_hosts):
+        raise WebFetchError(
+            "refused: this is Istota's own web address, which a task may not open. Do not retry."
+        )
 
     try:
         port = parts.port

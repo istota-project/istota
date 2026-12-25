@@ -16,7 +16,7 @@ import pytest
 from istota.config import Config, GoogleWorkspaceConfig, SiteConfig, load_config
 from istota.webui import auth as web_auth
 from istota.webui.origin import (
-    external_origin, is_on_the_other_name, is_public_request, request_origin, web_ui_url,
+    external_origin, is_on_the_other_name, is_public_request, own_hosts, request_origin, web_ui_url,
 )
 from istota.webui.request_guards import DOCTOR_FORWARDED_FOR, forwarded_chain_refusal
 from tests.support import web_sign_in as page
@@ -37,6 +37,19 @@ LOCAL_ORIGIN = f"http://{LOCAL}"
 PUBLIC_ORIGIN = f"https://{PUBLIC}"
 CLIENT = "198.51.100.7"
 FRONT = "172.18.0.5"
+
+
+@pytest.mark.parametrize("site,names", [
+    ({"hostname": LOCAL, "public_hostname": PUBLIC}, (PUBLIC,)),
+    ({"hostname": LOCAL}, ()),
+    ({"hostname": "Istota.Example.com:8443"}, (PUBLIC,)),
+    ({"hostname": "istota.example.com."}, (PUBLIC,)),
+    ({"hostname": "10.0.0.5:8080"}, ("10.0.0.5",)),
+    ({"hostname": "b\u00fccher.example"}, ("xn--bcher-kva.example",)),
+    ({}, ()),
+])
+def test_the_names_a_task_may_not_open(site, names):
+    assert own_hosts(Config(site=SiteConfig(**site))) == names
 
 
 @pytest.fixture(params=[True, False], ids=["local_code", "no_local_code"])

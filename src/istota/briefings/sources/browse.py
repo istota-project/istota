@@ -128,8 +128,8 @@ class _PageNotLoaded(Exception):
 
 
 def _check_loaded(data: dict) -> None:
-    if data.get("error") == "private_address_refused":
-        raise _PageNotLoaded("private_address_refused")
+    if data.get("error") in ("private_address_refused", "own_address_refused"):
+        raise _PageNotLoaded(data["error"])
     if data.get("error") != "navigation_failed":
         return
     reason = str(data.get("reason") or "unknown")

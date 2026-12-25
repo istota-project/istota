@@ -527,6 +527,17 @@ class TestTheVpn:
         assert failure.reason == "pdf_vpn_unavailable"
         assert (self.PUBLIC, 80) not in direct and stub.address in direct
 
+    def test_a_redirect_to_the_installs_own_name_is_refused(self, pdf_text, server, vpn):
+        server.routes["/a.pdf"] = _send(status=302, headers={"Location": "http://istota.example.com/b.pdf"})
+        stub, route = vpn(server.port)
+        names = {"pdf.test": ["127.0.0.1"], "istota.example.com": [self.PUBLIC]}
+        _body, failure = pdf_text.fetch(
+            server.url("/a.pdf"), deadline=_later(), vpn=route, own_hosts=("istota.example.com",),
+            resolve=lambda host, port: names.get(host, []), private_hosts=("pdf.test",),
+        )
+        assert failure.reason == "pdf_own_address"
+        assert stub.asked == []
+
     def test_it_follows_the_hosts_state(self, pdf_text, vpn, direct, monkeypatch, tmp_path):
         host = StateFile(tmp_path / "state.json")
         monkeypatch.setattr(sys.modules["lib.istota_vpn_route"], "STATE_FILE", str(host.path))
@@ -722,6 +733,7 @@ def pdf_api(api, monkeypatch):  # noqa: F811
     def fetch(url, **kwargs):
         state["fetches"] += 1
         state["vpn"] = kwargs["vpn"]
+        state["own_hosts"] = kwargs["own_hosts"]
         body = state["body"]
         if not api.pdf_text.looks_like_pdf(body):
             return None, api.pdf_text.PdfFailure(url, "pdf_not_pdf")
@@ -759,6 +771,11 @@ class TestTheEndpoints:
         monkeypatch.setenv("VPN_HOSTS", "listed.example")
         post(pdf_api, "/browse", url=PDF_URL)
         assert pdf_api.pdf_state["vpn"].hosts == ("listed.example",)
+
+    def test_the_reader_takes_the_installs_own_names(self, pdf_api, monkeypatch):
+        monkeypatch.setenv("BROWSER_OWN_HOSTS", "istota.example.com")
+        post(pdf_api, "/browse", url=PDF_URL)
+        assert pdf_api.pdf_state["own_hosts"] == ["istota.example.com"]
 
     def test_render_on_a_pdf_returns_its_text_as_the_markdown(self, pdf_api):
         response = post(pdf_api, "/render", url=PDF_URL)

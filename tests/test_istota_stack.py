@@ -6491,6 +6491,58 @@ class TestThePublicAddressReader:
         assert (result.returncode, result.stdout) == (0, "")
 
 
+class TestTheBrowserIsToldTheInstallsOwnNames:
+    """`browser_own_hosts` reads `[site]` as `webui.origin.own_hosts` does, for a
+    container that mounts no config."""
+
+    DOCUMENTS = {
+        "server": '[site]\nhostname = "istota.example.com"\n',
+        "local": '[site]\nhostname = "localhost:8181"\n',
+        "loopback-v6": '[site]\nhostname = "[::1]:8181"\n',
+        "both": '[site]\nhostname = "localhost:8181"\npublic_hostname = "Istota.example.com"\n',
+        "port-and-capitals": '[site]\nhostname = "ISTOTA.example.com:8443"\n',
+        "root-dot": '[site]\nhostname = "istota.example.com."\n',
+        "international": '[site]\nhostname = "b\u00fccher.example"\n',
+        "underscore": '[site]\nhostname = "my_host.example"\n',
+        "address": '[site]\nhostname = "10.0.0.5:8080"\n',
+        "address-v6": '[site]\nhostname = "[fd00::1]:8080"\n',
+        "empty": '[site]\nhostname = ""\n',
+        "no-table": "",
+        "unparsable": '[site]\nhostname = "[::1"\n',
+    }
+
+    def _own(self, fx, document):
+        path = fx.stack / "config" / "config.toml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(document, encoding="utf-8")
+        result = _source(fx, 'docker() { echo "own=${BROWSER_OWN_HOSTS-unset}"; }; compose ps')
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
+
+    @pytest.mark.parametrize("document", DOCUMENTS.values(), ids=DOCUMENTS.keys())
+    def test_the_script_and_the_daemon_agree(self, fx, document):
+        from istota.config import load_config
+        from istota.webui.origin import own_hosts
+
+        read = self._own(fx, document)
+        config = load_config(fx.stack / "config" / "config.toml", apply_db_overlays=False)
+        assert read == "own=" + ",".join(own_hosts(config))
+
+    def test_it_says_the_public_name(self, fx):
+        assert self._own(fx, self.DOCUMENTS["both"]) == "own=istota.example.com"
+        assert self._own(fx, self.DOCUMENTS["international"]) == "own=xn--bcher-kva.example"
+
+    def test_dot_env_supplies_none(self, fx):
+        (fx.stack / ".env").write_text(fx.env_text() + "BROWSER_OWN_HOSTS=planted.example\n")
+        assert self._own(fx, "") == "own="
+
+    def test_the_compose_file_hands_it_over(self):
+        import yaml
+
+        base = yaml.safe_load((REPO / "docker" / "docker-compose.yml").read_text())
+        assert base["services"]["browser"]["environment"]["BROWSER_OWN_HOSTS"] == "${BROWSER_OWN_HOSTS:-}"
+
+
 class TestContainerLogsReachTheJournal:
     """On the VM container output goes to the journal, which is what a host's
     log shipping reads; json-file kept it out of it (#712). Docker Desktop has

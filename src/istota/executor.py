@@ -4358,10 +4358,11 @@ def harness_web_fetch_policy(
     if "WebFetch" not in allowed_tools:
         return None
     from .session.tools import web_fetch_policy_for_task
+    from .webui.origin import own_hosts
 
     return web_fetch_policy_for_task(
         config.brain.native.web_fetch, egress_hosts, vpn=config.vpn.route("web_fetch"),
-        refusal_log=refusal_log, subject=subject,
+        own_hosts=own_hosts(config), refusal_log=refusal_log, subject=subject,
     )
 
 
@@ -4381,9 +4382,16 @@ def record_egress_refusals(config: Config, task: "db.Task", log_path: Path) -> N
 def file_egress_refusals(
     config: Config, task: "db.Task", pairs: list[tuple[str, str]],
 ) -> None:
-    """`record_egress_refusals`' second half, for a seam already in the daemon."""
-    from .rooms import egress as room_egress, scopes as room_scopes
+    """`record_egress_refusals`' second half, for a seam already in the daemon.
 
+    The install's own name is left out: an approval would not open it, so there is
+    nothing to ask the owner."""
+    from .rooms import egress as room_egress, scopes as room_scopes
+    from .sandbox.net_guard import is_own_host
+    from .webui.origin import own_hosts
+
+    own = own_hosts(config)
+    pairs = [(seam, entry) for seam, entry in pairs if not is_own_host(entry, own)]
     if not pairs:
         return
     try:
@@ -4744,8 +4752,11 @@ def _egress_grants_in_force(
     conn=None,
 ) -> tuple[frozenset[str] | None, frozenset[str]]:
     """``egress.grants_in_force`` for this task, with the bindings read here. A read
-    that fails keeps only what the config allows. ``None`` is open egress, untouched."""
+    that fails keeps only what the config allows. ``None`` is open egress, untouched.
+    A grant naming the install itself is dropped, so an approval does not open it."""
     from .rooms import egress
+    from .sandbox.net_guard import is_own_host
+    from .webui.origin import own_hosts
 
     if egress_hosts is None:
         return None, frozenset()
@@ -4756,7 +4767,10 @@ def _egress_grants_in_force(
                 operator = egress.operator_endpoints(c, config, user_id)
         except (sqlite3.Error, ValueError) as exc:
             logger.warning("egress_endpoints_read_failed: %s", type(exc).__name__)
-    kept, private = egress.grants_in_force(egress_hosts, operator)
+    own = own_hosts(config)
+    kept, private = egress.grants_in_force(
+        frozenset(host for host in egress_hosts if not is_own_host(host.split(":", 1)[0], own)), operator,
+    )
     if len(kept) != len(egress_hosts):
         # A host in a grant can carry data, so only the count is logged.
         logger.warning(
@@ -10495,6 +10509,8 @@ def execute_task(
                 group_ids=task_group_ids,
             )
 
+        from .webui.origin import own_hosts
+
         # Resolve aliases (role, provider) to a canonical model ID. Talk-poller
         # tasks already arrive resolved via the !model prefix path; cron jobs,
         # briefings, email, and operator istota_model defaults can still carry
@@ -10507,6 +10523,7 @@ def execute_task(
             egress_log=_egress_log,
             egress_subject=_reach.egress_subject,
             vpn=config.vpn.route("web_fetch"),
+            own_hosts=own_hosts(config),
             # Non-sandbox path (Mac/dev/Docker): the REPL points the brain's
             # working directory at the launch dir directly. No blocklist here —
             # without bwrap the process already runs with the user's own FS
