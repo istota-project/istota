@@ -58,8 +58,9 @@ set $upstream_webhooks  web:${WEB_PORT};
 # the app is asked whether it wants it. The app refuses by session, token or
 # declared length without reading, and `client_body_timeout` closes an upload
 # that stops arriving. After an early refusal the app reads on for a moment
-# (`DrainRefusedBody`), or its close would reach nginx as a failed upstream. The smaller caps stay buffered, so a slow sender with no
-# session holds a connection here and not one in the app.
+# (`DrainRefusedBody`), or its close would reach nginx as a failed upstream. The
+# smaller caps stay buffered, so a slow sender with no session holds a connection
+# here and not one in the app.
 # tests/test_nginx_request_limits.py holds the rule.
 
 # Compression, which only a location with `gzip on` does: /istota/api/chat/.
@@ -315,7 +316,8 @@ location = /_istota_starting {
 #
 # The verify token is a shared secret and Meta sends it as a query value on the
 # GET subscription handshake, and the `main` format's $request would write it into
-# access.log verbatim, so the access log for this path is off. The application logs the handshake itself, with a stable event name and no token.
+# access.log verbatim, so the access log for this path is off. The application
+# logs the handshake itself, with a stable event name and no token.
 # `off` takes the signed POST's line with it; the receiver records every refusal
 # under its own event names, so what is lost is the request rate on this path.
 #
