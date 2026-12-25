@@ -168,10 +168,35 @@ def cmd_unshare(args):
     _manage_sharing(args, stop=True)
 
 
+# What the trackers send and the Garmin import writes. Anything else in the
+# field was typed by whoever holds a device's token.
+_ACTIVITIES = frozenset({
+    "stationary", "walking", "running", "cycling", "driving",
+    "other", "automotive_navigation", "fitness", "other_navigation", "airborne",
+    "hiking", "trail_running",
+})
+
+
+def _fence_tracker_text(entry: dict | None) -> None:
+    """Fence the free text a tracker reported, in place: the wifi's name and
+    an activity outside the usual words."""
+    from istota.lib.untrusted import frame_untrusted
+
+    if not entry:
+        return
+    if entry.get("wifi"):
+        entry["wifi"] = frame_untrusted(entry["wifi"], "tracker data")
+    activity = entry.get("activity_type")
+    if activity and activity not in _ACTIVITIES:
+        entry["activity_type"] = frame_untrusted(activity, "tracker data")
+
+
 def cmd_current(args):
     from istota.location.logic import location_current
 
-    print(json.dumps(location_current(_get_location_db_path())))
+    result = location_current(_get_location_db_path())
+    _fence_tracker_text(result["last_ping"])
+    print(json.dumps(result))
 
 
 def cmd_history(args):
@@ -195,6 +220,8 @@ def cmd_history(args):
         order="desc",
         source=getattr(args, "source", None),
     )
+    for ping in result["pings"]:
+        _fence_tracker_text(ping)
     print(json.dumps(result["pings"]))
 
 

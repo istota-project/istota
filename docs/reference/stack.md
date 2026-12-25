@@ -147,7 +147,7 @@ In `direct` mode, before the first certificate exists, nginx serves only the ACM
 | Any request body at nginx | `101M` | `NGINX_CLIENT_MAX_BODY_SIZE` in `.env` |
 | `/istota/auth/` | 8k | fixed |
 | `/istota/public/api/`, the signed-out pages' calls | 32k, and 128k for `/istota/public/api/credential-link` | fixed |
-| `/webhooks/location` | 10m | fixed |
+| `/webhooks/location` | 2m | fixed |
 | `/webhooks/whatsapp` | 512k | fixed |
 | Every other path under `/webhooks/` | 128k | fixed |
 

@@ -3359,12 +3359,32 @@ class TestIngestTokenSecretSignals:
         cookies = await self._login(client, app)
         resp = await client.put(
             "/istota/api/settings/secrets/overland/ingest_token",
-            json={"value": "hand-typed"},
+            json={"value": "hand-typed-" * 3},
             cookies=cookies,
             headers={"origin": "https://example.com"},
         )
         assert resp.status_code == 200
         assert ingest_signal.reload_stamp(self._db_path) > before
+
+    async def test_a_short_token_is_refused_and_the_stored_one_stays(self, tmp_path, client, app):
+        from istota.credentials import store as secrets_store
+        from istota.location import ingest_signal
+
+        cfg = self._make_test_config(tmp_path)
+        _patch_app(cfg)
+        secrets_store.set_secret(self._db_path, "alice", "overland", "ingest_token", "t")
+        before = ingest_signal.reload_stamp(self._db_path)
+        cookies = await self._login(client, app)
+        resp = await client.put(
+            "/istota/api/settings/secrets/overland/ingest_token",
+            json={"value": "x" * 31},
+            cookies=cookies,
+            headers={"origin": "https://example.com"},
+        )
+        assert resp.status_code == 400
+        assert "at least 32 characters" in resp.json()["detail"]
+        assert secrets_store.get_secret(self._db_path, "alice", "overland", "ingest_token") == "t"
+        assert ingest_signal.reload_stamp(self._db_path) == before
 
     async def test_clearing_the_token_signals(self, tmp_path, client, app):
         """The Overland card's Clear revokes the shared token on the next request."""
