@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **KeePass imports, All users and push devices have limits.** A KeePass file is opened in a process of its own, with 15 seconds and 1 GiB of memory, and a user can preview or import 12 times in ten minutes. If a file is refused for its key derivation settings, lower them in your password manager. Only an admin's tasks can change the files, notebook and stored values of All users, and everybody's can read them. An account can register 20 devices for push notifications.
+
 - **One-use links in Talk are for you alone.** When Istota reads or searches a Talk conversation, a message with a one-use link (a secret link, held mail, a job approval) shows to it as a fixed text, and `!search` shows the same text. You open and use the link in Talk as usual.
 
 - **Size limits on pages, feeds, calendars and shared folders count uncompressed data.** A server may send its answer compressed with gzip or deflate, and one that uses another compression gets a clear error on the feed, calendar or share. Share requests from other servers have a limit of their own: two at a time with four waiting, and 429 beyond that.
