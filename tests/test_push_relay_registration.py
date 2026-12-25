@@ -9,7 +9,7 @@ import pytest
 from istota import db
 from istota.config import PushConfig
 from tests.test_push_routes import (  # noqa: F401
-    BOUND, DEVICE_KEY, GENERATION, URL, _b64, _device_count, _encrypted, _kid, private_push,
+    BOUND, DEVICE_KEY, GENERATION, URL, _b64, _device_count, _encrypted, _kid, private_push, registration_window,
 )
 from tests.test_settings_snapshot import install, invoke  # noqa: F401
 from tests.test_web_notifications import (  # noqa: F401
@@ -116,6 +116,19 @@ async def test_a_registration_without_a_route_clears_it_and_queues_its_revocatio
     with db.get_db(_db_path()) as conn:
         queued = conn.execute("SELECT route_id, relay_url FROM push_relay_revocations").fetchall()
     assert [tuple(r) for r in queued] == [(ROUTE_ID, RELAY_URL)]
+
+
+async def test_another_accounts_route_is_refused(client, relay_push):  # noqa: F811
+    alice = await _login(client, "alice")
+    first = await client.post(URL, cookies=alice, headers=ORIGIN, json=_relay_body(relay_push["kid"]))
+    assert first.status_code == 200
+    before = _relay_columns()
+    bob = await _login(client, "bob")
+    body = {**_relay_body(relay_push["kid"], send_capability=_b64(b"\x77" * 32)), "token": "cd" * 32}
+    response = await client.post(URL, cookies=bob, headers=ORIGIN, json=body)
+    assert response.status_code == 409
+    assert _device_count() == 1
+    assert _relay_columns() == before
 
 
 async def test_an_explicit_credentials_dir_is_used(client, relay_push, tmp_path):  # noqa: F811

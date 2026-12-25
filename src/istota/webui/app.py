@@ -16670,9 +16670,23 @@ def _private_enrollment_refusal(private: dict) -> HTTPException | None:
     return None
 
 
+# The app registers when it opens and something changed, so this is far above one phone's use.
+_PUSH_REGISTRATION_WINDOW_SECONDS = 600
+_PUSH_REGISTRATIONS_PER_USER = 60
+_push_registration_window = SlidingWindow(_PUSH_REGISTRATION_WINDOW_SECONDS, _PUSH_REGISTRATIONS_PER_USER)
+_PUSH_REGISTRATION_REFUSALS = {
+    "too_many_devices": "This account has too many registered devices. Remove one in Settings, Notifications.",
+    "route_in_use": "This push route belongs to another registration.",
+}
+
+
 @api_router.post("/push/devices")
 async def push_devices_register(request: Request, user: dict = Depends(_require_api_auth)):
+    from istota.push.devices import RegistrationRefused
+
     _verify_origin(request)
+    if not _push_registration_window.admit(user["username"], time.monotonic()):
+        raise HTTPException(429, "too many device registrations")
     try:
         raw = await read_bounded_body(request, 4096)
     except BodyError as exc:
@@ -16728,9 +16742,12 @@ async def push_devices_register(request: Request, user: dict = Depends(_require_
     session_id = request.session.get("session_id")
     if auth["method"] != "none" and (not isinstance(session_id, str) or not session_id):
         raise HTTPException(409, "Sign out and sign in again before registering this device.")
-    registration = await asyncio.to_thread(
-        _push_device_register, user["username"], body, auth, session_id, private,
-    )
+    try:
+        registration = await asyncio.to_thread(
+            _push_device_register, user["username"], body, auth, session_id, private,
+        )
+    except RegistrationRefused as exc:
+        raise HTTPException(409, _PUSH_REGISTRATION_REFUSALS[exc.reason]) from None
     if registration is None:
         raise HTTPException(503, "could not register device")
     return {"id": registration["id"]}
