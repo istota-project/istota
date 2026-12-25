@@ -127,3 +127,12 @@ def test_the_local_listener_is_unchanged(stack):
         status, _, body = _ask(stack, "/istota/chat", host=host, url=base)
         assert status == 200
         assert body.strip() == f"proto=http host={host} uri=/istota/chat"
+
+
+def test_a_whole_address_in_the_request_line_does_not_bring_its_own_host(stack):
+    """nginx picks the server by the request line, and the app goes by Host."""
+    asked = _docker("exec", stack["client"], "curl", "-s", "--max-time", "10",
+                    "--request-target", f"http://{PUBLIC}/istota/chat", "-H", "Host: localhost:8080",
+                    f"{TUNNEL_SERVICE_URL}/")
+
+    assert f"host={PUBLIC} " in asked.stdout

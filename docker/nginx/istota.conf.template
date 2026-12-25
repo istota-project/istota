@@ -3,7 +3,7 @@
 # Rendered by istota-ingress.sh to /etc/nginx/istota/server.conf and included
 # by the mode's server block (listen-local.conf, listen-proxied.conf,
 # listen-direct.conf) and by listen-public.conf's, each of which names itself and
-# sets `$forwarded_proto` before the include. The location blocks exist only here.
+# sets `$forwarded_proto` and `$forwarded_host` before the include. The location blocks exist only here.
 #
 # Substituted at container start, and only these names are (the script passes
 # envsubst an explicit list, so nginx's own `$host`, `$remote_addr` and the rest
@@ -34,7 +34,9 @@ set $upstream_signaling signaling:8080;
 # The webhook receiver's routes are served by the web process (webui/stack_app.py).
 set $upstream_webhooks  web:${WEB_PORT};
 
-# Every location below forwards `Host: $http_host`, not `$host`. `$host` is
+# Every location below forwards `Host: $forwarded_host`, which the mode's server
+# block sets to `$http_host`, or to the public name where only that is served.
+# Not `$host`. `$host` is
 # normalized with the port stripped, so a stack published on anything but the
 # scheme's default port hands the upstream a bare hostname and every absolute
 # URL the upstream builds from the Host header loses the port (Starlette's
@@ -67,7 +69,7 @@ location /istota/api/chat/ {
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
     proxy_set_header Connection "";
-    proxy_set_header Host $http_host;
+    proxy_set_header Host $forwarded_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
@@ -89,7 +91,7 @@ location /istota/auth/ {
     client_max_body_size 8k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
+    proxy_set_header Host $forwarded_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
@@ -108,7 +110,7 @@ location = /istota/auth/set-password {
     client_max_body_size 1k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
+    proxy_set_header Host $forwarded_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
@@ -125,7 +127,7 @@ location = /istota/secret {
     client_max_body_size 1k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
+    proxy_set_header Host $forwarded_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
@@ -144,7 +146,7 @@ location ^~ /istota/public/api/ {
     client_max_body_size 32k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
+    proxy_set_header Host $forwarded_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
@@ -159,7 +161,7 @@ location = /istota/public/api/credential-link {
     client_max_body_size 128k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
+    proxy_set_header Host $forwarded_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
@@ -175,7 +177,7 @@ location ^~ /istota/calendar/ {
     client_max_body_size 1k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
+    proxy_set_header Host $forwarded_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
@@ -192,7 +194,7 @@ location = /.well-known/ocm {
     client_max_body_size 1k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
+    proxy_set_header Host $forwarded_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
@@ -202,7 +204,7 @@ location = /ocm-provider {
     client_max_body_size 1k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
+    proxy_set_header Host $forwarded_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
@@ -212,7 +214,7 @@ location ^~ /ocm-provider/ {
     client_max_body_size 1k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
+    proxy_set_header Host $forwarded_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
@@ -224,7 +226,7 @@ location ^~ /ocm/ {
     client_max_body_size 128k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
+    proxy_set_header Host $forwarded_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
@@ -237,7 +239,7 @@ location ^~ /ocm/ {
 location = /istota/api/admin/browsers/console {
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
+    proxy_set_header Host $forwarded_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
@@ -254,7 +256,7 @@ location /istota/ {
     absolute_redirect off;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
+    proxy_set_header Host $forwarded_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
@@ -301,7 +303,7 @@ location = /webhooks/whatsapp {
     error_log stderr crit;
     proxy_pass http://$upstream_webhooks;
     proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
+    proxy_set_header Host $forwarded_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
@@ -316,7 +318,7 @@ location ^~ /webhooks/location {
     error_log stderr crit;
     proxy_pass http://$upstream_webhooks;
     proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
+    proxy_set_header Host $forwarded_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
@@ -327,7 +329,7 @@ location ^~ /webhooks/location {
 location /webhooks/ {
     proxy_pass http://$upstream_webhooks;
     proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
+    proxy_set_header Host $forwarded_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
@@ -349,7 +351,7 @@ location /standalone-signaling/ {
     rewrite ^/standalone-signaling/(.*)$ /$1 break;
     proxy_pass http://$upstream_signaling;
     proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
+    proxy_set_header Host $forwarded_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $forwarded_proto;

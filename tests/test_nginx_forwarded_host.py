@@ -62,6 +62,14 @@ class TestTheProxiesForwardThePort:
         text = HOST_HEADER_SOURCES[name].read_text()
         found = HOST_HEADER.findall(text)
         assert found, f"{name}: no `proxy_set_header Host` at all"
+        if name == "docker":
+            assert set(found) == {"$forwarded_host"}, f"forwards {sorted(set(found))}"
+            listeners = {path.name: re.findall(r"set \$forwarded_host (\S+);", path.read_text())
+                         for path in (REPO / "docker" / "nginx").glob("listen-*.conf")}
+            # The tunnel's listener serves one name, whatever the header says.
+            assert listeners.pop("listen-public.conf") == ["${ISTOTA_PUBLIC_HOSTNAME}"]
+            assert len(listeners) == 3 and set(map(tuple, listeners.values())) == {("$http_host",)}, listeners
+            return
         assert set(found) == {"$http_host"}, f"{name}: forwards {sorted(set(found))}"
 
     def test_the_scheme_redirect_still_normalizes_the_port_away(self):
