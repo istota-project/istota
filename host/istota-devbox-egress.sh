@@ -1,8 +1,8 @@
 #!/bin/bash
 # Re-apply the devbox egress rules in DOCKER-USER: no devbox reaches link-local
 # and cloud metadata, the Azure host agent, RFC 1918 or CGNAT addresses. The
-# host-loopback block, the browser's rules, the VPN's and the proxied listener's
-# rule, further down, are the stack's other DOCKER-USER rules, kept here so one script
+# host-loopback block, the browser's rules, the VPN's, the tunnel's and the proxied
+# listener's rule, further down, are the stack's other DOCKER-USER rules, kept here so one script
 # owns the chain. The VM's-own-addresses rules are the one part in INPUT.
 #
 # Ported from the Ansible role's istota-devbox-iptables.sh.j2, with the same
@@ -256,6 +256,33 @@ done
 vpn_rule -s "$vpn_addr" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
 vpn_rule -s "$browser_addr" -d "$vpn_addr" -p tcp --dport 8888 -j RETURN
 
+# --- The public address's tunnel ---
+#
+# A route in Cloudflare's dashboard can name any address, and cloudflared connects
+# to it. It is held to the internet, a resolver (Docker's asks a non-loopback one
+# from the container's address) and nginx's public listener. That last rule is for
+# a kernel that sends a bridge's own traffic through this chain; where one does not,
+# nginx's port 80 is reachable too, which serves the same app. Matched on the bridge,
+# whose name docker/docker-compose.tunnel.yml fixes: the address is Docker's to pick,
+# and nginx, the one other container there, has no reason to connect out of it.
+# After the loopback block, so these land in front of its RETURNs. Written with no
+# tunnel too, since setting one up does not run this script.
+TUNNEL_BRIDGE="br-istota-tun"
+TUNNEL_COMMENT="istota-tunnel: the tunnel reaches nginx and the internet, and no private range"
+
+remove_rules_commented "$TUNNEL_COMMENT"
+
+tunnel_rule() {
+    iptables -w 5 -I DOCKER-USER 1 -i "$TUNNEL_BRIDGE" "$@" -m comment --comment "$TUNNEL_COMMENT"
+}
+for dest in $PRIVATE_RANGES; do
+    tunnel_rule -d "$dest" -j DROP
+done
+tunnel_rule -p udp --dport 53 -j RETURN
+tunnel_rule -p tcp --dport 53 -j RETURN
+tunnel_rule -o "$TUNNEL_BRIDGE" -p tcp --dport 8080 -j RETURN
+tunnel_rule -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+
 # --- The VM's own addresses (#903) ---
 #
 # Traffic to an address the VM holds is delivered through INPUT and never meets
@@ -280,6 +307,10 @@ for source in "$SUBNET" "$browser_addr" "$vpn_addr"; do
     iptables -w 5 -I INPUT 1 -i br-+ -s "$source" -m conntrack ! --ctstate ESTABLISHED,RELATED \
         -m comment --comment "$VM_REACH_COMMENT" -j DROP
 done
+# The tunnel's container by the same rule, under its own comment.
+remove_rules_commented "$TUNNEL_COMMENT" INPUT
+iptables -w 5 -I INPUT 1 -i "$TUNNEL_BRIDGE" -m conntrack ! --ctstate ESTABLISHED,RELATED \
+    -m comment --comment "$TUNNEL_COMMENT" -j DROP
 
 # --- The proxied listener (INGRESS=proxied) ---
 #

@@ -490,7 +490,8 @@ CONTAINER = "172.18.0.5"
 DEVBOX = "172.30.0.5"
 
 
-def _first_verdict(chain: list[list[str]], src: str, dst: str, proto: str, dport: int) -> str | None:
+def _first_verdict(chain: list[list[str]], src: str, dst: str, proto: str, dport: int,
+                   *, iface: str = "br-other", oface: str = "eth0") -> str | None:
     """The target of the first DOCKER-USER rule a new packet matches, as iptables
     walks the chain. Only the matches these scripts write are modelled; any other
     token fails the test rather than being skipped."""
@@ -512,6 +513,8 @@ def _first_verdict(chain: list[list[str]], src: str, dst: str, proto: str, dport
                 net = ipaddress.ip_network(rule[i + 1], strict=False)
                 addr = ipaddress.ip_address(src if token == "-s" else dst)
                 hit = addr in net
+            elif token in ("-i", "-o"):
+                hit = rule[i + 1] == (iface if token == "-i" else oface)
             elif token == "-p":
                 hit = rule[i + 1] == proto
             elif token == "--dport":
@@ -535,6 +538,8 @@ BROWSER = "172.29.0.2"
 VPN = "172.29.0.3"
 #: The daemon's address on the same network, which also holds its default route.
 BROWSER_NETWORK_PEER = "172.29.0.129"
+#: The tunnel network's bridge, as docker/docker-compose.tunnel.yml names it.
+TUNNEL_BRIDGE = "br-istota-tun"
 BROWSER_COMMENT_PREFIX = "istota-browser:"
 BROWSER_GRANT_PREFIX = "istota-browser-grant:"
 BROWSER_GRANT_COMMENT = "istota-browser-grant: an address of a name in [browser] private_hosts"
@@ -553,7 +558,9 @@ class TestTheVmsOwnAddresses:
         import json
 
         path = tmp_path / "chain.json.INPUT"
-        return json.loads(path.read_text()) if path.exists() else []
+        rules = json.loads(path.read_text()) if path.exists() else []
+        # The tunnel's own rule names its interface: TestTheTunnelFirewall.
+        return [r for r in rules if TUNNEL_BRIDGE not in r]
 
     def test_the_browser_the_vpn_and_the_devbox_subnet_are_dropped_and_nothing_else(self, rig, tmp_path):
         rig._run(tmp_path, {})
@@ -897,6 +904,80 @@ class TestTheVpnFirewall:
         """A config save runs only --browser-grants, so a rule that waited for the
         setting would be missing after the VPN is turned on."""
         assert not re.search(r"\$\{?(ISTOTA_)?VPN_(?!COMMENT)", EGRESS_SH.read_text())
+
+
+class TestTheTunnelFirewall:
+    """The tunnel's container (docker-compose.tunnel.yml) passes on whatever a route in
+    Cloudflare's dashboard names, by address too. The host-loopback block alone left it
+    the Mac's allowed ports, and nothing closed the LAN or the VM. Matched on the
+    interface, since its address is Docker's to pick."""
+
+    LOOPBACK = {"HOST_LOOPBACK_BLOCK": "1", "HOST_GATEWAY_ADDR": GATEWAY, "HOST_LOOPBACK_ALLOW": "11434"}
+    SOURCE = "172.20.0.3"
+    NGINX = "172.20.0.2"
+
+    @pytest.fixture
+    def rig(self):
+        return TestTheHostLoopbackBlock()
+
+    def _verdict(self, rig, tmp_path, dst, proto, dport, *, oface="eth0", iface=None):
+        return _first_verdict(rig._chain(tmp_path), self.SOURCE, dst, proto, dport,
+                              iface=iface or TUNNEL_BRIDGE, oface=oface)
+
+    @pytest.mark.parametrize("env", [{}, LOOPBACK], ids=["server", "mac"])
+    @pytest.mark.parametrize("dest", [
+        "169.254.169.254", "168.63.129.16", "10.0.0.1", "192.168.1.1", "100.64.0.1", GATEWAY, "172.18.0.3",
+    ])
+    def test_it_reaches_no_private_address(self, rig, tmp_path, env, dest):
+        rig._run(tmp_path, env)
+        for port in (80, 443, 8080, 11434):
+            assert self._verdict(rig, tmp_path, dest, "tcp", port) == "DROP", port
+        assert self._verdict(rig, tmp_path, dest, "udp", 443) == "DROP"
+
+    @pytest.mark.parametrize("env", [{}, LOOPBACK], ids=["server", "mac"])
+    def test_it_reaches_cloudflare_a_resolver_and_nginxs_public_listener(self, rig, tmp_path, env):
+        rig._run(tmp_path, env)
+        assert self._verdict(rig, tmp_path, "198.51.100.7", "udp", 7844) != "DROP"
+        assert self._verdict(rig, tmp_path, "198.51.100.7", "tcp", 7844) != "DROP"
+        for proto in ("udp", "tcp"):
+            assert self._verdict(rig, tmp_path, "192.168.1.1", proto, 53) == "RETURN"
+        assert self._verdict(rig, tmp_path, self.NGINX, "tcp", 8080, oface=TUNNEL_BRIDGE) == "RETURN"
+
+    def test_the_listeners_port_opens_it_nowhere_else(self, rig, tmp_path):
+        """Port 80 on the same nginx is the local name's, and 8080 elsewhere is not nginx."""
+        rig._run(tmp_path, {})
+        assert self._verdict(rig, tmp_path, self.NGINX, "tcp", 80, oface=TUNNEL_BRIDGE) == "DROP"
+        assert self._verdict(rig, tmp_path, "172.18.0.3", "tcp", 8080, oface="br-other") == "DROP"
+
+    def test_no_other_container_is_matched(self, rig, tmp_path):
+        rig._run(tmp_path, {})
+        assert self._verdict(rig, tmp_path, "192.168.1.1", "tcp", 80, iface="br-other") != "DROP"
+        # What Docker forwards to nginx over the tunnel's network from anywhere else.
+        assert self._verdict(rig, tmp_path, self.NGINX, "tcp", 80, iface="eth0", oface=TUNNEL_BRIDGE) != "DROP"
+
+    def test_replies_pass_first(self, rig, tmp_path):
+        rig._run(tmp_path, self.LOOPBACK)
+        ours = [r for r in rig._chain(tmp_path) if "-i" in r and TUNNEL_BRIDGE in r]
+        assert ours[0][ours[0].index("--ctstate") + 1] == "ESTABLISHED,RELATED"
+        assert ours[0][ours[0].index("-j") + 1] == "RETURN"
+
+    def test_it_opens_nothing_to_the_vm(self, rig, tmp_path):
+        import json
+
+        rig._run(tmp_path, {})
+        rules = [r for r in json.loads((tmp_path / "chain.json.INPUT").read_text()) if TUNNEL_BRIDGE in r]
+        assert len(rules) == 1
+        assert rules[0][:6] == ["-i", TUNNEL_BRIDGE, "-m", "conntrack", "!", "--ctstate"]
+        assert rules[0][-2:] == ["-j", "DROP"]
+        assert not {"-s", "-d", "-p"} & set(rules[0])
+
+    def test_a_rerun_converges(self, rig, tmp_path):
+        import json
+
+        rig._run(tmp_path, self.LOOPBACK)
+        first = rig._chain(tmp_path), json.loads((tmp_path / "chain.json.INPUT").read_text())
+        rig._run(tmp_path, self.LOOPBACK)
+        assert (rig._chain(tmp_path), json.loads((tmp_path / "chain.json.INPUT").read_text())) == first
 
 
 class TestTheHostLoopbackBlock:
