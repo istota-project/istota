@@ -313,6 +313,12 @@ This costs nothing new: every caller already handles the same answer from the al
 
 stdlib-only leaf, never raises.
 
+## lib/capped_decode.py
+
+`BodyDecoder(content_encoding).feed(raw)`: a response body decoded in pieces of at most `PIECE_BYTES` (64 KiB), for a caller that counts them against its own cap. It is lazy, so a caller that stops at its cap has decoded no more than one piece past it, whatever the ratio. No encoding, `identity`, `gzip` or `deflate` (zlib-wrapped or raw, told apart by the first two bytes); any other name, more than one, or bytes that are not in the encoding named is `BadEncoding`, raised only once there is a body. `ACCEPT_ENCODING` is the request header that matches it.
+
+Read by `sandbox/guarded_http.py`, `session/tools/web_fetch.py` and, as the vendored `docker/browser/lib/istota_capped_decode.py` (`scripts/sync-devbox-lib.sh`), the browser's PDF fetch. Stdlib-only for that copy. Tests: `tests/test_capped_decode.py`.
+
 ## lib/addresses.py
 
 `addresses_in_text(text)`: the addr-specs in free text (a bare address in a sentence, `<a@b.example>`, `mailto:a@b.example`), lowercased, deduplicated, in order. Its one caller is `mail.thread_grants.own_send_address`, which decides which recipient the user named for a fresh send under `outside_threads` (#1325 decision 2), so it errs toward finding nothing: a miss holds a mail for approval, and an address it invented could clear one. The tree's other address patterns (`sharing/itip.py`, `skills/wordpress/admin.py`, `mail/gmail_api.py`) are anchored validators for one value and cannot find an address inside a sentence.

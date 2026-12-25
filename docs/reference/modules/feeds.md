@@ -59,7 +59,7 @@ Istota looks every five minutes which feeds are due.
 | Feeds in one run | 50. The others follow in the next |
 | Between two requests to one host | 2 seconds |
 | One run | Starts no new feed after 3 minutes, or after waiting 60 seconds in total |
-| One feed | 16 MiB, 90 seconds, five redirects |
+| One feed | 16 MiB uncompressed, 90 seconds, five redirects. A feed may be sent compressed with gzip or deflate, and no other way |
 | A host that does not answer | Its other feeds wait for the next run. After two such hosts, and none that answers, the run stops |
 | A feed with an error | Is asked less often each time, at least once a day |
 | A site that answers "too many requests" (429) | An hour, or longer if it says so, up to six. This is no error, and is not shown on the page |
