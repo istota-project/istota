@@ -6717,13 +6717,15 @@ def _fetch_public_state(url: str) -> tuple[int, bytes, dict[str, str]]:
     it, or TimeoutError past the deadline, leaving the thread to its socket.
     """
     from istota.lib import fixed_get
+    from istota.webui.request_guards import DOCTOR_FORWARDED_FOR
 
     box: list = []
 
     def run() -> None:
         try:
             box.append(fixed_get.get(
-                url, {"Accept": "application/json", "User-Agent": "istota-doctor"},
+                url, {"Accept": "application/json", "User-Agent": "istota-doctor",
+                      "X-Forwarded-For": DOCTOR_FORWARDED_FOR},
                 PUBLIC_ADDRESS_TIMEOUT, max_body=PUBLIC_ADDRESS_MAX_BODY,
             ))
         except Exception as exc:  # noqa: BLE001 - raised below, in the caller's thread
@@ -6867,6 +6869,14 @@ def _public_address_answer(found, config: "Config", status: int, body: bytes, he
         if isinstance(document, dict) and document.get("phase") == "configured":
             # A web app from before `public_name` leaves it out.
             renamed = document.get("public_name") is False
+            if not renamed and document.get("visitor") in ("unknown", "claimed"):
+                return found(
+                    WARN, "visitor_hidden",
+                    f"https://{public} answers with Istota, and the proxy in front does not say who visits, so "
+                    "the limit on sign-in attempts per address does not work",
+                    "Have the proxy set X-Forwarded-For to the visitor's address, or add it at the end, and "
+                    "not pass on only what the visitor sent.",
+                )
             if not renamed:
                 return found(OK, "", f"https://{public} answers with Istota", "")
     if renamed or status == 421 or (

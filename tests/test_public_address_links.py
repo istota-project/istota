@@ -237,7 +237,8 @@ async def test_the_state_route_answers_at_the_public_name_without_a_session(monk
         answer = await client.get("/istota/api/setup/state", headers={
             "X-Forwarded-For": "198.51.100.7, 172.18.0.5", "CF-Connecting-IP": "198.51.100.7"})
         local = await client.get("/istota/api/setup/state", headers={"Host": "localhost:8181"})
-    assert (answer.status_code, answer.json()) == (200, {"phase": "configured", "public_name": True})
+    assert (answer.status_code, answer.json()) == (200, {
+        "phase": "configured", "public_name": True, "visitor": "unknown"})
     # Doctor reads this as a front that replaced the Host header.
     assert (local.status_code, local.json()) == (200, {"phase": "configured", "public_name": False})
 
@@ -260,6 +261,7 @@ LOCAL_NAME_READERS = {
     "webui/app.py": {
         "_trusted_hosts",             # what the host guard answers at
         "_verify_origin",             # whether there is a name to compare with at all
+        "_public_address_connection_payload",  # whether this install takes a public name
     },
     "webui/origin.py": {"site_origins"},
     # Names the address a Nextcloud sign-in stops working at.

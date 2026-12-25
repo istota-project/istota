@@ -18,7 +18,7 @@ from istota.webui import auth as web_auth
 from istota.webui.origin import (
     external_origin, is_on_the_other_name, is_public_request, request_origin, web_ui_url,
 )
-from istota.webui.request_guards import forwarded_chain_refusal
+from istota.webui.request_guards import DOCTOR_FORWARDED_FOR, forwarded_chain_refusal
 from tests.support import web_sign_in as page
 
 pytest.importorskip("fastapi")
@@ -337,6 +337,38 @@ class TestTheClientAddress:
         async with _client(two_names, host, **{"X-Forwarded-For": forwarded}) as client:
             await _sign_in(client, PUBLIC_ORIGIN if host == PUBLIC else LOCAL_ORIGIN)
         assert seen.call_args.args[1] == expected
+
+    @pytest.mark.parametrize("forwarded, visitor", [
+        (f"{DOCTOR_FORWARDED_FOR}, {CLIENT}, {FRONT}", "known"),
+        (f"{CLIENT}, {FRONT}", "known"),
+        # The front passed on what it was sent, or nothing.
+        (f"{DOCTOR_FORWARDED_FOR}, {FRONT}", "claimed"),
+        (FRONT, "unknown"),
+    ])
+    async def test_doctor_is_told_whether_the_front_says_who_visits(self, two_names, forwarded, visitor):
+        async with _client(two_names, PUBLIC, **{"X-Forwarded-For": forwarded}) as client:
+            answer = await client.get("/istota/api/setup/state")
+        assert answer.json() == {"phase": "configured", "public_name": True, "visitor": visitor}
+
+
+# ---------------------------------------------------------------------------
+# A session
+# ---------------------------------------------------------------------------
+
+
+class TestASessionHoldsAtOneName:
+    @pytest.mark.parametrize("made_at, origin, copied_to", [
+        (LOCAL, LOCAL_ORIGIN, PUBLIC), (PUBLIC, PUBLIC_ORIGIN, LOCAL),
+    ])
+    async def test_a_copied_cookie_is_refused_at_the_other(self, two_names, made_at, origin, copied_to):
+        async with _client(two_names, made_at) as client:
+            assert page.redirected(await _sign_in(client, origin))
+            assert (await client.get("/istota/api/me")).status_code == 200
+            cookies = {cookie.name: cookie.value for cookie in client.cookies.jar}
+        assert cookies
+        async with _client(two_names, copied_to) as other:
+            other.cookies.update(cookies)
+            assert (await other.get("/istota/api/me")).status_code == 401
 
 
 # ---------------------------------------------------------------------------

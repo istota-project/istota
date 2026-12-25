@@ -89,6 +89,14 @@ def test_an_answer_at_another_name_is_a_rewritten_host(answer, named, code):
     assert (result.status, result.code) == (doctor.OK if not code else doctor.FAIL, code)
 
 
+@pytest.mark.parametrize("visitor, code", [("known", ""), ("unknown", "visitor_hidden"), ("claimed", "visitor_hidden")])
+def test_a_front_that_does_not_say_who_visits_is_a_warning(answer, visitor, code):
+    body = json.dumps({"phase": "configured", "public_name": True, "visitor": visitor}).encode()
+    result = answer(200, {}, body, tunnel="")
+    assert (result.status, result.code) == (doctor.WARN if code else doctor.OK, code)
+    assert ("X-Forwarded-For" in result.remedy) is bool(code)
+
+
 @pytest.mark.parametrize("status, headers, body, code, level", [
     # Cloudflare has the name and no connected tunnel for it.
     (530, CLOUDFLARE, b"error code: 1033", "tunnel_down", doctor.WARN),

@@ -127,7 +127,7 @@ _UNSET = object()
 # module's own call sites and its tests use them. The bundle's cache policy and
 # mount are there too, shared with the first-run setup server.
 from .request_guards import (
-    HOST_REWRITTEN, UNKNOWN_HOST, BodyError, cross_site_refusal, forwarded_chain_refusal, host_refusal,
+    DOCTOR_FORWARDED_FOR, HOST_REWRITTEN, UNKNOWN_HOST, BodyError, cross_site_refusal, forwarded_chain_refusal, host_refusal,
     origin_authority_refusal, origin_refusal, published_authority, read_bounded_body,
 )
 from .origin import is_on_the_other_name, is_public_request, public_hosts, request_origin
@@ -555,6 +555,10 @@ def _session_auth(request: Request) -> dict:
         return {"method": "none", "epoch": 0}
     user = _get_session_user(request)
     if not user or not _config:
+        raise _UnauthorizedException()
+    # The localhost cookie goes to every port there, so a copy of it must not
+    # work from the internet. A session without the field is an older, local one.
+    if (request.session.get("public") is True) != is_public_request(_config, request.headers.get("host")):
         raise _UnauthorizedException()
     auth = request.session.get("auth") or {}
     if not isinstance(auth, dict):
@@ -1060,6 +1064,7 @@ def _start_session(request: Request, user_id: str, display_name: str, method: st
     request.session["user"] = {"username": user_id, "display_name": display_name}
     request.session["auth"] = {"method": method, "epoch": epoch}
     request.session["session_id"] = secrets.token_hex(16)
+    request.session["public"] = is_public_request(_config, request.headers.get("host"))
 
 
 async def _mobile_login_target(request: Request) -> str | None:
@@ -3326,9 +3331,16 @@ async def setup_state(request: Request):
 
     ``public_name`` is whether the request came in at `[site] public_hostname`.
     Doctor's `web.public_address` asks there, so a no means that the front
-    replaced the Host header.
+    replaced the Host header. It sends `DOCTOR_FORWARDED_FOR` too, and
+    ``visitor`` says what the sign-in limit would count it as: its own address
+    (``known``), the one it claimed (``claimed``) or none (``unknown``).
     """
-    return {"phase": "configured", "public_name": is_public_request(_config, request.headers.get("host"))}
+    public = is_public_request(_config, request.headers.get("host"))
+    answer = {"phase": "configured", "public_name": public}
+    if public:
+        address = _client_ip(request)
+        answer["visitor"] = {None: "unknown", DOCTOR_FORWARDED_FOR: "claimed"}.get(address, "known")
+    return answer
 
 
 def _user_show_nav_unread_badges(username: str) -> bool:
