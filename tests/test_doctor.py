@@ -2378,6 +2378,28 @@ class TestEgressHold:
         assert doc["services"]["daemon"]["environment"]["ISTOTA_EGRESS_HOLD"] == "${ISTOTA_EGRESS_HOLD:-}"
 
 
+class TestEgressRules:
+    """`runtime.egress_rules`: the VM's egress unit, which `istota-stack` vouches for."""
+
+    @pytest.mark.parametrize("value,status", [("1", OK), ("0", FAIL), ("", SKIP), (None, SKIP)])
+    def test_what_istota_stack_said(self, make_config, monkeypatch, value, status):
+        if value is None:
+            monkeypatch.delenv("ISTOTA_EGRESS_RULES", raising=False)
+        else:
+            monkeypatch.setenv("ISTOTA_EGRESS_RULES", value)
+        result = run_checks(make_config(), only=("runtime.egress_rules",))[0]
+        assert result.status == status
+        if status == FAIL:
+            assert "browser" in result.detail
+            assert "istota-devbox-egress" in result.remedy and "istota-stack up" in result.remedy
+
+    def test_the_daemon_is_told(self):
+        import yaml
+
+        doc = yaml.safe_load((Path(__file__).resolve().parent.parent / "docker" / "docker-compose.yml").read_text())
+        assert doc["services"]["daemon"]["environment"]["ISTOTA_EGRESS_RULES"] == "${ISTOTA_EGRESS_RULES:-}"
+
+
 class TestVpn:
     """`runtime.vpn`: the settings, the keys `istota-stack` vouches for, and the
     exit read through the proxy against the one read directly."""
