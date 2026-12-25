@@ -22,7 +22,7 @@ FROM python:3.12-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6
 # Set system locale so Chrome and Intl APIs use en_US natively
 # (avoids needing CDP Emulation.setLocaleOverride which only affects main page)
 ENV LANG=en_US.UTF-8
-ENV TZ=America/New_York
+ENV TZ=Europe/Berlin
 
 # Install system deps: VNC, noVNC, fonts, utilities, and what Google Chrome's
 # .deb depends on (the chrome stage below installs Chrome itself).

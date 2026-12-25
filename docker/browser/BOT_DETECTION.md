@@ -46,7 +46,7 @@ Everything passes except the WebGL renderer, which names SwiftShader. That is a 
 - **`headless=False`** on Xvfb display — avoids all headless detection
 - **`no_viewport=True`** — disables Playwright's fixed viewport emulation (1280x720 default); viewport matches Chrome's window size naturally
 - **No CDP locale override** — `locale` param omitted to avoid `Emulation.setLocaleOverride` (causes worker language inconsistency). System locale set via container `LANG=en_US.UTF-8` + Chrome `--lang=en-US,en` flag
-- **No CDP timezone override** — `timezone_id` param omitted to avoid `Emulation.setTimezoneOverride`. Timezone set natively via `ENV TZ=America/New_York` in Dockerfile + passed through entrypoint
+- **No CDP timezone override** — `timezone_id` param omitted to avoid `Emulation.setTimezoneOverride`. Timezone set natively via `ENV TZ=Europe/Berlin` in Dockerfile + passed through entrypoint
 - **OS-level input via xdotool** — mouse movements and scrolling use `xdotool` (X11 events) instead of CDP `Input.dispatchMouseEvent`. X11 events are indistinguishable from real hardware input, defeating DataDome's screenX/pageX coordinate leak detection
 - **Native navigator properties** — no JS overrides for webdriver, plugins, mimeTypes, languages, platform, hardwareConcurrency, deviceMemory. All use Chrome's native values to avoid property descriptor detection
 - **No scripts injected into pages** — see [No stealth script](#no-stealth-script)
@@ -148,7 +148,7 @@ Mesa took about 10 to 50% more CPU on ordinary pages, with no clear difference i
 - **Browser window:** `--window-size=1440,900` (Chrome sizes itself without a WM; `no_viewport=True` ensures viewport matches window). The real X11 window comes out 1439x899 and the page viewport inside it 1439x812 — an 87px UI inset that `visual.py` derives per capture rather than assuming
 - **Visual mode:** `/screenshot` records the coordinate frame it captured in; `/interact` clicks a point on it through xdotool. See the Cloudflare interstitial section below
 - **Locale:** `LANG=en_US.UTF-8` (generated via `locales` package)
-- **Timezone:** `TZ=America/New_York` (OS-level, not CDP emulation)
+- **Timezone:** `TZ=Europe/Berlin` (OS-level, not CDP emulation)
 - **Resources:** 2 CPUs, 3GB memory, 2GB shm
 - **Monitoring:** Background resource monitor (30s interval), request logging, Chrome stderr logging, page crash/context close event handlers
 - **Health endpoint:** `/health` (basic) or `/health?v=1` (Chrome process detail, memory breakdown)
