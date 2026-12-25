@@ -133,7 +133,7 @@ These volumes are in no backup.
 | `proxied` | one private address (`LISTEN_ADDR:LISTEN_PORT`), allowing only `UPSTREAM_PROXY` | on the hop from the proxy: a self-signed certificate the proxy pins (`TLS_CERT_SOURCE=self-signed`), a certificate from files, or none |
 | `direct` | ports 80 and 443 on every address | a certificate from certbot on the VM (`TLS_CERT_SOURCE=acme`) or from files |
 
-The published ports are `NGINX_PUBLISH` and `NGINX_PUBLISH_TLS` in `.env`, which setup writes per mode. nginx refuses to start in a mode it cannot render, such as `proxied` with no upstream address.
+The published ports are `NGINX_PUBLISH` and `NGINX_PUBLISH_TLS` in `.env`, which setup writes per mode. nginx refuses to start in a mode it cannot render, such as `proxied` with no upstream address. In `proxied` mode the machine's firewall also admits only `UPSTREAM_PROXY`, and `istota-stack up` does not start nginx while `istota-devbox-egress.service`, which writes that rule, is not active.
 
 In `direct` mode, before the first certificate exists, nginx serves only the ACME challenge and the redirect on port 80, and `istota doctor`'s `web.tls` reports a failure.
 
@@ -204,7 +204,7 @@ Setup writes both socket directories under `/data/devbox/` when the developer sk
 
 A devbox reset is a request on the exec transport and needs no Docker access: the server empties `/home/dev` if it is a mount point, answers and exits, and `restart: unless-stopped` starts the box again.
 
-The devbox network has a fixed subnet (`[devbox] network_subnet`, `172.30.0.0/24` by default). `istota-devbox-egress.service` on the machine drops its traffic to link-local and cloud metadata, RFC 1918 and CGNAT addresses. A stack run without that unit leaves a devbox able to reach the local network.
+The devbox network has a fixed subnet (`[devbox] network_subnet`, `172.30.0.0/24` by default). `istota-devbox-egress.service` on the machine drops its traffic to link-local and cloud metadata, RFC 1918 and CGNAT addresses. A stack run without that unit leaves a devbox able to reach the local network, and `istota doctor`'s `runtime.egress_rules` fails.
 
 ## The daemon's container
 
@@ -285,7 +285,7 @@ The container's log has a line for each connection the proxy could not make: `eg
 - a service on the stack's own machine. The connection is dropped and times out, which also cuts the browser and a devbox off from a DNS resolver on one of the machine's non-loopback addresses
 - on a Mac, the Mac's loopback: a name that resolves to `HOST_GATEWAY_ADDR` (`192.168.5.2`), or that address itself, opens nothing and logs a warning
 
-The browser has the fixed address `172.29.0.2`. `ISTOTA_BROWSER_SUBNET` in `host.env` moves its network to another `x.y.z.0/24`.
+The browser has the fixed address `172.29.0.2`. `ISTOTA_BROWSER_SUBNET` in `host.env` moves its network to another `x.y.z.0/24`. The rules for that address come from `istota-devbox-egress.service`, and `istota-stack up` does not start the browser while that unit is not active.
 
 ### The VPN container
 

@@ -151,3 +151,15 @@ class TestTheProxiedListenerAnswersOnlyTheUpstream:
         assert lines, "nginx logged no request carrying the marker"
         peers = sorted({line.split()[0] for line in lines})
         assert peers == [lima.UPSTREAM], f"row 18: nginx saw the request from {peers}, not the upstream"
+
+
+class TestTheEgressUnit:
+    """Last in the module: it replaces the containers the tests above looked up."""
+
+    def test_without_it_nothing_listens_for_the_upstream(self, proxied_stack):
+        with lima.egress_unit_that_fails(proxied_stack) as said:
+            assert re.search(r"not started: .*\bnginx\b", said), said
+            assert lima.container(proxied_stack, "nginx") == ""
+            assert _connect_from(proxied_stack, "upstream") != "reached"
+        lima.wait_for(lambda: _connect_from(proxied_stack, "upstream") == "reached",
+                      timeout=120, what="nginx to listen again")
