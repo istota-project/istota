@@ -105,11 +105,11 @@ Do this when the project says that its key is compromised, or when the machine s
    sudo istota-stack update vX.Y.Z
    ```
 
-7. Make a new [backup](back-up-the-stack.md), since every earlier copy of `host.env` names the old key. Where the workspace is in Nextcloud or in a folder on the Mac, the update has already put a new copy in `Backups/config/`.
+7. Make a new [backup](back-up-the-stack.md), so that your copy of `host.env` names the new key. Where the workspace is in Nextcloud or in a folder on the Mac, the update has already put a new copy in `Backups/config/`.
 
-Do this on every machine. The old key is now retired on that machine, and neither `provision.sh` nor a restored `host.env` brings it back there.
+Do this on every machine. The old key is now retired on that machine, and `provision.sh` does not bring it back there.
 
-**A rebuilt machine does not know about the change.** The history of keys is in no backup, so a new VM restored from an older `host.env` trusts the old key again. After every restore, run `sudo istota-stack release-key`, and repeat `trust-signer` before you update if it prints the old key.
+**A rebuilt machine does not know about the change.** The history of keys is in no backup, and [a restore does not set the key](../../reference/backups.md#the-settings-a-restore-takes): a new VM trusts the one it was installed with. After every restore, run `sudo istota-stack release-key`, and repeat `trust-signer` before you update if it prints the old key.
 
 If `trust-signer` says that the key is a retired one, the machine moved away from it before. Check that you have the right key. `trust-signer --force` puts a retired key back, and is right only when you replaced a good key by mistake. Never use it for a compromised key.
 

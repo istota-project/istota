@@ -20,7 +20,10 @@ rather than wait for it.
 The protocol: stdin is the passphrase on one line, then the input until EOF;
 stdout is the output. The exit status is the answer: 0 done, `EXIT_REFUSED`
 when age will not open the input (another passphrase, a truncated or damaged
-file), anything else a failure. pyrage takes bytes, so the child holds the
+file), `EXIT_TOO_COSTLY` when it finds the key derivation too expensive for
+this machine, anything else a failure. age judges that by timing the machine
+on each open, and answers it with the error type of a wrong passphrase, so a
+busy host can refuse a good file: the child asks again a few times. pyrage takes bytes, so the child holds the
 input and the output with the scrypt buffer; the parent streams both and holds
 neither. No memory cap: the work factor alone is 1 GiB and the input has no
 fixed size, so a cap would be a guess that fails a real backup.
@@ -37,6 +40,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from typing import BinaryIO, Callable
 
 #: The child's own alarm. A snapshot read off an rclone mount can take minutes.
@@ -47,6 +51,9 @@ _MODES = (SEAL, OPEN)
 EXIT_REQUEST = 2
 EXIT_REFUSED = 3
 EXIT_FAILED = 4
+EXIT_TOO_COSTLY = 5
+_COSTLY_TRIES = 5
+_COSTLY_WAIT_SECONDS = 3.0
 _PASSPHRASE_MAX = 1024
 _CHUNK = 1024 * 1024
 
@@ -57,6 +64,10 @@ class AgeWorkerError(Exception):
 
 class AgeRefused(AgeWorkerError):
     """age would not open the input: another passphrase, or a damaged file."""
+
+
+class AgeTooCostly(AgeWorkerError):
+    """age timed this machine as too slow to open the file, whatever the key."""
 
 
 def default_command(mode: str, timeout: int = TIMEOUT_SECONDS) -> list[str]:
@@ -157,6 +168,8 @@ def run(
         raise source_errors[0]
     if returncode == EXIT_REFUSED:
         raise AgeRefused("age refused the input")
+    if returncode == EXIT_TOO_COSTLY:
+        raise AgeTooCostly("this machine is too busy or too slow to open it; try again when it is idle")
     if returncode != 0:
         if returncode < 0:
             raise AgeWorkerError(f"the age worker was killed by signal {-returncode}")
@@ -189,12 +202,18 @@ def _answer(mode: str, passphrase: str, data: bytes) -> tuple[int, bytes]:
             return 0, pyrage.passphrase.encrypt(data, passphrase)
         except Exception:  # noqa: BLE001 - the status is the whole answer
             return EXIT_FAILED, b""
-    try:
-        return 0, pyrage.passphrase.decrypt(data, passphrase)
-    except pyrage.DecryptError:
-        return EXIT_REFUSED, b""
-    except Exception:  # noqa: BLE001 - the status is the whole answer
-        return EXIT_FAILED, b""
+    for attempt in range(_COSTLY_TRIES):
+        if attempt:
+            time.sleep(_COSTLY_WAIT_SECONDS)
+        try:
+            return 0, pyrage.passphrase.decrypt(data, passphrase)
+        except pyrage.DecryptError as exc:
+            # The type is shared with a wrong passphrase; only the text differs.
+            if "Excessive work" not in str(exc):
+                return EXIT_REFUSED, b""
+        except Exception:  # noqa: BLE001 - the status is the whole answer
+            return EXIT_FAILED, b""
+    return EXIT_TOO_COSTLY, b""
 
 
 def main(argv: list[str] | None = None) -> int:

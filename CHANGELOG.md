@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`istota-stack restore` takes only the settings that describe the install.** It reads them from the backup's `.env` and `host.env` and lists the others with how to set them. It refuses a backup dated in the future, or an unencrypted one beside encrypted ones, unless you give `--force`. **Upgrade note:** behind a reverse proxy, set `LISTEN_ADDR` and `UPSTREAM_PROXY` before you restore; on a Mac, allow host ports again with `allow-host-port`.
+- **A devbox mounts its repositories from a volume over the state directory.** Existing devboxes keep their repositories; each container is recreated once at the update.
+
 - **The browser and a proxied nginx start only with the firewall's rules in place.** `istota-stack up` starts them only while the machine's firewall unit is active, and `istota doctor` reports the unit as `runtime.egress_rules`. `systemctl status istota-devbox-egress` says why when it is not. The rest of the stack starts either way.
 - **More settings in the web config editor ask for a typed confirmation.** These are the ones that lower a protection. Settings that name a program are shown but not changed there; edit those in `config.toml`. The first-run setup server stops after an hour with nobody on it, unlocked or not.
 - **Only admins edit the notebook of All users.** Every member still reads it on the Groups page. Notebooks of other groups are unchanged.
@@ -68,6 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The docs say why Istota takes no pull requests.** A new page, About contributions, gives the reasons and what you can do instead: fork it, publish a plugin, or report a security hole or a bug by mail. The "Edit this page" link is gone from the docs site, since it led to a pull request.
 
 ### Fixed
+
+- **A restore on a busy or slow machine says so.** An encrypted backup that takes too much work to open right now is tried again a few times, and the message then names the machine and not the master key.
 
 - **Text is read from a HEIC photo of a lab report.** The health module's text extraction got nothing from an iPhone photo before it was converted.
 
