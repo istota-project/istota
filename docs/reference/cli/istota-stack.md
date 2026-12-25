@@ -52,7 +52,7 @@ Run it as root on the machine. On a Mac, [the Mac's own `istota-stack`](istota-s
 | 0 | Done, or nothing to do |
 | 1 | Refused or failed. The reason is on stderr |
 | 2 | `apply`, `put-files` and `plugins sync`: something changed. `check-image`: build again. `localize-workspace`: copied, with some files skipped. `import-standalone`: done in part, and safe to run again. `restore`: done in part, and a second run is refused once the main database is back. See [the recovery steps](../../how-to/operate/recover-a-lost-installation.md) |
-| 3 | `rollback`: the previous release cannot run the database. Nothing changed. `setup --web`: an hour without a request. `localize-workspace`: a disk error partway |
+| 3 | `rollback`: the previous release cannot run the database. Nothing changed. `setup --web`: the code was not entered within an hour, or an hour without a request. `localize-workspace`: a disk error partway |
 | 4 | `setup --web`: too many wrong setup codes |
 | 64 | A usage error |
 | 65 | A release, a tag or a signature was refused |

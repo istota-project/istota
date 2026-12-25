@@ -3637,7 +3637,7 @@ setup_did_not_finish() {
     local rc="$1" path
     if [ -n "$setup_rerun" ]; then
         case "$rc" in
-            3) log "setup timed out after an hour without a request." ;;
+            3) log "setup timed out after an hour with nobody on it." ;;
             4) log "setup stopped after too many wrong setup codes." ;;
             *) log "setup did not finish." ;;
         esac
@@ -3646,7 +3646,7 @@ setup_did_not_finish() {
         exit "$rc"
     fi
     if [ "$rc" -eq 3 ]; then
-        log "setup timed out after an hour without a request; nothing was installed on the host. Run \`istota-stack setup --web\` again."
+        log "setup timed out after an hour with nobody on it; nothing was installed on the host. Run \`istota-stack setup --web\` again."
     elif [ "$rc" -eq 4 ]; then
         log "setup stopped after too many wrong setup codes; nothing was installed on the host. Run \`istota-stack setup --web\` again for a new code."
     else

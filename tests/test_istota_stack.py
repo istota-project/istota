@@ -7546,6 +7546,7 @@ class TestSetupWebUnfinished:
         result = web.run("setup", "--web", STUB_SETUP_RC="3")
         assert result.returncode == 3
         assert "timed out" in result.stdout
+        assert "Run `istota-stack setup --web` again" in result.stdout
         assert not (web.stack / ".setup").exists()
 
     def test_a_lockout_says_to_run_again_and_keeps_its_code(self, web):
