@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **KeePass imports, All users and push devices have limits.** A KeePass file is opened in a process of its own, with 15 seconds and 1 GiB of memory, and a user can preview or import 12 times in ten minutes. If a file is refused for its key derivation settings, lower them in your password manager. Only an admin's tasks can change the files, notebook and stored values of All users, and everybody's can read them. An account can register 20 devices for push notifications.
+
 - **nginx, Pillow and Brotli are updated.** `istota-stack update` brings the new images. A picture is read as JPEG, PNG, GIF, WebP, BMP, TIFF or HEIC; a file in another format under one of those names is an ordinary attachment.
 
 - **One-use links in Talk are for you alone.** When Istota reads or searches a Talk conversation, a message with a one-use link (a secret link, held mail, a job approval) shows to it as a fixed text, and `!search` shows the same text. You open and use the link in Talk as usual.

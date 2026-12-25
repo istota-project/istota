@@ -15,9 +15,16 @@ the device's own file is about to hold the new one.
 One route belongs to one row. The relay keeps a route and its capabilities
 when the app replaces its APNs token, and the app then registers again under
 the new token, so a registration deletes any other row naming its route, with
-no revocation. A route a remaining row still names is never queued.
+no revocation. Where that row is another account's, the registration has to hold
+the same capability, which only the phone enrolled on that route does; without
+it the registration is refused. A route a remaining row still names is never
+queued.
+
+An account holds at most `MAX_DEVICES_PER_USER` rows. Registering a listed
+device again is never refused for that.
 """
 
+import hmac
 import logging
 import os
 import re
@@ -37,6 +44,8 @@ from istota.push.envelope import b64url_decode
 from istota.lib.atomic_write import write_bytes_atomic
 
 logger = logging.getLogger(__name__)
+
+MAX_DEVICES_PER_USER = 20
 
 _ROUTE_ID = re.compile(r"[A-Za-z0-9_-]{22}")
 _CREDENTIAL_REF = re.compile(r"(?:[0-9]+|revoke-[A-Za-z0-9_-]{22})\.cap")
@@ -131,6 +140,31 @@ def _savepoint(conn: sqlite3.Connection, name: str):
     conn.execute(f"RELEASE {name}")
 
 
+class RegistrationRefused(Exception):
+    """A registration that would break a rule, with nothing stored. `reason` is
+    `too_many_devices` or `route_in_use`."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+        super().__init__(reason)
+
+
+def _check_route_holder(conn: sqlite3.Connection, directory: Path | None, user_id: str, relay: dict) -> None:
+    """Refuse a route another account's row can still use, unless this phone holds its capability.
+
+    A row whose capability file is gone can send nothing, so it holds nothing back.
+    """
+    if directory is None:
+        return
+    for (ref,) in conn.execute(
+        "SELECT relay_credential_ref FROM push_devices WHERE relay_route_id = ? AND user_id != ?",
+        (relay["route_id"], user_id),
+    ).fetchall():
+        held = read_relay_capability(directory, ref)
+        if held is not None and not hmac.compare_digest(held.encode(), relay["send_capability"].encode()):
+            raise RegistrationRefused("route_in_use")
+
+
 def _route_in_use(conn: sqlite3.Connection, route_id: str) -> bool:
     return conn.execute("SELECT 1 FROM push_devices WHERE relay_route_id = ? LIMIT 1", (route_id,)).fetchone() is not None
 
@@ -220,6 +254,9 @@ def register_device(
     the relay has since replaced. A registration that drops or replaces a route
     queues the old one for revocation at the relay stored on the row, and
     removes the device's old file once the row no longer names it.
+
+    Returns None when the store or the file failed, and raises
+    `RegistrationRefused` for a full account or another account's route.
     """
     revoke_file = None
     superseded = []
@@ -234,6 +271,8 @@ def register_device(
             " WHERE token = ? AND environment = ?",
             (token, environment),
         ).fetchone()
+        if relay is not None:
+            _check_route_holder(conn, credentials_dir, user_id, relay)
         now = iso_utc_now()
         if previous and now <= previous["created_at"]:
             stamp = datetime.fromisoformat(previous["created_at"].replace("Z", "+00:00")) + timedelta(milliseconds=1)
@@ -280,6 +319,11 @@ def register_device(
                 "DELETE FROM push_devices WHERE relay_route_id = ? AND id != ? RETURNING id, relay_credential_ref",
                 (relay["route_id"], row[0]),
             ).fetchall()
+        if previous is None or previous["user_id"] != user_id:
+            held = conn.execute("SELECT COUNT(*) FROM push_devices WHERE user_id = ?", (user_id,)).fetchone()[0]
+            if held > MAX_DEVICES_PER_USER:
+                raise RegistrationRefused("too_many_devices")
+        if relay is not None:
             # Last before the release, so a write that fails rolls back the row
             # and nothing after it can leave a row naming a file never written.
             ref = f"{int(row[0])}.cap"
@@ -307,6 +351,8 @@ def register_device(
             pass
         if revoke_file is not None:
             revoke_file.unlink(missing_ok=True)
+        if isinstance(exc, RegistrationRefused):
+            raise
         logger.warning("Push registration failed: %s", type(exc).__name__)
         return None
 

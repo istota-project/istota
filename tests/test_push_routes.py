@@ -12,6 +12,16 @@ from tests.test_web_notifications import (  # noqa: F401
 )
 
 
+@pytest.fixture(autouse=True)
+def registration_window(monkeypatch):
+    """A fresh per-user budget for each test."""
+    import istota.webui.app as mod
+    from istota.lib.rate_limit import SlidingWindow
+
+    monkeypatch.setattr(mod, "_push_registration_window", SlidingWindow(
+        mod._PUSH_REGISTRATION_WINDOW_SECONDS, mod._PUSH_REGISTRATIONS_PER_USER))
+
+
 async def test_count_includes_chat_unread(client):  # noqa: F811
     cookies = await _login(client, "alice")
     with db.get_db(_db_path()) as conn:
@@ -475,3 +485,33 @@ async def test_an_unusable_hybrid_key_is_refused(client, private_push):  # noqa:
     response = await client.post(URL, cookies=cookies, headers=ORIGIN, json=body)
     assert response.status_code == 400
     assert _device_count() == 0
+
+
+# --- Limits ---------------------------------------------------------------------------
+
+
+async def test_a_full_account_is_told_to_remove_a_device(client, monkeypatch):  # noqa: F811
+    from istota.push import devices
+
+    monkeypatch.setattr(devices, "MAX_DEVICES_PER_USER", 1)
+    cookies = await _login(client, "alice")
+    body = {"token": "a1" * 32, "environment": "production"}
+    assert (await client.post(URL, cookies=cookies, headers=ORIGIN, json=body)).status_code == 200
+    refused = await client.post(URL, cookies=cookies, headers=ORIGIN, json={**body, "token": "a2" * 32})
+    assert refused.status_code == 409
+    assert "Remove one" in refused.json()["detail"]
+    assert _device_count() == 1
+
+
+async def test_registrations_are_rate_limited_per_user(client, monkeypatch):  # noqa: F811
+    import istota.webui.app as mod
+    from istota.lib.rate_limit import SlidingWindow
+
+    monkeypatch.setattr(mod, "_push_registration_window", SlidingWindow(600, 2))
+    cookies = await _login(client, "alice")
+    body = {"token": "a1" * 32, "environment": "production"}
+    for status in (200, 200, 429):
+        assert (await client.post(URL, cookies=cookies, headers=ORIGIN, json=body)).status_code == status
+    other = await _login(client, "bob")
+    response = await client.post(URL, cookies=other, headers=ORIGIN, json={**body, "token": "b1" * 32})
+    assert response.status_code == 200

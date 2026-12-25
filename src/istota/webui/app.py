@@ -16670,9 +16670,23 @@ def _private_enrollment_refusal(private: dict) -> HTTPException | None:
     return None
 
 
+# The app registers when it opens and something changed, so this is far above one phone's use.
+_PUSH_REGISTRATION_WINDOW_SECONDS = 600
+_PUSH_REGISTRATIONS_PER_USER = 60
+_push_registration_window = SlidingWindow(_PUSH_REGISTRATION_WINDOW_SECONDS, _PUSH_REGISTRATIONS_PER_USER)
+_PUSH_REGISTRATION_REFUSALS = {
+    "too_many_devices": "This account has too many registered devices. Remove one in Settings, Notifications.",
+    "route_in_use": "This push route belongs to another registration.",
+}
+
+
 @api_router.post("/push/devices")
 async def push_devices_register(request: Request, user: dict = Depends(_require_api_auth)):
+    from istota.push.devices import RegistrationRefused
+
     _verify_origin(request)
+    if not _push_registration_window.admit(user["username"], time.monotonic()):
+        raise HTTPException(429, "too many device registrations")
     try:
         raw = await read_bounded_body(request, 4096)
     except BodyError as exc:
@@ -16728,9 +16742,12 @@ async def push_devices_register(request: Request, user: dict = Depends(_require_
     session_id = request.session.get("session_id")
     if auth["method"] != "none" and (not isinstance(session_id, str) or not session_id):
         raise HTTPException(409, "Sign out and sign in again before registering this device.")
-    registration = await asyncio.to_thread(
-        _push_device_register, user["username"], body, auth, session_id, private,
-    )
+    try:
+        registration = await asyncio.to_thread(
+            _push_device_register, user["username"], body, auth, session_id, private,
+        )
+    except RegistrationRefused as exc:
+        raise HTTPException(409, _PUSH_REGISTRATION_REFUSALS[exc.reason]) from None
     if registration is None:
         raise HTTPException(503, "could not register device")
     return {"id": registration["id"]}
@@ -18651,9 +18668,16 @@ async def _write_local_credential(request: Request, user_id: str, name: str | No
     return {"ok": True, **result}
 
 
+# Both routes and every refusal count, a wrong passphrase included.
+_CREDENTIAL_IMPORT_WINDOW_SECONDS = 600
+_CREDENTIAL_IMPORT_MAX_PER_USER = 12
+_credential_import_window = SlidingWindow(
+    _CREDENTIAL_IMPORT_WINDOW_SECONDS, _CREDENTIAL_IMPORT_MAX_PER_USER)
+
+
 async def _import_credentials(request: Request, user_id: str, *, preview_only: bool):
     from dataclasses import asdict
-    from istota.credentials import kdbx_import, store, names as vault
+    from istota.credentials import kdbx_import, kdbx_worker, store, names as vault
     from .avatars import AvatarError
 
     if _config is None:
@@ -18663,6 +18687,10 @@ async def _import_credentials(request: Request, user_id: str, *, preview_only: b
         raise HTTPException(status_code=403, detail=refusal)
     data, keyfile, fields = None, None, {}
     headers = {"Cache-Control": "no-store"}
+    if not _credential_import_window.admit(user_id, time.monotonic()):
+        minutes = _CREDENTIAL_IMPORT_WINDOW_SECONDS // 60
+        return JSONResponse({"detail": f"Too many imports; try again within {minutes} minutes."},
+                            status_code=429, headers=headers)
     try:
         required = {"passphrase"} if preview_only else {"passphrase", "selected", "digest"}
         data, keyfile, fields = await _secret_multipart(
@@ -18689,7 +18717,21 @@ async def _import_credentials(request: Request, user_id: str, *, preview_only: b
     except credential_read.InstallationBackupRefused:
         return JSONResponse({"detail": credential_read.INSTALLATION_BACKUP_REFUSAL},
                             status_code=400, headers=headers)
-    except credential_read.VaultCorrupt:
+    except (credential_read.VaultTooCostly, kdbx_worker.WorkerTimeout):
+        return JSONResponse({"detail": "Opening this file takes too much memory or time. Lower its key "
+                                       "derivation settings in your password manager, then try again."},
+                            status_code=400, headers=headers)
+    except kdbx_worker.WorkerTooLarge:
+        return JSONResponse({"detail": "The file holds more than an import reads."},
+                            status_code=400, headers=headers)
+    except kdbx_worker.WorkerBusy:
+        return JSONResponse({"detail": "Another file is being opened. Try again in a moment."},
+                            status_code=503, headers=headers)
+    except kdbx_worker.WorkerUnavailable:
+        logger.error("credential import: the file worker is unavailable")
+        return JSONResponse({"detail": "This server cannot open files right now. Ask the operator to check it."},
+                            status_code=503, headers=headers)
+    except (credential_read.VaultCorrupt, kdbx_worker.WorkerFailed):
         return JSONResponse({"detail": "Not a KeePass file Istota can read."}, status_code=400, headers=headers)
     except credential_read.VaultLibraryMissing:
         return JSONResponse({"detail": "Install the vault extra to import KeePass files."},

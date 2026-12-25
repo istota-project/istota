@@ -43,6 +43,31 @@ def test_registration_moves_owner_resets_delivery_and_seeds_watermark(conn):
     assert devices.delete_device(conn, first, "bob")
 
 
+def test_an_account_holds_a_bounded_number_of_devices(conn, monkeypatch):
+    monkeypatch.setattr(devices, "MAX_DEVICES_PER_USER", 2)
+    first = devices.register_device(conn, "alice", "a1" * 32, "production")
+    devices.register_device(conn, "alice", "a2" * 32, "production")
+    with pytest.raises(devices.RegistrationRefused) as refused:
+        devices.register_device(conn, "alice", "a3" * 32, "production")
+    assert refused.value.reason == "too_many_devices"
+    assert [d["token"] for d in devices.devices_for_user(conn, "alice")] == ["a1" * 32, "a2" * 32]
+    # A listed device registers again, another account has its own room, and a
+    # token cannot be moved into a full account.
+    assert devices.register_device(conn, "alice", "a1" * 32, "production") == first
+    moved = devices.register_device(conn, "bob", "b1" * 32, "production")
+    with pytest.raises(devices.RegistrationRefused):
+        devices.register_device(conn, "alice", "b1" * 32, "production")
+    assert [d["id"] for d in devices.devices_for_user(conn, "bob")] == [moved]
+    assert devices.delete_device(conn, first, "alice")
+    assert devices.register_device(conn, "alice", "a3" * 32, "production")
+
+
+def test_an_account_over_the_limit_can_still_refresh_what_it_has(conn, monkeypatch):
+    ids = [devices.register_device(conn, "alice", f"a{n}" * 32, "production") for n in range(3)]
+    monkeypatch.setattr(devices, "MAX_DEVICES_PER_USER", 1)
+    assert devices.register_device(conn, "alice", "a0" * 32, "production") == ids[0]
+
+
 def test_existing_watermark_is_preserved_and_failed_seed_rolls_back(conn):
     first = devices.register_device(conn, "alice", TOKEN, "sandbox")
     conn.execute("UPDATE push_state SET last_pushed_message_id=123 WHERE user_id='alice'")
