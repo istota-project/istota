@@ -1535,7 +1535,9 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # Hosts a part of Istota may reach on a private, loopback or reserved address;
 # every other address must be public. Each host lists the consumers it is for,
 # and reaches no others: browser, wordpress, mail_accounts, sharing, servarr,
-# feeds. A grant means something different to each. sharing and servarr may also
+# feeds, ntfy, bookmarks. A grant means something different to each. ntfy and
+# bookmarks are for the ntfy and Karakeep servers users enter in Settings >
+# Connections, such as one in your own network. sharing and servarr may also
 # use plain http to it, and Chrome stays off loopback whatever is listed. Entries
 # are exact names or IP addresses, quoted when they hold a dot. For a host already
 # here, add the consumer to its list: a second line for it is a TOML error. The
@@ -1548,6 +1550,8 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # "192.168.1.20" = ["egress"]
 # "rss.example.internal" = ["browser", "feeds"]
 # "192.168.1.10" = ["servarr"]
+# "ntfy.example.internal" = ["ntfy"]
+# "karakeep.example.internal" = ["bookmarks"]
 
 # ============================================================================
 # WordPress skill (docs/reference/wordpress.md)
@@ -1652,7 +1656,8 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # settings UI (`/istota/settings`) or
 # `istota secret ensure --user <user> --service ntfy --key topic --value-stdin`.
 # There is no operator-shared block — each user supplies their own server,
-# topic, and (optional) auth.
+# topic, and (optional) auth. A server on a private address needs an ntfy grant
+# in [private_hosts].
 
 # ============================================================================
 # Money (accounting)
@@ -1741,7 +1746,8 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # attribution = ""                                 # custom only
 
 # [web.workspace]
-# max_upload_mb = 100           # Maximum size of a Workspace upload.
+# max_upload_mb = 100           # Maximum size of a Workspace upload. Above 100 on the
+#                               # stack, raise NGINX_CLIENT_MAX_BODY_SIZE in .env too.
 
 # In-app web chat surface (always-on companion to Talk; reachable from the
 # "Chat" tab). All knobs have sensible defaults — this block is only for tuning.

@@ -82,7 +82,7 @@ These set the [browser watchdog](stack.md#the-health-verdict-and-the-watchdog). 
 | `ISTOTA_TAG_UNSIGNED`, `ISTOTA_PREVIOUS_TAG_UNSIGNED` | `update`, `rollback` | Whether each was deployed without a signature |
 | `ISTOTA_TAG_OBJECT`, `ISTOTA_PREVIOUS_TAG_OBJECT` | `update`, `rollback` | The tag object that each signed tag was verified as, and empty for an unsigned one. `rollback` returns to a tag that still names its recorded object, without checking the signature again |
 | `ISTOTA_IMAGE` | `local-layers`, `update`, `rollback` | When set, the image that `daemon` and `web` run in place of `istota:<ISTOTA_TAG>`: the tag's Claude Code layer, `istota:<ISTOTA_TAG>-cc` |
-| `NGINX_CLIENT_MAX_BODY_SIZE` | you | The [largest request](stack.md#upload-limits) that nginx takes, `512M` by default |
+| `NGINX_CLIENT_MAX_BODY_SIZE` | you | The [largest request](stack.md#upload-limits) that nginx takes, `101M` by default |
 | `WEB_PORT` | you | The port of the web service inside the stack, `8766` by default |
 | `VNC_PASSWORD` | you | The password of the browser's own console. It wins over the generated one. The browser and web services read it, and no task does |
 | `ISTOTA_BROWSER_VNC_URL` | you | The address of the noVNC page, for the viewer links the browser makes |
@@ -92,7 +92,7 @@ These set the [browser watchdog](stack.md#the-health-verdict-and-the-watchdog). 
 | `ISTOTA_TALK_SIGNALING_SECRET`, `ISTOTA_TALK_SIGNALING_BACKEND_URLS` | you | The [Talk signaling server](../how-to/connect/run-the-talk-signaling-server.md): the secret it shares with Nextcloud, and the Nextcloud addresses it accepts |
 | `ISTOTA_TALK_SIGNALING_HASH_KEY`, `ISTOTA_TALK_SIGNALING_BLOCK_KEY`, `ISTOTA_TALK_SIGNALING_INTERNAL_SECRET` | you | The signaling server's other keys. Without them it makes its own at each start |
 | `ISTOTA_TALK_SIGNALING_BIND`, `ISTOTA_TALK_SIGNALING_PORT` | you | Where it is published, `127.0.0.1` and `8081` by default |
-| `ISTOTA_TALK_SIGNALING_IMAGE_TAG` | you | The version of its image |
+| `ISTOTA_TALK_SIGNALING_IMAGE_TAG` | you | The version of its image, in place of the one the stack pins |
 | `ISTOTA_BAILEYS_LOG_LEVEL` | you | How much the paired WhatsApp sidecar logs, `info` by default |
 
 [The browser container](stack.md#the-browser-container) has the limits of the browser, which go in this file too.

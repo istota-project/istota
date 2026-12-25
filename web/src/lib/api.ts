@@ -8309,8 +8309,9 @@ export interface WorkspaceRecent {
   status: 'ready' | 'indexing' | 'off';
   files: WorkspaceRecentFile[];
 }
+/** Bounded, and below the page's refresh interval: no refresh starts while one is out. */
 export function getWorkspaceRecent(): Promise<WorkspaceRecent> {
-  return apiFetch('/workspace/recent');
+  return apiFetch('/workspace/recent', undefined, 20_000);
 }
 
 /** One of the user's own config files: USER.md, CRON.md, TASKS.md,

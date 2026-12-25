@@ -61,7 +61,7 @@ from istota.health.units import (
 )
 from istota.notifications.resolvers import health_panel as notification_health_panel
 from istota.lib.timestamps import iso_now as _now
-from istota.webui.fd_response import fd_file_response
+from istota.webui.fd_response import SANDBOX_CSP, fd_file_response
 from istota.webui.request_guards import BodyError, BoundedUpload, read_bounded_upload
 from istota.webui.router_stubs import (  # noqa: F401
     make_get_user_context,
@@ -1045,7 +1045,7 @@ async def api_panel_source(
             request_headers=request.headers,
         )
     if inline_type != "application/pdf":
-        headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+        headers["Content-Security-Policy"] = SANDBOX_CSP
     return fd_file_response(
         fd,
         filename=Path(panel.source_file).name,
@@ -3186,8 +3186,10 @@ async def api_document_file(
     ``/panels/{id}/source``: a document may be an email attachment the agent
     filed, i.e. content from outside the trust boundary, and serving
     attacker-supplied HTML/SVG inline on the app's own origin would run it
-    against the session cookie. ``<iframe>`` / ``<img>`` render PDFs and
-    images regardless of the disposition header (D6).
+    against the session cookie. The page's own viewer fetches a PDF and
+    ``<img>`` renders an image regardless of the headers (D6), and a web view
+    that shows the attachment as a page meets the sandbox CSP that
+    ``fd_file_response`` puts on it.
     """
     def _query():
         with health_db.connect(ctx.db_path) as conn:

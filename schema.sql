@@ -3206,6 +3206,14 @@ CREATE TABLE IF NOT EXISTS web_mobile_pairings (
 CREATE INDEX IF NOT EXISTS idx_web_mobile_pairings_user ON web_mobile_pairings(user_id, expires_at);
 CREATE INDEX IF NOT EXISTS idx_web_mobile_pairings_expiry ON web_mobile_pairings(expires_at);
 
+-- Message-IDs of the sign-in codes, invitations and reset links Istota mailed
+-- (istota.mail.marks), so no task reads one out of a mailbox. The id alone: no
+-- address, no user and nothing of the mail. Pruned when the next one is sent.
+CREATE TABLE IF NOT EXISTS auth_mail_ids (
+    message_id TEXT PRIMARY KEY,
+    sent_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- One-purpose links that let a user enter a secret, answer one held outbound
 -- draft, or decide a scheduled job's declared requests, without a web session (istota.webui.secret_links). Only
 -- token digests are stored, and params never holds a secret. Not joined to web_auth_identities, so a user with no

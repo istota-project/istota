@@ -132,15 +132,16 @@ def test_an_unexpected_field_is_refused_by_name(setup):
     assert _stored(ctx) == []
 
 
-def test_an_undeclared_length_is_not_reported_as_too_large(setup):
-    _, client, _ = setup
+def test_a_chunked_document_is_stored_without_a_declared_length(setup):
+    _, client, ctx = setup
 
     def chunked():
-        yield b"--b\r\n"
+        yield b'--b\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\n'
+        yield b"Content-Type: application/pdf\r\n\r\n" + SMALL + b"\r\n--b--\r\n"
 
     resp = client.post(
         PREFIX + "/documents", content=chunked(),
         headers={"content-type": "multipart/form-data; boundary=b"},
     )
-    assert resp.status_code == 413
-    assert "declare its length" in resp.json()["error"]
+    assert resp.status_code == 200, resp.text
+    assert len(_stored(ctx)) == 1

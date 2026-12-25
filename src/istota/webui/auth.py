@@ -31,7 +31,7 @@ LOCAL_LOGIN_TTL_SECONDS = 60
 # per-address daily cap is what bounds a guesser: 20 a day, about 2e-5.
 SIGN_IN_CODE_ATTEMPTS = 5
 SIGN_IN_CODE_DAILY_FAILURES = 20
-# How long a session cookie stays good with no request made; each answer renews it.
+# How long a session cookie stays good with no request made; `RenewSession` renews one in use.
 SESSION_IDLE_SECONDS = 7 * 86400
 
 
@@ -460,7 +460,7 @@ def session_ended(conn: sqlite3.Connection, session_id: str) -> bool:
 def prune_ended_sessions(db_path: Path, max_age_seconds: int) -> int:
     """Forget a sign-out once no cookie of that session can still be good.
 
-    An answer renews the cookie until the session's maximum age, and the last
+    `RenewSession` renews the cookie until the session's maximum age, and the last
     one stays good for the idle time after that.
     """
     if max_age_seconds <= 0:

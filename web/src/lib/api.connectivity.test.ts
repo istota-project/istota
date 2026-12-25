@@ -130,6 +130,24 @@ describe('apiFetch', () => {
     expect(get(connectivity.online)).toBe(false);
   });
 
+  it('lets go of a stalled recent-files read before the next refresh is due', async () => {
+    fetchMock.mockImplementation(
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted')));
+        }),
+    );
+
+    vi.useFakeTimers();
+    try {
+      const settled = expect(api.getWorkspaceRecent()).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(29_000);
+      await settled;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reports a gap when the headers arrive and the body then stalls', async () => {
     // The half-delivered answer, and the one that used to pass for a reachable
     // server: a proxy flushes the headers and holds the socket. The store must

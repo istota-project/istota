@@ -211,21 +211,31 @@ def test_talk_retry_preserves_confirmed_parts_and_reuses_reference(env, clock, m
 
 def test_ntfy_unicode_parts_use_existing_sender_and_hold_ambiguous_response(env, clock, monkeypatch):
     import httpx
+    from istota.sandbox.service_http import ServiceError
     run = published(env, channel="ntfy", body="\U0001f30d" * 1400)
     monkeypatch.setattr("istota.transport.ntfy.ntfy_settings", lambda config, user: {
         "server_url": "https://ntfy.example.com", "topic": user, "token": "", "username": "", "password": ""})
     sent = []
-    def post(url, *, content, **kwargs):
+    def post(method, url, *, content, **kwargs):
         sent.append((url, content))
         if url.endswith("/bob"):
-            raise httpx.ReadTimeout("private error")
+            raise ServiceError("timeout", "no answer")
         return httpx.Response(200, request=httpx.Request("POST", url))
-    monkeypatch.setattr("istota.transport.ntfy.httpx.post", post)
+    monkeypatch.setattr("istota.transport.ntfy.service_http.send", post)
     deliver(env)
     assert legs(env, run)["alice"]["state"] == "sent"
     assert legs(env, run)["bob"]["state"] == "uncertain"
     assert all(len(body.encode()) <= 4096 for _, body in sent)
     assert len(sent) == 3
+
+
+def test_an_ntfy_server_without_a_grant_fails_and_the_log_names_the_grant(env, clock, monkeypatch, caplog):
+    run = published(env, channel="ntfy")
+    monkeypatch.setattr("istota.transport.ntfy.ntfy_settings", lambda config, user: {
+        "server_url": "http://127.0.0.1:9", "topic": user, "token": "", "username": "", "password": ""})
+    deliver(env)
+    assert legs(env, run)["alice"]["state"] == "failed"
+    assert '"127.0.0.1" = ["ntfy"]' in caplog.text
 
 
 def test_disable_then_enable_does_not_revive_queued_edition(env, clock, mail):

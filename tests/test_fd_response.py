@@ -16,7 +16,7 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-from istota.webui.fd_response import fd_file_response, stat_headers
+from istota.webui.fd_response import SANDBOX_CSP, fd_file_response, stat_headers
 
 BODY = bytes(range(256)) * 4  # 1024 bytes, every offset distinguishable
 
@@ -123,3 +123,16 @@ def test_an_offset_longer_than_int_parses_is_ignored(served, header):
     resp = client.get("/ranged", headers={"range": header})
     assert resp.status_code == 200
     assert resp.content == BODY
+
+
+def test_every_attachment_is_sandboxed_and_an_inline_file_only_if_the_route_says(served):
+    _client, path = served
+
+    def response(**options):
+        return fd_file_response(
+            os.open(path, os.O_RDONLY), filename="x.html", media_type="text/html", **options)
+
+    attached = response(headers={"X-Content-Type-Options": "nosniff"})
+    assert attached.headers["content-security-policy"] == SANDBOX_CSP
+    assert attached.headers.getlist("x-content-type-options") == ["nosniff"]
+    assert "content-security-policy" not in response(disposition_type="inline").headers

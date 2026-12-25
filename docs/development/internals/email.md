@@ -105,6 +105,8 @@ An answer to the host's own question goes out unheld only for the task that mail
 
 The bot's plain-address mail: `email list --scope mine` finds mail to the plus address, mail from the user's own addresses, and replies to threads the user started. For the last, `list` looks back over about the last 25 sent mails, while `search` filters the whole window.
 
+**Delivery reports.** A report carries the text of the mail it is about, so `mail.ownership.resolve_email_owner` places it by that mail and never calls it shared. A `multipart/report` is placed before the sender is looked at, since a server may write one under a user's own address. The null return path and a `MAILER-DAEMON` or `postmaster` sender count only when the address is no user's: an automatic reply has the null path too. The Message-ID of the returned mail decides, looked up in `sent_emails`; the report's own `References` and `In-Reply-To` count only when it returns none. With no owner the answer is a private one that is in no user's scope.
+
 ## Connected accounts and watching
 
 `mail/accounts.py` is the store and `mail/connect.py` the one place where an IMAP or SMTP connection is made: verified TLS, and for a host that a user typed, an address check with the connection going to the address that was checked. The daemon connects, never the web process. The account test goes through a queue in the database (`mail/account_tests.py`). `SSL_CERT_FILE` and `SSL_CERT_DIR` in a process's environment name a private CA. On the stack both come from `host.env`, for the daemon and the web service alike. `httpx` reads `SSL_CERT_FILE` alone when it is set, so the file has to hold the system's certificates too.
@@ -122,4 +124,14 @@ The bot's plain-address mail: `email list --scope mine` finds mail to the plus a
 
 In a bound job, `thread` on Gmail shows the message being answered, the job's own mail, and what Gmail received from that sender's address after the job's first reply. It never shows the user's own mail. Times are Gmail's. On an IMAP account `thread` is refused, because headers the sender wrote decide what belongs to it. The answer is not indexed for recall.
 
-Sending through the `google_workspace` skill is refused. The email skill is the only way out for Gmail.
+The `google_workspace` skill neither sends nor reads Gmail. The email skill is the one way in and out, so its gate and the check below hold for every account.
+
+## Istota's own auth mail
+
+`mail/marks.py` decides whether a task may see a message. `MessageMarks` is built where a message is parsed (`marks_of` for MIME, `gmail_marks` for a Gmail payload) and carried on `Email` and `EmailEnvelope`. `is_auth_mail(conn, email)` is the one question, and every reader asks it.
+
+`webui/auth_mail.send_auth_email` is the one sender of auth mail. It sets `X-Istota-Auth-Mail`, chooses the Message-ID and records it in `auth_mail_ids` before the send, so a new kind of auth mail is covered by going through it. There are two marks because a provider can lose either one: some relays and mail APIs write a Message-ID of their own, and some forwarders drop headers they do not know. Neither is a secret. A stranger who writes one hides their own mail and nothing else.
+
+The check looks at the message, at what it answers (`In-Reply-To`, `References`) and at the messages it carries, a `.eml` file included, to a depth of three. It never looks at the text. Gmail does not open a `.eml` file, so `_gmail_full_email` fetches it before the message is shown, up to 2 MB and ten files, and `attachments` checks every file as it saves it. A quoted answer to a mail whose Message-ID a relay replaced carries neither mark. An id is not learned from a marked message, since a stranger could then mark somebody else's.
+
+The library functions (`list_emails`, `search_emails`, `fetch_emails_full`) drop nothing, because the poller keeps its own cursor over them. The verbs and the briefing sources ask. `_shown` fetches further when mail was withheld, so a page is as long as `--limit` allows and its length says nothing. It stops after 200 messages more, because anyone can send marked mail. `tests/test_auth_mail_reads.py` lists every function that fetches mail and fails on a new one.

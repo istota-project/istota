@@ -100,6 +100,12 @@ class TestTheDockerfiles:
             # The lists are the cache mount; emptying them empties the cache.
             assert "rm -rf /var/lib/apt/lists" not in run, run
 
+    @pytest.mark.parametrize("name", sorted(APT_DOCKERFILES))
+    def test_the_first_step_upgrades_what_the_pinned_base_came_with(self, name):
+        first = _apt_runs(APT_DOCKERFILES[name])[0]
+        steps = [first.find(f"apt-get {verb}") for verb in ("update", "upgrade -y", "install -y")]
+        assert -1 not in steps and steps == sorted(steps), first
+
     def test_the_three_rewrite_the_sources_alike(self):
         lines = {name: _mirror_line(path) for name, path in APT_DOCKERFILES.items()}
         assert len(set(lines.values())) == 1, lines
