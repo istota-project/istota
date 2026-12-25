@@ -159,6 +159,23 @@ class TestTheRootFilesystemIsReadOnly:
         assert "ro" in root[-1][5].split(","), root[-1]
 
 
+@pytest.mark.profile("group-memory")
+class TestTheWebServiceIsBounded:
+    """The web container's memory limit and the size of its `/tmp`, as the kernel has them."""
+
+    def test_the_container_has_a_memory_limit(self, stack):
+        limit = _ok(stack.exec(["cat", "/sys/fs/cgroup/memory.max"], service="web", user=f"{ISTOTA_UID}:{ISTOTA_UID}"), "read memory.max")
+        assert limit.strip() == str(2 * 1024**3)
+
+    def test_tmp_has_a_size_and_takes_a_write(self, stack):
+        size = _ok(
+            stack.exec(["sh", "-c", "touch /tmp/.probe && rm /tmp/.probe && df -m --output=fstype,size /tmp"],
+                       service="web", user=f"{ISTOTA_UID}:{ISTOTA_UID}"),
+            "measure /tmp",
+        )
+        assert size.splitlines()[-1].split() == ["tmpfs", "512"], size
+
+
 @parity.witness(8)
 class TestNoDockerApi:
     """Row 8: no Docker socket anywhere in the container, and no DOCKER_HOST."""

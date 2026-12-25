@@ -487,23 +487,64 @@ class TestMain:
         assert "push notifications" in error, run.envelope
         assert "istota-skill email" not in error, run.envelope
 
+    @pytest.mark.parametrize(("argv", "verb"), [
+        (["gmail", "users", "messages", "get", "--params", '{"userId": "me", "id": "18c2"}'], "read"),
+        (["gmail", "users", "messages", "list", "--params", '{"userId": "me"}'], "search"),
+        (["gmail", "users.messages", "list", "--query", "is:unread"], "search"),
+        (["gmail:v1", "users", "messages", "get"], "read"),
+        (["--dry-run", "gmail", "users", "messages", "get"], "read"),
+        (["--format", "json", "gmail", "users", "messages", "get"], "read"),
+        (["--some-switch", "gmail", "users", "messages", "get"], "read"),
+        (["gmail", "users", "messages", "--some-switch", "get", "modify"], "read"),
+        (["gmail", "users", "messages", "get", "--json", "--help"], "read"),
+        (["gmail", "users", "messages", "get", "--", "x", "--help"], "read"),
+        (["gmail", "users", "messages", "attachments", "get"], "attachments"),
+        (["gmail", "users", "threads", "get"], "thread"),
+        (["gmail", "users", "threads", "list"], "thread"),
+        (["gmail", "users", "drafts", "get"], "read"),
+        (["gmail", "+read", "--id", "18c2"], "read"),
+        (["gmail", "+triage"], "list"),
+        # `.watch` is a top-level domain, so this is no push notification.
+        (["gmail", "+triage", "--query", "from:news@brand.watch"], "list"),
+        (["gmail", "+watch", "--project", "p"], "watch"),
+        (["gmail", "users", "somethingNew"], "read"),
+        (["workflow", "+email-to-task", "--message-id", "18c2"], "read"),
+    ])
+    def test_a_gmail_read_is_refused_and_names_the_email_verb(
+        self, mount, monkeypatch, argv, verb,
+    ):
+        """Mail is read through the email skill, which leaves out what a task
+        may not see."""
+        monkeypatch.setattr(os, "execvp", lambda *a: pytest.fail("gws must not run"))
+        monkeypatch.chdir(mount)
+
+        run = run_skill_main(main, argv)
+
+        assert run.exit_code == 1, run.stdout
+        assert run.envelope.get("reason") == "gws_argument_refused", run.envelope
+        assert f"istota-skill email {verb} " in run.envelope.get("error", ""), run.envelope
+
     @pytest.mark.parametrize("argv", [
         ["gmail", "users", "history", "list", "--params", '{"userId": "me", "startHistoryId": "1"}'],
         ["gmail", "users", "getProfile", "--params", '{"userId": "me"}'],
-        # `.watch` is a top-level domain, so the push refusal matches exact tokens.
-        ["gmail", "+triage", "--query", "from:news@brand.watch"],
-        ["gmail", "users", "messages", "list", "--params", '{"userId": "me", "q": "is:unread"}'],
-        ["gmail", "users.messages", "list", "--query", "is:unread"],
-        ["gmail", "+triage"],
+        ["gmail", "users", "messages", "modify", "--params", '{"userId": "me", "id": "18c2"}',
+         "--json", '{"addLabelIds": ["STARRED"]}'],
+        ["--dry-run", "gmail:v1", "--format", "json", "users", "threads", "trash",
+         "--params", '{"userId": "me", "id": "18c2"}'],
+        ["gmail", "users", "drafts", "list", "--page-all", "--params", '{"userId": "me"}'],
+        ["gmail", "--help"],
+        ["gmail", "users", "messages", "get", "--help"],
+        ["schema", "gmail.users.messages.list"],
+        ["drive", "files", "list", "--query", "gmail"],
         ["gmail", "users", "drafts", "create", "--params", '{"userId": "me"}'],
         ["gmail", "users", "labels", "list", "--params", '{"userId": "me"}'],
         ["chat", "+send", "--space", "spaces/AAAA", "--text", "hello"],
         ["chat", "spaces.messages", "create", "--parent", "spaces/AAAA"],
     ])
-    def test_gmail_reads_drafts_and_other_services_still_run(self, mount, execs, monkeypatch, argv):
-        """The refusal is for Gmail sends only: reads, labels, a draft the
-        user sends from Gmail themselves, and other services' own `+send`
-        helpers reach gws unchanged."""
+    def test_gmail_labels_drafts_and_other_services_still_run(self, mount, execs, monkeypatch, argv):
+        """What shows no mail reaches gws unchanged: labels, history, a draft
+        the user sends from Gmail themselves, help, and other services' own
+        `+send` helpers."""
         monkeypatch.chdir(mount)
 
         run = run_skill_main(main, argv)

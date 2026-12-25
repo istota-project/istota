@@ -8,7 +8,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { get } from 'svelte/store';
-  import type { Map as MapLibreMap, IControl, StyleSpecification } from 'maplibre-gl';
+  import type { Map as MapLibreMap, StyleSpecification } from 'maplibre-gl';
   import { basemapOnce } from '$lib/api';
   import {
     DEFAULT_BASEMAP,
@@ -18,6 +18,7 @@
     type BasemapSpec,
     type MapTheme,
   } from '$lib/basemap';
+  import { AttributionTextControl } from '$lib/location/attributionControl';
   import { theme as appTheme } from '$lib/stores/theme';
   import {
     accuracyCirclePolygon,
@@ -79,7 +80,7 @@
     let active = true;
     let settled = false;
     let map: MapLibreMap | undefined;
-    let attribution: IControl | undefined;
+    let attribution: AttributionTextControl | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let resizeObserver: ResizeObserver | undefined;
 
@@ -151,11 +152,9 @@
         m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
       }
 
-      // Expanded and in the footer rather than the collapsible corner button,
-      // so a captured PNG carries the attribution in full.
-      const control = new maplibregl.AttributionControl({ compact: false });
-      attribution = control;
-      attributionHost?.appendChild(control.onAdd(m));
+      // In the footer rather than over the map, so a captured PNG carries it.
+      attribution = new AttributionTextControl(spec.attribution);
+      attributionHost?.appendChild(attribution.onAdd(m));
 
       let loaded = false;
       m.on('error', (ev: { sourceId?: string; tile?: unknown }) => {
@@ -257,7 +256,7 @@
       clearTimeout(timer);
       resizeObserver?.disconnect();
       if (map) {
-        attribution?.onRemove(map);
+        attribution?.onRemove();
         map.remove();
       }
     };
@@ -321,18 +320,12 @@
     color: var(--text-muted);
   }
 
-  /* MapLibre's own attribution box, moved into the footer: drop its corner chrome. */
-  .share-map-attribution :global(.maplibregl-ctrl-attrib) {
-    margin: 0;
-    padding: 0;
-    background: none;
-  }
-
-  .share-map-attribution :global(.maplibregl-ctrl-attrib-button) {
-    display: none;
-  }
-
   .share-map-attribution :global(a) {
     color: inherit;
+    text-decoration: none;
+  }
+
+  .share-map-attribution :global(a:hover) {
+    text-decoration: underline;
   }
 </style>

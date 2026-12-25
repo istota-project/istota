@@ -221,9 +221,96 @@ _GMAIL_RAW_SEND = "istota-skill email send --account gmail --to ... --subject ..
 # would refuse a search for mail from one.
 _GMAIL_PUSH_METHODS = frozenset({"watch", "stop", "users.watch", "users.stop"})
 
+# What may run under `gmail`: the calls whose answer holds ids, labels and
+# counts and nothing a message says. Everything else is a read of mail, which
+# the email skill does (`mail.marks`), or a verb nobody has looked at.
+_GMAIL_ALLOWED = frozenset({
+    ("users", "getProfile"),
+    ("users", "history", "list"),
+    ("users", "labels", "list"), ("users", "labels", "get"), ("users", "labels", "create"),
+    ("users", "labels", "update"), ("users", "labels", "patch"), ("users", "labels", "delete"),
+    ("users", "messages", "modify"), ("users", "messages", "batchModify"),
+    ("users", "messages", "trash"), ("users", "messages", "untrash"),
+    ("users", "messages", "insert"), ("users", "messages", "import"),
+    ("users", "threads", "modify"), ("users", "threads", "trash"),
+    ("users", "threads", "untrash"),
+    ("users", "drafts", "create"), ("users", "drafts", "update"),
+    ("users", "drafts", "delete"), ("users", "drafts", "list"),
+})
+_GMAIL_READ_VERBS = {
+    "attachments": "istota-skill email attachments <id> --account gmail --dest ...",
+    "threads": "istota-skill email thread <id> --account gmail",
+    "+read": "istota-skill email read <id> --account gmail",
+    "get": "istota-skill email read <id> --account gmail",
+    "list": "istota-skill email search '<Gmail query>' --account gmail",
+    "+triage": "istota-skill email list --account gmail --unread",
+    "+watch": "istota-skill email watch --account gmail, from a scheduled job",
+}
+# gws's flags that take no value. Any other is read as taking the next token.
+_GWS_SWITCHES = frozenset({"--dry-run", "--page-all"})
+_HELP = ("--help", "-h")
+
+
+def _gws_words(argv: list[str]) -> list[str]:
+    """The resource and method words of ``argv``, flags and their values left out.
+
+    Two readings are wider than gws's, and only ever refuse more: a dotted path is
+    split into the words it spells, and `get`, `list` or a helper is a word even
+    where it could be a flag's value.
+    """
+    words: list[str] = []
+    skip = False
+    for token in argv:
+        if skip and token not in ("get", "list") and not token.startswith("+"):
+            skip = False
+        elif token.startswith("-"):
+            skip = "=" not in token and token not in _GWS_SWITCHES and token not in _HELP
+        else:
+            skip = False
+            words.extend(token.split("."))
+    return words
+
+
+def _asks_for_help(argv: list[str]) -> bool:
+    """A closing ``--help`` that is neither a flag's value nor past a ``--``."""
+    return len(argv) > 1 and "--" not in argv and argv[-1] in _HELP and not argv[-2].startswith("-")
+
+
+def _gmail_read_refusal(argv: list[str]) -> str | None:
+    """Why this argv may not run because it could show mail, or None.
+
+    The email skill reads Gmail and leaves out what a task may not see, so mail
+    has one way in. An allowlist, so a verb a later gws adds is refused until it
+    is listed. ``gmail`` counts as the service at every place it could be one:
+    with nothing before it but flags and what may be their values.
+    """
+    if "+email-to-task" in argv:
+        return (
+            "Turning a Gmail message into a task is not available through this skill. "
+            "Read it with the email skill: " + _GMAIL_READ_VERBS["get"]
+        )
+    for at, token in enumerate(argv):
+        if token != "gmail" and not token.startswith("gmail:"):
+            continue
+        before = argv[:at]
+        if any(not t.startswith("-") and (i == 0 or not before[i - 1].startswith("-"))
+               for i, t in enumerate(before)):
+            continue
+        rest = argv[at + 1:]
+        words = _gws_words(rest)
+        if tuple(words) in _GMAIL_ALLOWED or _asks_for_help(argv):
+            continue
+        verb = next((v for w, v in _GMAIL_READ_VERBS.items() if w in words),
+                    _GMAIL_READ_VERBS["get"])
+        return (
+            "Reading Gmail is not available through this skill. Use the email "
+            f"skill's Gmail account instead: {verb}"
+        )
+    return None
+
 
 def _gmail_refusal(argv: list[str]) -> str | None:
-    """Why this Gmail argv must not run, or None.
+    """Why this Gmail argv must not send or watch, or None.
 
     Two kinds of call are refused. A send, because mail sent here would never
     meet the outbound gate (#1315): the refusal names the email skill's Gmail
@@ -286,7 +373,7 @@ def refused_argument(argv: list[str]) -> str | None:
                 "Model Armor (the modelarmor service and --sanitize) is not "
                 "available through this skill."
             )
-    return _gmail_refusal(argv)
+    return _gmail_refusal(argv) or _gmail_read_refusal(argv)
 
 
 def main() -> None:

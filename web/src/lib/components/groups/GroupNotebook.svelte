@@ -16,7 +16,7 @@
   } from '$lib/api';
   import { getCurrentUser } from '$lib/userContext';
 
-  let { groupId }: { groupId: string } = $props();
+  let { groupId, canEdit }: { groupId: string; canEdit: boolean } = $props();
   const current = getCurrentUser();
   const user = $derived(current.user);
   let notebook = $state<GroupMemory | null>(null);
@@ -133,9 +133,9 @@
         >{/if}{/snippet}
     {#snippet actions()}{#if notebook}
         <Button size="sm" onclick={openActivity}>Recorded changes</Button>
-        <Button size="sm" variant="primary" onclick={() => (editorOpen = true)}
-          >Edit notebook</Button
-        >
+        {#if canEdit}<Button size="sm" variant="primary" onclick={() => (editorOpen = true)}
+            >Edit notebook</Button
+          >{/if}
       {/if}{/snippet}
     {#if loading}<p class="caption">Loading notebook…</p>
     {:else if error}
@@ -151,7 +151,7 @@
           <TextPreview name="GROUP.md" text={notebook.content} untrusted />
         </div>
       {:else}<EmptyState size="sm"
-          >The shared notebook is empty. Add facts you want the group to remember.</EmptyState
+          >The shared notebook is empty.{#if canEdit}{' '}Add facts you want the group to remember.{/if}</EmptyState
         >{/if}
       {#if notebook.last_change}<p class="caption last-change">
           Last changed by {notebook.last_change.user_id ||

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -204,8 +205,27 @@ class TestTheServicesWithNoRootPhase:
     def test_the_root_filesystem_is_read_only(self, name):
         service = _service(SHIPPED_COMPOSE, name)
         assert service.get("read_only") is True
-        assert "/tmp" in (service.get("tmpfs") or [])
+        assert [entry.split(":")[0] for entry in service.get("tmpfs") or []] == ["/tmp"]
         assert (service.get("environment") or {}).get("ISTOTA_CONFIG_PATH") == "/data/config/config.toml"
+
+    def test_the_memory_limit_holds_a_full_tmp_and_the_backup_worker(self, name):
+        from istota.config import Config
+        from istota.credentials.kdbx_worker import ADDRESS_SPACE_BYTES
+
+        def mib(value):
+            number, unit = re.fullmatch(r"(?:\$\{\w+:-)*(\d+)([mMgG])\}*", value).groups()
+            return int(number) * (1024 if unit in "gG" else 1)
+
+        services = yaml.safe_load(SHIPPED_COMPOSE.read_text())["services"]
+        service = services[name]
+        tmp = mib(service["tmpfs"][0].split(":size=")[1])
+        memory = mib(service["deploy"]["resources"]["limits"]["memory"])
+        request = mib(services["nginx"]["environment"]["NGINX_CLIENT_MAX_BODY_SIZE"])
+        assert "${NGINX_CLIENT_MAX_BODY_SIZE:-" in service["tmpfs"][0], "a raised nginx cap raises /tmp too"
+        assert Config().web.workspace.max_upload_mb < request <= tmp
+        # At least 256 MiB over them for the process itself.
+        assert memory >= tmp + ADDRESS_SPACE_BYTES // 2**20 + 256
+        assert memory <= 2048, "over half of the smallest supported machine"
 
     def test_the_drop_runs_before_anything_else(self, name):
         entrypoint = _service(SHIPPED_COMPOSE, name)["entrypoint"]
