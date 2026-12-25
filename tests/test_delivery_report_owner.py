@@ -219,6 +219,18 @@ class TestWhatIsNotAReport:
         mail.attach(MIMEMessage(_report()))
         assert _owner(config, conn, message_from_bytes(mail.as_bytes())) is None
 
+    def test_an_automatic_reply_of_a_user_is_theirs(self, config, conn):
+        mail = _plain_bounce("I am away.", sender="alice@example.net", return_path="<>")
+        assert _owner(config, conn, mail) == "alice"
+
+    def test_a_raw_byte_in_an_id_header_costs_only_that_id(self, config, conn):
+        _sent(conn, "alice")
+        raw = b"From: x@example.org\r\nTo: " + BOT.encode() + (
+            b"\r\nMessage-ID: <a\xe9@x>\r\nReferences: <b\xe9@x> " + SENT_ID.encode()
+            + b"\r\n\r\nHello.\r\n")
+        parsed = MailMessage([(b"1 (UID 7 RFC822 {1}", raw), b")"])
+        assert resolve_email_owner(config, conn, skill._msg_to_email(parsed)) == "alice"
+
     def test_a_user_whose_address_is_postmaster_keeps_their_mail(self, config, conn):
         mail = _plain_bounce(
             "Hello.", sender="postmaster@example.net", return_path="<postmaster@example.net>")

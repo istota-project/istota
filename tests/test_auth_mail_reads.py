@@ -88,6 +88,12 @@ def _as_file(message) -> MIMEApplication:
     return part
 
 
+def _as_named_file(message, filename: str) -> MIMEApplication:
+    part = MIMEApplication(message.as_bytes(), "octet-stream")
+    part["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return part
+
+
 def _answer(message) -> EmailMessage:
     answer = EmailMessage()
     answer["From"], answer["To"] = "alice@work.example", "bot@bot.example"
@@ -112,6 +118,12 @@ def _fetched(uid: int, message) -> MailMessage:
     """``message`` as imap-tools hands it back."""
     raw = message.as_bytes()
     return MailMessage([(f"{uid} (UID {uid} FLAGS () BODY[] {{{len(raw)}}}".encode(), raw), b")"])
+
+
+def _raw_ids() -> bytes:
+    """A mail whose id headers hold a byte that is not ASCII."""
+    return (b"From: x@example.org\r\nTo: alice@work.example\r\nSubject: Hello\r\n"
+            b"Message-ID: <a\xe9@x>\r\nIn-Reply-To: <b\xe9@x>\r\n\r\nHello.\r\n")
 
 
 def _payload(message, *, attachments: dict | None = None) -> dict:
@@ -222,6 +234,24 @@ def test_an_ordinary_mail_that_quotes_a_code_is_not_one(store):  # noqa: F811
                 conn_, email_skill._gmail_email(_gmail_json("18c1", message)))
 
 
+def test_a_refill_is_bounded():
+    asked = []
+
+    def fetch(limit):
+        asked.append(limit)
+        return [True] * limit
+
+    assert email_skill._shown(fetch, 20, lambda item: item) == []
+    assert asked == [20, 40, 80, 160, 220]
+
+
+@pytest.mark.parametrize("filename", ["=?utf-8?B?S29kw7wuZW1s?=", "code"])
+def test_a_mail_file_under_another_name_is_opened(store, filename):  # noqa: F811
+    carrier = _wrapped(_as_named_file(_auth_message(store["config"]), filename))
+    with db.get_db(store["config"].db_path) as conn_:
+        assert marks.is_auth_mail(conn_, email_skill._msg_to_email(_fetched(1, carrier)))
+
+
 def test_a_message_sent_base64_encoded_inside_another_is_opened(store):  # noqa: F811
     raw = base64.encodebytes(_without_header(_auth_message(store["config"])).as_bytes())
     outer = (b"From: a@work.example\r\nMIME-Version: 1.0\r\n"
@@ -281,6 +311,13 @@ def test_a_listing_leaves_it_out(store, channel, mailbox, capsys, argv):  # noqa
     assert code == 0, out
     assert [e["id"] for e in out["emails"]] == ["5", "4"] and out["count"] == 2
     assert QUOTES_A_CODE in out["emails"][0]["subject"]
+
+
+def test_an_odd_id_header_does_not_stop_a_listing(store, channel, mailbox, capsys):  # noqa: F811
+    raw = _raw_ids()
+    mailbox["held"][6] = MailMessage([(b"6 (UID 6 FLAGS () BODY[] {1}", raw), b")"])
+    code, out = run(capsys, "list", "--account", "work")
+    assert code == 0 and [e["id"] for e in out["emails"]] == ["6", "5", "4"], out
 
 
 @pytest.mark.parametrize("argv", [a for a in LISTINGS if a[0] != "newsletters"], ids=" ".join)
@@ -420,6 +457,23 @@ class TestGmail:
         code, out = run(capsys, "attachments", "18c9", "--dest", str(dest), "--account", "gmail")
         assert code == 1 and out["reason"] == "sign_in_mail_withheld", out
         assert not list(dest.rglob("*.eml"))
+        code, out = run(capsys, "read", "18c9", "--account", "gmail")
+        assert code == 1 and out["reason"] == "sign_in_mail_withheld", out
+
+    def test_a_listing_stops_looking_after_a_while(
+        self, store, channel, inbox, capsys, monkeypatch,  # noqa: F811
+    ):
+        from istota.mail import gmail_api
+
+        asked = []
+
+        def list_messages(token, *, max_results, **kwargs):
+            asked.append(max_results)
+            return {"messages": [{"id": "18c7"}] * max_results, "nextPageToken": "more"}
+
+        monkeypatch.setattr(gmail_api, "list_messages", list_messages)
+        _, out = run(capsys, "list", "--limit", "5", "--account", "gmail")
+        assert out["emails"] == [] and asked == [5, 50, 50, 50, 50]
 
 
 # ---------------------------------------------------------------------------

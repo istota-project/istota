@@ -220,14 +220,22 @@ Istota's own [sign-in codes, invitations and reset links](../web-interface.md#si
 
 | | |
 |---|---|
-| Lists and searches | The mail is not in them. `--limit` counts what is shown |
+| Lists and searches | The mail is not in them. `--limit` counts what is shown, unless more than 200 such mails are in the way |
 | `read`, `thread`, `attachments`, `reply`, `reply-all`, `forward` | Refused with `sign_in_mail_withheld` |
 | `mark`, `delete` | Work, since they show nothing of the mail |
 | `email watch` | Passes over it and goes on with the next |
 
-Istota marks such a mail with the header `X-Istota-Auth-Mail` and keeps its Message-ID for 30 days, or as long as the longest link lives. Either is enough, so a copy whose Message-ID a relay replaced is still known. So are answers to it, and mails that carry it as an attachment. The text does not matter: a mail that only mentions a code is read as usual.
+Istota marks such a mail with the header `X-Istota-Auth-Mail` and keeps its Message-ID for 30 days, or as long as the longest link lives. Either is enough, so a copy whose Message-ID a relay replaced is still known. An answer is known by the Message-ID it refers to, and a mail that carries such a mail as an attachment by either. On Gmail a list shows a mail with an attached mail file, and the file is checked when the mail is read. The text does not matter: a mail that only mentions a code is read as usual.
 
-A copy is not known when its text was pasted into a new mail, when a server took out the header and replaced the Message-ID too, or when it was sent before Istota marked such mail. When Istota's database cannot be read, the verbs refuse with `mail_check_unavailable` and read nothing.
+These are not known:
+
+- Text pasted into a new mail, by a forward without a reference to the original, for example.
+- An answer that quotes a mail whose Message-ID a relay had replaced.
+- A copy that lost the header and has another Message-ID.
+- A mail from before Istota marked such mail.
+- A mail inside an archive, such as a `.zip`.
+
+When Istota's database cannot be read, the verbs read nothing. On a connected account the reason is `mail_check_unavailable`.
 
 ## Watching an account
 

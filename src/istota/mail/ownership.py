@@ -154,11 +154,14 @@ def parse_message_ids(value: str | None) -> list[str]:
 
     Falls back to whitespace splitting when nothing is bracketed, so a
     non-conforming sender emitting bare ids is no worse off than before.
+
+    An id holding a raw 8-bit byte is left out: it reaches here as a lone
+    surrogate, which SQLite cannot bind, and no recorded id has one.
     """
     if not value:
         return []
-    ids = _MSG_ID_RE.findall(value)
-    return ids if ids else value.split()
+    ids = _MSG_ID_RE.findall(value) or value.split()
+    return [i for i in ids if not any("\ud800" <= c <= "\udfff" for c in i)]
 
 
 def match_thread(conn, email) -> "db.SentEmail | None":
@@ -335,14 +338,17 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
 
     # Before the sender, since a mail server may write a report under a user's
     # own address.
-    if getattr(getattr(email, "marks", None), "report", False):
+    marks = getattr(email, "marks", None)
+    if getattr(marks, "report", False):
         return _report_owner(conn, email)
 
     sender = getattr(email, "sender", "") or ""
     uid = config.find_user_by_email(sender)
     if uid:
         return uid
-    if parseaddr(sender)[1].split("@")[0].lower() in _REPORT_SENDERS:
+    if getattr(marks, "null_path", False) or (
+        parseaddr(sender)[1].split("@")[0].lower() in _REPORT_SENDERS
+    ):
         return _report_owner(conn, email)
 
     if conn is not None:

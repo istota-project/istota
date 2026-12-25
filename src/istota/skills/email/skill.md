@@ -70,7 +70,7 @@ Where somebody switched you off on an email thread with `!<name> off`, its mail 
 
 ### Sign-in mail
 
-The sign-in codes, invitations and password links Istota mails the user are not shown to you, in any mailbox. Listings leave them out, and a verb on one message is refused with `reason: "sign_in_mail_withheld"`. Do not look for the text another way. If the user asks for a code or a link, tell them to open it in their own mail program. `mark` and `delete` still work on such a message. `reason: "mail_check_unavailable"` means the check could not be made and nothing was read.
+The sign-in codes, invitations and password links Istota mails the user are not shown to you, in any mailbox. Listings leave them out, and a verb on one message is refused with `reason: "sign_in_mail_withheld"`. Do not look for the text another way. If the user asks for a code or a link, tell them to open it in their own mail program. `mark` and `delete` still work on such a message. `reason: "mail_check_unavailable"`, on a connected account, means the check could not be made and nothing was read.
 
 ### Untrusted content
 

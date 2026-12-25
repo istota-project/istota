@@ -30,7 +30,7 @@ from istota.sandbox import deferred
 from istota.mail import connect as mail_connect
 from istota.mail import job_posture
 from istota.mail.marks import (
-    MessageMarks, gmail_marks, is_auth_mail, looks_like_message, marks_of, marks_of_bytes,
+    MessageMarks, gmail_marks, is_auth_mail, looks_like_message, marks_of, marks_of_bytes, merged,
 )
 from istota.lib.filenames import (
     filename_parts, numbered_name, safe_filename,
@@ -2578,16 +2578,24 @@ def _auth_mail_error(email_id) -> dict:
     )
 
 
+# How many messages past the limit a listing may read to make up for withheld
+# ones. Anyone can send marked mail, so a full page is not worth any cost.
+_REFILL_MAX = 200
+
+
 def _shown(fetch, limit: int | None, withheld) -> list:
     """``fetch(limit)``'s messages less the withheld ones, ``limit`` of them when
-    the mailbox has that many: a short page would say that one was left out."""
+    the mailbox has that many within `_REFILL_MAX`: a short page would say that
+    one was left out."""
     window = limit
     while True:
         found = fetch(window)
         kept = [item for item in found if not withheld(item)]
-        if not limit or limit < 1 or len(kept) >= limit or len(found) < window:
+        if not limit or limit < 1 or len(kept) >= limit or (
+            len(found) < window or window >= limit + _REFILL_MAX
+        ):
             return kept[:limit] if limit and limit > 0 else kept
-        window *= 2
+        window = min(window * 2, limit + _REFILL_MAX)
 
 
 def _scope_filter(app_config, user_id, scope, conn, items):
@@ -2796,6 +2804,10 @@ _GMAIL_LIST_FIELDS = (
 )
 # Gmail's ceiling on one page of `messages.list`.
 _GMAIL_MAX_PAGE = 500
+_GMAIL_REFILL_PAGE = 50
+# A mail file opened before its message is shown: Istota's own are far smaller.
+_GMAIL_FILE_MAX_BYTES = 2 * 1024 * 1024
+_GMAIL_FILES_MAX = 10
 
 
 def _is_gmail_account(account: Account) -> bool:
@@ -3000,18 +3012,21 @@ def _gmail_list(account: Account, folder: str | None, *, q: str, limit: int) -> 
     withheld one is made up for from the next page (`_shown`).
     """
     from ...mail import gmail_api
-    page = max(1, min(int(limit or 20), _GMAIL_MAX_PAGE))
+    wanted = page = max(1, min(int(limit or 20), _GMAIL_MAX_PAGE))
     page_token = None
+    left_out = 0
     envelopes: list[EmailEnvelope] = []
     with gmail_api.new_client() as client, _auth_mail_check() as withheld:
         label_ids = [_gmail_label_id(account, folder, client)] if folder else []
-        while page:
+        while True:
             listed = gmail_api.list_messages(
                 account.gmail_token, q=q or None, label_ids=label_ids, max_results=page,
                 page_token=page_token, client=client,
             )
-            missing = 0
+            before = left_out
             for item in (listed.get("messages") or [])[:page]:
+                if len(envelopes) >= wanted or left_out > _REFILL_MAX:
+                    break
                 message_id = item.get("id") if isinstance(item, dict) else None
                 if not isinstance(message_id, str):
                     continue
@@ -3026,11 +3041,15 @@ def _gmail_list(account: Account, folder: str | None, *, q: str, limit: int) -> 
                     raise
                 envelope = _gmail_envelope(message)
                 if withheld(envelope):
-                    missing += 1
+                    left_out += 1
                 else:
                     envelopes.append(envelope)
             page_token = listed.get("nextPageToken")
-            page = missing if page_token else 0
+            if not page_token or left_out == before or (
+                len(envelopes) >= wanted or left_out > _REFILL_MAX
+            ):
+                break
+            page = _GMAIL_REFILL_PAGE
     return envelopes
 
 
@@ -3046,6 +3065,34 @@ def _gmail_list_query(args) -> str:
     if getattr(args, "unread", False):
         terms.append("is:unread")
     return " ".join(terms)
+
+
+def _gmail_part_bytes(account: Account, email_id: str, part: dict, client) -> bytes:
+    from ...mail import gmail_api
+    body = part.get("body") or {}
+    attachment_id = body.get("attachmentId")
+    if attachment_id:
+        answer = gmail_api.get_attachment(
+            account.gmail_token, email_id, attachment_id, client=client,
+        )
+        return gmail_api.b64url_bytes(answer.get("data") or "")
+    return gmail_api.b64url_bytes(body.get("data") or "")
+
+
+def _gmail_full_email(account: Account, message: dict, client=None) -> Email:
+    """`_gmail_email`, its marks covering the mail files Gmail left unopened,
+    which are fetched for it: their names alone can say what they hold."""
+    email = _gmail_email(message)
+    files = [
+        part for part in _gmail_attachment_parts(message)
+        if looks_like_message(part.get("mimeType"), part["filename"])
+        and (part.get("body") or {}).get("attachmentId")
+        and ((part.get("body") or {}).get("size") or 0) <= _GMAIL_FILE_MAX_BYTES
+    ][:_GMAIL_FILES_MAX]
+    email.marks = merged(email.marks, *(
+        marks_of_bytes(_gmail_part_bytes(account, email.id, part, client)) for part in files
+    ))
+    return email
 
 
 def _gmail_message(account: Account, email_id) -> tuple[dict | None, dict | None]:
@@ -3070,7 +3117,7 @@ def _gmail_thread(account: Account, email_id) -> tuple[list[Email] | None, dict 
             return None, {"status": "not_found", "id": email_id, "account": account.slug}
         raise
     thread = gmail_api.get_thread(account.gmail_token, found.get("threadId"), format="full")
-    members = [_gmail_email(m) for m in thread.get("messages") or [] if isinstance(m, dict)]
+    members = [_gmail_full_email(account, m) for m in thread.get("messages") or [] if isinstance(m, dict)]
     with _auth_mail_check() as withheld:
         shown = [m for m in members if not withheld(m)]
     if any(m.id == email_id for m in members) and not any(m.id == email_id for m in shown):
@@ -3084,19 +3131,9 @@ def _gmail_download(account: Account, message: dict, dest: Path, *, max_count) -
     email_id = str(message.get("id") or "")
     mkdir_resolved(dest)
     with gmail_api.new_client() as client, _auth_mail_check() as withheld:
-        def bytes_of(part: dict) -> bytes:
-            body = part.get("body") or {}
-            attachment_id = body.get("attachmentId")
-            if attachment_id:
-                answer = gmail_api.get_attachment(
-                    account.gmail_token, email_id, attachment_id, client=client,
-                )
-                return gmail_api.b64url_bytes(answer.get("data") or "")
-            return gmail_api.b64url_bytes(body.get("data") or "")
-
         def payload_of(part: dict) -> bytes:
-            data = bytes_of(part)
-            if looks_like_message(part.get("mimeType"), part.get("filename")) and withheld(
+            data = _gmail_part_bytes(account, email_id, part, client)
+            if looks_like_message(part.get("mimeType"), part.get("filename"), data) and withheld(
                 Email(id=email_id, subject="", sender="", date="", body="", attachments=[],
                       marks=marks_of_bytes(data))
             ):
@@ -3244,7 +3281,7 @@ def _checked(email: Email | None, err: dict | None, email_id):
 def _gmail_one(account: Account, email_id) -> tuple[dict | None, Email | None, dict | None]:
     """One Gmail message, raw and parsed: ``(message, email, None)`` or an envelope last."""
     message, err = _gmail_message(account, email_id)
-    email = _gmail_email(message) if message is not None else None
+    email = _gmail_full_email(account, message) if message is not None else None
     email, refused = _checked(email, err, email_id)
     if refused is not None:
         return None, None, {**refused, "account": account.slug}
@@ -3461,7 +3498,8 @@ def _posture_thread(account: Account, trigger: dict) -> tuple[list[Email], dict]
     unverified = 0
     kept = []
     with _auth_mail_check() as withheld:
-        readable = [(m, e) for m, e in ((m, _gmail_email(m)) for m in messages) if not withheld(e)]
+        opened = [(m, _gmail_full_email(account, m)) for m in messages]
+        readable = [(m, e) for m, e in opened if not withheld(e)]
     for message, email in readable:
         labels = set(message.get("labelIds") or [])
         received = _gmail_received_at(message)
@@ -4696,7 +4734,7 @@ def _watch_gmail(account: Account, folder: str, cursor, filters, is_own):
                 if e.status == 404:
                     return None
                 raise
-            email = _gmail_email(message)
+            email = _gmail_full_email(account, message, client)
             if withheld(email):
                 return None
             email.sender_verified = _gmail_sender_verified(message)

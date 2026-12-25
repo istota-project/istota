@@ -15,8 +15,8 @@ stranger who writes one hides only that stranger's own mail. The text is never
 looked at, so mail that quotes a code stays readable.
 
 **A delivery report** (a bounce, a read receipt) carries the mail it is about, so
-`mail.ownership` places it by that mail. `report` and `reported_id` are what it
-needs: whether the message is one, and the Message-ID of the mail returned.
+`mail.ownership` places it by that mail. `report`, `null_path` and `reported_id`
+are what it needs: the signs of one, and the Message-ID of the mail returned.
 """
 
 from __future__ import annotations
@@ -25,8 +25,10 @@ import binascii
 import logging
 import re
 from base64 import b64decode
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from email import message_from_bytes
+from email.errors import HeaderParseError
+from email.header import decode_header, make_header
 from email.message import Message
 
 logger = logging.getLogger("istota.mail.marks")
@@ -39,6 +41,7 @@ _ID_HEADERS = ("message-id", "in-reply-to", "references")
 # A message forwarded as an attachment of a forwarded message, and one more.
 _MAX_DEPTH = 3
 _QUERY_IDS = 500
+_SNIFF_BYTES = 65536
 # The header block some mail servers copy into the text of a plain bounce.
 _ID_LINE = re.compile(r"^[> \t]*message-id:\s*(<[^>\s]+>)", re.IGNORECASE | re.MULTILINE)
 
@@ -49,9 +52,12 @@ class MessageMarks:
     auth_mail: bool = False
     #: The Message-ID, In-Reply-To and References of the messages it carries.
     nested_ids: tuple[str, ...] = ()
-    #: A `multipart/report`, or a message sent with the null return path.
+    #: A `multipart/report`.
     report: bool = False
-    #: On a report, the Message-ID of the mail it is about, when it says.
+    #: Sent with the null return path, as bounces and some automatic replies are.
+    null_path: bool = False
+    #: The Message-ID of the first message it carries or copies into its text.
+    #: Read only of a delivery report, where that is the mail returned.
     reported_id: str | None = None
 
 
@@ -60,6 +66,7 @@ class _Found:
         self.auth_mail = False
         self.nested_ids: list[str] = []
         self.report = False
+        self.null_path = False
         self.reported_id: str | None = None
         self.id_in_text: str | None = None
 
@@ -76,7 +83,7 @@ class _Found:
                 if name == "message-id" and ids and self.reported_id is None:
                     self.reported_id = ids[0]
             elif not nested and name == "return-path":
-                self.report = self.report or str(value).strip() == "<>"
+                self.null_path = self.null_path or str(value).strip() == "<>"
 
     def text(self, text: str) -> None:
         match = _ID_LINE.search(text) if self.id_in_text is None else None
@@ -86,7 +93,7 @@ class _Found:
     def marks(self) -> MessageMarks:
         return MessageMarks(
             self.auth_mail, tuple(dict.fromkeys(self.nested_ids)), self.report,
-            (self.reported_id or self.id_in_text) if self.report else None,
+            self.null_path, self.reported_id or self.id_in_text,
         )
 
 
@@ -106,10 +113,32 @@ def marks_of_bytes(raw: bytes) -> MessageMarks:
     return found.marks()
 
 
-def looks_like_message(content_type: str | None, filename: str | None) -> bool:
-    """Whether an attachment is itself a mail message, by its type or its name."""
-    return (content_type or "").lower() in ("message/rfc822", "text/rfc822-headers") or (
-        filename or "").lower().endswith(".eml")
+def looks_like_message(
+    content_type: str | None, filename: str | None, raw: bytes | None = None,
+) -> bool:
+    """Whether an attachment is itself a mail message: by its type, its name, or
+    ``AUTH_HEADER`` near the start of ``raw``, for a file saved with another name."""
+    if (content_type or "").lower() in ("message/rfc822", "text/rfc822-headers"):
+        return True
+    if not filename:
+        return False
+    # A name in RFC 2047 words is common, though RFC 2231 is the standard.
+    try:
+        filename = str(make_header(decode_header(filename)))
+    except (HeaderParseError, LookupError, UnicodeError, ValueError):
+        pass
+    return filename.strip().lower().endswith(".eml") or (
+        raw is not None and AUTH_HEADER.lower().encode() in raw[:_SNIFF_BYTES].lower())
+
+
+def merged(first: MessageMarks, *others: MessageMarks) -> MessageMarks:
+    """``first``, carrying the messages ``others`` are the marks of."""
+    return replace(
+        first,
+        auth_mail=first.auth_mail or any(o.auth_mail for o in others),
+        nested_ids=tuple(dict.fromkeys(
+            [*first.nested_ids, *(i for o in others for i in o.nested_ids)])),
+    )
 
 
 def _read_message(message, found: _Found, *, nested: bool, depth: int) -> None:
@@ -119,7 +148,7 @@ def _read_message(message, found: _Found, *, nested: bool, depth: int) -> None:
                 found.headers(part.items(), nested=nested or index > 0)
                 if not nested and index == 0 and part.get_content_type() == "multipart/report":
                     found.report = True
-                if found.report and part.get_content_type() == "text/plain":
+                if not nested and part.get_content_type() == "text/plain":
                     found.text((part.get_payload(decode=True) or b"").decode("latin-1"))
                 raw = _carried_bytes(part)
                 if raw:
@@ -137,11 +166,15 @@ def _read_bytes(raw: bytes, found: _Found, *, depth: int) -> None:
 
 def _carried_bytes(part: Message) -> bytes:
     """The message inside ``part`` that the parser did not open itself."""
-    if not looks_like_message(part.get_content_type(), part.get_filename()):
-        return b""
     if not part.is_multipart():
-        payload = part.get_payload(decode=True)
-        return payload if isinstance(payload, bytes) else b""
+        payload = part.get_payload(decode=True) if part.get_filename() or (
+            looks_like_message(part.get_content_type(), None)) else None
+        if not isinstance(payload, bytes) or not looks_like_message(
+                part.get_content_type(), part.get_filename(), payload):
+            return b""
+        return payload
+    if part.get_content_type() != "message/rfc822":
+        return b""
     # `message/rfc822` sent base64-encoded, against RFC 2046, parses as a
     # message with no headers and the encoded text for a body.
     if str(part.get("content-transfer-encoding", "")).strip().lower() != "base64":
@@ -159,7 +192,8 @@ def _carried_bytes(part: Message) -> bytes:
 def gmail_marks(payload: dict) -> MessageMarks:
     """The marks of a Gmail message payload, from its parts' headers.
 
-    An attached message Gmail did not open is checked when it is downloaded.
+    A file Gmail did not open has to be fetched: the email skill does so for a
+    mail file before it shows the message, and for any file as it saves it.
     """
     from istota.mail.gmail_api import b64url_bytes
 
@@ -179,8 +213,9 @@ def gmail_marks(payload: dict) -> MessageMarks:
             found.report = True
         top = False
         data = (part.get("body") or {}).get("data")
-        if isinstance(data, str) and looks_like_message(part.get("mimeType"), part.get("filename")):
-            _read_bytes(b64url_bytes(data), found, depth=1)
+        raw = b64url_bytes(data) if isinstance(data, str) else b""
+        if raw and looks_like_message(part.get("mimeType"), part.get("filename"), raw):
+            _read_bytes(raw, found, depth=1)
         queue.extend(part.get("parts") or [])
     return found.marks()
 

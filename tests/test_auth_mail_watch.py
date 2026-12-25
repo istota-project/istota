@@ -7,9 +7,10 @@ The messages and their shapes are `test_auth_mail_reads`'s; the mailboxes are
 from __future__ import annotations
 
 import pytest
+from imap_tools import MailMessage
 
 from tests.test_auth_mail_reads import (
-    _auth_message, _carries_secret, _fetched, _gmail_json, _ordinary, _with_id,
+    _auth_message, _carries_secret, _fetched, _gmail_json, _ordinary, _raw_ids, _with_id,
 )
 from tests.test_mail_watch import (  # noqa: F401 — fixtures
     _gmail_watch, _imap_watch, _record, _set_cursor, channel, gmail, imap, store,
@@ -46,6 +47,13 @@ def test_imap_passes_over_one_whose_body_will_not_parse(store, imap, auth, capsy
     imap["state"]["unparsed"]["full"].add(51)
     code, out = _imap_watch(capsys)
     assert code == 1 and out["cursor"] == "9:52" and not _carries_secret(out), out
+
+
+def test_imap_reports_a_mail_with_an_odd_id_header(store, imap, capsys):  # noqa: F811
+    _set_cursor(store, "work", "9:51")
+    imap["add"](MailMessage([(b"51 (UID 51 FLAGS () BODY[] {1}", _raw_ids()), b")"]))
+    code, out = _imap_watch(capsys)
+    assert code == 0 and out["trigger"]["uid"] == 51, out
 
 
 def test_gmail_passes_over_it_and_moves_on(store, gmail, auth, capsys):  # noqa: F811

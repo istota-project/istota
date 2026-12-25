@@ -497,6 +497,7 @@ class TestMain:
         (["--some-switch", "gmail", "users", "messages", "get"], "read"),
         (["gmail", "users", "messages", "--some-switch", "get", "modify"], "read"),
         (["gmail", "users", "messages", "get", "--json", "--help"], "read"),
+        (["gmail", "users", "messages", "get", "--", "x", "--help"], "read"),
         (["gmail", "users", "messages", "attachments", "get"], "attachments"),
         (["gmail", "users", "threads", "get"], "thread"),
         (["gmail", "users", "threads", "list"], "thread"),

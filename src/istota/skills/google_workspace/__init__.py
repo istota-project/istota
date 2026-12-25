@@ -272,8 +272,8 @@ def _gws_words(argv: list[str]) -> list[str]:
 
 
 def _asks_for_help(argv: list[str]) -> bool:
-    """A closing ``--help`` that cannot be another flag's value."""
-    return len(argv) > 1 and argv[-1] in _HELP and not argv[-2].startswith("-")
+    """A closing ``--help`` that is neither a flag's value nor past a ``--``."""
+    return len(argv) > 1 and "--" not in argv and argv[-1] in _HELP and not argv[-2].startswith("-")
 
 
 def _gmail_read_refusal(argv: list[str]) -> str | None:
