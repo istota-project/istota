@@ -13,7 +13,7 @@ In the [`istota repl`](cli/istota.md#interactive-repl) session only `!stop` and 
 | Command | What it does |
 |---|---|
 | `!help` | Lists the commands |
-| `!stop [#ID]` | [Stops](../how-to/chat/steer-stop-or-retry-a-task.md) the task that runs in this room, or the one with this id |
+| `!stop [#ID]` | [Stops](../how-to/chat/steer-stop-or-retry-a-task.md) your task in this room, running or waiting, or the one with this id |
 | `!steer TEXT` | Sends a note to the running task. Also `!inject` |
 | `!retry [#ID]` | Runs a failed or stopped task again from the start |
 | `!resume [#ID]` | Runs it again from where it stopped |

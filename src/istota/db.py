@@ -2776,6 +2776,26 @@ def cancel_task(conn: sqlite3.Connection, task_id: int) -> None:
     )
 
 
+def cancel_pending_task(conn: sqlite3.Connection, task_id: int) -> bool:
+    """End a ``pending`` task the user stopped; False when it is not pending.
+
+    One conditional update, so of this and a `claim_task` at the same moment
+    only one gets the row. It sets ``cancel_requested`` too, for the one runner
+    that claims nothing: `run_task_inline` takes a pending row as it is.
+    """
+    cursor = conn.execute(
+        "UPDATE tasks SET status = 'cancelled', cancel_requested = 1, "
+        "error = 'Cancelled by user', completed_at = datetime('now'), "
+        "updated_at = datetime('now') WHERE id = ? AND status = 'pending'",
+        (task_id,),
+    )
+    if cursor.rowcount != 1:
+        return False
+    from istota.relay.relays import close_task_questions
+    close_task_questions(conn, task_id)
+    return True
+
+
 def cancel_pending_confirmations(
     conn: sqlite3.Connection,
     conversation_token: str,

@@ -353,6 +353,7 @@ update_task_status(conn, task_id, status, result=None, ...)  # completed/failed
 set_task_pending_retry(conn, task_id, error, retry_delay_minutes)  # waits before the retry
 set_task_confirmation(conn, task_id, confirmation_prompt)     # -> pending_confirmation
 cancel_task(conn, task_id)                                    # sets status 'cancelled'
+cancel_pending_task(conn, task_id)                            # the same, only while 'pending' -> bool
 is_task_cancelled(conn, task_id)                              # reads cancel_requested
 ```
 
@@ -363,7 +364,7 @@ get_conversation_history(conn, token, exclude_task_id=None, limit=10)
 # Returns: list[ConversationMessage(id, prompt, result, created_at, actions_taken, source_type, user_id, ...)]
 ```
 
-A running task is stopped by setting `tasks.cancel_requested = 1` (`!stop`, the web cancel endpoint), which the worker polls through `is_task_cancelled`.
+A running task is stopped by setting `tasks.cancel_requested = 1` (`!stop`, the web cancel endpoint), which the worker polls through `is_task_cancelled`. A `pending` one has no worker to read it and is ended with `cancel_pending_task`. `commands.stop_task` picks between the two.
 
 ### Cleanup
 

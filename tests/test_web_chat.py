@@ -2242,6 +2242,23 @@ class TestChatTaskActions:
         with db.get_db(mod._config.db_path) as c:
             assert db.get_task(c, tid).status == "cancelled"
 
+    async def test_cancel_during_the_retry_wait_ends_the_task(self, chat_client):
+        """ISSUE-1485: the flag alone left the notice up and the retry scheduled."""
+        import istota.webui.app as mod
+        cookies = await _login(chat_client, "alice")
+        tid = await self._seed_task("alice", status="running")
+        with db.get_db(mod._config.db_path) as c:
+            db.set_task_pending_retry(c, tid, "model error", 4)
+        resp = await chat_client.post(
+            f"/istota/api/chat/tasks/{tid}/cancel", cookies=cookies,
+            headers={"origin": "https://example.com"},
+        )
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "cancelled"}
+        with db.get_db(mod._config.db_path) as c:
+            assert db.get_task(c, tid).status == "cancelled"
+        assert [e["kind"] for e in mod._load_task_events(tid, 0)] == ["cancelled", "done"]
+
     async def test_cancel_running_sets_flag(self, chat_client):
         cookies = await _login(chat_client, "alice")
         tid = await self._seed_task("alice", status="running")

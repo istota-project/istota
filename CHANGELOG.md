@@ -112,6 +112,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Stop ends a task that waits.** After a failed attempt, while the chat said that it would retry in some minutes, Stop and `!stop` did nothing and the next attempt ran. Both now end such a task at once, and one that no worker has started yet. A task whose attempt fails just after you stop it is no longer tried again or reported as failed.
+
 - **On a Mac, a command that stops the VM lets go of the terminal when it is done.** A leftover timer kept the terminal in use for up to a minute afterwards.
 
 - **A model on your own machine that needs no key works without one.** `doctor` called a local model with no API key fine, but each message to it failed after about half a minute of retries. Any text as the key was the way round that, and it can stay.

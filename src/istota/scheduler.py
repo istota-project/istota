@@ -4034,6 +4034,19 @@ def _in_private_email_room(config: Config, task: db.Task) -> bool:
         return False
 
 
+def _stopped_while_failing(conn, task_id: int) -> bool:
+    """Whether the user stopped a task whose attempt then failed on its own error.
+
+    The attempt can end before its cancel check reads the flag. Such a task is
+    cancelled: a retry would run what was stopped, since nothing reads the flag
+    of a queued row (ISSUE-1485), and a failure notice is about work nobody wants.
+    Takes the write lock, so a later stop finds the row as this attempt left it.
+    """
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    return db.is_task_cancelled(conn, task_id)
+
+
 def _stop_spent_once_job(conn, config: Config, task) -> bool:
     """Suspend a dated `once` job whose one time has gone without a success, which would
     otherwise come due again in a year with nobody expecting it (#1388).
@@ -4403,7 +4416,9 @@ def _process_one_task(
                     or current.attempt_count != task.attempt_count):
                 return task_id, False
             decision = decide_retry(task, result, success=success, **retry_flags(task, result, success=success))
-            if decision.will_retry:
+            if not success and _stopped_while_failing(conn, task_id):
+                db.update_task_status(conn, task_id, "cancelled", error="Cancelled by user")
+            elif decision.will_retry:
                 db.set_task_pending_retry(conn, task_id, result, decision.delay_minutes)
             else:
                 db.update_task_status(conn, task_id, "completed" if success else "failed",
@@ -5717,6 +5732,13 @@ def _process_one_task(
             # decision so they cannot disagree about it.
             flags = retry_flags(task, result, success=False)
             decision = decide_retry(task, result, **flags)
+            if (not flags["is_cancelled"] and not flags["is_policy"]
+                    and _stopped_while_failing(conn, task_id)):
+                db.log_task(conn, task_id, "warn",
+                            f"Attempt failed after the user stopped it: {result[:500]}")
+                result = "Cancelled by user"
+                flags = retry_flags(task, result, success=False)
+                decision = decide_retry(task, result, **flags)
             if flags["is_permanent"]:
                 logger.warning(
                     "Task %d: permanent provider error, not retrying: %s",

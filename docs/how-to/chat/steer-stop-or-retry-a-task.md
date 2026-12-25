@@ -23,9 +23,9 @@ This works only when the room runs on the native brain. `!brain` shows which one
 !stop #1234
 ```
 
-`!stop` stops your latest task in this room. What the task already did, such as a mail it sent, stays done.
+`!stop` stops your latest task in this room, as the Stop button in web chat does for the task it shows. A task that runs goes before one that waits. One that waits, for its turn or for another attempt after an error, ends at once. What the task already did, such as a mail it sent, stays done.
 
-If nothing of yours runs here, the bot lists your tasks elsewhere with their ids. Stop one with its id, from any room. This is also how to stop a scheduled job that runs. An admin can stop another user's running task.
+If nothing of yours runs or waits here, the bot lists your tasks elsewhere with their ids. Stop one with its id, from any room. This is also how to stop a scheduled job that runs. An admin can stop another user's running task.
 
 A task that waits for your answer is dropped. In the `istota repl` session, Ctrl-C stops the running turn.
 

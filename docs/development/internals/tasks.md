@@ -159,6 +159,10 @@ For a scheduled job, the failure also counts towards the job's own limit, which 
 
 ## Stopping a running task
 
+`!stop` and the web cancel endpoint share `commands.stop_task`. A `pending` task, queued or between two attempts, is set to `cancelled` in one conditional update, so a worker claiming it at that moment either loses the row or finds `cancel_requested` set. `stop_task` then writes the `cancelled` and `done` events itself, as no worker will. A task that was stopped while an attempt ran becomes `cancelled` also when that attempt fails for another reason, a policy refusal aside.
+
+The rest of this section is about a task whose attempt runs.
+
 Cancelling from chat (`!stop`) or the web cancel endpoint, and a task hitting `task_timeout_minutes`, all signal the **whole process group** rather than the brain's own process. `kill_process_group(pid, sig)` is the one implementation, shared by both kill paths in `ClaudeCodeBrain`'s streaming spawn, by `!stop` and the web endpoint, and by the scheduler's and the native brain's timeout kills.
 
 Killing only the top-level process would leave everything it launched running with nothing to stop it.
