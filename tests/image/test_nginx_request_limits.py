@@ -188,7 +188,7 @@ def _send_slowly(sock: socket.socket, at_most: int) -> tuple[int, bytes]:
     ("/istota/api/chat/attachments", 100 * MIB),
     ("/istota/api/workspace/upload", 100 * MIB),
     ("/istota/", 100 * MIB),
-    ("/webhooks/location", 9 * MIB),
+    ("/webhooks/location", 2 * MIB),
 ])
 def test_an_upload_with_no_session_is_answered_before_it_has_arrived(local, path, declared):
     with _connect(local) as sock:

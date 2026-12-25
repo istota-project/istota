@@ -2824,6 +2824,7 @@ class TestChatFilePreview:
         disposition = "inline" if kind == "image" else "attachment"
         assert download.headers["content-disposition"].startswith(disposition)
         assert download.headers["x-content-type-options"] == "nosniff"
+        assert download.headers["content-security-policy"] == "default-src 'none'; sandbox"
         assert download.headers["cache-control"] == "private, no-store"
 
     @pytest.mark.parametrize("body,expected", [
@@ -3133,19 +3134,17 @@ class TestChatFileInlineImages:
         resp = await self._get(chat_client, cookies, nc_path)
         assert resp.status_code == 200
         assert resp.headers["content-disposition"].startswith("attachment")
-        assert "content-security-policy" not in resp.headers
+        assert resp.headers["content-security-policy"] == "default-src 'none'; sandbox"
 
     async def test_an_svg_named_svg_is_an_attachment_under_its_own_type(
         self, chat_client, tmp_path,
     ):
-        """The attachment branch is byte-identical to before this change, which
-        means its `Content-Type` still comes from Starlette's guess off the
-        filename — `image/svg+xml` here, a script-bearing type.
+        """The attachment branch's `Content-Type` comes from the filename:
+        `image/svg+xml` here, a script-bearing type.
 
-        That is safe only because `attachment` wins, so this pins the pairing
-        rather than the type alone: it is what goes red if a later change drops
-        `content_disposition_type="attachment"`, or if Starlette's default
-        flips. The `.png` case above cannot cover it — `evil.png` guesses to
+        That is safe only beside `attachment` and the sandbox CSP, so this pins
+        the three together: a browser saves the file, and a web view that shows
+        it as a page runs nothing in it. The `.png` case above cannot cover it — `evil.png` guesses to
         `image/png` on both branches, so a type assertion there is vacuously
         true whichever branch ran.
         """
@@ -3156,7 +3155,19 @@ class TestChatFileInlineImages:
         assert resp.headers["content-disposition"].startswith("attachment")
         assert resp.headers["content-type"] == "image/svg+xml"
         assert resp.headers["x-content-type-options"] == "nosniff"
-        assert "content-security-policy" not in resp.headers
+        assert resp.headers["content-security-policy"] == "default-src 'none'; sandbox"
+
+    async def test_an_html_file_is_a_sandboxed_attachment(self, chat_client, tmp_path):
+        nc_path = _workspace_bytes(
+            tmp_path, "alice", "istota/invoice.html", b"<script>document.title='x'</script>",
+        )
+        cookies = await _login(chat_client, "alice")
+        resp = await self._get(chat_client, cookies, nc_path)
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/html")
+        assert resp.headers["content-disposition"].startswith("attachment")
+        assert resp.headers.get_list("content-security-policy") == ["default-src 'none'; sandbox"]
+        assert resp.headers.get_list("x-content-type-options") == ["nosniff"]
 
     async def test_html_named_png_is_still_an_attachment(self, chat_client, tmp_path):
         nc_path = _workspace_bytes(
@@ -3385,7 +3396,7 @@ class TestTheDownloadServesTheDescriptorItValidated:
         assert headers["accept-ranges"] == "bytes"
         assert headers["cache-control"] == "private, no-store"
         assert headers["x-content-type-options"] == "nosniff"
-        assert "content-security-policy" not in headers
+        assert headers["content-security-policy"] == "default-src 'none'; sandbox"
 
     async def test_media_seeks_with_a_range_request(self, chat_client, tmp_path):
         """The viewer's `<audio>` and `<video>` load this URL and seek with

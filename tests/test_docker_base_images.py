@@ -248,13 +248,16 @@ def test_the_negative_controls_take_their_base_as_an_argument() -> None:
 # The images each VM builds from a signed release tag (the one-deployment-shape
 # spec, Stage 6). A tag is only as reproducible as the bases it names, so every
 # `FROM` and `COPY --from` image in these is pinned by digest. The browser image
-# is vendored, and its base is pinned when upstream pins it; the test runners
+# is vendored, so a pin moved here has to be moved upstream too. The test runners
 # under docker/test/ ship nothing.
 SHIPPED_DOCKERFILES = (
     Path("docker/istota/Dockerfile"),
     Path("docker/devbox/Dockerfile"),
     Path("docker/whatsapp-baileys/Dockerfile"),
+    Path("docker/browser/Dockerfile"),
 )
+# The browser's second stage builds on its first, or on the released copy of it.
+_STAGE_ARGS = {"${BROWSER_BASE}"}
 _COPY_FROM_RE = re.compile(r"^\s*COPY\s+--from=(?P<image>\S+)", re.IGNORECASE)
 _DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 
@@ -268,7 +271,7 @@ def test_every_shipped_base_is_pinned_by_digest(rel: Path) -> None:
         for line in lines
         if _FROM_RE.match(line) and " as " in line.lower()
     }
-    images = [image for _, image in _from_images(path)]
+    images = [image for _, image in _from_images(path) if image not in _STAGE_ARGS]
     for line in lines:
         match = _COPY_FROM_RE.match(line)
         if match and match.group("image").lower() not in stages:
@@ -282,3 +285,19 @@ def test_the_stacks_pulled_nginx_is_pinned_by_digest() -> None:
     compose = (DOCKER / "docker-compose.yml").read_text()
     images = re.findall(r"^\s*image:\s*(nginx\S*)\s*$", compose, re.M)
     assert images and all(_DIGEST.search(image) for image in images), images
+
+
+def test_the_stacks_pulled_signaling_server_defaults_to_a_digest() -> None:
+    compose = (DOCKER / "docker-compose.yml").read_text()
+    images = re.findall(r"^\s*image:\s*strukturag/\S+:\$\{\w+:-([^}]+)\}\s*$", compose, re.M)
+    assert len(images) == 1 and _DIGEST.search(images[0]), images
+
+
+def test_the_daemon_and_the_browser_are_on_one_python() -> None:
+    """Two pins of one image: a security release is taken in both or in neither."""
+    pins = {
+        rel: [image for _, image in _from_images(REPO / rel) if image.startswith("python:")]
+        for rel in (Path("docker/istota/Dockerfile"), Path("docker/browser/Dockerfile"))
+    }
+    assert all(len(found) == 1 for found in pins.values()), pins
+    assert len({found[0] for found in pins.values()}) == 1, pins

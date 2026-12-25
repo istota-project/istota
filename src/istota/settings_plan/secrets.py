@@ -161,6 +161,7 @@ def _secret_state(conn, user, scopes):
 def plan_secrets(plan, user, context, options):
     from istota import db
     from istota.credentials import audit, store
+    from istota.credentials.schema import value_refusal
     from istota.lib.sqlite_util import connect_read_only
     from istota.settings_plan.engine import ExecutionError, Operation, Unit, state_digest
 
@@ -198,6 +199,8 @@ def plan_secrets(plan, user, context, options):
                     except (store.SecretKeyMissingError, store.SecretKeyTooWeakError, store.SecretDecryptionError):
                         raise ExecutionError("secret_comparison_failed", [*path, service, key]) from None
                     if current != value:
+                        if value_refusal(service, key, value):
+                            raise ExecutionError("secret_value_too_short", [*path, service, key])
                         operations.append(Operation("secrets", f"{service}.{key}", "update" if present else "create",
                                                     user=user, expected_state=expected))
             if options.prune_secrets:

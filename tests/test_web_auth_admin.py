@@ -147,11 +147,20 @@ async def test_revokes_nextcloud_and_preserves_profile(client, configured, actio
     assert user_profiles.get_profile(path, "bob") is not None
 
 
-@pytest.mark.parametrize("action", ["disable", "logout-all", "invite", "reset", "remove"])
+@pytest.mark.parametrize("action", ["disable", "invite", "reset", "remove"])
 async def test_nextcloud_only_controls_refuse(client, configured, action):
     web_auth.delete_identity(configured._config.db_path, "bob")
     response = await client.request("DELETE" if action == "remove" else "POST", "/istota/api/admin/users/bob" + ("" if action == "remove" else f"/{action}"), json={"disabled": True})
     assert response.status_code == 400
+
+
+async def test_sign_out_everywhere_reaches_a_nextcloud_only_user(client, configured):
+    path = configured._config.db_path
+    web_auth.delete_identity(path, "bob")
+    before = web_auth.get_retired_epoch(path, "bob")
+    assert (await client.post("/istota/api/admin/users/bob/logout-all")).status_code == 200
+    assert web_auth.get_retired_epoch(path, "bob") == before + 1
+    assert (await client.post("/istota/api/admin/users/nobody/logout-all")).status_code == 400
 
 
 @pytest.mark.parametrize("action", ["disable", "remove"])

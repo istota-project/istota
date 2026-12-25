@@ -117,8 +117,8 @@ async def test_logout_removes_only_session_registration(client):  # noqa: F811
     session = first.cookies
     other_login = await _login(client, "alice")
     second = await client.post(URL, cookies=other_login, headers=ORIGIN, json={**BODY, "token": "cd" * 32})
-    response = await client.get("/istota/logout", cookies=session, follow_redirects=False)
-    assert response.status_code == 302
+    response = await client.post("/istota/logout", cookies=session, headers=ORIGIN)
+    assert response.status_code == 200
     with db.get_db(_db_path()) as conn:
         assert [r[0] for r in conn.execute("SELECT id FROM push_devices")] == [second.json()["id"]]
 
@@ -131,10 +131,10 @@ async def test_old_session_logout_cannot_remove_new_registration(client, new_use
     cookies = await _login(client, new_user)
     second = await client.post(URL, cookies=cookies, headers=ORIGIN, json=BODY)
     assert second.json() == first.json()
-    await client.get("/istota/logout", cookies=session, follow_redirects=False)
+    await client.post("/istota/logout", cookies=session, headers=ORIGIN)
     with db.get_db(_db_path()) as conn:
         assert conn.execute("SELECT user_id FROM push_devices").fetchone()[0] == new_user
-    await client.get("/istota/logout", cookies=second.cookies, follow_redirects=False)
+    await client.post("/istota/logout", cookies=second.cookies, headers=ORIGIN)
     with db.get_db(_db_path()) as conn:
         assert conn.execute("SELECT COUNT(*) FROM push_devices").fetchone()[0] == 0
 
@@ -163,20 +163,19 @@ async def test_logout_after_older_poll_cookie_removes_enrollment(client, monkeyp
         release.set()
     older_response = await poll
     assert older_response.status_code == 200
-    response = await client.get("/istota/logout", cookies=older_response.cookies, follow_redirects=False)
-    assert response.status_code == 302
+    response = await client.post("/istota/logout", cookies=older_response.cookies, headers=ORIGIN)
+    assert response.status_code == 200
     with db.get_db(_db_path()) as conn:
         assert conn.execute("SELECT COUNT(*) FROM push_devices").fetchone()[0] == 0
 
 
-async def test_legacy_login_requires_fresh_sign_in_before_enrollment(client):  # noqa: F811
+async def test_a_session_with_no_id_enrolls_and_its_logout_removes_the_device(client):  # noqa: F811
     from istota.webui import app as web
     from tests.test_web_auth_routes import set_session
 
     set_session(client, web, {"user": {"username": "alice"}, "auth": {"method": "nextcloud", "epoch": 0}})
-    response = await client.post(URL, headers=ORIGIN, json=BODY)
-    assert response.status_code == 409
-    assert "Sign out and sign in again" in response.json()["detail"]
+    assert (await client.post(URL, headers=ORIGIN, json=BODY)).status_code == 200
+    assert (await client.post("/istota/logout", headers=ORIGIN)).status_code == 200
     with db.get_db(_db_path()) as conn:
         assert conn.execute("SELECT COUNT(*) FROM push_devices").fetchone()[0] == 0
 

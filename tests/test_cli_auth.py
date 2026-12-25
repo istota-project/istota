@@ -196,11 +196,19 @@ def test_parser_rejects_password_flag(invoke, verb):
     assert invoke(*args, "--password")[0] == 2
 
 
-@pytest.mark.parametrize("verb", ["set-password", "invite", "reset", "sign-in-code", "disable", "enable", "logout-all"])
+@pytest.mark.parametrize("verb", ["set-password", "invite", "reset", "sign-in-code", "disable", "enable"])
 def test_missing_identity_refused(config, invoke, verb):
     user_profiles.ensure_profile(config.db_path, "alice")
     assert invoke(verb, "alice")[0] == 1
     assert web_auth.get_identity(config.db_path, "alice") is None
+
+
+def test_logout_all_reaches_a_user_with_no_identity(config, invoke):
+    user_profiles.ensure_profile(config.db_path, "alice")
+    assert invoke("logout-all", "alice")[0] == 0
+    assert web_auth.get_retired_epoch(config.db_path, "alice") == 1
+    code, _, err = invoke("logout-all", "nobody")
+    assert code == 1 and "No such user" in err
 
 
 def test_send_disabled_and_missing_origin_issue_nothing(config, identity, invoke):

@@ -90,9 +90,8 @@ def test_epochs_and_missing_identity(db_path, identity):
     epochs.append(auth.clear_password(db_path, "alice"))
     epochs.append(auth.bump_epoch(db_path, "alice"))
     assert all(a < b for a, b in zip(epochs, epochs[1:]))
-    for operation in (auth.bump_epoch, lambda path, uid: auth.set_disabled(path, uid, True)):
-        with pytest.raises(ValueError):
-            operation(db_path, "nextcloud-only")
+    with pytest.raises(ValueError):
+        auth.set_disabled(db_path, "nextcloud-only", True)
 
 
 def test_identity_recreation_does_not_reuse_epoch(db_path, identity):
@@ -154,7 +153,7 @@ def test_a_zero_budget_in_config_toml_still_admits_the_first_sign_in(db_path, tm
     """ISSUE-1197: `0` read as "no limit" by an admin used to refuse every sign-in."""
     zeroed = ["auth_throttle_max_email", "auth_throttle_max_ip", "auth_mail_link_max_email",
               "auth_sign_in_code_ttl_minutes", "auth_step_up_ttl_minutes",
-              "auth_enrol_ttl_hours", "auth_reset_ttl_hours"]
+              "auth_enrol_ttl_hours", "auth_reset_ttl_hours", "auth_session_max_days"]
     path = tmp_path / "config.toml"
     path.write_text(dumps({"web": {"auth": ["email"], **{key: 0 for key in zeroed}}}))
     config = load_config(path)

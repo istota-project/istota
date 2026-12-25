@@ -467,6 +467,12 @@ const user = {
   show_nav_unread_badges: true,
   bot_name: 'Istota',
   is_admin: true,
+  auth: {
+    method: 'email',
+    email: 'carol@example.com',
+    can_change_password: true,
+    can_set_password: false,
+  },
   // How the bot is reachable outside the web UI. `email` is null on an
   // instance with email switched off, which drops the dashboard's email tip.
   contact: {
@@ -11527,6 +11533,11 @@ const handlers: MockHandler[] = [
   ({ url, method, body }) => mockAssignmentRoutes(url, method, body),
   ({ url, method, body }) => mockMailAccountRoutes(url, method, body),
   ({ url }) => (url === '/istota/api/me' ? user : undefined),
+  // The mock has no session to end: both answer, and the sign-in page opens.
+  ({ url, method }) =>
+    method === 'POST' && ['/istota/logout', '/istota/api/account/sign-out-everywhere'].includes(url)
+      ? { signed_out: true }
+      : undefined,
   ({ url }) =>
     url === '/istota/api/nav/unread'
       ? {
@@ -24943,7 +24954,8 @@ export function mockApi(): Plugin {
         if (
           !req.url?.startsWith('/istota/api/') &&
           !req.url?.startsWith('/istota/money/api/') &&
-          !req.url?.startsWith('/istota/public/api/')
+          !req.url?.startsWith('/istota/public/api/') &&
+          !(req.url === '/istota/logout' && req.method === 'POST')
         )
           return next();
 
