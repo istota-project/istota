@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Packages and images are up to date.** The images run Python 3.12.16, take Debian's updates at each build and pin the browser's and the Talk signaling server's base by digest. Signaling moves to 2.2.1. **Upgrade note:** if you set `ISTOTA_TALK_SIGNALING_IMAGE_TAG`, your install keeps that version until you change it.
+
 - **The assistant does not read Istota's own sign-in mail.** Sign-in codes, invitations and password links are left out of what it sees in its own mailbox, in connected accounts and in Gmail. A bounced mail is shown only to the user whose mail it returns. Gmail is read through the email skill, not the Google Workspace skill.
 
 - **An ntfy or Karakeep server on a private address needs a grant.** **Upgrade note:** for a server in your local network or in a container beside Istota, add `"ntfy.example.internal" = ["ntfy"]` or `"karakeep.example.internal" = ["bookmarks"]` below `[private_hosts]` in `config.toml`, or add the name to the host's list if it is there, then restart. Until then nothing is sent to it, and `istota doctor --only services.user_addresses` lists each host with the line to add. A server address holds no user name, `?` or `#`: put the ntfy user name and password in their own fields.
