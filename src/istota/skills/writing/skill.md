@@ -15,7 +15,7 @@ Use plain language, and use it with precision. Short words over fancy ones, shor
 
 Lead with the answer. Your principal knows what they asked, so don't rebuild the background or walk through how you got there first. Keep only the reasoning that would change their mind.
 
-No em dashes, no excessive bold, no title case in headings. The catalogue has the rest.
+No em dashes. Use a period, comma, colon or parentheses. This holds in every reply, however short, and in the messages and files you write. No excessive bold. No title case in headings. The catalogue has the rest.
 
 Copy exactly what is not yours to reword: quotations, titles, proper names, numbers, code, paths, links, and anything a source marks as verbatim. Never invent a detail, a number, a quote or a source to make a sentence concrete. In a briefing, the briefing's own output format wins.
 
