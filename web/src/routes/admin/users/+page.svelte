@@ -143,18 +143,19 @@
 
   function userActions(user: AdminUser): KebabItem[] {
     const editItem: KebabItem = { label: 'Edit settings', onSelect: () => edit(user) };
+    const signOutItem: KebabItem = {
+      label: 'Sign out everywhere',
+      disabled: busy,
+      onSelect: () => requestConfirmation(user, 'logout-all'),
+    };
     // A login email is attached from the editor's Login section.
-    if (!user.identity) return [editItem];
+    if (!user.identity) return [editItem, signOutItem];
     const mailDisabled = busy || !view?.email_enabled || user.identity?.disabled;
     return [
       editItem,
       { label: 'Send invitation', disabled: mailDisabled, onSelect: () => act(user, 'invite') },
       { label: 'Send password reset', disabled: mailDisabled, onSelect: () => act(user, 'reset') },
-      {
-        label: 'Sign out everywhere',
-        disabled: busy,
-        onSelect: () => requestConfirmation(user, 'logout-all'),
-      },
+      signOutItem,
       {
         label: user.identity?.disabled ? 'Enable web access' : 'Disable web access',
         disabled: busy,

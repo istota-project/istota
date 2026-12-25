@@ -1456,6 +1456,7 @@ class TestCredentialMaintenance:
         "istota.credentials.audit.prune",
         "istota.config_editor.requests.prune",
         "istota.webui.auth.prune_step_ups",
+        "istota.webui.auth.prune_ended_sessions",
         "istota.webui.mobile_auth.prune_requests",
         "istota.webui.secret_links.prune",
     )

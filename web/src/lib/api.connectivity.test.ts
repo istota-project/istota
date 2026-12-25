@@ -60,6 +60,19 @@ describe('account password', () => {
       }),
     );
   });
+
+  it('ends this browser’s session with a POST, and rejects unless the server did', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { signed_out: true }));
+    await api.signOut();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/logout',
+      expect.objectContaining({ method: 'POST', credentials: 'same-origin' }),
+    );
+    fetchMock.mockResolvedValue(jsonResponse(500, {}));
+    await expect(api.signOut()).rejects.toThrow('Could not log out');
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
+    await expect(api.signOut()).rejects.toThrow('Could not log out');
+  });
 });
 
 describe('apiFetch', () => {

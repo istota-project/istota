@@ -70,7 +70,7 @@ The account is the user's. The values are encrypted under the master key in the 
 | Provider keys | `provider_keys`: the provider's id | Command line only | [The user's own key](models.md#whose-key-a-request-carries) for a model provider |
 | Monarch Money | `monarch`: `session_id`, `csrftoken` | Money settings | Importing transactions |
 | Tumblr | `feeds`: `tumblr_api_key`\* | Feeds settings | Reading Tumblr feeds |
-| Overland | `overland`: `ingest_token` | Location settings | The old shared location token. Each device now has [its own](modules/location.md#devices), stored as a hash. The shared one still works, and nothing makes a new one |
+| Overland | `overland`: `ingest_token` | Location settings | The old shared location token. Each device now has [its own](modules/location.md#devices), stored as a hash. The shared one still works, and nothing makes a new one. A value that you set yourself needs at least 32 characters |
 | CARTO basemap | `carto`: `api_key`\* | Location settings | The user's maps. Setting it makes CARTO that user's map, whatever [`[web.map] provider`](configuration/core.md#webmap) says |
 | A skill plugin's | `plugin_…`: the keys that its manifest names | Plugins | The plugin. A key that no manifest marks as sensitive is shown to its owner |
 

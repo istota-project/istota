@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import time
 
 try:
     import authlib  # noqa: F401
@@ -266,7 +267,7 @@ class _FakeRequest:
         self.headers = {}
         from types import SimpleNamespace
 
-        self.session = {"user": {"username": "alice"}}
+        self.session = {"user": {"username": "alice"}, "session_id": "s1", "started_at": int(time.time())}
         self.state = SimpleNamespace()
         self._checks = 0
         self._limit = disconnect_after

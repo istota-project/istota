@@ -149,7 +149,7 @@ In `direct` mode, before the first certificate exists, nginx serves only the ACM
 | `/istota/api/`, except the uploads and the routes that carry a file's or document's text | 1 MB | fixed |
 | `/istota/auth/` | 8k | fixed |
 | `/istota/public/api/`, the signed-out pages' calls | 32k, and 128k for `/istota/public/api/credential-link` | fixed |
-| `/webhooks/location` | 10m | fixed |
+| `/webhooks/location` | 2m | fixed |
 | `/webhooks/whatsapp` | 512k | fixed |
 | Every other path under `/webhooks/` | 128k | fixed |
 

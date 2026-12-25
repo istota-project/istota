@@ -237,6 +237,7 @@ def test_an_html_panel_source_is_an_attachment(source_client):
     assert resp.status_code == 200
     assert resp.headers["content-disposition"].startswith("attachment")
     assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers["content-security-policy"] == "default-src 'none'; sandbox"
 
 
 def test_an_html_source_labelled_pdf_is_an_attachment(source_client):
@@ -259,4 +260,6 @@ def test_a_pdf_or_raster_source_is_inline_with_its_sniffed_type(
     assert resp.status_code == 200
     assert resp.headers["content-disposition"].startswith("inline")
     assert resp.headers["content-type"].startswith(expected)
+    # The panel page embeds a PDF by URL, and a browser shows none in a sandbox.
+    assert ("content-security-policy" in resp.headers) == (expected != "application/pdf")
     assert resp.headers["x-content-type-options"] == "nosniff"

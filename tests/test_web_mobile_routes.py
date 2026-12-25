@@ -137,7 +137,7 @@ async def test_email_handoff_continues_login_and_creates_fresh_session(client, c
         cookie = response.headers["set-cookie"].lower()
         assert "secure" in cookie and "httponly" in cookie and "samesite=lax" in cookie
         fresh = session(native)
-        assert set(fresh) == {"user", "auth", "session_id", "mobile_handoff_id"}
+        assert set(fresh) == {"user", "auth", "session_id", "started_at", "mobile_handoff_id"}
         assert fresh["session_id"] != browser_session["session_id"]
         assert fresh["auth"] == browser_session["auth"]
         receipt = await native.get("/istota/api/mobile/session")
