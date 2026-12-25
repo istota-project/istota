@@ -115,6 +115,7 @@ The answer is on the occurrence. `_create_scheduled_job_task` writes `tasks.egre
 The effect on each way out is in [the reference](../../reference/sandbox.md#what-each-task-may-reach). Behind it:
 
 - WebFetch on both brains uses `WebFetchPolicy.exact_hosts`, checked on every redirect hop before anything resolves. On the CLI the policy is in the document that `istota_web` reads.
+- `WebFetchPolicy.own_hosts` and the browser proxy's `BROWSER_OWN_HOSTS` refuse the install's own names (`webui.origin.own_hosts`) before any grant is read, and `_egress_grants_in_force` drops a grant that names one. `extra_hosts` is the operator's and is left alone.
 - A Full job adds its own host and endpoint grants to the shell's list through `Reach.granted_hosts`, under the same operator check. A public job and a job answering a stranger's mail add none, since they read input strangers wrote with open WebFetch.
 - `developer` stays in a limited task. Without `skill:devbox` it has no exec socket, so a shimmed `npm` or `node` exits 120.
 - `briefings` source and block writes are refused because the daemon fetches what they name, and the `briefings_config` ones because research runs with open web on what they write.

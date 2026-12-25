@@ -50,6 +50,10 @@ On the stack, `istota setup --hostname` writes it. In `direct` and `proxied` ing
 
 [`istota-stack public-address`](../cli/istota-stack.md#the-public-address) writes `public_hostname` and `tunnel`. The stack refuses to start with `public_hostname` under any ingress but `local`, and Open Cloud Mesh refuses one that is the host of `[nextcloud] url`. The web app answers at both names. Each has its own sessions, and a page at one cannot post to the other.
 
+A task's web tools do not open the install itself. The browser and `WebFetch` refuse `hostname` and `public_hostname` on any port, and at every redirect. A name with letters outside ASCII is compared in its `xn--` form; write one that contains `ß` in that form yourself. The rule is for the exact name, so a subdomain or a sibling name is open like any other site. A Nextcloud or a [static site](../../how-to/operate/set-up-ingress-and-tls.md#serve-your-own-site-at-the-root) on the same name is refused with it. A grant in [`[private_hosts]`](#private_hosts) or an approval on a job's page does not open the name.
+
+`enabled` and `base_path` are retired and ignored with a warning. Istota serves no directory that a task can write.
+
 ### A local install
 
 An install whose `hostname` is `localhost:<port>` answers at `http://127.0.0.1:<port>` as well. No setting names that address.
@@ -64,8 +68,6 @@ An install whose `hostname` is `localhost:<port>` answers at `http://127.0.0.1:<
 | Any other port, and `[::1]` | Not accepted by the origin check |
 
 Istota uses `127.0.0.1` because `localhost` can also mean the IPv6 address `::1`, where the install does not listen and another program can.
-
-`enabled` and `base_path` are retired and ignored with a warning. Istota serves no directory that a task can write.
 
 ## `[web]`
 
@@ -189,7 +191,7 @@ A grant reaches only the consumers it names, and lets a different thing happen f
 
 | Consumer | Who chooses the address | What a grant allows |
 |---|---|---|
-| `browser` | The model, and any page it loads | Chrome reaches the host through its proxy, and on a VM the firewall opens the addresses it resolves to, refreshed every five minutes. Loopback and the VM's own address stay refused. A change restarts the stack |
+| `browser` | The model, and any page it loads | Chrome reaches the host through its proxy, and on a VM the firewall opens the addresses it resolves to, refreshed every five minutes. Loopback, the VM's own address and [Istota's own names](#site) stay refused. A change restarts the stack |
 | `wordpress` | The user who connects a site | The [`wordpress` skill](../wordpress.md) sends that site's credentials to the host. HTTPS is still required |
 | `mail_accounts` | The user who types a server name | The daemon sends that user's mail password to the host. [Certificates are still verified](../../how-to/connect/set-up-the-bot-mailbox.md) |
 | `sharing` | A user who adds a calendar feed, or the server a share names | The daemon [fetches from the host](../sharing.md), over plain HTTP too. A redirect may reach a private address only on the same listed host |

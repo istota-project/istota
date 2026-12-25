@@ -674,6 +674,9 @@ REFUSED_ON_GMAIL = [
     ["reply", "m0dan", "--body", "b"],
     ["reply-all", "m0old", "--body", "b"],
     ["read", TRIGGER_ID, "--scope", "all"],
+    # The headers and the source name more than the message does.
+    ["read", TRIGGER_ID, "--headers"],
+    ["read", TRIGGER_ID, "--raw"],
 ]
 
 
@@ -751,6 +754,8 @@ class TestTheVerbGuardOnImap:
         ["read", "42", "--account", "home"],
         ["read", "42", "--account", "gmail"],
         ["read", "42", "--folder", "Archive"],
+        ["read", "42", "--headers"],
+        ["read", "42", "--raw"],
         ["thread", "42"],
         ["reply", "41", "--body", "b"],
         ["list", "--account", "work"],

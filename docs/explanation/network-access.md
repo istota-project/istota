@@ -32,7 +32,7 @@ Bytes leave a task in three ways, and each has its own guard.
 
 **Programs in the sandbox** have no network. Everything they send goes through a proxy with a list of hosts. In a chat the list has the usual registries and the services that your skills use. In a limited task it has the operator's services and what you approved. This list applies even when you ask in a chat, so `curl` to a strange site fails where the bot's page reader succeeds.
 
-**The page reader** fetches for the bot from outside the sandbox, without your cookies or passwords. In a limited task it takes only approved hosts, on every redirect too. It never opens an address in your own network.
+**The page reader** fetches for the bot from outside the sandbox, without your cookies or passwords. In a limited task it takes only approved hosts, on every redirect too. It never opens an address in your own network, or Istota's own web address.
 
 **The skills** run outside, and the proxy's list does not hold them. Instead each skill is one of two kinds. Some talk only to your own services or a fixed provider, such as the calendar or the markets. They work in limited tasks, less a few commands that would make Istota fetch from an address the task chose. The others can send wherever they are told, such as the browser, and a limited task has them only if you approve the skill.
 
@@ -55,7 +55,7 @@ The exception is a site for which you stored a credential and gave the task acce
 ## What this does not protect against
 
 - **A host is not a person.** If you approve a site that many people use, such as a forge or a file service, the job can also reach a stranger's account there.
-- **The browser and the devbox know no hosts.** Once a job or an assignment has one of them, it can send to anywhere.
+- **The browser and the devbox know no hosts.** Once a job or an assignment has one of them, it can send to anywhere. The devbox can also open Istota's own web address, as any visitor could.
 - **An approved host stays approved.** If the job's text changes, its hosts and skills remain. A job that has your data and one approved host can send that host whatever it has. Look at them when you no longer need them.
 - **A public job's text is not read by anyone** on most installs. The job has nothing of yours but what somebody, or the bot, wrote into the text.
 - **Only the job's text is approved.** A file that the job follows, or a script that it runs, can be changed afterwards by anyone who can write there, a limited task of yours included. A job with full access then does what the file says.

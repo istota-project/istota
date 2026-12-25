@@ -82,7 +82,7 @@ def run_proxy(proxy_module, upstream):
     """Start the proxy; ``dns`` maps a name to the addresses it resolves to."""
     started = []
 
-    def start(dns, private_hosts=(), far_port=None, fails=None, vpn=None):
+    def start(dns, private_hosts=(), far_port=None, fails=None, vpn=None, own_hosts=()):
         connected = []
 
         def resolve(host, port):
@@ -104,8 +104,8 @@ def run_proxy(proxy_module, upstream):
 
         async def main():
             box["server"] = await proxy_module.serve(
-                "127.0.0.1", 0, private_hosts=private_hosts, resolve=resolve, connect=connect,
-                **options,
+                "127.0.0.1", 0, private_hosts=private_hosts, own_hosts=own_hosts, resolve=resolve,
+                connect=connect, **options,
             )
             ready.set()
 
@@ -257,6 +257,66 @@ class TestAllowed:
         port, connected = run_proxy({"odd.corp": [address]}, private_hosts=["odd.corp"])
         assert _ask(port, _connect_request("odd.corp:9223")).startswith(b"HTTP/1.1 403")
         assert connected == []
+
+
+class TestTheInstallsOwnName:
+    """Refused by name, wherever it resolves and whatever is granted."""
+
+    OWN = "istota.example.com"
+
+    @pytest.mark.parametrize("authority", [
+        "istota.example.com:443", "istota.example.com:8443", "ISTOTA.Example.COM:443",
+        "istota.example.com.:443",
+    ])
+    def test_connect_is_refused(self, run_proxy, authority):
+        port, connected = run_proxy({self.OWN: [PUBLIC]}, own_hosts=[self.OWN])
+        reply = _ask(port, _connect_request(authority))
+        assert reply.startswith(b"HTTP/1.1 403")
+        assert b"Istota's own web address" in reply
+        assert connected == []
+
+    def test_plain_http_is_refused(self, run_proxy):
+        port, connected = run_proxy({self.OWN: [PUBLIC]}, own_hosts=[self.OWN])
+        reply = _ask(port, b"GET http://istota.example.com/istota/ HTTP/1.1\r\nHost: istota.example.com\r\n\r\n")
+        assert reply.startswith(b"HTTP/1.1 403") and b"Istota's own web address" in reply
+        assert connected == []
+
+    def test_no_grant_and_no_vpn_route_opens_it(self, run_proxy, proxy_module):
+        vpn = proxy_module.VpnRoute(("*",), ("127.0.0.1", 1))
+        port, connected = run_proxy(
+            {self.OWN: ["10.0.0.5"]}, private_hosts=[self.OWN], own_hosts=[self.OWN], vpn=vpn)
+        assert _ask(port, _connect_request("istota.example.com:443")).startswith(b"HTTP/1.1 403")
+        assert connected == []
+
+    @pytest.mark.parametrize("name", ["example.com", "cloud.example.com", "a.istota.example.com", "notistota.example.com"])
+    def test_a_name_beside_it_is_open(self, run_proxy, name):
+        port, connected = run_proxy({name: [PUBLIC]}, own_hosts=[self.OWN])
+        assert _ask(port, _connect_request(f"{name}:443")).startswith(b"HTTP/1.1 200")
+        assert connected == [(PUBLIC, 443)]
+
+    def test_the_cause_says_which_refusal_it_was(self, run_proxy, proxy_module, monkeypatch):
+        monkeypatch.setenv("BROWSER_REFUSAL_MARK", "per-start-mark")
+        port, _ = run_proxy({self.OWN: [PUBLIC]}, own_hosts=[self.OWN])
+        assert b"X-Istota-Refused: per-start-mark" in _ask(port, _connect_request("istota.example.com:443"))
+        monkeypatch.setattr(proxy_module, "PROXY_PORT", port)
+        assert proxy_module.failure_cause(0, self.OWN, 443, 0.0) == "own_address_refused"
+
+    def test_the_pdf_reader_refuses_it(self, proxy_module):
+        import pdf_text
+
+        with pytest.raises(pdf_text._Refused) as refused:
+            pdf_text._target(
+                "https://istota.example.com:8443/a.pdf", resolve=lambda host, port: [PUBLIC],
+                private_hosts=[self.OWN], own_hosts=[self.OWN],
+            )
+        assert refused.value.reason == "pdf_own_address"
+        assert "Istota's own web address" in pdf_text.MESSAGES["pdf_own_address"]
+
+    def test_the_names_from_the_environment(self, proxy_module, monkeypatch):
+        monkeypatch.setenv("BROWSER_OWN_HOSTS", "istota.example.com,other.example.com")
+        assert proxy_module.own_hosts() == ["istota.example.com", "other.example.com"]
+        monkeypatch.delenv("BROWSER_OWN_HOSTS")
+        assert proxy_module.own_hosts() == []
 
 
 class Stubborn:

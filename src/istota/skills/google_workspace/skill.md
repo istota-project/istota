@@ -95,6 +95,7 @@ It does not read mail either. `+triage`, `+read`, `+watch`, `users messages list
 istota-skill email list --account gmail --unread                       # the inbox, or --folder LABEL
 istota-skill email search "from:anna@example.com newer_than:7d" --account gmail  # Gmail query, all mail
 istota-skill email read MESSAGE_ID --account gmail                     # adds thread_id and labels
+istota-skill email read MESSAGE_ID --account gmail --headers           # every header, and Gmail's sender check; --raw for the source
 istota-skill email thread MESSAGE_ID --account gmail
 istota-skill email attachments MESSAGE_ID --account gmail --dest {workspace}/attachments
 ```

@@ -95,7 +95,7 @@ Chrome opens pages that anyone could have written, so it gets its own limits, th
 
 **Chrome's own sandbox is on.** Each page's process has its own user, process and network namespaces, and on arm64 also a filter on system calls. A page that takes over its process has no files, no network and no view of other processes. Chrome will not start on a stack that cannot give it this. Its user cannot read the token that opens the browser service.
 
-**The container sends only to public addresses.** A proxy in it refuses private ones, except those you grant.
+**The container sends only to public addresses.** A proxy in it refuses private ones, except those you grant. It also refuses Istota's own address, and so does the page reader. A sign-in link or a one-use link that a task reads therefore cannot be opened with either of them.
 
 **A firewall outside the container drops the same traffic**, in case code gets out of Chrome's sandbox and opens its own connections. It also keeps the browser away from services on Istota's own machine. A stack started without `istota-stack` has no such firewall. It holds the optional VPN container the same way: the browser may use its proxy, and that container opens nothing to a private address.
 
@@ -219,7 +219,7 @@ These risks remain on an install that is set up as intended:
 - A scheduled job that can write its owner's `CRON.md` can put what it holds into the text of a new public job, which may then send it anywhere. `[security] scheduled_job_max_unapproved = "limited"` closes that way. It does not close the next: rewriting a job that already has a host or a skill approved keeps that approval.
 - Users of one install share a browser container, and an escape from Chrome reaches all of their signed-in sites.
 - With a VPN for web reads, its sites see the server's own address while the VPN is suspended, unless you choose to block those reads.
-- A devbox is root and open internet for whatever a build runs. Its firewall stops ordinary programs only.
+- A devbox is root and open internet for whatever a build runs, Istota's own public address included. Its firewall stops ordinary programs only.
 - The daemon itself reads all users' data, and so can any skill plugin you add. The limits here are on what the model can make it do.
 - Admins of an install, and anyone with root on its machine, can read everything on it. On a Mac, that is any program that runs as you.
 - Whoever holds the release key, or can push to `main` on an install that follows it, can run code on the machine.

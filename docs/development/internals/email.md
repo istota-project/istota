@@ -41,13 +41,14 @@ A first mail answered without the user's yes has `answered_unknown` set, and the
 - Only a `pass` counts as a pass. `dmarc=none`, a header that cannot be parsed cleanly and a `header.from` that does not align with the From domain do not. A parent or child domain aligns. No `header.from` at all is not a mismatch.
 - `dkim=` and `spf=` are reported beside the verdict and never change it.
 
-Three readers use it, with different strictness:
+Four readers use it, with different strictness:
 
 | Reader | Rule |
 |---|---|
 | The canary, `_check_dmarc_canary` | Warns, and never blocks. It runs on mail that names a user's own address. One alert per sender and verdict in 24 hours; the log line comes every time |
 | `confirm_sender_match = "verify"`, `_own_address_claim_counts` | A pass runs, and anything else, no verdict included, is held |
 | Answers by mail and sender flags, `_strict_dmarc_refusal` | The topmost header must be ours and pass, with a `header.from` that is present and aligned, and no other header of ours may disagree |
+| `email read --headers`, `_authentication` in the email skill | The same rule, reported and never acted on. Without a header that is known to be the server's, there is no verdict. A lower header of ours that disagrees gives `conflicting` |
 
 `confirm_sender_match` is one rule on every route. Which route a mail takes depends on the recipient, which the sender chooses, so the same claim has to get the same answer everywhere. `verify` without `authserv_id` fails the config load. The booleans of older configs still load: `false` is `off`, `true` is `gate`.
 
@@ -122,7 +123,7 @@ The bot's plain-address mail: `email list --scope mine` finds mail to the plus a
 | `posture_without_trigger` | A job that should run as a correspondent has no message. It fails before the model starts |
 | `gmail_narrowing_refused` | Google issued no token for Gmail alone. Reconnecting Google is the remedy |
 
-In a bound job, `thread` on Gmail shows the message being answered, the job's own mail, and what Gmail received from that sender's address after the job's first reply. It never shows the user's own mail. Times are Gmail's. On an IMAP account `thread` is refused, because headers the sender wrote decide what belongs to it. The answer is not indexed for recall.
+In a bound job, `thread` on Gmail shows the message being answered, the job's own mail, and what Gmail received from that sender's address after the job's first reply. It never shows the user's own mail. Times are Gmail's. On an IMAP account `thread` is refused, because headers the sender wrote decide what belongs to it. The answer is not indexed for recall. `read --headers` and `--raw` are refused there: the reply goes to the writer of the message, and headers name forwarding addresses and servers that the message itself does not.
 
 The `google_workspace` skill neither sends nor reads Gmail. The email skill is the one way in and out, so its gate and the check below hold for every account.
 
@@ -132,6 +133,6 @@ The `google_workspace` skill neither sends nor reads Gmail. The email skill is t
 
 `webui/auth_mail.send_auth_email` is the one sender of auth mail. It sets `X-Istota-Auth-Mail`, chooses the Message-ID and records it in `auth_mail_ids` before the send, so a new kind of auth mail is covered by going through it. There are two marks because a provider can lose either one: some relays and mail APIs write a Message-ID of their own, and some forwarders drop headers they do not know. Neither is a secret. A stranger who writes one hides their own mail and nothing else.
 
-The check looks at the message, at what it answers (`In-Reply-To`, `References`) and at the messages it carries, a `.eml` file included, to a depth of three. It never looks at the text. Gmail does not open a `.eml` file, so `_gmail_full_email` fetches it before the message is shown, up to 2 MB and ten files, and `attachments` checks every file as it saves it. A quoted answer to a mail whose Message-ID a relay replaced carries neither mark. An id is not learned from a marked message, since a stranger could then mark somebody else's.
+The check looks at the message, at what it answers (`In-Reply-To`, `References`) and at the messages it carries, a `.eml` file included, to a depth of three. It never looks at the text. Gmail does not open a `.eml` file, so `_gmail_full_email` fetches it before the message is shown, up to 2 MB and ten files, and `attachments` checks every file as it saves it. For `read --raw` the source is a second fetch from Gmail, while on IMAP it is the bytes the checked message was parsed from (`Email.source`). On every account `_refused_source` asks again of the source, with `marks_of_source`: it opens each part as a message whatever its name or type, to a depth of ten, because the source shows parts that no attachment list names. What lies deeper is refused. A quoted answer to a mail whose Message-ID a relay replaced carries neither mark. An id is not learned from a marked message, since a stranger could then mark somebody else's.
 
 The library functions (`list_emails`, `search_emails`, `fetch_emails_full`) drop nothing, because the poller keeps its own cursor over them. The verbs and the briefing sources ask. `_shown` fetches further when mail was withheld, so a page is as long as `--limit` allows and its length says nothing. It stops after 200 messages more, because anyone can send marked mail. `tests/test_auth_mail_reads.py` lists every function that fetches mail and fails on a new one.

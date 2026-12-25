@@ -112,6 +112,27 @@ def host_set(hosts) -> frozenset:
     return frozenset(normal_host(h) for h in (hosts or ()) if str(h).strip())
 
 
+def resolved_name(host) -> str:
+    """`normal_host` of the name ``getaddrinfo`` looks up for ``host``: it goes
+    through the ``idna`` codec, which folds characters, so many spellings are one name."""
+    name = str(host)
+    if not name.isascii():
+        try:
+            name = name.encode("idna").decode("ascii")
+        except UnicodeError:
+            pass
+    return normal_host(name)
+
+
+def is_own_host(host, own_hosts) -> bool:
+    """Whether ``host`` is one of the install's own names, `webui.origin.own_hosts`.
+
+    Asked before a grant and before anything resolves the name, since neither
+    changes the answer.
+    """
+    return resolved_name(host) in own_hosts
+
+
 def resolve_host(host: str, port: int) -> list:
     """Every address ``host`` resolves to, in resolver order; empty on failure."""
     try:

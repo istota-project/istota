@@ -37,7 +37,7 @@ The browser reaches public addresses only. Add each internal host by its exact n
 
 If the host is in the table already, add `"browser"` to its list. A second line for the same host is an error. Then restart the stack, unless you made the change on the Configuration page, which does it for you.
 
-The site has to run on another machine than Istota: the browser cannot reach services on its own host. If the site's address changes, the browser finds it again within five minutes. If it still cannot, look for a name that did not resolve in `journalctl -u istota-browser-grants`.
+The site has to run on another machine than Istota: the browser cannot reach services on its own host. Istota's own address is refused too, and no grant opens it. If the site's address changes, the browser finds it again within five minutes. If it still cannot, look for a name that did not resolve in `journalctl -u istota-browser-grants`.
 
 ## Sign in to a site for a user
 

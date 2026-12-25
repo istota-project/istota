@@ -40,6 +40,8 @@ AUTH_ID_KEEP_DAYS = 30
 _ID_HEADERS = ("message-id", "in-reply-to", "references")
 # A message forwarded as an attachment of a forwarded message, and one more.
 _MAX_DEPTH = 3
+# The same, where every part is opened (`marks_of_source`).
+_MAX_SOURCE_DEPTH = 10
 _QUERY_IDS = 500
 _SNIFF_BYTES = 65536
 # The header block some mail servers copy into the text of a plain bounce.
@@ -62,7 +64,8 @@ class MessageMarks:
 
 
 class _Found:
-    def __init__(self) -> None:
+    def __init__(self, *, every_part: bool = False) -> None:
+        self.every_part = every_part
         self.auth_mail = False
         self.nested_ids: list[str] = []
         self.report = False
@@ -103,6 +106,18 @@ def marks_of(message) -> MessageMarks:
     found = _Found()
     if hasattr(message, "walk"):
         _read_message(message, found, nested=False, depth=0)
+    return found.marks()
+
+
+def marks_of_source(message) -> MessageMarks:
+    """`marks_of` for a message whose whole source is to be shown.
+
+    Every part is opened as a message, whatever its name or type, since the
+    source shows parts no attachment list names. One nested too deep or that
+    cannot be opened counts as auth mail: it would be shown unread.
+    """
+    found = _Found(every_part=True)
+    _read_message(message, found, nested=False, depth=0)
     return found.marks()
 
 
@@ -151,16 +166,29 @@ def _read_message(message, found: _Found, *, nested: bool, depth: int) -> None:
                 if not nested and part.get_content_type() == "text/plain":
                     found.text((part.get_payload(decode=True) or b"").decode("latin-1"))
                 raw = _carried_bytes(part)
+                if found.every_part and not raw and not part.is_multipart():
+                    raw = part.get_payload(decode=True) or b""
                 if raw:
                     _read_bytes(raw, found, depth=depth + 1)
             except Exception as e:  # noqa: BLE001 — one part, not the message
+                found.auth_mail = found.auth_mail or found.every_part
                 logger.debug("email marks: a part was not readable: %s", type(e).__name__)
     except Exception as e:  # noqa: BLE001 — a hostile structure must not lose the mail
+        found.auth_mail = found.auth_mail or found.every_part
         logger.warning("email marks: a message was not readable: %s", type(e).__name__)
 
 
 def _read_bytes(raw: bytes, found: _Found, *, depth: int) -> None:
-    if depth <= _MAX_DEPTH:
+    if found.every_part:
+        message = message_from_bytes(raw)
+        # No header line at its start: a file, not a message.
+        if not message.keys():
+            return
+        if depth > _MAX_SOURCE_DEPTH:
+            found.auth_mail = True
+            return
+        _read_message(message, found, nested=True, depth=depth)
+    elif depth <= _MAX_DEPTH:
         _read_message(message_from_bytes(raw), found, nested=True, depth=depth)
 
 
