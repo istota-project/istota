@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A login email is changed with a confirmation.** Setting or changing a user's login email in Admin > Users asks for the admin's own password or a mailed code, and the address it replaces gets a mail about it. An admin who signs in with Nextcloud only sets login emails on the server, with `istota auth add <user> --email <address> --print-link`. Sign-in limits count an IPv6 /64 network as one address, and password reset requests have limits of their own.
+
 - **nginx, Pillow and Brotli are updated.** `istota-stack update` brings the new images. A picture is read as JPEG, PNG, GIF, WebP, BMP, TIFF or HEIC; a file in another format under one of those names is an ordinary attachment.
 
 - **One-use links in Talk are for you alone.** When Istota reads or searches a Talk conversation, a message with a one-use link (a secret link, held mail, a job approval) shows to it as a fixed text, and `!search` shows the same text. You open and use the link in Talk as usual.
