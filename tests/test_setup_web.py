@@ -1713,7 +1713,15 @@ class TestTheForwardedPort:
 
     def test_with_no_forward_the_local_address_is_8080(self, server):
         _app, client = server
-        assert client.get("/istota/api/setup/state").json()["local_address"] == "localhost:8080"
+        body = client.get("/istota/api/setup/state").json()
+        assert body["local_address"] == "localhost:8080"
+        assert body["mac"] == ""
+
+    @pytest.mark.parametrize(("extra", "mac"), [("", "cli"), ("ISTOTA_DESKTOP_APP=1\n", "app")])
+    def test_state_says_a_macs_vm_and_what_set_it_up(self, dirs, clock, extra, mac):
+        (dirs.vm_dir / "host.env").write_text("LOCAL_FORWARD_PORT=8181\n" + extra)
+        _app, client = _make(dirs, clock)
+        assert client.get("/istota/api/setup/state").json()["mac"] == mac
 
     def test_validate_refuses_another_port_in_plain_words(self, forwarding):
         _app, client = forwarding

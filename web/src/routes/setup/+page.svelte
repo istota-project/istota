@@ -374,6 +374,7 @@
         host={setup?.host}
         localAddress={setup?.local_address}
         publicAddress={setup?.public_address}
+        mac={setup?.mac}
       />
     {:else if step === 'nextcloud'}
       <StepNextcloud bind:this={stepRef} {draft} {errors} {botName} {rerun} bind:offerSkip />

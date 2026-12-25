@@ -862,6 +862,9 @@ def create_setup_app(
             "host": request.headers.get("host", ""),
             # What "Only on this computer" answers at: the port Lima forwards.
             "local_address": setup_wizard.local_address(state.forwarded_port or setup_wizard.DEFAULT_LOCAL_PORT),
+            # Only a Mac's VM has a forwarded port, and it is the only one a
+            # visitor can arrive on, so the address screen asks nothing there.
+            "mac": ("app" if state.desktop_app else "cli") if state.forwarded_port else "",
             "modules_available": [
                 {"field": name, "module": module}
                 for name, module, _question in setup_wizard._OPT_OUT_MODULES

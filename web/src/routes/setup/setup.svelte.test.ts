@@ -847,6 +847,53 @@ describe('the Web address screen', () => {
     expect(saved).toMatchObject({ ingress: 'local', hostname: 'localhost:8181' });
   });
 
+  it.each([
+    ['app', /in the Istota app under Settings, Public Address/],
+    ['cli', /istota-stack public-address/],
+  ] as const)(
+    'asks nothing on a Mac (%s), and says where a public address is added',
+    async (mac, where) => {
+      vi.mocked(getSetupState).mockResolvedValue({
+        ...state('open'),
+        host: 'localhost:8181',
+        local_address: 'localhost:8181',
+        mac,
+      });
+      __history.reset('/setup/?step=address');
+      render(Page);
+      expect(await screen.findByText(/will answer at/)).toHaveTextContent(where);
+      expect(screen.queryAllByRole('radio')).toHaveLength(0);
+
+      await next();
+      expect(await screen.findByRole('heading', { name: 'Nextcloud' })).toBeInTheDocument();
+      expect(saved).toMatchObject({ ingress: 'local', hostname: 'localhost:8181' });
+    },
+  );
+
+  it('never offers this computer as a web address, or as where to point a name', async () => {
+    await openRerunAtAnotherPort();
+    const cards = await screen.findAllByRole('radio');
+    await fireEvent.click(cards[1]);
+    expect(await screen.findByRole('textbox')).toHaveValue('');
+    expect(
+      screen.getByText(/point this name at this server's public IP address/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/address, localhost/)).toBeNull();
+  });
+
+  /** A draft at a port other than the one `/state` names. */
+  async function openRerunAtAnotherPort() {
+    vi.mocked(getSetupState).mockResolvedValue({
+      ...state('open'),
+      local_address: 'localhost:8080',
+    });
+    vi.mocked(getSetupDraft).mockResolvedValue({
+      draft: { ingress: 'local', hostname: 'localhost:9000' },
+    });
+    __history.reset('/setup/?step=address');
+    render(Page);
+  }
+
   it('starts on the internet when opened from another computer, and warns about this one', async () => {
     openedFrom('203.0.113.5');
     const cards = await screen.findAllByRole('radio');
@@ -1925,11 +1972,13 @@ describe('a re-run over a configured stack', () => {
     for (const card of cards.slice(1)) {
       await fireEvent.click(card);
       expect(
-        await screen.findByText(/turns off the public address https:\/\/ada\.example\.com/),
+        await screen.findByText(
+          /public address https:\/\/ada\.example\.com with istota-stack public-address/,
+        ),
       ).toBeInTheDocument();
     }
     await fireEvent.click(cards[0]);
-    expect(screen.queryByText(/turns off the public address/)).toBeNull();
+    expect(screen.queryByText(/This choice removes it/)).toBeNull();
   });
 
   it('falls back to the first screen for the password step in the address', async () => {
