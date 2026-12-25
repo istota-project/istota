@@ -285,7 +285,7 @@ istota-stack public-address off [--forget-token]                       # at the 
 | `problem` | A code, or empty |
 | `message` | The same in words, with what to do |
 
-The codes of `problem` that come from the machine: `not_set_up`, `config`, `stack_stopped`, `held`, `no_token`, `tunnel_left_out`, `tunnel_stopped` and `check_failed`. Those that come from asking the public name, as [`web.public_address`](../doctor-checks.md#web) does: `dns_failed`, `no_dns`, `refused`, `timed_out`, `tls_failed`, `unreachable`, `starting`, `tunnel_down`, `service_unreachable`, `access`, `blocked`, `host_rewritten`, `redirected` and `not_istota`.
+The codes of `problem` that come from the machine: `not_set_up`, `config`, `stack_stopped`, `held`, `no_token`, `tunnel_left_out`, `tunnel_stopped` and `check_failed`. Those that come from asking the public name, as [`web.public_address`](../doctor-checks.md#web) does: `dns_failed`, `no_dns`, `refused`, `timed_out`, `tls_failed`, `unreachable`, `private_address`, `starting`, `tunnel_down`, `service_unreachable`, `access`, `blocked`, `host_rewritten`, `redirected` and `not_istota`.
 
 | What happens to the install | The public address |
 |---|---|

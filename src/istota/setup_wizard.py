@@ -3622,6 +3622,7 @@ def _public_address_guide(config) -> list[str]:
         lines += [
             "For sign-in with Nextcloud at this name, its OAuth client needs this redirect address:",
             f"  https://{name}/istota/callback",
+            f"It takes one address, so sign-in with Nextcloud then stops working at {config.site.hostname}.",
         ]
     return lines
 

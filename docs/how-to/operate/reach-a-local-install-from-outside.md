@@ -167,8 +167,9 @@ The last line says whether the address reached this install from outside. The Ma
 | the name has no DNS record | Add the published application to the tunnel, as in [step 3](#make-the-tunnel-at-cloudflare). For your own proxy, add the DNS record. A new record can take some minutes |
 | the name could not be looked up from here | The computer is offline, or its DNS does not answer |
 | no secure connection could be made | The name is more than one level below the domain, or the certificate is not ready yet |
+| on this network the name leads to a private address | Your router or DNS server answers the name itself, often through a wildcard record for the domain. Visitors from outside are not affected. To use the name at home, make an exception for it there |
 | Cloudflare has the name and no connected tunnel for it | The tunnel is stopped, or its token is that of another tunnel. The `tunnel:` line says more. If it stays at "connecting", [replace the token](#replace-the-token) |
-| the front could not reach Istota | At Cloudflare, correct the Service URL to `http://istota:8080`. For your own proxy, check the port |
+| the front could not reach Istota | At Cloudflare, correct the Service URL to `http://istota:8080`: `http` and not `https`, and `istota` and not `localhost`, which would be the tunnel's own container. For your own proxy, check the port |
 | the front sends requests on under another name | Clear HTTP Host Header at Cloudflare, or have your proxy pass `Host` on unchanged |
 | Cloudflare Access is in front | Remove the Access application for this name |
 | Cloudflare refused the request | A firewall or bot setting of the domain blocks it. Look in the domain's security events |

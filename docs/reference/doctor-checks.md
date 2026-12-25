@@ -144,7 +144,7 @@ These skip when the developer skill has no forge token configured.
 | `web.auth` | Login prerequisites: methods, hostname, mail, identities, admins, proxy IP checks and the session secret, as seven results |
 | `web.static` | The web UI's build exists. *image* |
 | `web.tls` | In `direct` ingress, nginx serves a certificate a client accepts |
-| `web.public_address` | On an install with a [`[site] public_hostname`](configuration/core.md#site), a visitor there reaches this install. Otherwise names what is in the way: no DNS record, no connected tunnel, a refused certificate, Cloudflare Access, or a proxy that sends another `Host`. A name that cannot be looked up and a tunnel that is down are warnings, what somebody has to correct is a failure. Asks from the install's own network. Skipped at start-up |
+| `web.public_address` | On an install with a [`[site] public_hostname`](configuration/core.md#site), a visitor there reaches this install. Otherwise names what is in the way: no DNS record, no connected tunnel, a refused certificate, Cloudflare Access, or a proxy that sends another `Host`. A name that cannot be looked up, one that this network's own DNS answers with a private address, and a tunnel that is down are warnings, what somebody has to correct is a failure. Asks from the install's own network. Skipped at start-up |
 | `web.build_current` | The served web bundle is current for this checkout. Skips on the stack |
 | `web.basemap` | The map pages have a background that will render. Opens no connection |
 | `web.avatar_import` | How the last import of Nextcloud profile pictures went |

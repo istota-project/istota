@@ -6775,9 +6775,36 @@ def check_public_address(config: "Config", probe: bool) -> CheckResult:
     try:
         http_status, body, headers = _fetch_public_state(f"{address}/istota/api/setup/state")
     except Exception as exc:  # noqa: BLE001 - a check never raises
-        return _public_address_unreachable(found, config, exc)
-    return _public_address_answer(
-        found, config, http_status, body, {key.lower(): value for key, value in headers.items()},
+        result = _public_address_unreachable(found, config, exc)
+        elsewhere = result.code not in ("no_dns", "dns_failed")
+    else:
+        headers = {key.lower(): value for key, value in headers.items()}
+        result = _public_address_answer(found, config, http_status, body, headers)
+        # Only a tunnel's name has to lead to Cloudflare. A front of the person's
+        # own may stand on this network, and what it answers is the finding.
+        elsewhere = (
+            result.status != OK and bool(config.site.tunnel) and not _from_cloudflare(headers)
+            and result.code not in ("starting", "host_rewritten")
+        )
+    return (_public_address_elsewhere(found, public) if elsewhere else None) or result
+
+
+def _from_cloudflare(headers: dict[str, str]) -> bool:
+    return headers.get("server", "").lower() == "cloudflare" or "cf-ray" in headers
+
+
+def _public_address_elsewhere(found, public: str) -> CheckResult | None:
+    """The finding for a name this network's own DNS answers with a private address, or None."""
+    from istota.sandbox import net_guard
+
+    private = net_guard.first_non_public(net_guard.host_addresses(public, 443))
+    if private is None:
+        return None
+    return found(
+        WARN, "private_address",
+        f"on this network {public} leads to {private}, a private address, so this check cannot see what visitors get",
+        "Try it from a phone on mobile data. To use it on this network too, have your router or DNS server "
+        "answer this name as public DNS does; a wildcard record for the domain is a common cause.",
     )
 
 
@@ -6828,7 +6855,7 @@ def _public_address_answer(found, config: "Config", status: int, body: bytes, he
     from istota.webui.request_guards import HOST_REWRITTEN, UNKNOWN_HOST
 
     public, tunnel = config.site.public_hostname, bool(config.site.tunnel)
-    cloudflare = headers.get("server", "").lower() == "cloudflare" or "cf-ray" in headers
+    cloudflare = _from_cloudflare(headers)
     renamed = False
     if status == 200:
         try:

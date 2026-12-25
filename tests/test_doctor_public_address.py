@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import socket
+import ssl
 import threading
 import time
 import urllib.error
@@ -18,6 +19,7 @@ import pytest
 
 from istota import doctor, scheduler
 from istota.config import Config, SiteConfig
+from istota.sandbox import net_guard
 
 NAME = "web.public_address"
 PUBLIC = "istota.example.com"
@@ -32,8 +34,9 @@ def _config(public=PUBLIC, tunnel="cloudflare"):
 @pytest.fixture
 def answer(monkeypatch):
     """Run the check against one answer, a status, headers and body, or an exception."""
-    def run(status=200, headers=None, body=b"", *, exc=None, tunnel="cloudflare"):
+    def run(status=200, headers=None, body=b"", *, exc=None, tunnel="cloudflare", leads_to=("104.16.0.1",)):
         asked = []
+        monkeypatch.setattr(net_guard, "resolve_host", lambda host, port: list(leads_to))
 
         def fetch(url):
             asked.append(url)
@@ -145,6 +148,39 @@ def test_each_failure_to_connect_has_its_code(answer, exc, code, level):
     result = answer(exc=exc)
     assert (result.code, result.status) == (code, level)
     assert result.remedy and "Errno" not in result.detail
+
+
+REFUSED_CERTIFICATE = _chained(ssl.SSLError(1, "[SSL: TLSV1_UNRECOGNIZED_NAME] tlsv1 unrecognized name"))
+
+
+class TestANameThatLeadsSomewhereElseHere:
+    """A home router or a company's DNS may answer the name with an address of its own."""
+
+    LAN = ("2606:4700::1", "192.168.1.10")
+
+    @pytest.mark.parametrize("tunnel", ["cloudflare", ""])
+    @pytest.mark.parametrize("exc", [REFUSED_CERTIFICATE, _chained(ConnectionRefusedError(61, "refused")),
+                                     _chained(TimeoutError("timed out"))])
+    def test_a_failure_to_connect_there_says_so(self, answer, exc, tunnel):
+        result = answer(exc=exc, tunnel=tunnel, leads_to=self.LAN)
+        assert (result.code, result.status) == ("private_address", doctor.WARN)
+        assert "192.168.1.10" in result.detail and "ertificate" not in result.remedy
+
+    def test_so_does_another_servers_page_there(self, answer):
+        assert answer(404, body=b"nginx", leads_to=self.LAN).code == "private_address"
+
+    def test_cloudflares_own_answer_stands(self, answer):
+        assert answer(530, CLOUDFLARE, b"error code: 1033", leads_to=self.LAN).code == "tunnel_down"
+
+    def test_what_a_front_of_ones_own_on_the_network_answers_stands(self, answer):
+        assert answer(502, tunnel="", leads_to=self.LAN).code == "service_unreachable"
+
+    def test_an_answer_from_this_install_stands(self, answer):
+        assert answer(503, {"X-Istota-Upstream": "unavailable"}, leads_to=self.LAN).code == "starting"
+        assert answer(200, body=CONFIGURED, leads_to=self.LAN).status == doctor.OK
+
+    def test_a_public_name_keeps_its_own_finding(self, answer):
+        assert answer(exc=REFUSED_CERTIFICATE).code == "tls_failed"
 
 
 def test_a_tls_failure_says_what_cloudflares_free_certificate_covers(answer):
