@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A local install opens at `http://127.0.0.1:<port>`.** `istota-stack open`, the setup page and Istota's links use that address, and `http://localhost:<port>` keeps working. Each address has its own sign-in, so you sign in once more. **Upgrade note:** if you connect Google accounts on a local install, add `http://127.0.0.1:<port>/istota/google/callback` to the OAuth app's redirect URIs.
+
 - **Admins confirm four actions with a mailed code, where mail is set up.** These are a configuration change, a configuration backup, a browser console and a change of a user's login address. If mail does not arrive, `istota auth step-up-code USER` on the server prints the code. Installs without mail keep the password.
 
 - **Signing in from a browser you have used before is not blocked by somebody else's attempts.** Such a browser has its own limits for passwords and codes. A new browser can still be locked out for a while. A sign-in from a new browser is announced in the web app and by mail, each result leaves a line in the web log, and a short list of common passwords is refused.
