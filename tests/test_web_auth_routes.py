@@ -1383,7 +1383,8 @@ def cookie_signed_ago(client, mod, monkeypatch, seconds):
     with monkeypatch.context() as patched:
         patched.setattr(TimestampSigner, "get_timestamp", lambda self: now - seconds)
         set_session(client, mod, {"user": {"username": "alice", "display_name": "Alice"},
-                                  "auth": {"method": "email", "epoch": epoch}})
+                                  "auth": {"method": "email", "epoch": epoch},
+                                  "session_id": "s1", "started_at": now - seconds})
     return client.cookies.get("istota_session")
 
 
@@ -1411,5 +1412,5 @@ async def test_a_cookie_unused_for_seven_days_is_not_renewed(client, configured,
 
 async def test_signing_out_with_an_old_cookie_clears_it(client, configured, built, monkeypatch):
     cookie_signed_ago(client, configured, monkeypatch, 2 * 60 * 60)
-    await client.get("/istota/logout")
+    await client.post("/istota/logout", headers={"origin": "https://example.com"})
     assert "istota_session" not in client.cookies
