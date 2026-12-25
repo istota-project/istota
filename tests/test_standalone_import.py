@@ -324,6 +324,26 @@ class TestAnImport:
         assert config.web.auth == ["email"]
         assert "alice" in config.users
 
+    @pytest.mark.parametrize("name,tunnel,kept", [
+        ("istota.example.com", 'tunnel = "cloudflare"\n',
+         {"public_hostname": "istota.example.com", "tunnel": "cloudflare"}),
+        ("istota.example.com", "", {"public_hostname": "istota.example.com"}),
+        ("https://istota.example.com", "", {}),
+    ])
+    def test_a_public_address_comes_across_without_its_token(self, tmp_path, target, name, tunnel, kept):
+        """The token is a secret file no standalone install has, so the stack
+        starts without the tunnel and `public-address status` says `no_token`.
+        A name the daemon would not start with is left, and named."""
+        source = _stage(tmp_path, config=STANDALONE_CONFIG + (
+            f'\n[site]\nhostname = "localhost:8766"\npublic_hostname = "{name}"\n{tunnel}'))
+        code, out, err = _run(target, source)
+        assert code == 0, out + err
+        assert tomllib.loads(target.config.read_text())["site"] == {"hostname": "localhost:8080", **kept}
+        assert load_config(target.config).site.public_hostname == kept.get("public_hostname", "")
+        line = next(line for line in out.splitlines() if "site.public_hostname" in line)
+        assert name in line and ("not carried" in line) == (not kept)
+        assert ("token" in line) == bool(tunnel)
+
     def test_no_mac_path_is_left_in_the_config(self, imported):
         target, _ = imported
         assert MAC_HOME not in target.config.read_text()

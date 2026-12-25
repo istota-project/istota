@@ -319,6 +319,27 @@ def _answers(old: dict, user_id: str, hostname: str) -> wizard.ContainerAnswers:
     )
 
 
+def _carry_public_address(old: dict, answers: wizard.ContainerAnswers, changes: list[str]) -> None:
+    """`[site] public_hostname` and `tunnel`: all of `[site]` an import keeps,
+    since the hostname is the VM's own."""
+    from istota.config import public_hostname_refusal  # noqa: PLC0415
+
+    site = old.get("site") if isinstance(old.get("site"), dict) else {}
+    name, tunnel = site.get("public_hostname"), site.get("tunnel")
+    if not name:
+        return
+    refusal = public_hostname_refusal(name) if isinstance(name, str) else "it must be a string"
+    if refusal:
+        changes.append(f"site.public_hostname: {name}: {refusal}; not carried")
+        return
+    answers.public_hostname = name
+    answers.tunnel = tunnel if isinstance(tunnel, str) else ""
+    changes.append(
+        f"site.public_hostname: {name}: kept"
+        + ("; its tunnel starts once `istota-stack public-address set` is given the token" if answers.tunnel else "")
+    )
+
+
 def _merge(base, over):
     if isinstance(base, dict) and isinstance(over, dict):
         merged = dict(base)
@@ -370,8 +391,9 @@ def rewrite_config(old: dict, *, source: Source, hostname: str) -> ConfigRewrite
     prefixes = path_prefixes(root)
     user_id = _primary_user(old, source.admins)
     answers = _answers(old, user_id, hostname)
-    doc = wizard.container_config_document(answers, inline_credentials=False)
     changes: list[str] = []
+    _carry_public_address(old, answers, changes)
+    doc = wizard.container_config_document(answers, inline_credentials=False)
 
     if _is_path(old.get("workspace_path")):
         changes.append(f"workspace: {old['workspace_path']} -> {WORKSPACE} (the folder on the Mac, shared into the VM)")

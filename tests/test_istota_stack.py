@@ -5347,6 +5347,72 @@ class TestTheTunnelOverlay:
         assert f'TUNNEL_BRIDGE="{name}"' in (REPO / "host" / "istota-devbox-egress.sh").read_text()
 
 
+class TestTheTunnelAcrossReleases:
+    """A release with the tunnel, over one without it and back again, on the
+    files the release ships (spec: public-address, "What keeps it")."""
+
+    SHIPPED = ("docker-compose.yml", _TunnelStack.OVERLAY)
+
+    @pytest.fixture
+    def updated(self, tunnel):
+        """v1 as before the tunnel, v2 with it; the stack updated through both."""
+        fx = tunnel.fx
+        shutil.rmtree(fx.src / "docker")  # the harness's copies, which a checkout would not overwrite
+        docker = fx.origin / "docker"
+        docker.mkdir()
+        base = (REPO / "docker" / "docker-compose.yml").read_text()
+        declared = re.search(rf"^  {tunnel.TOKEN}:\n    file: .*\n", base, re.M)
+        assert declared, "the base file declares the token, so an update makes its file"
+        (docker / "docker-compose.yml").write_text(base.replace(declared.group(0), ""))
+        _git(fx.origin, "add", "docker", env=fx.env)
+        fx.commit("v1")
+        fx.tag("v1", key=fx.release_key)
+        for name in self.SHIPPED:
+            shutil.copy(REPO / "docker" / name, docker)
+        _git(fx.origin, "add", "docker", env=fx.env)
+        fx.commit("v2")
+        fx.tag("v2", key=fx.release_key)
+        tunnel.config(_PublicStack.OFF)
+        (fx.stack / "secrets" / tunnel.TOKEN).unlink()
+        assert fx.run("update", "v1").returncode == 0
+        assert not (fx.stack / "secrets" / tunnel.TOKEN).exists()
+        stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
+        # What was there when a compose file naming the secret was first brought up.
+        stub.write_text(stub.read_text().replace(
+            'case "$args" in\n',
+            'case "$args" in\n  *" up -d "*) ls "$ISTOTA_STACK_DIR/secrets" >> "$STUB_CALLS.secrets-at-up" ;;\n', 1))
+        result = fx.run("update", "v2")
+        assert result.returncode == 0, result.stdout + result.stderr
+        return tunnel
+
+    def test_an_update_makes_the_tokens_file_before_the_stack_starts(self, updated):
+        fx = updated.fx
+        assert updated.TOKEN in Path(f"{fx.calls}.secrets-at-up").read_text().split()
+        assert (fx.stack / "secrets" / updated.TOKEN).read_text() == ""
+
+    def test_a_rollback_past_it_takes_the_container_away(self, updated):
+        fx = updated.fx
+        updated.config(updated.CONFIG)
+        _replace(fx.stack / "secrets" / updated.TOKEN, "SENTINEL-TOKEN")
+        assert fx.run("up").returncode == 0
+        assert any(updated.OVERLAY in call for call in fx.docker_calls() if " up -d " in f"{call} ")
+        fx.calls.unlink()
+
+        result = fx.run("rollback", STUB_PROJECT_CONTAINERS="abc123 cloudflared\n", STUB_TUNNEL_CONTAINER="abc123")
+
+        said = result.stdout + result.stderr
+        assert result.returncode == 0, said
+        assert "ISTOTA_TAG=v1\n" in fx.env_text()
+        calls = fx.docker_calls()
+        up = next(call for call in calls if " up -d " in f"{call} ")
+        assert updated.OVERLAY not in up and "--remove-orphans" in up
+        assert "rm -f abc123" in calls
+        # Kept for the way forward, and named, since the older release reads neither.
+        assert (fx.stack / "secrets" / updated.TOKEN).read_text() == "SENTINEL-TOKEN"
+        assert f"v1 does not read the secret files {updated.TOKEN}." in said and "SENTINEL" not in said
+        assert updated.CONFIG in (fx.stack / "config" / "config.toml").read_text()
+
+
 def _tunnel_token(filler: str = "filler") -> str:
     """What cloudflared takes as a token, made of filler."""
     fields = {"a": filler * 5, "t": "00000000-0000-4000-8000-000000000000", "s": filler * 6}
@@ -5827,6 +5893,27 @@ class TestPublicAddressStatus:
         on.secret(on.TOKEN, "")
         document = self._json(on, STUB_TUNNEL_CONTAINER="")
         assert (document["tunnel_state"], document["problem"], document["reachable"]) == ("left_out", "no_token", False)
+
+    @pytest.mark.parametrize("verb", ["restore", "import-standalone"])
+    def test_a_config_brought_back_without_its_token(self, on, tmp_path, verb):
+        """The spec's "What keeps it": neither carries the token, the stack
+        starts all the same, and this says what is missing."""
+        on.secret(on.TOKEN, "")
+        fx = on.fx
+        if verb == "restore":
+            result = TestRestore()._restore(fx, STUB_STACK_DOWN="1")
+        else:
+            staged = tmp_path / "standalone"
+            staged.mkdir()
+            result = TestImportStandalone()._import(fx, staged, STUB_STACK_DOWN="1")
+        assert result.returncode == 0, result.stdout + result.stderr
+        started = fx.run("up", STUB_TUNNEL_CONTAINER="")
+        assert started.returncode == 0, started.stdout + started.stderr
+        ups = [call for call in fx.docker_calls() if " up -d " in f"{call} "]
+        assert ups and not any(on.OVERLAY in call for call in ups)
+        document = self._json(on, STUB_TUNNEL_CONTAINER="")
+        assert (document["hostname"], document["tunnel_state"], document["problem"]) == (
+            "istota.example.com", "left_out", "no_token")
 
     def test_a_front_of_the_persons_own(self, on):
         on.config(on.CONFIG.replace('tunnel = "cloudflare"\n', ""))

@@ -146,6 +146,19 @@ class TestARestoreOntoANewVm:
         assert conn.execute("SELECT count(*) FROM places").fetchone()[0] == 2
         conn.close()
 
+    def test_a_public_address_comes_back_and_its_token_does_not(self, world):
+        """Backups hold no credentials: `istota-stack` starts the stack without
+        the tunnel and `public-address status` answers `no_token`."""
+        world.config_text += ('\n[site]\nhostname = "localhost:8181"\n'
+                              'public_hostname = "istota.example.com"\ntunnel = "cloudflare"\n')
+        world.back_up()
+        world.lose_the_vm()
+        rc, out, err = world.restore()
+        assert rc == 0, out + err
+        site = load_config(world.config_dir / "config.toml").site
+        assert (site.public_hostname, site.tunnel) == ("istota.example.com", "cloudflare")
+        assert not [path for path in world.root.rglob("*") if "tunnel_token" in path.name]
+
     def test_a_framework_snapshot_that_will_not_decompress_is_named(self, world):
         world.back_up()
         world.lose_the_vm()
