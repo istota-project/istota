@@ -772,13 +772,14 @@ class TestBrowse:
         assert gs.ok is False
         assert gs.provenance == "(browse could not load the page: http_error 407)"
 
-    def test_a_private_address_is_named_over_plain_http_too(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("error", ["private_address_refused", "own_address_refused"])
+    def test_a_refused_address_is_named_over_plain_http_too(self, tmp_path, monkeypatch, error):
         import istota.briefings.sources.browse as browse_mod
 
         self._challenge(browse_mod, monkeypatch, [
-            (403, {"status": "error", "error": "private_address_refused", "url": "http://10.0.0.5/"})])
+            (403, {"status": "error", "error": error, "url": "http://10.0.0.5/"})])
         gs = browse_mod.resolve({"preset": "ap"}, _ctx(tmp_path, browser=True))
-        assert gs.provenance == "(browse could not load the page: private_address_refused)"
+        assert gs.provenance == f"(browse could not load the page: {error})"
 
     def test_a_failed_close_does_not_fail_the_source(self, tmp_path, monkeypatch):
         import istota.briefings.sources.browse as browse_mod

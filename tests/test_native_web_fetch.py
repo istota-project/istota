@@ -31,6 +31,8 @@ from istota.lib.untrusted import MARKER_REDACTION
 from istota.brain import _web_fetch_mcp
 from istota.sandbox import vpn_route
 from istota.sandbox.vpn_route import VpnRoute
+from istota.config import Config, SiteConfig
+from istota.webui.origin import own_hosts
 from tests.support.connect_proxy import UNAVAILABLE, ConnectProxy
 from tests.support.feed_server import FeedServer
 from tests.support.vpn_state import StateFile
@@ -830,6 +832,66 @@ class TestTheFetchedHeaderIsBounded:
         text = res.content[0].text
         assert len(text) < 500
         assert text.splitlines()[-1].startswith("[non-text content: ")
+
+
+class TestTheInstallsOwnName:
+    """`WebFetchPolicy.own_hosts`, on both brains' path to the tool."""
+
+    PUBLIC = "93.184.216.34"
+    OWN = "istota.example.com"
+
+    @pytest.fixture(params=["native", "cli"])
+    def fetch(self, request, monkeypatch, tmp_path):
+        asked = []
+        _install_resolver(monkeypatch, {
+            self.OWN: self.PUBLIC, "news.example": self.PUBLIC, "cloud.example.com": self.PUBLIC})
+
+        def handler(req):
+            asked.append(req.headers["host"])
+            if req.headers["host"] == "news.example":
+                return httpx.Response(302, headers={"location": self.onward})
+            return httpx.Response(200, headers={"content-type": "text/plain"}, content=b"page")
+
+        _install_transport(monkeypatch, handler)
+
+        def run(url, **options):
+            policy = WebFetchPolicy(own_hosts=(self.OWN,), **options)
+            if request.param == "cli":
+                crossed = _web_fetch_mcp.config_document(policy, cwd=tmp_path, url_corpus=None, gate=None)
+                policy = _web_fetch_mcp.policy_from_document(json.loads(json.dumps(crossed)))
+            result = _run_tool(ToolEnv(cwd=tmp_path, web_fetch=policy), url)
+            return result.is_error, result.content[0].text, asked
+
+        return run
+
+    @pytest.mark.parametrize("url", [
+        "https://istota.example.com/istota/", "https://ISTOTA.example.com:8443/", "https://istota.example.com./",
+        "https://istota.ex\xadample.com/", "https://istota\u3002example.com/",
+    ])
+    def test_it_is_refused_directly(self, fetch, url):
+        is_error, text, asked = fetch(url)
+        assert is_error and "Istota's own web address" in text
+        assert asked == []
+
+    @pytest.mark.parametrize("options", [
+        {}, {"vpn_hosts": ("*",)}, {"allow_hosts": ("example.com", "news.example")},
+        {"exact_hosts": ("istota.example.com", "news.example")},
+    ], ids=["open", "vpn", "allow_hosts", "approved"])
+    def test_it_is_refused_on_a_redirect(self, fetch, options):
+        self.onward = "https://istota.example.com/istota/"
+        is_error, text, asked = fetch("https://news.example/a", **options)
+        assert is_error and "Istota's own web address" in text
+        assert asked == ["news.example"]
+
+    @pytest.mark.parametrize("host", ["b\u00fccher.example", "xn--bcher-kva.example"])
+    def test_an_international_name_in_either_spelling(self, host):
+        own = own_hosts(Config(site=SiteConfig(hostname="b\u00fccher.example")))
+        with pytest.raises(wf.WebFetchError, match="Istota's own web address"):
+            wf._validate_url(f"https://{host}/", WebFetchPolicy(own_hosts=own))
+
+    def test_a_name_beside_it_is_read(self, fetch):
+        is_error, text, asked = fetch("https://cloud.example.com/")
+        assert not is_error and "page" in text
 
 
 class TestTheVpn:

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from istota.config import is_loopback_hostname
+from istota.sandbox.net_guard import resolved_name
 
 if TYPE_CHECKING:
     from istota.config import Config
@@ -106,3 +107,17 @@ def web_ui_url(config: Config | None) -> str | None:
     except ValueError:
         return None
     return f"{scheme}://{host}{WEB_UI_BASE_PATH}"
+
+
+def own_hosts(config: Config | None) -> tuple[str, ...]:
+    """The install's names as a task's web tools refuse them: bare, lowercase, in ``xn--`` form.
+
+    A loopback name is left out, since those tools refuse every loopback address
+    and say so. `sandbox.net_guard.is_own_host` compares a host with these, and
+    `istota-stack` reads the same names for the browser's container.
+    """
+    try:
+        names = [host for host, _scheme in site_origins(config) if not is_loopback_hostname(host)]
+        return tuple(resolved_name(urlsplit(f"//{name}").hostname or name) for name in names)
+    except ValueError:
+        return ()

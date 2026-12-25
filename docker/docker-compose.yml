@@ -480,6 +480,8 @@ services:
       BROWSER_VNC_URL: ${ISTOTA_BROWSER_VNC_URL:-}
       # The hosts granted to the browser, which istota-stack reads from the config.
       BROWSER_PRIVATE_HOSTS: ${BROWSER_PRIVATE_HOSTS:-}
+      # The install's own names out of `[site]`, which the browser does not open.
+      BROWSER_OWN_HOSTS: ${BROWSER_OWN_HOSTS:-}
       # `[vpn] hosts`, from the same reader. Empty when the VPN is off.
       VPN_HOSTS: ${VPN_HOSTS:-}
       BROWSER_MAX_INSTANCES: ${BROWSER_MAX_INSTANCES:-2}

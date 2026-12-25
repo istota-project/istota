@@ -465,6 +465,13 @@ class TestAPersonalBriefingHasNoTools:
         req = self._request(tmp_path, config, "scheduled", user_id="bob")
         assert req.vpn.hosts == req.harness.web_fetch.vpn_hosts == ()
 
+    def test_a_tasks_request_carries_the_installs_own_names_for_either_brain(self, tmp_path):
+        config = self._config(tmp_path)
+        config.site.hostname = "localhost:8181"
+        config.site.public_hostname = "istota.example.com"
+        req = self._request(tmp_path, config, "scheduled")
+        assert req.own_hosts == req.harness.web_fetch.own_hosts == ("istota.example.com",)
+
     def test_a_native_fallback_to_the_cli_reuses_a_request_with_no_harness(
         self, tmp_path, monkeypatch,
     ):
