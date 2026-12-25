@@ -48,7 +48,7 @@ Istota keeps its state in SQLite. The framework database is `istota.db`, and its
 | `processed_sms` / `sent_sms` | Inbound SMS dedup (provider, message and event ids, disposition, no body) and one row per logical outbound SMS (status, segments, body length and SHA-256, never the text) |
 | `sms_opt_outs` | Phone numbers whose provider reported a STOP; a START removes the row |
 | `sms_parked_status` | A delivery callback that arrived while its send was between claim and settle, held until the send settles; pruned past its window |
-| `whatsapp_user_bindings` | Each user's WhatsApp identity, per adapter (`bsuid` for the Cloud API, `jid` for Baileys), with opt-out and last-message times for the 24-hour window |
+| `whatsapp_user_bindings` | Each user's WhatsApp identity, per adapter (`bsuid` for the Cloud API, `jid` for Baileys), with opt-out and last-message times for the 24-hour window. `lid` and `identity_key` are the account and phone it trusts, and the `hold_*` columns are for one set up on another phone |
 | `processed_whatsapp` / `sent_whatsapp` | Inbound WhatsApp dedup (no body, number or payload stored) and one row per logical outbound message, inserted `pending` before the API call so a timeout leaves `unknown` rather than a resend; carries Meta's pricing fields |
 | `whatsapp_parked_status` | A status callback that arrived while one of the bot's sends was between claim and settle, keyed by a fingerprint of the message id rather than the id; pruned past its window |
 | `whatsapp_runtime` | One row: the Cloud API billing block, and the Baileys pairing request the web page or CLI wrote for the daemon to act on |

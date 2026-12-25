@@ -374,6 +374,23 @@ class TestPatch:
         assert _profile(configured, "bob").display_name == "Bob"
         assert _binding(configured, "bob") is None
 
+    async def test_a_number_on_hold_does_not_stay_behind_on_sms(self, client, configured):
+        """The hold is on the WhatsApp binding; a text would run as bob again."""
+        number = "+15550100009"
+        user_profiles.update_profile(configured._config.db_path, "bob", sms_phone_number=number)
+        with db.get_db(configured._config.db_path) as conn:
+            db.set_whatsapp_binding(conn, "bob", bootstrap_phone_number=number)
+            conn.execute("UPDATE whatsapp_user_bindings SET held_at = datetime('now'), hold_id = 'h' "
+                         "WHERE user_id = 'bob'")
+        response = await client.patch(URL + "/bob", json={"whatsapp_number": ""})
+        assert response.status_code == 409
+        assert response.json()["fields"] == ["sms_phone_number"]
+        assert _binding(configured, "bob").held_at
+
+        response = await client.patch(URL + "/bob", json={"whatsapp_number": "", "sms_phone_number": ""})
+        assert response.status_code == 200, response.text
+        assert _binding(configured, "bob") is None
+
     async def test_unchanged_whatsapp_resubmit_keeps_the_enrollment(self, client, configured):
         with db.get_db(configured._config.db_path) as conn:
             db.set_whatsapp_binding(conn, "bob", bootstrap_phone_number="+15550100007")

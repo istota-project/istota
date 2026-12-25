@@ -551,3 +551,32 @@ class TestTheModuleBoundary:
                 else:
                     names.update(alias.name for alias in node.names)
         assert names == {"_types", "media", "outbound"}
+
+
+class TestTheAccountBehindAMessage:
+    """#1384: the main phone's key, and the notice that it changed."""
+
+    @pytest.mark.parametrize("sent,read", [
+        ("a" * 64, "a" * 64), (None, ""), ("short", ""), (7, ""), (["a" * 64], ""),
+    ])
+    def test_a_malformed_key_is_no_key_and_never_a_refusal(self, sent, read):
+        assert proto.inbound_event(_inbound(sender_key=sent)).from_user.key == read
+
+    def test_an_older_sidecar_sends_none(self):
+        assert proto.inbound_event(_inbound()).from_user.key == ""
+
+    def test_a_change_names_an_account(self):
+        change = proto.identity_change({
+            "type": proto.MSG_IDENTITY_CHANGED, "jid": JID, "lid": "", "timestamp": 1767225600,
+        })
+        assert change.jid == JID
+        assert change.changed_at.tzinfo is not None
+
+    @pytest.mark.parametrize("payload", [
+        {"jid": "", "lid": "", "timestamp": 1767225600},
+        {"jid": 7, "lid": None, "timestamp": 1767225600},
+        {"jid": JID, "lid": "", "timestamp": "soon"},
+    ])
+    def test_a_change_naming_nobody_or_no_time_is_refused(self, payload):
+        with pytest.raises(proto.BaileysProtocolError):
+            proto.identity_change({"type": proto.MSG_IDENTITY_CHANGED, **payload})

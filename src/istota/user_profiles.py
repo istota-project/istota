@@ -1587,6 +1587,15 @@ def whatsapp_binding_state(binding) -> tuple | None:
         binding.last_user_message_at,
         binding.enrolled_at,
         binding.last_seen_at,
+        binding.identity_key,
+        binding.held_at,
+        binding.hold_reason,
+        binding.hold_id,
+        binding.hold_lid,
+        binding.hold_key,
+        binding.hold_bsuid,
+        binding.hold_replied_at,
+        binding.number_confirmed_at,
     )
 
 
@@ -1810,6 +1819,15 @@ def plan_user_provisioning(
                     raise ValueError("WhatsApp BSUID is already assigned to another user")
         elif whatsapp_op == "reset":
             db.validate_whatsapp_identity_reset(before, user_id)
+        moves_number = whatsapp_op == "clear" or (
+            before is not None and number and number != before.bootstrap_phone_number
+        )
+        if moves_number:
+            from .transport.whatsapp import holds
+
+            kept_sms = fields.get("sms_phone_number", existing.sms_phone_number if existing else "")
+            if holds.sms_left_behind(before, kept_sms):
+                raise ValueError(holds.SMS_LEFT_BEHIND)
         conflicts = find_identity_conflicts(
             conn, user_id, email_addresses=fields.get("email_addresses"),
             sms=fields.get("sms_phone_number") or None, whatsapp=number or None,
