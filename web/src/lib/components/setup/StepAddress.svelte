@@ -13,9 +13,17 @@
     host?: string;
     /** What "Only on this computer" serves on: the port the VM forwards (`/state`). */
     localAddress?: string;
+    /** The public name a re-run's stack has beside its local address (`/state`). */
+    publicAddress?: string;
   }
 
-  let { draft, errors, host = '', localAddress = 'localhost:8080' }: Props = $props();
+  let {
+    draft,
+    errors,
+    host = '',
+    localAddress = 'localhost:8080',
+    publicAddress,
+  }: Props = $props();
   const PROXY_CERTIFICATES = [
     { value: 'self-signed', label: 'Self-signed, made here' },
     { value: 'files', label: 'Certificate files I provide' },
@@ -153,8 +161,17 @@
           {/if}
           <p class="muted">
             Istota will answer at <code>http://{localAddress}</code> on this machine.
+            {#if publicAddress}
+              Its public address, <code>https://{publicAddress}</code>, stays as it is.
+            {/if}
           </p>
         {:else}
+          {#if publicAddress}
+            <Alert
+              variant="warn"
+              title="This turns off the public address https://{publicAddress}. Istota will answer at the web address you enter here instead."
+            />
+          {/if}
           {#if value === 'proxied'}
             <p class="muted">
               This is for people who already run a reverse proxy in front of this server. Istota

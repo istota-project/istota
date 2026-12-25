@@ -7879,6 +7879,8 @@ export interface SetupState {
   user_id?: string;
   /** A re-run's rule for mail from the user's own address, when email was on. */
   sender_check?: SetupSenderCheck;
+  /** A re-run's public name (`istota-stack public-address`), sent only to the open session. */
+  public_address?: string;
   /** Plain HTTP on this machine (`--local`) rather than the TLS setup port. */
   local?: boolean;
   /** The `Host` the browser used, for the web address screen. */

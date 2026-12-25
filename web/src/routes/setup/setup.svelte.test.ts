@@ -1913,6 +1913,25 @@ describe('a re-run over a configured stack', () => {
     },
   );
 
+  it('says which address choice ends a public address and which keeps it', async () => {
+    await openRerun(
+      'address',
+      { ...PRIOR, ingress: 'local', hostname: 'localhost:8080' },
+      { public_address: 'ada.example.com' },
+    );
+    const cards = await screen.findAllByRole('radio');
+    expect(screen.getByText(/stays as it is/)).toHaveTextContent('https://ada.example.com');
+
+    for (const card of cards.slice(1)) {
+      await fireEvent.click(card);
+      expect(
+        await screen.findByText(/turns off the public address https:\/\/ada\.example\.com/),
+      ).toBeInTheDocument();
+    }
+    await fireEvent.click(cards[0]);
+    expect(screen.queryByText(/turns off the public address/)).toBeNull();
+  });
+
   it('falls back to the first screen for the password step in the address', async () => {
     await openRerun('account');
 

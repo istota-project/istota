@@ -1768,6 +1768,10 @@ _FIRST_RUNS = [
         _LOCAL_TOKEN, vpn_enabled=True, vpn_provider="custom", vpn_hosts=("example.com",),
         vpn_address="10.64.0.2/32", vpn_endpoint="192.0.2.10:51820", vpn_public_key=_VPN_PEER,
         vpn_private_key=_VPN_KEY, vpn_preshared_key=_VPN_PSK)),
+    ("public-address-by-tunnel", dict(
+        _LOCAL_TOKEN, hostname="localhost:8181", public_hostname="istota.example.com", tunnel="cloudflare")),
+    ("public-address-behind-a-front", dict(
+        _LOCAL_TOKEN, hostname="localhost:8181", public_hostname="istota.example.com")),
 ]
 
 
@@ -1887,6 +1891,100 @@ class TestARerunWritesWhatIsThere:
         written = tomllib.loads((tmp_path / "data" / "config" / "config.toml").read_text())
         assert written["providers"]["native"]["api_key"] == "rotated-key"
         assert _env((tmp_path / "vm" / ".env").read_text())["NGINX_PUBLISH"] == "127.0.0.1:9090:80"
+
+
+#: A re-run's flags for each ingress that serves the install at its own name.
+_OWN_ADDRESS = {
+    "direct": dict(hostname="istota.example.net", ingress="direct"),
+    "proxied": dict(hostname="istota.example.net", ingress="proxied", upstream_proxy="10.0.0.5",
+                    listen_addr="10.0.0.20"),
+}
+
+
+class TestAPublicAddressAcrossARerun:
+    """Setup asks nothing about the public address: a re-run keeps it with
+    `local` ingress, and ends it with the others, where the daemon and nginx
+    refuse the name (spec: public-address, "What keeps it")."""
+
+    TOKEN = "istota_cloudflare_tunnel_token"
+
+    @pytest.fixture
+    def stack(self, tmp_path, monkeypatch, _no_credentials_in_env):
+        monkeypatch.delenv("ISTOTA_SETUP_SHAPE", raising=False)
+        TestARerunWritesWhatIsThere._first_run(tmp_path, dict(_FIRST_RUNS)["public-address-by-tunnel"])
+        _replace_secret(tmp_path, self.TOKEN, "stub-token")
+        return tmp_path
+
+    @staticmethod
+    def _site(root: Path) -> dict:
+        return tomllib.loads((root / "data" / "config" / "config.toml").read_text())["site"]
+
+    def _run(self, root: Path, *, interactive=False, **flags) -> str:
+        said: list[str] = []
+        assert setup_wizard.run_setup(
+            _bare_args(root, yes=not interactive, **flags), input_fn=lambda _prompt: "",
+            getpass_fn=lambda _prompt: "", out=said.append,
+        ) == 0
+        return "\n".join(said)
+
+    @pytest.mark.parametrize("interactive", [False, True])
+    def test_the_stored_token_is_kept_too(self, stack, interactive):
+        before = _written(stack)
+        self._run(stack, interactive=interactive)
+        assert TestARerunWritesWhatIsThere._without_backups(_written(stack)) == before
+        assert (stack / "vm" / "secrets" / self.TOKEN).read_text() == "stub-token"
+
+    @pytest.mark.parametrize("interactive", [False, True])
+    @pytest.mark.parametrize("ingress", _OWN_ADDRESS)
+    def test_an_address_of_its_own_ends_it_and_says_so(self, stack, monkeypatch, ingress, interactive):
+        said = self._run(stack, interactive=interactive, **_OWN_ADDRESS[ingress])
+        assert self._site(stack) == {"hostname": "istota.example.net"}
+        assert "https://istota.example.com" in said and "forget-token" in said, said
+        # As `public-address off` leaves it: kept, and named.
+        assert (stack / "vm" / "secrets" / self.TOKEN).read_text() == "stub-token"
+        assert "stub-token" not in said
+        config = _load(stack, (stack / "data" / "config" / "config.toml").read_text(), monkeypatch)
+        assert (config.site.public_hostname, config.site.tunnel) == ("", "")
+
+    def test_a_front_of_their_own_has_no_token_to_speak_of(self, stack):
+        config = stack / "data" / "config" / "config.toml"
+        config.write_text(config.read_text().replace('tunnel = "cloudflare"\n', ""))
+        said = self._run(stack, **_OWN_ADDRESS["direct"])
+        assert "https://istota.example.com" in said and "forget-token" not in said
+
+    def test_with_no_public_address_nothing_is_said(self, stack):
+        self._run(stack, **_OWN_ADDRESS["direct"])
+        assert "public address" not in self._run(stack)
+
+    def test_a_local_name_that_is_not_localhost_ends_it(self, stack, monkeypatch):
+        """The loader takes a public name only beside `localhost`."""
+        said = self._run(stack, hostname="istota.example.net", ingress="local")
+        assert self._site(stack) == {"hostname": "istota.example.net"}
+        assert "https://istota.example.com" in said
+        _load(stack, (stack / "data" / "config" / "config.toml").read_text(), monkeypatch)
+
+    def test_another_local_port_keeps_it(self, stack):
+        self._run(stack, hostname="localhost:9090")
+        assert self._site(stack) == {
+            "hostname": "localhost:9090", "public_hostname": "istota.example.com", "tunnel": "cloudflare"}
+
+    @pytest.mark.parametrize("old,new", [
+        ('"istota.example.com"', '"https://istota.example.com"'), ('"istota.example.com"', "7"),
+        ('"cloudflare"', "true"),
+    ])
+    def test_one_the_daemon_refuses_is_refused_by_name(self, stack, old, new):
+        config = stack / "data" / "config" / "config.toml"
+        config.write_text(config.read_text().replace(old, new))
+        before = config.read_bytes()
+        with pytest.raises(setup_wizard.SetupError, match="istota-stack public-address"):
+            self._run(stack)
+        assert config.read_bytes() == before
+
+
+def _replace_secret(root: Path, name: str, value: str) -> None:
+    path = root / "vm" / "secrets" / name
+    path.unlink()
+    path.write_text(value)
 
 
 class TestTheVpn:
@@ -2695,6 +2793,17 @@ class TestAnInstallMovedIntoTheApp:
         assert loaded.briefings.newsletter_max_links_per_source == 7
         assert loaded.web.auth == ["local_code", "email"]
 
+    @pytest.mark.parametrize("tunnel", ['tunnel = "cloudflare"\n', ""])
+    def test_a_public_address_comes_along(self, stack, monkeypatch, tunnel):
+        config = self._config(stack)
+        config.write_text(config.read_text().replace(
+            "[site]\n", f'[site]\npublic_hostname = "istota.example.com"\n{tunnel}'))
+        assert self._run(stack) == 0
+        loaded = _load(stack, config.read_text(), monkeypatch)
+        assert loaded.web.auth == ["local_code", "email"]
+        assert (loaded.site.hostname, loaded.site.public_hostname, loaded.site.tunnel) == (
+            "localhost:8181", "istota.example.com", "cloudflare" if tunnel else "")
+
     def test_it_does_not_make_the_config_a_plans(self, stack):
         """The edit leaves the line saying who wrote the file (#1371)."""
         first = self._config(stack).read_text().splitlines()[0]
@@ -2834,10 +2943,30 @@ class TestMovingTheLocalPort:
         return [root / "data" / "config" / "config.toml", root / "vm" / ".env", root / "vm" / "host.env"]
 
     @staticmethod
-    def _run(root: Path, port: int = 8282, **extra) -> int:
+    def _run(root: Path, port: int = 8282, *, out=lambda *_: None, **extra) -> int:
         args = SimpleNamespace(shape="container", vm_dir=str(root / "vm"), data_dir=str(root / "data"),
                                forwarded_port=port, **extra)
-        return setup_wizard.run_setup(args, out=lambda *_: None)
+        return setup_wizard.run_setup(args, out=out)
+
+    @pytest.mark.parametrize("site", [
+        {"public_hostname": "istota.example.com"},
+        {"public_hostname": "istota.example.com", "tunnel": "cloudflare"},
+        {},
+    ])
+    def test_a_public_address_stays_and_a_front_is_told_its_new_target(self, stack, site):
+        """The tunnel reaches nginx inside the stack, so only a front the
+        person runs has anything to change."""
+        config = self._files(stack)[0]
+        config.write_text(config.read_text().replace(
+            "[site]\n", "[site]\n" + "".join(f'{key} = "{value}"\n' for key, value in site.items())))
+        said: list[str] = []
+        assert self._run(stack, out=said.append) == 0
+        assert tomllib.loads(config.read_text())["site"] == {"hostname": "localhost:8282", **site}
+        front = [line for line in said if "istota.example.com" in line]
+        if site and "tunnel" not in site:
+            assert len(front) == 1 and "http://localhost:8282" in front[0], said
+        else:
+            assert front == []
 
     def test_only_the_port_moves(self, stack):
         config, env, host = self._files(stack)

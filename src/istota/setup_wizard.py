@@ -604,6 +604,11 @@ class ContainerAnswers:
     #: The public name the stack is reached by: nginx's server_name, the
     #: OAuth redirect, `[site] hostname`.
     hostname: str = "localhost"
+    #: `[site] public_hostname` and `[site] tunnel`. Read, never asked, since
+    #: `istota-stack public-address` sets them; written back where they work
+    #: (`serves_public_address`).
+    public_hostname: str = ""
+    tunnel: str = ""
     ingress: str = "local"
     upstream_proxy: str = ""
     listen_addr: str = ""
@@ -995,6 +1000,34 @@ def sender_match_lines(a: ContainerAnswers) -> tuple[str, ...]:
     )
 
 
+def serves_public_address(a: ContainerAnswers) -> bool:
+    """Whether ``a`` has a public name and is an install that may: the
+    entrypoint and nginx take one with `local` ingress alone, and the loader
+    beside a loopback hostname alone."""
+    from .config import is_loopback_hostname  # noqa: PLC0415 - keep the import graph lean
+
+    try:
+        return bool(a.public_hostname) and a.ingress == "local" and is_loopback_hostname(a.hostname)
+    except ValueError:
+        return False
+
+
+def ended_public_address(a: ContainerAnswers) -> str | None:
+    """What these answers do to a public address they cannot keep, or None."""
+    if not a.public_hostname or serves_public_address(a):
+        return None
+    text = (
+        f"The public address https://{a.public_hostname} is turned off: this install is now "
+        f"served at {a.hostname} itself."
+    )
+    if a.tunnel:
+        text += (
+            " Its tunnel's token stays in the stack's secrets, unused, until "
+            "`istota-stack public-address off --forget-token`."
+        )
+    return text
+
+
 def container_config_document(a: ContainerAnswers, *, inline_credentials: bool) -> dict:
     """The container ``config.toml`` as a document (pure).
 
@@ -1145,6 +1178,10 @@ def container_config_document(a: ContainerAnswers, *, inline_credentials: bool) 
             web["oauth2_client_secret"] = secret["istota_web_oauth2_client_secret"]
     doc["web"] = web
     doc["site"] = {"hostname": a.hostname}
+    if serves_public_address(a):
+        doc["site"]["public_hostname"] = a.public_hostname
+        if a.tunnel:
+            doc["site"]["tunnel"] = a.tunnel
     if a.ingress == "local":
         doc["scheduler"] = {"cron_max_staleness_minutes": LOCAL_CRON_MAX_STALENESS_MINUTES}
 
@@ -1402,6 +1439,28 @@ def _prior_tier_models(aliases: dict, provider_id: str) -> dict[str, str]:
     return models
 
 
+def _prior_public_address(a: ContainerAnswers, site: dict, config_name: str) -> None:
+    """`[site] public_hostname` and `tunnel` into ``a``, for a re-run to keep.
+
+    One the daemon does not start with is refused: written back it would still
+    stop the stack, and dropped it would end the address with no word said.
+    """
+    from .config import public_hostname_refusal  # noqa: PLC0415 - keep the import graph lean
+
+    name, tunnel = site.get("public_hostname", ""), site.get("tunnel", "")
+    problem = None
+    if not isinstance(name, str) or not isinstance(tunnel, str):
+        problem = "[site] public_hostname and tunnel must be strings"
+    elif name and public_hostname_refusal(name):
+        problem = f"[site] public_hostname is {name!r}: {public_hostname_refusal(name)}"
+    if problem:
+        raise SetupError(
+            f"{config_name}: {problem}. Correct it with `istota-stack public-address set`, or remove it "
+            "with `istota-stack public-address off`, then re-run setup."
+        )
+    a.public_hostname, a.tunnel = name, tunnel
+
+
 def prior_answers(data_dir: Path, vm_dir: Path | None) -> ContainerAnswers | None:
     """What the stack's current files say, or None when there is no config.toml.
 
@@ -1576,6 +1635,7 @@ def prior_answers(data_dir: Path, vm_dir: Path | None) -> ContainerAnswers | Non
         a.gitlab_token = credential("istota_developer_gitlab_token", developer, "gitlab_token")
         a.github_token = credential("istota_developer_github_token", developer, "github_token")
     a.hostname = string(table("site"), "hostname", a.hostname)
+    _prior_public_address(a, table("site"), config_path.name)
 
     host_env = _env_file_values(vm_dir / "host.env") if vm_dir is not None else {}
     a.desktop_app = desktop_app(vm_dir)
@@ -2496,6 +2556,8 @@ def collect_container_answers(
         ingress = _ask_choice(input_fn, "Ingress", tuple(INGRESS_HOPS), default_ingress, out=out)
     a.ingress = ingress or default_ingress
     _refuse_on(a, "ingress", "hostname")
+    if ended_public_address(a):
+        out(f"  {ended_public_address(a)}")
     was_proxied = prior is not None and prior.ingress == "proxied"
     if a.ingress == "proxied":
         a.upstream_proxy = text(
@@ -3402,6 +3464,8 @@ def move_local_port(data_dir: Path, vm_dir: Path, port: int, *, out) -> None:
     config accepts, and a value the running daemon only warns about must not
     stop a port change.
     """
+    from .config import SITE_TUNNELS  # noqa: PLC0415 - keep the import graph lean
+
     host_path, env_path = vm_dir / "host.env", vm_dir / ".env"
     host_text = host_path.read_text(encoding="utf-8") if host_path.is_file() else ""
     _refuse_other_ingress(host_text)
@@ -3425,6 +3489,12 @@ def move_local_port(data_dir: Path, vm_dir: Path, port: int, *, out) -> None:
         _rewrite_installed_config(config_path, document)
     out(f"  [site] hostname: {hostname}")
     out(f"  .env: NGINX_PUBLISH={owned['NGINX_PUBLISH']}")
+    # The stack's own tunnel reaches nginx on its network, not at this port.
+    if site.get("public_hostname") and site.get("tunnel") not in SITE_TUNNELS:
+        out(
+            f"  Point the proxy or tunnel in front of https://{site['public_hostname']} "
+            f"at http://{hostname} on this machine."
+        )
 
 
 def run_forwarded_port(args, *, out) -> int:

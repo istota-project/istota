@@ -887,6 +887,10 @@ def create_setup_app(
         # setup this is goes only to the session.
         if state.rerun and open_here:
             body["user_id"] = state.existing_user
+            if state.prior is not None and state.prior.public_hostname:
+                # Kept with `local` ingress and ended by the others, which the
+                # address screen says.
+                body["public_address"] = state.prior.public_hostname
             if state.prior is not None and state.prior.prior_sender_match is not None:
                 # What the page needs to say which of them this run changes.
                 body["sender_check"] = {
