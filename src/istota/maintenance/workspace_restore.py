@@ -20,8 +20,14 @@ on a new stack, in a one-shot container with the stack stopped
    `config.toml` names;
 4. with `--vm-dir`, the stack's `.env` and `host.env` as `istota-stack`
    copied them in (`stack.env`, `host.env`, the set in effect on `<date>`),
-   handed back for `istota-stack restore` to install on the VM, which this
-   container cannot reach.
+   handed back as they are. `istota-stack restore` takes from them only the
+   settings that describe the install, by its own list, and names the rest.
+
+The workspace is a folder other programs write, so a copy is taken only when
+its name and form fit (`db_backup.copy_rejection`): none dated in the future,
+and no plain one where other days hold a sealed one. For the config and the
+framework database that is a refusal, `--force` aside. The date of the config
+copy, whether it was encrypted and the admins in it are printed.
 
 The same key opens the snapshots a run with it encrypted (`<rel>.gz.age`,
 `db_backup.backup_passphrase`); a snapshot it does not open is skipped for the
@@ -119,19 +125,61 @@ def config_copy_dir(workspace: Path, date: str | None) -> Path:
 _ENV_LINE = re.compile(r"[A-Z_][A-Z0-9_]*=[^\x00-\x08\x0b-\x1f\x7f]*")
 
 
-def stack_files(workspace: Path, config_date: str) -> tuple[str | None, dict[str, str]]:
+def _config_source(source: Path, name: str, sealed_beside: Path | None, *, force: bool) -> Path | None:
+    """The form of config file ``name`` to restore from the dated dir ``source``."""
+    from istota.maintenance.db_backup import ENCRYPTED_SUFFIX, config_copy_file, copy_rejection
+
+    if force:
+        return config_copy_file(source, name)
+    sealed = source / (name + ENCRYPTED_SUFFIX)
+    if os.path.lexists(sealed):
+        found = sealed
+    elif os.path.lexists(source / name):
+        found = source / name
+    else:
+        return None
+    rejection = copy_rejection(source.name, found, sealed_beside)
+    if rejection:
+        raise Refusal(f"{found} {rejection}; {_REJECTED_HINT}")
+    return found
+
+
+#: Follows a rejected copy's name in a refusal.
+_REJECTED_HINT = ("check who wrote it, then name the day to restore with --date, "
+                  "or restore this one anyway with --force")
+
+
+def _restored(result: dict) -> str:
+    from istota.maintenance.db_backup import ENCRYPTED_SUFFIX
+
+    form = "" if result["src"].endswith(ENCRYPTED_SUFFIX) else ", from a copy that is not encrypted"
+    return f"restored ({result['date']}, {result['rows']} rows){form}"
+
+
+def _admins_line(data: bytes | None) -> str:
+    if data is None:
+        return "admins: no admins file in the copy"
+    lines = (line.strip() for line in data.decode("utf-8", "replace").splitlines())
+    names = [n if n.isprintable() else repr(n) for n in lines if n and not n.startswith("#")]
+    return "admins: " + (", ".join(names) or "no admin named")
+
+
+def stack_files(workspace: Path, config_date: str, *, force: bool = True) -> tuple[str | None, dict[str, str]]:
     """The stack's `.env` and `host.env` copies to hand back, and their date.
 
     `istota-stack` copies them in only on up, update, setup and apply, so the set
     in effect on `config_date` is the newest at or before it; with none that
     old, the newest there is (db_backup keeps that one past its retention).
+    Without `force`, a set dated in the future is passed over.
     """
     from istota.maintenance.db_backup import (
-        _CONFIG_COPY_DIR, HOST_ENV_COPY, STACK_ENV_COPY, _dated_dirs,
+        _CONFIG_COPY_DIR, HOST_ENV_COPY, STACK_ENV_COPY, _dated_dirs, latest_copy_date,
     )
 
+    latest = latest_copy_date()
     dated = [d for d in _dated_dirs(workspace / _CONFIG_COPY_DIR)
-             if os.path.lexists(d / STACK_ENV_COPY) or os.path.lexists(d / HOST_ENV_COPY)]
+             if (force or d.name <= latest)
+             and (os.path.lexists(d / STACK_ENV_COPY) or os.path.lexists(d / HOST_ENV_COPY))]
     if not dated:
         return None, {}
     chosen = next((d for d in dated if d.name <= config_date), dated[0])
@@ -191,7 +239,10 @@ def restore(workspace: Path, config_dir: Path, data_dir: Path, key: str, *,
     from istota.apply import write_private
     from istota.maintenance import db_restore
     from istota.maintenance.bare_metal_import import _quick_check
-    from istota.maintenance.db_backup import MODULES, backup_passphrase, config_copy_file, unsealed
+    from istota.maintenance.db_backup import (
+        _CONFIG_COPY_DIR, ENCRYPTED_SUFFIX, MODULES, backup_destination, backup_passphrase,
+        copy_rejection, sealed_copy, unsealed,
+    )
 
     snapshot_key = backup_passphrase(key)
 
@@ -202,9 +253,13 @@ def restore(workspace: Path, config_dir: Path, data_dir: Path, key: str, *,
         raise Refusal("the scheduler daemon is running; stop the stack first")
 
     source = config_copy_dir(workspace, date)
+    # Beside the config copies, where the snapshots go unless db_backup_dir says otherwise.
+    backups = (workspace / _CONFIG_COPY_DIR, workspace / "Backups" / "db" / "snapshots")
+    sealed_beside = sealed_copy(*backups)
     copies: dict[str, bytes] = {}
+    encrypted = False
     for name in CONFIG_FILES:
-        found = config_copy_file(source, name) or source / name
+        found = _config_source(source, name, sealed_beside, force=force) or source / name
         data = _read_plain(found)
         if data is None:
             continue
@@ -212,13 +267,15 @@ def restore(workspace: Path, config_dir: Path, data_dir: Path, key: str, *,
             copies[name] = unsealed(found, data, snapshot_key)
         except OSError as exc:
             raise Refusal(str(exc)) from exc
+        if name == "config.toml":
+            encrypted = found.name.endswith(ENCRYPTED_SUFFIX)
     if "config.toml" not in copies:
         raise Refusal(f"no config copy in {source}")
     try:
         tomllib.loads(copies["config.toml"].decode("utf-8"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise Refusal(f"the config copy in {source} is not a config: {exc}") from exc
-    env_date, env_files = stack_files(workspace, source.name) if vm_dir is not None else (None, {})
+    env_date, env_files = stack_files(workspace, source.name, force=force) if vm_dir is not None else (None, {})
 
     key_path = data_dir / KEY_NAME
     current_key = _read_plain(key_path)
@@ -233,11 +290,20 @@ def restore(workspace: Path, config_dir: Path, data_dir: Path, key: str, *,
         config = _load_copy(copies["config.toml"], load)
     except Exception as exc:  # noqa: BLE001 - any load failure is a refusal here
         raise Refusal(f"the config copy in {source} does not load: {exc}") from exc
+    sealed_beside = sealed_beside or sealed_copy(backup_destination(config))
+    if not (encrypted or force):
+        rejection = copy_rejection(source.name, source / "config.toml", sealed_beside)
+        if rejection:
+            raise Refusal(f"{source / 'config.toml'} {rejection}; {_REJECTED_HINT}")
     db_path = Path(config.db_path)
     if db_path.exists() and _task_count(db_path):
         raise Refusal(f"{db_path} already holds tasks: this install has done work, and a restore replaces its database")
     planned = db_restore.restore_database(
-        config, label="framework", date=date, dry_run=True, force=force, key=snapshot_key)
+        config, label="framework", date=date, dry_run=True, force=force, key=snapshot_key, vet=not force,
+        sealed=sealed_beside)
+    for skip in planned.get("skipped", ()):
+        if skip.get("rejected"):
+            raise Refusal(f"the framework snapshot {skip['error']}; {_REJECTED_HINT}")
     if planned["status"] == "refused_empty":
         raise Refusal(f"the framework snapshot of {planned['date']} holds no data; --force restores it anyway")
     if planned["status"] == "error" and "date" in planned:
@@ -264,6 +330,11 @@ def restore(workspace: Path, config_dir: Path, data_dir: Path, key: str, *,
             f"newer istota than this one (schema {too_new.known}); restore it with that release or a later one"
         )
 
+    form = "encrypted under this master key" if encrypted else (
+        "not encrypted, so nothing shows that this install wrote it")
+    out(f"config.toml of {source.name}, {form}")
+    out(_admins_line(copies.get("admins")))
+
     # --- writes ---
     if current_key is None:
         write_private(key_path, key)
@@ -284,13 +355,14 @@ def restore(workspace: Path, config_dir: Path, data_dir: Path, key: str, *,
     failed = 0
     installed = config_dir / "config.toml"
     config = load(installed)
-    result = db_restore.restore_database(config, label="framework", date=date, force=force, key=snapshot_key)
+    result = db_restore.restore_database(
+        config, label="framework", date=date, force=force, key=snapshot_key, vet=not force, sealed=sealed_beside)
     for skip in result.get("skipped", ()):
         out(f"framework: skipped {skip['date']}: {skip['error']}")
     if result["status"] != "restored":
         out(f"framework: {result['status']} {result.get('error', '')}".rstrip())
         return 2
-    out(f"framework: restored ({result['date']}, {result['rows']} rows)")
+    out(f"framework: {_restored(result)}")
     problems = _quick_check(db_path)
     if problems:
         out("framework: quick_check: " + "; ".join(problems[:5]))
@@ -307,14 +379,15 @@ def restore(workspace: Path, config_dir: Path, data_dir: Path, key: str, *,
             # An empty module database is a module the user never used; the
             # empty-snapshot refusal is for the framework database.
             result = db_restore.restore_database(
-                config, user=user_id, module=module, date=date, force=True, key=snapshot_key)
+                config, user=user_id, module=module, date=date, force=True, key=snapshot_key,
+                vet=not force, sealed=sealed_beside)
             for skip in result.get("skipped", ()):
                 out(f"{module}:{user_id}: skipped {skip['date']}: {skip['error']}")
             status = result["status"]
             if status == "no_snapshot":
                 continue
             if status == "restored":
-                out(f"{module}:{user_id}: restored ({result['date']}, {result['rows']} rows)")
+                out(f"{module}:{user_id}: {_restored(result)}")
             else:
                 out(f"{module}:{user_id}: {status} {result.get('error', '')}".rstrip())
                 failed += 1
@@ -343,7 +416,9 @@ def main(argv: list[str], *, stdin=None, out=None, err=None) -> int:
                     "from the workspace's own backups onto a new stack.",
     )
     parser.add_argument("--date", type=date_arg, help="the backup of this day (default: the newest)")
-    parser.add_argument("--force", action="store_true", help="restore an empty framework snapshot")
+    parser.add_argument("--force", action="store_true",
+                        help="restore an empty framework snapshot, or a copy that is refused "
+                             "for its date or for not being encrypted")
     parser.add_argument("--workspace", default=DEFAULT_WORKSPACE)
     parser.add_argument("--config-dir", default=f"{DEFAULT_DATA_DIR}/config")
     parser.add_argument("--data-dir", default=DEFAULT_DATA_DIR)

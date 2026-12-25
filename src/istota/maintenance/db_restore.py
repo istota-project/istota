@@ -48,12 +48,14 @@ from pathlib import Path
 from .db_backup import (
     FRAMEWORK_REL,
     MODULES,
+    SEALED_SUFFIX,
     SnapshotUnreadable,
     _dated_dirs,
     _data_row_count,
     _staging_parent,
     backup_destination,
     backup_passphrase,
+    copy_rejection,
     plain_copy,
     record_accepted_creation_id,
     snapshot_file,
@@ -125,16 +127,24 @@ def list_snapshots(config) -> list[dict]:
     return [{"date": d.name, "dir": str(d)} for d in _dated_dirs(root)]
 
 
-def _snapshots(root: Path, rel: str, date: str | None) -> list[tuple[str, Path]]:
+def _snapshots(
+    root: Path, rel: str, date: str | None, *, prefer_sealed: bool = False,
+) -> list[tuple[str, Path]]:
     """The snapshots of ``rel`` a restore may take, in the order it tries
     them: the exact ``date`` alone if given, else every dated dir holding a
-    non-suspect copy, newest first. Each is ``(date_str, path)``."""
+    non-suspect copy, newest first. Each is ``(date_str, path)``. A day with
+    more than one form gives the later write, or with ``prefer_sealed`` the
+    sealed one."""
+    def of_day(dated: Path) -> Path | None:
+        sealed = dated / (rel + SEALED_SUFFIX)
+        return sealed if prefer_sealed and sealed.is_file() else snapshot_file(dated, rel)
+
     if date is not None:
-        candidate = snapshot_file(root / date, rel)
+        candidate = of_day(root / date)
         return [(date, candidate)] if candidate is not None else []
     found = []
     for d in _dated_dirs(root):  # newest first
-        candidate = snapshot_file(d, rel)
+        candidate = of_day(d)
         if candidate is not None:
             found.append((d.name, candidate))
     return found
@@ -166,19 +176,23 @@ def restore_database(
     dry_run: bool = False,
     force: bool = False,
     key: str | None = None,
+    vet: bool = False,
+    sealed: Path | None = None,
 ) -> dict:
     """Restore one DB from its cold snapshot. Returns a status dict:
-    restored / would_restore / no_snapshot / refused_empty / error, with
-    ``skipped`` naming each newer snapshot that would not decrypt or
+    restored / would_restore / no_snapshot / rejected / refused_empty / error,
+    with ``skipped`` naming each newer snapshot that would not decrypt or
     decompress. ``key`` is the backup passphrase
-    (``db_backup.backup_passphrase``), needed for a sealed snapshot."""
+    (``db_backup.backup_passphrase``), needed for a sealed snapshot. ``vet``
+    also passes over one ``db_backup.copy_rejection`` names, given the
+    ``sealed`` copy the caller found, marked ``rejected`` in ``skipped``."""
     root = backup_destination(config)
     resolved_label, rel, dest = _target(config, label=label, user=user, module=module)
     result: dict = {"label": resolved_label, "dest": str(dest)}
     if root is None:
         return {**result, "status": "no_destination"}
 
-    candidates = _snapshots(root, rel, date)
+    candidates = _snapshots(root, rel, date, prefer_sealed=vet)
     if not candidates:
         return {**result, "status": "no_snapshot"}
     snap_date, src = candidates[0]
@@ -205,6 +219,10 @@ def restore_database(
         # be restored in place of the one the operator could open with it.
         for snap_date, src in candidates:
             result = {**result, "date": snap_date, "src": str(src)}
+            rejection = copy_rejection(snap_date, src, sealed) if vet else None
+            if rejection is not None:
+                skipped.append({"date": snap_date, "error": f"{src} {rejection}", "rejected": True})
+                continue
             try:
                 local = plain_copy(src, work_dir, key=key)
                 break
@@ -215,6 +233,8 @@ def restore_database(
                 skipped.append({"date": snap_date, "error": str(exc)})
         if skipped:
             result = {**result, "skipped": skipped}
+        if local is None:
+            return {**result, "status": "rejected", "error": skipped[-1]["error"]}
         rows = _data_row_count(local)
         result = {**result, "rows": rows}
         if rows <= 0 and not force:
