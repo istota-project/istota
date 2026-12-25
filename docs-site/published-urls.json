@@ -679,6 +679,14 @@
     "changes-from-the-web",
     "a-plan-as-the-source"
   ],
+  "/explanation/contributions/": [
+    "review-costs-more-than-code",
+    "automated-submissions",
+    "malicious-changes",
+    "other-projects-that-decided-this",
+    "what-we-lose",
+    "what-you-can-do"
+  ],
   "/explanation/credentials/": [
     "whose-account-it-is",
     "how-the-bot-uses-a-password-it-cannot-see",

@@ -1,6 +1,6 @@
 # Development setup
 
-This guide shows you how to set up a checkout, run Istota from it, and try a whole deployment on a Mac.
+This guide shows you how to set up a checkout, run Istota from it, and try a whole deployment on a Mac. You can use it to work on a fork; Istota itself [does not accept pull requests](../explanation/contributions.md).
 
 ## Prerequisites
 

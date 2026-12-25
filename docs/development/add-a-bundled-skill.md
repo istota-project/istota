@@ -1,6 +1,6 @@
 # Add a bundled skill
 
-This guide shows you how to add a skill to this repository. A skill is a directory with instructions for the model and, if it needs one, a program that the model can run. To ship a skill in a package of its own, follow [How to write a plugin](../how-to/extend/write-a-plugin.md).
+This guide shows you how to add a skill to this repository. A skill is a directory with instructions for the model and, if it needs one, a program that the model can run. Istota [takes no outside code](../explanation/contributions.md), so outside the project this is for a fork. To ship a skill in a package of its own, follow [How to write a plugin](../how-to/extend/write-a-plugin.md).
 
 ## Create the skill
 

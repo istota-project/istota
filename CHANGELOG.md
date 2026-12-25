@@ -55,6 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Chat rooms show their messages sooner.** Opening chat waited for several requests in a row, and a slow connection held back even the messages saved on your device. A room now shows what is saved at once and takes the server's answer when it comes, and going back to a room you just had open does not wait at all. The messages also take less data to load.
 - **WhatsApp runs on Baileys 7.3.0.** It was on 7.0.0. The update brings the library's security fixes from 7.0.2 and 7.2.2, among them forged server certificates and crashes from malformed messages. Your pairing carries over.
 
+- **The docs say why Istota takes no pull requests.** A new page, About contributions, gives the reasons and what you can do instead: fork it, publish a plugin, or report a security hole or a bug by mail. The "Edit this page" link is gone from the docs site, since it led to a pull request.
+
 ### Fixed
 
 - **`istota task` no longer accepts a user who does not exist.** Without `-u` it ran as `testuser`, and a mistyped name was taken as typed, so the task ran and was billed under a name nobody has. It now needs `-u`, and like `istota repl` it refuses a name that is not a configured user. **Upgrade note:** a script that calls `istota task` without `-u` stops working until you add it.
