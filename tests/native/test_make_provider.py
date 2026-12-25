@@ -4,6 +4,9 @@ What an endpoint accepts comes from the provider's kind (`KIND_DEFAULTS`) and
 its explicit settings, never from a base-URL substring.
 """
 
+import http.server
+import threading
+
 import pytest
 
 from istota.llm import make_provider
@@ -166,6 +169,56 @@ class TestOpenRouterAppAttribution:
         headers = make_provider(spec)._client.headers
         assert headers["HTTP-Referer"] == "https://example.com"
         assert headers["X-Title"] == "Custom"
+
+
+class TestAProviderWithNoKey:
+    """A local endpoint commonly takes none. `Bearer ` with nothing after it is
+    a header value the HTTP client refuses, so nothing was ever sent (#1484)."""
+
+    @staticmethod
+    async def _authorization_received(spec_headers):
+        received = []
+
+        class Endpoint(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                received.append(self.headers.get("Authorization"))
+                body = (
+                    b'data: {"choices": [{"index": 0, "delta": {"content": "hello"}, "finish_reason": "stop"}]}\n\n'
+                    b"data: [DONE]\n\n"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Endpoint)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        provider = make_provider(
+            _spec("openai_compat", f"http://127.0.0.1:{server.server_port}/v1", key="", headers=spec_headers)
+        )
+        try:
+            events = [
+                e async for e in provider.stream(
+                    "", [UserMessage(content=[TextContent(text="hi")])], [], model="m"
+                )
+            ]
+        finally:
+            await provider.aclose()
+            server.shutdown()
+            server.server_close()
+        assert events[-1].message.stop_reason != "error", events[-1].message.error_message
+        return received
+
+    async def test_it_is_asked_without_an_authorization_header(self):
+        assert await self._authorization_received({}) == [None]
+
+    async def test_a_header_of_the_operators_own_is_sent(self):
+        assert await self._authorization_received({"Authorization": "Basic eA=="}) == ["Basic eA=="]
 
 
 class TestPromptCacheKeyResolution:
