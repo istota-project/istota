@@ -207,11 +207,10 @@ class TestTheNtfyStub:
         assert len(push_server.pushes()) == 1
         assert push_server.pushes()[0].body == b""
 
-    def test_it_writes_nothing_into_the_config(self, push_server):
-        """ntfy lives in the secrets store, not in `config.toml`. Asserted so
-        that adding a variable here has to be a deliberate change rather than
-        something that slips in with a copied `config`."""
-        assert push_server.config() == {}
+    def test_it_writes_only_its_own_grant_into_the_config(self, push_server):
+        """The server address lives in the secrets store, so the one key is the
+        grant the daemon needs to reach this stub on a private address."""
+        assert push_server.config() == {"private_hosts": {"host.docker.internal": ["ntfy"]}}
 
 
 class TestTheFeedsStub:

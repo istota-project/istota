@@ -534,8 +534,11 @@ services:
   # defaults `[nats] url` to `nats://loopback`, so this is one small Go binary
   # with no dependencies of its own. istota never publishes or subscribes to a
   # media stream.
+  #
+  # The default is a version and the digest of its multi-arch index. A tag set
+  # in .env replaces both.
   signaling:
-    image: strukturag/nextcloud-spreed-signaling:${ISTOTA_TALK_SIGNALING_IMAGE_TAG:-2.1.1}
+    image: strukturag/nextcloud-spreed-signaling:${ISTOTA_TALK_SIGNALING_IMAGE_TAG:-2.2.1@sha256:af696b8f5b71d4f3e76f952cadd0484fafced9538938abd452d7903faa50a38a}
     profiles:
       - signaling
     # Loopback by default, and normally nothing outside the container network

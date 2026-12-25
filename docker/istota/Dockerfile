@@ -18,7 +18,7 @@ COPY web/ ./
 RUN npm run build
 
 # --- Runtime stage ---
-FROM python:3.12-slim-trixie@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1
+FROM python:3.12-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 
 ENV PYTHONUNBUFFERED=1
 ENV LANG=C.UTF-8
@@ -29,6 +29,8 @@ ENV LANG=C.UTF-8
 # directory the base image's docker-clean empties, and is gone again before
 # the layer is written. tests/test_apt_mirror.py holds the three Dockerfiles
 # that run apt to this.
+# `apt-get upgrade` first: the base is pinned, and Debian's fixes since it was
+# built come from here.
 ARG APT_MIRROR=
 
 # System deps (including weasyprint/tesseract requirements for all extras)
@@ -37,7 +39,8 @@ RUN --mount=type=cache,id=istota-apt-archives,target=/var/cache/apt-build,sharin
     if [ -n "$APT_MIRROR" ]; then sed -i -E "s#^(URIs: )https?://deb\.debian\.org/debian\$#\1${APT_MIRROR}#" /etc/apt/sources.list.d/debian.sources; fi \
     && mkdir -p /var/cache/apt-build/partial \
     && echo 'Dir::Cache::Archives "/var/cache/apt-build";' > /etc/apt/apt.conf.d/zz-build-cache \
-    && apt-get update && apt-get install -y --no-install-recommends \
+    && apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
     curl git sqlite3 \
     # Bubblewrap sandbox (per-invocation filesystem isolation)
     bubblewrap \

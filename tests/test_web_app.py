@@ -3138,6 +3138,35 @@ class TestVaultOwnedServices:
             self._db_path, "alice", "karakeep", "api_key",
         ) == "typed-into-the-form"
 
+    async def test_a_private_ntfy_or_karakeep_address_needs_a_grant(
+        self, tmp_path, client, app,
+    ):
+        """Refused at the save with the line to add, and saved once it is there."""
+        from istota.credentials import store as secrets_store
+
+        config = self._vault_config(tmp_path)
+        _patch_app(config)
+        cookies = await self._login_alice(client, app)
+
+        async def put(path, value):
+            return await client.put(
+                f"/istota/api/settings/secrets/{path}", json={"value": value},
+                cookies=cookies, headers={"origin": "https://example.com"},
+            )
+
+        for path, consumer in (("ntfy/server_url", "ntfy"), ("karakeep/base_url", "bookmarks")):
+            address = "http://192.168.1.5:8080/x"
+            refused = await put(path, address)
+            assert refused.status_code == 400
+            assert f'below [private_hosts]: "192.168.1.5" = ["{consumer}"].' in refused.json()["detail"]
+            service, key = path.split("/")
+            assert secrets_store.get_secret(self._db_path, "alice", service, key) is None
+
+            getattr(config, consumer).private_hosts = ["192.168.1.5"]
+            assert (await put(path, address)).status_code == 200
+            assert secrets_store.get_secret(self._db_path, "alice", service, key) == address
+            assert (await put(path, "")).status_code == 200
+
     async def test_delete_on_a_service_the_vault_used_to_own_deletes(
         self, tmp_path, client, app,
     ):
