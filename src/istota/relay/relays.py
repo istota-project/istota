@@ -240,6 +240,7 @@ def private_origin(conn, config, *, actor_user_id: str, surface: str,
                 "room_token": room.token, "talk_ref": talk.surface_ref if talk else None}
     if surface in ("sms", "whatsapp"):
         from istota.rooms import policy as room_policy
+        from istota.transport.whatsapp.holds import sms_number_held
 
         surface_ref = (sms_conversation_token(actor_user_id) if surface == "sms"
                        else whatsapp_conversation_token(actor_user_id))
@@ -264,12 +265,13 @@ def private_origin(conn, config, *, actor_user_id: str, surface: str,
             raise RequestError("unsupported_origin")
         if surface == "sms":
             number = config.sms_phone_number_for(actor_user_id)
-            if not config.sms.enabled or not number:
+            if not config.sms.enabled or not number or sms_number_held(conn, config, actor_user_id):
                 raise RequestError("unsupported_origin")
             fingerprint = text_hash(number)
         else:
             binding = db.get_whatsapp_binding(conn, actor_user_id)
-            if not (config.whatsapp.enabled and binding and binding.provider == config.whatsapp.provider):
+            if not (config.whatsapp.enabled and binding and binding.held_at is None
+                    and binding.provider == config.whatsapp.provider):
                 raise RequestError("unsupported_origin")
             fingerprint = binding_fingerprint(config.whatsapp.provider, binding)
         origin = {"surface": surface, "channel": surface_ref, "binding": fingerprint}
@@ -424,6 +426,7 @@ def _destination_current(conn, config, relay, *, actor_user_id: str, surface: st
     room, and the live Talk participant check runs at delivery.
     """
     from istota.relay.requests import binding_fingerprint, text_hash
+    from istota.transport.whatsapp.holds import sms_number_held
 
     kind = _SURFACE_KIND.get(surface)
     if kind is None or relay["surface"] != kind:
@@ -432,11 +435,12 @@ def _destination_current(conn, config, relay, *, actor_user_id: str, surface: st
         provider = config.whatsapp.provider
         binding = db.get_whatsapp_binding(conn, actor_user_id)
         return bool(config.whatsapp.enabled and relay["provider"] == provider and binding is not None
-                    and binding.provider == provider
+                    and binding.provider == provider and binding.held_at is None
                     and binding_fingerprint(provider, binding) == relay["binding_fingerprint"])
     if kind == "sms":
         number = config.sms_phone_number_for(actor_user_id)
-        return bool(config.sms.enabled and number and text_hash(number) == relay["binding_fingerprint"])
+        return bool(config.sms.enabled and number and text_hash(number) == relay["binding_fingerprint"]
+                    and not sms_number_held(conn, config, actor_user_id))
     token = json.loads(relay["destination"] or "{}").get("room_token") or ""
     room = db.get_room(conn, token)
     return bool(relay["provider"] == "room" and room is not None and not room.archived
@@ -1027,7 +1031,8 @@ def return_whatsapp_destination(config, *, relay_id: str, actor_user_id: str, ca
         relay = conn.execute("SELECT origin FROM message_relays WHERE id=? AND asker_user_id=? AND return_state='sending'",
                              (relay_id, actor_user_id)).fetchone()
         binding = db.get_whatsapp_binding(conn, actor_user_id)
-        if (relay is None or binding is None or binding.provider != config.whatsapp.provider
+        if (relay is None or binding is None or binding.held_at is not None
+                or binding.provider != config.whatsapp.provider
                 or binding_fingerprint(config.whatsapp.provider, binding) != json.loads(relay["origin"])["binding"]):
             raise RequestError("unsupported_origin")
         return _destination(binding, caps)

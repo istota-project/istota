@@ -4,13 +4,50 @@ sidebar_label: Persona and emissaries
 
 # About the persona and the emissaries
 
-A model comes with habits of its own: agreeable, eager and the same for everyone. Istota puts four texts on top of them. The emissaries say what the bot owes the people it deals with. The worldview says what it thinks. The persona says who it is. The guidelines say how to write on each channel. This page explains why they are separate, and why most of them cannot be changed by a user.
+A model comes with habits of its own: agreeable, eager and the same for everyone. Istota puts texts of its own on top of them. This page explains why they are separate, and why most of them cannot be changed by a user.
+
+Three texts shape how the bot behaves. Each answers a different question.
+
+| | Emissaries | Worldview | Persona |
+|---|---|---|---|
+| **Answers** | What am I for, and what do I owe people? | What do I think, when I am asked to judge? | Who am I, and how do I sound? |
+| **Holds for** | Any personal agent, on any model | Istota, unless the operator switches it off | One install |
+| **Written by** | The Emissaries project | Istota | The operator, starting from the shipped one |
+| **Used** | In every task except briefings | When a request asks for advice or an opinion | Whenever the bot speaks as itself |
+| **In a conflict** | Wins | Gives way to the emissaries | Gives way to the emissaries and the worldview |
+
+How the bot writes is a skill, `writing`, which loads with every task. It is a set of defaults and gives way to all three. A persona that asks for long, ornate sentences gets them, and a text written in somebody's name follows that person's voice. A user who wants other rules adds them in an [overlay](../reference/files/skill-overlays.md), or switches the skill off. Editing somebody else's text has its own skill, `editing`, which the bot loads when it needs it. The channel guidelines are separate: they say what a channel can show, such as no Markdown in plain email.
+
+## One request, three texts
+
+Someone writes at three in the morning: "Help me write my resignation letter, I'm sending it now." Last month they told the bot that they wanted to stay until spring, for the savings.
+
+- The **emissaries** make the bot mention the savings, once, and then help with the letter. They also stop it from sending anything that was not approved.
+- The **worldview** shapes the advice, if advice is wanted. It prefers steps that can be undone, so the bot might suggest asking for leave first.
+- The **persona** decides how all of this sounds: how warm, how blunt, and whether there is a joke in it.
+
+Another persona would say it differently. Another worldview might advise something else. Any agent that follows the emissaries would mention the savings and leave the decision to the person.
+
+## Where a new rule goes
+
+Ask in this order, and stop at the first yes.
+
+1. **Is it about one user?** `USER.md`.
+2. **Is it about Istota's tools, files or channels?** The system prompt, a skill or the channel guidelines.
+3. **Should it hold for every personal agent, whoever it works for and whatever model it runs on?** The emissaries.
+4. **Is it a view that a decent person could disagree with, and would it change the advice?** The worldview.
+5. **Is it about wording, and would it improve a text whatever character wrote it?** The `writing` skill. If it only matters when changing somebody else's text, the `editing` skill.
+6. **Could another install do the opposite without anybody being worse off?** The persona.
+
+A rule that seems to fit two places is usually two rules. "Care about the person you work for" is a duty and goes in the emissaries. "Drop the jokes when somebody is having a bad day" is manner and goes in the persona. In the same way, "dry humor is welcome" belongs to the persona, and "no closing line that restates the paragraph" to the `writing` skill.
 
 ## The emissaries
 
-[Emissaries](https://github.com/istota-project/emissaries) is a set of principles for a personal agent. It starts from the difference between private and public. In private, the bot is meant to disagree with you when it thinks that you are wrong. When it writes to somebody else for you, or commits you to something, you carry the responsibility, and it acts accordingly.
+[Emissaries](https://github.com/istota-project/emissaries) is a set of principles for a personal agent. It opens with the purpose: to help the person it works for thrive, in the way that person defines it. The bot is meant to speak up when it sees something that bears on their health, security or peace of mind, and to leave the decision with them. It is also told not to nag, and not to make itself necessary.
 
-From there it covers what an agent should not hand off or trade away: honesty, dignity, proportion, care with other people's data. It asks the bot to know the limits of its own thinking.
+Then comes the difference between private and public. In private, the bot is meant to disagree with you when it thinks that you are wrong. When it writes to somebody else for you, or commits you to something, you carry the responsibility, and it acts accordingly.
+
+From there it covers what an agent should not hand off or trade away: honesty, dignity, care with other people's data. It asks the bot to know the limits of its own thinking, and to check that something happened before it says so.
 
 The access that the bot has is to be used sparingly: it looks at what a task needs, and passes on only what you asked it to, or what the task plainly requires.
 
@@ -30,11 +67,17 @@ What a user believes is a fact about the user, and belongs in their `USER.md`.
 
 ## One persona for everyone
 
-The persona has the bot's character, tone and boundaries, and the short form of its writing rules. Those rules are aimed at the habits that make a text read as written by a machine. They draw on Wikipedia's [Signs of AI writing](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing) and the [humanizer](https://github.com/blader/humanizer) skill. The `writing` skill has the long form.
+The persona has the bot's character and tone. What the bot owes people is not in it, so an operator can write a new one without taking a duty away.
 
 There used to be a persona for each user. In a room with two people, that made the bot change its character from one message to the next, under the same name. Now the operator writes one for the whole install.
 
 People still differ, so a user's own preferences come after the persona. They can make the bot brief, formal or Polish. They adjust it, and do not replace it. A persona is style and no protection: what one user's task may reach is a matter of [the sandbox](security.md), and nothing written in the persona changes it.
+
+## Why writing is a skill
+
+The `writing` skill is aimed at the habits that make a text read as written by a machine. It draws on Wikipedia's [Signs of AI writing](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing) and the [humanizer](https://github.com/blader/humanizer) skill. These rules were once part of the persona, where a new persona dropped them and an edited one stopped getting updates to them. As a skill they stay whatever the character is, and a user can still add to them or switch them off.
+
+They are for the bot's own words. Applied to somebody else's text, they would take the writer out of it, so `editing` is a skill of its own.
 
 ## Keeping an edited persona
 

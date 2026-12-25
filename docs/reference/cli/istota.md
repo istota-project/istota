@@ -223,6 +223,7 @@ Only the options you give are written. A repeatable option replaces the stored l
 | `--sms-number NUMBER`, `--clear-sms-number` | One phone number in the form `+15550100`. **Whoever holds the number can start tasks and answer held questions as this user.** Clear it when the number changes hands. See [SMS](../messaging/sms.md) |
 | `--whatsapp-number NUMBER` | The user's WhatsApp number. The same warning holds. A new number clears what was learned about the old one |
 | `--whatsapp-bsuid ID` | WhatsApp's own id for the user, for someone whose number is not visible. Can be given with `--whatsapp-number` |
+| `--confirm-whatsapp-number` | Ends the hold on a number that was [set up on another phone](../messaging/whatsapp.md#a-number-on-another-phone). Only if you know that it is still the user's |
 | `--reset-whatsapp-identity`, `--clear-whatsapp` | Forget what was learned and keep the number, or remove the connection. See [WhatsApp](../messaging/whatsapp.md) |
 | `--default-destination DESTINATION` | Where messages go when nothing else says: `talk` (the default), `email`, `ntfy`, `web`, `talk:TOKEN`, or a list with commas |
 | `--default-room TOKEN` | The room for a destination that names none. `''` clears it |

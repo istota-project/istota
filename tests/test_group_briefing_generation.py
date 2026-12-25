@@ -422,7 +422,7 @@ def test_scheduler_admits_no_run_for_a_held_definition(env, clock):
 
 
 def test_the_synthesis_call_carries_the_writing_rules(env, clock, brain, monkeypatch):
-    # A personal briefing gets the `writing` skill as `briefing`'s companion;
+    # A personal briefing gets the `writing` skill, which is always loaded;
     # this call selects no skills, so it has to load the body itself.
     with db.get_db(env.db_path) as conn:
         define(conn, env, timezone="UTC", channel="in_app")
@@ -431,7 +431,12 @@ def test_the_synthesis_call_carries_the_writing_rules(env, clock, brain, monkeyp
     assert scheduler.process_one_task(env, user_id="__briefings__", queue="background") == (queued[0], True)
     prompt = brain.call_args.args[0].prompt
     rules, _, rest = prompt.partition("\n\n---\n\n")
-    assert "# Writing and editing prose" in rules
+    assert "# Writing\n" in rules
+    # The call has no tools and cannot load `editing`, so what keeps an edition
+    # faithful to its sources has to be in this body.
+    assert "Copy exactly what is not yours to reword" in rules
+    assert "Never invent a detail" in rules
+    assert "the briefing's own output format wins" in rules
     assert rest.startswith("Generate one common briefing.")
 
 

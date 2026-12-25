@@ -2253,8 +2253,27 @@ def cmd_user_ensure(args):
         sys.exit(1)
     profile, binding, state = result.profile, result.binding, result.state
     seed_kept = result.seed_kept
+    confirmed = None
+    if getattr(args, "confirm_whatsapp_number", False):
+        from istota.transport.whatsapp import holds
+
+        with db.get_db(db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            held = binding is not None and binding.held_at is not None
+            confirmed = holds.release(conn, user_id, by="admin")
+            binding = db.get_whatsapp_binding(conn, user_id)
+        if confirmed and state == "noop":
+            state = "updated"
+        if held and not confirmed:
+            print(
+                "Error: the WhatsApp account that wrote belongs to another user's "
+                "binding; clear that one first", file=sys.stderr,
+            )
+            sys.exit(1)
 
     print(f"User {user_id!r} ensured.")
+    if confirmed is not None:
+        print("  whatsapp: " + ("hold ended" if confirmed else "was not on hold"))
     print(f"  display_name: {profile.display_name}")
     print(f"  timezone:     {profile.timezone or '(not set; UTC)'}")
     if profile.email_addresses:
@@ -2297,6 +2316,8 @@ def cmd_user_ensure(args):
                 "  whatsapp_jid: "
                 + user_profiles.mask_whatsapp_identifier(binding.jid)
             )
+        if binding.held_at:
+            print(f"  whatsapp_hold: since {binding.held_at} UTC, until the number is confirmed")
         if binding.opted_out_at:
             print("  whatsapp: opted out")
     if profile.log_channel:
@@ -2367,6 +2388,7 @@ def cmd_user_show(args):
             "send_id": binding.send_id,
             "username": binding.username,
             "opted_out_at": binding.opted_out_at,
+            "held_at": binding.held_at,
             "last_user_message_at": binding.last_user_message_at,
             "enrolled_at": binding.enrolled_at,
             "last_seen_at": binding.last_seen_at,
@@ -5406,6 +5428,15 @@ def add_user_ensure_arguments(user_ensure_parser):
         help="Remove the user's whole WhatsApp binding.",
     )
     whatsapp_removal.add_argument(
+        "--confirm-whatsapp-number",
+        action="store_true",
+        help=(
+            "End the hold on the user's WhatsApp number after it was set up "
+            "on another phone. Ask the user first: whoever has the number "
+            "now acts as this user on WhatsApp."
+        ),
+    )
+    whatsapp_removal.add_argument(
         "--reset-whatsapp-identity",
         action="store_true",
         help=(
@@ -6796,10 +6827,12 @@ def main():
     # destructive flags. `parser.error` keeps the exit status and the shape of
     # every other conflicting-flag refusal.
     if getattr(args, "command", None) == "user" and getattr(args, "user_action", None) == "ensure":
-        if args.whatsapp_bsuid and (args.clear_whatsapp or args.reset_whatsapp_identity):
+        if args.whatsapp_bsuid and (
+            args.clear_whatsapp or args.reset_whatsapp_identity or args.confirm_whatsapp_number
+        ):
             parser.error(
-                "--whatsapp-bsuid cannot be combined with --clear-whatsapp or "
-                "--reset-whatsapp-identity"
+                "--whatsapp-bsuid cannot be combined with --clear-whatsapp, "
+                "--reset-whatsapp-identity or --confirm-whatsapp-number"
             )
 
     # Load config and setup logging (except for init/setup/apply, which don't need — or

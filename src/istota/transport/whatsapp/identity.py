@@ -22,11 +22,12 @@ steps in the same order, and the order is what makes them safe:
 3. Only then may a bootstrap number enroll, and only onto a row carrying no
    identity **of this adapter** yet.
 4. A bootstrap number matching a row that carries a *different* identity of
-   this adapter is refused and alerted. Latching there would hand the Istota
-   principal to whoever holds the number now. **On Cloud this is the
-   recycled number. On Baileys it is not**, because a JID is the number:
-   the new holder matches at step 2. `note_account` is what sees that one
-   (#1384).
+   this adapter never latches. Latching there would hand the Istota principal
+   to whoever holds the number now. **On Cloud this is the recycled number**,
+   and the message holds it (`holds`, #1384). **On Baileys it is not**,
+   because a JID is the number: the new holder matches at step 2 and
+   `account_change` is what tells them apart. A Baileys row in this state was
+   written some other way, and is refused and alerted.
 5. A conditional latch that loses its race, or collides with another user's
    row, fails closed rather than rebinding.
 
@@ -53,6 +54,7 @@ never read, and never carried forward as authorization.
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 from dataclasses import dataclass
 
@@ -86,6 +88,8 @@ JID_USER_DOMAIN = "s.whatsapp.net"
 #: A JID's user part may be bounded before it reaches a query or a fingerprint.
 #: An E.164 number is at most 15 digits; the slack is for a device suffix.
 _MAX_JID_CHARS = 128
+
+_KEY_RE = re.compile(r"[0-9a-f]{64}", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -194,7 +198,7 @@ def normalize_lid(value: object) -> str:
     """A LID in one spelling, device suffix removed, or `""`.
 
     Never resolves a user here — `normalize_jid` refuses the namespace. It is
-    what `note_account` compares, and the stable ref a group participant
+    what `account_change` compares, and the stable ref a group participant
     whose number WhatsApp withholds is recorded under, so it is a guest (D1)
     rather than unrecorded.
     """
@@ -220,8 +224,8 @@ def group_member_user(conn, jid: object) -> str | None:
     nobody. So does a row whose identity another adapter established: the
     direct chat re-establishes that principal from the number only with the
     cross-adapter alert, so the group waits for that first direct message.
-    Which account is behind a matched number is `note_account`'s question,
-    asked of a group message and not of a roster. Nobody resolved
+    Which account is behind a matched number is `holds.note_account`'s
+    question, asked of a group message and not of a roster. Nobody resolved
     means a guest (D1), which is also what a LID with no number is.
     """
     normalized = normalize_jid(jid)
@@ -237,44 +241,46 @@ def group_member_user(conn, jid: object) -> str | None:
     return candidate.user_id
 
 
-def note_account(conn, identity: WhatsAppUserIdentity) -> tuple[object, ...]:
-    """Check which WhatsApp account is behind a bound number (#1384).
+def normalize_key(value: object) -> str:
+    """A main phone's identity key fingerprint (sha256 hex), or ``""``."""
+    text = value if isinstance(value, str) else ""
+    return text if _KEY_RE.fullmatch(text) else ""
 
-    A JID is only a number, so somebody who gets a user's old number matches
-    that user's binding. The LID is WhatsApp's id for the account. The first
-    one seen on a binding is recorded; a different one later raises alerts,
-    returned for the caller to push. The recorded LID stays until an operator
-    resets, repoints or clears the binding.
 
-    **The message is accepted either way.** Nothing WhatsApp or Baileys
-    publishes says whether a person who registers their own number again keeps
-    their LID, so a refusal could lock out somebody who only changed phones.
+def account_change(binding, identity: WhatsAppUserIdentity) -> str:
+    """Why this message is from another account than the binding trusts, or ``""``.
 
-    **No LID means nothing to compare**, on a binding with one too: WhatsApp
-    does not always send it, so its absence says nothing about who wrote. The
-    next message with a LID is checked.
+    A number is what a binding is found by, and a number can change hands
+    (#1384). Three things tell one holder from the next: Cloud's BSUID, the
+    identity key of the account's main phone, whose private half never leaves
+    that phone, and the LID, WhatsApp's id for the account.
 
-    Never a way in: the LID is not looked up, so a user's account arriving
-    from another number is still an unknown sender, and a repointed number
-    clears the LID (`db.set_whatsapp_binding`). A Cloud identity carries none
-    and does nothing here.
-
-    Called once the message id is claimed, so a redelivery cannot reopen an
-    alert somebody has read.
+    A value missing on either side is nothing to compare: WhatsApp does not
+    always send a LID, and an older sidecar sends no key.
     """
-    jid = normalize_jid(identity.jid)
-    account = normalize_lid(identity.lid)
-    binding = db.get_whatsapp_binding_by_jid(conn, jid) if account else None
-    if binding is None or binding.lid == account:
-        return ()
-    if not binding.lid:
-        db.learn_whatsapp_lid(conn, binding.user_id, jid=jid, lid=account)
-        return ()
-    logger.warning(
-        "whatsapp.identity.account_changed user=%s identity=%s",
-        binding.user_id, jid_fingerprint(jid),
-    )
-    return _write_account_alerts(conn, binding.user_id, account)
+    if identity.bsuid and binding.bsuid and identity.bsuid != binding.bsuid:
+        return "bsuid"
+    key = normalize_key(identity.key)
+    if key and binding.identity_key and key != binding.identity_key:
+        return "key"
+    lid = normalize_lid(identity.lid)
+    if lid and binding.lid and lid != binding.lid:
+        return "account"
+    return ""
+
+
+def in_doubt(binding, identity: WhatsAppUserIdentity) -> bool:
+    """Whether nothing may be done as this user for this message: the number
+    is held, or the message itself is what will hold it (`holds`)."""
+    return binding.held_at is not None or bool(account_change(binding, identity))
+
+
+def acting_member(conn, identity: WhatsAppUserIdentity) -> str | None:
+    """The member a group message may act as: `group_member_user`, less a
+    member whose number is in doubt. Reads only."""
+    user_id = group_member_user(conn, identity.jid)
+    binding = db.get_whatsapp_binding(conn, user_id) if user_id else None
+    return None if binding is None or in_doubt(binding, identity) else user_id
 
 
 def jid_number(jid: str) -> str:
@@ -392,33 +398,6 @@ def _e164_from_wa_id(wa_id: str | None) -> str:
     return candidate if is_e164(candidate) else ""
 
 
-def _write_identity_alert(conn, user_id: str, bsuid: str) -> object | None:
-    """One deduplicated operator alert about a binding that stopped matching.
-
-    Off WhatsApp by construction: `task_alert` rows are pushed by the
-    notification routes, and the caller strips `whatsapp` from them — a surface
-    whose identity is in doubt must not be the surface that reports it.
-    Deduplicated on the *pair*, so a line that keeps sending bumps one row
-    rather than raising a push per message.
-    """
-    from istota.notifications.resolvers import task_alert
-
-    fingerprint = bsuid_fingerprint(bsuid)
-    return task_alert.write(
-        conn, user_id,
-        dedup_key=f"whatsapp-identity:{fingerprint}",
-        title="WhatsApp identity mismatch",
-        body=(
-            "A WhatsApp message arrived on this user's configured bootstrap "
-            "number from a different WhatsApp identity, so it was ignored. "
-            "Either the number was reassigned or the identity changed. Check "
-            "with the user, then run `istota user ensure --name USER "
-            "--reset-whatsapp-identity` or set the new BSUID explicitly."
-        ),
-        params={"identity_fingerprint": fingerprint},
-    )
-
-
 def _write_jid_identity_alert(conn, user_id: str, jid: str) -> object | None:
     """The same alert, for the Baileys identity.
 
@@ -450,40 +429,6 @@ def _write_jid_identity_alert(conn, user_id: str, jid: str) -> object | None:
         ),
         params={"identity_fingerprint": fingerprint},
     )
-
-
-def _write_account_alerts(conn, user_id: str, lid: str) -> tuple[object, ...]:
-    """The number is the user's and the account behind it is another one.
-
-    Its own dedup namespace, for the reason `_write_jid_identity_alert` gives.
-    Unlike that one's message, this one was accepted, so it goes to the admins
-    too: only they can act on it, and the user's own routes may have gone with
-    the number.
-    """
-    from istota.notifications.resolvers import task_alert
-
-    fingerprint = jid_fingerprint(lid)
-    raised = [
-        task_alert.write(
-            conn, reader,
-            dedup_key=f"whatsapp-lid-changed:{user_id}:{fingerprint}",
-            title=f"WhatsApp number of {user_id} has a different account",
-            body=(
-                f"A WhatsApp message from the number of user {user_id} came "
-                "from a different WhatsApp account than before. It was "
-                "accepted as this user. If the number now belongs to somebody "
-                "else, an admin has to remove it at once, with `istota user "
-                f"ensure --name {user_id} --clear-whatsapp`, and wherever else "
-                "it is set for this user. If the user only set up WhatsApp "
-                f"again, run `istota user ensure --name {user_id} "
-                "--reset-whatsapp-identity` and have them message the number "
-                "again."
-            ),
-            params={"identity_fingerprint": fingerprint},
-        )
-        for reader in task_alert.user_and_admins(user_id)
-    ]
-    return tuple(item for item in raised if item is not None)
 
 
 def _write_cross_adapter_alert(conn, user_id: str, fingerprint: str) -> object | None:
@@ -542,10 +487,10 @@ def _resolve_cloud(conn, identity: WhatsAppUserIdentity) -> Resolution:
     if candidate is None:
         return Resolution(None, "unknown_sender")
     if candidate.bsuid:
-        return Resolution(
-            None, "identity_mismatch",
-            _write_identity_alert(conn, candidate.user_id, bsuid),
-        )
+        # Another account on this user's number. Named as the user so the
+        # hold has somebody to open for; `holds.note_account` opens it before
+        # anything is done as them. The destination is not learned from it.
+        return Resolution(candidate.user_id, writes_service_window=False)
     # Read before the latch, which is about to clear it.
     crossed = bool(candidate.jid)
     try:
@@ -611,7 +556,7 @@ def _resolve_baileys(conn, identity: WhatsAppUserIdentity) -> Resolution:
     if candidate.jid:
         # This number's operator binding carries a JID for some other number.
         # Not the recycled number, whose JID is the same and matched above
-        # (`note_account`): a row in this state was written some other way.
+        # (`holds.note_account`): a row in this state was written some other way.
         return Resolution(
             None, "identity_mismatch",
             _write_jid_identity_alert(conn, candidate.user_id, jid),
@@ -672,7 +617,7 @@ def resolve_inbound_identity(
     return arm(conn, identity)
 
 
-def _media_recipient(binding) -> str | None:
+def _media_recipient(binding, identity: WhatsAppUserIdentity) -> str | None:
     """The user a staged file may be copied to, or `None` for one it may not.
 
     **The opt-out column, read one call earlier than the transaction reads
@@ -696,7 +641,7 @@ def _media_recipient(binding) -> str | None:
     from the `stop` branch, which is the only place the two facts are in hand
     at once; every later image is refused here.
     """
-    if binding is None or binding.opted_out_at is not None:
+    if binding is None or binding.opted_out_at is not None or in_doubt(binding, identity):
         return None
     return binding.user_id
 
@@ -708,14 +653,14 @@ def _precheck_cloud(conn, identity: WhatsAppUserIdentity) -> str | None:
         return None
     bound = db.get_whatsapp_binding_by_bsuid(conn, bsuid)
     if bound is not None:
-        return _media_recipient(bound)
+        return _media_recipient(bound, identity)
     number = _e164_from_wa_id(identity.wa_id)
     candidate = db.get_whatsapp_binding_by_phone(conn, number) if number else None
     if candidate is None or candidate.bsuid:
         # A candidate already carrying a *different* BSUID is the recycled
         # line, which the arm above refuses and so does this.
         return None
-    return _media_recipient(candidate)
+    return _media_recipient(candidate, identity)
 
 
 def _precheck_baileys(conn, identity: WhatsAppUserIdentity) -> str | None:
@@ -725,12 +670,12 @@ def _precheck_baileys(conn, identity: WhatsAppUserIdentity) -> str | None:
         return None
     bound = db.get_whatsapp_binding_by_jid(conn, jid)
     if bound is not None:
-        return _media_recipient(bound)
+        return _media_recipient(bound, identity)
     number = jid_number(jid)
     candidate = db.get_whatsapp_binding_by_phone(conn, number) if number else None
     if candidate is None or candidate.jid:
         return None
-    return _media_recipient(candidate)
+    return _media_recipient(candidate, identity)
 
 
 _PRECHECK_ARMS = {
@@ -784,13 +729,17 @@ def resolve_for_precheck(
 
 def _bound_cloud(conn, identity: WhatsAppUserIdentity) -> str | None:
     bound = db.get_whatsapp_binding_by_bsuid(conn, identity.bsuid) if identity.bsuid else None
-    return bound.user_id if bound is not None else None
+    return _undoubted(bound, identity)
 
 
 def _bound_baileys(conn, identity: WhatsAppUserIdentity) -> str | None:
     jid = normalize_jid(identity.jid)
     bound = db.get_whatsapp_binding_by_jid(conn, jid) if jid else None
-    return bound.user_id if bound is not None else None
+    return _undoubted(bound, identity)
+
+
+def _undoubted(bound, identity: WhatsAppUserIdentity) -> str | None:
+    return bound.user_id if bound is not None and not in_doubt(bound, identity) else None
 
 
 _BOUND_ARMS = {
@@ -801,7 +750,7 @@ _BOUND_ARMS = {
 
 def bound_user(conn, identity: WhatsAppUserIdentity, *, provider: str) -> str | None:
     """The user this sender is already bound as, by the adapter's identity
-    column alone, or None. Reads only.
+    column alone, or None. Reads only, and None while the number is in doubt.
 
     Narrower than `resolve_for_precheck`: no bootstrap number, since a sender
     who would resolve only by latching has not been established yet, and
@@ -829,11 +778,14 @@ def identity_fingerprint(identity: WhatsAppUserIdentity, *, provider: str) -> st
 __all__ = [
     "JID_USER_DOMAIN",
     "Resolution",
+    "account_change",
+    "acting_member",
     "bound_user",
     "identity_fingerprint",
+    "in_doubt",
     "jid_number",
-    "note_account",
     "normalize_jid",
+    "normalize_key",
     "resolve_for_precheck",
     "resolve_inbound_identity",
 ]

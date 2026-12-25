@@ -1196,7 +1196,13 @@ export interface AdminUserProfile {
   weak_turn_scopes: string[];
 }
 
-export type AdminWhatsAppStatus = 'unbound' | 'awaiting_first_message' | 'enrolled' | 'opted_out';
+export type AdminWhatsAppStatus =
+  | 'unbound'
+  | 'awaiting_first_message'
+  | 'enrolled'
+  | 'opted_out'
+  /** The number was set up on another phone and nobody has confirmed it. */
+  | 'held';
 
 /** One user's settings, as `GET /admin/users/{id}` returns them. */
 export interface AdminUserDetail {

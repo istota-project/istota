@@ -137,6 +137,7 @@ _TASK_LOG_MESSAGES = {
     "budget_exhausted": "WhatsApp delivery blocked: monthly attempt cap reached",
     "billing_blocked": "WhatsApp delivery blocked: billable circuit open",
     "opted_out": "WhatsApp delivery blocked: recipient opted out",
+    "number_held": "WhatsApp delivery blocked: number on hold",
     "unconfigured": "WhatsApp delivery unconfigured",
     "unknown": "WhatsApp delivery unknown",
 }
@@ -155,6 +156,7 @@ _ALERT_LABELS = {
     "budget_exhausted": "blocked by the monthly attempt cap",
     "billing_blocked": "blocked by the billable circuit",
     "opted_out": "blocked by an opt-out",
+    "number_held": "blocked by a hold on the number",
     "unconfigured": "unconfigured",
 }
 
@@ -516,7 +518,7 @@ def _record(row) -> WhatsAppDeliveryRecord:
 
 def _gate(
     conn, config: Config, user_id: str, *, ignore_opt_out: bool, month: str,
-    caps: "WhatsAppProviderCaps | None",
+    caps: "WhatsAppProviderCaps | None", ignore_hold: bool = False,
 ) -> tuple[str, str]:
     """``(status, send_kind)``: the state that blocks this send, or ``pending``.
 
@@ -560,6 +562,9 @@ def _gate(
         return "unconfigured", "service"
     if binding.opted_out_at is not None and not ignore_opt_out:
         return "opted_out", "service"
+    held = binding.held_at is not None
+    if held and not ignore_hold:
+        return "number_held", "service"
     if (
         caps.metered
         and config.whatsapp.cloud.billing_policy == "free_guard"
@@ -567,7 +572,9 @@ def _gate(
     ):
         return "billing_blocked", "service"
     send_kind = "service"
-    if caps.has_service_window and not service_window_open(binding):
+    # The reply to a held number answers a message received a moment ago, which
+    # the hold keeps off the binding's own window.
+    if caps.has_service_window and not held and not service_window_open(binding):
         # A template is the only way past a closed window, and `free_guard`
         # forbids one outright — even inside the window — so a free-biased
         # deployment has nothing to fall through to. A provider that supports
@@ -637,6 +644,7 @@ def _claim(
     bodies: dict[str, str],
     ignore_opt_out: bool,
     caps: "WhatsAppProviderCaps | None",
+    ignore_hold: bool = False,
     request_id: str | None = None,
     relay_return_id: str | None = None,
     group_room: str | None = None,
@@ -687,7 +695,7 @@ def _claim(
         else:
             status, send_kind = _gate(
                 conn, config, user_id, ignore_opt_out=ignore_opt_out, month=month,
-                caps=caps,
+                caps=caps, ignore_hold=ignore_hold,
             )
         if request_id is not None:
             from istota.relay.requests import admit_request
@@ -1056,6 +1064,7 @@ async def deliver_whatsapp(
     buttons: tuple[tuple[str, str], ...] = (),
     reply_to_message_id: str | None = None,
     ignore_opt_out: bool = False,
+    ignore_hold: bool = False,
     client=None,
     request_id: str | None = None,
     relay_return_id: str | None = None,
@@ -1095,7 +1104,8 @@ async def deliver_whatsapp(
     `ignore_opt_out` has exactly one caller and must keep exactly one: the
     acknowledgement of a STOP, which the spec makes a single best-effort
     message *after* the opt-out is stored. Anything else passing it would
-    make the opt-out advisory.
+    make the opt-out advisory. `ignore_hold` is the same kind of flag for a
+    number on hold (`holds`): only the hold's own reply passes it.
 
     Every database step is synchronous SQLite and runs on a worker thread. Two
     callers submit this to the process-global runtime loop through `run_coro`
@@ -1158,7 +1168,8 @@ async def deliver_whatsapp(
     outcome, record = await asyncio.to_thread(
         _claim, config,
         logical_key=logical_key, user_id=user_id, task_id=task_id,
-        bodies=bodies, ignore_opt_out=ignore_opt_out, caps=caps, request_id=request_id, relay_return_id=relay_return_id,
+        bodies=bodies, ignore_opt_out=ignore_opt_out, caps=caps,
+        ignore_hold=ignore_hold, request_id=request_id, relay_return_id=relay_return_id,
         group_room=group_room,
     )
     if outcome == "settled":
@@ -1188,7 +1199,7 @@ async def deliver_whatsapp(
             generated_image=generated,
             task_id=task_id, buttons=buttons,
             reply_to_message_id=reply_to_message_id, adapter=adapter, request_id=request_id, relay_return_id=relay_return_id,
-            group_room=group_room,
+            group_room=group_room, ignore_hold=ignore_hold,
         )
     except BaseException:
         # `BaseException`, not `Exception`: this runs as a FastAPI background
@@ -1225,6 +1236,7 @@ async def _send_claimed(
     group_room: str | None = None,
     media_plan: tuple[str, str] | None = None,
     generated_image: bytes | None = None,
+    ignore_hold: bool = False,
 ) -> WhatsAppDeliveryRecord:
     """The body of :func:`deliver_whatsapp` from a claimed row onwards.
 
@@ -1263,8 +1275,12 @@ async def _send_claimed(
                                                   actor_user_id=user_id, caps=adapter.caps)
         elif request_id is None:
             destination = await asyncio.to_thread(
-                current_destination, config, user_id, adapter.caps,
+                _send_destination, config, user_id, adapter.caps, ignore_hold,
             )
+            if destination is None:
+                record = await _settle_async(config, logical_key, "number_held")
+                await asyncio.to_thread(_alert_failure, config, record, user_id, task_id)
+                return record
         else:
             from istota.relay.requests import request_destination, RequestError
 
@@ -1449,6 +1465,21 @@ def current_destination(
     """
     with db.get_db(config.db_path) as conn:
         return _destination(db.get_whatsapp_binding(conn, user_id), caps)
+
+
+def _send_destination(
+    config: Config, user_id: str, caps: "WhatsAppProviderCaps", ignore_hold: bool,
+) -> str | None:
+    """`current_destination` for a claimed send, or None when the number went
+    on hold after the claim. The hold's own reply goes to the account that wrote."""
+    from .holds import contested_address  # noqa: PLC0415
+
+    with db.get_db(config.db_path) as conn:
+        binding = db.get_whatsapp_binding(conn, user_id)
+    address = _destination(binding, caps)
+    if binding is None or binding.held_at is None:
+        return address
+    return contested_address(binding, address) if ignore_hold else None
 
 
 # ---------------------------------------------------------------------------
@@ -1890,7 +1921,7 @@ def is_whatsapp_configured(config: Config, user_id: str) -> bool:
     it is shut would make `heartbeat.check_heartbeats` skip the alert outright
     rather than record `window_closed` and say so off-surface. The gates here
     are the ones that will still be true in an hour — the transport, the
-    binding, the opt-out, the billing circuit, which only an operator clears,
+    binding, the opt-out, a hold, the billing circuit, which only an operator clears,
     and the monthly cap, which only the calendar clears.
 
     The cap is read *against the template*, which is the one subtlety: on a
@@ -1915,7 +1946,7 @@ def is_whatsapp_configured(config: Config, user_id: str) -> bool:
             binding = db.get_whatsapp_binding(conn, user_id)
             if binding is None or not _destination(binding, caps):
                 return False
-            if binding.opted_out_at is not None:
+            if binding.opted_out_at is not None or binding.held_at is not None:
                 return False
             if (
                 caps.metered

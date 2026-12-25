@@ -14,7 +14,13 @@ Only an admin can link your number to your account. Give it to them with the cou
 
 **Your number stands for you.** Whoever has your phone, or a copy of its SIM card, can write to the bot as you and reads its answers. Tell the admin at once when you lose it or give up the number.
 
-If you change phones and keep the number, and the bot then stays silent on WhatsApp, ask the admin to reset the link.
+**If you change phones or install WhatsApp again**, the bot stops answering on WhatsApp until you confirm that the number is still yours:
+
+1. Send the bot any message on WhatsApp. It answers that it has mailed you a code.
+2. Send the code from the mail in the same chat.
+3. Send your request again. What you wrote in between is not kept.
+
+Without the mail, open the bell in the web app and press "It's my number", or send `!whatsapp confirm` in a private Talk room. If you get this mail or notification and have not changed phones, somebody else may have your number. Do not confirm it, and tell the admin.
 
 ## Ask for something
 

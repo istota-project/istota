@@ -286,3 +286,91 @@ class TestTheSettingsOptions:
                 continue
             _prefer(config, kind)
             assert resolve(config)['kind'] == kind
+
+
+class TestANumberOnHold:
+    """Nothing is asked, answered or returned over it (#1384)."""
+
+    @staticmethod
+    def _hold(config, user_id):
+        with db.get_db(config.db_path) as conn:
+            conn.execute(
+                "UPDATE whatsapp_user_bindings SET held_at = datetime('now'), hold_id = 'h' "
+                "WHERE user_id = ?", (user_id,))
+
+    @staticmethod
+    def _bind_alice(config):
+        with db.get_db(config.db_path) as conn:
+            db.set_whatsapp_binding(conn, 'alice', bootstrap_phone_number='+15550009999')
+            if config.whatsapp.provider == 'baileys':
+                db.latch_whatsapp_jid(conn, 'alice', jid='15550009999@s.whatsapp.net')
+            else:
+                db.latch_whatsapp_bsuid(conn, 'alice', bsuid='US.ALICE', send_id='US.ALICE', username='')
+
+    @pytest.mark.parametrize('surface', ['whatsapp', 'sms'])
+    def test_it_is_no_destination(self, setup, surface):
+        config = setup[0]
+        _sms(config, '+15551234567')
+        with db.get_db(config.db_path) as conn:
+            conn.execute("UPDATE whatsapp_user_bindings SET bootstrap_phone_number='+15551234567' WHERE user_id='bob'")
+        kind = getattr(dest, f'_{surface}')
+        with db.get_db(config.db_path) as conn:
+            assert kind(conn, config, 'bob')['kind'] == surface
+        self._hold(config, 'bob')
+        with db.get_db(config.db_path) as conn, pytest.raises(requests.RequestError):
+            kind(conn, config, 'bob')
+
+    @pytest.mark.parametrize('surface', ['whatsapp', 'sms'])
+    def test_a_frozen_request_is_refused_at_the_send(self, setup, surface):
+        config = setup[0]
+        _sms(config, '+15551234567')
+        with db.get_db(config.db_path) as conn:
+            conn.execute("UPDATE whatsapp_user_bindings SET bootstrap_phone_number='+15551234567' WHERE user_id='bob'")
+            found = getattr(dest, f'_{surface}')(conn, config, 'bob')
+            row = {'recipient_user_id': 'bob', 'provider': found['provider'],
+                   'binding_fingerprint': found['fingerprint']}
+        check = requests._check_binding if surface == 'whatsapp' else requests._check_sms_number
+        relay = {'surface': surface, **row}
+        with db.get_db(config.db_path) as conn:
+            assert check(conn, config, row)
+            assert relays._destination_current(conn, config, relay, actor_user_id='bob', surface=surface)
+        self._hold(config, 'bob')
+        with db.get_db(config.db_path) as conn:
+            assert not relays._destination_current(conn, config, relay, actor_user_id='bob', surface=surface)
+            with pytest.raises(requests.RequestError):
+                check(conn, config, row)
+
+    @pytest.mark.parametrize('surface', ['whatsapp', 'sms'])
+    def test_a_turn_from_it_is_no_origin(self, setup, surface):
+        from istota.transport.sms import sms_conversation_token
+        from istota.transport.whatsapp import whatsapp_conversation_token
+
+        config = setup[0]
+        self._bind_alice(config)
+        config.sms.enabled = True
+        config.users['alice'].sms_phone_number = '+15550009999'
+        token = (sms_conversation_token if surface == 'sms' else whatsapp_conversation_token)('alice')
+
+        def origin():
+            with db.get_db(config.db_path) as conn:
+                return relays.private_origin(
+                    conn, config, actor_user_id='alice', surface=surface, conversation_token=token)
+
+        assert origin()['surface'] == surface
+        self._hold(config, 'alice')
+        with pytest.raises(requests.RequestError):
+            origin()
+
+    def test_a_task_cannot_send_to_its_own_user_there(self, setup):
+        config, task_id = setup[0], setup[1]
+        self._bind_alice(config)
+
+        def send(key):
+            with db.get_db(config.db_path) as conn:
+                return requests.enqueue_self_send(
+                    conn, config, actor_user_id='alice', task_id=task_id, request_key=key, text='hello')
+
+        assert send('one')
+        self._hold(config, 'alice')
+        with pytest.raises(requests.RequestError):
+            send('two')

@@ -768,6 +768,17 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         # #1384. Not backfilled: only a message says which account holds a
         # number, so a NULL waits for the next one that carries a LID.
         "lid": "TEXT",
+        # #1384, the hold on a number set up on another phone. NULL is "no
+        # key seen yet" and "not held", so nothing is backfilled.
+        "identity_key": "TEXT",
+        "held_at": "TEXT",
+        "hold_reason": "TEXT",
+        "hold_id": "TEXT",
+        "hold_lid": "TEXT",
+        "hold_key": "TEXT",
+        "hold_bsuid": "TEXT",
+        "hold_replied_at": "TEXT",
+        "number_confirmed_at": "TEXT",
     })
 
     # WhatsApp pairing: the durable request channel behind the re-pair flow.
@@ -16454,9 +16465,21 @@ class WhatsAppBinding:
     # compare unequal to both and read as some third adapter's row.
     jid: str = ""
     provider: str = WHATSAPP_LEGACY_PROVIDER
-    # The first account seen behind `jid` (#1384), which is only a number. A
-    # later one is alerted, never stored; nothing is looked up by it.
+    # The account and the main phone's identity key fingerprint trusted behind
+    # `jid` (#1384), which is only a number. Learned once; a different one
+    # opens a hold, and only a release moves them.
     lid: str = ""
+    identity_key: str = ""
+    # The hold, while there is one: what `transport/whatsapp/holds.py` reads
+    # and writes. `hold_id` names the contested identity a code is bound to.
+    held_at: str | None = None
+    hold_reason: str = ""
+    hold_id: str = ""
+    hold_lid: str = ""
+    hold_key: str = ""
+    hold_bsuid: str = ""
+    hold_replied_at: str | None = None
+    number_confirmed_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -16502,6 +16525,15 @@ def _whatsapp_binding_from_row(row: Any) -> WhatsAppBinding:
         bsuid=row["bsuid"] or "",
         jid=row["jid"] or "",
         lid=row["lid"] or "",
+        identity_key=row["identity_key"] or "",
+        held_at=row["held_at"],
+        hold_reason=row["hold_reason"] or "",
+        hold_id=row["hold_id"] or "",
+        hold_lid=row["hold_lid"] or "",
+        hold_key=row["hold_key"] or "",
+        hold_bsuid=row["hold_bsuid"] or "",
+        hold_replied_at=row["hold_replied_at"],
+        number_confirmed_at=row["number_confirmed_at"],
         provider=row["provider"] or WHATSAPP_LEGACY_PROVIDER,
         send_id=row["send_id"] or "",
         username=row["username"] or "",
@@ -16719,6 +16751,8 @@ def set_whatsapp_binding(
     except sqlite3.IntegrityError as exc:
         _raise_whatsapp_conflict(exc)
 
+    if identity_changed:
+        _discard_whatsapp_hold(conn, user_id)
     binding = get_whatsapp_binding(conn, user_id)
     assert binding is not None  # the row was just written
     return binding
@@ -16773,9 +16807,25 @@ def reset_whatsapp_identity(
         """,
         (sql_datetime_now(), user_id),
     )
+    _discard_whatsapp_hold(conn, user_id)
     binding = get_whatsapp_binding(conn, user_id)
     assert binding is not None
     return binding
+
+
+def _discard_whatsapp_hold(conn: sqlite3.Connection, user_id: str) -> None:
+    """The other half of an identity discard: the trusted key and any hold.
+
+    An operator repointing or resetting the row has answered the question a
+    hold asks, and the next message is trusted afresh.
+    """
+    conn.execute(
+        "UPDATE whatsapp_user_bindings SET identity_key = NULL, "
+        "number_confirmed_at = NULL, held_at = NULL, hold_reason = NULL, "
+        "hold_id = NULL, hold_lid = NULL, hold_key = NULL, hold_bsuid = NULL, "
+        "hold_replied_at = NULL WHERE user_id = ?",
+        (user_id,),
+    )
 
 
 def clear_whatsapp_binding(conn: sqlite3.Connection, user_id: str) -> bool:
@@ -16819,7 +16869,7 @@ def get_whatsapp_binding_by_jid(
     `identity.normalize_jid` first — comparing a device-suffixed form against
     the bare stored one is how a legitimate user trips the mismatch
     refusal. The JID is the number, so a match says who holds the number and
-    not that it is still the same person (`identity.note_account`).
+    not that it is still the same person (`whatsapp.holds.note_account`).
     """
     if not jid:
         return None
@@ -16977,6 +17027,7 @@ def latch_whatsapp_jid(
                    WHEN COALESCE(NULLIF(provider, ''), ?7) = ?6
                    THEN send_id ELSE ''
                END,
+               number_confirmed_at = ?3,
                enrolled_at = ?3, last_seen_at = ?4, updated_at = ?5
          WHERE user_id = ?8 AND (jid IS NULL OR jid = '')
         """,
@@ -16987,6 +17038,22 @@ def latch_whatsapp_jid(
         ),
     )
     return cur.rowcount > 0
+
+
+def get_whatsapp_binding_by_lid(
+    conn: sqlite3.Connection, lid: str,
+) -> WhatsAppBinding | None:
+    """The binding whose number this account was last seen behind.
+
+    For a notice about the account only, never to say who a message is from:
+    a LID is not an identity here.
+    """
+    if not lid:
+        return None
+    row = conn.execute(
+        "SELECT * FROM whatsapp_user_bindings WHERE lid = ? ORDER BY user_id LIMIT 1", (lid,),
+    ).fetchone()
+    return _whatsapp_binding_from_row(row) if row is not None else None
 
 
 def learn_whatsapp_lid(
@@ -17004,6 +17071,101 @@ def learn_whatsapp_lid(
         "WHERE user_id = ? AND jid = ? AND (lid IS NULL OR lid = '')",
         (lid, sql_datetime_now(), user_id, jid),
     )
+    return cur.rowcount > 0
+
+
+def learn_whatsapp_key(
+    conn: sqlite3.Connection, user_id: str, *, jid: str, key: str,
+) -> bool:
+    """`learn_whatsapp_lid` for the main phone's identity key fingerprint."""
+    if not jid or not key:
+        return False
+    cur = conn.execute(
+        "UPDATE whatsapp_user_bindings SET identity_key = ?, updated_at = ? "
+        "WHERE user_id = ? AND jid = ? AND held_at IS NULL "
+        "AND (identity_key IS NULL OR identity_key = '')",
+        (key, sql_datetime_now(), user_id, jid),
+    )
+    return cur.rowcount > 0
+
+
+def set_whatsapp_hold(
+    conn: sqlite3.Connection,
+    user_id: str,
+    *,
+    hold_id: str,
+    reason: str,
+    lid: str = "",
+    key: str = "",
+    bsuid: str = "",
+) -> None:
+    """Hold a number, or point an existing hold at another contested identity.
+
+    `held_at` stays the first moment the number was in doubt. The reply stamp
+    goes, since the identity it was sent to is not this one.
+    """
+    now = sql_datetime_now()
+    conn.execute(
+        "UPDATE whatsapp_user_bindings SET held_at = COALESCE(held_at, ?), "
+        "hold_reason = ?, hold_id = ?, hold_lid = NULLIF(?, ''), "
+        "hold_key = NULLIF(?, ''), hold_bsuid = NULLIF(?, ''), "
+        "hold_replied_at = NULL, updated_at = ? WHERE user_id = ?",
+        (now, reason, hold_id, lid, key, bsuid, now, user_id),
+    )
+
+
+def fill_whatsapp_hold(
+    conn: sqlite3.Connection, user_id: str, *, lid: str = "", key: str = "",
+) -> None:
+    """Record what a held number's messages add about the contested identity."""
+    conn.execute(
+        "UPDATE whatsapp_user_bindings SET "
+        "hold_lid = COALESCE(NULLIF(hold_lid, ''), NULLIF(?, '')), "
+        "hold_key = COALESCE(NULLIF(hold_key, ''), NULLIF(?, '')), "
+        "updated_at = ? WHERE user_id = ? AND held_at IS NOT NULL",
+        (lid, key, sql_datetime_now(), user_id),
+    )
+
+
+def stamp_whatsapp_hold_reply(conn: sqlite3.Connection, user_id: str) -> None:
+    conn.execute(
+        "UPDATE whatsapp_user_bindings SET hold_replied_at = ? "
+        "WHERE user_id = ? AND held_at IS NOT NULL",
+        (sql_datetime_now(), user_id),
+    )
+
+
+def release_whatsapp_hold(
+    conn: sqlite3.Connection, user_id: str, *, bsuid: str = "",
+) -> bool:
+    """Trust the contested identity and end the hold. True when there was one.
+
+    What the hold never learned goes to NULL rather than back to the old
+    value, so the next message teaches it instead of opening another hold.
+    With `bsuid` the Cloud identity moves too, its destination with it; the
+    service window goes, since Meta opened it for the previous identity. The
+    opt-out stays: the same person asked for it. Raises `ValueError` when
+    another user holds that BSUID.
+    """
+    now = sql_datetime_now()
+    try:
+        cur = conn.execute(
+            "UPDATE whatsapp_user_bindings SET "
+            "lid = CASE WHEN ?1 = '' THEN hold_lid ELSE lid END, "
+            "identity_key = CASE WHEN ?1 = '' THEN hold_key ELSE identity_key END, "
+            "bsuid = CASE WHEN ?1 = '' THEN bsuid ELSE ?1 END, "
+            "send_id = CASE WHEN ?1 = '' THEN send_id ELSE ?1 END, "
+            "username = CASE WHEN ?1 = '' THEN username ELSE '' END, "
+            "last_user_message_at = CASE WHEN ?1 = '' "
+            "THEN last_user_message_at ELSE NULL END, "
+            "held_at = NULL, hold_reason = NULL, hold_id = NULL, hold_lid = NULL, "
+            "hold_key = NULL, hold_bsuid = NULL, hold_replied_at = NULL, "
+            "number_confirmed_at = ?2, updated_at = ?2 "
+            "WHERE user_id = ?3 AND held_at IS NOT NULL",
+            (bsuid, now, user_id),
+        )
+    except sqlite3.IntegrityError as exc:
+        _raise_whatsapp_conflict(exc)
     return cur.rowcount > 0
 
 

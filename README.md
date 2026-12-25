@@ -74,7 +74,7 @@ The applications hold your records, the scheduler runs background work, and the 
 - **Work between conversations.** Reminders, recurring prompts, briefings, and heartbeat checks run through the scheduler. Repeatable operations can run as scheduled commands without calling a model.
 - **Memory you can inspect.** Markdown memory, conversation search, a temporal knowledge graph, and reusable playbooks carry context between tasks. Memory is scoped to users, rooms, and groups.
 
-The toolset is extensible. Users can add their own instructions to a skill, and operators can replace a skill's instructions or add a custom skill as a plugin, with or without a program. Contributors can add skills to Istota itself. See [which way fits what you want](docs/how-to/extend/index.md), the [list of skills](docs/reference/skills.md), [per-skill overlays](docs/how-to/extend/adjust-a-skill.md), [adding skills](docs/development/add-a-bundled-skill.md) and [skill plugins](docs/explanation/plugins.md).
+The toolset is extensible. Users can add their own instructions to a skill, and operators can replace a skill's instructions or add a custom skill as a plugin, with or without a program. See [which way fits what you want](docs/how-to/extend/index.md), the [list of skills](docs/reference/skills.md), [per-skill overlays](docs/how-to/extend/adjust-a-skill.md) and [skill plugins](docs/explanation/plugins.md).
 
 ## A web UI for the work and its records
 
@@ -111,7 +111,7 @@ Read the [security model](docs/explanation/security.md) and [how credentials are
 
 ## Emissaries
 
-The agent's standing instructions include [`emissaries.md`](config/emissaries.md), a set of principles for how a personal agent acts for its user and toward the people it deals with on that user's behalf. They sit before the persona, apply to every user, and cannot be overridden per user. An operator can turn them off, and briefings skip them.
+The agent's standing instructions include [`emissaries.md`](config/emissaries.md), a set of principles for how a personal agent acts for its user and toward the people it deals with on that user's behalf. They begin with what the agent is for: to help its user thrive by that user's own goals, with every decision left to the user. They sit before the persona, apply to every user, and cannot be overridden per user. An operator can turn them off, and briefings skip them.
 
 - **Private counsel, public accountability.** In private, the agent may disagree and say so. What it does in public stays traceable to something its user decided. It commits them only to what they named, and asks first when it would have to infer.
 - **Obligations to third parties.** The agent does not lie to the people it deals with, claim to be human when sincerely asked, or demean, manipulate or exploit anyone. It may leave something out or decline to answer. The user cannot instruct it out of these.
@@ -150,6 +150,14 @@ npm --prefix web ci
 ```
 
 Start with the [development setup](docs/development/setup.md), [overview of the code](docs/development/internals/overview.md), and [testing guide](docs/development/testing.md). Linux sandbox and deployment changes have dedicated test tiers; the ordinary unit suite does not exercise those boundaries.
+
+## Contributions
+
+Istota is open source, but it does not accept pull requests or patches. It is a small project, and time spent on reviewing and managing contributions is time not spent on Istota. Other open source projects are overwhelmed by automated submissions, and backdoors have reached widely used software through changes that looked helpful, as with xz and anacron. Istota holds personal records and credentials, so we do not take that risk.
+
+You are free to fork it under the license, and to write and publish [skill plugins](docs/explanation/plugins.md) without anyone's approval. [About contributions](docs/explanation/contributions.md) has the full reasons and the projects that decided the same.
+
+To report a security hole or a bug, write to [istota@cynium.com](mailto:istota@cynium.com).
 
 ## License
 

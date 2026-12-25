@@ -33,7 +33,7 @@ _GSM7_BASIC = frozenset(
 _GSM7_EXTENSION = frozenset("^{}\\[~]|€\f")
 _TERMINAL_STATUSES = frozenset({
     "delivered", "delivery_unconfirmed", "failed", "blocked_opt_out",
-    "unconfigured", "unknown",
+    "number_held", "unconfigured", "unknown",
 })
 #: The same set as a stable sequence and its placeholder run, for the one place
 #: it has to reach SQL. A `frozenset` has no order, so binding it directly would
@@ -48,6 +48,7 @@ _TASK_LOG_MESSAGES = {
     "delivery_unconfirmed": "SMS delivery unconfirmed",
     "failed": "SMS delivery failed",
     "blocked_opt_out": "SMS blocked by opt-out",
+    "number_held": "SMS blocked: number on hold",
     "unconfigured": "SMS delivery unconfigured",
     "unknown": "SMS delivery unknown",
 }
@@ -250,6 +251,8 @@ def _deliver_sms_blocking(
         status = "unconfigured"
     elif is_opted_out(config, number):
         status = "blocked_opt_out"
+    elif is_number_held(config, user_id):
+        status = "number_held"
 
     now = _now()
     active = providers.active()
@@ -326,6 +329,10 @@ def _deliver_sms_blocking(
         return record
     if is_opted_out(config, number):
         record = _set_outcome(config, logical_key, "blocked_opt_out")
+        _alert_failure(config, record, user_id, task_id)
+        return record
+    if is_number_held(config, user_id):
+        record = _set_outcome(config, logical_key, "number_held")
         _alert_failure(config, record, user_id, task_id)
         return record
     sender = (
@@ -489,6 +496,14 @@ def _log_transition(config: Config, record: SmsDeliveryRecord, task_id) -> None:
         _log_transition_on_connection(conn, record, task_id)
 
 
+def is_number_held(config: Config, user_id: str) -> bool:
+    """Whether the user's number is on hold on WhatsApp (`whatsapp.holds`)."""
+    from istota.transport.whatsapp.holds import sms_number_held
+
+    with db.get_db(config.db_path) as conn:
+        return sms_number_held(conn, config, user_id)
+
+
 def is_opted_out(config: Config, phone_number: str) -> bool:
     with db.get_db(config.db_path) as conn:
         row = conn.execute(
@@ -535,6 +550,7 @@ def _raise_failure_alert(
 
 _ALERT_LABELS = {
     "blocked_opt_out": "blocked by opt-out",
+    "number_held": "blocked by a hold on the number",
     "unconfigured": "unconfigured",
     "unknown": "delivery unknown",
     "failed": "failed",
@@ -581,7 +597,9 @@ def is_sms_configured(
     if providers.active() is None:
         return False
     number = config.sms_phone_number_for(user_id)
-    return bool(number and not is_opted_out(config, number))
+    return bool(
+        number and not is_opted_out(config, number) and not is_number_held(config, user_id)
+    )
 
 
 #: How long a parked status may wait for the id it names. The race it covers is

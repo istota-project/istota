@@ -3791,6 +3791,8 @@ def _whatsapp_view(binding) -> dict:
     identity = (binding.jid or binding.bsuid) if binding else ""
     if binding is None or not (binding.bootstrap_phone_number or identity):
         status = "unbound"
+    elif binding.held_at:
+        status = "held"
     elif binding.opted_out_at:
         status = "opted_out"
     elif identity:
@@ -3942,6 +3944,11 @@ def _write_admin_profile(config, admin: dict, user_id: str, updates: dict) -> tu
             except ValueError as exc:
                 raise _admin_conflict(admin_id, user_id, "sms_phone_number", str(exc))
         if whatsapp_changed:
+            from istota.transport.whatsapp import holds
+
+            kept_sms = updates.get("sms_phone_number", stored.sms_phone_number)
+            if holds.sms_left_behind(binding, kept_sms):
+                raise _FieldRefusal(409, "number_on_hold", ["sms_phone_number"], holds.SMS_LEFT_BEHIND)
             # An unchanged number is never rewritten: `set_whatsapp_binding`
             # discards the latched identity on any change, so a resubmit would
             # reset an enrolled user.
@@ -19786,6 +19793,37 @@ async def settings_sharing_folder_decline(ident: str, user: dict = Depends(_requ
 async def settings_sharing_folder_remove(ident: str, user: dict = Depends(_require_api_auth),
                                          _csrf: None = Depends(_verify_origin)):
     return await _run_ocm_action("remove", ident, user)
+
+
+@api_router.post("/settings/whatsapp/hold/{hold_id}/confirm")
+async def settings_whatsapp_hold_confirm(hold_id: str, user: dict = Depends(_require_api_auth),
+                                         _csrf: None = Depends(_verify_origin)):
+    """The user says their WhatsApp number on hold is still theirs."""
+    from istota.webui.settings_http import refusal
+
+    if _config is None or not _config.db_path:
+        return refusal(503, "unavailable", "Config not loaded")
+
+    def confirm() -> str:
+        from istota.transport.whatsapp import holds
+
+        with _db.get_db(_config.db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            binding = _db.get_whatsapp_binding(conn, user["username"])
+            if binding is None or binding.held_at is None:
+                return "gone"
+            if binding.hold_id != hold_id:
+                return "changed"
+            return "ok" if holds.release(conn, user["username"], by="web") else "refused"
+
+    outcome = await asyncio.to_thread(confirm)
+    if outcome == "ok":
+        return JSONResponse({"status": "ok"}, headers=_NO_STORE)
+    if outcome == "gone":
+        return refusal(404, "not_found", "Your WhatsApp number is not on hold.")
+    if outcome == "changed":
+        return refusal(409, "changed", "Another phone wrote from this number since. Look at the notice again.")
+    return refusal(409, "refused", "That could not be confirmed. Ask your administrator.")
 
 
 @api_router.get("/settings/credentials")

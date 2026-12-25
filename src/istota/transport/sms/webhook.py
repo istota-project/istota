@@ -162,6 +162,8 @@ def handle_provider_event(
             event.provider, _number_fingerprint(event.from_number), event.from_number[-4:],
         )
         return SmsEventResult("unknown_sender")
+    from istota.transport.whatsapp.holds import sms_number_held
+
     token = sms_conversation_token(user_id)
     # Before the lock: the reply classifier's model call would hold it.
     offer_reply = None
@@ -169,7 +171,10 @@ def handle_provider_event(
         "SELECT 1 FROM processed_sms WHERE provider = ? AND provider_message_id = ?",
         (event.provider, event.provider_message_id),
     ).fetchone() is not None
-    if not event.opt_out_action and event.media_count == 0 and not redelivered:
+    if (
+        not event.opt_out_action and event.media_count == 0 and not redelivered
+        and not sms_number_held(conn, config, user_id)
+    ):
         from istota.rooms import offers as reply_offers
 
         offer_reply = reply_offers.classify_ahead(
@@ -193,6 +198,11 @@ def handle_provider_event(
             )
         _set_disposition(conn, event, disposition)
         return SmsEventResult(disposition)
+    if sms_number_held(conn, config, user_id):
+        # The same number's WhatsApp account changed, so its texts may be
+        # somebody else's too. Below the opt-out, which is the number's own.
+        _set_disposition(conn, event, "number_held")
+        return SmsEventResult("number_held")
     if event.media_count > 0:
         _set_disposition(conn, event, "unsupported_media")
         return SmsEventResult(

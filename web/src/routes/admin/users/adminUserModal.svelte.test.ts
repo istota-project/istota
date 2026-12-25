@@ -404,6 +404,22 @@ describe('the admin user editor', () => {
     expect(within(dialog).getByText(/discards the current enrollment/)).toBeTruthy();
   });
 
+  it('shows a number on hold as enrolled, with the reset still offered', async () => {
+    const { dialog } = await open(
+      detail({
+        whatsapp: {
+          number: '+15550100002',
+          status: 'held',
+          identity: null,
+          provider: 'baileys',
+          last_seen_at: null,
+        },
+      }),
+    );
+    expect(within(dialog).getByText('On hold')).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Reset identity' })).toBeTruthy();
+  });
+
   it('resets the WhatsApp identity only after the confirmation', async () => {
     api.resetAdminUserWhatsApp.mockResolvedValue(
       detail({

@@ -642,6 +642,7 @@ const sidebars: SidebarsConfig = {
         'explanation/network-access',
         'explanation/money',
         'explanation/location',
+        'explanation/contributions',
       ],
     },
     {
@@ -659,7 +660,7 @@ const sidebars: SidebarsConfig = {
           label: 'Guides',
           link: {
             type: 'generated-index',
-            title: 'Guides for contributors',
+            title: 'Guides for developers',
             description: 'Set up a checkout, test a change, and write a skill or a page.',
             slug: '/development/guides',
           },
@@ -679,7 +680,7 @@ const sidebars: SidebarsConfig = {
           label: 'Reference',
           link: {
             type: 'generated-index',
-            title: 'Reference for contributors',
+            title: 'Reference for developers',
             description: 'The test tiers, and the fields of a skill.',
             slug: '/development/reference',
           },

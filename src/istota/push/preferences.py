@@ -15,6 +15,7 @@ _CATEGORY_LABELS = {
     "relay_question": "Questions from others",
     "job_failure": "Failed jobs",
     "cron_entry": "Problems in CRON.md",
+    "whatsapp_hold": "WhatsApp number on hold",
     "message_relay": "Relayed messages",
     "admin_profile_change": "Account changes",
     "admin_config_change": "Configuration changes",

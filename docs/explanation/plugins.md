@@ -15,13 +15,13 @@ A skill plugin is a [skill](skills.md) in a Python package of its own. You build
 | Operator's override | The operator | Everyone on this install | Replaces the text and the settings of a skill, or adds a new one that is only text. No code |
 | Overlay | Each user | That user | Adds instructions to a skill. No code |
 
-Most wishes are about how the bot uses something it has already. For those, an overlay or an override is enough, and there is nothing to maintain. A plugin is for a skill that Istota lacks and that does not belong in the public repository: a service inside your company, a tool for one household, something you want to release when you like.
+Most wishes are about how the bot uses something it has already. For those, an overlay or an override is enough, and there is nothing to maintain. A plugin is for a skill that Istota lacks: a service inside your company, a tool for one household, something you want to release when you like.
 
 Such a skill does not need code. The rules for a club's newsletter are [a plugin of three files](../how-to/extend/write-a-skill-without-code.md), one of them empty. The operator's own folder can hold a new skill as well. But on a server that folder has to come with a copy of Istota's whole `config/`, which updates then no longer change. A plugin leaves all that alone.
 
 No way adds a skill for one user only. What a single person wants is an overlay, or a line in their `USER.md`.
 
-If other people could use the skill too, [a bundled one](../development/add-a-bundled-skill.md) is better. It is also the only way when the skill needs a library that Istota does not have. A plugin brings no libraries along, since they would be shared with Istota itself, and one new version could break it.
+If other people could use the skill too, publish the plugin. Istota [takes no outside code](contributions.md), so [a bundled skill](../development/add-a-bundled-skill.md) of your own means keeping a fork. That is the only way when the skill needs a library that Istota does not have. A plugin brings no libraries along, since they would be shared with Istota itself, and one new version could break it.
 
 ## What installing one means
 

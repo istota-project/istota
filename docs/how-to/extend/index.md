@@ -14,7 +14,7 @@ This guide shows you how to find the right way to change Istota, from your own r
 | To add a skill that somebody else made | [Install a plugin](install-a-plugin.md) |
 | To find out why an installed plugin is missing or fails | [Fix a plugin that does not load](fix-a-plugin-that-does-not-load.md) |
 | To replace the text of a skill for everyone on the install | A folder of the operator's own: [which version is used](../../reference/skills.md#which-version-is-used) |
-| A skill that every install of Istota should have | [Add a bundled skill](../../development/add-a-bundled-skill.md), in Istota's repository |
+| A skill built into your own fork of Istota | [Add a bundled skill](../../development/add-a-bundled-skill.md). Istota itself [takes no outside code](../../explanation/contributions.md) |
 | Another character or tone for the bot | [Change the persona](change-the-persona.md) |
 | Your own way of working on code | [Set your developer workflow](set-your-developer-workflow.md) |
 

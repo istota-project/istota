@@ -66,12 +66,6 @@ const config: Config = {
           path: '../docs',
           routeBasePath: '/',
           sidebarPath: './sidebars.ts',
-          // The function form, not a string: with `path: '../docs'` the string
-          // form is joined with that literal and every link comes out as
-          // `.../edit/main/../docs/reference/messaging/talk.md`. `docPath` is already
-          // relative to the docs directory.
-          editUrl: ({docPath}) =>
-            `https://github.com/istota-project/istota/edit/main/docs/${docPath}`,
         },
         blog: false,
         theme: {
