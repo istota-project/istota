@@ -11,6 +11,11 @@ public routes; everything they do is in `sharing.ocm`.
   remote notification. Each body is read through the bounded reader and
   handled in a worker thread, since both make outbound requests.
 
+**Those worker threads are the routes' own two**, never the default pool every
+signed-in request shares, since each can wait `ocm.DISCOVERY_DEADLINE_SECONDS`
+on a server a stranger named. `MAX_IN_FLIGHT` requests may run or wait; the
+next one gets 429.
+
 **Every route answers 404 while ``[sharing.ocm] enabled`` is off**, read per
 request, so a configuration reload that turns OCM off closes them at once.
 nginx proxies the four locations on every install; with OCM off this is what
@@ -24,6 +29,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
@@ -33,6 +40,11 @@ from istota.sharing import ocm
 logger = logging.getLogger("istota.sharing.ocm")
 
 router = APIRouter()
+
+#: Two running and four waiting, so the last one admitted starts within about 20 seconds.
+MAX_IN_FLIGHT = 6
+_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ocm")
+_places = threading.BoundedSemaphore(MAX_IN_FLIGHT)
 
 _HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
@@ -89,6 +101,23 @@ def _receive(handler, config, body: bytes, headers: dict, address: str | None) -
         return handler(conn, config, body, headers, client_address=address)
 
 
+def _submit(*args) -> Future | None:
+    """`_receive` on the routes' own threads, or None when every place is taken.
+
+    A place is freed when the work ends, not when the request does: a sender
+    that hangs up leaves its thread waiting.
+    """
+    if not _places.acquire(blocking=False):
+        return None
+    try:
+        work = _executor.submit(_receive, *args)
+    except BaseException:
+        _places.release()
+        raise
+    work.add_done_callback(lambda _work: _places.release())
+    return work
+
+
 async def _take(request: Request, config, address: str | None, handler, max_bytes: int,
                 invalid: str, what: str) -> JSONResponse:
     from istota.webui.request_guards import BodyError, read_bounded_body
@@ -104,7 +133,11 @@ async def _take(request: Request, config, address: str | None, handler, max_byte
         )
     headers = {key.lower(): value for key, value in request.headers.items()}
     try:
-        answer = await asyncio.to_thread(_receive, handler, config, body, headers, address)
+        work = _submit(handler, config, body, headers, address)
+        if work is None:
+            return JSONResponse({"message": "rate_limited", "validationErrors": []},
+                                status_code=429, headers=_HEADERS)
+        answer = await asyncio.wrap_future(work)
     except Exception as exc:  # noqa: BLE001 — a sender gets a fixed 500, the log the type
         logger.error("ocm %s failed: %s", what, type(exc).__name__)
         return JSONResponse({"message": "server_error", "validationErrors": []},

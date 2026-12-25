@@ -102,6 +102,8 @@ The bot runs these itself. `mkdir`, `move` and `delete` are there too.
 
 An offer to an address that does not exist is refused, five times a day for one server and 50 for all. After that it looks accepted to the sender and is dropped, with `ocm offer dropped` in the log, so that nobody can find out which users there are. A person who mistypes an address then sees no error. Istota never sends a user's display name to another server.
 
+Istota works on two requests from other servers at a time, and four more can wait. Any beyond that are answered 429, as are those over a rate limit, and the sender has to try again.
+
 ## Private hosts
 
 Istota fetches calendars and folders only from public addresses, over HTTPS. The operator can allow one host by its exact name:
