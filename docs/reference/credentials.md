@@ -273,6 +273,8 @@ A reply that quotes the link's message shows the bot "the secret link message" i
 | | |
 |---|---|
 | Size | At most 8 MiB, 512 entries and eight levels of groups |
+| Opening the file | In a process of its own, for up to 15 seconds and 1 GiB of memory, one at a time in the install, together with uploaded installation backups. A file whose key derivation needs more is refused; lower it in your password manager |
+| How often | 12 previews and imports in ten minutes for each user, in the web app |
 | Part of the file | The top-level group `istota`, if there is one. Otherwise everything but the recycle bin |
 | Names | The groups and the title, in lower case with underscores |
 | Fields | Password, username, address, two-factor secret and custom fields |

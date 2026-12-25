@@ -62,6 +62,7 @@ from pathlib import Path
 
 from .brain._types import ImageInput
 from istota.lib.filenames import filename_parts
+from istota.lib.image_formats import openable_formats
 from istota.lib.untrusted import redact_markers
 from .skills.transcribe.out_of_process import ocr_image_out_of_process
 from istota.sandbox.attachment_source import copy_fd, open_attachment
@@ -392,8 +393,6 @@ def prepare_image_attachments(
         # differ in whether the caller's own list is aliased.
         return ImagePreparation(list(attachments), [], notices)
 
-    _register_heif_opener()
-
     started = time.monotonic()
     result = list(attachments)
     prepared: list[tuple[int, ImageInput, Path, str]] = []
@@ -564,7 +563,7 @@ def _render_open(
         )
 
     try:
-        with Image.open(handle) as opened:
+        with Image.open(handle, formats=openable_formats()) as opened:
             # Gate 2: `Image.open` has read the header and decoded nothing, so
             # the declared dimensions are available before the expensive step.
             width, height = opened.size
@@ -982,17 +981,6 @@ def _frame_count(image) -> int:
         return int(getattr(image, "n_frames", 1) or 1)
     except Exception:  # pragma: no cover - decoder dependent
         return 1
-
-
-def _register_heif_opener() -> None:
-    try:
-        import pillow_heif  # type: ignore[import-not-found]
-
-        pillow_heif.register_heif_opener()
-    except ImportError:
-        pass
-    except Exception as exc:  # pragma: no cover - defensive
-        logger.debug("HEIF opener unavailable: %s", type(exc).__name__)
 
 
 def _discard(written: list[Path], task_id: int, name: str) -> None:

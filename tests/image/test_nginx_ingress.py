@@ -386,6 +386,82 @@ def test_a_classical_client_is_still_served(handshakes, offer):
     assert group == OFFERS[offer][1], output
 
 
+#: The oldest nginx the pin may name on each release line still supported.
+NGINX_FLOORS = {(1, 30): (1, 30, 9), (1, 31): (1, 31, 11)}
+
+
+def test_the_pinned_nginx_is_at_or_over_the_floor(nginx_image):
+    result = subprocess.run(
+        ["docker", "run", "--rm", "--entrypoint", "nginx", nginx_image, "-v"],
+        capture_output=True, text=True, timeout=60,
+    )
+    found = re.search(r"nginx/(\d+)\.(\d+)\.(\d+)", result.stderr + result.stdout)
+    assert found, result.stderr
+    version = tuple(int(part) for part in found.groups())
+
+    assert version >= NGINX_FLOORS.get(version[:2], max(NGINX_FLOORS.values())), version
+
+
+#: One request per mode that serves the app: (environment, certificate layout,
+#: URL, the HTTP version curl must report). `/` is a `return`, which nginx
+#: answers before it reads the allow list; the refusal has a test of its own.
+REQUESTS = {
+    "local": ({"INGRESS": "local", "DOMAIN": DOMAIN}, "none", f"http://{DOMAIN}/", "1.1"),
+    "proxied-plain": (
+        {"INGRESS": "proxied", "DOMAIN": DOMAIN, "UPSTREAM_PROXY": "127.0.0.1"},
+        "none", f"http://{DOMAIN}/", "1.1"),
+    "proxied-tls": (
+        {"INGRESS": "proxied", "DOMAIN": DOMAIN, "UPSTREAM_PROXY": "127.0.0.1",
+         "TLS_CERT_SOURCE": "files"},
+        "files", f"https://{DOMAIN}/", "1.1"),
+    "direct": (
+        {"INGRESS": "direct", "DOMAIN": DOMAIN, "TLS_CERT_SOURCE": "files"},
+        "files", f"https://{DOMAIN}/", "2"),
+}
+
+
+def _request(nginx_image, cert_pair, tmp_path, env, cert_layout, url) -> list[str]:
+    """`[status, HTTP version, redirect target]` of one GET from inside the container."""
+    argv = [
+        "docker", "run", "--rm",
+        "-v", f"{NGINX_DIR}:/etc/istota-nginx:ro",
+        "-v", f"{SCRIPT}:/docker-entrypoint.d/15-istota-ingress.sh:ro",
+        "-v", f"{_cert_dir(tmp_path, cert_pair, cert_layout)}:/etc/nginx/certs:ro",
+    ]
+    for name, value in env.items():
+        argv += ["-e", f"{name}={value}"]
+    argv += [
+        "--entrypoint", "sh", nginx_image, "-c",
+        "/docker-entrypoint.d/15-istota-ingress.sh >/dev/null && "
+        # Its access log is the container's stdout, where curl's line is read.
+        "nginx -e stderr >/dev/null 2>&1 && "
+        f"curl -sSk --max-time 10 --resolve {DOMAIN}:80:127.0.0.1 --resolve {DOMAIN}:443:127.0.0.1 "
+        f"-o /dev/null -w '%{{http_code}} %{{http_version}} %{{redirect_url}}' {url}",
+    ]
+    result = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+
+    assert result.returncode == 0, f"exit {result.returncode}\n{result.stdout}\n{result.stderr}"
+    return result.stdout.split()
+
+
+@pytest.mark.parametrize("mode", sorted(REQUESTS))
+def test_every_mode_answers_a_request(nginx_image, cert_pair, tmp_path, mode):
+    env, cert_layout, url, http_version = REQUESTS[mode]
+
+    status, version, target = _request(nginx_image, cert_pair, tmp_path, env, cert_layout, url)
+
+    assert (status, version) == ("302", http_version)
+    assert target.endswith("/istota/")
+
+
+def test_proxied_refuses_an_address_outside_the_allow_list(nginx_image, cert_pair, tmp_path):
+    env = {"INGRESS": "proxied", "DOMAIN": DOMAIN, "UPSTREAM_PROXY": "10.0.0.5"}
+
+    answer = _request(nginx_image, cert_pair, tmp_path, env, "none", f"http://{DOMAIN}/istota/")
+
+    assert answer[0] == "403"
+
+
 def test_the_fixture_root_serves_nextcloud_and_the_shipped_one_does_not(
     nginx_image, cert_pair, tmp_path,
 ):

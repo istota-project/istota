@@ -41,7 +41,7 @@ ROOT_LOCATIONS="${ISTOTA_NGINX_ROOT_LOCATIONS:-$ROOT_LOCATIONS}"
 INGRESS="${INGRESS:-local}"
 TLS_CERT_SOURCE="${TLS_CERT_SOURCE:-}"
 WEB_PORT="${WEB_PORT:-8766}"
-NGINX_CLIENT_MAX_BODY_SIZE="${NGINX_CLIENT_MAX_BODY_SIZE:-512M}"
+NGINX_CLIENT_MAX_BODY_SIZE="${NGINX_CLIENT_MAX_BODY_SIZE:-101M}"
 # server_name takes no port; DOMAIN may carry one in local mode.
 DOMAIN="${DOMAIN:-localhost}"
 DOMAIN="${DOMAIN%%:*}"
@@ -102,6 +102,14 @@ map $http_upgrade $connection_upgrade {
 map $http_x_forwarded_proto $istota_upstream_proto {
     default $http_x_forwarded_proto;
     ''      https;
+}
+
+# The access log line without the URL (istota.conf.template says when).
+log_format istota_no_address '$remote_addr - [$time_local] $request_method $status';
+
+# A map and not a `set`, so it also has a value when nginx refuses a request early.
+map $host $istota_robots {
+    default "noindex, nofollow";
 }
 
 MAPS

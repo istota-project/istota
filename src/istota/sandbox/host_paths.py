@@ -236,6 +236,12 @@ ATTACHMENTS_DIR_VAR = "ISTOTA_ATTACHMENTS_DIR"
 TASK_GROUPS_VAR = "ISTOTA_TASK_GROUPS"
 
 
+#: Set by `task_env` in the proxy's base env beside `TASK_GROUPS_VAR`: the
+#: groups of that set the task may read and not write
+#: (`groups.system.task_read_only_groups`), comma-separated.
+READ_ONLY_GROUPS_VAR = "ISTOTA_READ_ONLY_GROUPS"
+
+
 def _withheld_from_env() -> set[str]:
     raw = os.environ.get(WITHHELD_SCOPES_VAR, "")
     return {part.strip() for part in raw.split(",") if part.strip()}

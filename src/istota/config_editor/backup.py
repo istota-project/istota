@@ -1153,12 +1153,6 @@ class Manifest:
     recovery_requires: tuple[str, ...]
 
 
-def decrypt_lock_path(db_path: Path) -> Path:
-    """The installation-wide decrypt admission anchor, beside the database:
-    every web worker shares that directory, and no sandbox binds it."""
-    return Path(db_path).parent / ".config-backup-decrypt.lock"
-
-
 def _readable(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value, allow_nan=False)
 
@@ -1488,11 +1482,11 @@ async def open_installation_backup(
         opened = await kdbx_worker.open_group_async(
             data, password, keyfile,
             group=kdbx_import.INSTALLATION_BACKUP_GROUP, limits=_worker_limits(),
-            lock_path=decrypt_lock_path(db_path),
+            lock_path=kdbx_worker.decrypt_lock_path(db_path),
             timeout=timeout or kdbx_worker.TIMEOUT_SECONDS, command=command,
         )
     except kdbx_worker.WorkerBusy:
-        raise BackupError("backup_busy", "Another backup is being opened; try again shortly.") from None
+        raise BackupError("backup_busy", "Another file is being opened; try again shortly.") from None
     except kdbx_worker.WorkerUnavailable:
         raise BackupError("backup_unavailable", "Backups cannot be opened on this installation now.") from None
     except kdbx_worker.WorkerTimeout:

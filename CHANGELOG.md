@@ -33,6 +33,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Large uploads go straight through nginx, up to 101 MB.** nginx passes an upload to the web app as it arrives, and its default request limit is 101M. **Upgrade note:** if you set `max_upload_mb` or `max_attachment_mb` above 100, set `NGINX_CLIENT_MAX_BODY_SIZE` in `.env` to at least one megabyte more. With direct ingress one address can have 256 requests in progress at once, and the access log has no URL for a request that nginx refuses before it has read the headers.
+
+- **A login email is changed with a confirmation.** Setting or changing a user's login email in Admin > Users asks for the admin's own password or a mailed code, and the address it replaces gets a mail about it. An admin who signs in with Nextcloud only sets login emails on the server, with `istota auth add <user> --email <address> --print-link`. Sign-in limits count an IPv6 /64 network as one address, and password reset requests have limits of their own.
+
+- **KeePass imports, All users and push devices have limits.** A KeePass file is opened in a process of its own, with 15 seconds and 1 GiB of memory, and a user can preview or import 12 times in ten minutes. If a file is refused for its key derivation settings, lower them in your password manager. Only an admin's tasks can change the files, notebook and stored values of All users, and everybody's can read them. An account can register 20 devices for push notifications.
+
+- **nginx, Pillow and Brotli are updated.** `istota-stack update` brings the new images. A picture is read as JPEG, PNG, GIF, WebP, BMP, TIFF or HEIC; a file in another format under one of those names is an ordinary attachment.
+
 - **One-use links in Talk are for you alone.** When Istota reads or searches a Talk conversation, a message with a one-use link (a secret link, held mail, a job approval) shows to it as a fixed text, and `!search` shows the same text. You open and use the link in Talk as usual.
 
 - **Size limits on pages, feeds, calendars and shared folders count uncompressed data.** A server may send its answer compressed with gzip or deflate, and one that uses another compression gets a clear error on the feed, calendar or share. Share requests from other servers have a limit of their own: two at a time with four waiting, and 429 beyond that.
@@ -66,6 +74,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **A model on your own machine that needs no key works without one.** `doctor` called a local model with no API key fine, but each message to it failed after about half a minute of retries. Any text as the key was the way round that, and it can stay.
+
+- **Text is read from a HEIC photo of a lab report.** The health module's text extraction got nothing from an iPhone photo before it was converted.
+
+- **A location setup the iPhone app refuses leaves no device behind.** When the app does not accept the token that "Turn on location tracking" made for this phone, the token is removed from Devices again and the card shows the app's reason. If it cannot be removed, it stays in the list, where you can delete it.
 - **`istota task` no longer accepts a user who does not exist.** Without `-u` it ran as `testuser`, and a mistyped name was taken as typed, so the task ran and was billed under a name nobody has. It now needs `-u`, and like `istota repl` it refuses a name that is not a configured user. **Upgrade note:** a script that calls `istota task` without `-u` stops working until you add it.
 - **A chat room that cannot be loaded says so.** When the server refused a room's messages, the page kept its loading picture or showed the room as empty. It now says that the messages could not be loaded, with a Try again button.
 - **A chat room opens at its newest message when approval cards load after it.** The cards made the room taller just after it opened, and the page took that for you scrolling up, so it stopped short of the end.
@@ -1827,8 +1839,6 @@ You can also see what Istota costs. `istota usage` reports the last 30 days by d
 - A long task on the bot's own agent loop no longer forgets its persona, its rules and its skills partway through. Everything that defines the assistant — who it is, the tools it has, what it may and may not do, how to format an answer, the instructions for each skill it loaded — was sent as the first message of the conversation, so once the context filled up and older messages were replaced by a summary, all of it went with them and the task carried on without any of it. Those instructions are now sent as a system prompt, which nothing summarizes away, on every brain.
 
 - Reading an uploaded lab report, visit summary or immunization record no longer gives the model access to the rest of the machine. The extraction step hands the document to a model with permission to read files, and that permission listed no directories at all — which the file tools read as "no restriction" rather than "nothing allowed" — so it covered every file the bot itself can open. The permission now names the uploaded document and nothing else. On a deployment using the Claude Code or tmux brain the exposure was wider than a read: those brains take their file boundary from the sandbox rather than from that list, and asking them for any tool at all hands them their full default toolset, including the ability to run commands. Extraction now builds a sandbox of its own — the same per-user filesystem isolation an ordinary task gets, with the uploaded document bound into it read-only and nothing else it does not need — so those brains are confined too. On a host where the sandbox cannot run — macOS, the standalone install, the shipped Docker stack — nothing is confined, which was already true of every other task there. Where a sandbox is expected and cannot be built, extraction now declines to run and says so rather than falling back to the old unconfined behaviour.
-
-
 
 - Six places that call a model directly, outside the normal task path, no longer hand it the whole environment they were started with. Where that is the bot's own environment it holds the encryption key, the Nextcloud password, the mail passwords and every configured service token, none of which these calls need. They now build the same narrowed environment the bot already used for its other direct model calls. The six are the three document extractors, the nightly memory pass, shared briefing blocks, the biomarker explainer and the code review agents.
 

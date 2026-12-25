@@ -107,7 +107,7 @@ The pair route answers `{"error": "mobile_handoff_failed"}`, as the other handof
 | Code lifetime | 300 seconds from minting (`PAIRING_TTL_SECONDS`). |
 | Uses | One. A second spend is 409, including a retry after a lost response. |
 | Live codes per user | 3 (`MAX_LIVE_PAIRINGS`). Cancelling one frees its slot. |
-| Pair attempts per source | 10 per 10 minutes (`MAX_PAIR_ATTEMPTS`), counted in `web_auth_attempts` with kind `mobile_pair`. An attempt is counted before the code is looked up, so failed guesses spend the budget. The source is the forwarded client address when `web.trusted_proxy_hops` is set, and the connecting address otherwise, as for the other handoff routes. With it at 0 behind a reverse proxy, every phone shares the proxy's address and one client's attempts spend everyone's budget. |
+| Pair attempts per source | 10 per 10 minutes (`MAX_PAIR_ATTEMPTS`), counted in `web_auth_attempts` with kind `mobile_pair`. An attempt is counted before the code is looked up, so failed guesses spend the budget. The source is the forwarded client address when `web.trusted_proxy_hops` is set, and the connecting address otherwise, as for the other handoff routes. All of an IPv6 /64 network is one source. With it at 0 behind a reverse proxy, every phone shares the proxy's address and one client's attempts spend everyone's budget. |
 | Handoff request created by a spend | Lives 600 seconds; its approval code lives 60 seconds, which the app spends at once on the exchange. |
 
 The code stays valid if the browser that showed it signs out, because it carries the credential's epoch, not the browser's session. "Log out everywhere" and a password change bump the epoch and kill it.

@@ -12,11 +12,13 @@ import pytest
 from istota import db, user_profiles
 from istota.config import Config, SiteConfig, WebConfig
 from istota.webui import auth as web_auth
+from tests.support import web_sign_in
 
 pytest.importorskip("authlib")
 pytest.importorskip("fastapi")
 
 URL = "/istota/api/admin/users"
+PASSWORD = "a long example passphrase"
 
 
 @pytest.fixture
@@ -33,6 +35,8 @@ def configured(db_path, monkeypatch):
         user_profiles.ensure_profile(db_path, name, display_name=name.title())
     web_auth.upsert_identity(db_path, "alice", "alice@example.com")
     web_auth.upsert_identity(db_path, "bob", "bob@example.com")
+    monkeypatch.setattr(web_auth, "_N", 1024)
+    web_auth.set_password(db_path, "alice", PASSWORD)
     monkeypatch.setattr(mod.web_auth_mail, "send_auth_email", lambda *args: True)
     return mod
 
@@ -56,6 +60,7 @@ def _hand_offs(configured):
 def session(client, mod, username):
     identity = web_auth.get_identity(mod._config.db_path, username)
     data = {"user": {"username": username, "display_name": username.title()},
+            "session_id": "fixture-session",
             "auth": {"method": "nextcloud", "epoch": identity.credential_epoch if identity else 0}}
     secret = mod._session_secret
     value = TimestampSigner(str(secret)).sign(base64.b64encode(json.dumps(data).encode())).decode()
@@ -68,6 +73,12 @@ async def client(configured):
                            headers={"origin": "https://example.com"}) as client:
         session(client, configured, "alice")
         yield client
+
+
+async def put_identity(client, user_id, body):
+    """The login-email PUT, confirmed with the admin's own password."""
+    proof = await web_sign_in.step_up(client, "admin_identity_change", PASSWORD)
+    return await client.put(f"{URL}/{user_id}/identity", json={**body, "step_up": proof})
 
 
 def _profile(configured, user_id):
@@ -533,8 +544,7 @@ class TestWhatsAppReset:
 
 class TestIdentityPut:
     async def test_attach_with_address_append(self, client, configured, delivered):
-        response = await client.put(URL + "/carol/identity",
-                                    json={"email": " Carol@Example.com ", "add_to_addresses": True})
+        response = await put_identity(client, "carol", {"email": " Carol@Example.com ", "add_to_addresses": True})
         assert response.status_code == 200, response.text
         assert web_auth.get_identity(configured._config.db_path, "carol").email == "carol@example.com"
         assert _profile(configured, "carol").email_addresses == ["carol@example.com"]
@@ -549,7 +559,7 @@ class TestIdentityPut:
         path = configured._config.db_path
         before = web_auth.get_identity(path, "bob")
         token = web_auth.issue_token(path, "bob", "enrol", 3600)
-        response = await client.put(URL + "/bob/identity", json={"email": "robert@example.com"})
+        response = await put_identity(client, "bob", {"email": "robert@example.com"})
         assert response.status_code == 200
         after = web_auth.get_identity(path, "bob")
         assert after.email == "robert@example.com"
@@ -558,33 +568,32 @@ class TestIdentityPut:
 
     async def test_append_skipped_when_managed(self, client, configured):
         _manage(configured, "carol", "email_addresses")
-        response = await client.put(URL + "/carol/identity",
-                                    json={"email": "carol@example.com", "add_to_addresses": True})
+        response = await put_identity(client, "carol", {"email": "carol@example.com", "add_to_addresses": True})
         assert response.status_code == 200
         assert response.json()["addresses_skipped"] == "managed"
         assert _profile(configured, "carol").email_addresses == []
 
     async def test_login_held_by_another_user_is_400(self, client, configured):
-        response = await client.put(URL + "/carol/identity", json={"email": "bob@example.com"})
+        response = await put_identity(client, "carol", {"email": "bob@example.com"})
         assert response.status_code == 400
         assert "bob" in response.json()["detail"]
         assert web_auth.get_identity(configured._config.db_path, "carol") is None
 
     async def test_address_held_in_another_users_addresses_is_400(self, client, configured):
         user_profiles.update_profile(configured._config.db_path, "bob", email_addresses=["shared@example.com"])
-        response = await client.put(URL + "/carol/identity", json={"email": "shared@example.com"})
+        response = await put_identity(client, "carol", {"email": "shared@example.com"})
         assert response.status_code == 400
         assert "bob" in response.json()["detail"]
         assert web_auth.get_identity(configured._config.db_path, "carol") is None
 
     async def test_unchanged_login_beside_a_stored_duplicate_passes(self, client, configured):
         user_profiles.update_profile(configured._config.db_path, "carol", email_addresses=["bob@example.com"])
-        response = await client.put(URL + "/bob/identity", json={"email": "bob@example.com"})
+        response = await put_identity(client, "bob", {"email": "bob@example.com"})
         assert response.status_code == 200
 
     async def test_invite_failure_is_502_with_the_identity_kept(self, client, configured, monkeypatch):
         monkeypatch.setattr(configured.web_auth_mail, "send_auth_email", lambda *args: False)
-        response = await client.put(URL + "/carol/identity", json={"email": "carol@example.com", "invite": True})
+        response = await put_identity(client, "carol", {"email": "carol@example.com", "invite": True})
         assert response.status_code == 502
         assert "identity is saved" in response.json()["detail"]
         assert web_auth.get_identity(configured._config.db_path, "carol").email == "carol@example.com"
@@ -592,18 +601,30 @@ class TestIdentityPut:
     async def test_invite_sends(self, client, configured, monkeypatch):
         mail = []
         monkeypatch.setattr(configured.web_auth_mail, "send_auth_email", lambda *args: mail.append(args) or True)
-        response = await client.put(URL + "/carol/identity", json={"email": "carol@example.com", "invite": True})
+        response = await put_identity(client, "carol", {"email": "carol@example.com", "invite": True})
         assert response.status_code == 200
         assert mail[0][1] == "carol@example.com"
 
     async def test_requires_email_sign_in(self, client, configured, monkeypatch):
         monkeypatch.setattr(configured._config, "web", WebConfig(auth=["nextcloud"]))
-        response = await client.put(URL + "/carol/identity", json={"email": "carol@example.com"})
+        response = await put_identity(client, "carol", {"email": "carol@example.com"})
         assert response.status_code == 400
 
     async def test_missing_profile_is_404(self, client):
-        response = await client.put(URL + "/nobody/identity", json={"email": "n@example.com"})
+        response = await put_identity(client, "nobody", {"email": "n@example.com"})
         assert response.status_code == 404
+
+
+async def test_attach_preserves_case_and_profile_and_ends_sessions(client, configured):
+    path = configured._config.db_path
+    user_profiles.ensure_profile(path, "Legacy.User", display_name="Original", timezone="Europe/Paris")
+    before = _profile(configured, "Legacy.User")
+    async with AsyncClient(transport=ASGITransport(app=configured.app), base_url="https://example.com") as other:
+        session(other, configured, "Legacy.User")
+        assert (await other.get("/istota/api/me")).status_code == 200
+        assert (await put_identity(client, "Legacy.User", {"email": "legacy@example.com"})).status_code == 200
+        assert _profile(configured, "Legacy.User") == before
+        assert (await other.get("/istota/api/me")).status_code == 401
 
 
 async def test_create_refuses_an_address_another_user_routes(client, configured):

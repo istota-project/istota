@@ -386,8 +386,11 @@ services:
   # Certificates: CERTS_DIR is /srv/app/istota/letsencrypt (TLS_CERT_SOURCE=acme,
   # written by certbot on the VM) or /srv/app/istota/certs (files), and ACME_WEBROOT
   # is /srv/app/istota/acme. Neither is mounted into any istota container.
+  #
+  # The pin is the multi-arch index of 1.31.11-alpine.
+  # tests/image/test_nginx_ingress.py holds the version floor.
   nginx:
-    image: nginx:alpine@sha256:df221db836e1754089190208cee7eeda94f233197056426eda74a43ab1abeac2
+    image: nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
     depends_on:
       web:
         condition: service_started
@@ -408,7 +411,7 @@ services:
         required: false
     environment:
       WEB_PORT: ${WEB_PORT:-8766}
-      NGINX_CLIENT_MAX_BODY_SIZE: ${NGINX_CLIENT_MAX_BODY_SIZE:-512M}
+      NGINX_CLIENT_MAX_BODY_SIZE: ${NGINX_CLIENT_MAX_BODY_SIZE:-101M}
       ISTOTA_SITE: ${ISTOTA_SITE_DIR:+1}
       # `[site] public_hostname`, which istota-stack reads out of config.toml: adds
       # the listener the tunnel reaches (docker-compose.tunnel.yml).

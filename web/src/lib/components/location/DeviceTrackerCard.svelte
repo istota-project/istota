@@ -41,9 +41,14 @@
   } from '$lib/platform/nativeLocation';
   import { deviceModel } from '$lib/platform/native';
   import { hostOf } from '$lib/location/provisioning';
-  import { createLocationDevice, getLocationPlaces, type Place } from '$lib/api';
+  import {
+    createLocationDevice,
+    deleteLocationDevice,
+    getLocationPlaces,
+    type Place,
+  } from '$lib/api';
 
-  /** Called once this phone has a new row on the server, so the device list can show it. */
+  /** Called once setup has changed this phone's row on the server, so the device list can reload. */
   let { onDeviceAdded }: { onDeviceAdded?: () => void | Promise<void> } = $props();
 
   let status: TrackerStatus | null = $state(null);
@@ -189,8 +194,9 @@
    *
    * The server keys an `app` row on the tracker's device id, so doing this
    * twice replaces the phone's own row rather than adding a second one, and no
-   * other device's token is touched. The row exists from the moment the mint
-   * answers, whatever `configure` says next, so the list is told then.
+   * other device's token is touched. A token the tracker refuses is in use
+   * nowhere, so its row is removed again; the list is told either way, since
+   * the removal can fail too.
    */
   async function provisionThisDevice(deviceId: string) {
     const minted = await createLocationDevice({
@@ -198,16 +204,22 @@
       device_id: deviceId,
       label: deviceModel(),
     });
-    void onDeviceAdded?.();
     try {
       await configureTracker({ endpoint: minted.endpoint, token: minted.token });
     } catch (e) {
-      // WRONG_SERVER and INVALID_CONFIGURATION carry a message written for a
-      // person; this one carries a keychain status code.
+      try {
+        await deleteLocationDevice(minted.id);
+      } catch {
+        // The refusal is what the user has to act on; the row stays in the list.
+      }
+      // The other codes carry a message written for a person; this one carries
+      // a keychain status code.
       if ((e as { code?: unknown } | null)?.code === 'STORE_FAILED') {
         throw new Error('The tracker could not save its credentials. Try again.');
       }
       throw e;
+    } finally {
+      void onDeviceAdded?.();
     }
   }
 

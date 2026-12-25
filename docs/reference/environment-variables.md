@@ -82,7 +82,7 @@ These set the [browser watchdog](stack.md#the-health-verdict-and-the-watchdog). 
 | `ISTOTA_TAG_UNSIGNED`, `ISTOTA_PREVIOUS_TAG_UNSIGNED` | `update`, `rollback` | Whether each was deployed without a signature |
 | `ISTOTA_TAG_OBJECT`, `ISTOTA_PREVIOUS_TAG_OBJECT` | `update`, `rollback` | The tag object that each signed tag was verified as, and empty for an unsigned one. `rollback` returns to a tag that still names its recorded object, without checking the signature again |
 | `ISTOTA_IMAGE` | `local-layers`, `update`, `rollback` | When set, the image that `daemon` and `web` run in place of `istota:<ISTOTA_TAG>`: the tag's Claude Code layer, `istota:<ISTOTA_TAG>-cc` |
-| `NGINX_CLIENT_MAX_BODY_SIZE` | you | The [largest request](stack.md#upload-limits) that nginx takes, `512M` by default |
+| `NGINX_CLIENT_MAX_BODY_SIZE` | you | The [largest request](stack.md#upload-limits) that nginx takes, `101M` by default |
 | `WEB_PORT` | you | The port of the web service inside the stack, `8766` by default |
 | `VNC_PASSWORD` | you | The password of the browser's own console. It wins over the generated one. The browser and web services read it, and no task does |
 | `ISTOTA_BROWSER_VNC_URL` | you | The address of the noVNC page, for the viewer links the browser makes |
@@ -289,6 +289,7 @@ The model cannot read these or change them. Every skill's program gets them:
 | `ISTOTA_DB_PATH` | The framework database |
 | `ISTOTA_TASK_ATTEMPT` | Which attempt of the task this is, from 1. `istota-skill tasks transcript` leaves out the transcript of this attempt |
 | `ISTOTA_TASK_GROUPS` | The ids of the [groups](groups.md) that the task may use, with commas. Absent means none |
+| `ISTOTA_READ_ONLY_GROUPS` | Those of them that the task may read and not change, with commas |
 | `ISTOTA_TURN_AUTHOR` | Who wrote the turn: `own`, `guest` or `correspondent` |
 | `ISTOTA_WITHHELD_SCOPES` | What the task may not reach, with commas. Absent when nothing is withheld ([Shared rooms](shared-rooms.md)) |
 | `ISTOTA_WORKSPACE_FSTYPE`, `ISTOTA_WORKSPACE_MARKER_REQUIRED` | The daemon's values, so that a reindex of the memory index can tell a missing mount from deleted files. Absent when the daemon has none |

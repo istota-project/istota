@@ -24,6 +24,8 @@ Access that you gave, narrowed or revoked stays as you set it. So does a credent
 
 Entries you did not select, and credentials that are not in the file, stay as they are. A conflict is a name that belongs to another kind of credential; rename the entry in the file. For the skipped ones, the preview says why.
 
+If the preview says that opening the file takes too much memory or time, lower the key derivation settings in your password manager, in KeePassXC under Database > Database Security > Encryption Settings, and save the file again. If it says that another file is being opened, try again in a moment.
+
 Your passphrase and file are not kept.
 
 ## Export to KeePass

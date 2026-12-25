@@ -13,10 +13,12 @@ import type { Place } from '$lib/api';
  */
 const placesMock = vi.fn();
 const createDeviceMock = vi.fn();
+const deleteDeviceMock = vi.fn();
 vi.mock('$lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('$lib/api')>()),
   getLocationPlaces: () => placesMock(),
   createLocationDevice: (...args: unknown[]) => createDeviceMock(...args),
+  deleteLocationDevice: (...args: unknown[]) => deleteDeviceMock(...args),
 }));
 
 const MINTED = {
@@ -102,6 +104,8 @@ beforeEach(() => {
   placesMock.mockResolvedValue({ places: PLACES });
   createDeviceMock.mockReset();
   createDeviceMock.mockResolvedValue(MINTED);
+  deleteDeviceMock.mockReset();
+  deleteDeviceMock.mockResolvedValue({ ok: true });
 });
 
 afterEach(async () => {
@@ -469,6 +473,7 @@ describe('turning tracking on', () => {
     expect(tracker.requestPermissions).not.toHaveBeenCalled();
     expect(tracker.start).toHaveBeenCalledWith({ profile: 'detailed' });
     expect(onDeviceAdded).toHaveBeenCalled();
+    expect(deleteDeviceMock).not.toHaveBeenCalled();
     expect(screen.getByText('Tracking is on.')).toBeTruthy();
   });
 
@@ -577,8 +582,29 @@ describe('turning tracking on', () => {
     await settle();
     expect(screen.getByText(message)).toBeTruthy();
     expect(tracker.start).not.toHaveBeenCalled();
-    // The row was minted before configure refused, so the list still shows it.
-    expect(onDeviceAdded).toHaveBeenCalled();
+    // The refused token is used nowhere: its row goes, and the list reloads after that.
+    expect(deleteDeviceMock.mock.calls).toEqual([[MINTED.id]]);
+    expect(onDeviceAdded).toHaveBeenCalledTimes(1);
+    expect(onDeviceAdded.mock.invocationCallOrder[0]).toBeGreaterThan(
+      deleteDeviceMock.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('keeps the plugin message when the refused token cannot be removed', async () => {
+    const { tracker } = installShell(UNCONFIGURED);
+    const message = 'This server did not take locations when the app last checked.';
+    tracker.configure.mockRejectedValue(
+      Object.assign(new Error(message), { code: 'LOCATION_NOT_OFFERED' }),
+    );
+    deleteDeviceMock.mockRejectedValue(new Error('Could not reach the server.'));
+    const onDeviceAdded = vi.fn();
+    render(DeviceTrackerCard, { onDeviceAdded });
+    await settle();
+    await tapEnable();
+    await settle();
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.queryByText('Could not reach the server.')).toBeNull();
+    expect(onDeviceAdded).toHaveBeenCalledTimes(1);
   });
 
   it('says in plain words that the tracker could not store its credentials', async () => {

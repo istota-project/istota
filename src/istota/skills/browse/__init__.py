@@ -39,6 +39,7 @@ from istota.browser.admission import BrowserQueueTimeout, browser_request
 import httpx
 
 from istota.lib.egress_log import EGRESS_LOG_VAR, append_refusal
+from istota.lib.image_formats import IMAGE_FORMATS
 from istota.lib.image_sniff import SNIFF_BYTES, sniff_raster
 from istota.sandbox.host_paths import (
     resolve_host_path,
@@ -674,7 +675,7 @@ def _resize_capture(content, media_type, target):
     from PIL import Image
 
     try:
-        with Image.open(BytesIO(content)) as image:
+        with Image.open(BytesIO(content), formats=IMAGE_FORMATS) as image:
             fmt = image.format or _PIL_FORMAT_FOR_MEDIA_TYPE.get(media_type, "PNG")
             resample = (
                 Image.Resampling.NEAREST

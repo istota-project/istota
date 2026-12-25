@@ -1,0 +1,254 @@
+"""Which formats the call sites that open an image offer to Pillow.
+
+Pillow tries every decoder it has unless it is given a list. `lib.image_formats`
+is that list. The sweep holds each `Image.open` under `src/` to naming one, and
+the rest drives each call site with a format it does not take.
+"""
+
+import ast
+import io
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from istota import image_attachments
+from istota.health import ocr as health_ocr
+from istota.lib import image_formats, ocr_leaf
+from istota.skills import browse
+from istota.transport.whatsapp import outbound_media
+from istota.webui import avatars
+
+REPO = Path(__file__).resolve().parent.parent
+SWEPT = [REPO / "src" / "istota", REPO / "docker" / "browser"]
+
+
+def _opens(source: str) -> list[tuple[int, bool]]:
+    """`(line, names formats)` for each call to Pillow's `Image.open`."""
+    tree = ast.parse(source)
+    modules, functions = {"Image"}, set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules |= {a.asname for a in node.names if a.name == "PIL.Image" and a.asname}
+        if isinstance(node, ast.ImportFrom) and node.module == "PIL":
+            modules |= {a.asname for a in node.names if a.name == "Image" and a.asname}
+        if isinstance(node, ast.ImportFrom) and node.module == "PIL.Image":
+            functions |= {a.asname or a.name for a in node.names if a.name == "open"}
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr == "open":
+            owner = func.value
+            name = owner.attr if isinstance(owner, ast.Attribute) else getattr(owner, "id", None)
+            hit = name in modules
+        else:
+            hit = isinstance(func, ast.Name) and func.id in functions
+        if hit:
+            named = any(
+                k.arg == "formats" and not (isinstance(k.value, ast.Constant) and k.value.value is None)
+                for k in node.keywords
+            )
+            found.append((node.lineno, named))
+    return found
+
+
+class TestEveryCallNamesItsFormats:
+    def test_no_call_offers_every_decoder(self):
+        calls = {
+            f"{path.relative_to(REPO)}:{line}": named
+            for root in SWEPT for path in root.rglob("*.py")
+            for line, named in _opens(path.read_text(encoding="utf-8"))
+        }
+
+        assert len(calls) >= 8
+        assert [where for where, named in calls.items() if not named] == []
+
+    @pytest.mark.parametrize("source, named", [
+        ("from PIL import Image\nImage.open(f)", False),
+        ("import PIL.Image\nPIL.Image.open(f)", False),
+        ("from PIL import Image as I\nI.open(f)", False),
+        ("import PIL.Image as I\nI.open(f)", False),
+        ("from PIL.Image import open as o\no(f)", False),
+        ("from PIL import Image\nImage.open(f, formats=None)", False),
+        ("from PIL import Image\nImage.open(f, formats=IMAGE_FORMATS)", True),
+    ])
+    def test_the_sweep_tells_them_apart(self, source, named):
+        assert [found for _, found in _opens(source)] == [named]
+
+    def test_the_sweep_leaves_other_opens_alone(self):
+        assert _opens("import os\nos.open(p, 0)\nopen(p)\npath.open()") == []
+
+
+class TestTheList:
+    @pytest.mark.parametrize("name", [*image_formats.IMAGE_FORMATS, "HEIF"])
+    def test_each_format_opens(self, name):
+        formats = image_formats.openable_formats()
+        buffer = io.BytesIO()
+        Image.new("RGB", (32, 24), (10, 20, 30)).save(buffer, name)
+
+        with Image.open(buffer, formats=formats) as opened:
+            assert opened.format == name
+            assert opened.size == (32, 24)
+
+    def test_every_accepted_extension_has_a_format(self):
+        formats = {
+            Image.registered_extensions()[f".{ext}"] for ext in image_attachments.IMAGE_EXTENSIONS
+        }
+        assert formats == set(image_formats.openable_formats())
+
+    def test_the_avatar_formats_are_in_it(self):
+        assert avatars.ACCEPTED_FORMATS <= set(image_formats.openable_formats())
+
+    def test_the_ocr_child_carries_the_same_list(self):
+        # A copy, because nothing in lib/ imports from istota.
+        assert ocr_leaf.IMAGE_FORMATS == image_formats.IMAGE_FORMATS
+
+    def test_heif_is_left_out_when_its_plugin_is_missing(self, monkeypatch):
+        # Pillow raises KeyError for a name it has no decoder registered under.
+        monkeypatch.setitem(sys.modules, "pillow_heif", None)
+        monkeypatch.delitem(Image.OPEN, "HEIF", raising=False)
+
+        assert image_formats.openable_formats() == image_formats.IMAGE_FORMATS
+
+
+def _psd() -> bytes:
+    """A complete 8x8 grayscale PSD."""
+    header = b"8BPS" + struct.pack(">H6xHIIHH", 1, 1, 8, 8, 8, 1)
+    return header + struct.pack(">III", 0, 0, 0) + struct.pack(">H", 0) + bytes(64)
+
+
+class TestAFormatOutsideTheList:
+    """A PSD named `.png`, handed to each call site."""
+
+    @pytest.fixture
+    def psd(self, tmp_path):
+        path = tmp_path / "picture.png"
+        path.write_bytes(_psd())
+        with Image.open(path) as opened:
+            assert opened.format == "PSD"
+            opened.load()
+        return path
+
+    def test_attachment(self, psd, tmp_path):
+        prep = image_attachments.prepare_image_attachments(
+            [str(psd)], out_dir=tmp_path / "out", task_id=1,
+        )
+        assert prep.images == []
+        assert "could not be decoded" in prep.ocr_blocks[0].detail
+
+    def test_avatar(self, psd):
+        with pytest.raises(avatars.AvatarError) as refused:
+            avatars.normalize(psd.read_bytes(), declared_format="image/png", max_bytes=1 << 20)
+        assert "could not read" in str(refused.value)
+
+    def test_outbound_media(self, psd):
+        assert outbound_media.reencode_bytes(psd.read_bytes()) is None
+
+    def test_health_ocr(self, psd, monkeypatch):
+        monkeypatch.setattr("pytesseract.image_to_string", lambda image: "text")
+        assert health_ocr._ocr_image(psd) is None
+
+    def test_ocr_child(self, psd, monkeypatch):
+        monkeypatch.setattr(
+            "pytesseract.image_to_data", lambda image, **kw: {"text": ["text"], "conf": [90]},
+        )
+        assert "cannot identify" in ocr_leaf.ocr_image(psd)["error"]
+
+    def test_capture_resize(self, psd):
+        content, error = browse._resize_capture(psd.read_bytes(), "image/png", (4, 4))
+        assert content is None
+        assert error.startswith("UnidentifiedImageError")
+
+
+@pytest.mark.parametrize("name", ["HEIF", "MPO"])
+def test_health_ocr_hands_tesseract_a_format_it_takes(tmp_path, monkeypatch, name):
+    """pytesseract saves the image under its own format, and takes neither of these."""
+    from pytesseract import pytesseract as tesseract
+
+    image_formats.openable_formats()
+    path = tmp_path / "photo.jpg"
+    picture = Image.new("RGB", (32, 24), (10, 20, 30))
+    extra = {"save_all": True, "append_images": [picture]} if name == "MPO" else {}
+    picture.save(path, name, **extra)
+    monkeypatch.setattr("pytesseract.image_to_string", lambda image: tesseract.prepare(image)[1])
+
+    assert health_ocr._ocr_image(path) == "PNG"
+
+
+@pytest.mark.parametrize("mode, name, options", [
+    ("RGBA", "WEBP", {"lossless": True, "exact": True}),
+    ("LA", "PNG", {}),
+    ("I;16", "PNG", {}),
+    ("I;16", "TIFF", {}),
+])
+def test_health_ocr_leaves_the_pixels_to_tesseract(tmp_path, monkeypatch, mode, name, options):
+    """pytesseract puts transparency on white itself, and needs the alpha to do it."""
+    path = tmp_path / "scan"
+    Image.new(mode, (32, 24)).save(path, name, **options)
+    seen = []
+    monkeypatch.setattr("pytesseract.image_to_string", lambda image: seen.append(image.mode))
+
+    health_ocr._ocr_image(path)
+
+    assert seen == [mode]
+
+
+def _lossless_jpeg(width: int, height: int) -> bytes:
+    """A flat grey lossless JPEG (SOF3): every difference is zero, one bit each."""
+    def segment(marker: int, body: bytes) -> bytes:
+        return bytes([0xFF, marker]) + struct.pack(">H", len(body) + 2) + body
+
+    frame = struct.pack(">BHHB", 8, height, width, 3) + b"".join(
+        bytes([component, 0x11, 0]) for component in (1, 2, 3)
+    )
+    table = bytes([0x00, 1, *[0] * 15, 0])
+    scan = bytes([3, 1, 0, 2, 0, 3, 0, 1, 0, 0])
+    return (
+        b"\xff\xd8" + segment(0xC3, frame) + segment(0xC4, table) + segment(0xDA, scan)
+        + bytes((width * height * 3 + 7) // 8) + b"\xff\xd9"
+    )
+
+
+#: `(size, answer, script)`. The size makes each call site ask for a scaled decode.
+LOSSLESS = {
+    "attachment": ((3200, 320), "it could not be prepared", """
+from istota.image_attachments import prepare_image_attachments
+prep = prepare_image_attachments([str(path)], out_dir=path.parent / "out", task_id=1)
+print("decoded" if prep.images else prep.ocr_blocks[0].detail)
+"""),
+    "avatar": ((1600, 1600), "could not read that image", """
+from istota.webui import avatars
+try:
+    avatars.normalize(path.read_bytes(), declared_format=None, max_bytes=1 << 24)
+    print("decoded")
+except avatars.AvatarError as refused:
+    print(refused)
+"""),
+    "outbound": ((6400, 640), "decoded", """
+from istota.transport.whatsapp.outbound_media import reencode_bytes
+print("decoded" if reencode_bytes(path.read_bytes()) else "refused")
+"""),
+}
+
+
+@pytest.mark.parametrize("site", sorted(LOSSLESS))
+def test_a_lossless_jpeg_ends_in_an_answer(site, tmp_path):
+    """In a child, so a decoder that dies fails this test and not the worker."""
+    size, answer, script = LOSSLESS[site]
+    path = tmp_path / "photo.jpg"
+    path.write_bytes(_lossless_jpeg(*size))
+    with Image.open(path, formats=("JPEG",)) as opened:
+        assert opened.size == size
+
+    result = subprocess.run(
+        [sys.executable, "-c", f"import sys, pathlib\npath = pathlib.Path(sys.argv[1])\n{script}",
+         str(path)],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, f"exit {result.returncode}\n{result.stderr[-2000:]}"
+    assert answer in result.stdout
