@@ -16,6 +16,9 @@ Where the security behaviour that the published pages describe is written, and w
 | The VPN container reaches no private address and no listener on the VM, and the browser only its proxy port | `host/istota-devbox-egress.sh` | `tests/test_host_units.py`, `tests/vm/test_vpn.py` |
 | A site of the VPN is read directly only while the host's state file says the VPN is suspended and failing open; a missing or damaged file reads through the VPN | `host/istota-stack` (`vpn watch`), `src/istota/sandbox/vpn_state.py`, `src/istota/sandbox/vpn_route.py` | `tests/test_vpn_route.py`, `tests/test_istota_stack.py`, `tests/vm/test_vpn.py` |
 | The browser cannot stop the VPN through the VPN container's own proxy | `docker/docker-compose.vpn.yml` | `tests/test_istota_stack.py`, `tests/vm/test_vpn.py` |
+| The public address's tunnel container reaches nginx, name lookups and the internet, and no private address or listener on the VM | `docker/docker-compose.tunnel.yml`, `host/istota-devbox-egress.sh` | `tests/test_host_units.py`, `tests/vm/test_public_address.py`, control `no-tunnel-firewall` |
+| The Mac app's sign-in codes are refused at the public name, and a second proxy that rewrites `Host` is refused | `src/istota/webui/app.py`, `src/istota/webui/origin.py` | `tests/test_public_address.py` |
+| The tunnel's token is on the tunnel container alone | `docker/docker-compose.tunnel.yml`, `host/istota-stack` | `tests/test_istota_stack.py`, `tests/vm/test_public_address.py` |
 | Chrome's own sandbox is on, and its user cannot get the API's token | `docker/browser/` | `tests/image/test_browser_image.py`, control `browser-uid` |
 | Containers cannot reach the Mac's loopback, and what the folder lets through | `host/istota-devbox-egress.sh`, `host/lima/istota.yaml` | `tests/vm/test_host_folder.py` |
 | An uploaded backup is decrypted in a bounded child, one at a time | `src/istota/credentials/kdbx_worker.py` | `tests/test_kdbx_worker.py` |

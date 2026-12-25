@@ -8,7 +8,7 @@ The frontend is SvelteKit with adapter-static, served at `/istota`. The backend 
 
 `GET /istota/api/mobile/config` is an anonymous, read-only compatibility endpoint for the generic iOS shell. It returns mobile protocol major `1`, minimum app version `0.12.0`, the `/istota/` web base path, the versioned browser-handoff mode, and `auth.pairing` (`{"versions": [1]}`), which tells the app it can sign in by [scanning a code](#ios-sign-in-by-qr-code). All paths belong to the origin that answered the request. The response contains no account details, provider URLs or credentials, sets `Cache-Control: no-store`, and stays below 512 bytes. It never fetches an address supplied by a caller or changes a session.
 
-The installation needs device-trusted HTTPS, a configured public `[site] hostname`, and the existing `/istota/` web prefix. Discovery returns 503 when no public origin is configured or that origin uses local plaintext HTTP. Host and forwarded-host headers cannot supply that configuration. The endpoint does not make the web build relocatable to arbitrary subpaths. Entering only an origin lets the app try `/api/mobile/config` and then the existing `/istota/api/mobile/config` after a 404 or 410.
+The installation needs device-trusted HTTPS, a configured public name (`[site] hostname`, or `public_hostname` beside a local one), and the existing `/istota/` web prefix. Discovery returns 503 when no public origin is configured or that origin uses local plaintext HTTP. Host and forwarded-host headers cannot supply that configuration. The endpoint does not make the web build relocatable to arbitrary subpaths. Entering only an origin lets the app try `/api/mobile/config` and then the existing `/istota/api/mobile/config` after a 404 or 410.
 
 An outer proxy must expose the compatibility endpoint without cookies, Basic Auth, a client certificate or its own login page. Those login walls are unsupported for generic setup; the installation's own browser sign-in can still use its identity provider. VPN/LAN access also needs working DNS/routing and a certificate iOS trusts, including an administrator-installed trusted CA where appropriate. Local-network permission is separate from certificate trust. The existing loopback-only no-auth and local-login-code restrictions remain in force.
 
@@ -46,7 +46,7 @@ The native POSTs accept at most 4 KiB, including streamed requests without Conte
 
 The browser continuation is one request ID in the signed session, rechecked against its ten-minute database expiry after password, email-code, local-code or Nextcloud login. It is never an arbitrary return URL and never replaces OAuth state. Approval codes live for at most 60 seconds. Redemption rechecks account authority and consumes the code in the same SQLite transaction; concurrent exchanges have one winner. Replay returns 409, expired proof 410 and other invalid proof 400. Failed database access returns 503. A response lost after consumption does not make a code reusable: check the authenticated receipt, then restart sign-in if that receipt is missing or names another request.
 
-The existing loopback host restrictions still apply to local-code and no-auth development installs. No-auth approval names the configured local user and still requires an explicit CSRF-protected action; an ambient local-mode API identity is not proof of a completed handoff. Plaintext localhost is not a discovery destination for the generic iOS app.
+The existing loopback host restrictions still apply to local-code and no-auth development installs, except that a local-code install also answers at its `[site] public_hostname`, where the codes are refused. No-auth approval names the configured local user and still requires an explicit CSRF-protected action; an ambient local-mode API identity is not proof of a completed handoff. Plaintext localhost is not a discovery destination for the generic iOS app.
 
 ## iOS sign-in by QR code
 
@@ -54,7 +54,7 @@ A user already signed in on another device can sign in the app without typing an
 
 | Route | Contract |
 | --- | --- |
-| `POST /istota/api/mobile/pairings` | Signed-in session and origin check. Mints a code for the session's user, sign-in method and credential epoch; returns `{id, payload, server, expires_in: 300}`. At most three live codes per user (429). 503 when `[site] hostname` gives no public HTTPS address. |
+| `POST /istota/api/mobile/pairings` | Signed-in session and origin check. Mints a code for the session's user, sign-in method and credential epoch; returns `{id, payload, server, expires_in: 300}`. At most three live codes per user (429). 503 when neither `[site] public_hostname` nor `hostname` gives a public HTTPS address. |
 | `GET /istota/api/mobile/pairings/{id}` | The caller's own code only. Returns `{status}`: `pending`, `signing_in`, `connected`, `expired` or `cancelled`. |
 | `DELETE /istota/api/mobile/pairings/{id}` | Origin check. Cancels a live, unspent code; 204 either way. |
 
