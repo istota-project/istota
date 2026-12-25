@@ -116,7 +116,7 @@ These settings moved to `[providers.<id>]`. For one release they are still read,
 
 ### `[brain.native.web_fetch]`
 
-The `WebFetch` tool, which tasks on both brains get. A fetch leaves from the daemon's network and not through the sandbox's allowlist. It sends no credentials, takes text only, and refuses private and reserved addresses at every redirect. These settings limit where it may go, for every user alike.
+The `WebFetch` tool, which tasks on both brains get. A fetch leaves from the daemon's network and not through the sandbox's allowlist. It sends no credentials, takes text only, and refuses private and reserved addresses, and [Istota's own names](core.md#site), at every redirect. `allow_hosts` does not open those. These settings limit where it may go, for every user alike.
 
 | Setting | Default | Description |
 |---|---|---|

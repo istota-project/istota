@@ -61,7 +61,7 @@ from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 from lib.istota_capped_decode import ACCEPT_ENCODING, BadEncoding, BodyDecoder
-from lib.istota_net_guard import checked_addresses, first_non_public, normal_host
+from lib.istota_net_guard import checked_addresses, first_non_public, is_own_host, normal_host
 from lib.istota_vpn_route import (
     MAX_REPLY_HEAD_BYTES, VpnRoute, connect_accepted, connect_request, vpn_addresses,
 )
@@ -114,6 +114,7 @@ _PDF_PROBE_JS = """() => {
 MESSAGES = {
     "pdf_no_time": "The page is a PDF, and too little of the request's time was left to read it. Retry with the same URL.",
     "pdf_fetch_refused": "The page is a PDF, and fetching it was refused: it is not a public http(s) address, or it redirected to one that is not.",
+    "pdf_own_address": "The page is a PDF, and fetching it was refused: it is at Istota's own web address, which the browser may not open.",
     "pdf_not_fetchable": "The page is a PDF the page made itself (a blob: or data: address), which cannot be fetched again.",
     "pdf_fetch_failed": "The page is a PDF, and fetching its bytes failed.",
     "pdf_vpn_unavailable": "The page is a PDF, and fetching its bytes through the VPN failed: the VPN is down, or the site did not answer through it.",
@@ -253,7 +254,7 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
-def _target(url, *, resolve, private_hosts, deny_address=None, vpn=VpnRoute()):
+def _target(url, *, resolve, private_hosts, own_hosts=(), deny_address=None, vpn=VpnRoute()):
     """`(scheme, host, port, addresses, path, vpn_proxy)` for a fetchable URL, or raise _Refused.
 
     `vpn_proxy` is None for a host reached directly.
@@ -270,6 +271,8 @@ def _target(url, *, resolve, private_hosts, deny_address=None, vpn=VpnRoute()):
         raise _Refused("pdf_fetch_refused")
     if parts.username is not None or parts.password is not None:
         raise _Refused("pdf_fetch_refused")
+    if is_own_host(parts.hostname, own_hosts):
+        raise _Refused("pdf_own_address")
     port = port or (443 if scheme == "https" else 80)
     addresses, refused = checked_addresses(
         parts.hostname, port, private_hosts=private_hosts, resolve=resolve,
@@ -326,19 +329,20 @@ def _cookie_header(cookies_for, url):
 
 
 def fetch(url, *, deadline, user_agent=None, cookies_for=None,
-          resolve=None, private_hosts=(), deny_address=None, tls_context=None,
+          resolve=None, private_hosts=(), own_hosts=(), deny_address=None, tls_context=None,
           vpn=VpnRoute()):
     """The document's bytes as `(bytes, None)`, or `(None, PdfFailure)`.
 
-    `resolve` and `private_hosts` are the net guard's, and `deny_address` refuses
-    an address even for a listed name; production passes the proxy's grant,
-    its loopback rule and its VPN route. `cookies_for(url)` answers Playwright's cookie dicts for a URL.
+    `resolve` and `private_hosts` are the net guard's, `own_hosts` are names never
+    fetched, and `deny_address` refuses an address even for a listed name;
+    production passes the proxy's grant, its own names, its loopback rule and its VPN route. `cookies_for(url)` answers Playwright's cookie dicts for a URL.
     """
     target = url
     try:
         for _hop in range(MAX_REDIRECTS + 1):
             scheme, host, port, addresses, path, vpn_proxy = _target(
-                target, resolve=resolve, private_hosts=private_hosts, deny_address=deny_address, vpn=vpn,
+                target, resolve=resolve, private_hosts=private_hosts, own_hosts=own_hosts,
+                deny_address=deny_address, vpn=vpn,
             )
             remaining = deadline - time.monotonic()
             if remaining < MIN_FETCH_S:

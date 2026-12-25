@@ -897,10 +897,16 @@ class NavigationFailed(RuntimeError):
         self.http_status = http_status
 
 
-class PrivateAddressRefused(RuntimeError):
-    def __init__(self, url):
-        super().__init__("private_address_refused")
+class AddressRefused(RuntimeError):
+    """The egress proxy answered a plain-http navigation with its refusal.
+
+    ``cause`` is PRIVATE_ADDRESS or OWN_ADDRESS of egress_proxy.
+    """
+
+    def __init__(self, url, cause):
+        super().__init__(cause)
         self.url = url
+        self.cause = cause
 
 
 def _challenge_settle_pause():
@@ -986,9 +992,9 @@ def _navigation_error_response(error, secrets=(), mask_secrets=False):
         if error.http_status is not None:
             answer["http_status"] = error.http_status
         return jsonify(answer), 502
-    if isinstance(error, PrivateAddressRefused):
+    if isinstance(error, AddressRefused):
         return jsonify(_scrub_extracted({
-            "status": "error", "error": "private_address_refused", "url": error.url,
+            "status": "error", "error": error.cause, "url": error.url,
         }, secrets, mask_secrets)), 403
     return jsonify(_scrub_extracted({"status": "error", "error": str(error)}, secrets, mask_secrets)), 500
 
@@ -1045,6 +1051,12 @@ def _refuse_late_error_page(page, requested):
         raise NavigationFailed(requested, page.url, requested, "unknown")
 
 
+def _refusal_cause(url, since):
+    """Which of the proxy's two refusals this was, once `_is_proxy_refusal` said it was one."""
+    own = _connect_cause(url, since) == egress_proxy.OWN_ADDRESS
+    return egress_proxy.OWN_ADDRESS if own else egress_proxy.PRIVATE_ADDRESS
+
+
 def _is_proxy_refusal(response):
     """Whether a response is egress_proxy refusing an address, not a site's 403."""
     mark = egress_proxy.refusal_mark()
@@ -1069,7 +1081,7 @@ def _navigate_and_wait(page, url, timeout_ms=30000):
     4. Passive wait for page to settle
     5. Require a committed navigation; retry a mismatch once, outside the
        omnibox when it landed on another spelling of the requested address.
-       A document the egress proxy refused raises PrivateAddressRefused, unretried.
+       A document the egress proxy refused raises AddressRefused, unretried.
        Chrome's error page raises NavigationFailed, after the same one retry
        unless a retry cannot change why (`_a_repeat_can_help`)
 
@@ -1164,7 +1176,7 @@ def _navigate_and_wait(page, url, timeout_ms=30000):
                 page.wait_for_timeout(100)
             landed = page.url
             if _document_url(landed) in refused:
-                raise PrivateAddressRefused(landed)
+                raise AddressRefused(landed, _refusal_cause(landed, since))
             if _document_url(landed) in committed:
                 return None
             if _is_error_page(landed):
@@ -1526,7 +1538,8 @@ def _read_pdf(page, data, session_id):
     pdf = pdf_text.read_pdf(
         pdf_url, deadline=_pdf_deadline(), user_agent=user_agent,
         cookies_for=lambda url: page.context.cookies([url]),
-        private_hosts=egress_proxy.granted_hosts(), deny_address=egress_proxy.is_loopback,
+        private_hosts=egress_proxy.granted_hosts(), own_hosts=egress_proxy.own_hosts(),
+        deny_address=egress_proxy.is_loopback,
         vpn=egress_proxy.vpn_route(),
     )
     if isinstance(pdf, pdf_text.PdfFailure):

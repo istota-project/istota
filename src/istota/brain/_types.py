@@ -298,6 +298,8 @@ class BrainRequest:
     # `config.vpn.route("web_fetch")`, for the daemon-side WebFetch. As with `egress_hosts`,
     # a direct caller grants no WebFetch, so its default is never read.
     vpn: VpnRoute = VpnRoute()
+    # `webui.origin.own_hosts`, which the daemon-side WebFetch refuses.
+    own_hosts: tuple[str, ...] = ()
 
     # ClaudeCodeBrain-specific: optional fallback file the model writes its
     # final result to when stream parsing fails. Other brains may ignore.

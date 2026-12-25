@@ -369,7 +369,8 @@ def test_a_page_that_did_not_load_says_why(native_browser_image):
     refused, slow = "https://refused.internal:18090", "https://slow.internal:18091"
     tunnel = "ERR_TUNNEL_CONNECTION_FAILED"
     script = Path(__file__).with_name("navigation_failure_servers.py").read_text()
-    with _browser_service(native_browser_image.tag, {"BROWSER_PRIVATE_HOSTS": names},
+    own = "istota.internal"
+    with _browser_service(native_browser_image.tag, {"BROWSER_PRIVATE_HOSTS": f"{names},{own}", "BROWSER_OWN_HOSTS": own},
                           run_args=("--dns", "127.0.0.1")) as container:
         servers = subprocess.Popen(["docker", "exec", container, "python", "-u", "-c", script],
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -407,6 +408,12 @@ def test_a_page_that_did_not_load_says_why(native_browser_image):
                     expected["http_status"] = http_status
                 assert answer == expected
 
+            # The install's own name, granted here too: refused before a lookup, on any port.
+            tunnelled = browse(f"https://{own}:8443/")
+            assert (tunnelled["error"], tunnelled["reason"]) == ("navigation_failed", "own_address_refused"), tunnelled
+            plain = browse(f"http://{own}/istota/")
+            assert (plain["error"], plain["url"]) == ("own_address_refused", f"http://{own}/istota/"), plain
+
             # It loaded, and the address its script moved to fails while it is being read.
             late = browse("https://site.internal:18443/script-moved-slow", wait_for="#never")
             assert (late["error"], late["reason"]) == ("navigation_failed", "unknown"), late
@@ -425,6 +432,7 @@ def test_a_page_that_did_not_load_says_why(native_browser_image):
                  "CONNECT slow.internal:18091: connect_timeout"):
         assert f"egress_proxy failed {line}" in log, log[-3000:]
     assert not [line for line in log.splitlines() if "egress_proxy" in line and "hunter2" in line]
+    assert f"egress_proxy refused CONNECT {own}:8443, which is istota's own address" in log, log[-3000:]
     # None of these is worth waiting out twice.
     assert "Navigation failed on attempt 1" in log
     assert "Navigation failed on attempt 2" not in log

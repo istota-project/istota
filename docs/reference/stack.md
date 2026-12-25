@@ -306,7 +306,7 @@ Setting `BROWSER_MAX_INSTANCES=1` reduces process memory, keeps separate profile
 
 ### What the browser reaches
 
-Public addresses only. Every connection goes through a proxy in the container that refuses a private, loopback or link-local address, for redirects, subresources and WebSockets too. A second check on the machine, a firewall, drops the browser's traffic to every private range.
+Public addresses only. Every connection goes through a proxy in the container that refuses a private, loopback or link-local address, and the install's own names from [`[site]`](configuration/core.md#site), for redirects, subresources and WebSockets too. A second check on the machine, a firewall, drops the browser's traffic to every private range.
 
 When a page cannot be loaded, the answer is `navigation_failed` with a `reason`:
 
@@ -317,6 +317,7 @@ When a page cannot be loaded, the answer is `navigation_failed` with a `reason`:
 | `vpn_unavailable` | The host is read through the [VPN](configuration/core.md#vpn), and no connection could be made through it: it is down, or the site did not accept. It is not tried directly. While the VPN is suspended this comes with `when_down = "block"` only |
 | `vpn_no_ipv4` | The host is read through the VPN and has no IPv4 address. The VPN carries IPv4 only |
 | `private_address_refused` | An https address on a private network that no grant opens. Over plain http the error itself is `private_address_refused` |
+| `own_address_refused` | Istota's own address over https, which no grant opens. Over plain http the error itself is `own_address_refused` |
 | `http_error` | The site answered `http_status` with no page. A 407 comes from the site: the proxy never sends one |
 | `ERR_...` | Chrome's own code for anything else |
 | `unknown` | Chrome gave no code, or the page loaded and then moved itself to an address that did not |
@@ -325,6 +326,7 @@ The container's log has a line for each connection the proxy could not make: `eg
 
 `[private_hosts]` with `"browser"` in a host's list opens that host in both. The machine resolves each granted name when the stack starts and every five minutes after, and opens the addresses it gets. A name that does not resolve opens nothing and logs a warning in the journal of `istota-browser-grants.service`. A granted name still cannot reach:
 
+- Istota's own address, `hostname` and `public_hostname` in `[site]`. The proxy takes these names from the config when `istota-stack` starts the stack, so a change needs `istota-stack up`
 - the browser container's own loopback, where its API and debugging ports are
 - a service on the stack's own machine. The connection is dropped and times out, which also cuts the browser and a devbox off from a DNS resolver on one of the machine's non-loopback addresses
 - on a Mac, the Mac's loopback: a name that resolves to `HOST_GATEWAY_ADDR` (`192.168.5.2`), or that address itself, opens nothing and logs a warning
