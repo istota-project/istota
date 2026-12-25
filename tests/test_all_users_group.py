@@ -102,7 +102,8 @@ def test_system_policy_and_mutation_refusals(config):
     with db.get_db(config.db_path) as conn:
         member = group_capabilities(conn, gid, "alice", is_admin=False)
         admin = group_capabilities(conn, gid, "alice", is_admin=True)
-        assert member["read_memory"] and member["edit_memory"] and member["read_briefings"]
+        assert member["read_memory"] and not member["edit_memory"] and member["read_briefings"]
+        assert admin["edit_memory"]
         assert member["receive_briefings"] and not member["author_briefings"]
         assert admin["author_briefings"] and not admin["owner"]
         assert not admin["manage"] and not admin["archive"] and not admin["leave"]

@@ -31,6 +31,7 @@
     styleUrlFor,
     type BasemapSpec,
   } from '$lib/basemap';
+  import { AttributionTextControl } from '$lib/location/attributionControl';
   import { theme } from '$lib/stores/theme';
   import {
     OWN_CLICK_LAYERS,
@@ -453,7 +454,7 @@
     });
 
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
-    map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
+    map.addControl(new AttributionTextControl(basemap.attribution), 'bottom-right');
 
     map.on('load', () => {
       mapLoaded = true;
@@ -1250,13 +1251,20 @@
     filter: var(--map-icon-filter);
   }
 
-  :global(.maplibregl-ctrl-attrib) {
-    background: color-mix(in srgb, var(--surface-base) 70%, transparent) !important;
-    color: var(--text-dim) !important;
-    font-size: var(--text-xs) !important;
+  .map-container :global(.map-attribution) {
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--surface-base) 70%, transparent);
+    color: var(--text-dim);
+    font-size: var(--text-xs);
   }
 
-  :global(.maplibregl-ctrl-attrib a) {
-    color: var(--text-muted) !important;
+  .map-container :global(.map-attribution a) {
+    color: var(--text-muted);
+    text-decoration: none;
+  }
+
+  .map-container :global(.map-attribution a:hover) {
+    text-decoration: underline;
   }
 </style>
