@@ -130,6 +130,16 @@ Three smaller things there, each of which is a defect if reversed. The hash is q
 
 `LARGE_BODY_ROUTES` names the routes that get the unread stream: the uploads, and the JSON that carries a file's or a document's text (the config restore, the briefing preview, quick notes, the text editor, the config files and the group notebook). The exception is by route, never by content type, since a JSON route parses its body whatever type the request declares. A route on the list reads through `request_guards.read_bounded_body` or `read_bounded_upload` with a cap of its own; `tests/test_web_body_limits.py` fails on an upload route missing from the list. Add a route there only when a real body can pass 1 MiB. A public route outside `/istota/api/` has no guard and bounds its own read.
 
+## Response headers
+
+`webui/response_headers.ResponseHeaders` is the outermost middleware of the web app and of the setup server. Each header is set only where the answer has none, so a route that needs another value sets it itself. Set them there and never in nginx, where a location with an `add_header` of its own drops the inherited ones.
+
+- Every answer: `Content-Security-Policy: frame-ancestors 'self'`, `Referrer-Policy: same-origin`, `X-Content-Type-Options: nosniff`. The signed-out pages say `'none'` and `no-referrer`.
+- `/istota/api/`: `Cache-Control: private, no-store`. A route that wants its answer cached (the avatars) says so. A JavaScript content type becomes `application/octet-stream`, whatever the route, so a user's file cannot be the `src` of a script.
+- `/istota/_app/`: no `Set-Cookie` and no `Vary: Cookie`. The session cookie is renewed on the next request instead.
+
+`same-origin` leaves the `Referer` out of every request to another site. What needs one asks for it: `mapRequest` in `web/src/lib/basemap.ts` (a new `maplibregl.Map` takes it as `transformRequest`; OpenStreetMap's tile server refuses a request without a `Referer`) and the `referrerpolicy` on the feed players, since YouTube's player needs one. `tests/test_response_headers.py` holds the headers.
+
 ## Search routes
 
 `GET /istota/api/search?q=&sources=&limit=&offset=` authenticates through `_require_api_auth`, takes the user from the session and delegates to `search.core.run_search`. Module gates run per request. Unknown or unavailable sources return no group; money is listed under `on_demand` until explicitly selected. Full source scope and deadline rules are in `.claude/rules/search.md`.

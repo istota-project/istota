@@ -47,6 +47,7 @@ from istota.setup_wizard import FieldError, PayloadError, SetupError
 
 from . import setup_checks
 from .request_guards import BodyError, origin_refusal, read_bounded_body
+from .response_headers import ResponseHeaders
 from .static_dir import cache_header_statics, resolve_static_dir
 
 logger = logging.getLogger("istota.setup_web")
@@ -836,6 +837,8 @@ def create_setup_app(
         # The path only: a query string could carry what a browser put there.
         logger.info("setup: %s %s %d", request.method, request.url.path, response.status_code)
         return response
+
+    app.add_middleware(ResponseHeaders)
 
     @app.get("/")
     @app.get("/istota")

@@ -129,6 +129,7 @@ from .request_guards import (
     BodyError, RenewSession, cross_site_refusal, host_refusal, origin_authority_refusal, origin_refusal,
     published_authority, read_bounded_body, read_bounded_upload,
 )
+from .response_headers import ResponseHeaders
 from .static_dir import (  # noqa: F401 - re-export, see above
     cache_header_statics,
     pick_static_dir as _pick_static_dir,
@@ -532,6 +533,8 @@ class _LocalLoginHostGuard:
 
 
 app.add_middleware(_LocalLoginHostGuard)
+# Last, so it is outermost and sees every answer, the refusals above included.
+app.add_middleware(ResponseHeaders)
 
 
 @app.get("/", include_in_schema=False)
@@ -17611,7 +17614,8 @@ async def chat_download_file(
     `Content-Type` is Starlette's guess off the caller's
     own filename — an SVG named `.svg` is served under `image/svg+xml`. A
     browser saves an attachment, and a web view that shows it as a page instead
-    meets the CSP.
+    meets the CSP. A script is the exception: `ResponseHeaders` sends one as
+    `application/octet-stream`, since a `<script src>` ignores the disposition.
 
     The CSP is on both branches (`fd_response.SANDBOX_CSP`, which
     `fd_file_response` puts on every attachment itself): `sandbox` with
