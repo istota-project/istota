@@ -11,6 +11,11 @@ dependencies = [
     # httpx's own dependency on it is not a declaration.
     "h11>=0.16.0",
     "requests>=2.32.0",
+    # Both arrive through requests, and certifi through httpx too. Declared for
+    # their floors: the CA roots both clients trust, and the parser of every
+    # answer requests gets.
+    "certifi>=2026.10.18",
+    "urllib3>=2.8.1",
     "croniter>=2.0.0",
     "tomli>=2.0.0",
     "tomli-w>=1.0.0",
@@ -104,7 +109,7 @@ signaling = [
     "websockets>=14.0",
 ]
 location = [
-    "fastapi>=0.100.0",
+    "fastapi>=0.100.0,<0.137",
     "uvicorn>=0.20.0",
     "geopy>=2.4",
     # Offline lat/lon -> IANA zone, for following the user's timezone on travel.
@@ -113,17 +118,17 @@ location = [
     "timezonefinder>=6.5",
 ]
 web = [
-    "fastapi>=0.100.0",
+    # 0.137 makes `router.routes` a tree; `serve.py` and tests read it as a list.
+    "fastapi>=0.100.0,<0.137",
     "uvicorn>=0.20.0",
     "authlib>=1.3.0",
     "itsdangerous>=2.1.0",
-    "python-multipart>=0.0.9",
+    "python-multipart>=0.0.31",
     # Named because `webui/app.py` imports it directly rather than through
     # fastapi's re-exports — SessionMiddleware at module scope, and the
-    # multipart parser internals a couple of handlers reach into. It arrives as
-    # a fastapi transitive either way, so this changes no install; it is here so
-    # the manifest says what the code actually does (ISSUE-437).
-    "starlette>=0.37.0",
+    # multipart parser internals a couple of handlers reach into (ISSUE-437).
+    # The floor is also this file's: fastapi asks for a much older one.
+    "starlette>=1.3.1",
     # The admin browser console's websocket relay runs under uvicorn, which
     # needs a websocket library. It also arrives through `signaling` in `all`;
     # named here so dropping that extra cannot break the console.
@@ -348,6 +353,7 @@ explicit = true
 [dependency-groups]
 dev = [
     "pytest>=9.0.2",
+    "argon2-cffi>=23.1.0",
     "pytest-asyncio>=0.23.0",
     "pytest-testmon>=2.2.0",
     "pytest-xdist>=3.8.0",
@@ -373,11 +379,10 @@ dev = [
     # python-dotenv: `tests/adversarial/send_t1.py` reads `.env.test` through
     #   it. Undeclared and, unlike the other three, not installed by anything
     #   either — so the script could not run at all.
-    # certifi: `tests/test_task_env.py` reads the daemon's CA bundle path from
-    #   it. It reached the venv only as an httpx transitive.
+    # argon2-cffi: `tests/test_kdbx_worker.py` derives a key with it. It reached
+    #   the venv only as a pykeepass transitive.
     # werkzeug: `tests/test_group_briefing_research.py` serves its article
     #   through `werkzeug.serving`. It reached the venv only as a flask one.
-    "certifi>=2024.2.2",
     "jinja2>=3.1.0",
     "psutil>=5.9.0",
     "python-dotenv>=1.0.0",

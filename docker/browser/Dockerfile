@@ -15,7 +15,9 @@ ARG BROWSER_BASE=base
 # then fails on the download.
 ARG CHROME_VERSION=158.0.8127.107
 
-FROM python:3.12-slim-trixie AS base
+# Pinned by digest, the multi-arch index of 3.12.16. The istota image is on the
+# same one; tests/test_docker_base_images.py holds the two equal.
+FROM python:3.12-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS base
 
 # Set system locale so Chrome and Intl APIs use en_US natively
 # (avoids needing CDP Emulation.setLocaleOverride which only affects main page)
@@ -49,6 +51,8 @@ ENV TZ=America/New_York
 # directory the base image's docker-clean empties, and is gone again before
 # the layer is written. tests/test_apt_mirror.py holds the three Dockerfiles
 # that run apt to this.
+# `apt-get upgrade` first: the base is pinned, and Debian's fixes since it was
+# built come from here.
 ARG APT_MIRROR=
 
 # The pin at the top of the file. In scope here, so this layer and the chrome
@@ -71,7 +75,8 @@ RUN --mount=type=cache,id=browser-apt-archives,target=/var/cache/apt-build,shari
     if [ -n "$APT_MIRROR" ]; then sed -i -E "s#^(URIs: )https?://deb\.debian\.org/debian\$#\1${APT_MIRROR}#" /etc/apt/sources.list.d/debian.sources; fi \
     && mkdir -p /var/cache/apt-build/partial \
     && echo 'Dir::Cache::Archives "/var/cache/apt-build";' > /etc/apt/apt.conf.d/zz-build-cache \
-    && apt-get update && apt-get install -y --no-install-recommends \
+    && apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
     tini \
     util-linux \
     x11vnc \

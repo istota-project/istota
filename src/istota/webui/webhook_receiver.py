@@ -9,6 +9,7 @@ Currently handles:
 """
 
 import asyncio
+import json
 import logging
 import math
 import re
@@ -16,6 +17,7 @@ import signal
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -25,8 +27,11 @@ from fastapi.responses import JSONResponse, Response
 from istota import location
 from istota.build_info import build_description
 from istota.config import load_config, refresh_user_profiles_if_changed
+from istota.credentials.schema import INGEST_TOKEN_MIN_LENGTH
 from istota.location.models import LocationContext
+from istota.lib.rate_limit import SlidingWindow
 from istota.lib.timestamps import iso_now
+from istota.webui.request_guards import BodyError, client_network, read_bounded_body
 
 logger = logging.getLogger("istota.webui.webhook_receiver")
 
@@ -56,6 +61,36 @@ LAST_USED_INTERVAL_SECONDS = 600.0
 # row keeps its id, and the new token's first batch should still be recorded.
 _last_used_writes: dict[tuple[int, str], float] = {}
 _clock = time.monotonic
+
+# One batch. Both sit well above what a tracker sends, which is 1,000 points of
+# under 1 KB at most: a refused batch is sent again unchanged, so a limit that a
+# real one meets would hold up that phone's queue for good.
+MAX_LOCATION_BODY = 2 * 1024 * 1024
+MAX_LOCATION_POINTS = 5000
+
+# Limits on a point's text, in characters. A wifi or activity name is cut to
+# fit. The others cannot be cut and keep their meaning, so the point is skipped.
+MAX_TRACKER_TEXT = 64
+MAX_CLIENT_ID = 128
+MAX_TIMESTAMP = 64
+
+# Wrong tokens short enough to guess, per client network. A full-length token is
+# neither counted nor held up by the count, so no guess from a phone's network
+# can stop a phone that has one. Nothing is counted without a trusted proxy to
+# name the client: the count would be the proxy's, and one guesser's mistakes
+# would hold up every phone behind it. Each wrong value counts once, since a phone
+# whose token was removed keeps sending the same one.
+GUESS_WINDOW_SECONDS = 900
+GUESSES_PER_NETWORK = 20
+_guess_window = SlidingWindow(GUESS_WINDOW_SECONDS, GUESSES_PER_NETWORK)
+_guess_seen = SlidingWindow(GUESS_WINDOW_SECONDS, 1)
+
+# Location requests do their database work here: off the event loop, which is the
+# web app's own, and apart from the threads the rest of the web app uses.
+# Tokens are checked apart from storage, which may wait for one user's lock.
+_auth_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="location-auth")
+_ingest_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="location-ingest")
+_reload_check = threading.Lock()
 
 # Hysteresis threshold: consecutive pings at new place before opening a visit
 HYSTERESIS_THRESHOLD = 2
@@ -252,6 +287,12 @@ def reload_config() -> bool:
     token_map: dict[str, tuple[str, int | None]] = {}
     for user_id, (_ctx, _places, legacy) in candidates.items():
         if legacy:
+            if len(legacy) < INGEST_TOKEN_MIN_LENGTH:
+                logger.warning(
+                    "the shared location token of '%s' is under %d characters; "
+                    "set up each device again and remove it",
+                    user_id, INGEST_TOKEN_MIN_LENGTH,
+                )
             token_map[ingest_tokens.hash_token(legacy)] = (user_id, None)
     for token_hash, user_id, row_id in rows:
         token_map[token_hash] = (user_id, row_id)
@@ -696,11 +737,46 @@ async def receive_location(
     if not auth_token:
         return JSONResponse({"error": "missing token"}, status_code=401)
 
-    # Before the lookup, not after: a token provisioned seconds ago should
-    # work on its first use, which is exactly when someone is watching.
-    _maybe_reload_for_signal()
+    hops = _config.web.trusted_proxy_hops if _config is not None else 0
+    source = client_network(request, hops)
+    loop = asyncio.get_running_loop()
+    device, refusal = await loop.run_in_executor(
+        _auth_pool, _authenticate_device, auth_token, source,
+    )
+    if refusal is not None:
+        return refusal
 
+    try:
+        raw_body = await read_bounded_body(request, MAX_LOCATION_BODY, require_length=False)
+    except BodyError as exc:
+        if exc.status == 413:
+            _log_oversized(device[0], "body")
+            return JSONResponse({"error": "batch too large"}, status_code=413)
+        return JSONResponse({"error": exc.message}, status_code=exc.status)
+    return await loop.run_in_executor(_ingest_pool, _store_batch, raw_body, *device)
+
+
+def _log_oversized(user_id: str, what: str) -> None:
+    logger.warning("Refused a location batch for %s: %s over the limit", user_id, what)
+
+
+def _authenticate_device(auth_token: str, source: str | None):
+    """``((user_id, row_id, token_hash, db_path), None)``, or ``(None, response)``."""
     from istota.location.ingest_tokens import hash_token  # noqa: PLC0415
+
+    # Before the lookup, not after: a token provisioned seconds ago should
+    # work on its first use, which is exactly when someone is watching. One at
+    # a time, so a request that arrives during a reload waits for its result.
+    with _reload_check:
+        _maybe_reload_for_signal()
+
+    guessable = source is not None and len(auth_token) < INGEST_TOKEN_MIN_LENGTH
+    now = _clock()
+    if guessable and _guess_window.is_full(source, now):
+        return None, JSONResponse(
+            {"error": "too many attempts"}, status_code=429,
+            headers={"Retry-After": str(GUESS_WINDOW_SECONDS)},
+        )
 
     token_hash = hash_token(auth_token)
     with _lock:
@@ -709,13 +785,18 @@ async def receive_location(
             _user_contexts[user_id].db_path
             if user_id and user_id in _user_contexts else None
         )
-
     if not user_id or db_path is None:
-        return JSONResponse({"error": "invalid token"}, status_code=403)
+        if guessable and _guess_seen.admit((source, token_hash), now):
+            _guess_window.admit(source, now)
+        return None, JSONResponse({"error": "invalid token"}, status_code=403)
+    return (user_id, row_id, token_hash, db_path), None
 
+
+def _store_batch(raw_body: bytes, user_id: str, row_id: int | None, token_hash: str, db_path):
+    """Store one authenticated batch and answer it."""
     try:
-        body = await request.json()
-    except Exception:
+        body = json.loads(raw_body)
+    except (ValueError, RecursionError):
         return JSONResponse({"error": "invalid json"}, status_code=400)
 
     if not isinstance(body, dict):
@@ -725,6 +806,9 @@ async def receive_location(
         return JSONResponse({"error": "invalid payload"}, status_code=400)
     if not locations:
         return JSONResponse({"result": "ok"})
+    if len(locations) > MAX_LOCATION_POINTS:
+        _log_oversized(user_id, "points")
+        return JSONResponse({"error": "batch too large"}, status_code=413)
 
     skipped: list[str] = []
     try:
@@ -789,6 +873,14 @@ def _finite_number(value) -> float | None:
     return number if math.isfinite(number) else None
 
 
+def _storable_text(value: str | None) -> str | None:
+    """``value``, None when empty, with what UTF-8 cannot hold replaced.
+
+    JSON can escape half a surrogate pair, which SQLite refuses to bind.
+    """
+    return value.encode("utf-8", "replace").decode("utf-8") if value else None
+
+
 # The ISO forms SQLite's date functions read. Python accepts more (`-0700`,
 # `+02`, basic format, week dates, offsets past 14:59), and for those
 # `julianday` is NULL.
@@ -807,9 +899,10 @@ def _storable_timestamp(timestamp) -> str | None:
     SQLite reads is stored as sent; any other is rewritten as the same
     instant in one it does (ISSUE-1076), keeping the sender's offset unless
     SQLite cannot carry it (seconds, or past 14:59). A time whose UTC instant
-    falls outside years 1 to 9999 is refused, since no form can hold it.
+    falls outside years 1 to 9999 is refused, since no form can hold it, and
+    so is a string longer than any time needs.
     """
-    if not isinstance(timestamp, str):
+    if not isinstance(timestamp, str) or len(timestamp) > MAX_TIMESTAMP:
         return None
     try:
         parsed = datetime.fromisoformat(timestamp)
@@ -875,6 +968,11 @@ def _read_feature(feature) -> tuple[dict | None, str | None]:
         value = props.get(name)
         if value is not None and not isinstance(value, str):
             return None, f"{name} is not a string"
+        fields[name] = _storable_text(value)
+    if fields["wifi"]:
+        fields["wifi"] = fields["wifi"][:MAX_TRACKER_TEXT]
+    if fields["client_id"] and len(fields["client_id"]) > MAX_CLIENT_ID:
+        return None, "client_id is too long"
 
     # Overland uses a "motion" array and/or an "activity" string; the first
     # motion state wins.
@@ -887,7 +985,10 @@ def _read_feature(feature) -> tuple[dict | None, str | None]:
         activity = props.get("activity")
         if activity is not None and not isinstance(activity, str):
             return None, "activity is not a string"
-        fields["activity_type"] = activity or None
+        fields["activity_type"] = activity
+    fields["activity_type"] = _storable_text(fields["activity_type"])
+    if fields["activity_type"]:
+        fields["activity_type"] = fields["activity_type"][:MAX_TRACKER_TEXT]
 
     return fields, None
 
@@ -988,11 +1089,11 @@ def _process_feature(
         course=course,
         battery=fields["battery_level"],
         activity_type=activity_type,
-        wifi=props.get("wifi"),
+        wifi=fields["wifi"],
         wifi_zone=wifi_zone,
         place_id=place_id,
         source="overland",
-        client_id=props.get("client_id") or None,
+        client_id=fields["client_id"],
     )
 
     if ping_id == 0:

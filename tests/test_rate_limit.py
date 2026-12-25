@@ -68,3 +68,15 @@ class TestBoundedMemory:
         for key in ("a", "b", "c", "d"):
             window.admit(key, 0.0)
         assert len(window) == 0
+
+
+def test_is_full_agrees_with_admit_and_records_nothing():
+    window = SlidingWindow(60, 2)
+    assert not window.is_full("a", 0)
+    assert "a" not in window
+    window.admit("a", 0)
+    window.admit("a", 10)
+    assert window.is_full("a", 59.9)
+    assert not window.is_full("a", 60)
+    assert not window.is_full("b", 10)
+    assert window.admit("a", 60)

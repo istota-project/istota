@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Sign out everywhere.** The button is in Settings, under Security, and ends every session of your account, on phones too. Logging out ends that session on the server. A sign-in lasts at most 30 days, set by `auth_session_max_days` under `[web]`. **Upgrade note:** nobody is signed out by the update; in a tab that was open during it, reload the page before you log out.
+
 - **A WhatsApp number that moves to another phone has to be confirmed.** Whoever got a user's old number could write to the bot as that user. Now it answers nothing there until the user sends the code it mails them, or confirms it in the web app or in Talk; an admin can do it with `istota user ensure --confirm-whatsapp-number`. The same happens when you change phones or install WhatsApp again.
 
 - **The Files page lists what changed last.** Recent, right below My files, shows the files that you or the bot changed, newest first, wherever they are in your folder. A change to a note's properties alone does not bring it up. Istota reads your files once in the background after the update, so for the first while the list can be short and can still count such a change. An open list refreshes by itself, and a file deleted on the Files page leaves it at once.
@@ -33,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Request bodies and the web container have limits.** A request to the web API may carry at most 1 MB, except uploads and the routes that save a file's text, which have limits of their own. The web container has a 2 GB memory limit and a 512 MB `/tmp`, set with `WEB_MEMORY_LIMIT` and `WEB_TMP_SIZE` in `.env`. **Upgrade note:** if you set `NGINX_CLIENT_MAX_BODY_SIZE`, `/tmp` takes that size, so raise `WEB_MEMORY_LIMIT` with it.
 - **The maps show their attribution in full.** The line naming OpenStreetMap and the tile provider stays on screen as text and links, on the location maps and on shared location maps. The `attribution` you set for `custom` tiles under `[web.map]` is shown beside the style's own.
+- **A shared location token needs at least 32 characters.** One that is already stored keeps working; the log names its user, so that you can set up those devices again. A batch of points may hold up to 5,000 points and 2 MB, and after 20 wrong short tokens from one network in 15 minutes, further short ones from there are refused for a while.
+- **Every download from the web app carries a sandbox policy.** A client that shows a downloaded file as a page runs no scripts in it. The file viewer works as before.
+
+- **Packages and images are up to date.** The images run Python 3.12.16, take Debian's updates at each build and pin the browser's and the Talk signaling server's base by digest. Signaling moves to 2.2.1. **Upgrade note:** if you set `ISTOTA_TALK_SIGNALING_IMAGE_TAG`, your install keeps that version until you change it.
 
 - **The assistant does not read Istota's own sign-in mail.** Sign-in codes, invitations and password links are left out of what it sees in its own mailbox, in connected accounts and in Gmail. A bounced mail is shown only to the user whose mail it returns. Gmail is read through the email skill, not the Google Workspace skill.
 

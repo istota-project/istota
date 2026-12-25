@@ -2,7 +2,8 @@
 
 For the public routes that need an in-memory limit and have no
 authoritative table behind them (the calendar feed and the OCM endpoints),
-and for the biomarker explainer's wait after a failed model run.
+for wrong tokens on the location webhook, and for the biomarker explainer's
+wait after a failed model run.
 The login throttle in `webui/app.py` is the same shape but is not this: it
 is keyed on email and address, tied to `web_auth.Policy`, gives a reservation
 back on success, and sits in front of the `web_auth_attempts` table.
@@ -50,6 +51,12 @@ class SlidingWindow:
                 times = self._hits[key] = deque()
             times.append(now)
             return True
+
+    def is_full(self, key: object, now: float) -> bool:
+        """Whether `admit` would refuse ``key`` at ``now``. Records nothing."""
+        with self._lock:
+            times = self._hits.get(key, ())
+            return sum(hit > now - self.window_seconds for hit in times) >= self.max_hits
 
     def __len__(self) -> int:
         return len(self._hits)

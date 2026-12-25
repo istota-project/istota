@@ -92,7 +92,7 @@ it('explains directory validation and prevents invalid new IDs', async () => {
   expect(api.createAdminUser).not.toHaveBeenCalled();
 });
 
-it('shows the three states and offers only the editor on a Nextcloud-only row', async () => {
+it('shows the three states and offers the editor and sign-out on a Nextcloud-only row', async () => {
   render(Page);
   const row = await screen.findByRole('row', { name: /Legacy/ });
   expect(within(row).getByText('Nextcloud only')).toBeTruthy();
@@ -102,7 +102,10 @@ it('shows the three states and offers only the editor on a Nextcloud-only row', 
     expect(screen.getByText(state).classList.contains('badge')).toBe(true);
   await fireEvent.click(within(row).getByRole('button', { name: 'Actions for Legacy' }));
   const items = await screen.findAllByRole('menuitem');
-  expect(items.map((item) => item.textContent?.trim())).toEqual(['Edit settings']);
+  expect(items.map((item) => item.textContent?.trim())).toEqual([
+    'Edit settings',
+    'Sign out everywhere',
+  ]);
 });
 
 it('opens the settings editor from a row click and from the menu', async () => {
