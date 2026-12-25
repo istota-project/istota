@@ -1,6 +1,7 @@
 """Workspace router over a real database and filesystem."""
 import errno
 import sqlite3
+import time
 
 import pytest
 from fastapi import FastAPI
@@ -645,14 +646,20 @@ async def test_a_group_file_of_the_same_name_leaves_recent_alone(client, config)
     assert "plan.md" in await _recent(client)
 
 
-def test_an_index_that_cannot_be_written_does_not_fail_a_delete(config, monkeypatch):
+async def test_a_locked_database_neither_fails_nor_holds_up_a_delete(client, config, monkeypatch):
     from istota.workspace import recent
-
-    def locked(*_args, **_kwargs):
-        raise sqlite3.OperationalError("database is locked")
-
-    monkeypatch.setattr(recent.db, "get_db", locked)
-    recent.forget_file(config, "alice", config.workspace_path / "Users/alice/notes/plan.md")
+    monkeypatch.setattr(recent, "FORGET_WAIT_MS", 50)
+    recent.scan_user(config, "alice")
+    holder = sqlite3.connect(config.db_path, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        started = time.monotonic()
+        response = await client.delete("/workspace/files", params={"place": "home", "path": "notes", "name": "plan.md"})
+        assert time.monotonic() - started < 10
+    finally:
+        holder.close()
+    assert response.status_code == 200
+    assert not (config.workspace_path / "Users/alice/notes/plan.md").exists()
 
 
 @pytest.mark.parametrize("place,path,name,status", [

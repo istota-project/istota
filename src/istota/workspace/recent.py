@@ -72,6 +72,8 @@ RETRY_SECONDS = 300
 #: first seen: the mount may lag behind the listing.
 SETTLE_SECONDS = 3600
 REQUEST_TIMEOUT = 10.0
+#: How long a delete waits for the database to take its file off the list.
+FORGET_WAIT_MS = 2000
 SKIPPED_FOLDERS = frozenset({"node_modules", "__pycache__"})
 
 #: `body_hash` of a file with no frontmatter rule: not Markdown, too large or
@@ -582,12 +584,13 @@ def _store(config: Config, user_id: str, home: Path, index: _Index) -> None:
 def forget_file(config: Config, user_id: str, path: Path) -> None:
     """Take a file deleted through istota off the list now rather than after
     the next pass. Never raises: the file is gone, and that pass drops the row
-    as well."""
+    as well. A pass already running may still store a file it saw before the
+    delete, until the pass after it."""
     home = config.workspace_root(user_id)
     if home is None or not path.is_relative_to(home):
         return
     try:
-        with db.get_db(config.db_path) as conn:
+        with db.get_db(config.db_path, busy_timeout_ms=FORGET_WAIT_MS) as conn:
             conn.execute("DELETE FROM workspace_file_index WHERE user_id = ? AND path = ?",
                          (user_id, path.relative_to(home).as_posix()))
     except sqlite3.Error as exc:
