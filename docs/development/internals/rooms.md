@@ -230,7 +230,7 @@ A room's `group_id` is a filter: it decides which group's notebook a turn may lo
 
 ## Group stores
 
-`rooms.scopes.task_group_ids` resolves once per task which groups it may carry, and that one answer decides three things: the `## Group memory` block and the group-folder lines in the prompt, which `Groups/<id>` directories are bound into the sandbox (read-write; the `Groups/` root never is), and what `kv --group` and `memory --group` accept (`skills/_group_access.py`, which answers every refusal with the same text so that the CLIs do not reveal which groups exist). It answers nothing when the audience cannot be read.
+`rooms.scopes.task_group_ids` resolves once per task which groups it may carry, and that one answer decides three things: the `## Group memory` block and the group-folder lines in the prompt, which `Groups/<id>` directories are bound into the sandbox (read-write, but read-only for All users unless the task's user is an admin; the `Groups/` root never is), and what `kv --group` and `memory --group` accept (`skills/_group_access.py`, which answers every refusal with the same text so that the CLIs do not reveal which groups exist). It answers nothing when the audience cannot be read.
 
 - **In the prompt**, `GROUP.md` is in the user half between the knowledge facts and channel memory, under one ``### <display name> (group `<id>`)`` heading per group, in id order. The heading stays when the file is empty. The system half names each folder by id only, because a member chose the display name. The file body, `memory show --group` and values read with `kv get`, `kv list` and `kv set-members --group` are wrapped in untrusted-content markers. Keys, namespaces and headings come back bare, since the model has to pass them back exactly.
 - **Size.** `GROUP.md` counts towards `max_memory_chars` but is never cut. The daemon logs `group_memory_large` above 32 KB.
@@ -238,6 +238,7 @@ A room's `group_id` is a filter: it decides which group's notebook a turn may lo
 - **Reads fail closed.** A symlink, a special file, an oversized one, invalid UTF-8 or a failed read is refused, on the web with 413 (too large), 422 (encoding or unsafe file), 503 (storage) or 423 (lock timeout), and supplies no revision to save against. A save reads again under the lock.
 - **The trail** is the reserved `_memory_audit` namespace: applied and rejected memory operations with writer and task, and web edits with `source="web"`, the actor and the revision hashes. A save whose trail could not be written returns `audit_recorded=false` and still succeeded.
 - **`kv --group` writes** from a sandboxed task are deferred, and applied only if the user is still a member and the group is still in the task's set.
+- **Read-only groups.** `groups.system.task_read_only_groups` answers which of a task's groups it may only read: All users, for a user who is no admin. The bind, the prompt line, both CLIs (`ISTOTA_READ_ONLY_GROUPS`) and the deferred replay use that answer.
 - **No automatic writer.** The sleep cycle never writes a group's stores, and `tests/test_group_no_auto_writer.py` holds that.
 
 ## Tables

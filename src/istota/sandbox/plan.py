@@ -327,6 +327,8 @@ def user_data_mounts(
     The planner inserts the resource entries later than the other entries;
     those two positions preserve the precedence of overlapping binds.
     """
+    from istota.groups.system import task_read_only_groups
+
     mounts: list[Mount] = []
 
     def _rw(source: Path, reason: str, *, user_data: bool) -> None:
@@ -360,10 +362,12 @@ def user_data_mounts(
                 _rw(channel_dir, "nextcloud_channel_dir", user_data=True)
         # `scoped_user_dir` for the same reason as the user bind above: a
         # collapsing id would bind `{mount}/Groups`, every group, read-write.
+        read_only = task_read_only_groups(config, user_id, group_ids)
         for group_id in sorted(set(group_ids or ())):
             group_dir = scoped_user_dir(mount / "Groups", group_id)
             if group_dir is not None and group_dir.exists():
-                _rw(group_dir, "nextcloud_group_dir", user_data=True)
+                bind = _ro if group_id in read_only else _rw
+                bind(group_dir, "nextcloud_group_dir", user_data=True)
 
     # --- Per-resource mounts ---
     if mount and "files" not in withheld_scopes:

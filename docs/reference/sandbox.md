@@ -40,7 +40,7 @@ A command blocked in a read on a FUSE mount survives its kill until the read ret
 | Its own two proxy sockets | Read-only | When that proxy is on |
 | The user's workspace, `Users/<id>/` | Read-write | Unless files are withheld |
 | The room's folder, `Channels/<token>/` | Read-write | Unless the room's notes are withheld, as for a public job |
-| `Groups/<id>/`, for each group the task may use | Read-write | Not for a guest, someone else's mail or a text message |
+| `Groups/<id>/`, for each group the task may use | Read-write. All users is read-only unless the user is an admin | Not for a guest, someone else's mail or a text message |
 | Linked resources (`istota resource`) | As the resource says | Unless files are withheld |
 | The user's repositories, `<repos_dir>/<id>/`, with the package cache in them | Read-write | An admin's task, with the developer skill on and not withheld |
 | A package cache under `sandbox_cache_dir` | Read-write | When that is set and the row above does not apply |
