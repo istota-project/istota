@@ -40,7 +40,7 @@ Istota runs the tunnel's program itself. You make the tunnel in Cloudflare's das
    http://istota:8080
    ```
 
-   Enter it as it is, also when your `localhost` address has another port. Leave the HTTP Host Header setting empty.
+   Enter it exactly like this, with `http` and `istota`, also when your `localhost` address has another port. The name `istota` exists only inside the tunnel, so a browser cannot open this address. Leave the HTTP Host Header setting empty.
 
 **Whoever has the token can run your tunnel**, and can then receive what is sent to your address, passwords included. Treat it like a password. Use one tunnel for one install: with the same token in two places, Cloudflare spreads the requests over both.
 

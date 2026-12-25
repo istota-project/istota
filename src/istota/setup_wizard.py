@@ -3608,6 +3608,7 @@ def _public_address_guide(config) -> list[str]:
             "In the Cloudflare dashboard, on this tunnel's Routes tab, add a published application:",
             f"  Hostname:     {name}",
             f"  Service URL:  {TUNNEL_SERVICE_URL}",
+            "Enter the Service URL exactly like this. It works only inside the tunnel, so a browser cannot open it.",
             "Leave its HTTP Host Header setting empty.",
         ]
     else:
