@@ -38,6 +38,7 @@ NGINX_DIR = REPO / "docker" / "nginx"
 SCRIPT = NGINX_DIR / "istota-ingress.sh"
 NEXTCLOUD_LOCATIONS = REPO / "testbed" / "compose" / "nextcloud-locations.conf"
 DOMAIN = "istota.example.test"
+PUBLIC = "istota.example.com"
 
 ROOT_VARIANTS = {
     "shipped": None,
@@ -114,7 +115,13 @@ def _ok(result: subprocess.CompletedProcess) -> str:
 #: carry, what it must not).
 MODES = [
     ("local", {"INGRESS": "local", "DOMAIN": "localhost:8080"}, "none",
-     ["listen 80 default_server;", "set $forwarded_proto $scheme;"], ["ssl", "allow "]),
+     ["listen 80 default_server;", "server_name localhost;", "set $forwarded_proto $scheme;"],
+     ["ssl", "allow ", "listen 8080"]),
+    ("local-with-a-public-name",
+     {"INGRESS": "local", "DOMAIN": "localhost:8080", "ISTOTA_PUBLIC_HOSTNAME": PUBLIC}, "none",
+     ["listen 80 default_server;", "server_name localhost;", "listen 8080 default_server;",
+      "listen 8080;", f"server_name {PUBLIC};", "set $forwarded_proto https;"],
+     ["ssl", "Strict-Transport-Security", "${"]),
     ("proxied-plain",
      {"INGRESS": "proxied", "DOMAIN": DOMAIN, "UPSTREAM_PROXY": "10.0.0.5,192.168.10.0/24"},
      "none",
@@ -183,6 +190,19 @@ CONSOLE_DIRECTIVES = [
 #: The one mode whose rendered server does not serve the app: port 80 only,
 #: answering the ACME challenge and redirecting everything else.
 NO_APP_MODES = {"direct-acme-before-the-first-certificate"}
+
+
+LONGEST_NAME = ".".join(["a" * 63, "b" * 63, "c" * 63, "d" * 57, "com"])
+
+
+def test_the_longest_dns_name_is_served(nginx_image, tmp_path, cert_pair):
+    """nginx's own table takes a name of about 45 characters and refuses to start with a
+    longer one, which takes `localhost` down with it."""
+    assert len(LONGEST_NAME) == 253
+    _ok(_render(
+        nginx_image, tmp_path, env={"INGRESS": "local", "ISTOTA_PUBLIC_HOSTNAME": LONGEST_NAME},
+        cert_layout="none", cert_pair=cert_pair, root=ROOT_VARIANTS["shipped"],
+    ))
 
 
 def _effective_config(nginx_image, tmp_path, *, env, cert_layout, cert_pair) -> str:
@@ -471,12 +491,17 @@ def test_the_fixture_root_serves_nextcloud_and_the_shipped_one_does_not(
         ({"INGRESS": "direct", "DOMAIN": DOMAIN}, "none", "needs TLS_CERT_SOURCE"),
         ({"INGRESS": "local", "DOMAIN": "bad;name"}, "none", "is not a hostname"),
         ({"INGRESS": "sideways"}, "none", "is not one of"),
+        ({"INGRESS": "local", "ISTOTA_PUBLIC_HOSTNAME": "bad;name"}, "none", "is not a hostname"),
+        ({"INGRESS": "proxied", "DOMAIN": DOMAIN, "UPSTREAM_PROXY": "10.0.0.5",
+          "ISTOTA_PUBLIC_HOSTNAME": PUBLIC}, "none", "is for INGRESS=local"),
+        ({"INGRESS": "direct", "DOMAIN": DOMAIN, "TLS_CERT_SOURCE": "acme",
+          "ISTOTA_PUBLIC_HOSTNAME": PUBLIC}, "acme", "is for INGRESS=local"),
         ({"INGRESS": "direct", "DOMAIN": DOMAIN, "TLS_CERT_SOURCE": "self-signed"}, "files",
          "only behind a reverse proxy"),
     ],
     ids=["proxied-no-upstream", "proxied-everyone", "proxied-injection", "proxied-acme",
          "proxied-files-missing", "direct-no-source", "bad-domain", "unknown-mode",
-         "direct-self-signed"],
+         "bad-public-name", "proxied-with-a-public-name", "direct-with-a-public-name", "direct-self-signed"],
 )
 def test_a_mode_it_will_not_render_stops_the_container(
     nginx_image, cert_pair, tmp_path, env, cert_layout, says,

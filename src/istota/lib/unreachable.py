@@ -20,25 +20,22 @@ def host_of(url: str) -> str:
         return url
 
 
-def _chain_text(exc: BaseException) -> str:
-    parts: list[str] = []
-    seen: set[int] = set()
-    node: BaseException | None = exc
-    while node is not None and id(node) not in seen:
-        seen.add(id(node))
-        parts.append(f"{type(node).__name__} {node}")
-        node = node.__cause__ or node.__context__
-    return " | ".join(parts)
-
-
-def _chain_types(exc: BaseException | None) -> list[type]:
-    types: list[type] = []
+def _chain(exc: BaseException | None) -> list[BaseException]:
+    nodes: list[BaseException] = []
     seen: set[int] = set()
     while exc is not None and id(exc) not in seen:
         seen.add(id(exc))
-        types.append(type(exc))
+        nodes.append(exc)
         exc = exc.__cause__ or exc.__context__
-    return types
+    return nodes
+
+
+def _chain_text(exc: BaseException) -> str:
+    return " | ".join(f"{type(node).__name__} {node}" for node in _chain(exc))
+
+
+def _chain_types(exc: BaseException | None) -> list[type]:
+    return [type(node) for node in _chain(exc)]
 
 
 def chain_class_names(exc: BaseException | None) -> list[str]:
@@ -56,23 +53,42 @@ _TIMEOUT_MARKERS = ("timed out", "timeout")
 _TLS_MARKERS = ("certificate", "ssl", "tls", "wrong_version_number")
 
 
+def unreachable_reason(exc: BaseException | None = None, text: str = "") -> str:
+    """Why a connection failed: ``dns``, ``refused``, ``tls``, ``timeout``, or "" for anything else."""
+    types = _chain_types(exc)
+    haystack = (text + " " + (_chain_text(exc) if exc else "")).lower()
+    if socket.gaierror in types or any(marker in haystack for marker in _DNS_MARKERS):
+        return "dns"
+    if ConnectionRefusedError in types or any(marker in haystack for marker in _REFUSED_MARKERS):
+        return "refused"
+    if any(issubclass(t, ssl.SSLError) for t in types) or any(m in haystack for m in _TLS_MARKERS):
+        return "tls"
+    if any(issubclass(t, TimeoutError) for t in types) or any(m in haystack for m in _TIMEOUT_MARKERS):
+        return "timeout"
+    return ""
+
+
 def unreachable_message(host: str, *, exc: BaseException | None = None, text: str = "",
                         seconds: float) -> str:
     """Why ``host`` could not be reached, from the failure's type and text.
 
     The text only chooses among fixed messages; none of it is returned.
     """
-    types = _chain_types(exc)
-    haystack = (text + " " + (_chain_text(exc) if exc else "")).lower()
-    if socket.gaierror in types or any(marker in haystack for marker in _DNS_MARKERS):
+    reason = unreachable_reason(exc, text)
+    if reason == "dns":
         return f"Couldn't reach {host}: the name doesn't resolve."
-    if ConnectionRefusedError in types or any(marker in haystack for marker in _REFUSED_MARKERS):
+    if reason == "refused":
         return f"Couldn't reach {host}: the connection was refused."
-    if any(issubclass(t, ssl.SSLError) for t in types) or any(m in haystack for m in _TLS_MARKERS):
+    if reason == "tls":
         return f"Couldn't make a secure connection to {host}."
-    if any(issubclass(t, TimeoutError) for t in types) or any(m in haystack for m in _TIMEOUT_MARKERS):
+    if reason == "timeout":
         return timed_out_message(host, seconds)
     return f"Couldn't reach {host}."
+
+
+def dns_did_not_answer(exc: BaseException | None) -> bool:
+    """The resolver gave no answer, which says nothing about whether the name exists."""
+    return any(isinstance(node, socket.gaierror) and node.errno == socket.EAI_AGAIN for node in _chain(exc))
 
 
 def timed_out_message(host: str, seconds: float) -> str:

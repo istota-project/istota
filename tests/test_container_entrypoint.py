@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 from istota import db, user_profiles
-from istota.setup_wizard import VPN_SECRETS
+from istota.setup_wizard import TUNNEL_SECRETS, VPN_SECRETS
 from tests.support import parity
 
 REPO = Path(__file__).resolve().parent.parent
@@ -593,6 +593,37 @@ class TestThePublicName:
         assert volume.run(INGRESS="local", DOMAIN="localhost").returncode == 0
 
 
+PUBLIC_ADDRESS_CONFIG = LOCAL_CONFIG + """
+[site]
+hostname = "localhost:8181"
+public_hostname = "istota.example.com"
+"""
+
+
+class TestAPublicAddressOnlyUnderLocalIngress:
+    """nginx renders its listener for `local` alone, and refuses the name under the
+    other two; this is the same answer with the reason where an operator looks."""
+
+    @pytest.mark.parametrize("ingress", ["direct", "proxied"])
+    def test_any_other_ingress_is_refused(self, tmp_path, ingress):
+        volume = Volume(tmp_path, PUBLIC_ADDRESS_CONFIG)
+
+        # The name matches, so nothing else refuses this.
+        result = volume.run(INGRESS=ingress, DOMAIN="localhost")
+
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "public_hostname" in result.stderr
+        assert volume.calls() == []
+
+    @pytest.mark.parametrize("env", [{"INGRESS": "local"}, {}])
+    def test_local_ingress_starts(self, tmp_path, env):
+        volume = Volume(tmp_path, PUBLIC_ADDRESS_CONFIG)
+
+        result = volume.run(**env)
+
+        assert result.returncode == 0, result.stdout + result.stderr
+
+
 LOCAL_CODE_CONFIG = LOCAL_CONFIG + """
 [web]
 auth = ["local_code", "email"]
@@ -723,17 +754,17 @@ class TestIstotaSecrets:
         assert "VNC-SENTINEL" not in result.stdout
         assert "ISTOTA_NEXTCLOUD_APP_PASSWORD=pw" in result.stdout.splitlines()
 
-    @pytest.mark.parametrize("name", sorted(VPN_SECRETS))
-    def test_a_vpn_key_is_never_exported(self, tmp_path, name):
-        """Only the `vpn` service mounts them; one that arrived here by mistake
-        still reaches no process's environment."""
-        (tmp_path / name).write_text("VPN-SENTINEL")
+    @pytest.mark.parametrize("name", sorted(VPN_SECRETS.keys() | TUNNEL_SECRETS))
+    def test_a_vpn_key_or_tunnel_token_is_never_exported(self, tmp_path, name):
+        """Only the `vpn` and `cloudflared` services mount them; one that arrived
+        here by mistake still reaches no process's environment."""
+        (tmp_path / name).write_text("KEY-SENTINEL")
         (tmp_path / "istota_nextcloud_app_password").write_text("pw")
 
         result = self._run(tmp_path)
 
         assert result.returncode == 0, result.stderr
-        assert "VPN-SENTINEL" not in result.stdout
+        assert "KEY-SENTINEL" not in result.stdout
         assert "ISTOTA_NEXTCLOUD_APP_PASSWORD=pw" in result.stdout.splitlines()
 
     def test_an_empty_file_exports_nothing(self, tmp_path):

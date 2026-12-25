@@ -803,7 +803,8 @@
     "choices-about-encryption",
     "what-stays-open",
     "read-next",
-    "the-vpn-for-web-reads"
+    "the-vpn-for-web-reads",
+    "a-public-name-for-a-local-install"
   ],
   "/explanation/shared-rooms/": [
     "whose-assistant-it-is",
@@ -1903,7 +1904,8 @@
     "remove-it",
     "check-that-it-worked",
     "related",
-    "sign-in-and-out-in-the-app"
+    "sign-in-and-out-in-the-app",
+    "reach-it-from-a-phone-or-another-computer"
   ],
   "/how-to/operate/manage-the-stack/": [
     "see-what-is-running",
@@ -1943,6 +1945,20 @@
     "use-it-in-a-briefing",
     "check-that-it-works",
     "stop-or-remove-it",
+    "related"
+  ],
+  "/how-to/operate/reach-a-local-install-from-outside/": [
+    "before-you-start",
+    "make-the-tunnel-at-cloudflare",
+    "turn-it-on",
+    "sign-in-at-the-new-address",
+    "point-your-phone-and-services-at-it",
+    "use-your-own-tunnel-or-proxy",
+    "decide-what-cloudflare-may-see",
+    "know-the-limits",
+    "check-that-it-worked",
+    "replace-the-token",
+    "turn-it-off",
     "related"
   ],
   "/how-to/operate/recover-a-lost-installation/": [

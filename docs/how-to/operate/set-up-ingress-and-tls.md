@@ -22,7 +22,7 @@ It changes `host.env`, `.env` and `[site] hostname` together. If you edit them o
 
 - **At your own address** (`direct`). Point the DNS name at the machine and open ports 80 and 443. The machine gets a Let's Encrypt certificate and renews it. Until the first one arrives, port 443 does not answer.
 - **Behind a proxy** (`proxied`). Follow the next section.
-- **Only on this computer** (`local`). The web UI answers on the machine's loopback.
+- **Only on this computer** (`local`). The web UI answers on the machine's loopback. To reach it from outside all the same, [give it a public address](reach-a-local-install-from-outside.md).
 
 ## Behind a reverse proxy
 

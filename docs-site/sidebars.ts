@@ -104,6 +104,7 @@ const sidebars: SidebarsConfig = {
                 'how-to/operate/set-up-sign-in',
                 'how-to/operate/move-sign-in-to-email',
                 'how-to/operate/set-up-ingress-and-tls',
+                'how-to/operate/reach-a-local-install-from-outside',
               ],
             },
             {

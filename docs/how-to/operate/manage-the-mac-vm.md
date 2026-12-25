@@ -60,7 +60,11 @@ Only the port changes. Your other settings stay.
 
 A running VM is restarted. If a step fails, run the same command again. If it asks you to update first, the release in the VM is too old to move the port alone: [update Istota](update.md), then run it again.
 
-Then replace your bookmarks: links for the old port stop working, enrolment and setup links included. Passkeys keep working. If people sign in with Nextcloud, change the redirect address of the OAuth client in Nextcloud's admin settings too, since `set-port` cannot. The same goes for the redirect address of a Google client.
+Then replace your bookmarks: links for the old port stop working, enrolment and setup links included. Passkeys keep working. If people sign in with Nextcloud, change the redirect address of the OAuth client in Nextcloud's admin settings too, since `set-port` cannot. The same goes for the redirect address of a Google client. If a tunnel or proxy of your own serves [a public address](reach-a-local-install-from-outside.md), point it at the new port. The tunnel that Istota runs needs no change.
+
+## Reach it from a phone or another computer
+
+The web UI answers on this Mac only. To open it elsewhere, or to use the iPhone app, location from a phone or text messages, [give it a public address](reach-a-local-install-from-outside.md).
 
 ## Change the VM's size
 
@@ -134,7 +138,7 @@ To delete everything, use `istota-stack destroy --purge` in step 1. It deletes t
 
 With the app:
 
-1. In Settings, under Command-Line Tools, remove the tools if you installed them.
+1. In Settings, under CLI Tools, remove the tools if you installed them.
 2. In Settings, under Maintenance, choose Remove Istota…. The folder and the master key stay.
 3. Quit Istota and drag it to the Trash.
 4. Delete `~/Library/Application Support/Istota` and `~/Library/WebKit/org.istota.desktop`.

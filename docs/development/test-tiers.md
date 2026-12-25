@@ -117,7 +117,7 @@ This tier builds no Istota image and starts no stack. It runs a small mail serve
 
 ## `vm`
 
-`scripts/test-vm.sh` starts a Lima VM named `istota-vm-1`, lets `host/provision.sh` set it up, deploys a signed snapshot of the checkout with `istota-stack update`, and moves the stack through its ingress and storage modes. It keeps the VM between sessions. With no arguments it runs `tests/vm`; otherwise it passes them to pytest. `ISTOTA_VM_KEEP_RUNNING=1` leaves the VM running at the end.
+`scripts/test-vm.sh` starts a Lima VM named `istota-vm-1`, lets `host/provision.sh` set it up, deploys a signed snapshot of the checkout with `istota-stack update`, and moves the stack through its ingress and storage modes. `tests/vm/test_public_address.py` gives the local mode a public name, signs in at it through the loopback port as a proxy would, and probes what the tunnel's container can reach. It uses no Cloudflare account, so a request that comes through Cloudflare is not covered by any tier. It keeps the VM between sessions. With no arguments it runs `tests/vm`; otherwise it passes them to pytest. `ISTOTA_VM_KEEP_RUNNING=1` leaves the VM running at the end.
 
 ## `scripts/test-upgrade.sh`
 

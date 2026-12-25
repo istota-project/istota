@@ -3,7 +3,6 @@ from __future__ import annotations
 import base64
 import json
 import time
-from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import httpx
@@ -18,6 +17,7 @@ from twilio.request_validator import RequestValidator
 from istota import db
 from istota.config import (
     Config,
+    SiteConfig,
     SmsConfig,
     TelnyxSmsConfig,
     TwilioSmsConfig,
@@ -53,7 +53,7 @@ def _config(tmp_path, provider: str) -> Config:
     db.init_db(path)
     return Config(
         db_path=path,
-        site=SimpleNamespace(hostname="assistant.example.test"),
+        site=SiteConfig(hostname="assistant.example.test"),
         sms=SmsConfig(
             enabled=True,
             provider=provider,

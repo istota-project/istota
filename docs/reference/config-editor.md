@@ -63,6 +63,7 @@ A change, and a backup with credentials, need a code sent to the admin's sign-in
 | The paths that setup writes, such as `db_path` and `workspace_path` | Not changed on a running stack |
 | `workspace_mount_path` | `istota-stack setup --force`, or `istota-stack localize-workspace` to move to local disk |
 | `hostname` in `[site]`; `url`, `username`, `dav_prefix` and `app_password` in `[nextcloud]` | `istota-stack setup --force` |
+| `public_hostname` and `tunnel` in `[site]` | [`istota-stack public-address`](cli/istota-stack.md#the-public-address), or Public Address in the Mac app's Settings |
 | `enabled` and `port` in `[web]`; `network_subnet` in `[devbox]` | On the machine |
 | `enabled` and `api_url` in `[browser]`; `enabled` and `url` in `[talk.signaling]`; `enabled` and `provider` in `[whatsapp]` | On the machine, since they choose which containers run |
 | `skills_dir`; `gh_bin_path` and `glab_bin_path` in `[developer]`; `sidecar_command` in `[whatsapp.baileys]` | In `config.toml` on the machine, since the daemon runs what they name |

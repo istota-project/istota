@@ -6,7 +6,7 @@ sidebar_label: Connect the iPhone app
 
 This guide shows you how to sign in to the Istota app on an iPhone or iPad, by scanning a code or by typing the address of your install, and what to do when you lose the phone.
 
-You need iOS 15 or later, and an install that the phone reaches over HTTPS with a certificate it trusts. An install that opens only on your own computer, at `localhost`, cannot be used with the app. Nor can one behind a proxy that asks for a password, a client certificate or a login of its own first.
+You need iOS 15 or later, and an install that the phone reaches over HTTPS with a certificate it trusts. An install that opens only on your own computer, at `localhost`, has to be [given a public address](../operate/reach-a-local-install-from-outside.md) first. The app cannot be used with an install behind a proxy that asks for a password, a client certificate or a login of its own first.
 
 ## Sign in with a code
 
@@ -18,7 +18,7 @@ This is the quickest way if you are signed in on a computer.
 
 The code works once and for five minutes. Closing the window on the computer withdraws it. The window says "Your phone is signed in" at the end.
 
-If it says that this server isn't set up for the app, the install has no public HTTPS address. That is for [the operator](../operate/set-up-ingress-and-tls.md).
+If it says that this server isn't set up for the app, the install has no public HTTPS address. The operator can [give a local install one](../operate/reach-a-local-install-from-outside.md), or set up [a server's](../operate/set-up-ingress-and-tls.md).
 
 ## Sign in with the address
 

@@ -17,6 +17,8 @@ You need:
 - For your own web address with a certificate from Let's Encrypt: a DNS name that points at the machine, with ports 80 and 443 open to the internet.
 - Optional: an existing Nextcloud, with a user and an app password for the bot. Without one, files are kept on the machine and you chat in the web app.
 
+If the machine is at home, or cannot open these ports, answer "Only on this computer" in setup and [give it a public address through a tunnel](../operate/reach-a-local-install-from-outside.md) afterwards.
+
 [Setup questions](../../reference/setup-questions.md) lists everything setup asks, so you can collect the answers first.
 
 **Close all other ports.** If your provider has a firewall outside the machine, let in only TCP 22 for SSH, 80 for the certificate check and 443 for setup and the web app. [Behind a proxy of your own](../operate/set-up-ingress-and-tls.md#behind-a-reverse-proxy), the web app is on the port that you give setup instead, and only the proxy has to reach it. `ufw` on the machine cannot do this for Istota, since [Docker's published ports go past it](https://docs.docker.com/engine/network/packet-filtering-firewalls/#docker-and-ufw).

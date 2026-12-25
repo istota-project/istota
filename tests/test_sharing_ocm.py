@@ -1125,7 +1125,7 @@ def test_nginx_proxies_the_four_ocm_locations_to_the_web_app():
     for name in ("= /.well-known/ocm", "= /ocm-provider", "^~ /ocm-provider/", "^~ /ocm/"):
         assert name in locations, name
         assert "proxy_pass http://$upstream_web;" in locations[name], name
-        assert "proxy_set_header Host $http_host;" in locations[name], name
+        assert "proxy_set_header Host $forwarded_host;" in locations[name], name
 
 
 # ------------------------------------------------- accepting and declining

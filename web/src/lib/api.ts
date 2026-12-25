@@ -1372,6 +1372,8 @@ export interface DoctorCheck {
   remedy: string;
   /** `image` = answerable from the built artifact; `deployment` = needs this install. */
   scope: 'image' | 'deployment';
+  /** Which finding of the check this is, for the few that tell theirs apart. */
+  code?: string;
 }
 
 export interface DoctorReport {
@@ -1526,7 +1528,8 @@ export interface AdminGoogleWorkspaceConnection {
   enabled: boolean;
   client_id: string;
   client_secret_set: boolean;
-  redirect_uri: string | null;
+  /** Every address to register with Google: the public name's first, when there are two. */
+  redirect_uris: string[];
   services: GoogleOfferedService[];
   additional_scopes: string[];
   /** Users whose grant holds scopes the ceiling no longer covers; their tasks
@@ -1616,13 +1619,32 @@ export interface AdminVpnConnection {
   check: AdminNextcloudCheck | null;
 }
 
-/** Deployment connections in order: Nextcloud, WhatsApp, Google Workspace, Servarr, VPN. */
+/** The public name of an install that answers at `localhost`; no other install
+ *  sends one. Whether the name leads here is `check`. */
+export interface AdminPublicAddressConnection {
+  id: 'public_address';
+  label: string;
+  status: 'off' | 'configured';
+  /** With its scheme; empty while off. */
+  address: string;
+  local_address: string;
+  /** `cloudflare` for the tunnel the stack runs, empty for a front of the person's own. */
+  tunnel: string;
+  /** Where the tunnel or the front must send requests. */
+  service_url: string;
+  /** The daemon's last `web.public_address` row; null until it has run. */
+  check: AdminNextcloudCheck | null;
+}
+
+/** Deployment connections in order: Nextcloud, WhatsApp, Google Workspace, Servarr, VPN,
+ *  the public address. */
 export type AdminConnection =
   | AdminNextcloudConnection
   | AdminWhatsAppConnection
   | AdminGoogleWorkspaceConnection
   | AdminServarrConnection
-  | AdminVpnConnection;
+  | AdminVpnConnection
+  | AdminPublicAddressConnection;
 
 export interface AdminBrowsers {
   status: 'ok' | 'disabled' | 'unavailable';
@@ -7907,12 +7929,16 @@ export interface SetupState {
   user_id?: string;
   /** A re-run's rule for mail from the user's own address, when email was on. */
   sender_check?: SetupSenderCheck;
+  /** A re-run's public name (`istota-stack public-address`), sent only to the open session. */
+  public_address?: string;
   /** Plain HTTP on this machine (`--local`) rather than the TLS setup port. */
   local?: boolean;
   /** The `Host` the browser used, for the web address screen. */
   host?: string;
   /** Where "Only on this computer" answers: `localhost:<the port the VM forwards>`. */
   local_address?: string;
+  /** Set on a Mac's VM, by what set it up. Only `local_address` reaches one. */
+  mac?: '' | 'app' | 'cli';
   /** The module toggles this image can offer; `field` is the answer's name. */
   modules_available?: { field: string; module: string }[];
   memory_total_mib?: number;

@@ -34,11 +34,18 @@ DB_WRITE = (
 
 
 class WebSession:
-    """An httpx client that carries `istota_session` itself, over plain http."""
+    """An httpx client that carries `istota_session` itself, over plain http.
 
-    def __init__(self) -> None:
-        self.client = httpx.Client(base_url=BASE_URL, timeout=60, trust_env=False)
+    `public_name` asks for that name at the same port, as a front does that ends
+    TLS and passes the Host on; its pages' origin is then https.
+    """
+
+    def __init__(self, public_name: str = "") -> None:
+        self.client = httpx.Client(base_url=BASE_URL, timeout=60, trust_env=False,
+                                   headers={"Host": public_name} if public_name else None)
+        self.origin = f"https://{public_name}" if public_name else ORIGIN
         self.cookie = ""
+        self.set_cookie = ""  # the last session cookie as it was sent
         self.password = ""
 
     def request(self, method: str, path: str, **kwargs) -> httpx.Response:
@@ -46,12 +53,13 @@ class WebSession:
         if self.cookie:
             headers["Cookie"] = f"istota_session={self.cookie}"
         if method != "GET":
-            headers.setdefault("Origin", ORIGIN)
+            headers.setdefault("Origin", self.origin)
         response = self.client.request(method, path, headers=headers, **kwargs)
         self.client.cookies.clear()
         for header in response.headers.get_list("set-cookie"):
             name, _, rest = header.partition("=")
             if name.strip() == "istota_session":
+                self.set_cookie = header
                 value = rest.split(";", 1)[0].strip()
                 self.cookie = "" if value in ("", "null") else value
         return response
@@ -105,7 +113,12 @@ def sign_in(vm: lima.Vm, web: WebSession) -> None:
         lima.stack_exec(vm, f"istota auth set-password {lima.USER} --password-stdin", stdin_file=path)
     finally:
         vm.run(f"rm -f {path}")
-    signed_in = web_sign_in.sign_in_sync(web, EMAIL, password, ORIGIN)
+    sign_in_with(web, password)
+
+
+def sign_in_with(web: WebSession, password: str) -> None:
+    """Sign in at `web`'s name with the password `sign_in` made."""
+    signed_in = web_sign_in.sign_in_sync(web, EMAIL, password, web.origin)
     assert web_sign_in.redirected(signed_in), signed_in.text[:2000]
     me = web.get(f"{API}/me")
     assert me.status_code == 200 and me.json()["username"] == lima.USER, me.text[:2000]

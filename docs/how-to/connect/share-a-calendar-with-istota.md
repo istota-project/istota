@@ -55,7 +55,7 @@ In a room with other people the bot can look in your calendar when you ask, and 
 The bot has a calendar of its own, for events that it makes for you. On the card "Shared with Istota", under "Istota's calendar", choose how they reach you:
 
 - **Invitation by email** (at first). Each new event comes as an invitation to the first address in your profile, and nobody else. A move or a cancellation comes as an update. This sends mail, to you only. It needs an address in your profile, and an install that can send mail. Otherwise use the feed.
-- **The calendar feed only.** Choose Get feed address, copy it, and subscribe to it in your calendar app. **The address is shown once, and anyone who has it can read all of these events.** On an install that runs on your own computer, only apps on that computer can read it.
+- **The calendar feed only.** Choose Get feed address, copy it, and subscribe to it in your calendar app. **The address is shown once, and anyone who has it can read all of these events.** On an install that answers only at `localhost`, only apps on that computer can read it, until it is [given a public address](../operate/reach-a-local-install-from-outside.md). Then choose Reset address for a feed that calendar apps elsewhere can read.
 
 Choose one. If you accept the invitations and also subscribe, most apps show each event twice.
 

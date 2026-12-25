@@ -14,6 +14,7 @@ from istota import db, doctor, user_profiles
 from istota.webui import admin_config_view
 from istota.config import (
     Config,
+    SiteConfig,
     SmsConfig,
     TelnyxSmsConfig,
     TwilioSmsConfig,
@@ -536,7 +537,7 @@ def test_every_sms_provider_secret_is_redacted_and_no_number_is_rendered():
     Phone values are operational data and must not appear in operator output.
     """
     config = Config(
-        site=SimpleNamespace(hostname="assistant.example.test"),
+        site=SiteConfig(hostname="assistant.example.test"),
         sms=SmsConfig(
             enabled=True,
             provider="twilio",

@@ -358,10 +358,10 @@ class OpenAICompatibleProvider:
         max_completion_tokens_models: tuple[str, ...] = (),
         reasoning_effort: bool = True,
     ):
-        headers = {
-            "authorization": f"Bearer {api_key}",
-            "content-type": "application/json",
-        }
+        headers = {"content-type": "application/json"}
+        if api_key:
+            # httpx refuses to send `Bearer ` with nothing after it.
+            headers["authorization"] = f"Bearer {api_key}"
         if extra_headers:
             headers.update(extra_headers)
         self._api_key = api_key or ""

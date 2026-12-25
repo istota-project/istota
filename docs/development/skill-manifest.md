@@ -41,7 +41,7 @@ The body of `skill.md` can use these. They are filled in when the skill is loade
 | `{user_id}` | The user's id |
 | `{workspace}` | The path of the user's directory, `Users/<id>` in the workspace |
 | `{storage}` | The name of the storage, so that the text need not say "Nextcloud" |
-| `{web_url}` | The public address of the web app, `https://<site hostname>/istota`. Where there is none, `/istota` |
+| `{web_url}` | The public address of the web app, `https://<site hostname>/istota`, or the `public_hostname` of a local install that has one. Where there is none, `/istota` |
 | `{web_module_pages}` | One line of links for each module that the user has on |
 | `{scripts_dir}` | The user's scripts directory |
 

@@ -332,6 +332,8 @@ A restored bot polls mail, runs jobs and sends messages as soon as it can reach 
 
    No backup holds `/srv/app/istota/certs/`, so a certificate from outside goes back by hand. If you use one of your own, put `fullchain.pem` and `privkey.pem` there again.
 
+   A local install that had a [public address](reach-a-local-install-from-outside.md) through Cloudflare needs the tunnel's token again: run `istota-stack public-address set <name> --tunnel` once the stack is up.
+
    Behind a reverse proxy, the settings need this machine's private address. If `sudo istota-stack host-env LISTEN_ADDR` prints another one, set it with `sudo istota-stack host-env LISTEN_ADDR=10.0.0.5`, and change the same address in the `NGINX_PUBLISH` or `NGINX_PUBLISH_TLS` line of `/srv/app/istota/.env`. Then run `sudo /srv/app/istota/src/host/provision.sh`, forward the proxy to the new address, and copy the new `certs/fullchain.pem` to it if it checks a self-signed certificate ([Behind a reverse proxy](set-up-ingress-and-tls.md#behind-a-reverse-proxy)).
 
 2. Start the stack. It is still held:

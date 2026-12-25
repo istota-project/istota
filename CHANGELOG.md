@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **An install on your own computer can have a public address.** Such an install answered at `localhost` only, so the iPhone app, a location tracker, text messages and WhatsApp through Meta could not reach it. The Mac app's settings and `istota-stack public-address` now give it a name such as `istota.example.com`, through a Cloudflare tunnel that Istota runs or a tunnel or proxy of your own, and say what is wrong when the name does not lead there. The guide "How to reach a local install from outside" has the steps.
+
 - **A code after the password, in a new browser.** `[web] auth_new_browser_code` is off by default.
 
 - **The containers can be kept off the server's local network.** `HOST_PRIVATE_BLOCK=1` in `host.env` drops what they open to private addresses, except DNS and the addresses you list in `HOST_PRIVATE_ALLOW`. It is off by default: before you turn it on, list your Nextcloud, mail server or model server if it is on the local network ([how to](docs/how-to/operate/manage-the-stack.md#close-the-local-network-to-the-containers)).
@@ -103,6 +105,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The docs say why Istota takes no pull requests.** A new page, About contributions, gives the reasons and what you can do instead: fork it, publish a plugin, or report a security hole or a bug by mail. The "Edit this page" link is gone from the docs site, since it led to a pull request.
 
 ### Fixed
+
+- **A model on your own machine that needs no key works without one.** `doctor` called a local model with no API key fine, but each message to it failed after about half a minute of retries. Any text as the key was the way round that, and it can stay.
 
 - **A restore on a busy or slow machine says so.** An encrypted backup that takes too much work to open right now is tried again a few times, and the message then names the machine and not the master key.
 

@@ -52,7 +52,7 @@ Settings > Connections > Google Workspace:
 | This instance no longer allows some of the access you granted | The operator lowered the limit. Tasks work with the rest |
 | Also granted, not recognised as a service | A scope outside the table |
 
-Admin > Connections shows Disabled, Setup incomplete or Configured, the client ID, whether the secret is set, the callback URL, the limit for each service, and users who gave more than the limit allows. It never asks Google.
+Admin > Connections shows Disabled, Setup incomplete or Configured, the client ID, whether the secret is set, the callback URL (two on a local install with a public address), the limit for each service, and users who gave more than the limit allows. It never asks Google.
 
 ## What waits for approval
 

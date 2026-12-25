@@ -10,7 +10,7 @@ This guide shows you how to let your users share folders from their own Nextclou
 
 ## Before you start
 
-- Istota needs a public hostname with HTTPS. An install that answers only at `localhost` cannot do this.
+- Istota needs a public hostname with HTTPS. An install that answers only at `localhost` has to be [given one](reach-a-local-install-from-outside.md) first.
 - The hostname must be another one than your Nextcloud's. Istota does not start when they are the same.
 - The other server has to reach Istota, and Istota the other server.
 - If a proxy of yours is in front of Istota, let it pass `/ocm-provider/`, `/.well-known/ocm` and `/ocm/` on to Istota.

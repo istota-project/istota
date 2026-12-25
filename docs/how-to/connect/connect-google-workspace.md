@@ -29,7 +29,7 @@ You decide the most that anyone may give the bot, for each service: nothing, rea
    https://istota.example.com/istota/google/callback
    ```
 
-   In Istota, Admin > Connections shows it as "Callback URL" on the Google Workspace card.
+   In Istota, Admin > Connections shows it as "Callback URL" on the Google Workspace card. An install with a [public address](../operate/reach-a-local-install-from-outside.md) beside `localhost` shows a "Public callback URL" and a "Local callback URL". Add both.
 7. Copy the client ID and the client secret. Keep the secret private. Anyone who has both can present themselves as your app.
 
 **An External app in Testing loses each connection after seven days**, and everybody has to connect again. For lasting use, publish the app. Google may then [ask for verification](https://developers.google.com/identity/protocols/oauth2/production-readiness/sensitive-scope-verification), depending on the scopes and the audience.
@@ -60,7 +60,7 @@ The card in Admin > Connections says Configured. That means only that the settin
 | What happens | What to do |
 |---|---|
 | The card says Setup incomplete | It names what is missing. The hostname is set as `[site] hostname` in `config.toml` |
-| Google says `redirect_uri_mismatch` | The redirect URI at Google differs from the Callback URL on the card. Compare them letter by letter |
+| Google says `redirect_uri_mismatch` | The redirect URI at Google differs from the Callback URL on the card, or only one of the two is there. Compare them letter by letter |
 | Google says that the app is blocked, or the user has no access | Add the person under Test users, check the audience, or ask the Workspace's administrator to allow the app |
 | Google sends the user back, and Istota shows an error, or Google says `invalid_client` | The client ID and the secret are of different clients, or the secret is old |
 | The connection works, but one service does not | Enable that service's API in the project |

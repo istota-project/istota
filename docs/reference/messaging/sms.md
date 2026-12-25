@@ -115,7 +115,7 @@ A text that was not delivered raises an alert on another channel. The answer is 
 | Delivery reports | To the same address. Istota names it with each text it sends | The same |
 | Largest request | 64 KiB and 100 form fields | 64 KiB |
 
-`<hostname>` is `[site] hostname`. A wrong signature or id gets 403.
+`<hostname>` is `[site] hostname`, or `public_hostname` where that is set. A wrong signature or id gets 403.
 
 ## Changing the provider
 

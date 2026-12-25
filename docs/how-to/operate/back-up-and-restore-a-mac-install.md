@@ -57,7 +57,13 @@ Read its last line, which looks like `done: 9 snapshotted, 0 suspect, 0 error, 0
 
    In the app, enter them in the web UI's settings. Credentials that you stored through the web UI or `istota secret` came back with the database.
 
-3. Read the lines under `not restored` in the output. They are settings of the old VM that a restore does not take from a backup. The usual one is `HOST_LOOPBACK_ALLOW`, the ports of this Mac that the containers could reach. For each port that you still want open:
+3. If the install had a [public address](reach-a-local-install-from-outside.md) through Cloudflare, give it the tunnel's token again. The address itself came back.
+
+   ```bash
+   istota-stack public-address set istota.example.com --tunnel
+   ```
+
+4. Read the lines under `not restored` in the output. They are settings of the old VM that a restore does not take from a backup. The usual one is `HOST_LOOPBACK_ALLOW`, the ports of this Mac that the containers could reach. For each port that you still want open:
 
    ```bash
    istota-stack allow-host-port 11434
@@ -65,7 +71,7 @@ Read its last line, which looks like `done: 9 snapshotted, 0 suspect, 0 error, 0
 
    [The settings a restore takes](../../reference/backups.md#the-settings-a-restore-takes) says how to set the others.
 
-4. If you want another port, change it now with `istota-stack set-port`. `restore` itself keeps the port of the backed-up install and refuses another.
+5. If you want another port, change it now with `istota-stack set-port`. `restore` itself keeps the port of the backed-up install and refuses another.
 
 ## Look at a restored install before it runs
 

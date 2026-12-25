@@ -10,7 +10,7 @@ A record of where you were says more about you than most things. Read [who can s
 
 ## Before you start
 
-The operator turns tracking on for the install, with "GPS location tracking" in `istota setup` or `enabled = true` under [`[location]`](../../reference/configuration/modules-and-users.md#location). Your phone has to reach the server over HTTPS. If Istota has no Location page, or its settings say "Location module is disabled", turn Location on in Settings > Preferences.
+The operator turns tracking on for the install, with "GPS location tracking" in `istota setup` or `enabled = true` under [`[location]`](../../reference/configuration/modules-and-users.md#location). Your phone has to reach the server over HTTPS. An install on your own computer needs [a public address](../operate/reach-a-local-install-from-outside.md) for that. If Istota has no Location page, or its settings say "Location module is disabled", turn Location on in Settings > Preferences.
 
 ## Track with the iPhone app
 
@@ -18,6 +18,8 @@ The operator turns tracking on for the install, with "GPS location tracking" in 
 2. On the card "This device", tap "Turn on location tracking".
 3. Allow the location when iOS asks. Choose "Always" when it offers that. If you allow it only while you use the app, nothing is recorded in the background. The card then shows "Allow always".
 4. Choose a profile. Detailed draws a continuous line, sends every minute and uses more battery. Places records only arrivals and departures and sends every five minutes.
+
+If the app says that the code is for a different server or address, it was connected before the operator turned tracking on. Open App settings in the app, choose Disconnect, and [sign in with a new code](../connect/connect-the-iphone-app.md#sign-in-with-a-code). Signing out is not enough. Disconnecting deletes what the phone has not sent yet.
 
 If you refused the location before, iOS does not ask again. Tap "Open iOS Settings" and allow it there. If the button is missing, the app is too old for this. Update it.
 
