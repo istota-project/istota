@@ -166,7 +166,7 @@ With `[site] tunnel = "cloudflare"`, `istota-stack up` adds the container `cloud
 | Gets | The token, and no other credential, volume or setting of the stack |
 | Network | One of its own, with nginx and nothing else on it |
 | The machine's firewall | It reaches nginx, name lookups and the internet. Private addresses and every service on the machine are dropped. IPv4 only, as Docker's networks have no IPv6 by default |
-| A refused token | The program ends, and Docker starts it again about once a minute |
+| A token that Cloudflare refuses | The container stays up and tries again, with waits of up to about half a minute. `istota-stack public-address` shows the reason, such as `Invalid tunnel secret` |
 
 A machine can run the tunnel of one stack only, since the network's name is fixed for the firewall. On a kernel that does not pass bridged traffic to the firewall, the container also reaches nginx's port 80, which serves the same pages.
 
