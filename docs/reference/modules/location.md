@@ -70,6 +70,8 @@ Turning tracking on again on the same phone replaces its token. "Create code" al
 istota secret ensure --user alice --service overland --key ingest_token --value …
 ```
 
+It has to have at least 32 characters, which `openssl rand -hex 32` gives. A shorter one that is already stored works until it is removed, but somebody could guess it, and the log names its user each time the receiver loads. Set up those devices again.
+
 | Message when you add a device | Reason |
 |---|---|
 | "This account already has 20 devices. Remove one first." | Remove one that you no longer use |
@@ -101,11 +103,13 @@ Each profile asks for a precision of 100 metres. A phone also sends its battery 
 | | |
 |---|---|
 | Token | `?token=…` in the address, as Overland sends it, or `Authorization: Bearer …`, as the iPhone app does |
-| Answers | 401 without a token, 403 for an unknown one, 400 for a body that is not Overland's format |
+| Answers | 401 without a token, 403 for an unknown one, 400 for a body that is not Overland's format, 413 for a batch over a limit, 429 after too many wrong short tokens |
+| One batch | Up to 5,000 points and 2 MB. A batch over a limit is not stored, and a client that keeps it sends it again unchanged, so set a smaller batch size there. Overland's largest, 1,000 points, fits |
+| Wrong tokens | After 20 different wrong tokens under 32 characters from one network in 15 minutes, further short ones from there get a 429 with `Retry-After`. The right one does too, if it is short. A token of 32 characters or more is never held up. There is no such limit while [`trusted_proxy_hops`](../configuration/core.md#web) is 0, since the server then does not know who is calling |
 | Reachable from outside | It has to be, for the phone. [A public hostname](../../how-to/operate/set-up-ingress-and-tls.md) with TLS is the simplest. A hostname in a VPN works too while the phone is connected to it. A code needs `https` |
 | Access log | The stack's own nginx does not log this path. **A proxy in front of the stack writes the token into its log**, so turn its access log off for `/webhooks/location` |
 
-One bad point in a batch is left out and logged without its values. The others are stored. A batch that a client sends twice is stored once, if its points have a `client_id`.
+One bad point in a batch is left out and logged without its values. The others are stored. The name of a wifi or of a kind of movement is kept up to 64 characters. A batch that a client sends twice is stored once, if its points have a `client_id`.
 
 ## Places and visits
 

@@ -1,8 +1,8 @@
 """Short-lived browser approvals, independent of HTTP and session construction.
 
 Approval callers must supply a live browser identity after CSRF verification.
-Redemption returns only that validated authority; it never copies browser session
-fields. The consumer creates a fresh session and a request-specific receipt.
+Redemption returns only that validated authority and when the browser's sign-in
+began, which is when the new session's maximum age counts from. The consumer creates a fresh session and a request-specific receipt.
 """
 
 from __future__ import annotations
@@ -59,6 +59,7 @@ class Credential:
     user_id: str
     method: str
     epoch: int
+    started_at: int | None = None
 
 
 @dataclass(frozen=True)
@@ -201,7 +202,8 @@ def _validate_credential(conn: sqlite3.Connection, config, user_id: str, method:
         raise HandoffError("invalid") from None
 
 
-def approve_request(config, request_id: str, *, user_id: str, method: str, epoch: int) -> Approval:
+def approve_request(config, request_id: str, *, user_id: str, method: str, epoch: int,
+                    started_at: int | None = None) -> Approval:
     code = secrets.token_urlsafe(32)
     with get_db(config.db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -210,9 +212,10 @@ def approve_request(config, request_id: str, *, user_id: str, method: str, epoch
             raise HandoffError("replay")
         _validate_credential(conn, config, user_id, method, epoch)
         conn.execute(
-            "UPDATE web_mobile_auth_requests SET user_id=?,auth_method=?,auth_epoch=?,code_digest=?,code_expires_at=? "
-            "WHERE request_id=?", (user_id, method, epoch, _digest(code),
-                                  min(row["expires_at"], auth._timestamp(CODE_TTL_SECONDS)), request_id),
+            "UPDATE web_mobile_auth_requests SET user_id=?,auth_method=?,auth_epoch=?,session_started_at=?,"
+            "code_digest=?,code_expires_at=? WHERE request_id=?",
+            (user_id, method, epoch, started_at, _digest(code),
+             min(row["expires_at"], auth._timestamp(CODE_TTL_SECONDS)), request_id),
         )
         return Approval(request_id, code, row["state"])
 
@@ -234,7 +237,7 @@ def redeem_request(config, request_id: str, *, code: str, verifier: str) -> Cred
             raise HandoffError("expired")
         _validate_credential(conn, config, row["user_id"], row["auth_method"], row["auth_epoch"])
         conn.execute("UPDATE web_mobile_auth_requests SET consumed_at=? WHERE request_id=?", (now, request_id))
-        return Credential(row["user_id"], row["auth_method"], row["auth_epoch"])
+        return Credential(row["user_id"], row["auth_method"], row["auth_epoch"], row["session_started_at"])
 
 
 def pairing_server(config) -> str:
@@ -279,7 +282,7 @@ def pairing_payload(server: str, code: str) -> str:
     return json.dumps({"istota": "pair", "v": 1, "server": server, "code": code}, separators=(",", ":"))
 
 
-def create_pairing(config, *, user_id: str, method: str, epoch: int) -> Pairing:
+def create_pairing(config, *, user_id: str, method: str, epoch: int, started_at: int | None = None) -> Pairing:
     """Mint a code for a live session's credential; the raw code leaves only here."""
     code = secrets.token_urlsafe(32)
     now, expires = auth._timestamp(), auth._timestamp(PAIRING_TTL_SECONDS)
@@ -295,8 +298,9 @@ def create_pairing(config, *, user_id: str, method: str, epoch: int) -> Pairing:
         admitted = live < MAX_LIVE_PAIRINGS
         if admitted:
             pairing_id = conn.execute(
-                "INSERT INTO web_mobile_pairings(code_digest,user_id,auth_method,auth_epoch,created_at,expires_at) "
-                "VALUES(?,?,?,?,?,?)", (_digest(code), user_id, method, epoch, now, expires),
+                "INSERT INTO web_mobile_pairings(code_digest,user_id,auth_method,auth_epoch,created_at,expires_at,"
+                "session_started_at) VALUES(?,?,?,?,?,?,?)",
+                (_digest(code), user_id, method, epoch, now, expires, started_at),
             ).lastrowid
     # Commit bounded maintenance even when the cap refused the code.
     if not admitted:
@@ -395,10 +399,11 @@ def _redeem_pairing(config, pairing: str, challenge: str, state: str, source: st
         if refusal is None:
             conn.execute(
                 "INSERT INTO web_mobile_auth_requests(request_id,challenge,state,source,created_at,expires_at,"
-                "user_id,auth_method,auth_epoch,code_digest,code_expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                "user_id,auth_method,auth_epoch,code_digest,code_expires_at,session_started_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 (request_id, challenge, state, source_digest, now, auth._timestamp(REQUEST_TTL_SECONDS),
                  row["user_id"], row["auth_method"], row["auth_epoch"], _digest(code),
-                 auth._timestamp(CODE_TTL_SECONDS)),
+                 auth._timestamp(CODE_TTL_SECONDS), row["session_started_at"]),
             )
             conn.execute("UPDATE web_mobile_pairings SET redeemed_at=?, request_id=? WHERE id=?",
                          (now, request_id, row["id"]))

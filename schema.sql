@@ -2639,6 +2639,14 @@ CREATE TABLE IF NOT EXISTS web_auth_retired_epochs (
     credential_epoch INTEGER NOT NULL
 );
 
+-- Web sessions that signed out. The cookie itself is signed and kept nowhere,
+-- so this is what ends every copy of it. Pruned by age.
+CREATE TABLE IF NOT EXISTS web_auth_ended_sessions (
+    session_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    ended_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- Only digests of random, single-use credentials are stored.
 CREATE TABLE IF NOT EXISTS web_auth_tokens (
     id INTEGER PRIMARY KEY,
@@ -3173,7 +3181,8 @@ CREATE TABLE IF NOT EXISTS web_mobile_auth_requests (
     auth_epoch INTEGER,
     code_digest TEXT,
     code_expires_at TEXT,
-    consumed_at TEXT
+    consumed_at TEXT,
+    session_started_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_web_mobile_auth_expiry ON web_mobile_auth_requests(expires_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_web_mobile_auth_code ON web_mobile_auth_requests(code_digest);
@@ -3191,7 +3200,8 @@ CREATE TABLE IF NOT EXISTS web_mobile_pairings (
     expires_at TEXT NOT NULL,
     redeemed_at TEXT,
     cancelled_at TEXT,
-    request_id TEXT
+    request_id TEXT,
+    session_started_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_web_mobile_pairings_user ON web_mobile_pairings(user_id, expires_at);
 CREATE INDEX IF NOT EXISTS idx_web_mobile_pairings_expiry ON web_mobile_pairings(expires_at);

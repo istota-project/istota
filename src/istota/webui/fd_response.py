@@ -11,6 +11,12 @@ A route that passes the request's headers also gets one byte range, which a
 native media player needs to seek (`/chat/files`, ISSUE-776). Only a single
 range is served: a malformed or multi-range request gets the whole file,
 which RFC 9110 permits, and one starting past the end is a 416.
+
+An attachment also carries `SANDBOX_CSP` and `nosniff`, whatever the route
+passes: a client may show it as a page all the same, which a web view does,
+and then on the app's own origin. The policy leaves such a page no scripts
+and no origin. It binds a document only, so a page of the app that fetches
+the file, or plays it in `<audio>` or `<video>`, is not affected.
 """
 
 from __future__ import annotations
@@ -27,6 +33,8 @@ from starlette.responses import Response, StreamingResponse
 _CHUNK = 64 * 1024
 
 UNSATISFIABLE = "unsatisfiable"
+
+SANDBOX_CSP = "default-src 'none'; sandbox"
 
 _MAX_OFFSET_DIGITS = 20
 
@@ -115,6 +123,9 @@ def fd_file_response(
         **stat_headers(info),
         "content-disposition": content_disposition(disposition_type, filename),
     }
+    if disposition_type == "attachment":
+        response_headers["content-security-policy"] = SANDBOX_CSP
+        response_headers["x-content-type-options"] = "nosniff"
     status_code = 200
     first, last = 0, size - 1
     if request_headers is not None:
@@ -137,7 +148,7 @@ def fd_file_response(
             status_code = 206
             response_headers["content-range"] = f"bytes {first}-{last}/{size}"
             response_headers["content-length"] = str(last - first + 1)
-    response_headers.update(headers or {})
+    response_headers.update({name.lower(): value for name, value in (headers or {}).items()})
 
     def body() -> Iterator[bytes]:
         with file:

@@ -1855,6 +1855,8 @@ class WebConfig:
     auth_reset_ttl_hours: int = 1
     auth_sign_in_code_ttl_minutes: int = 10
     auth_step_up_ttl_minutes: int = 10
+    # Days from sign-in to the next one, however often the session is used.
+    auth_session_max_days: int = 30
     auth_min_password_length: int = 12
     auth_throttle_window_seconds: int = 900
     auth_throttle_max_email: int = 10
@@ -6439,6 +6441,7 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "web.auth_mail_link_max_email": _positive_int,
     "web.auth_sign_in_code_ttl_minutes": _positive_int,
     "web.auth_step_up_ttl_minutes": _positive_int,
+    "web.auth_session_max_days": _positive_int,
     "web.auth_enrol_ttl_hours": _positive_int,
     "web.auth_reset_ttl_hours": _positive_int,
     # Same reason as the review budgets: a zero cap writes an empty tree for a reviewer with tools.

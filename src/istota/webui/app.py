@@ -12,7 +12,6 @@ import base64
 import binascii
 import hashlib
 import hmac
-import ipaddress
 import secrets
 from collections import OrderedDict, deque
 import contextlib
@@ -80,7 +79,8 @@ from istota.build_info import RUNNING_VERSION, build_description
 from istota.lib.filenames import filename_parts
 from istota.brain import make_brain
 from .chat_files import ChatFileError, open_chat_file
-from .fd_response import fd_file_response
+from .fd_response import SANDBOX_CSP, fd_file_response
+from .request_guards import client_network, forwarded_address, network_key
 from istota.config import (
     Config, load_config, local_login_hosts, no_auth_hosts, no_auth_origins, refresh_user_profiles_if_changed,
 )
@@ -126,9 +126,8 @@ _UNSET = object()
 # module's own call sites and its tests use them. The bundle's cache policy and
 # mount are there too, shared with the first-run setup server.
 from .request_guards import (
-    BodyError, cross_site_refusal, host_refusal, origin_authority_refusal, origin_refusal, published_authority,
-    read_bounded_body,
-    read_bounded_upload,
+    BodyError, RenewSession, cross_site_refusal, host_refusal, origin_authority_refusal, origin_refusal,
+    published_authority, read_bounded_body, read_bounded_upload,
 )
 from .static_dir import (  # noqa: F401 - re-export, see above
     cache_header_statics,
@@ -369,6 +368,51 @@ async def _body_request_authorized(request: Request) -> bool:
     return await _stream_authorized(request)
 
 
+def _session_too_old(session) -> bool:
+    """Whether a sign-in is past `[web] auth_session_max_days`; one with no start is."""
+    started = session.get("started_at")
+    return (_config is None or not isinstance(started, int)
+            or time.time() - started >= _config.web.auth_session_max_days * 86400)
+
+
+class _SessionAge:
+    """Take the sign-in out of a session past its maximum age.
+
+    Runs just inside `SessionMiddleware` and before `RenewSession`, which has the
+    cookie signed again on any answer, a public page's too, so an old sign-in is
+    renewed by none of them.
+    `_session_auth` asks the same question again for a stream still open.
+    """
+
+    def __init__(self, inner) -> None:
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send) -> None:
+        session = scope.get("session")
+        if session and session.get("user") and _config is not None:
+            _complete_older_session(session)
+            if _session_too_old(session):
+                for key in ("user", "auth", "session_id", "started_at"):
+                    session.pop(key, None)
+        await self.inner(scope, receive, send)
+
+
+def _complete_older_session(session) -> None:
+    """Give a session from an older release what a sign-in now stores.
+
+    Its age counts from here. The oldest have no id either: those of one user
+    share one, which every copy of such a cookie arrives at, so signing out of
+    one ends them all.
+    """
+    if not isinstance(session.get("started_at"), int):
+        session["started_at"] = int(time.time())
+    if not isinstance(session.get("session_id"), str) or not session["session_id"]:
+        user, auth = session["user"], session.get("auth")
+        name = user.get("username") if isinstance(user, dict) else ""
+        epoch = auth.get("epoch", 0) if isinstance(auth, dict) else 0
+        session["session_id"] = hashlib.sha256(f"no-session-id:{epoch}:{name}".encode()).hexdigest()[:32]
+
+
 class _ApiBodyAuthGuard:
     """Refuse an API body that has no live session, or is over `API_BODY_LIMIT`.
 
@@ -414,15 +458,20 @@ class _ApiBodyAuthGuard:
         await self.inner(scope, receive, send)
 
 
+_SESSION_COOKIE = "istota_session"
+
 app = FastAPI(title="Istota Web", lifespan=lifespan)
 app.add_middleware(_ApiBodyAuthGuard)
+app.add_middleware(RenewSession, secret_key=_session_secret, session_cookie=_SESSION_COOKIE)
+# Outside RenewSession, so a sign-in past its age is gone before a cookie is renewed.
+app.add_middleware(_SessionAge)
 app.add_middleware(
     SessionMiddleware,
     secret_key=_session_secret,
     same_site="lax",
     https_only=_https_only,
-    max_age=7 * 24 * 60 * 60,  # 7 days
-    session_cookie="istota_session",
+    max_age=web_auth.SESSION_IDLE_SECONDS,
+    session_cookie=_SESSION_COOKIE,
     path="/istota/",
 )
 
@@ -604,9 +653,12 @@ def _session_auth(request: Request) -> dict:
     method = auth.get("method") or "nextcloud"
     # A generationless cookie is the original Nextcloud epoch, never today's.
     epoch = auth.get("epoch") if auth.get("method") else 0
+    session_id = request.session.get("session_id")
+    if not isinstance(session_id, str) or not session_id or _session_too_old(request.session):
+        raise _UnauthorizedException()
     try:
         identity = web_auth.validate_session_credential(
-            _config.db_path, user["username"], method, epoch, _config.web,
+            _config.db_path, user["username"], method, epoch, _config.web, session_id=session_id,
         )
     except ValueError:
         raise _UnauthorizedException() from None
@@ -916,19 +968,8 @@ def _check_csrf(request: Request, purpose: str, submitted: object) -> bool:
 
 
 def _client_ip(request: Request) -> str | None:
-    """The client as every per-address limit counts it, the calendar feed's and OCM's included (`_network_key`)."""
-    address = _client_address(request)
-    return None if address is None else _network_key(address)
-
-
-def _network_key(address: str) -> str:
-    """An IPv4 address as it is, an IPv6 one as its /64: the least a network hands out."""
-    ip = ipaddress.ip_address(address)
-    if ip.version == 4:
-        return str(ip)
-    if ip.ipv4_mapped is not None:
-        return str(ip.ipv4_mapped)
-    return str(ipaddress.ip_network((ip.packed[:8] + bytes(8), 64)))
+    """The client as every per-address limit counts it, the calendar feed's and OCM's included (`network_key`)."""
+    return client_network(request, _config.web.trusted_proxy_hops)
 
 
 def _handoff_source(request: Request) -> str:
@@ -938,23 +979,14 @@ def _handoff_source(request: Request) -> str:
         return source
     host = request.client.host if request.client else "unknown"
     try:
-        return _network_key(host)
+        return network_key(host)
     except ValueError:
         return host
 
 
 def _client_address(request: Request) -> str | None:
     """The full client address, for what a person reads; budgets take `_client_ip`."""
-    hops = _config.web.trusted_proxy_hops
-    if hops <= 0:
-        return None
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")
-    if len(forwarded) < hops:
-        return None
-    try:
-        return str(ipaddress.ip_address(forwarded[-hops].strip()))
-    except ValueError:
-        return None
+    return forwarded_address(request, _config.web.trusted_proxy_hops)
 
 
 def _admit_password_request(email: str, ip: str | None, policy: web_auth.Policy, *,
@@ -1152,8 +1184,11 @@ def _in_app_sheet(request: Request) -> bool:
     return "session" in request.scope and _MOBILE_LOGIN_KEY in request.session
 
 
-def _start_session(request: Request, user_id: str, display_name: str, method: str, epoch: int) -> None:
+def _start_session(request: Request, user_id: str, display_name: str, method: str, epoch: int,
+                   started_at: int | None = None) -> None:
+    """``started_at`` is the sign-in this session was handed on from, whose age it keeps."""
     request.session.clear()
+    request.session["started_at"] = int(time.time()) if started_at is None else started_at
     request.session["user"] = {"username": user_id, "display_name": display_name}
     request.session["auth"] = {"method": method, "epoch": epoch}
     request.session["session_id"] = secrets.token_hex(16)
@@ -1316,6 +1351,7 @@ async def mobile_approve(request: Request):
         approval = await asyncio.to_thread(
             mobile_auth.approve_request, _config, body["request"], user_id=user["username"],
             method=credential["method"], epoch=credential["epoch"],
+            started_at=request.session.get("started_at"),
         )
     except (mobile_auth.HandoffError, sqlite3.Error) as exc:
         return _handoff_answer(exc)
@@ -1338,7 +1374,7 @@ async def mobile_exchange(request: Request):
     except (BodyError, mobile_auth.HandoffError, sqlite3.Error) as exc:
         return _mobile_error(exc)
     _start_session(request, credential.user_id, profile.display_name if profile else credential.user_id,
-                   credential.method, credential.epoch)
+                   credential.method, credential.epoch, credential.started_at)
     request.session["mobile_handoff_id"] = fields["request_id"]
     return RedirectResponse(f"{_MOBILE_ROOT}/complete", status_code=303, headers=_AUTH_PAGE_HEADERS)
 
@@ -3115,14 +3151,35 @@ async def callback(request: Request):
     return RedirectResponse(url=landing, status_code=302, headers=_AUTH_PAGE_HEADERS)
 
 
+@auth_router.post("/logout")
+async def logout(request: Request, _csrf: None = Depends(_verify_origin)):
+    """End this browser's session, every copy of its cookie included. Fine with none."""
+    await _end_session(request)
+    return JSONResponse({"signed_out": True}, headers={"Cache-Control": "no-store"})
+
+
 @auth_router.get("/logout")
-async def logout(request: Request):
+async def logout_from_the_app(request: Request):
+    """The iOS app's sign-out, which is a GET with its installation's ``Origin``.
+
+    A browser never puts this site's Origin on a GET, whoever wrote the link or
+    the image, so one without it signs nobody out. The web page loads it after
+    its POST, which is how the Mac app sees that the user logged out.
+    """
+    if not request.headers.get("origin"):
+        return RedirectResponse(url="/istota/" if request.session.get("user") else "/istota/login", status_code=302)
+    _verify_origin(request)
+    await _end_session(request)
+    return RedirectResponse(url="/istota/login", status_code=302)
+
+
+async def _end_session(request: Request) -> None:
     user = request.session.get("user")
     session_id = request.session.get("session_id")
     if isinstance(user, dict) and isinstance(session_id, str) and session_id:
+        await asyncio.to_thread(web_auth.end_session, _config.db_path, user.get("username"), session_id)
         await asyncio.to_thread(_push_session_delete, user.get("username"), session_id)
     request.session.clear()
-    return RedirectResponse(url="/istota/login", status_code=302)
 
 
 # ============================================================================
@@ -3501,6 +3558,7 @@ async def mobile_pairing_create(request: Request, user: dict = Depends(_require_
         pairing = await asyncio.to_thread(
             mobile_auth.create_pairing, _config, user_id=user["username"],
             method=credential["method"], epoch=credential["epoch"],
+            started_at=request.session.get("started_at"),
         )
     except mobile_auth.HandoffError as exc:
         if str(exc) == "throttled":
@@ -3713,6 +3771,22 @@ async def api_account_password(request: Request):
     if not changed:
         await asyncio.sleep(max(0, _LOGIN_FAILURE_SECONDS - (time.monotonic() - started)))
         raise HTTPException(status_code=400, detail="Current password was not accepted. Try again later.")
+    request.session.clear()
+    return {"signed_out": True}
+
+
+@api_router.post("/account/sign-out-everywhere")
+async def api_account_sign_out_everywhere(
+    request: Request, user: dict = Depends(_require_api_auth), _csrf: None = Depends(_verify_origin),
+):
+    """End every session of the caller, this one included, whichever way each signed in."""
+    if _no_auth_mode():
+        raise HTTPException(status_code=404)
+    try:
+        await asyncio.to_thread(web_auth.sign_out_everywhere, _config.db_path, user["username"])
+    except Exception:
+        logger.warning("Sign out everywhere failed", exc_info=True)
+        raise HTTPException(status_code=503, detail="The sessions could not be ended. Try again later.")
     request.session.clear()
     return {"signed_out": True}
 
@@ -16690,6 +16764,10 @@ def _push_device_register(
     from istota.push import devices
 
     with db.get_db(_config.db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        # A sign-out since the route's own check has already removed this session's rows.
+        if session_id and web_auth.session_ended(conn, session_id):
+            return None
         device_id = devices.register_device(
             conn, username, **body, auth_method=auth["method"], auth_epoch=auth["epoch"],
             auth_session_id=session_id, credentials_dir=devices.relay_credentials_dir(_config),
@@ -16931,8 +17009,6 @@ async def push_devices_register(request: Request, user: dict = Depends(_require_
         raise HTTPException(409, "private push not offered")
     auth = await asyncio.to_thread(_session_auth, request)
     session_id = request.session.get("session_id")
-    if auth["method"] != "none" and (not isinstance(session_id, str) or not session_id):
-        raise HTTPException(409, "Sign out and sign in again before registering this device.")
     try:
         registration = await asyncio.to_thread(
             _push_device_register, user["username"], body, auth, session_id, private,
@@ -17531,16 +17607,16 @@ async def chat_download_file(
     and valid HTML is served as `image/png` and stays an image.
 
     **The bytes-not-the-name rule scopes to that decision, not to the whole
-    response.** On a miss this is byte-identical to what it has always been,
-    which means the `Content-Type` is still Starlette's guess off the caller's
-    own filename — an SVG named `.svg` is served under `image/svg+xml`. That is
-    safe because `attachment` wins, and it is the *pairing* rather than either
-    half that makes it so, which is why a test pins the two together rather
-    than the disposition alone.
+    response.** On a miss the
+    `Content-Type` is Starlette's guess off the caller's
+    own filename — an SVG named `.svg` is served under `image/svg+xml`. A
+    browser saves an attachment, and a web view that shows it as a page instead
+    meets the CSP.
 
-    The CSP is defence behind the media type rather than instead of it: if the
-    type were ever wrong, `sandbox` with `default-src 'none'` leaves the
-    document with no origin, no scripts and no subresources.
+    The CSP is on both branches (`fd_response.SANDBOX_CSP`, which
+    `fd_file_response` puts on every attachment itself): `sandbox` with
+    `default-src 'none'` leaves a document with no origin, no scripts and no
+    subresources.
 
     **The body is the descriptor the check opened** (ISSUE-776). Handing the
     path to `FileResponse` let a workspace writer swap in a link after the
@@ -17570,7 +17646,7 @@ async def chat_download_file(
             request_headers=request.headers,
         )
 
-    headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    headers["Content-Security-Policy"] = SANDBOX_CSP
     return fd_file_response(
         fd,
         filename=target.name,
@@ -17813,11 +17889,9 @@ async def _avatar_upload_part(request: Request, raw: bytes):
     try:
         form = await parser.parse()
     # `MultiPartException` is Starlette's own and covers the limits above.
-    # `FormParserError` is the underlying parser's, is an unrelated class, and
-    # is what a body that does not match its declared boundary actually raises
-    # — reachable by any authenticated caller, and by a truncated proxy write.
-    # Uncaught it was a 500 with a traceback, carrying none of the `{error}`
-    # shape the client reads.
+    # A body that does not match its declared boundary raises it too from
+    # Starlette 1.7; older ones let the parser's `FormParserError` through,
+    # an unrelated class.
     except (MultiPartException, FormParserError) as e:
         raise AvatarError(400, "that upload is not a valid multipart body") from e
     try:
@@ -20058,7 +20132,7 @@ _PASSWORD_STEP_UP_ACTIONS = _ADMIN_STEP_UP_ACTIONS
 
 
 def _step_up_session(request: Request) -> str:
-    # Older signed sessions have no identifier; seed it once on first use.
+    # With no sign-in there is no session yet; make its id on first use.
     if not request.session.get("session_id"):
         request.session["session_id"] = secrets.token_hex(16)
     return request.session["session_id"]
@@ -20638,7 +20712,11 @@ async def settings_set_secret(
         )
 
     value = (payload.get("value") or "").strip() if isinstance(payload, dict) else ""
+    from istota.credentials.schema import value_refusal
 
+    refusal = value_refusal(service, key, value) if value else None
+    if refusal:
+        raise HTTPException(status_code=400, detail=refusal)
     if value:
         problem = await asyncio.to_thread(_service_address_problem, service, key, value)
         if problem:

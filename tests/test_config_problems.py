@@ -96,6 +96,7 @@ BAD_HOOK_VALUES: dict[str, object] = {
     "web.auth_mail_link_max_email": 0,
     "web.auth_sign_in_code_ttl_minutes": 0,
     "web.auth_step_up_ttl_minutes": 0,
+    "web.auth_session_max_days": 0,
     "web.auth_enrol_ttl_hours": 0,
     "web.auth_reset_ttl_hours": 0,
     "scheduler.talk_poll_wait": -1.0,

@@ -12,13 +12,16 @@ ENV DEBIAN_FRONTEND=noninteractive
 # directory the base image's docker-clean empties, and is gone again before
 # the layer is written. tests/test_apt_mirror.py holds the three Dockerfiles
 # that run apt to this.
+# `apt-get upgrade` first: the base is pinned, and Debian's fixes since it was
+# built come from here.
 ARG APT_MIRROR=
 RUN --mount=type=cache,id=devbox-apt-archives,target=/var/cache/apt-build,sharing=locked \
     --mount=type=cache,id=devbox-apt-lists,target=/var/lib/apt/lists,sharing=locked \
     if [ -n "$APT_MIRROR" ]; then sed -i -E "s#^(URIs: )https?://deb\.debian\.org/debian\$#\1${APT_MIRROR}#" /etc/apt/sources.list.d/debian.sources; fi \
     && mkdir -p /var/cache/apt-build/partial \
     && echo 'Dir::Cache::Archives "/var/cache/apt-build";' > /etc/apt/apt.conf.d/zz-build-cache \
-    && apt-get update && apt-get install -y --no-install-recommends \
+    && apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
         build-essential cmake pkg-config \
         python3 python3-venv python3-pip \
         git curl wget jq yq sqlite3 ripgrep fd-find htop less \

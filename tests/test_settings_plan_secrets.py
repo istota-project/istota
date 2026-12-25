@@ -364,6 +364,21 @@ def test_ineligible_slots_refused(user_install, tmp_path, service, keys):
         secret_preview(tmp_path, [{"service": service, "keys": keys}], prune=True, prune_secrets=True)
 
 
+def test_a_short_location_token_is_refused_unless_it_is_the_stored_one(user_install, tmp_path):
+    from istota.credentials import store
+    from istota.settings_plan import engine
+
+    store.set_secret(user_install, "alice", "overland", "ingest_token", "stored-short")
+    declared = [{"service": "overland", "keys": ["ingest_token"]}]
+
+    _, operations = secret_preview(tmp_path, declared, {"overland": {"ingest_token": "stored-short"}})
+    assert operations == []
+    with pytest.raises(engine.ExecutionError, match="secret_value_too_short"):
+        secret_preview(tmp_path, declared, {"overland": {"ingest_token": "another-short"}})
+    _, operations = secret_preview(tmp_path, declared, {"overland": {"ingest_token": "x" * 32}})
+    assert [operation.action for operation in operations] == ["update"]
+
+
 @pytest.mark.parametrize("edit", ["value", "access", "unrelated"])
 def test_revision_detects_values_but_ignores_access_and_unrelated_slots(user_install, tmp_path, edit):
     from istota.credentials import store

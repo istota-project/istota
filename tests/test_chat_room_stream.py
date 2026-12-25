@@ -10,6 +10,7 @@ import json
 import sqlite3
 
 import pytest
+import time
 
 from istota import db
 from istota.config import Config, SiteConfig, UserConfig, WebChatConfig, WebConfig
@@ -537,7 +538,7 @@ class _FakeRequest:
         self.headers = headers or {}
         from types import SimpleNamespace
 
-        self.session = {"user": {"username": "alice"}}
+        self.session = {"user": {"username": "alice"}, "session_id": "s1", "started_at": int(time.time())}
         self.state = SimpleNamespace()
         self._checks = 0
         self._limit = disconnect_after

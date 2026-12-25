@@ -206,6 +206,7 @@ A plan is checked completely before anything is written. After that, each part i
 | `target_roots_changed` | The plan moves storage and has other settings too |
 | `prune_required` | `--prune-secrets` without `--prune` |
 | `secret_service_not_provisionable` | The credential cannot be set by a plan, or its plugin is not installed |
+| `secret_value_too_short` | The value has too few characters. A location token needs 32, unless it is the one already stored. On a new database nothing is stored, so replace a shorter one in the plan first |
 | `unknown_user` | The user named with `--user` does not exist |
 | `cron_file_invalid`, `heartbeat_file_invalid` | The user's file has a mistake, or a field that would be lost |
 | `user_initialization_required_run_istota_init` | A user in `config.toml` is not in the database yet. Restarting the stack does it |

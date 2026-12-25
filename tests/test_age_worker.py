@@ -91,3 +91,39 @@ def test_a_sink_that_fails_kills_the_child_and_its_error_is_raised():
 def test_a_passphrase_that_is_not_one_line_is_refused_before_anything_runs(passphrase):
     with pytest.raises(ValueError):
         age_worker.run_bytes(age_worker.SEAL, passphrase, b"x", command=["/nonexistent"])
+
+
+def _claiming_more_work(sealed: bytes) -> bytes:
+    """The same file with a work factor no machine accepts in its header."""
+    head, _, rest = sealed.partition(b"\n---")
+    lines = head.split(b"\n")
+    lines[1] = lines[1].rsplit(b" ", 1)[0] + b" 30"
+    return b"\n".join(lines) + b"\n---" + rest
+
+
+def test_a_file_too_costly_to_open_is_not_called_a_wrong_key(monkeypatch):
+    monkeypatch.setattr(age_worker, "_COSTLY_WAIT_SECONDS", 0)
+    sealed = _claiming_more_work(age_worker.run_bytes(age_worker.SEAL, "k", b"data"))
+    assert age_worker._answer(age_worker.OPEN, "k", sealed) == (age_worker.EXIT_TOO_COSTLY, b"")
+
+
+def test_an_open_refused_as_too_costly_is_tried_again(monkeypatch):
+    import pyrage
+    monkeypatch.setattr(age_worker, "_COSTLY_WAIT_SECONDS", 0)
+    answers = [pyrage.DecryptError("Excessive work parameter for passphrase."), b"data"]
+
+    def decrypt(data, passphrase):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(pyrage.passphrase, "decrypt", decrypt)
+    assert age_worker._answer(age_worker.OPEN, "k", b"sealed") == (0, b"data")
+
+
+def test_the_parent_names_a_busy_machine():
+    command = [sys.executable, "-I", "-c", "import sys; sys.stdin.buffer.read(); sys.exit(5)"]
+    with pytest.raises(age_worker.AgeTooCostly, match="too busy or too slow") as raised:
+        age_worker.run_bytes(age_worker.OPEN, "k", b"data", command=command)
+    assert not isinstance(raised.value, age_worker.AgeRefused)
