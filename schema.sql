@@ -2876,6 +2876,31 @@ CREATE TABLE IF NOT EXISTS workspace_pins (
     UNIQUE (user_id, provider, ref)
 );
 
+-- When each file in a user's home last changed, for the Files page's Recent
+-- list (workspace/recent.py). Derived: a deleted row is built again. Paths are
+-- relative to the home, times are Unix seconds.
+CREATE TABLE IF NOT EXISTS workspace_file_index (
+    user_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    modified_at REAL NOT NULL,
+    changed_at REAL NOT NULL,       -- modified_at, but for a frontmatter-only edit
+    body_hash TEXT,                 -- NULL = Markdown not read yet, '' = no frontmatter rule
+    PRIMARY KEY (user_id, path)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_workspace_file_index_changed
+    ON workspace_file_index(user_id, changed_at);
+
+-- A folder everything below which is in workspace_file_index as of `etag`
+-- ('' on a local workspace).
+CREATE TABLE IF NOT EXISTS workspace_folder_index (
+    user_id TEXT NOT NULL,
+    path TEXT NOT NULL,             -- '' = the home itself
+    etag TEXT NOT NULL,
+    listed_at REAL NOT NULL,
+    PRIMARY KEY (user_id, path)
+) WITHOUT ROWID;
+
 -- One common group briefing edition and its audience.
 CREATE TABLE IF NOT EXISTS group_briefing_configs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

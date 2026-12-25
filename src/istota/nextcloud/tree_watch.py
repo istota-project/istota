@@ -220,6 +220,13 @@ def mark_changed(path: str) -> None:
             _state.generations[path] += 1
 
 
+def directory_etag(path: str) -> str | None:
+    """The ETag the last pass saw for a directory it listed, or None while the
+    watcher cannot answer. A home (`/Users/<id>`) is one of those."""
+    with _lock:
+        return _state.etags.get(_norm(path)) if _state.active else None
+
+
 def root_listing() -> list[dict] | None:
     """The root's entries as the last pass listed them, or None while the
     watcher cannot answer."""

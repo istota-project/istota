@@ -1593,3 +1593,31 @@ async def test_text_file_save_requires_revision(client, config):
     del body["revision"]
     assert (await client.put("/workspace/files", json=body)).status_code == 400
     assert (_home(config) / "notes/plan.md").read_text() == "plan"
+
+
+async def test_recent_lists_the_callers_files_from_the_index(client, config):
+    import os
+
+    from istota.workspace import recent
+
+    empty = (await client.get("/workspace/recent")).json()
+    assert empty == {"status": "indexing", "files": []}
+    plan = config.workspace_path / "Users/alice/notes/plan.md"
+    os.utime(plan, (1_700_000_000, 1_700_000_000))
+    other = config.workspace_path / "Users/bob/private.md"
+    other.parent.mkdir(parents=True)
+    other.write_text("x")
+    for user in ("alice", "bob"):
+        recent.scan_user(config, user)
+    response = await client.get("/workspace/recent")
+    assert response.json() == {"status": "ready", "files": [{
+        "view_path": "/Users/alice/notes/plan.md", "path": "notes/plan.md", "size": 4,
+        "changed": "2023-11-14T22:13:20Z",
+    }]}
+    config.scheduler.recent_files_interval = 0
+    assert (await client.get("/workspace/recent")).json() == {"status": "off", "files": []}
+
+
+async def test_recent_without_a_workspace_is_unavailable(client, config):
+    config.workspace_path = None
+    assert (await client.get("/workspace/recent")).status_code == 503

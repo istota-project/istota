@@ -49,6 +49,8 @@
     type WorkspaceListing,
     getWorkspaceScripts,
     type WorkspaceScriptsIndex,
+    getWorkspaceRecent,
+    type WorkspaceRecent,
     getWorkspaceConfigFiles,
     getWorkspaceConfigFile,
     saveWorkspaceConfigFile,
@@ -61,6 +63,7 @@
   } from '$lib/api';
   import TextFileEditor from '$lib/components/TextFileEditor.svelte';
   import { viewer } from '$lib/fileViewer/store.svelte';
+  import RecentIndex from '$lib/components/workspace/RecentIndex.svelte';
   import ScriptIndex from '$lib/components/workspace/ScriptIndex.svelte';
   import { brokenKind } from '$lib/components/workspace/scriptFiles';
   import BotSection from '$lib/components/workspace/BotSection.svelte';
@@ -78,6 +81,7 @@
   import { createUrlSelection } from '$lib/navigation/urlSelection.svelte';
   import { loadSetting, saveSetting } from '@minot/ui/ui/persisted';
   import { latest } from '@minot/ui/ui/latest';
+  import { onDocumentVisible } from '@minot/ui/ui/visibility';
   import PlaceList from '$lib/components/workspace/PlaceList.svelte';
   import ReachPanel from '$lib/components/workspace/ReachPanel.svelte';
   import ReachBadge from '$lib/components/workspace/ReachBadge.svelte';
@@ -161,6 +165,23 @@
       scriptsLoading = false;
     }
   }
+  let recent = $state<WorkspaceRecent | null>(null);
+  let recentError = $state('');
+  const recentLoads = latest();
+  // Read when its view opens. A later read keeps the rows on screen meanwhile.
+  async function loadRecent() {
+    const current = recentLoads.next();
+    recentError = '';
+    try {
+      const result = await getWorkspaceRecent();
+      if (current()) recent = result;
+    } catch {
+      if (!current()) return;
+      if (recent) notifyError('Could not refresh your recent files.');
+      else recentError = 'Could not load your recent files.';
+    }
+  }
+
   let scriptWarnings = $derived({
     ...(scriptsIndex?.broken.some((item) => brokenKind(item) === 'script')
       ? { scripts: 'Jobs refer to missing scripts' }
@@ -320,13 +341,13 @@
       return true;
     }),
   );
-  // Configuration, skills, scripts and prompts all live in the user's own folder, so they reach as it does.
+  // Recent files, configuration, skills, scripts and prompts all live in the user's own folder, so they reach as it does.
   let botReach = $derived.by(() => {
     const result: Partial<Record<IndexView, { access: WorkspaceAccess; scope?: TaskReachScope }>> =
       {};
     const homeAccess = places.find((item) => item.kind === 'home')?.reach.private;
     if (homeAccess) {
-      for (const item of ['config', 'skills', 'scripts', 'prompts'] as IndexView[]) {
+      for (const item of ['recent', 'config', 'skills', 'scripts', 'prompts'] as IndexView[]) {
         result[item] = { access: homeAccess };
       }
     }
@@ -594,6 +615,7 @@
     moreError = '';
     listingError = '';
     listingLoading = false;
+    if (value.view === 'recent') void loadRecent();
     if (value.view) return;
     if (!places.find((item) => item.id === value.place)?.browsable) return;
     listingLoading = true;
@@ -662,9 +684,14 @@
     void loadPins();
     void loadConfigFiles();
     void loadScripts();
+    const stopVisible = onDocumentVisible(() => {
+      if (view === 'recent') void loadRecent();
+    });
     return () => {
       active = false;
+      stopVisible();
       folderLoads.dispose();
+      recentLoads.dispose();
     };
   });
 </script>
@@ -756,7 +783,19 @@
       </div>
       <!-- Disabled, but it still takes a drop, so a file let go here does not navigate the tab away. -->
       <FileDropZone overlay disabled onFiles={enqueue}>
-        {#if view === 'rooms'}
+        {#if view === 'recent'}
+          <RecentIndex
+            label={INDEX_VIEW_LABELS.recent}
+            {botName}
+            reachNote={indexReachNote('recent')}
+            {recent}
+            loading={!recent && !recentError}
+            error={recentError}
+            onOpen={(path) => viewer.openFile(path)}
+            onRetry={loadRecent}
+            {revealAction}
+          />
+        {:else if view === 'rooms'}
           <PlaceIndex
             label="Rooms"
             caption="Each room's folder."

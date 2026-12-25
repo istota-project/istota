@@ -332,6 +332,7 @@ def archive_records(conn: sqlite3.Connection, archive: Archive, user_id: str) ->
     """
     from istota.credentials.user_removal import BY
     from istota.mail import drafts
+    from istota.workspace import recent
 
     for row in conn.execute(
         "SELECT id FROM outbound_drafts WHERE user_id = ? AND status = ?",
@@ -346,6 +347,7 @@ def archive_records(conn: sqlite3.Connection, archive: Archive, user_id: str) ->
     )
     for table in PERSONAL_TABLES:
         moved[table] = archive_rows(conn, archive, table, "user_id = ?", (user_id,))
+    moved["workspace_file_index_deleted"] = recent.forget_user(conn, user_id)
     # A participant row elsewhere records who is on that surface's roster. A
     # past one is the person's history and goes; a present one still counts
     # as a reader of the room until the surface says they left, so it stays,

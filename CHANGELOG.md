@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The Files page lists what changed last.** Recent, right below My files, shows the files that you or the bot changed, newest first, wherever they are in your folder. A change to a note's properties alone does not bring it up. Istota reads your files once in the background after the update, so for the first while the list can be short and can still count such a change.
+
 - **Chosen websites can be read through a VPN.** Some websites refuse a server's address or visitors from another country, and Istota could read them from its own address only. You can now connect a WireGuard VPN, in setup or under Admin > Configuration, and choose the country and the websites: a list, or all of them with exceptions. You also choose what uses it, of the browser, page fetches and feeds, Tumblr and Are.na included. Mail, chat and models stay direct. Admin > Connections shows whether it works and where it leaves from.
 
 - **A VPN that stays down no longer stops web reads.** **Upgrade note:** an install that already uses the VPN changes with this update: once the VPN has been down for some minutes, its websites are read from the server's own address. To have those reads fail as before, set `when_down = "block"` under `[vpn]`. Istota checks the VPN every minute, restarts it when it is down, tells the admins when it gives up and when it is back, and keeps trying; `istota-stack vpn resume` tries at once.
