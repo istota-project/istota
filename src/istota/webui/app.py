@@ -12,7 +12,6 @@ import base64
 import binascii
 import hashlib
 import hmac
-import ipaddress
 import secrets
 from collections import OrderedDict, deque
 import contextlib
@@ -80,7 +79,8 @@ from istota.build_info import RUNNING_VERSION, build_description
 from istota.lib.filenames import filename_parts
 from istota.brain import make_brain
 from .chat_files import ChatFileError, open_chat_file
-from .fd_response import fd_file_response
+from .fd_response import SANDBOX_CSP, fd_file_response
+from .request_guards import client_network, forwarded_address, network_key
 from istota.config import (
     Config, load_config, local_login_hosts, no_auth_hosts, no_auth_origins, refresh_user_profiles_if_changed,
 )
@@ -918,19 +918,8 @@ def _check_csrf(request: Request, purpose: str, submitted: object) -> bool:
 
 
 def _client_ip(request: Request) -> str | None:
-    """The client as every per-address limit counts it, the calendar feed's and OCM's included (`_network_key`)."""
-    address = _client_address(request)
-    return None if address is None else _network_key(address)
-
-
-def _network_key(address: str) -> str:
-    """An IPv4 address as it is, an IPv6 one as its /64: the least a network hands out."""
-    ip = ipaddress.ip_address(address)
-    if ip.version == 4:
-        return str(ip)
-    if ip.ipv4_mapped is not None:
-        return str(ip.ipv4_mapped)
-    return str(ipaddress.ip_network((ip.packed[:8] + bytes(8), 64)))
+    """The client as every per-address limit counts it, the calendar feed's and OCM's included (`network_key`)."""
+    return client_network(request, _config.web.trusted_proxy_hops)
 
 
 def _handoff_source(request: Request) -> str:
@@ -940,23 +929,14 @@ def _handoff_source(request: Request) -> str:
         return source
     host = request.client.host if request.client else "unknown"
     try:
-        return _network_key(host)
+        return network_key(host)
     except ValueError:
         return host
 
 
 def _client_address(request: Request) -> str | None:
     """The full client address, for what a person reads; budgets take `_client_ip`."""
-    hops = _config.web.trusted_proxy_hops
-    if hops <= 0:
-        return None
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")
-    if len(forwarded) < hops:
-        return None
-    try:
-        return str(ipaddress.ip_address(forwarded[-hops].strip()))
-    except ValueError:
-        return None
+    return forwarded_address(request, _config.web.trusted_proxy_hops)
 
 
 def _admit_password_request(email: str, ip: str | None, policy: web_auth.Policy, *,
@@ -17533,16 +17513,16 @@ async def chat_download_file(
     and valid HTML is served as `image/png` and stays an image.
 
     **The bytes-not-the-name rule scopes to that decision, not to the whole
-    response.** On a miss this is byte-identical to what it has always been,
-    which means the `Content-Type` is still Starlette's guess off the caller's
-    own filename — an SVG named `.svg` is served under `image/svg+xml`. That is
-    safe because `attachment` wins, and it is the *pairing* rather than either
-    half that makes it so, which is why a test pins the two together rather
-    than the disposition alone.
+    response.** On a miss the
+    `Content-Type` is Starlette's guess off the caller's
+    own filename — an SVG named `.svg` is served under `image/svg+xml`. A
+    browser saves an attachment, and a web view that shows it as a page instead
+    meets the CSP.
 
-    The CSP is defence behind the media type rather than instead of it: if the
-    type were ever wrong, `sandbox` with `default-src 'none'` leaves the
-    document with no origin, no scripts and no subresources.
+    The CSP is on both branches (`fd_response.SANDBOX_CSP`, which
+    `fd_file_response` puts on every attachment itself): `sandbox` with
+    `default-src 'none'` leaves a document with no origin, no scripts and no
+    subresources.
 
     **The body is the descriptor the check opened** (ISSUE-776). Handing the
     path to `FileResponse` let a workspace writer swap in a link after the
@@ -17572,7 +17552,7 @@ async def chat_download_file(
             request_headers=request.headers,
         )
 
-    headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    headers["Content-Security-Policy"] = SANDBOX_CSP
     return fd_file_response(
         fd,
         filename=target.name,
@@ -20638,7 +20618,11 @@ async def settings_set_secret(
         )
 
     value = (payload.get("value") or "").strip() if isinstance(payload, dict) else ""
+    from istota.credentials.schema import value_refusal
 
+    refusal = value_refusal(service, key, value) if value else None
+    if refusal:
+        raise HTTPException(status_code=400, detail=refusal)
     if value:
         problem = await asyncio.to_thread(_service_address_problem, service, key, value)
         if problem:

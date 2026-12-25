@@ -37,7 +37,7 @@ Minting refuses before it writes, in this order: 409 with the module off, 409 wi
 
 The receiver keeps a map from hash to user in memory. Minting, removing, a web write to the shared token, and disabling or enabling an account stamp `.location_ingest_reload` beside `istota.db`; the receiver stats it on each request. A stamp that fails means that the change waits for a restart. `istota secret ensure` does not stamp it, so that path needs a restart or a SIGHUP. A reload that cannot read the tables logs a warning and keeps the old map. `last_used_at` is written after a batch, at most every ten minutes.
 
-`PUT /istota/api/settings/secrets/overland/ingest_token` and a settings plan can still write the shared token. The old `POST …/ingest_token/generate` is gone.
+`PUT /istota/api/settings/secrets/overland/ingest_token` and a settings plan can still write the shared token. They and `istota secret ensure` refuse one under `INGEST_TOKEN_MIN_LENGTH` (32) characters through `value_refusal` in `credentials/schema.py`; the CLI and the plan leave a shorter one alone when it is the value already stored. The old `POST …/ingest_token/generate` is gone.
 
 ## The code
 
@@ -45,11 +45,15 @@ The QR payload is `{v, endpoint, token}`, version 1, and not the webhook URL: a 
 
 ## Receiving points
 
+The receiver runs on the web app's event loop, so `receive_location` only reads the body there. The token check, a reload of the token map, and the parse and storage of a batch run in two small thread pools that nothing else uses, `_auth_pool` for the check and `_ingest_pool` for the rest. The body is read up to `MAX_LOCATION_BODY` (2 MiB, the same as nginx's cap for the path) after the token was accepted, and `MAX_LOCATION_POINTS` is 5,000. A larger batch is a 413.
+
+Wrong tokens under 32 characters are counted per client network (`request_guards.client_network`), each value once, so that a phone repeating a removed token does not use up the count. At 20 in 15 minutes the network's short tokens get a 429 before the lookup, a right one included, since the answer would otherwise show which guess was right. Longer tokens are neither counted nor refused this way. Nothing is counted when `[web] trusted_proxy_hops` is 0.
+
 A declared point (`location_pings.wifi_zone`) is a coordinate that the app asserts on a chosen wifi. The receiver drops one that adds nothing: the newest three stored rows are declared at the same coordinate, and the newest is less than 15 minutes old. A point out of order or with an unreadable time is always stored. A dropped point returns before the insert, so the state machine does not run.
 
 `client_id` in a point's properties is unique through a partial index, so points without one never collide. Without it a repeated batch would also raise the open visit's `ping_count`.
 
-A point is skipped when its coordinates are not two numbers in range, its `timestamp` is not ISO-8601 with an offset, a numeric property (`speed`, `course`, `horizontal_accuracy`, `vertical_accuracy`, `altitude`, `battery_level`) is not finite, or `wifi`, `client_id`, the first `motion` entry or `activity` is not a string. Refusing the batch would make the client send it again forever. A point without a `timestamp` takes the time of arrival. An ISO form that SQLite cannot read is stored as the same instant: `-0700` gets its colon, and an offset with seconds or beyond 14:59 becomes UTC. A body that is not an object, or whose `locations` is not a list, is a 400.
+A point is skipped when its coordinates are not two numbers in range, its `timestamp` is not ISO-8601 with an offset, a numeric property (`speed`, `course`, `horizontal_accuracy`, `vertical_accuracy`, `altitude`, `battery_level`) is not finite, or `wifi`, `client_id`, the first `motion` entry or `activity` is not a string. So is one whose `client_id` is over 128 characters or whose `timestamp` is over 64. A longer `wifi` or activity is cut to 64. Refusing the batch would make the client send it again forever. A point without a `timestamp` takes the time of arrival. An ISO form that SQLite cannot read is stored as the same instant: `-0700` gets its colon, and an offset with seconds or beyond 14:59 becomes UTC. A body that is not an object, or whose `locations` is not a list, is a 400.
 
 ## Visits
 

@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A shared location token needs at least 32 characters.** One that is already stored keeps working; the log names its user, so that you can set up those devices again. A batch of points may hold up to 5,000 points and 2 MB, and after 20 wrong short tokens from one network in 15 minutes, further short ones from there are refused for a while.
+- **Every download from the web app carries a sandbox policy.** A client that shows a downloaded file as a page runs no scripts in it. The file viewer works as before.
+
 - **Packages and images are up to date.** The images run Python 3.12.16, take Debian's updates at each build and pin the browser's and the Talk signaling server's base by digest. Signaling moves to 2.2.1. **Upgrade note:** if you set `ISTOTA_TALK_SIGNALING_IMAGE_TAG`, your install keeps that version until you change it.
 
 - **On a Mac, updates check the Mac's own files against the release's signature.** `istota-stack update` does this for the new `istota-stack`, `istota` and VM template before it installs them. For a release without signed copies, or one installed with `--unsigned`, run `install.sh --local --scripts-only` to update them. After `istota-stack destroy`, a new VM takes the newest release and the project's key: give `--tag` and `--signing-key` if you use a fork or an unsigned release.

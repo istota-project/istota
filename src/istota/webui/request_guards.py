@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import time
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -133,6 +134,35 @@ def host_refusal(headers, allowed: frozenset[str]) -> str | None:
     if host not in allowed:
         return "unknown host"
     return None
+
+
+def forwarded_address(request, hops: int) -> str | None:
+    """The client's address, when ``hops`` trusted proxies in front name it."""
+    if hops <= 0:
+        return None
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")
+    if len(forwarded) < hops:
+        return None
+    try:
+        return str(ipaddress.ip_address(forwarded[-hops].strip()))
+    except ValueError:
+        return None
+
+
+def network_key(address: str) -> str:
+    """An IPv4 address as it is, an IPv6 one as its /64: the least a network hands out."""
+    ip = ipaddress.ip_address(address)
+    if ip.version == 4:
+        return str(ip)
+    if ip.ipv4_mapped is not None:
+        return str(ip.ipv4_mapped)
+    return str(ipaddress.ip_network((ip.packed[:8] + bytes(8), 64)))
+
+
+def client_network(request, hops: int) -> str | None:
+    """The network a request is counted against, or None when no trusted proxy names it."""
+    address = forwarded_address(request, hops)
+    return None if address is None else network_key(address)
 
 
 async def read_bounded_body(request, limit: int, *, require_length: bool = True) -> bytes:

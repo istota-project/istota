@@ -126,6 +126,10 @@ CONNECTED_SERVICE_SCHEMA: dict[str, dict] = {
     },
 }
 
+#: A location token under this length can be guessed, so none is written. The
+#: receiver counts the wrong ones it gets below it (`webui/webhook_receiver.py`).
+INGEST_TOKEN_MIN_LENGTH = 32
+
 # Module-owned credential blocks. Outer dict key = module name (must be in
 # ``istota.modules.MODULE_NAMES``); inner dict mirrors
 # ``CONNECTED_SERVICE_SCHEMA``.
@@ -159,7 +163,8 @@ MODULE_SERVICE_SCHEMA: dict[str, dict[str, dict]] = {
             "label": "Overland GPS",
             "used_by": ("location",),
             "fields": [
-                {"key": "ingest_token", "label": "Ingest token", "type": "password"},
+                {"key": "ingest_token", "label": "Ingest token", "type": "password",
+                 "min_length": INGEST_TOKEN_MIN_LENGTH},
             ],
         },
         "carto": {
@@ -312,6 +317,19 @@ def service_accepts_key(service: str, key: str, skill_index: dict | None = None)
 
         return is_provider_id(key)
     return False
+
+
+def value_refusal(service: str, key: str, value: str) -> str | None:
+    """Why ``value`` may not be written under ``service``/``key``, or None.
+
+    A field's ``min_length``. For the writers only: a shorter value that is
+    already stored stays in use.
+    """
+    for field in all_known_services().get(service, {}).get("fields", []):
+        least = field.get("min_length", 0)
+        if field["key"] == key and len(value) < least:
+            return f"{field['label']} must be at least {least} characters"
+    return None
 
 
 def known_service_keys(skill_index: dict | None = None) -> dict[str, frozenset[str]]:

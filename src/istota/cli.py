@@ -1237,6 +1237,13 @@ def cmd_secret(args):
         if not value:
             print("Error: --value or --value-stdin is required for ensure", file=sys.stderr)
             sys.exit(1)
+        from istota.credentials.schema import value_refusal
+
+        refusal = value_refusal(args.service, args.key, value)
+        # The value already stored is left alone, so a repeated run stays a no-op.
+        if refusal and value != secrets_store.get_secret(db_path, args.user, args.service, args.key):
+            print(f"Error: {refusal}", file=sys.stderr)
+            sys.exit(1)
         state = secrets_store.upsert_secret(
             db_path, args.user, args.service, args.key, value,
         )
