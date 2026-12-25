@@ -134,6 +134,9 @@ money = [
     "beancount>=3.0.0",
     "beanquery>=0.1.0",
     "weasyprint>=62.0",
+    # Arrives through weasyprint's fonttools. Declared for the floor, because
+    # httpx and requests decode `Content-Encoding: br` with it once installed.
+    "brotli>=1.2.1",
     # Used by the vendored Monarch client (money/_vendor/monarch_client.py)
     # to talk to api.monarch.com over HTTP with cookie-based auth.
     "aiohttp>=3.10",
