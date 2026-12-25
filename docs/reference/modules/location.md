@@ -102,7 +102,7 @@ Each profile asks for a precision of 100 metres. A phone also sends its battery 
 |---|---|
 | Token | `?token=…` in the address, as Overland sends it, or `Authorization: Bearer …`, as the iPhone app does |
 | Answers | 401 without a token, 403 for an unknown one, 400 for a body that is not Overland's format |
-| Reachable from outside | It has to be, for the phone. [A public hostname](../../how-to/operate/set-up-ingress-and-tls.md) with TLS is the simplest. A hostname in a VPN works too while the phone is connected to it. A code needs `https` |
+| Reachable from outside | It has to be, for the phone. [A public hostname](../../how-to/operate/set-up-ingress-and-tls.md) with TLS is the simplest. An install on your own computer can [be given one](../../how-to/operate/reach-a-local-install-from-outside.md). A hostname in a VPN works too while the phone is connected to it. A code needs `https` |
 | Access log | The stack's own nginx does not log this path. **A proxy in front of the stack writes the token into its log**, so turn its access log off for `/webhooks/location` |
 
 One bad point in a batch is left out and logged without its values. The others are stored. A batch that a client sends twice is stored once, if its points have a `client_id`.

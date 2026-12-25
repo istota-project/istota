@@ -10,7 +10,7 @@ A record of where you were says more about you than most things. Read [who can s
 
 ## Before you start
 
-The operator turns tracking on for the install, with "GPS location tracking" in `istota setup` or `enabled = true` under [`[location]`](../../reference/configuration/modules-and-users.md#location). Your phone has to reach the server over HTTPS. If Istota has no Location page, or its settings say "Location module is disabled", turn Location on in Settings > Preferences.
+The operator turns tracking on for the install, with "GPS location tracking" in `istota setup` or `enabled = true` under [`[location]`](../../reference/configuration/modules-and-users.md#location). Your phone has to reach the server over HTTPS. An install on your own computer needs [a public address](../operate/reach-a-local-install-from-outside.md) for that. If Istota has no Location page, or its settings say "Location module is disabled", turn Location on in Settings > Preferences.
 
 ## Track with the iPhone app
 

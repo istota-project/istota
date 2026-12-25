@@ -10,7 +10,7 @@ To link a phone's WhatsApp instead, without a Meta account, see [how to connect 
 
 ## Before you start
 
-- **Istota needs a public web address with a valid certificate**, since Meta calls it. An install that only your Mac or your own network can open will not work.
+- **Istota needs a public web address with a valid certificate**, since Meta calls it. An install that answers only at `localhost` has to be [given one](../operate/reach-a-local-install-from-outside.md) first.
 - **Meta decides what a message costs, and changes it.** Read [its prices](https://whatsappbusiness.com/products/platform-pricing/) first. Istota starts in a mode that sends no templates, caps its attempts each month and stops at the first message Meta reports as billable. That does not guarantee a bill of zero: the stop comes after the message that revealed the charge, and the cap does not see what other apps send from the same number.
 - **The bot can write freely only for a while after somebody wrote to it.** Istota counts just under 24 hours. Afterwards a scheduled message does not go out, unless you [set up a template](#reach-people-after-24-hours).
 - Use a number that is for Istota alone.

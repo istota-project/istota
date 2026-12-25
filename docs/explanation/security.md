@@ -138,11 +138,27 @@ On a Mac the stack runs in a VM, with a folder in your home (`~/Istota` by defau
 
 **The master key leaves the VM once, for your login keychain.** It is never on a command line, where other accounts could see it. That keychain is not synced by iCloud. The backups in the folder are encrypted under a key made from it, and no copy of it is in the folder. So the folder, or a Time Machine copy of it, does not open the databases or the credentials by itself.
 
+## A public name for a local install
+
+An install that answers at `localhost` is protected first of all by where it is: nobody else can open it. [Giving it a public address](../how-to/operate/reach-a-local-install-from-outside.md) gives that up. Turning it on is refused while nobody could sign in from outside, because the way out of that would be a weaker sign-in.
+
+**The sign-in page is then open to the internet.** Anyone can try passwords there. Istota limits attempts for each email address and each visitor, and a password that is used elsewhere or can be guessed is the most likely way in. The webhooks, the calendar feed and the folder-share addresses are open as well. They have to be, since programs without a sign-in call them. Each checks a token or a signature of its own, except for folder offers, which wait for the user to accept.
+
+**The two names stay apart.** A sign-in at one is not a sign-in at the other, and a page at one cannot act at the other. The Mac app's one-use codes, which stand for being on this Mac, are refused at the public name. While those codes are on, a request that a second proxy has passed on under the name `localhost` is refused, so that a wrong setting does not make a visitor look like you.
+
+**With a Cloudflare tunnel, Cloudflare can read the traffic.** It ends the encryption at its own network. That is how such a tunnel works, and Istota cannot change it. It includes passwords, chats, files and the tokens in some addresses. A proxy of your own that holds the certificate avoids it, and leaves you to run that proxy.
+
+**Some addresses hold a token**: those of location trackers, of the calendar feed and of one-use links. Those programs can send nothing else. The stack's own nginx leaves these addresses out of its log. What Cloudflare or a proxy of yours records is not in Istota's hands.
+
+**The tunnel's program is kept apart**, because it is somebody else's and it is connected to the internet. It runs in a container without rights, with a file system that it cannot write, on a network that has only nginx on it. It gets its own token and no other credential. The machine's firewall keeps it from your own network and from the machine. Whatever is entered in Cloudflare's dashboard can therefore lead to Istota's web server or to the internet, and not to your router, your Mac or another container. Two things weaken this. Docker's name lookups need port 53 open, also to private addresses, and the firewall rule covers IPv4 only.
+
+**Whoever has the tunnel's token, or your Cloudflare account, can put themselves in front of your address** and collect what people type there. The token is in one file that only the tunnel reads. It is in no task, on no admin page and in no backup that Istota makes, and the logs that `istota-stack` prints leave it out.
+
 ## The Mac app
 
 The [Mac app](../how-to/install/install-the-mac-app.md) is the local VM with a window, so everything in the section above holds for it. The app is a separate project, whose own documentation covers how it confines its windows and tools.
 
-It signs you in without a password, by asking the VM for a one-use code that is valid for 60 seconds. The code is not in any address a server logs. This way of signing in works only on an install that is reached at `localhost`, and only from the app's own address. Whoever can run commands in the VM can get such a code. That is the macOS user who owns it, who could be root in the VM anyway.
+It signs you in without a password, by asking the VM for a one-use code that is valid for 60 seconds. The code is not in any address a server logs. This way of signing in works only on an install that is reached at `localhost`, and only from the app's own address. An install with a public name too refuses the codes there. Whoever can run commands in the VM can get such a code. That is the macOS user who owns it, who could be root in the VM anyway.
 
 The model's key is typed into the setup page, which runs in the VM, so it is on no command line and in no file on the Mac.
 
@@ -180,6 +196,7 @@ The master key opens every stored credential, and every encrypted backup. Losing
 
 These risks remain on an install that is set up as intended:
 
+- On a local install with a public address through Cloudflare, Cloudflare can read all that passes.
 - A person's own chat turn can be steered by a page it reads, and can then send data that the turn holds to a public address.
 - A scheduled job that can write its owner's `CRON.md` can put what it holds into the text of a new public job, which may then send it anywhere. `[security] scheduled_job_max_unapproved = "limited"` closes that way. It does not close the next: rewriting a job that already has a host or a skill approved keeps that approval.
 - Users of one install share a browser container, and an escape from Chrome reaches all of their signed-in sites.

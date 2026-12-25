@@ -87,7 +87,7 @@ Credentials have no flag. With `--yes` they are read from the environment under 
 
 | Answer | Effect |
 |---|---|
-| `local` ingress, "only on this computer" | Istota answers at `localhost` only, over plain HTTP. A job missed while the machine was off or asleep still runs once, up to 12 hours late. |
+| `local` ingress, "only on this computer" | Istota answers at `localhost` only, over plain HTTP, until you [give it a public address](../how-to/operate/reach-a-local-install-from-outside.md). Setup does not ask for one, and keeps one that is there. A job missed while the machine was off or asleep still runs once, up to 12 hours late. |
 | `direct` ingress, "at my own web address" | Needs the name to point at the machine and ports 80 and 443 open. |
 | `proxied` ingress | Istota accepts connections from the proxy's address only. |
 | A Claude subscription | Claude Code is installed into the image after setup, which takes several minutes. |

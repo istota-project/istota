@@ -114,7 +114,7 @@ These skip when the developer skill has no forge token configured.
 | `talk.signaling_chat_relay` | The signaling server relays chat messages, not only refresh hints |
 | `talk.signaling_auth` | Talk is in external signaling mode and has a token key |
 | `talk.signaling_watchers` | Every live room has a connected watcher and none has fallen behind |
-| `sms.common` | SMS is configured locally, without contacting a provider |
+| `sms.common` | SMS is configured locally, without contacting a provider. Warns when the provider could not reach the install, which answers at `localhost` alone |
 | `sms.twilio` | Twilio's settings are complete |
 | `sms.telnyx` | Telnyx's settings are complete |
 | `whatsapp.common` | WhatsApp is configured locally, without contacting Meta |
@@ -144,6 +144,7 @@ These skip when the developer skill has no forge token configured.
 | `web.auth` | Login prerequisites: methods, hostname, mail, identities, admins, proxy IP checks and the session secret, as seven results |
 | `web.static` | The web UI's build exists. *image* |
 | `web.tls` | In `direct` ingress, nginx serves a certificate a client accepts |
+| `web.public_address` | On an install with a [`[site] public_hostname`](configuration/core.md#site), a visitor there reaches this install. Otherwise names what is in the way: no DNS record, no connected tunnel, a refused certificate, Cloudflare Access, or a proxy that sends another `Host`. A name that cannot be looked up and a tunnel that is down are warnings, what somebody has to correct is a failure. Asks from the install's own network. Skipped at start-up |
 | `web.build_current` | The served web bundle is current for this checkout. Skips on the stack |
 | `web.basemap` | The map pages have a background that will render. Opens no connection |
 | `web.avatar_import` | How the last import of Nextcloud profile pictures went |
@@ -155,7 +156,7 @@ These skip when the developer skill has no forge token configured.
 |---|---|
 | `servarr.connection` | Each configured arr app answers with its key, one result per app |
 | `sharing.ics_feeds` | How the calendar feeds users shared with Istota are doing, as counts |
-| `sharing.ocm` | A remote server can reach the Open Cloud Mesh receiver at `[site] hostname` |
+| `sharing.ocm` | A remote server can reach the Open Cloud Mesh receiver at `[site] public_hostname`, or without one at `[site] hostname` |
 
 ## Users and configuration
 

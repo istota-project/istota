@@ -57,7 +57,13 @@ Read its last line, which looks like `done: 9 snapshotted, 0 suspect, 0 error, 0
 
    In the app, enter them in the web UI's settings. Credentials that you stored through the web UI or `istota secret` came back with the database.
 
-3. If you want another port, change it now with `istota-stack set-port`. `restore` itself keeps the port of the backed-up install and refuses another.
+3. If the install had a [public address](reach-a-local-install-from-outside.md) through Cloudflare, give it the tunnel's token again. The address itself came back.
+
+   ```bash
+   istota-stack public-address set istota.example.com --tunnel
+   ```
+
+4. If you want another port, change it now with `istota-stack set-port`. `restore` itself keeps the port of the backed-up install and refuses another.
 
 ## Look at a restored install before it runs
 

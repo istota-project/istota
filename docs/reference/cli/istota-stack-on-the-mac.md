@@ -34,6 +34,8 @@ Run it as yourself, never with `sudo`. The VM is the Lima instance `istota`, or 
 
 Every other verb runs in the VM, as root, with the same arguments and the same exit code: `istota-stack logs`, `istota-stack rollback` and so on. For `apply` with its `--secrets-file`, and for `import-bare-metal`, the file is copied into the VM for the call and deleted there afterwards.
 
+[`public-address`](istota-stack.md#the-public-address) is passed on too. It asks for the tunnel's token in the Mac's terminal, or reads it from stdin. The file of `--token-file` is one in the VM.
+
 `istota` on the Mac is [`istota`](istota.md) in the daemon's container.
 
 ## Exit codes
@@ -119,7 +121,7 @@ istota-stack size
 ```
 
 - `start` refuses with 78 when another program uses the web port. It warns about 6080, 9223 and 32768, which the VM also uses.
-- `set-port` changes the port and keeps every other setting. Comments in `config.toml` are lost; the old file stays in the VM as `config.toml.bak.<time>`. Addresses with the old port stop working. It refuses with 78 a port in use, 6080 and 9223, and a VM whose release is too old to change the port alone. Update that VM first.
+- `set-port` changes the port and keeps every other setting. Comments in `config.toml` are lost; the old file stays in the VM as `config.toml.bak.<time>`. Addresses with the old port stop working. It refuses with 78 a port in use, 6080 and 9223, and a VM whose release is too old to change the port alone. Update that VM first. A [public address](istota-stack.md#the-public-address) through the stack's own tunnel is not affected. A front of your own has to be pointed at the new port.
 - `set-size` keeps what you do not give. **A disk can grow and never shrink.**
 - `set-port` and `set-size` restart a VM that runs. `set-port` starts a stopped one for the change and stops it again. Both can be run again after a failure.
 

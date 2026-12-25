@@ -60,7 +60,11 @@ Only the port changes. Your other settings stay.
 
 A running VM is restarted. If a step fails, run the same command again. If it asks you to update first, the release in the VM is too old to move the port alone: [update Istota](update.md), then run it again.
 
-Then replace your bookmarks: links for the old port stop working, enrolment and setup links included. Passkeys keep working. If people sign in with Nextcloud, change the redirect address of the OAuth client in Nextcloud's admin settings too, since `set-port` cannot. The same goes for the redirect address of a Google client.
+Then replace your bookmarks: links for the old port stop working, enrolment and setup links included. Passkeys keep working. If people sign in with Nextcloud, change the redirect address of the OAuth client in Nextcloud's admin settings too, since `set-port` cannot. The same goes for the redirect address of a Google client. If a tunnel or proxy of your own serves [a public address](reach-a-local-install-from-outside.md), point it at the new port. The tunnel that Istota runs needs no change.
+
+## Reach it from a phone or another computer
+
+The web UI answers on this Mac only. To open it elsewhere, or to use the iPhone app, location from a phone or text messages, [give it a public address](reach-a-local-install-from-outside.md).
 
 ## Change the VM's size
 

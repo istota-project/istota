@@ -18,6 +18,7 @@ The stack is the set of containers Istota runs as, on a Debian 13 machine dedica
 | `browser` | profile `browser` | Chrome for web browsing, with a VNC display per user |
 | `whatsapp-baileys` | profile `whatsapp-baileys` | The sidecar for a paired WhatsApp session |
 | `signaling` | profile `signaling` | Talk's signaling server |
+| `cloudflared` | with a `[site] tunnel` | The Cloudflare tunnel of a local install's public address, in a compose file of its own ([The tunnel container](#the-tunnel-container)) |
 | `devbox-<user>` | per user in `[devbox] users` | A user's development container, in a second compose file ([Devboxes](#devboxes)) |
 
 The stack runs no Nextcloud. The image has every optional dependency installed.
@@ -103,6 +104,7 @@ The mount's control socket (rclone's rc) is in `/srv/app/istota/rclone-rc/`, whi
 | `workspace_mount_path` with no Nextcloud URL and no mount type that `STORAGE` declares | Refused |
 | `config.toml` names `http://nextcloud`, the Nextcloud that older releases ran in the stack | Refused. [How to move the bundled Nextcloud](../how-to/install/move-the-bundled-nextcloud.md) has the two ways forward |
 | `[site] hostname` and `DOMAIN` differ in `direct` or `proxied` ingress | Refused, since every login would fail its origin check |
+| `[site] public_hostname` is set in `direct` or `proxied` ingress | Refused, by nginx too. It belongs to `local` ingress alone |
 | The sandbox cannot be built | Refused, and the log names what is missing |
 
 On a running stack, `istota doctor`'s `runtime.mount_liveness` checks the mount.
@@ -128,7 +130,7 @@ These volumes are in no backup.
 
 | `INGRESS` | nginx listens on | TLS |
 |---|---|---|
-| `local` (the default) | loopback | none |
+| `local` (the default) | loopback | none. A [public address](#the-public-address-of-a-local-install) adds a name that a tunnel or proxy serves over TLS |
 | `proxied` | one private address (`LISTEN_ADDR:LISTEN_PORT`), allowing only `UPSTREAM_PROXY` | on the hop from the proxy: a self-signed certificate the proxy pins (`TLS_CERT_SOURCE=self-signed`), a certificate from files, or none |
 | `direct` | ports 80 and 443 on every address | a certificate from certbot on the VM (`TLS_CERT_SOURCE=acme`) or from files |
 
@@ -137,6 +139,36 @@ The published ports are `NGINX_PUBLISH` and `NGINX_PUBLISH_TLS` in `.env`, which
 In `direct` mode, before the first certificate exists, nginx serves only the ACME challenge and the redirect on port 80, and `istota doctor`'s `web.tls` reports a failure.
 
 `/` redirects to `/istota/`, unless `SITE_DIR` in `host.env` names a directory of static files. Every other path outside the app answers 404. nginx mounts `SITE_DIR` read-only, and no other container does. The app keeps `/istota/`, `/webhooks/`, `/standalone-signaling/`, `/.well-known/ocm`, `/ocm-provider` and `/ocm/`. A path with a part that starts with a dot is a 404. `istota-stack` ignores, with a warning, a `SITE_DIR` that is missing, or that is inside or contains the workspace mount, `data/`, `config/`, `secrets/`, `requests/`, `src/`, the setup directories, Docker's data directory or rclone's cache.
+
+### The public address of a local install
+
+With `[site] public_hostname`, an install with `local` ingress answers at that name too. [How to reach a local install from outside](../how-to/operate/reach-a-local-install-from-outside.md) sets it up.
+
+| | |
+|---|---|
+| Through the stack's tunnel | nginx listens on port 8080 in its container for the tunnel. The port is published nowhere |
+| Through a front of your own | It sends to the local address, `http://localhost:<port>`, with `Host` unchanged |
+| Another `Host` | 421 from the listener for the tunnel. At the local address, the web app answers 403 when `[web] auth` has `local_code` |
+| A visitor who came over plain HTTP | Through the stack's tunnel, sent on to `https`. A front of your own has to do that itself |
+| The local sign-in codes | Refused at the public name |
+| Not in nginx's access log | `/webhooks/location`, `/webhooks/whatsapp`, `/istota/calendar/`, `/istota/secret`, `/istota/auth/set-password` and `/istota/public/api/`, at any name |
+
+### The tunnel container
+
+With `[site] tunnel = "cloudflare"`, `istota-stack up` adds the container `cloudflared`, from a version of Cloudflare's image that the release pins by its digest.
+
+| | |
+|---|---|
+| Runs when | Ingress is `local`, `public_hostname` is valid, the token's credential file is not empty and the image can be had. Otherwise it is left out with a warning, and everything else starts |
+| Connects to | Cloudflare, outwards. No port is opened |
+| Service URL at Cloudflare | `http://istota:8080` |
+| Runs as | uid 10001, with a read-only root, no capabilities and at most 256 MB of memory |
+| Gets | The token, and no other credential, volume or setting of the stack |
+| Network | One of its own, with nginx and nothing else on it |
+| The machine's firewall | It reaches nginx, name lookups and the internet. Private addresses and every service on the machine are dropped. IPv4 only, as Docker's networks have no IPv6 by default |
+| A refused token | The program ends, and Docker starts it again about once a minute |
+
+A machine can run the tunnel of one stack only, since the network's name is fixed for the firewall. On a kernel that does not pass bridged traffic to the firewall, the container also reaches nginx's port 80, which serves the same pages.
 
 ## Upload limits
 
@@ -156,7 +188,7 @@ The stack runs in a Lima VM that the Mac's own `istota-stack` creates and contro
 | `host.env` | Value | Effect |
 |---|---|---|
 | `STORAGE` | `host-folder` | The workspace is the Mac folder at `/srv/mount/host-folder`. `istota-stack.service` requires that mount, and `provision.sh` never creates, chmods or chowns the folder |
-| `INGRESS` | `local` | nginx listens on the VM's loopback, which Lima forwards to the Mac's `localhost:<port>` |
+| `INGRESS` | `local` | nginx listens on the VM's loopback, which Lima forwards to the Mac's `localhost:<port>`. A [public address](#the-public-address-of-a-local-install) can be added |
 | `HOST_LOOPBACK_BLOCK`, `HOST_GATEWAY_ADDR`, `HOST_LOOPBACK_ALLOW` | `1`, `192.168.5.2`, empty | Containers cannot reach the Mac's loopback except DNS and the ports listed, and a devbox or the browser not even those ([The local VM](../explanation/security.md#the-local-vm)) |
 | `LOCAL_FORWARD_PORT` | the Mac's `--port`, `8080` by default | The port Lima forwards. Setup refuses a `local` hostname on another port and publishes nginx and its own page on this one |
 
@@ -314,6 +346,7 @@ Each credential is a file under `/srv/app/istota/secrets/`, named for the variab
 | `istota_whatsapp_access_token`, `istota_whatsapp_app_secret`, `istota_whatsapp_verify_token` | WhatsApp's Cloud API |
 | `istota_browser_api_token`, `istota_browser_vnc_password` | The browser container's, generated |
 | `istota_vpn_wireguard_private_key`, `istota_vpn_wireguard_preshared_key` | The WireGuard keys of [`[vpn]`](configuration/core.md#vpn), which only the VPN container gets. Most providers give no preshared key |
+| `istota_cloudflare_tunnel_token` | The token of [the tunnel](#the-tunnel-container), which only that container gets |
 
 `istota-stack put-files` writes these files and `config/admins` from JSON on stdin, `{"secrets": {"<file>": "<value>"}, "admins": "<text>"}`. It exits 0 when nothing changed and 2 when something did, and prints no value. A running stack reads a changed file when it restarts.
 

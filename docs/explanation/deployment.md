@@ -36,7 +36,7 @@ The disk works the same way. It is one file that starts small and grows towards 
 
 A new VM gets the same modest size on every Mac, 4 CPUs, 4 GiB of memory and a disk of up to 40 GiB. It is the smallest size Istota is known to run at. Growing a VM later is easy and shrinking its disk is not possible, so starting small is the safer default.
 
-A Mac also sleeps. Istota is paused with it, and nothing keeps the Mac awake for a task. Missed work runs once after waking when it is not too old. If you need the bot to be reachable, or to act on time, at any hour, a server suits you better.
+A Mac also sleeps. Istota is paused with it, and nothing keeps the Mac awake for a task. Missed work runs once after waking when it is not too old. A Mac install can be [given a public address](../how-to/operate/reach-a-local-install-from-outside.md), for a phone or for text messages, and it answers there only while the Mac is awake. If you need the bot to be reachable, or to act on time, at any hour, a server suits you better.
 
 ## The Mac app or the command line
 
