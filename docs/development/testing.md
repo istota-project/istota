@@ -80,16 +80,21 @@ A test that reads source text executes none of the lines it reads, so testmon ca
 scripts/qtest uv run pytest
 ```
 
-Both suites start one worker per core. Two of them at once, in two worktrees, fail on timeouts that have nothing to do with the code. `scripts/qtest` lets one run at a time have the machine and makes the others wait. A single test file, `ruff`, `svelte-check` and `format:check` need no slot.
+Both suites start one worker per core. Two of them at once, in two worktrees, fail on timeouts that have nothing to do with the code. `scripts/qtest` starts a run when the machine has enough free workers for it, and makes the others wait in the order they came. A run claims the number its `-n` or `--maxWorkers` gives, so several `-n 3` runs can go at once. Without a number it claims the whole machine. A script always does, unless you say what it needs: `QTEST_NEED=3 scripts/qtest bash close.sh`. A single test file, `ruff`, `svelte-check` and `format:check` can run without it.
 
-It ends with one line on stderr, so the result is clear even if stdout went through a pipe: `PASS`, `FAIL`, `KILLED-SIGKILL` or `NO-SLOT`, with the exit code, the time and the command. The exit code is that of the command, with two exceptions: 75 means that no slot came free and the command did not run, and 2 is a usage error.
+It ends with one line on stderr, so the result is clear even if stdout went through a pipe: `PASS`, `FAIL`, `KILLED-SIGKILL` or `NO-SLOT`, with the exit code, the time and the command. The exit code is that of the command, with two exceptions: 75 means that its turn did not come and the command did not run, and 2 is a usage error.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `QTEST_SLOTS` | `1` | Runs that may have the machine at once |
-| `QTEST_TIMEOUT` | `1800` | Seconds to wait for a slot |
+| `QTEST_NEED` | read from the command | Workers this run claims |
+| `QTEST_WORKERS` | the CPU count | Workers the machine has |
+| `QTEST_TIMEOUT` | `1800` | Seconds to wait for a turn |
 | `QTEST_LOCK_DIR` | `qtest` under `$XDG_CACHE_HOME`, or `~/.cache/qtest` | Where the locks are. It is outside the repository because all worktrees share the machine |
 | `QTEST_DISABLE` | unset | `1` runs the command without waiting |
+
+### Test several branches at once
+
+When several branches are fixed at the same time, run only the test files that cover each change on its own branch. Then merge the finished branches into one integration branch and run the wide set there once: the slow files they share, the docs-site build and the `web/` checks. Run a test that fails there on each branch alone, to find the branch that broke it.
 
 ### Run a deployment tier
 
@@ -112,6 +117,7 @@ The whole vitest run is `scripts/qtest npm --prefix web run test`. Like the full
 
 - **Real SQLite.** Do not mock the database. The `db_path` fixture makes a real one from `schema.sql` under `tmp_path`, which finds the SQL errors that a mock hides.
 - **Mocks only at the edge.** Use `unittest.mock` for HTTP calls, subprocesses and files outside the test directory. Talk is the exception and has a double of its own, below.
+- **`write_stub` for a program on `PATH`.** Write a stand-in for `docker` or `systemctl` with `write_stub` from `tests/support/host_stubs.py`, not with `write_text` and `chmod`. macOS scans every new executable file the first time it runs, about five a second for the whole machine, and `write_stub` reuses one that was scanned already.
 - **Classes group scenarios.** Tests of one behaviour share a class.
 - **A guard is proven red.** Show that a new check fails when the thing it checks for is broken, and make a check that reads source or tables fail when it finds nothing to read.
 

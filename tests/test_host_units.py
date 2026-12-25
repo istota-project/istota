@@ -26,7 +26,7 @@ from istota.config import DevboxConfig
 from istota.sandbox.vpn_route import VPN_PROXY
 from istota.lib.rclone_conf import render_webdav_remote
 from tests.support import rotation
-from tests.support.host_stubs import install_flock, install_nft_stub
+from tests.support.host_stubs import install_flock, install_nft_stub, write_stub
 
 REPO = Path(__file__).resolve().parent.parent
 HOST = REPO / "host"
@@ -53,8 +53,7 @@ def _unit(path: Path) -> configparser.ConfigParser:
 
 def _stub(bindir: Path, name: str, body: str) -> None:
     path = bindir / name
-    path.write_text("#!/bin/sh\n" + body)
-    path.chmod(0o755)
+    write_stub(path, "#!/bin/sh\n" + body)
 
 
 @pytest.mark.parametrize("script", [EGRESS_SH, WATCHDOG_SH, HOLD_SH])
@@ -682,8 +681,7 @@ class TestTheBrowserFirewall:
         answer_file = tmp_path / "grant-answer"
         answer_file.write_text(answer)
         stub = tmp_path / "stack-stub"
-        stub.write_text(f'#!/bin/bash\n[ "$1" = browser-grant-addresses ] || exit 64\ncat {answer_file}\nexit {rc}\n')
-        stub.chmod(0o755)
+        write_stub(stub, f'#!/bin/bash\n[ "$1" = browser-grant-addresses ] || exit 64\ncat {answer_file}\nexit {rc}\n')
         return str(stub)
 
     def _grants(self, rig, tmp_path: Path) -> list[list[str]]:
@@ -992,8 +990,7 @@ class TestTheHostLoopbackBlock:
         bindir = tmp_path / "bin"
         bindir.mkdir(exist_ok=True)
         stub = bindir / "iptables"
-        stub.write_text(f"#!{shutil.which('python3')}\n" + STATEFUL_IPTABLES)
-        stub.chmod(0o755)
+        write_stub(stub, f"#!{shutil.which('python3')}\n" + STATEFUL_IPTABLES)
         run_env = {
             key: value for key, value in os.environ.items()
             if not key.startswith(("HOST_", "INGRESS", "ISTOTA_DEVBOX_SUBNET", "ISTOTA_BROWSER_"))
@@ -1218,8 +1215,7 @@ class TestTheLocalNetworkBlock:
 
     def test_a_browser_grant_needs_no_entry(self, rig, tmp_path):
         stub = tmp_path / "stack-stub"
-        stub.write_text("#!/bin/sh\necho 10.0.0.5\n")
-        stub.chmod(0o755)
+        write_stub(stub, "#!/bin/sh\necho 10.0.0.5\n")
         rig._run(tmp_path, {**self.ON, "ISTOTA_STACK_BIN": str(stub)})
         assert self._verdict(rig, tmp_path, "10.0.0.5", src=BROWSER) == "RETURN"
         assert self._verdict(rig, tmp_path, "10.0.0.5") == "DROP"
@@ -3326,8 +3322,7 @@ class TestTheTemplatesApplianceProvision:
                   f"refs/tags/{self.TAG}")
         bindir = tmp_path / "bin"
         bindir.mkdir()
-        (bindir / "apt-get").write_text(f'#!/bin/sh\necho "apt-get $*" >> {tmp_path}/apt-calls\nexit 1\n')
-        (bindir / "apt-get").chmod(0o755)
+        write_stub(bindir / "apt-get", f'#!/bin/sh\necho "apt-get $*" >> {tmp_path}/apt-calls\nexit 1\n')
         return {"stack": stack, "release": release, "bin": bindir, "mark": tmp_path / "provisioned"}
 
     def _run(self, tmp_path: Path, world: dict, key: str) -> subprocess.CompletedProcess:
