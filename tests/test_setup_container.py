@@ -30,6 +30,7 @@ from istota.setup_wizard import (
     CONSOLE_SECRETS,
     DAEMON_ONLY_SECRETS,
     SECRET_NAMES,
+    TUNNEL_SECRETS,
     VPN_SECRETS,
     ContainerAnswers,
     container_secret_values,
@@ -251,7 +252,7 @@ class TestTheSecretFilesMatchCompose:
         # browser's and the console relay's, in `web`, never the daemon's.
         expected = tuple(
             name for name in SECRET_NAMES
-            if name not in VPN_SECRETS and (
+            if name not in VPN_SECRETS and name not in TUNNEL_SECRETS and (
                 (service == "daemon" and name not in CONSOLE_SECRETS)
                 or (service == "web" and name not in DAEMON_ONLY_SECRETS)
             )
@@ -302,7 +303,7 @@ class TestTheSecretFilesMatchCompose:
             if name == "claude_code_oauth_token":
                 continue
             # Read as a file and never as a variable.
-            if name in DAEMON_ONLY_SECRETS | CONSOLE_SECRETS | VPN_SECRETS.keys():
+            if name in DAEMON_ONLY_SECRETS | CONSOLE_SECRETS | TUNNEL_SECRETS | VPN_SECRETS.keys():
                 continue
             if name.upper() in servarr | providers:
                 continue

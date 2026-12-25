@@ -752,3 +752,9 @@ class TestRestoreChangeSet:
     def test_an_unreadable_stored_document_is_a_change_error(self):
         with pytest.raises(ChangeError):
             edits.restore_change_set("not = [toml", CURRENT, "d1")
+
+
+def test_the_tunnels_token_is_the_hosts_to_set():
+    """It belongs with a route in the provider's dashboard, and no page shows it."""
+    with pytest.raises(ChangeError, match="set on the host"):
+        edits._read_secrets({"istota_cloudflare_tunnel_token": "chosen"})

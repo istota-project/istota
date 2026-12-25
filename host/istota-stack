@@ -583,6 +583,22 @@ compose() {
         fi
         if [ "$vpn_with" = 1 ]; then files+=(-f "$VPN_OVERLAY"); fi
     fi
+    # The tunnel's, by the same rule and WITH_TUNNEL.
+    local public tunnel_with="${WITH_TUNNEL:-}"
+    public="$(public_address_settings)"
+    if [ -f "$TUNNEL_OVERLAY" ]; then
+        if [ -n "$tunnel_with" ]; then
+            :
+        elif [ "${1:-}" = up ]; then
+            if [ -n "$(setting_field "$public" tunnel)" ] && [ -z "$(tunnel_left_out "$public")" ] \
+                    && overlay_image_present "$TUNNEL_OVERLAY"; then
+                tunnel_with=1
+            fi
+        elif [ -n "$(tunnel_containers)" ]; then
+            tunnel_with=1
+        fi
+        if [ "$tunnel_with" = 1 ]; then files+=(-f "$TUNNEL_OVERLAY"); fi
+    fi
     # Every variable is set on every call, empty included, so .env supplies none.
     local line vpn_hosts="" vpn_provider="" vpn_address="" vpn_relays="" vpn_countries="" vpn_cities="" \
         vpn_endpoint_ip="" vpn_endpoint_port="" vpn_public_key="" vpn_key_set=0 vpn_psk_set=0 vpn_psk_file=""
@@ -632,6 +648,10 @@ compose() {
             ISTOTA_VPN_ENDPOINT_IP="$vpn_endpoint_ip" ISTOTA_VPN_ENDPOINT_PORT="$vpn_endpoint_port" \
             ISTOTA_VPN_PUBLIC_KEY="$vpn_public_key" ISTOTA_VPN_PRESHARED_KEY_FILE="$vpn_psk_file" \
             ISTOTA_VPN_KEY_SET="$vpn_key_set" ISTOTA_VPN_PRESHARED_KEY_SET="$vpn_psk_set"
+        # For nginx, whatever the ingress: it and the entrypoint refuse the name
+        # beside another one, where leaving it out would hide the mistake.
+        ISTOTA_PUBLIC_HOSTNAME="$(setting_field "$public" hostname)"
+        export ISTOTA_PUBLIC_HOSTNAME
         # The web service's trust store; the daemon reads it out of host.env.
         # Not under its own name, which docker on this host would read too.
         # Quotes dropped, as compose drops them for the daemon.
@@ -1298,8 +1318,7 @@ VPN_OVERLAY="${SRC}/docker/docker-compose.vpn.yml"
 VPN_KEY=istota_vpn_wireguard_private_key
 VPN_PRESHARED_KEY=istota_vpn_wireguard_preshared_key
 VPN_TUN_DEVICE="${ISTOTA_VPN_TUN_DEVICE:-/dev/net/tun}"
-# Seconds: `up` waits for the pull, and istota-stack.service gives it 15 minutes.
-VPN_PULL_TIMEOUT=300
+OVERLAY_PULL_TIMEOUT=300
 
 # `[vpn]` out of config.toml, one KEY=VALUE a line, nothing at all while it is off
 # or the config cannot be read. `problem` is why it cannot start, and only without
@@ -1427,19 +1446,36 @@ else:
 PY
 }
 
-# One setting out of vpn_settings' lines, empty when it is not there.
-vpn_field() { sed -n "s/^$2=//p" <<<"$1"; }
+# One setting out of vpn_settings' or public_address_settings' lines, empty when
+# it is not there.
+setting_field() { sed -n "s/^$2=//p" <<<"$1"; }
+vpn_field() { setting_field "$@"; }
 
-# The image the overlay pins, which is the one place it is named.
-vpn_image() { sed -n 's|^ *image: \([^ ]*@sha256:[0-9a-f]*\)$|\1|p' "$VPN_OVERLAY" 2>/dev/null; }
+# The image an overlay pins, which is the one place it is named.
+overlay_image() { sed -n 's|^ *image: \([^ ]*@sha256:[0-9a-f]*\)$|\1|p' "$1" 2>/dev/null; }
 
-vpn_image_present() { docker image inspect "$(vpn_image)" >/dev/null 2>&1; }
+overlay_image_present() { docker image inspect "$(overlay_image "$1")" >/dev/null 2>&1; }
 
-# The vpn service's containers in this stack, running or not.
-vpn_containers() {
-    docker ps -aq --filter "label=com.docker.compose.project=${PROJECT}" \
-        --filter label=com.docker.compose.service=vpn 2>/dev/null || true
+vpn_image_present() { overlay_image_present "$VPN_OVERLAY"; }
+
+# Pull the image an overlay pins, and print why when it cannot be. `up` waits for
+# it, and istota-stack.service gives an `up` 15 minutes, so the pull has a limit.
+pull_overlay_image() {
+    local error limit=()
+    # macOS, where the tests run, has no timeout.
+    if command -v timeout >/dev/null 2>&1; then limit=(timeout "$OVERLAY_PULL_TIMEOUT"); fi
+    if ! error="$(${limit[@]+"${limit[@]}"} docker pull --quiet "$(overlay_image "$1")" 2>&1 >/dev/null)"; then
+        echo "its image could not be pulled ($(tail -n 1 <<<"${error:-no answer in ${OVERLAY_PULL_TIMEOUT} seconds}")); the next \`istota-stack up\` tries again"
+    fi
 }
+
+# One service's containers in this stack, running or not.
+service_containers() {
+    docker ps -aq --filter "label=com.docker.compose.project=${PROJECT}" \
+        --filter "label=com.docker.compose.service=$1" 2>/dev/null || true
+}
+
+vpn_containers() { service_containers vpn; }
 
 # Why an enabled VPN stays out of the stack, given vpn_settings' lines, or nothing.
 # The image is asked about apart: `stack_up` pulls it once the rest is in place.
@@ -1462,21 +1498,113 @@ vpn_left_out() {
 # Whether an `up` starts the VPN, pulling its image when that is all that is
 # missing. It never fails the `up`: one line says why the VPN is left out.
 vpn_can_start() {
-    local settings reason image error limit=()
+    local settings reason
     settings="$(vpn_settings)"
     [ "$(vpn_field "$settings" enabled)" = 1 ] || return 1
     reason="$(vpn_left_out "$settings")"
     if [ -z "$reason" ] && ! vpn_image_present; then
-        image="$(vpn_image)"
         log "pulling the VPN's image"
-        # macOS, where the tests run, has no timeout.
-        if command -v timeout >/dev/null 2>&1; then limit=(timeout "$VPN_PULL_TIMEOUT"); fi
-        if ! error="$(${limit[@]+"${limit[@]}"} docker pull --quiet "$image" 2>&1 >/dev/null)"; then
-            reason="its image could not be pulled ($(tail -n 1 <<<"${error:-no answer in ${VPN_PULL_TIMEOUT} seconds}")); the next \`istota-stack up\` tries again"
-        fi
+        reason="$(pull_overlay_image "$VPN_OVERLAY")"
     fi
     [ -n "$reason" ] || return 0
     log "WARNING: [vpn] is enabled and does not start: ${reason}. Everything else starts, and reads meant for the VPN fail, until \`istota-stack vpn watch\` suspends it and they do what when_down says."
+    return 1
+}
+
+# --- the public address -------------------------------------------------------
+
+TUNNEL_OVERLAY="${SRC}/docker/docker-compose.tunnel.yml"
+TUNNEL_TOKEN=istota_cloudflare_tunnel_token
+
+# `[site] public_hostname` and `tunnel` out of config.toml, one KEY=VALUE a line,
+# under vpn_settings' rules: nothing while both are unset or the config cannot be
+# read. `problem` is why the daemon refuses the config over them, and then there
+# is no `hostname`. The rules are config.py's `_validate_public_hostname`, and a
+# test holds the two to one answer.
+public_address_settings() {
+    local path="${CONFIG_DIR}/config.toml"
+    [ -f "$path" ] || return 0
+    python3 -I -X utf8 - "$path" <<'PY' 2>/dev/null || true
+import os, re, stat, sys, tomllib
+from urllib.parse import urlsplit
+TUNNELS = ("cloudflare",)
+LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+if not stat.S_ISREG(os.fstat(fd).st_mode):
+    sys.exit(0)
+with os.fdopen(fd, "rb") as f:
+    document = tomllib.loads(f.read(1 << 20).decode())
+table = document.get("site")
+if not isinstance(table, dict):
+    sys.exit(0)
+
+def text(name):
+    """A string as the loader takes one: a number is read as its text."""
+    value = table.get(name, "")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    return value if isinstance(value, str) else ""
+
+def is_loopback(hostname):
+    try:
+        name = urlsplit(f"//{hostname}").hostname
+    except ValueError:
+        return False
+    return (name or hostname) in ("localhost", "127.0.0.1", "::1")
+
+def problem(name):
+    if not name.isascii():
+        return "[site] public_hostname: write an internationalized name in its xn-- form"
+    labels = name.lower().split(".")
+    if len(name) > 253 or not all(re.fullmatch(LABEL, label) for label in labels):
+        return "[site] public_hostname: it must be a bare DNS name such as istota.example.com"
+    if labels[-1] == "localhost" or not labels[-1][0].isalpha() or len(labels) < 2:
+        return "[site] public_hostname: it must be a name with a domain, as in istota.example.com"
+    if not is_loopback(text("hostname")):
+        return "[site] public_hostname is for an install whose hostname is localhost:<port>"
+    return ""
+
+name = text("public_hostname")
+if not name:
+    sys.exit(0)
+reason = problem(name)
+print("problem=" + reason if reason else "hostname=" + name.lower())
+if text("tunnel") in TUNNELS:
+    print("tunnel=" + text("tunnel"))
+PY
+}
+
+tunnel_containers() { service_containers cloudflared; }
+
+# Why the tunnel `[site]` asks for stays out of the stack, given
+# public_address_settings' lines, or nothing. The image is asked about apart.
+tunnel_left_out() {
+    local settings="$1" problem ingress
+    problem="$(setting_field "$settings" problem)"
+    ingress="$(env_get "$HOST_ENV" INGRESS)"
+    if [ -n "$problem" ]; then
+        echo "$problem"
+    elif [ -n "$ingress" ] && [ "$ingress" != local ]; then
+        echo "[site] public_hostname is for INGRESS=local"
+    elif ! secret_file_set "$TUNNEL_TOKEN"; then
+        echo "the secret file ${TUNNEL_TOKEN} is empty"
+    elif [ ! -f "$TUNNEL_OVERLAY" ]; then
+        echo "this release has no tunnel service"
+    fi
+}
+
+# vpn_can_start's question for the tunnel, which never fails the `up` either.
+tunnel_can_start() {
+    local settings reason
+    settings="$(public_address_settings)"
+    [ -n "$(setting_field "$settings" tunnel)" ] || return 1
+    reason="$(tunnel_left_out "$settings")"
+    if [ -z "$reason" ] && ! overlay_image_present "$TUNNEL_OVERLAY"; then
+        log "pulling the tunnel's image"
+        reason="$(pull_overlay_image "$TUNNEL_OVERLAY")"
+    fi
+    [ -n "$reason" ] || return 0
+    log "WARNING: the public address has no tunnel: ${reason}. Everything else starts, and the local address works."
     return 1
 }
 
@@ -2130,12 +2258,42 @@ refuse_older_checkout_on_pinned_browser_network() {
     die "${tag} predates the browser's fixed network, and cannot build while the stack runs on it. Run \`istota-stack down\`, then this update again; nothing was changed."
 }
 
+# `up` for stack_up, whose `active` this keeps to what was started. Compose stops at
+# the first container that does not start, and neither the VPN's nor the tunnel's
+# must cost the rest of the stack. The VPN goes first: it has a device, an address
+# and a provider that can fail, and the tunnel's container has nothing.
+up_with_what_starts() {
+    local vpn="$1" tunnel="$2" arg status=0 args
+    shift 2
+    while :; do
+        WITH_VPN="$vpn" WITH_TUNNEL="$tunnel" compose "$@" && return 0
+        status=$?
+        if [ "$vpn" = 1 ]; then
+            log "WARNING: the stack did not start with the VPN; starting it without. Reads meant for the VPN fail, until \`istota-stack vpn watch\` suspends it and they do what when_down says; \`istota-stack up\` tries it again."
+            vpn=0
+        elif [ "$tunnel" = 1 ]; then
+            log "WARNING: the stack did not start with the tunnel; starting it without. The public address does not answer; \`istota-stack up\` tries it again."
+            tunnel=0
+        else
+            return "$status"
+        fi
+        args=()
+        for arg in "$@"; do
+            if [ "$arg" = vpn ] && [ "$vpn" = 0 ]; then continue; fi
+            if [ "$arg" = cloudflared ] && [ "$tunnel" = 0 ]; then continue; fi
+            args+=("$arg")
+        done
+        set -- "${args[@]}"
+        active="$(WITH_VPN="$vpn" WITH_TUNNEL="$tunnel" compose config --services)"
+    done
+}
+
 # `up -d`, then the containers of services no active profile names removed:
 # compose counts a service whose profile was turned off as defined, so neither
 # `down` nor `--remove-orphans` stops its container. One-off containers (setup,
 # apply) are left alone.
 stack_up() {
-    local active id service tag missing arg status vpn=0 without_vpn=() up_args=(up -d --remove-orphans)
+    local active id service tag missing vpn=0 tunnel=0 up_args=(up -d --remove-orphans)
     if egress_held && ! egress_hold_table_present; then
         die "the stack is held (${EGRESS_HOLD_FILE}), but ${HELD_WITHOUT_TABLE}"
     fi
@@ -2157,7 +2315,8 @@ stack_up() {
     # Decided once, for the service list and the `up` alike. Left out, a running
     # vpn container is an orphan to this `up`, which removes it.
     if vpn_can_start; then vpn=1; fi
-    active="$(WITH_VPN="$vpn" compose config --services)"
+    if tunnel_can_start; then tunnel=1; fi
+    active="$(WITH_VPN="$vpn" WITH_TUNNEL="$tunnel" compose config --services)"
     # The app's images came from a release archive: an `up` that built one
     # would fetch from the network (Chrome, for the browser's), which a VM
     # with none fails half-way. What a local layer has not made yet waits
@@ -2172,16 +2331,7 @@ stack_up() {
         fi
     fi
     # Explicit: a caller on the left of `||` runs this with set -e off.
-    WITH_VPN="$vpn" compose "${up_args[@]}" || {
-        status=$?
-        [ "$vpn" = 1 ] || return "$status"
-        # Compose stops at the first container that does not start, and the VPN's
-        # must not cost the rest of the stack.
-        log "WARNING: the stack did not start with the VPN; starting it without. Reads meant for the VPN fail, until \`istota-stack vpn watch\` suspends it and they do what when_down says; \`istota-stack up\` tries it again."
-        for arg in "${up_args[@]}"; do [ "$arg" = vpn ] || without_vpn+=("$arg"); done
-        active="$(WITH_VPN=0 compose config --services)"
-        WITH_VPN=0 compose "${without_vpn[@]}" || return $?
-    }
+    up_with_what_starts "$vpn" "$tunnel" "${up_args[@]}" || return $?
     docker ps -a --filter "label=com.docker.compose.project=${PROJECT}" --filter label=com.docker.compose.oneoff=False \
             --format '{{.ID}} {{.Label "com.docker.compose.service"}}' | while read -r id service; do
         [ -n "$id" ] || continue
@@ -2210,7 +2360,7 @@ release_stack_up() {
 # The services this stack builds. web runs the daemon service's
 # image, so building them again would only repeat it.
 build_services() {
-    compose config --services | grep -vxE 'web|webhooks|nginx|signaling|vpn' || true
+    compose config --services | grep -vxE 'web|webhooks|nginx|signaling|vpn|cloudflared' || true
 }
 
 # The core images first, from the release's compose file alone: the

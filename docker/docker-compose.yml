@@ -410,6 +410,9 @@ services:
       WEB_PORT: ${WEB_PORT:-8766}
       NGINX_CLIENT_MAX_BODY_SIZE: ${NGINX_CLIENT_MAX_BODY_SIZE:-512M}
       ISTOTA_SITE: ${ISTOTA_SITE_DIR:+1}
+      # `[site] public_hostname`, which istota-stack reads out of config.toml: adds
+      # the listener the tunnel reaches (docker-compose.tunnel.yml).
+      ISTOTA_PUBLIC_HOSTNAME: ${ISTOTA_PUBLIC_HOSTNAME:-}
     restart: unless-stopped
     logging: *logging
 
@@ -784,6 +787,9 @@ secrets:
     file: ${ISTOTA_SECRETS_DIR:-./secrets}/istota_vpn_wireguard_private_key
   istota_vpn_wireguard_preshared_key:
     file: ${ISTOTA_SECRETS_DIR:-./secrets}/istota_vpn_wireguard_preshared_key
+  # The same for docker-compose.tunnel.yml's.
+  istota_cloudflare_tunnel_token:
+    file: ${ISTOTA_SECRETS_DIR:-./secrets}/istota_cloudflare_tunnel_token
 
 volumes:
   data:

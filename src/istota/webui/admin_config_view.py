@@ -839,6 +839,7 @@ def _secret_files(config: "Config", ctx: dict, sections: list[dict]) -> list[dic
         DAEMON_ONLY_SECRETS,
         GENERATED_SECRETS,
         SECRET_NAMES,
+        TUNNEL_SECRETS,
         VPN_SECRETS,
     )
 
@@ -846,7 +847,7 @@ def _secret_files(config: "Config", ctx: dict, sections: list[dict]) -> list[dic
     config_keys = {name: dotted for dotted, name in credential_files().items() if name}
     entries = []
     for name in SECRET_NAMES:
-        if name in GENERATED_SECRETS:
+        if name in GENERATED_SECRETS or name in TUNNEL_SECRETS:
             continue
         dotted = config_keys.get(name)
         if dotted:

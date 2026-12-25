@@ -193,6 +193,7 @@ istota_secret_names:
   - istota_browser_vnc_password
   - istota_vpn_wireguard_private_key
   - istota_vpn_wireguard_preshared_key
+  - istota_cloudflare_tunnel_token
 # name: value, from the vault. A name given here is written exactly, "" included.
 # A name left out is created empty if missing and otherwise left alone, so a
 # file the wizard or the import wrote survives a play that does not manage it.

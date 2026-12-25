@@ -529,6 +529,9 @@ SECRET_NAMES: tuple[str, ...] = (
     # (VPN_SECRETS).
     "istota_vpn_wireguard_private_key",
     "istota_vpn_wireguard_preshared_key",
+    # What `[site] tunnel` connects with. Compose mounts it on the `cloudflared`
+    # service alone (TUNNEL_SECRETS).
+    "istota_cloudflare_tunnel_token",
 )
 
 #: Secret files that compose mounts on the `daemon` service and not on `web`.
@@ -548,6 +551,11 @@ VPN_SECRETS: dict[str, str] = {
     "istota_vpn_wireguard_private_key": "ISTOTA_VPN_KEY_SET",
     "istota_vpn_wireguard_preshared_key": "ISTOTA_VPN_PRESHARED_KEY_SET",
 }
+
+#: Secret files that only the tunnel's container mounts. A person supplies the
+#: token on the host, with the route it belongs to, so the admin page, the config
+#: editor and its backups leave it alone.
+TUNNEL_SECRETS: frozenset[str] = frozenset({"istota_cloudflare_tunnel_token"})
 
 #: Secret files no person supplies: `istota-stack` and setup generate them, and
 #: the admin page neither shows them nor takes a new value.
@@ -932,6 +940,7 @@ def container_secret_values(a: ContainerAnswers) -> dict[str, str]:
         "istota_browser_vnc_password": a.browser_vnc_password,
         "istota_vpn_wireguard_private_key": a.vpn_private_key,
         "istota_vpn_wireguard_preshared_key": a.vpn_preshared_key,
+        "istota_cloudflare_tunnel_token": "",
     }
     assert tuple(values) == SECRET_NAMES
     return values

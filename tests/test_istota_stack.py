@@ -5111,6 +5111,337 @@ class TestTheVpnReader:
         assert result.stdout == ""
 
 
+class _TunnelStack(_VpnStack):
+    """A stack whose `[site] tunnel` can start, with `[vpn]` off."""
+
+    CONFIG = '[site]\nhostname = "localhost:8181"\npublic_hostname = "istota.example.com"\ntunnel = "cloudflare"\n'
+    OVERLAY = "docker-compose.tunnel.yml"
+    TOKEN = "istota_cloudflare_tunnel_token"
+
+    def __init__(self, fx: Fixture) -> None:
+        super().__init__(fx)
+        shutil.copy(REPO / "docker" / _VpnStack.OVERLAY, fx.src / "docker")
+        self.secret(self.TOKEN, "stub-token")
+        stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
+        stub.write_text(stub.read_text().replace(
+            'case "$args" in\n',
+            'case "$args" in\n'
+            '  *"label=com.docker.compose.service=cloudflared "*) echo "${STUB_TUNNEL_CONTAINER:-}"; exit 0 ;;\n'
+            '  *"docker-compose.vpn.yml"*"docker-compose.tunnel.yml"*" config --services "*)\n'
+            '    printf "daemon\\nweb\\nnginx\\nvpn\\ncloudflared\\n"; exit 0 ;;\n'
+            '  *"docker-compose.tunnel.yml"*" config --services "*) printf "daemon\\nweb\\nnginx\\ncloudflared\\n"; exit 0 ;;\n',
+            1,
+        ))
+
+    def image(self) -> str:
+        return self.document()["services"]["cloudflared"]["image"]
+
+    def document(self) -> dict:
+        import yaml
+
+        return yaml.safe_load((REPO / "docker" / self.OVERLAY).read_text())
+
+    def host_env(self, line: str) -> None:
+        path = self.fx.stack / "host.env"
+        path.write_text((path.read_text() if path.exists() else "") + line + "\n")
+
+    def fail_up_with(self, *overlays: str) -> None:
+        """Every `up` naming one of these files fails, as compose does at a container that does not start."""
+        stub = Path(self.fx.env["PATH"].split(":")[0]) / "docker"
+        stub.write_text(stub.read_text().replace(
+            'case "$args" in\n',
+            'case "$args" in\n' + "".join(f'  *"{name}"*" up -d "*) echo "no" >&2; exit 1 ;;\n' for name in overlays),
+            1,
+        ))
+
+
+@pytest.fixture
+def tunnel(fx) -> _TunnelStack:
+    return _TunnelStack(fx)
+
+
+class TestTheTunnelOverlay:
+    """`[site] tunnel = "cloudflare"` adds one container that reaches nginx, and
+    costs the stack nothing where it cannot start. The public name goes to nginx
+    either way, since a front of the person's own uses the same listener."""
+
+    LEFT_OUT = "the public address has no tunnel"
+
+    def test_a_tunnel_that_can_start_is_started(self, tunnel):
+        result, call, env = tunnel.up()
+        assert f"-f {tunnel.fx.src}/docker/{tunnel.OVERLAY}" in call
+        assert self.LEFT_OUT not in result.stdout + result.stderr
+        assert env["ISTOTA_PUBLIC_HOSTNAME"] == "istota.example.com"
+        assert not any(" pull " in f" {c} " for c in tunnel.fx.docker_calls())
+
+    def test_a_front_of_the_persons_own_gets_the_name_and_no_container(self, tunnel):
+        tunnel.config(tunnel.CONFIG.replace('"cloudflare"', '""'))
+        result, call, env = tunnel.up(STUB_MISSING_IMAGES=tunnel.image())
+        assert tunnel.OVERLAY not in call
+        assert "tunnel" not in (result.stdout + result.stderr).lower()
+        assert env["ISTOTA_PUBLIC_HOSTNAME"] == "istota.example.com"
+        assert not any("pull" in c for c in tunnel.fx.docker_calls())
+
+    @pytest.mark.parametrize("config", ["", '[site]\nhostname = "localhost:8181"\n'])
+    def test_off_adds_nothing_and_says_nothing(self, tunnel, config):
+        tunnel.config(config)
+        (tunnel.fx.stack / ".env").open("a").write("ISTOTA_PUBLIC_HOSTNAME=planted.example.com\n")
+        result, call, env = tunnel.up()
+        assert tunnel.OVERLAY not in call
+        assert "tunnel" not in (result.stdout + result.stderr).lower()
+        # Empty rather than unset, so compose does not take the one in .env.
+        assert env["ISTOTA_PUBLIC_HOSTNAME"] == ""
+
+    @pytest.mark.parametrize("missing,reason", [
+        ("token", "istota_cloudflare_tunnel_token is empty"),
+        ("token file", "istota_cloudflare_tunnel_token is empty"),
+        ("overlay", "this release has no tunnel service"),
+        ("ingress", "is for INGRESS=local"),
+        ("image", "could not be pulled (no such host)"),
+        ("config", "it must be a bare DNS name"),
+    ])
+    def test_what_it_needs(self, tunnel, missing, reason):
+        env = {}
+        if missing == "token":
+            tunnel.secret(tunnel.TOKEN, "")
+        elif missing == "token file":
+            (tunnel.fx.stack / "secrets" / tunnel.TOKEN).unlink()
+        elif missing == "overlay":
+            (tunnel.fx.src / "docker" / tunnel.OVERLAY).unlink()
+        elif missing == "ingress":
+            tunnel.host_env("INGRESS=direct")
+        elif missing == "image":
+            env = {"STUB_MISSING_IMAGES": tunnel.image(), "STUB_PULL_FAILS": "1"}
+        elif missing == "config":
+            tunnel.config(tunnel.CONFIG.replace("istota.example.com", "https://istota.example.com"))
+        result, call, seen = tunnel.up(**env)
+        output = result.stdout + result.stderr
+        assert tunnel.OVERLAY not in call
+        assert output.count(self.LEFT_OUT) == 1, output
+        assert reason in output
+        # nginx and the entrypoint refuse the name under another ingress, so it still crosses.
+        assert seen["ISTOTA_PUBLIC_HOSTNAME"] == ("" if missing == "config" else "istota.example.com")
+
+    def test_the_image_is_pulled_before_the_up_when_it_is_missing(self, tunnel):
+        _result, call, _env = tunnel.up(STUB_MISSING_IMAGES=tunnel.image())
+        assert tunnel.OVERLAY in call
+        calls = tunnel.fx.docker_calls()
+        assert calls.index(f"pull --quiet {tunnel.image()}") < calls.index(call)
+
+    def test_a_tunnel_container_that_cannot_start_does_not_cost_the_stack(self, tunnel):
+        tunnel.fail_up_with(tunnel.OVERLAY)
+        result = tunnel.fx.run("up")
+        assert result.returncode == 0, result.stderr
+        assert "did not start with the tunnel" in result.stdout + result.stderr
+        ups = [call for call in tunnel.fx.docker_calls() if " up -d " in f"{call} "]
+        assert [tunnel.OVERLAY in call for call in ups] == [True, False]
+
+    @pytest.mark.parametrize("broken,tried", [
+        ((_VpnStack.OVERLAY,), [(True, True), (False, True)]),
+        ((_VpnStack.OVERLAY, _TunnelStack.OVERLAY), [(True, True), (False, True), (False, False)]),
+    ])
+    def test_a_vpn_that_cannot_start_keeps_the_tunnel(self, tunnel, broken, tried):
+        tunnel.config(tunnel.CONFIG + _VpnStack.CONFIG)
+        tunnel.fail_up_with(*broken)
+        result = tunnel.fx.run("up")
+        assert result.returncode == 0, result.stderr
+        ups = [call for call in tunnel.fx.docker_calls() if " up -d " in f"{call} "]
+        assert [(_VpnStack.OVERLAY in call, tunnel.OVERLAY in call) for call in ups] == tried
+
+    def test_the_service_that_was_just_started_is_not_removed(self, tunnel):
+        container = "abc123 cloudflared\n"
+        tunnel.up(STUB_PROJECT_CONTAINERS=container)
+        assert "rm -f abc123" not in tunnel.fx.docker_calls()
+        tunnel.config("")
+        tunnel.up(STUB_PROJECT_CONTAINERS=container)
+        assert "rm -f abc123" in tunnel.fx.docker_calls()
+
+    @pytest.mark.parametrize("verb", ["run --rm --no-deps daemon true", "down", "ps", "stop", "up -d"])
+    def test_a_stopped_or_running_container_is_seen_by_every_verb_but_up(self, tunnel, verb):
+        """`down` has to see it to stop it, whatever the config says by then."""
+        def files(**env):
+            tunnel.fx.calls.unlink(missing_ok=True)
+            assert _source(tunnel.fx, f"compose {verb}", **env).returncode == 0
+            calls = [call for call in tunnel.fx.docker_calls() if f" {verb} " in f"{call} "]
+            assert len(calls) == 1, tunnel.fx.docker_calls()
+            return tunnel.OVERLAY in calls[0]
+
+        assert files() == (verb == "up -d")
+        tunnel.config("")
+        assert files(STUB_TUNNEL_CONTAINER="abc123") == (verb != "up -d")
+
+    def test_an_older_checkout_never_names_the_file(self, tunnel):
+        (tunnel.fx.src / "docker" / tunnel.OVERLAY).unlink()
+        for verb in ("up -d", "down"):
+            result = _source(tunnel.fx, f'WITH_TUNNEL=1; docker() {{ echo "docker $*"; }}; compose {verb}')
+            assert result.returncode == 0, result.stderr
+            assert tunnel.OVERLAY not in result.stdout
+
+    def test_it_is_not_an_image_this_stack_builds(self, tunnel):
+        result = _source(tunnel.fx, "build_services", STUB_TUNNEL_CONTAINER="abc123")
+        assert result.stdout.split() == ["daemon"]
+
+    def test_the_token_is_on_no_argv_in_no_environment_and_not_printed(self, tunnel):
+        tunnel.secret(tunnel.TOKEN, "SENTINEL-TOKEN")
+        result, _call, env = tunnel.up()
+        assert "SENTINEL" not in result.stdout + result.stderr + tunnel.fx.calls.read_text() + str(env)
+
+    def test_a_link_in_place_of_the_token_is_no_token(self, tunnel, tmp_path):
+        target = tmp_path / "elsewhere"
+        target.write_text("planted")
+        path = tunnel.fx.stack / "secrets" / tunnel.TOKEN
+        path.unlink()
+        path.symlink_to(target)
+        result = _source(tunnel.fx, 'tunnel_left_out "$(public_address_settings)"')
+        assert "is empty" in result.stdout
+
+    def test_the_service(self, tunnel):
+        import yaml
+
+        doc = tunnel.document()
+        service = doc["services"]["cloudflared"]
+        base = yaml.safe_load((REPO / "docker" / "docker-compose.yml").read_text())
+        assert re.fullmatch(r"cloudflare/cloudflared:[0-9.]+@sha256:[0-9a-f]{64}", service["image"])
+        assert service["pull_policy"] == "never"
+        # The token's file is 0400 and 10001's, and no capability is left to read past that.
+        assert service["user"] == "10001:10001"
+        assert service["cap_drop"] == ["ALL"]
+        assert service["read_only"] is True
+        assert service["security_opt"] == ["no-new-privileges:true"]
+        assert not {"cap_add", "ports", "volumes", "env_file"} & set(service)
+        assert service["secrets"] == [tunnel.TOKEN]
+        assert service["environment"]["TUNNEL_TOKEN_FILE"] == f"/run/secrets/{tunnel.TOKEN}"
+        assert service["environment"]["TUNNEL_METRICS"].startswith("127.0.0.1:")
+        assert service["environment"]["TUNNEL_METRICS"] in service["healthcheck"]["test"]
+        assert "--no-autoupdate" in service["command"]
+        assert service["logging"] == base["services"]["daemon"]["logging"]
+        # nginx is all it shares a network with, and nginx keeps the network it had.
+        assert list(service["networks"]) == ["tunnel"]
+        assert set(doc["services"]) == {"cloudflared", "nginx"}
+        assert set(doc["services"]["nginx"]) == {"networks"}
+        assert set(doc["services"]["nginx"]["networks"]) == {"default", "tunnel"}
+        assert "networks" not in base["services"]["nginx"]
+        for name, other in base["services"].items():
+            assert tunnel.TOKEN not in other.get("secrets", []), name
+
+    def test_the_service_url_doctor_names_is_the_one_nginx_answers(self, tunnel):
+        """A person types it into Cloudflare's dashboard, so it cannot move."""
+        from istota.doctor import TUNNEL_SERVICE_URL
+
+        host, _, port = TUNNEL_SERVICE_URL.removeprefix("http://").partition(":")
+        assert host in tunnel.document()["services"]["nginx"]["networks"]["tunnel"]["aliases"]
+        listener = (REPO / "docker" / "nginx" / "listen-public.conf").read_text()
+        ports = re.findall(r"^\s*listen (\d+)[ ;]", listener, re.M)
+        assert ports and set(ports) == {port}
+
+    def test_the_firewall_and_the_hold_see_the_networks_bridge(self, tunnel):
+        """Both match on the interface, so its name is fixed, at Linux's 15 characters or fewer."""
+        network = tunnel.document()["networks"]["tunnel"]
+        name = network["driver_opts"]["com.docker.network.bridge.name"]
+        assert name.startswith("br-") and len(name) <= 15
+        assert f'TUNNEL_BRIDGE="{name}"' in (REPO / "host" / "istota-devbox-egress.sh").read_text()
+
+
+class TestThePublicAddressReader:
+    """Root reads `[site]` with no istota to import, so these hold it to the loader."""
+
+    LOCAL = '[site]\nhostname = "localhost:8181"\n'
+
+    DOCUMENTS = {
+        "no-table": "",
+        "not-a-table": "site = 3\n",
+        "off": LOCAL,
+        "good": f'{LOCAL}public_hostname = "istota.example.com"\ntunnel = "cloudflare"\n',
+        "front-of-ones-own": f'{LOCAL}public_hostname = "istota.example.com"\n',
+        "capitals": f'{LOCAL}public_hostname = "Istota.Example.COM"\ntunnel = "cloudflare"\n',
+        "padded": f'{LOCAL}public_hostname = " istota.example.com"\n',
+        "trailing-newline": f'{LOCAL}public_hostname = "istota.example.com\\n"\n',
+        "trailing-dot": f'{LOCAL}public_hostname = "istota.example.com."\n',
+        "scheme": f'{LOCAL}public_hostname = "https://istota.example.com"\n',
+        "port": f'{LOCAL}public_hostname = "istota.example.com:443"\n',
+        "path": f'{LOCAL}public_hostname = "istota.example.com/x"\n',
+        "nginx-syntax": f'{LOCAL}public_hostname = "a.example.com; return 200"\n',
+        "wildcard": f'{LOCAL}public_hostname = "*.example.com"\n',
+        "underscore": f'{LOCAL}public_hostname = "a_b.example.com"\n',
+        "one-label": f'{LOCAL}public_hostname = "istota"\n',
+        "loopback-name": f'{LOCAL}public_hostname = "istota.localhost"\n',
+        "an-address": f'{LOCAL}public_hostname = "192.0.2.10"\n',
+        "numeric-last-label": f'{LOCAL}public_hostname = "istota.0x7f"\n',
+        "international": f'{LOCAL}public_hostname = "\u0142.example.com"\n',
+        "kelvin-sign": f'{LOCAL}public_hostname = "\u212a.example.com"\n',
+        "punycode": f'{LOCAL}public_hostname = "xn--uda.example.com"\n',
+        "long-label": f'{LOCAL}public_hostname = "{"a" * 64}.example.com"\n',
+        "longest-label": f'{LOCAL}public_hostname = "{"a" * 63}.example.com"\n',
+        "too-long": f'{LOCAL}public_hostname = "{".".join(["a" * 62] * 4)}.example.com"\n',
+        "edge-hyphen": f'{LOCAL}public_hostname = "-a.example.com"\n',
+        "a-number": f"{LOCAL}public_hostname = 3\n",
+        "a-float": f"{LOCAL}public_hostname = 1.5\n",
+        "a-boolean": f"{LOCAL}public_hostname = true\ntunnel = \"cloudflare\"\n",
+        "a-list": f'{LOCAL}public_hostname = ["istota.example.com"]\n',
+        "tunnel-unknown": f'{LOCAL}public_hostname = "istota.example.com"\ntunnel = "wireguard"\n',
+        "tunnel-capital": f'{LOCAL}public_hostname = "istota.example.com"\ntunnel = "Cloudflare"\n',
+        "tunnel-padded": f'{LOCAL}public_hostname = "istota.example.com"\ntunnel = " cloudflare"\n',
+        "tunnel-a-boolean": f'{LOCAL}public_hostname = "istota.example.com"\ntunnel = true\n',
+        "tunnel-alone": f'{LOCAL}tunnel = "cloudflare"\n',
+        "loopback-v4": '[site]\nhostname = "127.0.0.1:8181"\npublic_hostname = "istota.example.com"\n',
+        "loopback-v6": '[site]\nhostname = "[::1]:8181"\npublic_hostname = "istota.example.com"\n',
+        "loopback-v6-bare": '[site]\nhostname = "::1"\npublic_hostname = "istota.example.com"\n',
+        "loopback-capital": '[site]\nhostname = "LocalHost"\npublic_hostname = "istota.example.com"\n',
+        "own-address": '[site]\nhostname = "own.example.com"\npublic_hostname = "istota.example.com"\n',
+        "no-hostname": '[site]\npublic_hostname = "istota.example.com"\ntunnel = "cloudflare"\n',
+        "hostname-unparsable": '[site]\nhostname = "[::1"\npublic_hostname = "istota.example.com"\n',
+        "hostname-a-boolean": '[site]\nhostname = true\npublic_hostname = "istota.example.com"\n',
+    }
+
+    def _read(self, fx, document: str) -> dict[str, str]:
+        (fx.stack / "config" / "config.toml").write_text(document, encoding="utf-8")
+        result = _source(fx, "public_address_settings", LC_ALL="C", LANG="C")
+        assert result.returncode == 0, result.stderr
+        return dict(line.split("=", 1) for line in result.stdout.splitlines())
+
+    @pytest.mark.parametrize("document", DOCUMENTS.values(), ids=DOCUMENTS.keys())
+    def test_the_script_and_the_loader_agree(self, fx, document):
+        from istota.config import load_config
+
+        read = self._read(fx, document)
+        try:
+            site = load_config(fx.stack / "config" / "config.toml", apply_db_overlays=False).site
+        except ValueError:
+            # The daemon does not start on it, so nothing is served at the name.
+            assert read["problem"] and "hostname" not in read, read
+            return
+        assert "problem" not in read
+        assert read.get("hostname", "") == site.public_hostname
+        assert read.get("tunnel", "") == site.tunnel
+
+    def test_the_documents_reach_both_answers(self, fx):
+        answers = {name: self._read(fx, document) for name, document in self.DOCUMENTS.items()}
+        assert answers["good"] == {"hostname": "istota.example.com", "tunnel": "cloudflare"}
+        assert answers["capitals"] == answers["good"]
+        assert answers["front-of-ones-own"] == {"hostname": "istota.example.com"}
+        assert answers["scheme"]["problem"] and answers["own-address"]["problem"]
+        assert answers["off"] == answers["no-table"] == {}
+
+    def test_a_refused_value_is_not_printed(self, fx):
+        read = self._read(fx, f'{self.LOCAL}public_hostname = "SENTINEL/x"\n')
+        assert read["problem"] and "SENTINEL" not in str(read)
+
+    @pytest.mark.parametrize("shape", ["link", "fifo", "malformed", "missing"])
+    def test_a_file_root_should_not_read_gives_nothing(self, fx, tmp_path, shape):
+        path = fx.stack / "config" / "config.toml"
+        path.unlink(missing_ok=True)
+        if shape == "link":
+            target = tmp_path / "elsewhere.toml"
+            target.write_text(self.DOCUMENTS["good"])
+            path.symlink_to(target)
+        elif shape == "fifo":
+            os.mkfifo(path)
+        elif shape == "malformed":
+            path.write_text("[site\n")
+        result = _source(fx, "public_address_settings")
+        assert (result.returncode, result.stdout) == (0, "")
+
+
 class TestContainerLogsReachTheJournal:
     """On the VM container output goes to the journal, which is what a host's
     log shipping reads; json-file kept it out of it (#712). Docker Desktop has
