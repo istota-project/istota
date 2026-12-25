@@ -147,7 +147,7 @@ export interface UserContact {
 }
 
 export interface UserAuth {
-  method: 'email' | 'nextcloud' | 'none';
+  method: 'email' | 'nextcloud' | 'local_code' | 'none';
   email: string | null;
   can_change_password: boolean;
   // No password yet: Settings offers a link to set one.
@@ -163,6 +163,24 @@ export async function changePassword(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
   });
+}
+
+/** Ends every session of this account, this browser's too. */
+export async function signOutEverywhere(): Promise<{ signed_out: true }> {
+  return apiFetch('/account/sign-out-everywhere', { method: 'POST' });
+}
+
+/**
+ * Ends this browser's session. Outside `apiFetch`, since the route is not under
+ * the API and answers a session that is already over with the same success.
+ */
+export async function signOut(): Promise<void> {
+  const failure = 'Could not log out. Check your connection and try again.';
+  const resp = await fetch(`${base}/logout`, {
+    method: 'POST',
+    credentials: 'same-origin',
+  }).catch(() => null);
+  if (!resp?.ok) throw new Error(failure);
 }
 
 export interface User {

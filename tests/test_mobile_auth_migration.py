@@ -83,3 +83,14 @@ def test_pairing_migration_joins_callers_transaction(db_path):
         conn.execute(insert, ("alice",))
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute(insert, ("bob",))
+
+
+@pytest.mark.parametrize("table", ["web_mobile_auth_requests", "web_mobile_pairings"])
+def test_a_handoff_table_from_before_the_sign_in_time_gains_it(tmp_path, table):
+    path = tmp_path / "upgrade.db"
+    db.init_db(path)
+    with db.get_db(path) as conn:
+        conn.execute(f"ALTER TABLE {table} DROP COLUMN session_started_at")
+    db.init_db(path)
+    with db.get_db(path) as conn:
+        assert "session_started_at" in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}

@@ -1067,9 +1067,8 @@ class TestLogout:
         login_resp = await client.get("/istota/callback", follow_redirects=False)
         cookies = login_resp.cookies
 
-        resp = await client.get("/istota/logout", cookies=cookies, follow_redirects=False)
-        assert resp.status_code == 302
-        assert "/istota/login" in resp.headers["location"]
+        resp = await client.post("/istota/logout", cookies=cookies, headers={"origin": "https://example.com"})
+        assert resp.status_code == 200
 
         # Session cleared — API should return 401
         resp = await client.get("/istota/api/me", cookies=resp.cookies)

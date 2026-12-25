@@ -258,7 +258,7 @@ istota auth reset USER [--send | --print-link]     # a link to set a new one
 istota auth sign-in-code USER                # a code for the sign-in the user has open
 istota auth disable USER [--force]           # refuse sign-in and end the sessions
 istota auth enable USER
-istota auth logout-all USER                  # end the sessions
+istota auth logout-all USER                  # end the sessions, of a Nextcloud-only user too
 istota auth remove USER [--force]            # take the sign-in away; the user and their data stay
 istota web login-code [--user USER]          # a one-use code for the Mac app
 ```

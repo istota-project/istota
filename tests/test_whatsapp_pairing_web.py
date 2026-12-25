@@ -248,7 +248,7 @@ class _FakeRequest:
         self.headers: dict[str, str] = {}
         from types import SimpleNamespace
 
-        self.session = {"user": {"username": "alice"}}
+        self.session = {"user": {"username": "alice"}, "session_id": "s1", "started_at": int(time.time())}
         self.state = SimpleNamespace()
         self._checks = 0
         self._limit = disconnect_after

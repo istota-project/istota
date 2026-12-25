@@ -303,8 +303,8 @@ async def test_removing_a_relay_device_queues_its_route_and_keeps_the_file(clien
 async def test_logout_queues_the_session_relay_route(client, relay_push):  # noqa: F811
     cookies = await _login(client, "alice")
     first = await client.post(URL, cookies=cookies, headers=ORIGIN, json=_relay_body(relay_push["kid"]))
-    response = await client.get("/istota/logout", cookies=first.cookies, follow_redirects=False)
-    assert response.status_code == 302
+    response = await client.post("/istota/logout", cookies=first.cookies, headers=ORIGIN)
+    assert response.status_code == 200
     assert _device_count() == 0
     assert _queued_routes() == [(ROUTE_ID, f"{first.json()['id']}.cap", RELAY_URL)]
 

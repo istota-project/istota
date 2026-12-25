@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import SecurityCard from './SecurityCard.svelte';
 vi.mock('$app/paths', () => ({ base: '/istota' }));
 
 vi.mock('$lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('$lib/api')>()),
   changePassword: vi.fn(),
+  signOutEverywhere: vi.fn(),
 }));
-import { changePassword, AuthError } from '$lib/api';
+import { changePassword, signOutEverywhere, AuthError } from '$lib/api';
 
 const auth = {
   method: 'email' as const,
@@ -62,12 +63,47 @@ it('offers a Nextcloud session with no password the set-password action', () => 
   expect(screen.getByRole('link', { name: 'Set a password' })).toBeTruthy();
 });
 
-it('does not show the card when the session can neither set nor change a password', () => {
-  render(SecurityCard, {
-    auth: { ...auth, method: 'nextcloud', email: null, can_change_password: false },
-    onSignedOut: vi.fn(),
-  });
-  expect(screen.queryByRole('heading', { name: 'Security' })).toBeNull();
+it.each(['nextcloud', 'local_code'] as const)(
+  'offers a %s session with no login to manage only the sign-out',
+  (method) => {
+    render(SecurityCard, {
+      auth: { ...auth, method, email: null, can_change_password: false },
+      onSignedOut: vi.fn(),
+    });
+    expect(screen.queryByLabelText('Login email')).toBeNull();
+    expect(screen.queryByLabelText('Current password')).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Set a password' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Sign out everywhere' })).toBeTruthy();
+  },
+);
+
+it.each([undefined, { ...auth, method: 'none' as const, can_change_password: false }])(
+  'does not show the card where there is no sign-in',
+  (none) => {
+    render(SecurityCard, { auth: none, onSignedOut: vi.fn() });
+    expect(screen.queryByRole('heading', { name: 'Security' })).toBeNull();
+  },
+);
+
+it('signs out everywhere once confirmed, and stays signed in when that fails', async () => {
+  const onSignedOut = vi.fn();
+  const navigate = vi.fn();
+  render(SecurityCard, { auth, onSignedOut, navigate });
+  await fireEvent.click(screen.getByRole('button', { name: 'Sign out everywhere' }));
+  const dialog = await screen.findByRole('dialog');
+  expect(signOutEverywhere).not.toHaveBeenCalled();
+  vi.mocked(signOutEverywhere).mockRejectedValueOnce(new Error('Try again later.'));
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Sign out' }));
+  expect(await within(dialog).findByText('Try again later.')).toBeTruthy();
+  vi.mocked(signOutEverywhere).mockRejectedValueOnce(new AuthError());
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Sign out' }));
+  expect(await within(dialog).findByText(/nothing else was signed out/)).toBeTruthy();
+  expect(navigate).not.toHaveBeenCalled();
+  vi.mocked(signOutEverywhere).mockResolvedValueOnce({ signed_out: true });
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Sign out' }));
+  // The Mac app watches for this load, and then does not sign in again by itself.
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith('/istota/logout'));
+  expect(onSignedOut).not.toHaveBeenCalled();
 });
 
 it('keeps errors visible and refuses mismatched confirmation', async () => {

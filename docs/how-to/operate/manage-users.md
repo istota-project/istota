@@ -138,15 +138,15 @@ Check it: `sudo istota doctor --only security.admins` says how many admins are n
 
 In Admin > Users, open the menu in the user's row:
 
-- **Sign out everywhere** ends their web sessions. They can sign in again.
+- **Sign out everywhere** ends their web sessions, in browsers and in the iPhone app. They can sign in again. Users have the same button for themselves in Settings, on the Account section.
 - **Disable web access** stops email and Nextcloud sign-in, and ends their sessions. It can be undone with Enable web access.
 - **Remove email login** takes away the email sign-in only. Where Nextcloud sign-in is on, they can still use that. Their settings and data stay.
 
-A user who signs in with Nextcloud only does not have these entries. Give them a login email under Edit settings first. That alone ends the sessions they have, and the entries are there afterwards. If the page answers that email sign-in is not enabled, do it in the terminal, which works all the same:
+A user who signs in with Nextcloud only has just the first entry. To get the others, give them a login email under Edit settings. That ends the sessions they have. If the page answers that email sign-in is not enabled, do it in the terminal, which works all the same:
 
 ```bash
 sudo istota auth add alice --email alice@example.com
-sudo istota auth logout-all alice
+sudo istota auth disable alice
 ```
 
 None of these stops their scheduled jobs, or messages on Talk, email, SMS or WhatsApp. To stop everything, remove the user.
