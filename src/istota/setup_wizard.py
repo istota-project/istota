@@ -3456,7 +3456,7 @@ def move_local_port(data_dir: Path, vm_dir: Path, port: int, *, out) -> None:
     """Move a local install to ``localhost:<port>``, every other setting kept.
 
     What holds the port: ``[site] hostname``, the Nextcloud redirect address
-    when it is the one setup derived from that hostname, ``.env``'s DOMAIN and
+    when it is at that hostname or its ``127.0.0.1``, ``.env``'s DOMAIN and
     NGINX_PUBLISH, and host.env's DOMAIN and LOCAL_FORWARD_PORT. A re-run of the questions
     would write the config anew and reset what no question covers (#1363).
 
@@ -3464,7 +3464,7 @@ def move_local_port(data_dir: Path, vm_dir: Path, port: int, *, out) -> None:
     config accepts, and a value the running daemon only warns about must not
     stop a port change.
     """
-    from .config import SITE_TUNNELS  # noqa: PLC0415 - keep the import graph lean
+    from .config import SITE_TUNNELS, loopback_address  # noqa: PLC0415 - keep the import graph lean
 
     host_path, env_path = vm_dir / "host.env", vm_dir / ".env"
     host_text = host_path.read_text(encoding="utf-8") if host_path.is_file() else ""
@@ -3476,8 +3476,15 @@ def move_local_port(data_dir: Path, vm_dir: Path, port: int, *, out) -> None:
     redirect = "http://{}/istota/callback"
     changed = old != hostname
     site["hostname"] = hostname
-    if changed and web.get("oauth2_redirect_uri") == redirect.format(old):
-        web["oauth2_redirect_uri"] = redirect.format(hostname)
+    if changed and isinstance(old, str):
+        moved = {
+            redirect.format(old): redirect.format(hostname),
+            redirect.format(loopback_address(old)): redirect.format(loopback_address(hostname)),
+        }
+        # A hostname that is 127.0.0.1 itself has one entry, the new address.
+        redirect_uri = web.get("oauth2_redirect_uri")
+        if redirect_uri in moved:
+            web["oauth2_redirect_uri"] = moved[redirect_uri]
 
     values = stack_env_values(ContainerAnswers(hostname=hostname, ingress="local"))
     env_text = env_path.read_text(encoding="utf-8") if env_path.is_file() else ""
@@ -3493,7 +3500,7 @@ def move_local_port(data_dir: Path, vm_dir: Path, port: int, *, out) -> None:
     if site.get("public_hostname") and site.get("tunnel") not in SITE_TUNNELS:
         out(
             f"  Point the proxy or tunnel in front of https://{site['public_hostname']} "
-            f"at http://{hostname} on this machine."
+            f"at http://{loopback_address(hostname)} on this machine."
         )
 
 

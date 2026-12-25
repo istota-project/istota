@@ -225,9 +225,25 @@ def test_a_refusal_names_the_address_chrome_asked_for(navigation):
         page.commit(landed)
 
     navigate.side_effect = refused
-    with pytest.raises(browse_api.PrivateAddressRefused) as raised:
+    with pytest.raises(browse_api.AddressRefused) as raised:
         browse_api._navigate_and_wait(page, "http://2130706433:9222")
-    assert raised.value.url == landed
+    assert (raised.value.url, raised.value.cause) == (landed, "private_address_refused")
+    assert navigate.call_count == 1
+
+
+def test_a_refusal_of_the_installs_own_name_says_so(navigation, causes):
+    page, navigate = navigation
+    own = "http://istota.example.com/"
+    causes["istota.example.com", 80] = "own_address_refused"
+
+    def refused(*a, **kw):
+        page.response(own, status=403, headers=MARKER)
+        page.commit(own)
+
+    navigate.side_effect = refused
+    with pytest.raises(browse_api.AddressRefused) as raised:
+        browse_api._navigate_and_wait(page, own)
+    assert (raised.value.url, str(raised.value)) == (own, "own_address_refused")
     assert navigate.call_count == 1
 
 
@@ -361,6 +377,7 @@ def _failed(page, url=REQUESTED):
 @pytest.mark.parametrize(("url", "code", "status", "cause", "reason", "http_status", "tries"), [
     (REQUESTED, "ERR_TUNNEL_CONNECTION_FAILED", None, "dns_failure", "dns_failure", None, 1),
     (REQUESTED, "ERR_TUNNEL_CONNECTION_FAILED", None, "private_address_refused", "private_address_refused", None, 1),
+    (REQUESTED, "ERR_TUNNEL_CONNECTION_FAILED", None, "own_address_refused", "own_address_refused", None, 1),
     (REQUESTED, "ERR_TUNNEL_CONNECTION_FAILED", None, "vpn_unavailable", "vpn_unavailable", None, 1),
     ("http://news.example/a", "ERR_HTTP_RESPONSE_CODE_FAILURE", 502, "vpn_no_ipv4", "vpn_no_ipv4", None, 1),
     # The proxy answers plain http itself, so its 502 is not the site's.

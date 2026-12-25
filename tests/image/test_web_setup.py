@@ -252,7 +252,7 @@ class TestFinish:
         assert web_setup.finish is not None, "no session, so the flow never reached Finish"
         assert web_setup.finish.status_code == 200, web_setup.finish.text
         assert web_setup.finish.json() == {
-            "login_url": "http://localhost:8080/istota/login", "email": EMAIL,
+            "login_url": "http://127.0.0.1:8080/istota/login", "email": EMAIL,
         }
         assert web_setup.exit_code == 0, web_setup.server_log[-4000:]
 

@@ -33,7 +33,7 @@ from . import lima
 
 pytestmark = pytest.mark.vm
 
-WEB_PORT = 8080
+WEB_PORT = lima.WEB_PORT
 CLOSE_LAST = ".portForwards = [.portForwards[] | select(.ignore != true)]"
 
 
@@ -134,7 +134,9 @@ class TestTheMacsLocalhost:
 
 
 class TestTheForwardedPorts:
-    def test_the_web_port_is_on_the_mac(self, mac):
+    def test_the_web_port_is_on_the_mac(self, local_stack, mac):
+        if lima.web_port_is_taken(local_stack):
+            pytest.skip(f"another program holds 127.0.0.1:{WEB_PORT} on this Mac and would answer instead")
         deadline = time.monotonic() + 60
         while True:
             try:

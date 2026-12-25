@@ -155,11 +155,13 @@ async def test_missing_hostname_keeps_other_cards_available(config, index):
     assert entry["redirect_uris"] == []
 
 
-@pytest.mark.parametrize("hostname", ["localhost:8766", "127.0.0.1:8766"])
-async def test_loopback_callback_uses_canonical_origin(config, index, hostname):
+@pytest.mark.parametrize("hostname, names", [
+    ("localhost:8766", ["127.0.0.1:8766", "localhost:8766"]), ("127.0.0.1:8766", ["127.0.0.1:8766"]),
+])
+async def test_a_loopback_install_lists_each_callback_it_uses(config, index, hostname, names):
     config.site.hostname = hostname
     entry = google_entry(await index())
-    assert entry["redirect_uris"] == [f"http://{hostname}/istota/google/callback"]
+    assert entry["redirect_uris"] == [f"http://{name}/istota/google/callback" for name in names]
     assert entry["status"] == "configured"
 
 

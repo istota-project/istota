@@ -53,7 +53,7 @@ def test_the_settings_and_the_daemons_last_check(config):
         "label": "Public address",
         "status": "configured",
         "address": "https://istota.example.com",
-        "local_address": "http://localhost:8181",
+        "local_address": "http://127.0.0.1:8181",
         "tunnel": "cloudflare",
         "service_url": "http://istota:8080",
     }
@@ -64,7 +64,7 @@ def test_the_settings_and_the_daemons_last_check(config):
 def test_a_front_of_the_persons_own_sends_to_the_local_port(config):
     config.site.tunnel = ""
     entry = _entry(config)
-    assert (entry["tunnel"], entry["service_url"]) == ("", "http://localhost:8181")
+    assert (entry["tunnel"], entry["service_url"]) == ("", "http://127.0.0.1:8181")
 
 
 def test_off_shows_no_earlier_check(config):

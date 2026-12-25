@@ -831,6 +831,7 @@ def gmail(google, monkeypatch):
         {"id": "Label_12", "name": "Clients/Acme", "type": "user"},
     ]
     calls: list[httpx.Request] = []
+    raws: dict[str, bytes] = {}
     state = {"status": None}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -864,6 +865,11 @@ def gmail(google, monkeypatch):
         if parts[0] == "messages" and parts[1] not in messages:
             return httpx.Response(404, json={"error": {"message": "Requested entity was not found."}})
         if parts[0] == "messages" and len(parts) == 2:
+            if request.url.params.get("format") == "raw":
+                if parts[1] not in raws:
+                    return httpx.Response(404)
+                stored = {k: v for k, v in messages[parts[1]].items() if k != "payload"}
+                return httpx.Response(200, json={**stored, "raw": _b64(raws[parts[1]])})
             return httpx.Response(200, json=messages[parts[1]])
         if parts[0] == "messages" and parts[2] == "attachments":
             return httpx.Response(200, json={"size": len(PDF), "data": _b64(PDF)})
@@ -875,7 +881,7 @@ def gmail(google, monkeypatch):
         gmail_api, "new_client",
         lambda: httpx.Client(transport=httpx.MockTransport(handler)),
     )
-    return {"calls": calls, "state": state, "messages": messages, **google}
+    return {"calls": calls, "state": state, "messages": messages, "raws": raws, **google}
 
 
 def _paths(calls) -> list[str]:

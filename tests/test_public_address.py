@@ -16,7 +16,8 @@ import pytest
 from istota.config import Config, GoogleWorkspaceConfig, SiteConfig, load_config
 from istota.webui import auth as web_auth
 from istota.webui.origin import (
-    external_origin, is_on_the_other_name, is_public_request, request_origin, web_ui_url,
+    browser_origins, external_origin, is_on_the_other_name, is_public_request, own_hosts, request_origin,
+    web_ui_url,
 )
 from istota.webui.request_guards import DOCTOR_FORWARDED_FOR, forwarded_chain_refusal
 from tests.support import web_sign_in as page
@@ -34,9 +35,24 @@ built = routes.built
 LOCAL = "localhost:8181"
 PUBLIC = "istota.example.com"
 LOCAL_ORIGIN = f"http://{LOCAL}"
+LOOPBACK = "127.0.0.1:8181"
+LOOPBACK_ORIGIN = f"http://{LOOPBACK}"
 PUBLIC_ORIGIN = f"https://{PUBLIC}"
 CLIENT = "198.51.100.7"
 FRONT = "172.18.0.5"
+
+
+@pytest.mark.parametrize("site,names", [
+    ({"hostname": LOCAL, "public_hostname": PUBLIC}, (PUBLIC,)),
+    ({"hostname": LOCAL}, ()),
+    ({"hostname": "Istota.Example.com:8443"}, (PUBLIC,)),
+    ({"hostname": "istota.example.com."}, (PUBLIC,)),
+    ({"hostname": "10.0.0.5:8080"}, ("10.0.0.5",)),
+    ({"hostname": "b\u00fccher.example"}, ("xn--bcher-kva.example",)),
+    ({}, ()),
+])
+def test_the_names_a_task_may_not_open(site, names):
+    assert own_hosts(Config(site=SiteConfig(**site))) == names
 
 
 @pytest.fixture(params=[True, False], ids=["local_code", "no_local_code"])
@@ -87,7 +103,7 @@ class TestTheOrigins:
         assert web_ui_url(self.config) == f"{PUBLIC_ORIGIN}/istota"
 
     def test_without_one_a_link_uses_the_hostname(self):
-        assert external_origin(self.alone) == (LOCAL, "http")
+        assert external_origin(self.alone) == (LOOPBACK, "http")
         assert self.alone.site.link_hostname == LOCAL
 
     @pytest.mark.parametrize("host", [
@@ -99,7 +115,7 @@ class TestTheOrigins:
         assert request_origin(self.config, host) == (PUBLIC, "https")
 
     @pytest.mark.parametrize("host", [
-        LOCAL, "127.0.0.1:8181", "", None, f"{PUBLIC}..", f"{PUBLIC}:x",
+        LOCAL, "", None, f"{PUBLIC}..", f"{PUBLIC}:x",
         f"{PUBLIC}.evil.example", f"x{PUBLIC}", f"{PUBLIC}@evil.example", f"{PUBLIC},{LOCAL}",
     ])
     def test_anything_else_is_the_local_name_and_never_the_header(self, host):
@@ -111,6 +127,33 @@ class TestTheOrigins:
         assert not is_public_request(self.alone, host)
         assert not is_public_request(None, host)
         assert request_origin(self.alone, host) == (LOCAL, "http")
+
+    @pytest.mark.parametrize("hostname, host, name", [
+        (LOCAL, LOOPBACK, LOOPBACK),
+        ("LocalHost:8181", LOOPBACK, LOOPBACK),
+        (LOCAL, "127.0.0.1:9999", LOCAL),
+        (LOCAL, "127.0.0.1", LOCAL),
+        (LOCAL, "127.0.0.1:8181x", LOCAL),
+        (LOCAL, "a@127.0.0.1:8181", LOCAL),
+        (LOCAL, "[::1]:8181", LOCAL),
+        (LOCAL, "127.0.0.2:8181", LOCAL),
+        ("localhost:80", "127.0.0.1", "127.0.0.1:80"),
+        ("localhost:80", "127.0.0.1:80", "127.0.0.1:80"),
+        # Without a port the hostname does not say which one is published.
+        ("localhost", "127.0.0.1:8080", "127.0.0.1"),
+        ("127.0.0.1:8181", LOCAL, "127.0.0.1:8181"),
+        (PUBLIC, LOOPBACK, PUBLIC),
+        (PUBLIC, "127.0.0.1", PUBLIC),
+    ])
+    def test_a_localhost_install_is_at_127_0_0_1_too(self, hostname, host, name):
+        config = Config(site=SiteConfig(hostname=hostname))
+        assert request_origin(config, host) == (name, "https" if name == PUBLIC else "http")
+
+    def test_every_address_a_browser_may_be_at(self):
+        assert browser_origins(self.config) == [(PUBLIC, "https"), (LOOPBACK, "http"), (LOCAL, "http")]
+        assert browser_origins(self.alone) == [(LOOPBACK, "http"), (LOCAL, "http")]
+        for alone, scheme in ((PUBLIC, "https"), ("localhost", "http"), (LOOPBACK, "http")):
+            assert browser_origins(Config(site=SiteConfig(hostname=alone))) == [(alone, scheme)]
 
     def test_no_hostname_is_still_an_error(self):
         with pytest.raises(ValueError):
@@ -209,7 +252,14 @@ class TestTheHostGuard:
 class TestTheOriginCheck:
     @pytest.mark.parametrize("host, origin, allowed", [
         (LOCAL, LOCAL_ORIGIN, True),
-        ("127.0.0.1:8181", LOCAL_ORIGIN, True),
+        (LOOPBACK, LOOPBACK_ORIGIN, True),
+        # Two spellings of this computer are two origins.
+        (LOOPBACK, LOCAL_ORIGIN, False),
+        (LOCAL, LOOPBACK_ORIGIN, False),
+        (PUBLIC, LOOPBACK_ORIGIN, False),
+        (LOOPBACK, PUBLIC_ORIGIN, False),
+        (LOOPBACK, "http://127.0.0.1:9999", False),
+        (LOOPBACK, "https://127.0.0.1:8181", False),
         (PUBLIC, PUBLIC_ORIGIN, True),
         (f"{PUBLIC}:443", PUBLIC_ORIGIN, True),
         ("ISTOTA.example.com", PUBLIC_ORIGIN, True),
@@ -232,12 +282,27 @@ class TestTheOriginCheck:
         assert (answer.status_code, answer.json()["state"]) == (
             (200, "redirect") if allowed else (403, "forbidden"))
 
+    @pytest.mark.parametrize("host, origin", [
+        (LOOPBACK, LOOPBACK_ORIGIN), ("127.0.0.1", "http://127.0.0.1"), (LOCAL, LOCAL_ORIGIN),
+        (LOOPBACK, f"https://{LOOPBACK}"),
+    ])
+    @pytest.mark.parametrize("https_only", [True, False], ids=["secure", "insecure"])
+    async def test_a_server_install_takes_no_loopback_origin(self, configured, monkeypatch, host, origin, https_only):
+        monkeypatch.setattr(configured, "_https_only", https_only)
+        configured._config.site = SiteConfig(hostname=PUBLIC)
+        async with _client(configured, host) as client:
+            answer = await _sign_in(client, origin)
+        assert (answer.status_code, answer.json()["state"]) == (403, "forbidden")
+
     async def test_a_portless_local_name_keeps_taking_the_published_port(self, two_names, local_code):
         if local_code:
             pytest.skip("local codes need the port in [site] hostname")
         two_names._config.site.hostname = "localhost"
         async with _client(two_names, "localhost:8080") as client:
             assert page.redirected(await _sign_in(client, "http://localhost:8080"))
+        async with _client(two_names, "127.0.0.1:8080") as client:
+            assert (await _sign_in(client, "http://localhost:8080")).status_code == 403
+            assert page.redirected(await _sign_in(client, "http://127.0.0.1:8080"))
         async with _client(two_names, PUBLIC) as client:
             assert page.redirected(await _sign_in(client, PUBLIC_ORIGIN))
 
@@ -412,7 +477,9 @@ class TestASessionHoldsAtOneName:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("host, origin", [(LOCAL, LOCAL_ORIGIN), (PUBLIC, PUBLIC_ORIGIN)])
+@pytest.mark.parametrize("host, origin", [
+    (LOCAL, LOCAL_ORIGIN), (PUBLIC, PUBLIC_ORIGIN),
+])
 class TestTheOAuthRedirects:
     """The state cookie is on the name the browser is at, so the return is too."""
 
@@ -450,6 +517,58 @@ class TestTheOAuthRedirects:
         assert hop.call_args.args[1] == f"{origin}/istota/google/callback"
 
 
+class TestOAuthAtTheLoopbackAddress:
+    """A Google app takes several return addresses, a Nextcloud client takes one."""
+
+    async def test_google_returns_to_it(self, two_names):
+        two_names._config.google_workspace = GoogleWorkspaceConfig(
+            enabled=True, client_id="id", client_secret="secret",
+            scopes=["https://www.googleapis.com/auth/drive.readonly"],
+        )
+        hop = two_names._oauth.google.authorize_redirect = AsyncMock(return_value=RedirectResponse("/x"))
+        async with _client(two_names, LOOPBACK) as client:
+            assert page.redirected(await _sign_in(client, LOOPBACK_ORIGIN))
+            await client.get("/istota/google/connect")
+        assert hop.call_args.args[1] == f"{LOOPBACK_ORIGIN}/istota/google/callback"
+
+    @pytest.mark.parametrize("explicit, host, there", [
+        ("", LOOPBACK, LOCAL_ORIGIN),
+        (f"{LOCAL_ORIGIN}/istota/callback", LOOPBACK, LOCAL_ORIGIN),
+        (f"{PUBLIC_ORIGIN}/istota/callback", LOOPBACK, LOCAL_ORIGIN),
+        (f"{LOOPBACK_ORIGIN}/istota/callback", LOCAL, LOOPBACK_ORIGIN),
+    ])
+    async def test_nextcloud_sign_in_starts_where_it_returns(self, two_names, explicit, host, there):
+        """The state cookie is made there, so the return finds it."""
+        two_names._config.web.oauth2_redirect_uri = explicit
+        hop = two_names._oauth.nextcloud.authorize_redirect = AsyncMock(return_value=RedirectResponse("/x"))
+        async with _client(two_names, host) as client:
+            sent = await client.get("/istota/login", params={"go": "1", "next": "settings"})
+            assert sent.status_code == 302 and sent.headers["location"] == f"{there}/istota/login?go=1&next=settings"
+            plain = await client.get("/istota/login", params={"go": "1", "next": "//evil.example"})
+            assert plain.headers["location"] == f"{there}/istota/login?go=1"
+        hop.assert_not_awaited()
+        async with _client(two_names, there.removeprefix("http://")) as client:
+            await client.get("/istota/login", params={"go": "1"})
+        assert hop.call_args.args[1] == f"{there}/istota/callback"
+
+    async def test_a_reconnect_goes_there_too(self, configured):
+        configured._config.site = SiteConfig(hostname=LOCAL)
+        hop = configured._oauth.nextcloud.authorize_redirect = AsyncMock(return_value=RedirectResponse("/x"))
+        configured._config.web.auth = ["email", "nextcloud"]
+        async with _client(configured, LOOPBACK) as client:
+            assert page.redirected(await _sign_in(client, LOOPBACK_ORIGIN))
+            sent = await client.get("/istota/reconnect")
+        assert sent.headers["location"] == f"{LOCAL_ORIGIN}/istota/login?go=1&next=settings"
+        hop.assert_not_awaited()
+
+    async def test_somebody_elses_address_is_left_alone(self, two_names):
+        two_names._config.web.oauth2_redirect_uri = "https://other.example.com/istota/callback"
+        hop = two_names._oauth.nextcloud.authorize_redirect = AsyncMock(return_value=RedirectResponse("/x"))
+        async with _client(two_names, LOOPBACK) as client:
+            await client.get("/istota/login", params={"go": "1"})
+        assert hop.call_args.args[1] == "https://other.example.com/istota/callback"
+
+
 class TestTheOtherName:
     config = Config(site=SiteConfig(hostname=LOCAL, public_hostname=PUBLIC))
 
@@ -485,10 +604,13 @@ class TestTheOtherName:
 def test_the_google_card_lists_every_address_to_register(two_names):
     payload = two_names._google_workspace_connection_payload
     assert payload(two_names._config)["redirect_uris"] == [
-        f"{PUBLIC_ORIGIN}/istota/google/callback", f"{LOCAL_ORIGIN}/istota/google/callback",
+        f"{PUBLIC_ORIGIN}/istota/google/callback", f"{LOOPBACK_ORIGIN}/istota/google/callback",
+        f"{LOCAL_ORIGIN}/istota/google/callback",
     ]
     two_names._config.site.public_hostname = ""
-    assert payload(two_names._config)["redirect_uris"] == [f"{LOCAL_ORIGIN}/istota/google/callback"]
+    assert payload(two_names._config)["redirect_uris"] == [
+        f"{LOOPBACK_ORIGIN}/istota/google/callback", f"{LOCAL_ORIGIN}/istota/google/callback",
+    ]
 
 
 # ---------------------------------------------------------------------------

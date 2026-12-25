@@ -194,14 +194,16 @@ A subtask, and a task run again with `!retry`, has the reach of the one it came 
 | Way out | Open | Limited |
 |---|---|---|
 | Programs: Bash, git, package managers, a job's `command` | The list above. On a job with full access also what its owner approved | `extra_hosts`, the Nextcloud host, each approved host at port 443, and each approved `host:port` that the operator allows |
-| WebFetch | Any public address | The approved hosts, checked again on every redirect |
+| WebFetch | Any public address but [Istota's own](configuration/core.md#site) | The approved hosts, checked again on every redirect |
 | Web search, where the brain has one | Yes | Yes |
-| The browser | Yes, with the user's profile | Only with `skill:browse`, and then on a profile that is shared by all such tasks |
+| The browser | Yes, with the user's profile, but not to Istota's own address | Only with `skill:browse`, and then on a profile that is shared by all such tasks |
 | The devbox and other skills marked `external`, and every skill plugin | Yes | Only with `skill:<name>` |
 | Skills marked `local` | Yes | Yes, except for the commands below |
 | Mail | By the user's Sending mail setting | To the user's own addresses. Any other is held, unless the owner approved that the job follows the setting |
 
 A public job, and one on full access that answers a stranger's mail, gets the list above for its programs, without its approved hosts. A public job's browser uses the shared profile.
+
+An approval for Istota's own address opens nothing, in WebFetch or for programs, and a program that tries the address causes no request to the owner.
 
 A limited task is refused these commands with `egress_limited`, and no approval opens them:
 

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **You can ask whether an email is genuine.** `email read` can show every header or the source of a message, in the bot's mailbox, connected IMAP accounts and Gmail. It also reports what the receiving mail server recorded about the sender, in Gmail, and in the bot's mailbox when `authserv_id` is set.
+
 - **An install on your own computer can have a public address.** Such an install answered at `localhost` only, so the iPhone app, a location tracker, text messages and WhatsApp through Meta could not reach it. The Mac app's settings and `istota-stack public-address` now give it a name such as `istota.example.com`, through a Cloudflare tunnel that Istota runs or a tunnel or proxy of your own, and say what is wrong when the name does not lead there. The guide "How to reach a local install from outside" has the steps.
 
 - **A code after the password, in a new browser.** `[web] auth_new_browser_code` is off by default.
@@ -38,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`istota doctor` warns when the browser stops getting through Cloudflare.** Each failed check looked like one more blocked site, so nobody noticed for two weeks when it broke in December. The new check warns after five failures in a row on at least two sites. It names no site and no user, and the count starts again when the browser restarts.
 
 ### Changed
+
+- **A local install opens at `http://127.0.0.1:<port>`.** `istota-stack open`, the setup page and Istota's links use that address, and `http://localhost:<port>` keeps working. Each address has its own sign-in, so you sign in once more. **Upgrade note:** if you connect Google accounts on a local install, add `http://127.0.0.1:<port>/istota/google/callback` to the OAuth app's redirect URIs.
+
+- **Tasks do not open Istota's own web address.** The browser and WebFetch refuse the names in `[site]`, and no private host entry or job approval opens them. A static site or a Nextcloud at the same name cannot be read that way either, so give it a name of its own. After you edit the names by hand, run `sudo istota-stack up`.
 
 - **Admins confirm four actions with a mailed code, where mail is set up.** These are a configuration change, a configuration backup, a browser console and a change of a user's login address. If mail does not arrive, `istota auth step-up-code USER` on the server prints the code. Installs without mail keep the password.
 

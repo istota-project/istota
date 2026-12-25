@@ -4,15 +4,15 @@ sidebar_label: Reach a local install from outside
 
 # How to reach a local install from outside
 
-This guide shows you how to give an install that answers only at `localhost` a public address, such as `https://istota.example.com`, through a Cloudflare tunnel or through a tunnel or proxy of your own. It applies to the Mac app, to a Mac install from the command line, and to a Linux machine set up as "Only on this computer".
+This guide shows you how to give an install that answers only on its own computer a public address, such as `https://istota.example.com`, through a Cloudflare tunnel or through a tunnel or proxy of your own. It applies to the Mac app, to a Mac install from the command line, and to a Linux machine set up as "Only on this computer".
 
-You need it for the iPhone app, for location from a phone, for text messages and WhatsApp through Meta, and to open Istota away from the computer. `http://localhost:8080`, or the port you chose, goes on working as before.
+You need it for the iPhone app, for location from a phone, for text messages and WhatsApp through Meta, and to open Istota away from the computer. `http://127.0.0.1:8080`, or the port you chose, goes on working as before, and so does `http://localhost:8080`.
 
 A server that people can already reach needs none of this. Serve it [at its own address or behind a proxy](set-up-ingress-and-tls.md) instead.
 
 ## Before you start
 
-- **Anyone on the internet will see your sign-in page.** Check first that you have an email sign-in and a password that is long and used nowhere else. The one-use codes that sign you in to the Mac app work only at `localhost`. To add an address and a password, with your own user ID in place of `alice` (`istota user list` shows it):
+- **Anyone on the internet will see your sign-in page.** Check first that you have an email sign-in and a password that is long and used nowhere else. The one-use codes that sign you in to the Mac app work only on this computer. To add an address and a password, with your own user ID in place of `alice` (`istota user list` shows it):
 
   ```bash
   istota auth add alice --email alice@example.com
@@ -73,7 +73,7 @@ It checks the token's form, downloads Cloudflare's program the first time, start
 1. On a phone, turn wifi off so that it uses mobile data, and open `https://istota.example.com`.
 2. Sign in with your email address and password.
 
-Each address has its own sign-in. Signing out at one does not sign you out at the other.
+Each address has its own sign-in, `127.0.0.1` and `localhost` included. Signing out at one does not sign you out at another.
 
 If people sign in **with Nextcloud**, change the redirect address of the `istota-web` client in Nextcloud, under Administration settings > Security, to this:
 
@@ -81,7 +81,7 @@ If people sign in **with Nextcloud**, change the redirect address of the `istota
 https://istota.example.com/istota/callback
 ```
 
-A Nextcloud client has one redirect address, so sign-in with Nextcloud then works at the public address and no longer at `localhost`. Use an email sign-in there.
+A Nextcloud client has one redirect address, so sign-in with Nextcloud then works at the public address and no longer on this computer's own address. Use an email sign-in there.
 
 ## Point your phone and services at it
 
@@ -113,7 +113,7 @@ Your program has to run on the same machine as Istota: on the Mac itself, or on 
 2. Set up your program so that it:
 
    - answers for the name over HTTPS, with a certificate that phones trust,
-   - sends the requests on to `http://localhost:8080`, or your port,
+   - sends the requests on to `http://127.0.0.1:8080`, or your port,
    - passes the `Host` header on unchanged,
    - sends `X-Forwarded-For` with the visitor's address and `X-Forwarded-Proto` with `https`,
    - lets WebSockets through, for the admins' browser console, and does not hold back the chat's stream of events.
@@ -122,7 +122,7 @@ This is enough for Caddy, which also gets the certificate, if the name points at
 
 ```
 istota.example.com {
-	reverse_proxy localhost:8080
+	reverse_proxy 127.0.0.1:8080
 }
 ```
 
@@ -134,7 +134,7 @@ credentials-file: /home/alice/.cloudflared/6ff42ae2-765d-4adf-8112-31c55c1551ef.
 
 ingress:
   - hostname: istota.example.com
-    service: http://localhost:8080
+    service: http://127.0.0.1:8080
   - service: http_status:404
 ```
 
@@ -194,7 +194,7 @@ If the token may have been seen by someone else:
    istota-stack public-address set istota.example.com --tunnel
    ```
 
-The public address does not answer between the two steps. Istota keeps running, and `localhost` works throughout.
+The public address does not answer between the two steps. Istota keeps running, and `127.0.0.1` works throughout.
 
 ## Turn it off
 

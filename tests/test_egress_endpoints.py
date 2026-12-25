@@ -307,6 +307,16 @@ class TestWhatTheTaskGets:
         assert hosts == {"example.com"}
         assert private == frozenset()
 
+    @pytest.mark.parametrize("grant", ["istota.example.com", "istota.example.com:8443"])
+    def test_a_grant_for_the_installs_own_name_opens_nothing(self, tmp_path, grant):
+        config = _config(tmp_path, private=["istota.example.com"])
+        assert grant in self._in_force(config, {grant})[0]
+        config.site.hostname = "istota.example.com"
+        allowed, private = self._lists(config, {grant, "example.com"})
+        assert not [host for host in allowed if host.startswith("istota.example.com")]
+        assert "istota.example.com" not in private
+        assert "example.com:443" in allowed
+
     def test_open_egress_is_left_alone(self, tmp_path):
         assert _egress_grants_in_force(_config(tmp_path), USER, None) == (None, frozenset())
 

@@ -2964,7 +2964,7 @@ class TestMovingTheLocalPort:
         assert tomllib.loads(config.read_text())["site"] == {"hostname": "localhost:8282", **site}
         front = [line for line in said if "istota.example.com" in line]
         if site and "tunnel" not in site:
-            assert len(front) == 1 and "http://localhost:8282" in front[0], said
+            assert len(front) == 1 and "http://127.0.0.1:8282" in front[0], said
         else:
             assert front == []
 
@@ -3006,9 +3006,10 @@ class TestMovingTheLocalPort:
 
     @pytest.mark.parametrize(("uri", "moved"), [
         ("http://localhost:8181/istota/callback", "http://localhost:8282/istota/callback"),
+        ("http://127.0.0.1:8181/istota/callback", "http://127.0.0.1:8282/istota/callback"),
         ("https://bot.example.test/istota/callback", "https://bot.example.test/istota/callback"),
     ])
-    def test_the_nextcloud_redirect_setup_wrote_moves_and_another_stays(self, stack, uri, moved):
+    def test_a_nextcloud_redirect_at_this_install_moves_and_another_stays(self, stack, uri, moved):
         config = self._files(stack)[0]
         document = tomllib.loads(config.read_text())
         document["web"]["oauth2_redirect_uri"] = uri
@@ -3131,7 +3132,7 @@ class TestThePublicAddress:
 
     def test_what_a_front_of_their_own_has_to_do(self, stack):
         said = self._run(stack, front="proxy")[1]
-        for needed in ("http://localhost:8181", "Host header", "X-Forwarded-For", "X-Forwarded-Proto", "Terminate TLS"):
+        for needed in ("http://127.0.0.1:8181", "Host header", "X-Forwarded-For", "X-Forwarded-Proto", "Terminate TLS"):
             assert needed in said, said
 
     @pytest.mark.parametrize("front", ["cloudflare", "proxy"])

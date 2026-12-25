@@ -209,12 +209,12 @@ def test_a_tls_failure_says_what_cloudflares_free_certificate_covers(answer):
 def test_the_remedy_names_the_service_this_front_reaches(answer):
     assert "http://istota:8080" in answer(502, CLOUDFLARE).remedy
     own = answer(502, CLOUDFLARE, tunnel="").remedy
-    assert "http://localhost:8181" in own and "istota:8080" not in own
+    assert "http://127.0.0.1:8181" in own and "istota:8080" not in own
 
 
 def test_a_portless_local_name_is_served_on_the_default_port():
     config = Config(site=SiteConfig(hostname="localhost", public_hostname=PUBLIC))
-    assert doctor.own_front_service(config) == "http://localhost:8080"
+    assert doctor.own_front_service(config) == "http://127.0.0.1:8080"
 
 
 def test_an_answer_puts_none_of_its_own_words_in_the_result(answer):

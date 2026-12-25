@@ -132,12 +132,13 @@ class Web:
 def _sign_in(stack, password: str, origin: str) -> httpx.Client:
     """A client signed in as testuser with the email identity's password.
 
-    `Origin` names the configured site hostname, which `_verify_origin` checks
-    on every state-changing API call.
+    `Host` and `Origin` name the configured site hostname, as a browser there
+    sends them; `_verify_origin` compares the two on every state-changing call.
     """
     port = stack.published_port("nginx", 80)
     client = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=60,
-                          trust_env=False, headers={"Origin": origin})
+                          trust_env=False,
+                          headers={"Host": origin.removeprefix("http://"), "Origin": origin})
     signed_in = web_sign_in.sign_in_sync(client, flow.HOST_ADDRESS, password, origin)
     assert web_sign_in.redirected(signed_in), signed_in.text
     me = client.get(API + "/me")

@@ -125,7 +125,7 @@ class TestAFrontOfThePersonsOwn:
     def test_it_is_set_and_no_tunnel_runs(self, fronted):
         vm, _, said = fronted
         assert _site(vm) == {"hostname": "localhost:8080", "public_hostname": NAME}
-        assert "http://localhost:8080" in said, said
+        assert "http://127.0.0.1:8080" in said, said
         assert lima.container(vm, "cloudflared") == ""
         status = _address_status(vm)
         assert (status["hostname"], status["tunnel"], status["tunnel_state"]) == (NAME, "proxy", ""), status
@@ -144,7 +144,7 @@ class TestAFrontOfThePersonsOwn:
         refused = web_sign_in.sign_in_sync(public, "nobody@example.test", password, local.origin)
         assert refused.status_code == 403, refused.text[:500]
 
-    def test_a_local_code_works_at_localhost_and_not_at_the_public_name(self, fronted, sessions):
+    def test_a_local_code_works_locally_and_not_at_the_public_name(self, fronted, sessions):
         vm, _, _ = fronted
         public, local = sessions
         assert "local_code" not in _methods(public) and "local_code" in _methods(local)

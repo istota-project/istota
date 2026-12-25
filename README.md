@@ -51,7 +51,7 @@ less install.sh
 bash install.sh --local
 ```
 
-Run this as your normal user. It creates a dedicated Debian VM and opens setup in your browser (`--terminal-setup` runs it in the terminal). The web app is available at `http://localhost:8080/istota/`. Your workspace is `~/Istota`, accessible from Finder; databases stay inside the VM, with snapshots written to the workspace. A copy of the credential master key is stored in your login Keychain.
+Run this as your normal user. It creates a dedicated Debian VM and opens setup in your browser (`--terminal-setup` runs it in the terminal). The web app is available at `http://127.0.0.1:8080/istota/`. Your workspace is `~/Istota`, accessible from Finder; databases stay inside the VM, with snapshots written to the workspace. A copy of the credential master key is stored in your login Keychain.
 
 [Install from the command line](docs/how-to/install/install-on-a-mac-from-the-command-line.md)
 

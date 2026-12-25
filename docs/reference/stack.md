@@ -148,7 +148,7 @@ With `[site] public_hostname`, an install with `local` ingress answers at that n
 | | |
 |---|---|
 | Through the stack's tunnel | nginx listens on port 8080 in its container for the tunnel. The port is published nowhere |
-| Through a front of your own | It sends to the local address, `http://localhost:<port>`, with `Host` unchanged |
+| Through a front of your own | It sends to the local address, `http://127.0.0.1:<port>`, with `Host` unchanged |
 | Another `Host` | 421 from the listener for the tunnel. At the local address, the web app answers 403 when `[web] auth` has `local_code` |
 | A visitor who came over plain HTTP | Through the stack's tunnel, sent on to `https`. A front of your own has to do that itself |
 | The local sign-in codes | Refused at the public name |
@@ -219,7 +219,7 @@ The stack runs in a Lima VM that the Mac's own `istota-stack` creates and contro
 | `host.env` | Value | Effect |
 |---|---|---|
 | `STORAGE` | `host-folder` | The workspace is the Mac folder at `/srv/mount/host-folder`. `istota-stack.service` requires that mount, and `provision.sh` never creates, chmods or chowns the folder |
-| `INGRESS` | `local` | nginx listens on the VM's loopback, which Lima forwards to the Mac's `localhost:<port>`. A [public address](#the-public-address-of-a-local-install) can be added |
+| `INGRESS` | `local` | nginx listens on the VM's loopback, which Lima forwards to the Mac's `127.0.0.1:<port>`. A [public address](#the-public-address-of-a-local-install) can be added |
 | `HOST_LOOPBACK_BLOCK`, `HOST_GATEWAY_ADDR`, `HOST_LOOPBACK_ALLOW` | `1`, `192.168.5.2`, empty | The VM's firewall keeps containers from the Mac's loopback except DNS and the ports listed, and a devbox or the browser not even those ([The local VM](../explanation/security.md#the-local-vm)) |
 | `LOCAL_FORWARD_PORT` | the Mac's `--port`, `8080` by default | The port Lima forwards. Setup refuses a `local` hostname on another port and publishes nginx and its own page on this one |
 
@@ -306,7 +306,7 @@ Setting `BROWSER_MAX_INSTANCES=1` reduces process memory, keeps separate profile
 
 ### What the browser reaches
 
-Public addresses only. Every connection goes through a proxy in the container that refuses a private, loopback or link-local address, for redirects, subresources and WebSockets too. A second check on the machine, a firewall, drops the browser's traffic to every private range.
+Public addresses only. Every connection goes through a proxy in the container that refuses a private, loopback or link-local address, and the install's own names from [`[site]`](configuration/core.md#site), for redirects, subresources and WebSockets too. A second check on the machine, a firewall, drops the browser's traffic to every private range.
 
 When a page cannot be loaded, the answer is `navigation_failed` with a `reason`:
 
@@ -317,6 +317,7 @@ When a page cannot be loaded, the answer is `navigation_failed` with a `reason`:
 | `vpn_unavailable` | The host is read through the [VPN](configuration/core.md#vpn), and no connection could be made through it: it is down, or the site did not accept. It is not tried directly. While the VPN is suspended this comes with `when_down = "block"` only |
 | `vpn_no_ipv4` | The host is read through the VPN and has no IPv4 address. The VPN carries IPv4 only |
 | `private_address_refused` | An https address on a private network that no grant opens. Over plain http the error itself is `private_address_refused` |
+| `own_address_refused` | Istota's own address over https, which no grant opens. Over plain http the error itself is `own_address_refused` |
 | `http_error` | The site answered `http_status` with no page. A 407 comes from the site: the proxy never sends one |
 | `ERR_...` | Chrome's own code for anything else |
 | `unknown` | Chrome gave no code, or the page loaded and then moved itself to an address that did not |
@@ -325,6 +326,7 @@ The container's log has a line for each connection the proxy could not make: `eg
 
 `[private_hosts]` with `"browser"` in a host's list opens that host in both. The machine resolves each granted name when the stack starts and every five minutes after, and opens the addresses it gets. A name that does not resolve opens nothing and logs a warning in the journal of `istota-browser-grants.service`. A granted name still cannot reach:
 
+- Istota's own address, `hostname` and `public_hostname` in `[site]`. The proxy takes these names from the config when `istota-stack` starts the stack, so a change needs `istota-stack up`
 - the browser container's own loopback, where its API and debugging ports are
 - a service on the stack's own machine. The connection is dropped and times out, which also cuts the browser and a devbox off from a DNS resolver on one of the machine's non-loopback addresses
 - on a Mac, the Mac's loopback: a name that resolves to `HOST_GATEWAY_ADDR` (`192.168.5.2`), or that address itself, opens nothing and logs a warning
@@ -344,7 +346,7 @@ With [`[vpn]`](configuration/core.md#vpn) on, one more container, `vpn`, holds t
 | | Reached at | Authentication |
 |---|---|---|
 | The console in the web UI, Admin > Browsers | A Unix socket per display in the `browser-console` volume | A code mailed to an admin, or their password where mail is not set up. The web service signs in to VNC itself, from a read-only copy of the password |
-| The noVNC page | Port 6080 on the machine's loopback, `https://localhost:6080/instances.html` | The VNC password. Its index lists live user ids to anyone who reaches the port |
+| The noVNC page | Port 6080 on the machine's loopback, `https://127.0.0.1:6080/instances.html` | The VNC password. Its index lists live user ids to anyone who reaches the port |
 | The API | Port 9223 on the machine's loopback, which on a Mac is the VM's | `Authorization: Bearer <token>` on every path except `/health`. A container with no token answers 503. Scoped requests need `X-Istota-User`: one path component, ASCII, with no control characters and no surrounding whitespace |
 
 `istota-stack` generates the VNC password (eight letters and digits, `secrets/istota_browser_vnc_password`) and the token (`secrets/istota_browser_api_token`), on an update too when one is missing. A `VNC_PASSWORD` in `.env` replaces the first. VNC reads only a password's first eight characters. A password that begins with `#`, holds a line break, or contains `__SKIP__`, `__COMM__`, `__EMPTY__` or `__BEGIN_VIEWONLY__` stops the browser from starting.

@@ -598,13 +598,14 @@ compose() {
     fi
     local certs="${STACK}/certs"
     if [ "$(env_get "$HOST_ENV" TLS_CERT_SOURCE)" = "acme" ]; then certs="${STACK}/letsencrypt"; fi
-    local pin apt_mirror site browser_hosts browser_net browser_prefix
+    local pin apt_mirror site browser_hosts browser_own browser_net browser_prefix
     site="$(site_dir)"
     local answer vpn="" public=""
-    browser_hosts=""
+    browser_hosts="" browser_own=""
     while IFS= read -r answer; do
         case "$answer" in
             private_hosts:*) browser_hosts="${answer#*:}" ;;
+            own_hosts:*) browser_own="${answer#*:}" ;;
             vpn:*) vpn+="${vpn:+$'\n'}${answer#*:}" ;;
             public:*) public+="${public:+$'\n'}${answer#*:}" ;;
         esac
@@ -701,7 +702,7 @@ compose() {
         # Empty rather than unset, since .env would otherwise supply one unchecked.
         export ISTOTA_SITE_DIR="$site"
         # The same for the config's list, which is the one place a grant lives.
-        export BROWSER_PRIVATE_HOSTS="$browser_hosts"
+        export BROWSER_PRIVATE_HOSTS="$browser_hosts" BROWSER_OWN_HOSTS="$browser_own"
         # And for the VPN. The hosts are passed while it is enabled, started or
         # not: a listed host that cannot use it must fail, not go out directly.
         export VPN_HOSTS="$vpn_hosts" ISTOTA_VPN_ADDR="${browser_prefix}.3" \
@@ -1377,6 +1378,46 @@ browser_private_hosts() {
     python3 -I -c "$BROWSER_PRIVATE_HOSTS_PY" "$path" 2>/dev/null || true
 }
 
+IFS= read -r -d '' BROWSER_OWN_HOSTS_PY <<'PY' || true
+import os, re, stat, sys, tomllib
+from urllib.parse import urlsplit
+# Root reading a file uid 10001 writes: no link followed, and no FIFO to hang on.
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+if not stat.S_ISREG(os.fstat(fd).st_mode):
+    sys.exit(0)
+with os.fdopen(fd, "rb") as f:
+    document = tomllib.loads(f.read(1 << 20).decode())
+table = document.get("site")
+if not isinstance(table, dict):
+    sys.exit(0)
+hosts = []
+for key in ("public_hostname", "hostname"):
+    value = table.get(key)
+    if not isinstance(value, str) or not value:
+        continue
+    try:
+        name = urlsplit(f"//{value}").hostname or value
+    except ValueError:
+        continue
+    try:
+        name = name if name.isascii() else name.encode("idna").decode("ascii")
+    except UnicodeError:
+        continue
+    bare = name.strip().lower().rstrip(".")
+    if name not in ("localhost", "127.0.0.1", "::1") and re.fullmatch(r"[a-z0-9._:-]+", bare):
+        hosts.append(bare)
+print(",".join(hosts))
+PY
+
+# The install's own names, comma-separated, which the browser's egress proxy
+# refuses. The rule is `own_hosts` in webui/origin.py, a loopback name left out,
+# and a test holds the two to one answer. A config that cannot be read gives none.
+browser_own_hosts() {
+    local path="${CONFIG_DIR}/config.toml"
+    [ -f "$path" ] || return 0
+    python3 -I -X utf8 -c "$BROWSER_OWN_HOSTS_PY" "$path" 2>/dev/null || true
+}
+
 # --- the VPN for web reads ---------------------------------------------------
 
 VPN_OVERLAY="${SRC}/docker/docker-compose.vpn.yml"
@@ -1655,9 +1696,9 @@ read_public_address() {
     python3 -I -X utf8 -c "$PUBLIC_ADDRESS_PY" "${CONFIG_DIR}/config.toml" 2>/dev/null
 }
 
-# What browser_private_hosts, vpn_settings and public_address_settings print,
-# each line after its name and a colon. compose() needs all three on every call,
-# and starting Python is most of what each of them costs.
+# What browser_private_hosts, browser_own_hosts, vpn_settings and
+# public_address_settings print, each line after its name and a colon. compose()
+# needs all four on every call, and starting Python is most of what each costs.
 compose_config_settings() {
     local path="${CONFIG_DIR}/config.toml"
     [ -f "$path" ] || return 0
@@ -1672,7 +1713,7 @@ for name, program in zip(sys.argv[2::2], sys.argv[3::2]):
         pass
     for line in said.getvalue().split("\n")[:-1]:
         print(f"{name}:{line}")
-' "$path" private_hosts "$BROWSER_PRIVATE_HOSTS_PY" vpn "$VPN_SETTINGS_PY" \
+' "$path" private_hosts "$BROWSER_PRIVATE_HOSTS_PY" own_hosts "$BROWSER_OWN_HOSTS_PY" vpn "$VPN_SETTINGS_PY" \
         public "$PUBLIC_ADDRESS_PY" 2>/dev/null || true
 }
 
@@ -2042,7 +2083,7 @@ cmd_public_address_status() {
         reason="$(setting_field "$settings" problem)"
         if [ -n "$settings" ]; then front="$(setting_field "$settings" tunnel)"; front="${front:-proxy}"; fi
         if [ -z "$ingress" ] || [ "$ingress" = local ]; then
-            local_address="http://localhost:$(local_port)"
+            local_address="http://127.0.0.1:$(local_port)"
         fi
         if [ "$front" = cloudflare ]; then
             lines="$(tunnel_state "$settings")"
@@ -4320,7 +4361,7 @@ print("-".join(chars[i:i + 5] for i in range(0, 20, 5)))
     if [ -n "$local_mode" ]; then
         suffix=":${port}"
         if [ "$port" = 80 ]; then suffix=""; fi
-        urls=("http://localhost${suffix}/istota/setup#code=${code}")
+        urls=("http://127.0.0.1${suffix}/istota/setup#code=${code}")
     else
         suffix=":${port}"
         if [ "$port" = 443 ]; then suffix=""; fi

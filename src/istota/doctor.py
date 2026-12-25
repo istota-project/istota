@@ -6562,7 +6562,7 @@ def check_web_auth(config: "Config", probe: bool = True) -> list[CheckResult]:
     from istota import user_profiles
     from istota.webui import auth as web_auth
     from istota.webui import session_secret as web_session_secret
-    from .config import is_loopback_hostname, normalize_auth_methods
+    from .config import is_loopback_hostname, loopback_address, normalize_auth_methods
 
     methods = config.web.auth
     source = "config/default"
@@ -6581,7 +6581,7 @@ def check_web_auth(config: "Config", probe: bool = True) -> list[CheckResult]:
     if not hostname:
         named = "site.hostname is empty; email links cannot be built"
     elif is_loopback_hostname(hostname):
-        named = f"Links in mails use {hostname}, which opens on this machine alone"
+        named = f"Links in mails use {loopback_address(hostname)}, which opens on this machine alone"
     else:
         named = f"Links in mails use {hostname}"
     results.append(CheckResult(
@@ -6787,7 +6787,7 @@ def own_front_service(config: "Config") -> str:
     """Where a front the person runs themselves must send requests: the port `local` ingress publishes."""
     from istota.setup_wizard import local_publish_port
 
-    return f"http://localhost:{local_publish_port(config.site.hostname)}"
+    return f"http://127.0.0.1:{local_publish_port(config.site.hostname)}"
 
 
 def check_public_address(config: "Config", probe: bool) -> CheckResult:

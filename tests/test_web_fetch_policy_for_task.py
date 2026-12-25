@@ -22,7 +22,7 @@ from istota import db
 from istota.brain import BrainResult
 from istota.brain._types import BrainRequest
 from istota.brain.native import NativeBrain
-from istota.config import WebFetchConfig
+from istota.config import NativeBrainConfig, WebFetchConfig
 from istota.executor import harness_web_fetch_policy, record_egress_refusals
 from istota.lib import egress_log
 from istota.rooms import egress
@@ -80,6 +80,14 @@ class TestThePolicy:
         policy = web_fetch_policy_for_task(WebFetchConfig(), None)
         assert policy.exact_hosts is None
         assert policy.refusal_log == ""
+
+    def test_the_native_brain_passes_on_the_requests_own_names(self, tmp_path):
+        req = BrainRequest(
+            prompt="", allowed_tools=["WebFetch"], cwd=tmp_path, env={}, timeout_seconds=1,
+            own_hosts=("istota.example.com",),
+        )
+        brain = NativeBrain(NativeBrainConfig(web_fetch=WebFetchConfig()))
+        assert brain._web_fetch_policy(req).own_hosts == ("istota.example.com",)
 
     def test_a_limited_task_carries_its_hosts_and_its_log(self, tmp_path):
         log = tmp_path / "egress-refused.jsonl"
@@ -356,6 +364,14 @@ class TestTheReadAtTaskEnd:
         record_egress_refusals(config, task, log)
         assert self._rows(config) == {"evil.example": 1, "open": 1}
         assert not log.exists()
+
+    def test_the_installs_own_name_asks_the_owner_nothing(self, config, tmp_path):
+        config.site.hostname = "istota.example.com"
+        with db.get_db(config.db_path) as conn:
+            task = _job_task(conn)
+        log = self._write(tmp_path, ("connect", "istota.example.com"), ("connect", "evil.example"))
+        record_egress_refusals(config, task, log)
+        assert self._rows(config) == {"evil.example": 1}
 
     def test_it_rings_the_bell_after_the_commit(self, config, tmp_path):
         with db.get_db(config.db_path) as conn:

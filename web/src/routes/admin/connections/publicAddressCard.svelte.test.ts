@@ -35,7 +35,7 @@ function connection(
     label: 'Public address',
     status: 'configured',
     address: 'https://home.example.net',
-    local_address: 'http://localhost:8080',
+    local_address: 'http://127.0.0.1:8080',
     tunnel: 'cloudflare',
     service_url: 'http://istota:8080',
     check: check(),
@@ -63,7 +63,7 @@ describe('the public address card', () => {
   });
 
   it('names a front of the person’s own without the Cloudflare note', async () => {
-    const it = await card({ tunnel: '', service_url: 'http://localhost:8080' });
+    const it = await card({ tunnel: '', service_url: 'http://127.0.0.1:8080' });
     expect(it.getByText('Your own tunnel or proxy')).toBeInTheDocument();
     expect(it.queryByText(/A browser cannot open it/)).toBeNull();
   });
