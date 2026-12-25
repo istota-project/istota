@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **On a Mac, updates check the Mac's own files against the release's signature.** `istota-stack update` does this for the new `istota-stack`, `istota` and VM template before it installs them. For a release without signed copies, or one installed with `--unsigned`, run `install.sh --local --scripts-only` to update them. After `istota-stack destroy`, a new VM takes the newest release and the project's key: give `--tag` and `--signing-key` if you use a fork or an unsigned release.
+
 - **`istota-stack restore` takes only the settings that describe the install.** It reads them from the backup's `.env` and `host.env` and lists the others with how to set them. It refuses a backup dated in the future, or an unencrypted one beside encrypted ones, unless you give `--force`. **Upgrade note:** behind a reverse proxy, set `LISTEN_ADDR` and `UPSTREAM_PROXY` before you restore; on a Mac, allow host ports again with `allow-host-port`.
 - **A devbox mounts its repositories from a volume over the state directory.** Existing devboxes keep their repositories; each container is recreated once at the update.
 

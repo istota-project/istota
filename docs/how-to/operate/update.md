@@ -37,7 +37,7 @@ istota-stack update
 istota doctor
 ```
 
-The VM has to be running. The Mac's own `istota-stack` and `istota` are replaced with the new release's copies.
+The VM has to be running. The Mac's own `istota-stack` and `istota` are replaced with the new release's copies, once the Mac has checked that they are signed. If the output says `the Mac scripts were not changed`, it also says why, and Istota itself is updated. For a release without signed copies, or one you installed with `--unsigned`, run the `--scripts-only` command that the output shows.
 
 ## In the Mac app
 
