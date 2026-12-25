@@ -158,6 +158,8 @@ Installing from `main` with `--unsigned` skips the check, and trusts everyone wh
 
 The master key opens every stored credential, and every encrypted backup. Losing it loses them, unless you have an export made apart from it. Having it, together with a copy of the database, gives all of them away. So keep it where the backups are not. The database backups never include it, but a copy of the whole state directory has both the database and its key, and separates nothing. [How to back up the stack](../how-to/operate/back-up-the-stack.md#copy-the-master-key) shows how to copy it. A [credential backup](../how-to/connect/import-and-export-credentials.md#get-a-daily-backup) that is encrypted to a key of your own does not need it.
 
+**A restore trusts the master key, not the folder.** The backups are in the workspace, where the user's own programs and an admin's tasks can write. An encrypted copy opens only if someone with the key wrote it. The encryption does not cover the date, so it does not show that a copy is the newest. An unencrypted one proves nothing, so a restore refuses it beside encrypted ones, and it takes from the unencrypted machine settings only those that [describe the install](../reference/backups.md#the-settings-a-restore-takes): never the release key, the firewall settings or the proxies it accepts. Whether the web UI is public does come back, on a machine that has no setting of its own for it, and the restore says so. A restore does not clean an install that was broken into. It brings back the admins, jobs and stored data that the backup holds.
+
 ## Choices about encryption
 
 [Encryption](../reference/encryption.md) lists each use and what a quantum computer would change. These are the choices behind it.

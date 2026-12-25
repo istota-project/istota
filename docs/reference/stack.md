@@ -58,6 +58,7 @@ Everything the stack reads is under `/srv/app/istota`:
 | `rclone-rc/`, `rclone-rc.env` | The mount's control socket and its password |
 | `plugins/` | Skill plugin wheels in `src/`, and the tree they are installed into |
 | `backups/setup-<time>/` | `.env`, `host.env` and `rclone.conf` from before a setup re-run, root only, the newest ten |
+| `backups/restore-<time>/` | The backup's own `stack.env` and `host.env`, as [a restore](backups.md#the-settings-a-restore-takes) read them, root only |
 | `reclaimed.log` | A line for each build cache prune |
 | `allowed_signers`, `release-key-history` | The release key, and the keys it replaced |
 | `.stack.lock` | Held by every `istota-stack` command that writes. It names the command holding it |

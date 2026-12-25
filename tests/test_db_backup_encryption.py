@@ -439,7 +439,9 @@ class TestTheWorkspaceRestore:
     """`istota migrate restore-workspace` with the master key on stdin reads a
     sealed snapshot; a different key is a refusal with nothing written."""
 
-    def _backed_up(self, tmp_path, monkeypatch):
+    def _backed_up(self, tmp_path, monkeypatch, *, config_key: str = KEY):
+        import pyrage.passphrase
+
         from istota.config import load_config
 
         workspace = tmp_path / "workspace"
@@ -458,8 +460,9 @@ class TestTheWorkspaceRestore:
         monkeypatch.delenv("ISTOTA_SECRET_KEY", raising=False)
         copy = workspace / "Backups" / "config" / DAY
         copy.mkdir(parents=True)
-        (copy / "config.toml").write_text(config_text)
-        (copy / "admins").write_text("alice\n")
+        for name, text in (("config.toml", config_text), ("admins", "alice\n")):
+            (copy / f"{name}.age").write_bytes(
+                pyrage.passphrase.encrypt(text.encode(), _documented_passphrase(config_key)))
         import shutil
 
         shutil.rmtree(data)
@@ -483,7 +486,8 @@ class TestTheWorkspaceRestore:
         assert _tasks_in(data / "db" / "istota.db") == 2
 
     def test_a_different_key_is_refused_with_nothing_written(self, tmp_path, monkeypatch):
-        workspace, data, config_dir = self._backed_up(tmp_path, monkeypatch)
+        # The config opens, so it is the snapshot that is refused.
+        workspace, data, config_dir = self._backed_up(tmp_path, monkeypatch, config_key=OTHER_KEY)
         rc, out, err = self._restore(workspace, data, config_dir, OTHER_KEY)
         assert rc == 1, out + err
         assert "cannot be read" in err
