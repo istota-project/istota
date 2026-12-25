@@ -572,7 +572,7 @@ def cmd_setup(args):
         rc = setup_wizard.run_setup(args)
     except setup_wizard.SetupError as exc:
         print(f"Error: {exc}", file=sys.stderr)
-        sys.exit(1)
+        sys.exit(exc.exit_code)
     except KeyboardInterrupt:  # pragma: no cover - interactive
         print("\nSetup cancelled.", file=sys.stderr)
         sys.exit(1)
@@ -6002,6 +6002,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--forwarded-port", type=int, metavar="N",
         help="Move an existing local install to localhost:N, every other setting kept "
         "(the Mac's `istota-stack set-port`; container; needs --vm-dir)",
+    )
+    setup_parser.add_argument(
+        "--public-address", metavar="NAME",
+        help="Serve an existing local install at https://NAME too, every other setting kept "
+        "(`istota-stack public-address`; container; needs --vm-dir and --public-front)",
+    )
+    setup_parser.add_argument(
+        "--public-front", choices=("cloudflare", "proxy"),
+        help="With --public-address: what is in front, the stack's own Cloudflare tunnel or a proxy you run",
+    )
+    setup_parser.add_argument(
+        "--no-public-address", action="store_true",
+        help="Take the public address of a local install away (container; needs --vm-dir)",
     )
 
     # serve (combined local launcher: scheduler + web in one process)

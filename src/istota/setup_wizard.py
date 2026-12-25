@@ -316,6 +316,15 @@ def _collect_modules(a: ContainerAnswers, args, *, interactive, input_fn, out) -
 class SetupError(RuntimeError):
     """A setup-blocking condition, reported to the user."""
 
+    exit_code = 1
+
+
+class SetupRefusal(SetupError):
+    """A change turned down with nothing written, which `istota-stack` tells
+    from a run that failed by its exit code (EX_CONFIG)."""
+
+    exit_code = 78
+
 
 def _write_private(path: Path, text: str) -> None:
     """Write ``text`` to ``path``, never visible at a wider mode than 0600.
@@ -415,6 +424,9 @@ def run_setup(args, *, input_fn=input, out=print, getpass_fn=None) -> int:
         return run_desktop_app(args, out=out)
     if getattr(args, "forwarded_port", None) is not None:
         return run_forwarded_port(args, out=out)
+    if any(getattr(args, name, None) not in (None, False)
+           for name in ("public_address", "public_front", "no_public_address")):
+        return run_public_address(args, out=out)
     if getattr(args, "web", False) or getattr(args, "local", False):
         from .webui import setup_app  # noqa: PLC0415 - FastAPI only for the web setup
 
@@ -3346,6 +3358,38 @@ def run_desktop_app(args, *, out) -> int:
 # ===========================================================================
 
 
+def _refuse_other_ingress(host_text: str) -> None:
+    ingress = _host_env_value(host_text, "INGRESS")
+    if ingress not in ("", "local"):
+        raise SetupError(
+            f"host.env's INGRESS is {ingress}; only a local install is served at localhost:<port>. "
+            "Nothing was changed."
+        )
+
+
+def _installed_site(config_path: Path) -> tuple[dict, dict, dict]:
+    """The install's config with its `[site]`, made when absent, and `[web]`."""
+    document = _installed_document(config_path)
+    site, web = document.setdefault("site", {}), document.get("web", {})
+    if not isinstance(site, dict) or not isinstance(web, dict):
+        raise SetupError(f"[site] or [web] in {config_path} is not a table. Nothing was changed.")
+    return document, site, web
+
+
+def _rewrite_installed_config(config_path: Path, document: dict) -> None:
+    """Replace the config with ``document``, a backup kept."""
+    from istota import apply  # noqa: PLC0415
+
+    # The comment at the top says who owns the file, which has not changed.
+    head = itertools.takewhile(
+        lambda line: not line.strip() or line.startswith("#"),
+        config_path.read_text(encoding="utf-8").splitlines(keepends=True),
+    )
+    apply.write_config_with_backup(
+        config_path, "".join(head) + toml_write.dumps(document), RERUN_CONFIG_BACKUPS, scrub=False,
+    )
+
+
 def move_local_port(data_dir: Path, vm_dir: Path, port: int, *, out) -> None:
     """Move a local install to ``localhost:<port>``, every other setting kept.
 
@@ -3358,22 +3402,11 @@ def move_local_port(data_dir: Path, vm_dir: Path, port: int, *, out) -> None:
     config accepts, and a value the running daemon only warns about must not
     stop a port change.
     """
-    from istota import apply  # noqa: PLC0415
-
     host_path, env_path = vm_dir / "host.env", vm_dir / ".env"
     host_text = host_path.read_text(encoding="utf-8") if host_path.is_file() else ""
-    ingress = _host_env_value(host_text, "INGRESS")
-    if ingress not in ("", "local"):
-        raise SetupError(
-            f"host.env's INGRESS is {ingress}; only a local install is served at localhost:<port>. "
-            "Nothing was changed."
-        )
+    _refuse_other_ingress(host_text)
     config_path = data_dir / "config" / "config.toml"
-    document = _installed_document(config_path)
-    site = document.setdefault("site", {})
-    web = document.get("web", {})
-    if not isinstance(site, dict) or not isinstance(web, dict):
-        raise SetupError(f"[site] or [web] in {config_path} is not a table. Nothing was changed.")
+    document, site, web = _installed_site(config_path)
 
     hostname, old = local_address(port), site.get("hostname")
     redirect = "http://{}/istota/callback"
@@ -3389,14 +3422,7 @@ def move_local_port(data_dir: Path, vm_dir: Path, port: int, *, out) -> None:
     host_owned = {"DOMAIN": values["DOMAIN"], "LOCAL_FORWARD_PORT": str(port)}
     host_path.write_text(merge_env_text(host_text, host_owned, _HOST_ENV_HEADER), encoding="utf-8")
     if changed:
-        # The comment at the top says who owns the file, which has not changed.
-        head = itertools.takewhile(
-            lambda line: not line.strip() or line.startswith("#"),
-            config_path.read_text(encoding="utf-8").splitlines(keepends=True),
-        )
-        apply.write_config_with_backup(
-            config_path, "".join(head) + toml_write.dumps(document), RERUN_CONFIG_BACKUPS, scrub=False,
-        )
+        _rewrite_installed_config(config_path, document)
     out(f"  [site] hostname: {hostname}")
     out(f"  .env: NGINX_PUBLISH={owned['NGINX_PUBLISH']}")
 
@@ -3415,3 +3441,174 @@ def run_forwarded_port(args, *, out) -> int:
     out(f"Moving this install to localhost:{args.forwarded_port}; every other setting stays:")
     move_local_port(data_dir, Path(args.vm_dir), args.forwarded_port, out=out)
     return 0
+
+
+# ===========================================================================
+# A local install given a public address
+# ===========================================================================
+
+#: ``--public-front``, and the `[site] tunnel` each one writes.
+PUBLIC_FRONTS = {"cloudflare": "cloudflare", "proxy": ""}
+#: What ``setup --public-address`` exits with when it changed the config. Not
+#: 2, which is argparse's.
+PUBLIC_ADDRESS_CHANGED = 3
+
+
+def _config_at_public_name(document: dict, name: str, tunnel: str):
+    """The loaded config as the daemon would have it at ``name``, by the loader's own rules."""
+    import copy  # noqa: PLC0415
+    import tempfile  # noqa: PLC0415
+
+    from istota import config as istota_config  # noqa: PLC0415
+    from istota.config_mapper import collect_problems  # noqa: PLC0415
+
+    # Without the name the file has now, which may be what is being corrected.
+    current = copy.deepcopy(document)
+    for key in ("public_hostname", "tunnel"):
+        current["site"].pop(key, None)
+    with tempfile.TemporaryDirectory(prefix="istota-setup-") as scratch, collect_problems():
+        path = Path(scratch) / "config.toml"
+        path.write_text(toml_write.dumps(current), encoding="utf-8")
+        try:
+            config = istota_config.load_config(path, apply_db_overlays=False)
+        except Exception as exc:  # noqa: BLE001 - its text may hold a credential
+            raise SetupError(
+                f"config.toml does not load ({type(exc).__name__}), so the stack cannot run on it. "
+                "Nothing was changed."
+            ) from None
+    config.site.public_hostname, config.site.tunnel = name, tunnel
+    try:
+        istota_config._validate_public_hostname(config)
+        istota_config._validate_sharing_ocm(config)
+    except ValueError as exc:
+        raise SetupError(f"{exc}. Nothing was changed.") from None
+    return config
+
+
+def _outside_sign_in_refusal(config, data_dir: Path) -> str | None:
+    """Why nobody could sign in at the public name, or None when somebody can.
+
+    The login codes work at `localhost` alone. Nextcloud needs its OAuth
+    client. Email needs one enabled user with a password, or mail to send a
+    code or a reset link with.
+    """
+    from istota import user_profiles  # noqa: PLC0415
+    from istota.db import database_present  # noqa: PLC0415
+    from istota.webui import auth as web_auth  # noqa: PLC0415
+
+    if config.web.has_method("nextcloud") and config.web.oauth2_client_id:
+        return None
+    if not config.web.has_method("email"):
+        return (
+            f"[web] auth is {', '.join(config.web.auth) or 'empty'}, so nobody could sign in from outside. "
+            "Turn on email sign-in on the admin Configuration page (`email` in [web] auth), then give a "
+            "user a password with `istota auth set-password USER`"
+        )
+    db_path = container_db_path(data_dir, str(config.db_path))
+    try:
+        if not database_present(db_path):
+            raise FileNotFoundError(str(db_path))
+        profiles = user_profiles.list_profiles(db_path)
+        enabled = [row for row in web_auth.list_identities(db_path) if row.user_id in profiles and not row.disabled]
+    except Exception as exc:  # noqa: BLE001 - whatever stopped it, nobody was found
+        return (
+            f"the sign-in accounts could not be read ({type(exc).__name__}). Start the stack once with "
+            "`istota-stack up`, then try again"
+        )
+    if not enabled:
+        return (
+            "no user has an enabled email sign-in, so nobody could sign in from outside. Add one with "
+            "`istota auth add USER --email ADDRESS`, then `istota auth set-password USER`"
+        )
+    if config.email.enabled or any(row.password_hash for row in enabled):
+        return None
+    return (
+        "no user has a password and this install sends no mail, so nobody could sign in from outside. "
+        f"Set a password with `istota auth set-password {enabled[0].user_id}`"
+    )
+
+
+def _public_address_guide(config) -> list[str]:
+    """What is left to do outside this install for ``config``'s public name."""
+    from istota.doctor import TUNNEL_SERVICE_URL, own_front_service  # noqa: PLC0415
+
+    name = config.site.public_hostname
+    if config.site.tunnel:
+        lines = [
+            "In the Cloudflare dashboard, on this tunnel's Routes tab, add a published application:",
+            f"  Hostname:     {name}",
+            f"  Service URL:  {TUNNEL_SERVICE_URL}",
+            "Leave its HTTP Host Header setting empty.",
+        ]
+    else:
+        lines = [
+            f"What your proxy or tunnel has to do for https://{name}:",
+            f"  Terminate TLS for {name}.",
+            f"  Send its requests to {own_front_service(config)} on this machine.",
+            "  Pass the Host header on unchanged.",
+            "  Send X-Forwarded-For with the visitor's address and X-Forwarded-Proto with the scheme they used.",
+        ]
+    if config.web.has_method("nextcloud"):
+        lines += [
+            "For sign-in with Nextcloud at this name, its OAuth client needs this redirect address:",
+            f"  https://{name}/istota/callback",
+        ]
+    return lines
+
+
+def set_public_address(data_dir: Path, vm_dir: Path, name: str | None, front: str, *, out) -> bool:
+    """Serve a local install at ``name`` too, or at `localhost` alone with None.
+
+    `[site] public_hostname` and `[site] tunnel` change and nothing else does.
+    Returns whether the config changed. Raises `SetupError`, with nothing
+    written, for a name or an install this cannot be done with; turning it off
+    is refused by none of that.
+    """
+    config_path = data_dir / "config" / "config.toml"
+    document, site, _web = _installed_site(config_path)
+    before = dict(site)
+    guide: list[str] = []
+    if name is None:
+        site.pop("public_hostname", None)
+        site.pop("tunnel", None)
+    else:
+        host_path = vm_dir / "host.env"
+        _refuse_other_ingress(host_path.read_text(encoding="utf-8") if host_path.is_file() else "")
+        config = _config_at_public_name(document, name, PUBLIC_FRONTS[front])
+        refusal = _outside_sign_in_refusal(config, data_dir)
+        if refusal:
+            raise SetupError(f"{refusal}. Nothing was changed.")
+        site["public_hostname"] = config.site.public_hostname
+        site["tunnel"] = config.site.tunnel
+        if not config.site.tunnel:
+            del site["tunnel"]
+        guide = _public_address_guide(config)
+    changed = site != before
+    if changed:
+        _rewrite_installed_config(config_path, document)
+    for line in guide:
+        out(line)
+    return changed
+
+
+def run_public_address(args, *, out) -> int:
+    """``istota setup --public-address NAME --public-front FRONT`` and
+    ``--no-public-address``, run as uid 10001 by ``istota-stack public-address``.
+
+    Exits 0 when nothing changed, `PUBLIC_ADDRESS_CHANGED` when the config did
+    and 78 on a refusal. stdout is what is left to do outside the install.
+    """
+    name, front = getattr(args, "public_address", None), getattr(args, "public_front", None)
+    if getattr(args, "web", False) or getattr(args, "force", False):
+        raise SetupError("--public-address changes an existing install by itself; it takes no --web or --force.")
+    if (name is None) != bool(getattr(args, "no_public_address", False)) or (name is None) != (front is None):
+        raise SetupError("Give --public-address NAME with --public-front, or --no-public-address alone.")
+    setup_shape(args)
+    if not getattr(args, "vm_dir", None):
+        raise SetupError("--public-address needs --vm-dir, whose host.env it reads.")
+    data_dir = Path(getattr(args, "data_dir", None) or CONTAINER_DATA_DIR)
+    try:
+        changed = set_public_address(data_dir, Path(args.vm_dir), name, front or "", out=out)
+    except SetupError as exc:
+        raise SetupRefusal(str(exc)) from None
+    return PUBLIC_ADDRESS_CHANGED if changed else 0

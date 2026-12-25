@@ -2914,3 +2914,196 @@ class TestMovingTheLocalPort:
         with pytest.raises(setup_wizard.SetupError):
             self._run(stack, port, **extra)
         assert {path: path.read_bytes() for path in stack.rglob("*") if path.is_file()} == before
+
+
+class TestThePublicAddress:
+    """`istota setup --public-address NAME`: `istota-stack public-address` (spec:
+    public-address). Two keys of `[site]` change and nothing else does."""
+
+    NAME = "istota.example.com"
+    ANSWERS = TestMovingTheLocalPort.ANSWERS
+    NEXTCLOUD = dict(auth=["nextcloud"], oauth2_client_id="client", oauth2_issuer="https://cloud.example.org")
+
+    @pytest.fixture
+    def stack(self, tmp_path, monkeypatch, _no_credentials_in_env):
+        from istota.webui import auth as web_auth
+
+        monkeypatch.delenv("ISTOTA_SETUP_SHAPE", raising=False)
+        setup_wizard.write_container_setup(
+            ContainerAnswers(**self.ANSWERS), data_dir=tmp_path / "data", vm_dir=tmp_path / "vm",
+            out=lambda *_: None,
+        )
+        TestAnInstallMovedIntoTheApp._user(tmp_path, "alice", identity=True)
+        web_auth.set_password(self._db(tmp_path), "alice", "a long enough passphrase")
+        return tmp_path
+
+    @staticmethod
+    def _db(root: Path) -> Path:
+        return root / "data" / "db" / "istota.db"
+
+    @staticmethod
+    def _config(root: Path) -> Path:
+        return root / "data" / "config" / "config.toml"
+
+    def _edit(self, root: Path, **tables: dict) -> None:
+        document = tomllib.loads(self._config(root).read_text())
+        for table, values in tables.items():
+            document.setdefault(table, {}).update(values)
+        self._config(root).write_text(apply.render_config(document, header="# mine\n"))
+
+    def _run(self, root: Path, name: str | None = NAME, front: str | None = "cloudflare", *, off=False,
+             **extra) -> tuple[int, str]:
+        lines: list[str] = []
+        args = SimpleNamespace(shape="container", vm_dir=str(root / "vm"), data_dir=str(root / "data"),
+                               public_address=None if off else name, public_front=None if off else front,
+                               no_public_address=off, **extra)
+        return setup_wizard.run_setup(args, out=lines.append), "\n".join(lines)
+
+    def _refused(self, root: Path, *args, **kwargs) -> str:
+        before = {path: path.read_bytes() for path in root.rglob("*.toml*")}
+        with pytest.raises(setup_wizard.SetupRefusal) as raised:
+            self._run(root, *args, **kwargs)
+        assert {path: path.read_bytes() for path in root.rglob("*.toml*")} == before
+        assert raised.value.exit_code == 78
+        return str(raised.value)
+
+    def test_two_keys_change_and_the_rest_and_the_comment_stay(self, stack):
+        config = self._config(stack)
+        config.write_text(config.read_text() + "\n[briefings]\nnewsletter_max_links_per_source = 7\n")
+        before, document = config.read_text(), tomllib.loads(config.read_text())
+        others = {path: path.read_bytes() for path in (stack / "vm").rglob("*") if path.is_file()}
+
+        assert self._run(stack)[0] == setup_wizard.PUBLIC_ADDRESS_CHANGED == 3
+
+        document["site"].update(public_hostname=self.NAME, tunnel="cloudflare")
+        assert tomllib.loads(config.read_text()) == document
+        assert config.read_text().splitlines()[0] == before.splitlines()[0]
+        assert {path: path.read_bytes() for path in others} == others
+        assert [path.read_text() for path in config.parent.glob("config.toml.bak.*")] == [before]
+        assert self._run(stack)[0] == 0
+        assert len(list(config.parent.glob("config.toml.bak.*"))) == 1
+
+        assert self._run(stack, front="proxy")[0] == 3
+        del document["site"]["tunnel"]
+        assert tomllib.loads(config.read_text()) == document
+
+        assert self._run(stack, off=True)[0] == 3
+        assert tomllib.loads(config.read_text()) == tomllib.loads(before)
+        assert self._run(stack, off=True) == (0, "")
+
+    def test_a_name_is_kept_in_lower_case(self, stack):
+        assert self._run(stack, "Istota.Example.COM")[0] == 3
+        assert tomllib.loads(self._config(stack).read_text())["site"]["public_hostname"] == self.NAME
+
+    def test_what_a_tunnel_needs_next(self, stack):
+        said = self._run(stack)[1]
+        assert self.NAME in said and "http://istota:8080" in said
+        assert "callback" not in said
+
+    def test_what_a_front_of_their_own_has_to_do(self, stack):
+        said = self._run(stack, front="proxy")[1]
+        for needed in ("http://localhost:8181", "Host header", "X-Forwarded-For", "X-Forwarded-Proto", "Terminate TLS"):
+            assert needed in said, said
+
+    @pytest.mark.parametrize("front", ["cloudflare", "proxy"])
+    def test_the_nextcloud_client_needs_the_names_redirect(self, stack, front):
+        self._edit(stack, web=self.NEXTCLOUD)
+        assert f"https://{self.NAME}/istota/callback" in self._run(stack, front=front)[1]
+
+    @pytest.mark.parametrize("name", ["istota", "https://istota.example.com", "istota.example.com:443", "10.0.0.1", "a.localhost"])
+    def test_a_name_that_is_none(self, stack, name):
+        self._refused(stack, name)
+
+    @pytest.mark.parametrize("ingress", ["direct", "proxied"])
+    def test_an_install_with_an_address_of_its_own(self, stack, ingress):
+        host = stack / "vm" / "host.env"
+        host.write_text(host.read_text().replace("INGRESS=local", f"INGRESS={ingress}"))
+        assert ingress in self._refused(stack)
+
+    def test_a_config_whose_hostname_is_not_local(self, stack):
+        self._edit(stack, site={"hostname": "istota.example.net"}, web={"auth": ["email"]})
+        self._refused(stack)
+
+    def test_nextclouds_own_name_with_folder_shares_on(self, stack):
+        self._edit(stack, nextcloud={"url": f"https://{self.NAME}"}, sharing={"ocm": {"enabled": True}})
+        self._refused(stack)
+        assert self._run(stack, "bot.example.com")[0] == 3
+
+    def test_a_config_that_does_not_load(self, stack):
+        self._edit(stack, web={"auth": ["no such method"]})
+        self._refused(stack)
+
+    def test_a_name_in_the_file_that_is_wrong_can_be_corrected_or_removed(self, stack):
+        self._edit(stack, site={"public_hostname": "https://wrong"})
+        assert self._run(stack, off=True)[0] == 3
+        self._edit(stack, site={"public_hostname": "https://wrong"})
+        assert self._run(stack)[0] == 3
+
+    # --- somebody has to be able to sign in from outside ---
+
+    def test_nobody_has_a_password_and_no_mail_is_sent(self, stack):
+        from istota.webui import auth as web_auth
+
+        self._db(stack).unlink()
+        TestAnInstallMovedIntoTheApp._user(stack, "alice", identity=True)
+        assert "istota auth set-password alice" in self._refused(stack)
+        # With mail on, a code or a link gets them in.
+        self._edit(stack, email={
+            "enabled": True, "imap_host": "imap.example.com", "smtp_host": "smtp.example.com",
+            "imap_user": "bot@example.com", "bot_email": "bot@example.com"})
+        assert self._run(stack)[0] == 3
+        self._edit(stack, email={"enabled": False})
+        web_auth.set_password(self._db(stack), "alice", "a long enough passphrase")
+        assert self._run(stack, front="proxy")[0] == 3
+
+    @pytest.mark.parametrize("gone", ["disabled", "no profile"])
+    def test_an_account_that_cannot_sign_in_does_not_count(self, stack, gone):
+        import sqlite3
+
+        from istota.webui import auth as web_auth
+
+        if gone == "disabled":
+            web_auth.set_disabled(self._db(stack), "alice", True)
+        else:
+            with sqlite3.connect(self._db(stack)) as conn:
+                conn.execute("DELETE FROM user_profiles")
+        assert "istota auth add" in self._refused(stack)
+
+    def test_only_the_local_codes(self, stack):
+        self._edit(stack, web={"auth": ["local_code"]})
+        assert "email" in self._refused(stack)
+
+    def test_nextcloud_sign_in_is_enough_when_it_is_set_up(self, stack):
+        self._db(stack).unlink()
+        self._edit(stack, web={**self.NEXTCLOUD, "oauth2_client_id": ""})
+        self._refused(stack)
+        self._edit(stack, web=self.NEXTCLOUD)
+        assert self._run(stack)[0] == 3
+
+    @pytest.mark.parametrize("state", ["absent", "not a database"])
+    def test_accounts_that_cannot_be_read(self, stack, state):
+        self._db(stack).unlink()
+        if state != "absent":
+            self._db(stack).write_text("SENTINEL" * 200)
+        assert "could not be read" in self._refused(stack)
+        assert self._db(stack).exists() == (state != "absent")
+
+    @pytest.mark.parametrize("extra", [{"web": True}, {"force": True}])
+    def test_it_goes_with_no_other_mode(self, stack, extra):
+        with pytest.raises(setup_wizard.SetupError):
+            self._run(stack, **extra)
+
+    @pytest.mark.parametrize("args,code", [
+        (["--public-address", NAME, "--public-front", "proxy"], 3), (["--no-public-address"], 0),
+        (["--public-address", "istota", "--public-front", "proxy"], 78), (["--public-address", NAME], 1),
+        (["--no-public-address", "--public-front", "proxy"], 1), (["--public-address", NAME, "--no-public-address"], 1),
+        (["--public-front", "proxy"], 1),
+    ])
+    def test_the_cli_and_its_exit_codes(self, stack, monkeypatch, capsys, args, code):
+        from istota import cli
+
+        monkeypatch.setattr("sys.argv", ["istota", "setup", "--shape", "container", "--vm-dir", str(stack / "vm"),
+                                         "--data-dir", str(stack / "data"), *args])
+        with pytest.raises(SystemExit) as raised:
+            cli.main()
+        assert raised.value.code == code, capsys.readouterr().err
