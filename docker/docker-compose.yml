@@ -408,7 +408,7 @@ services:
         required: false
     environment:
       WEB_PORT: ${WEB_PORT:-8766}
-      NGINX_CLIENT_MAX_BODY_SIZE: ${NGINX_CLIENT_MAX_BODY_SIZE:-512M}
+      NGINX_CLIENT_MAX_BODY_SIZE: ${NGINX_CLIENT_MAX_BODY_SIZE:-101M}
       ISTOTA_SITE: ${ISTOTA_SITE_DIR:+1}
     restart: unless-stopped
     logging: *logging
