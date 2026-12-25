@@ -43,7 +43,7 @@ The app then signs you in and opens the web UI. In the background it installs Cl
 
 ## Install the command-line tools
 
-If you want `istota-stack` and `istota` in Terminal, open Settings, Command-Line Tools, and choose `/usr/local/bin` or `~/.local/bin`. macOS asks for an administrator password for `/usr/local/bin` unless your account can already write there. If the command-line install is also on this Mac, choose `/usr/local/bin`, since `~/.local/bin/istota-stack` is that install's own command.
+If you want `istota-stack` and `istota` in Terminal, open Settings, CLI Tools, and choose `/usr/local/bin` or `~/.local/bin`. macOS asks for an administrator password for `/usr/local/bin` unless your account can already write there. If the command-line install is also on this Mac, choose `/usr/local/bin`, since `~/.local/bin/istota-stack` is that install's own command.
 
 ## Check that it worked
 

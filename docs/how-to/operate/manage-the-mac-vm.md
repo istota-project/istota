@@ -133,7 +133,7 @@ To delete everything, use `istota-stack destroy --purge` in step 1. It deletes t
 
 With the app:
 
-1. In Settings, under Command-Line Tools, remove the tools if you installed them.
+1. In Settings, under CLI Tools, remove the tools if you installed them.
 2. In Settings, under Maintenance, choose Remove Istota…. The folder and the master key stay.
 3. Quit Istota and drag it to the Trash.
 4. Delete `~/Library/Application Support/Istota` and `~/Library/WebKit/org.istota.desktop`.
