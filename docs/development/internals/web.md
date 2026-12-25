@@ -85,7 +85,7 @@ The shipped proxies suppress access logs for `/istota/auth/set-password`, `/isto
 ## How Nextcloud authentication works
 
 1. User visits `https://{hostname}/istota/` and is redirected to `/istota/login`
-2. Istota redirects to Nextcloud's OAuth 2.0 authorization endpoint (`{oauth2_provider}/index.php/apps/oauth2/authorize`)
+2. Istota redirects to Nextcloud's OAuth 2.0 authorization endpoint (`{oauth2_provider}/index.php/apps/oauth2/authorize`). On a local install whose callback is at its other loopback name, the browser goes to `/istota/login?go=1` there first (`_nc_authorize`), since the state cookie has to be where the callback is
 3. User authenticates with their Nextcloud credentials (or is already logged in)
 4. Nextcloud redirects back to `/istota/callback` with an authorization code
 5. Istota exchanges the code for an access token; NC inlines `user_id` in the token response, so identity is known without a second round-trip

@@ -1229,7 +1229,7 @@ class TestFinish:
         _draft(client, **READY)
         resp = _finish(client)
         assert resp.status_code == 200, resp.text
-        assert resp.json() == {"login_url": "http://localhost:8080/istota/login", "email": "ada@example.com"}
+        assert resp.json() == {"login_url": "http://127.0.0.1:8080/istota/login", "email": "ada@example.com"}
 
         db_path = _db_path(dirs)
         profile = user_profiles.get_profile(db_path, "ada")
@@ -2148,7 +2148,7 @@ class TestARerunFinish:
         resp = _finish(client)
 
         assert resp.status_code == 200, resp.text
-        assert resp.json() == {"login_url": "http://localhost:8080/istota/login"}
+        assert resp.json() == {"login_url": "http://127.0.0.1:8080/istota/login"}
         assert (dirs.vm_dir / setup_app.SETUP_DONE).exists()
         assert db_path.read_bytes() == db_before
         assert len(list((dirs.data_dir / "config").glob("config.toml.bak.*"))) == 1

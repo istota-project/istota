@@ -169,10 +169,10 @@ class _RecipientRefused(_Refused):
 # ------------------------------------------------------------------ discovery
 
 def endpoint(config) -> str:
-    """``https://<the site's link name>/ocm``; http on a loopback name, as `external_origin` says."""
-    from istota.webui.origin import external_origin
+    """``https://<the site's link name>/ocm``, the host a federated id carries; http on a loopback name."""
+    from istota.webui.origin import site_origins
 
-    host, scheme = external_origin(config)
+    host, scheme = site_origins(config)[0]
     return f"{scheme}://{host}/ocm"
 
 

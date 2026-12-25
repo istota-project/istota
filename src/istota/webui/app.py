@@ -132,7 +132,10 @@ from .request_guards import (
     forwarded_chain_refusal, host_refusal, origin_authority_refusal, origin_refusal, published_authority,
     read_bounded_body, read_bounded_upload,
 )
-from .origin import is_on_the_other_name, is_public_request, proxy_hops, public_hosts, request_origin
+from .origin import (
+    is_on_the_other_name, is_public_request, other_loopback_origin, proxy_hops, public_hosts, request_origin,
+    site_origins,
+)
 from .response_headers import ResponseHeaders
 from .static_dir import (  # noqa: F401 - re-export, see above
     cache_header_statics,
@@ -757,9 +760,9 @@ def _require_admin(user: dict = Depends(_require_api_auth)) -> dict:
 
 
 def _verify_origin(request: Request) -> None:
-    """Check Origin/Referer against the configured name the request came in at, for CSRF protection.
+    """Check Origin/Referer against the install's name the request came in at, for CSRF protection.
 
-    A page at the local name cannot post to the public one, nor the reverse.
+    A page at one of the install's names cannot post to another.
 
     In no-auth mode a page on any site can still POST to the loopback port, so
     an Origin or Referer must name this listener or the Vite dev server, port
@@ -791,10 +794,10 @@ def _verify_origin(request: Request) -> None:
 
 
 def _request_origin(request: Request) -> tuple[str, str]:
-    """The configured hostname and scheme the browser is at (`origin.request_origin`).
+    """The hostname and scheme the browser is at (`origin.request_origin`).
 
     ValueError when `[site] hostname` is not set: a request header picks
-    between the configured names and is never used itself. Links for somebody
+    between the install's names and is never used itself. Links for somebody
     else take `origin.external_origin`.
     """
     return request_origin(_config, request.headers.get("host"))
@@ -851,17 +854,34 @@ public_router = APIRouter(prefix=public_api.PREFIX)
 def _nc_redirect_uri(request: Request) -> str:
     """Compute the OAuth redirect URI for the NC flow.
 
-    Precedence: explicit ``web.oauth2_redirect_uri`` > the name the browser is
-    at, where the cookie holding the OAuth state is. An explicit one on this
-    install's other name gives way: setup writes one from ``[site] hostname``,
-    and the return would find no state there.
+    Precedence: explicit ``web.oauth2_redirect_uri`` > the configured name the
+    browser is at, the public one or ``[site] hostname``. An explicit one on
+    the other of those two gives way: setup writes one from ``[site]
+    hostname``, and the return would find no state there.
     Must match the URI registered with the NC OAuth2 client exactly.
     """
     explicit = _config.web.oauth2_redirect_uri if _config else ""
-    if explicit and not is_on_the_other_name(_config, request.headers.get("host"), explicit):
+    host = request.headers.get("host")
+    if explicit and not is_on_the_other_name(_config, host, explicit):
         return explicit
-    hostname, scheme = _request_origin(request)
+    origins = site_origins(_config)
+    hostname, scheme = origins[0] if is_public_request(_config, host) else origins[-1]
     return f"{scheme}://{hostname}/istota/callback"
+
+
+async def _nc_authorize(request: Request, next_key: str | None = None) -> Response:
+    """Send the browser to Nextcloud, or first to where Nextcloud will return it.
+
+    A Nextcloud client has one return address, and the cookie holding the
+    OAuth state has to be there. A browser at a local install's other loopback
+    name goes to the sign-in at that one, which starts the round trip.
+    """
+    redirect_uri = _nc_redirect_uri(request)
+    there = other_loopback_origin(_config, request.headers.get("host"), redirect_uri)
+    if there is not None:
+        next_param = f"&next={next_key}" if next_key else ""
+        return RedirectResponse(url=f"{there}/istota/login?go=1{next_param}", status_code=302)
+    return await _oauth.nextcloud.authorize_redirect(request, redirect_uri)
 
 
 async def _nc_oauth2_userinfo(token: dict) -> dict:
@@ -1117,7 +1137,7 @@ async def login(request: Request):
             raise HTTPException(status_code=404)
         if _oauth is None or not hasattr(_oauth, "nextcloud"):
             return Response("Auth not configured", status_code=500, headers=_AUTH_PAGE_HEADERS)
-        return await _oauth.nextcloud.authorize_redirect(request, _nc_redirect_uri(request))
+        return await _nc_authorize(request, next_key)
     return await _public_shell(request, _SIGN_IN_SHELL)
 
 
@@ -1451,7 +1471,7 @@ _MOBILE_APPROVE_FIELDS = frozenset({"request"})
 
 
 def _mobile_installation() -> str:
-    """The installation an approval names, from `[site] hostname` alone; ValueError without one."""
+    """The installation an approval names, from the config alone; ValueError without one."""
     from istota.webui.origin import external_origin
 
     host, scheme = external_origin(_config)
@@ -3232,7 +3252,7 @@ async def reconnect(request: Request):
         return RedirectResponse(url="/istota/login", status_code=302)
     request.session.pop(_MOBILE_LOGIN_KEY, None)
     request.session[_POST_LOGIN_KEY] = "settings"
-    return await _oauth.nextcloud.authorize_redirect(request, _nc_redirect_uri(request))
+    return await _nc_authorize(request, "settings")
 
 
 @auth_router.get("/callback")
@@ -8839,7 +8859,7 @@ def _google_workspace_connection_payload(config: Config) -> dict:
     Presence does not verify Google credentials.
     """
     from istota.credentials.google_scopes import offered_services, unoffered_scopes
-    from istota.webui.origin import site_origins
+    from istota.webui.origin import browser_origins
 
     google = config.google_workspace
     missing = []
@@ -8849,7 +8869,7 @@ def _google_workspace_connection_payload(config: Config) -> dict:
     if not secret_set:
         missing.append("client_secret")
     try:
-        origins = site_origins(config)
+        origins = browser_origins(config)
     except ValueError:
         origins = []
         missing.append("site_hostname")
@@ -8867,7 +8887,7 @@ def _google_workspace_connection_payload(config: Config) -> dict:
         "enabled": bool(google.enabled),
         "client_id": google.client_id,
         "client_secret_set": secret_set,
-        # A connection returns to the name the browser is at, so each is registered.
+        # A connection returns to the address the browser is at, so each is registered.
         "redirect_uris": [f"{scheme}://{hostname}/istota/google/callback" for hostname, scheme in origins],
         "services": offered_services(google.scopes),
         "additional_scopes": unoffered_scopes(google.scopes),
@@ -9010,7 +9030,7 @@ def _public_address_connection_payload(config: Config) -> dict | None:
     ``web.public_address`` row, and complete settings do not say it does.
     """
     from istota import doctor
-    from istota.config import is_loopback_hostname
+    from istota.config import is_loopback_hostname, loopback_address
 
     site = config.site
     if not is_loopback_hostname(site.hostname):
@@ -9026,7 +9046,7 @@ def _public_address_connection_payload(config: Config) -> dict | None:
         "label": "Public address",
         "status": "configured" if site.public_hostname else "off",
         "address": f"https://{site.public_hostname}" if site.public_hostname else "",
-        "local_address": f"http://{site.hostname}",
+        "local_address": f"http://{loopback_address(site.hostname)}",
         "tunnel": site.tunnel,
         "service_url": doctor.TUNNEL_SERVICE_URL if site.tunnel else doctor.own_front_service(config),
         "check": check,

@@ -1267,8 +1267,9 @@ reconcile_port() {
 
 enrolment() {
     local admin="$1" port="$2" url listing line email="" link=""
-    local own_page="^http://localhost:${2}/istota/[A-Za-z0-9._~%/?=&+-]*\$"
-    url="http://localhost:${port}/istota"
+    # The VM may run an older release than this script, whose links say localhost.
+    local own_page="^http://(127\\.0\\.0\\.1|localhost):${2}/istota/[A-Za-z0-9._~%/?=&+-]*\$"
+    url="http://127.0.0.1:${port}/istota"
     if [ -z "$admin" ]; then
         log "open ${url}"
         return 0
@@ -1293,7 +1294,7 @@ enrolment() {
             link="$(vm_stack exec istota auth add "$admin" --email "$email" --print-link </dev/null | grep -E '^https?://' | tail -n 1 || true)" ;;
     esac
     if [ -n "$link" ] && ! [[ "$link" =~ $own_page ]]; then
-        log "the enrolment link the VM gave is not at http://localhost:${port}/, so it is not shown here; \`istota auth invite ${admin} --print-link\` prints one."
+        log "the enrolment link the VM gave is not at http://127.0.0.1:${port}/, so it is not shown here; \`istota auth invite ${admin} --print-link\` prints one."
         return 0
     fi
     if [ -z "$link" ]; then
@@ -1677,7 +1678,7 @@ watch_setup_page() {
     local out="$1" url="" base deadline answer
     while [ -z "$url" ]; do
         # A pty gives the VM's lines a carriage return.
-        url="$(tr -d '\r' < "$out" | grep -m 1 -E '^ *http://localhost:[0-9]+/istota/setup#code=' | sed 's/^ *//')" || true
+        url="$(tr -d '\r' < "$out" | grep -m 1 -E '^ *http://(127\.0\.0\.1|localhost):[0-9]+/istota/setup#code=' | sed 's/^ *//')" || true
         [ -n "$url" ] || sleep 1
     done
     base="${url%%/istota/setup#*}"
@@ -2097,7 +2098,7 @@ cmd_set_port() {
         [ "$port" = "$old" ] || move_forward "$port"
     fi
     trap - EXIT
-    log "the web UI is http://localhost:${port}/istota; addresses and links for another port no longer reach it."
+    log "the web UI is http://127.0.0.1:${port}/istota; addresses and links for another port no longer reach it."
 }
 
 # --- size and set-size ---------------------------------------------------------
@@ -2249,7 +2250,7 @@ cmd_status() {
     fi
     echo "VM:         ${INSTANCE}, ${status:-not created}"
     echo "Workspace:  ${folder} (${marker})"
-    echo "Web UI:     http://localhost:${port}/istota"
+    echo "Web UI:     http://127.0.0.1:${port}/istota"
     echo "Autostart:  ${autostart}"
     [ "$status" = Running ] || return 0
     network="$(network_note)"
@@ -2277,7 +2278,7 @@ cmd_status() {
 cmd_open() {
     local folder users only
     case "${1:-}" in
-        "") open "http://localhost:$(port_or_default)/istota" ;;
+        "") open "http://127.0.0.1:$(port_or_default)/istota" ;;
         --files)
             # -R selects the folder in Finder and starts nothing.
             folder="$(workspace_or_default)"
@@ -2900,7 +2901,7 @@ cmd_restore() {
     run_step "start the stack" "systemctl enable --now istota-stack" \
         vm systemctl enable --now istota-stack </dev/null
     log "restored from ${folder}. secrets/ is not in the backups: the stack's own credentials (the model's key, mail and Nextcloud passwords) are empty until you write them again with \`istota-stack put-files\`."
-    log "open http://localhost:$(port_or_default)/istota"
+    log "open http://127.0.0.1:$(port_or_default)/istota"
 }
 
 # What this run staged in the VM, and the VM user's directory a stage is

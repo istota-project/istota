@@ -32,7 +32,7 @@ Choose a folder for Istota's files. The default is `~/Istota`. It cannot be in i
 
 2. If the installer prints a `PATH` line, add it to your shell's configuration, so that `istota-stack` and `istota` are found in `~/.local/bin`.
 
-3. When the setup page opens in your browser, answer its screens. Istota answers at `localhost` on this Mac, and you can [give it a public address](../operate/reach-a-local-install-from-outside.md) afterwards. [Setup questions](../../reference/setup-questions.md) describes each one. If nothing opens, open the `http://localhost:<port>/istota/setup#code=…` address that the installer printed.
+3. When the setup page opens in your browser, answer its screens. Istota answers at `127.0.0.1`, which is this Mac itself, and you can [give it a public address](../operate/reach-a-local-install-from-outside.md) afterwards. [Setup questions](../../reference/setup-questions.md) describes each one. If nothing opens, open the `http://127.0.0.1:<port>/istota/setup#code=…` address that the installer printed.
 
    To answer in the terminal instead, run the installer with `--terminal-setup`.
 

@@ -58,7 +58,7 @@ The console closes after an hour. Do not give console links to users.
    ```
 
 2. Open a tunnel from your computer, and leave it open: `ssh -L 6080:127.0.0.1:6080 <server>`
-3. Open `https://localhost:6080/instances.html`, choose the user, and give the password. The browser warns about the certificate, which is made again at each start.
+3. Open `https://127.0.0.1:6080/instances.html`, choose the user, and give the password. The browser warns about the certificate, which is made again at each start.
 
 Do not publish port 6080. Its first page lists user names to anyone who can reach it.
 

@@ -283,12 +283,14 @@ def test_link_lifetime_uses_config(config, identity, invoke):
     assert timedelta(hours=2) <= expires - before < timedelta(hours=2, seconds=5)
 
 
-@pytest.mark.parametrize("host,scheme", [("bot.example.com", "https"), ("localhost:8766", "http"),
-                                        ("127.0.0.1:8766", "http")])
-def test_origin_shared_with_web_redirects(config, host, scheme):
+@pytest.mark.parametrize("host, linked, scheme", [
+    ("bot.example.com", "bot.example.com", "https"), ("localhost:8766", "127.0.0.1:8766", "http"),
+    ("127.0.0.1:8766", "127.0.0.1:8766", "http"),
+])
+def test_the_origin_a_link_is_written_with(config, host, linked, scheme):
     from istota.webui.origin import external_origin
     config.site.hostname = host
-    assert external_origin(config) == (host, scheme)
+    assert external_origin(config) == (linked, scheme)
 
 
 def test_missing_database_refuses_without_creating_file(config, invoke):

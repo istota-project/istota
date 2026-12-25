@@ -40,7 +40,7 @@ The top level of `config.toml`, and the tables that belong to no single channel 
 
 | Setting | Default | Description |
 |---|---|---|
-| `hostname` | `""` | The public DNS name, with the port when it is not 443 (`istota.example.com:8443`). Used for the OAuth2 redirect, the origin check, webhook addresses and links |
+| `hostname` | `""` | The public DNS name, with the port when it is not 443 (`istota.example.com:8443`). Used for the OAuth2 redirect, the origin check, webhook addresses and links. `localhost:<port>` is a local install, [described below](#a-local-install) |
 | `public_hostname` | `""` | A second name for an install whose `hostname` is `localhost:<port>`, answered over HTTPS on port 443 through a tunnel or a proxy on the same machine. A DNS name of two labels or more, without a scheme, port, path or wildcard; an international name in its `xn--` form. Links, webhook addresses, the calendar feed and federated addresses then use it. Any other value, or one beside a `hostname` that is not local, stops the config from loading |
 | `tunnel` | `""` | `"cloudflare"`: the stack runs a [Cloudflare tunnel](../stack.md#the-tunnel-container) for `public_hostname`. Empty: nothing does, and a front of your own is expected. Another value, or one without `public_hostname`, is ignored with a warning |
 
@@ -53,6 +53,21 @@ On the stack, `istota setup --hostname` writes it. In `direct` and `proxied` ing
 A task's web tools do not open the install itself. The browser and `WebFetch` refuse `hostname` and `public_hostname` on any port, and at every redirect. A name with letters outside ASCII is compared in its `xn--` form; write one that contains `ß` in that form yourself. The rule is for the exact name, so a subdomain or a sibling name is open like any other site. A Nextcloud or a [static site](../../how-to/operate/set-up-ingress-and-tls.md#serve-your-own-site-at-the-root) on the same name is refused with it. A grant in [`[private_hosts]`](#private_hosts) or an approval on a job's page does not open the name.
 
 `enabled` and `base_path` are retired and ignored with a warning. Istota serves no directory that a task can write.
+
+### A local install
+
+An install whose `hostname` is `localhost:<port>` answers at `http://127.0.0.1:<port>` as well. No setting names that address.
+
+| What | Which address |
+|---|---|
+| Links, one-use links, the calendar feed, and what `istota-stack` prints and opens | `public_hostname` if there is one, else `127.0.0.1` |
+| Sessions | One for each address. Signing in at `localhost` does not sign you in at `127.0.0.1` |
+| Posts from a page | Only to the address that the page is at |
+| Nextcloud sign-in | The one in `oauth2_redirect_uri`, else `localhost`. A browser at the other of the two is sent there first |
+| Google Workspace | The address the browser is at, so each is registered as a redirect URI |
+| Any other port, and `[::1]` | Not accepted by the origin check |
+
+Istota uses `127.0.0.1` because `localhost` can also mean the IPv6 address `::1`, where the install does not listen and another program can.
 
 ## `[web]`
 
@@ -69,7 +84,7 @@ A task's web tools do not open the install itself. The browser and `WebFetch` re
 | `oauth2_client_secret` | `""` | Its secret. `ISTOTA_WEB_OAUTH2_CLIENT_SECRET` overrides it |
 | `oauth2_token_endpoint` | `""` | Token URL for server-to-server requests, when it differs from the public one |
 | `oauth2_userinfo_endpoint` | `""` | The same for the user information URL |
-| `oauth2_redirect_uri` | `""` | Redirect URI. Empty derives it from the request. One on `[site] hostname` or `public_hostname` gives way to the name that the browser is at |
+| `oauth2_redirect_uri` | `""` | Redirect URI. Empty uses `public_hostname` when the browser is at it, else `[site] hostname`. One on either of those two gives way to the other when the browser is there. On a [local install](#a-local-install) it can name `127.0.0.1` in place of `localhost` |
 | `auth_enrol_ttl_hours` | `168` | Lifetime of an enrolment link |
 | `auth_reset_ttl_hours` | `1` | Lifetime of a password reset link |
 | `auth_step_up_ttl_minutes` | `10` | Lifetime of a confirmation for a sensitive action: an emailed code, or the account password where mail is not set up. Deleting a user's job or briefing takes either |

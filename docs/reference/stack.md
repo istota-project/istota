@@ -148,7 +148,7 @@ With `[site] public_hostname`, an install with `local` ingress answers at that n
 | | |
 |---|---|
 | Through the stack's tunnel | nginx listens on port 8080 in its container for the tunnel. The port is published nowhere |
-| Through a front of your own | It sends to the local address, `http://localhost:<port>`, with `Host` unchanged |
+| Through a front of your own | It sends to the local address, `http://127.0.0.1:<port>`, with `Host` unchanged |
 | Another `Host` | 421 from the listener for the tunnel. At the local address, the web app answers 403 when `[web] auth` has `local_code` |
 | A visitor who came over plain HTTP | Through the stack's tunnel, sent on to `https`. A front of your own has to do that itself |
 | The local sign-in codes | Refused at the public name |
@@ -219,7 +219,7 @@ The stack runs in a Lima VM that the Mac's own `istota-stack` creates and contro
 | `host.env` | Value | Effect |
 |---|---|---|
 | `STORAGE` | `host-folder` | The workspace is the Mac folder at `/srv/mount/host-folder`. `istota-stack.service` requires that mount, and `provision.sh` never creates, chmods or chowns the folder |
-| `INGRESS` | `local` | nginx listens on the VM's loopback, which Lima forwards to the Mac's `localhost:<port>`. A [public address](#the-public-address-of-a-local-install) can be added |
+| `INGRESS` | `local` | nginx listens on the VM's loopback, which Lima forwards to the Mac's `127.0.0.1:<port>`. A [public address](#the-public-address-of-a-local-install) can be added |
 | `HOST_LOOPBACK_BLOCK`, `HOST_GATEWAY_ADDR`, `HOST_LOOPBACK_ALLOW` | `1`, `192.168.5.2`, empty | The VM's firewall keeps containers from the Mac's loopback except DNS and the ports listed, and a devbox or the browser not even those ([The local VM](../explanation/security.md#the-local-vm)) |
 | `LOCAL_FORWARD_PORT` | the Mac's `--port`, `8080` by default | The port Lima forwards. Setup refuses a `local` hostname on another port and publishes nginx and its own page on this one |
 
@@ -346,7 +346,7 @@ With [`[vpn]`](configuration/core.md#vpn) on, one more container, `vpn`, holds t
 | | Reached at | Authentication |
 |---|---|---|
 | The console in the web UI, Admin > Browsers | A Unix socket per display in the `browser-console` volume | A code mailed to an admin, or their password where mail is not set up. The web service signs in to VNC itself, from a read-only copy of the password |
-| The noVNC page | Port 6080 on the machine's loopback, `https://localhost:6080/instances.html` | The VNC password. Its index lists live user ids to anyone who reaches the port |
+| The noVNC page | Port 6080 on the machine's loopback, `https://127.0.0.1:6080/instances.html` | The VNC password. Its index lists live user ids to anyone who reaches the port |
 | The API | Port 9223 on the machine's loopback, which on a Mac is the VM's | `Authorization: Bearer <token>` on every path except `/health`. A container with no token answers 503. Scoped requests need `X-Istota-User`: one path component, ASCII, with no control characters and no surrounding whitespace |
 
 `istota-stack` generates the VNC password (eight letters and digits, `secrets/istota_browser_vnc_password`) and the token (`secrets/istota_browser_api_token`), on an update too when one is missing. A `VNC_PASSWORD` in `.env` replaces the first. VNC reads only a password's first eight characters. A password that begins with `#`, holds a line break, or contains `__SKIP__`, `__COMM__`, `__EMPTY__` or `__BEGIN_VIEWONLY__` stops the browser from starting.

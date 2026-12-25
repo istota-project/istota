@@ -197,7 +197,7 @@ class TestOnlyTheAppsUserSignsInWithoutAPassword:
         # The refused request spent nothing.
         assert web_auth.consume_local_login(local._config.db_path, code) is not None
 
-    @pytest.mark.parametrize("host", ["localhost:9999", "127.0.0.2:8123", "localhost.evil.example:8123"])
+    @pytest.mark.parametrize("host", ["localhost:9999", "127.0.0.1:9999", "[::1]:8123", "127.0.0.2:8123", "localhost.evil.example:8123"])
     async def test_the_right_name_on_the_wrong_port_or_a_lookalike_is_refused(self, local, host):
         code = mint(local._config.db_path)
         async with _client(local, host) as client:
@@ -210,19 +210,22 @@ class TestOnlyTheAppsUserSignsInWithoutAPassword:
 
 class TestTheRoutes:
     async def test_127_0_0_1_on_the_port_is_this_install(self, local, built):
-        """The host guard lets the second name through; the post checks the
-        origin `[site] hostname` names, which is the address the app opens."""
+        """Both loopback names sign in, each with a page of its own."""
         code = mint(local._config.db_path)
         async with _client(local, f"127.0.0.1:{PORT}") as client:
             assert (await client.get("/istota/auth/local")).status_code == 200
             context = await client.get("/istota/public/api/context", params={"page": "local"})
             assert context.status_code == 200
-            assert page.redirected(await _sign_in_with(client, code))
+            assert page.redirected(await _sign_in_with(client, code, page_origin=f"http://127.0.0.1:{PORT}"))
+            assert (await client.get("/istota/api/me")).status_code == 200
 
-    async def test_a_page_at_127_0_0_1_is_not_the_origin_the_post_takes(self, local):
+    @pytest.mark.parametrize("host, page_origin", [
+        (f"127.0.0.1:{PORT}", ORIGIN), (HOST, f"http://127.0.0.1:{PORT}"),
+    ])
+    async def test_a_page_at_one_loopback_name_cannot_post_to_the_other(self, local, host, page_origin):
         code = mint(local._config.db_path)
-        async with _client(local, f"127.0.0.1:{PORT}") as client:
-            resp = await _sign_in_with(client, code, page_origin=f"http://127.0.0.1:{PORT}")
+        async with _client(local, host) as client:
+            resp = await _sign_in_with(client, code, page_origin=page_origin)
         assert resp.status_code == 403 and _state(resp) == "forbidden"
         assert web_auth.consume_local_login(local._config.db_path, code) is not None
 

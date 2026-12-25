@@ -591,7 +591,7 @@ async def test_no_auth_requires_configured_user_approval_and_receipt_cookie(clie
     })
     assert response.status_code == 400
     code = (await approve(client, attempt, page_origin="http://localhost:8766",
-                          installation="http://localhost:8766/istota/"))["code"]
+                          installation="http://127.0.0.1:8766/istota/"))["code"]
     response = await client.post(ROOT + "/exchange", data={
         "request_id": attempt["request_id"], "code": code, "verifier": verifier,
     })

@@ -116,18 +116,36 @@ describe('the admin Google Workspace card', () => {
     expect(q.queryByText('No services are allowed')).toBeNull();
   });
 
-  it('names both callbacks on an install with a public and a local address', async () => {
+  it('names every callback on an install with a public and a local address', async () => {
     const q = await mount({
       redirect_uris: [
         'https://istota.example.com/istota/google/callback',
+        'http://127.0.0.1:8181/istota/google/callback',
         'http://localhost:8181/istota/google/callback',
       ],
     });
-    const value = (label: string) => q.getByText(label).nextElementSibling?.textContent;
-    expect(value('Public callback URL')).toBe('https://istota.example.com/istota/google/callback');
-    expect(value('Local callback URL')).toBe('http://localhost:8181/istota/google/callback');
+    const values = (label: string) =>
+      q.getAllByText(label).map((term) => term.nextElementSibling?.textContent);
+    expect(values('Public callback URL')).toEqual([
+      'https://istota.example.com/istota/google/callback',
+    ]);
+    expect(values('Local callback URL')).toEqual([
+      'http://127.0.0.1:8181/istota/google/callback',
+      'http://localhost:8181/istota/google/callback',
+    ]);
     expect(q.queryByText('Callback URL')).toBeNull();
-    expect(q.getByText(/Add both to the OAuth app/)).toBeTruthy();
+    expect(q.getByText(/Add all of them to the OAuth app/)).toBeTruthy();
+  });
+
+  it('calls neither address of a local install public', async () => {
+    const q = await mount({
+      redirect_uris: [
+        'http://127.0.0.1:8181/istota/google/callback',
+        'http://localhost:8181/istota/google/callback',
+      ],
+    });
+    expect(q.queryByText('Public callback URL')).toBeNull();
+    expect(q.getAllByText('Local callback URL')).toHaveLength(2);
   });
 
   it('renders the client ID and callback as inert text', async () => {

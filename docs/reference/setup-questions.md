@@ -16,7 +16,7 @@ The screens, in order:
 | Your account | The password you sign in with, twice. A re-run leaves this screen out. |
 | AI service | One of: an Anthropic API key, an OpenRouter API key, or a Claude subscription's token from `claude setup-token`. Under more options: an optional key used only to list Anthropic's models. |
 | Models | The main model, and a model for each of `fast`, `general` and `smart`, which use the main model unless you name another. Each shows the price the service lists, where it lists one. With a Claude subscription there is nothing to choose. |
-| Web address | How people reach Istota: only on this computer, at your own web address, or behind a proxy you run. The last asks for the proxy's address, one private address and a port to listen on, and the certificate between the proxy and Istota. A Mac is not asked: the page shows its `localhost` address. |
+| Web address | How people reach Istota: only on this computer, at your own web address, or behind a proxy you run. The last asks for the proxy's address, one private address and a port to listen on, and the certificate between the proxy and Istota. A Mac is not asked: the page shows the address on this Mac. |
 | Nextcloud | Keep files on this server, or use your Nextcloud. With a Nextcloud: its address, the bot's username and app password, your own Nextcloud username, whether to chat in Talk, and whether the workspace is in the bot's Nextcloud files or on the server. On a Mac, the workspace is the Mac folder. |
 | Email and calendar | Optional. For email: the bot's address, password and incoming mail server, and optionally the server's authserv-id, the outgoing server and the sending address. For a calendar, when there is no Nextcloud: a CalDAV address, username and password. |
 | Features | Which of Money, Health, Feeds and Briefings are on, and whether the bot can browse the web. All are on to begin with. |
@@ -87,7 +87,7 @@ Credentials have no flag. With `--yes` they are read from the environment under 
 
 | Answer | Effect |
 |---|---|
-| `local` ingress, "only on this computer" | Istota answers at `localhost` only, over plain HTTP, until you [give it a public address](../how-to/operate/reach-a-local-install-from-outside.md). Setup does not ask for one, and keeps one that is there. A job missed while the machine was off or asleep still runs once, up to 12 hours late. |
+| `local` ingress, "only on this computer" | Istota answers at `127.0.0.1` and `localhost` only, over plain HTTP, until you [give it a public address](../how-to/operate/reach-a-local-install-from-outside.md). Setup does not ask for one, and keeps one that is there. A job missed while the machine was off or asleep still runs once, up to 12 hours late. |
 | `direct` ingress, "at my own web address" | Needs the name to point at the machine and ports 80 and 443 open. |
 | `proxied` ingress | Istota accepts connections from the proxy's address only. |
 | A Claude subscription | Claude Code is installed into the image after setup, which takes several minutes. |

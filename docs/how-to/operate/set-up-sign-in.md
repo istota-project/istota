@@ -67,7 +67,7 @@ If an ID belongs to somebody else there, do not turn Nextcloud sign-in on. That 
 
 No extra Nextcloud app is needed.
 
-1. In Nextcloud, as an admin, open Administration settings > Security and find OAuth 2.0 clients. Add one with the name `istota-web` and this redirect URI, with your hostname. It has to match exactly. A client has one redirect URI, so an install that answers [at `localhost` and at a public address](reach-a-local-install-from-outside.md#sign-in-at-the-new-address) has this sign-in at one of them.
+1. In Nextcloud, as an admin, open Administration settings > Security and find OAuth 2.0 clients. Add one with the name `istota-web` and this redirect URI, with your hostname. It has to match exactly. A client has one redirect URI, so an install that answers [on its own computer and at a public address](reach-a-local-install-from-outside.md#sign-in-at-the-new-address) has this sign-in at one of them. On an install at `localhost:<port>` the URI is `http://localhost:<port>/istota/callback`, and a browser at `127.0.0.1` goes to `localhost` for this sign-in and stays there. To have it at `127.0.0.1`, register that address instead and set it as [`oauth2_redirect_uri`](../../reference/configuration/core.md#web).
 
    ```
    https://istota.example.com/istota/callback

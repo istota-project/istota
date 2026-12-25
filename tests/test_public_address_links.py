@@ -1,8 +1,8 @@
 """What an install with a public name writes for somebody else to open or call.
 
 Each generator is run with `[site] hostname = "localhost:8181"` alone and with
-`public_hostname` beside it. Alone is what a plain local install did before the
-public name existed, and it stays that.
+`public_hostname` beside it. An id, or an address registered elsewhere, keeps
+the configured name; a link to open on this machine is at 127.0.0.1.
 """
 
 from __future__ import annotations
@@ -94,8 +94,8 @@ class TestTheGenerators:
         assert built["uid"].endswith("@" + host.split(":")[0])
 
     def test_the_calendar_feed(self, site, host):
-        scheme = "https" if host == PUBLIC else "http"
-        assert events.feed_url(Config(site=site), "t").startswith(f"{scheme}://{host}/")
+        base = f"https://{PUBLIC}" if host == PUBLIC else "http://127.0.0.1:8181"
+        assert events.feed_url(Config(site=site), "t").startswith(f"{base}/")
         assert events.feed_reachable_elsewhere(Config(site=site)) is (host == PUBLIC)
 
     def test_an_offer_is_for_the_name_the_id_carries(self, site, host):

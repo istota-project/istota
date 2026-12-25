@@ -35,7 +35,7 @@ Run the commands on the machine, as root. On a Mac, run them as yourself: the Ma
 
    An answer here means the model and its credential work.
 
-4. Open the web address you gave setup (`http://localhost:8080` on a Mac, unless you chose another port), sign in, and send the bot a message.
+4. Open the web address you gave setup (`http://127.0.0.1:8080` on a Mac, unless you chose another port), sign in, and send the bot a message.
 
 5. If you connected a Nextcloud with Talk, open Talk, add the bot's user to a conversation and send a message there. It is the Nextcloud user you made for the bot. It answers in any conversation it is a member of.
 

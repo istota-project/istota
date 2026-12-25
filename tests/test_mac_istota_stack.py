@@ -335,7 +335,7 @@ if verb == "shell":
         out(state.get("auth_list", "") + "state=unchanged\n")
         sys.exit(0)
     if stack[:3] == ["exec", "istota", "auth"]:
-        out(state.get("invite_link", "http://localhost:8080/istota/auth/set-password?token=t0k3n") + "\nstate=updated\n")
+        out(state.get("invite_link", "http://127.0.0.1:8080/istota/auth/set-password?token=t0k3n") + "\nstate=updated\n")
         sys.exit(0)
     if stack[:1] == ["update"]:
         sys.stdout.write("building\n" * 30)
@@ -369,7 +369,7 @@ if verb == "shell":
     if stack[:2] == ["setup", "--web"]:
         code = "ABCDE-FGHJK-MNPQR-STVWX"
         out("Open this address in your browser to set up Istota:\n\n"
-            f"  http://localhost:{state.get('setup_url_port', 8080)}/istota/setup#code={code}\n\n"
+            f"  http://127.0.0.1:{state.get('setup_url_port', 8080)}/istota/setup#code={code}\n\n"
             f"Setup code (if you open the page some other way): {code}\n")
         deadline = time.time() + state.get("setup_web_sleep", 0)
         while time.time() < deadline:
@@ -906,7 +906,7 @@ class TestCreate:
         assert vm.index(["istota-stack", "setup", "--web", "--local"]) < active
         assert active < vm.index(["istota-stack", "exec", "cat", "/data/.secret_key"])
         assert mac.state()["keychain"] == {"istota.local/secret-key-istota": KEY}
-        assert "http://localhost:8080/istota/setup#code=" in result.stdout
+        assert "http://127.0.0.1:8080/istota/setup#code=" in result.stdout
 
     def test_terminal_setup_runs_the_wizard_and_no_browser(self, mac):
         result = _create(mac, "--terminal-setup")
@@ -1092,7 +1092,7 @@ class TestCreate:
                 auth_list="alice email=a@example.com password_set=True")
         result = mac.run("create", "--tag", "v1.2.0", "--port", "8181")
         assert result.returncode == 0, result.stdout + result.stderr
-        assert "sign in at http://localhost:8080/istota" in result.stdout
+        assert "sign in at http://127.0.0.1:8080/istota" in result.stdout
         state = (mac.home / ".config" / "istota-stack" / "istota.env").read_text()
         assert "PORT=8080\n" in state
 
@@ -1104,7 +1104,7 @@ class TestCreate:
         result = mac.run("create", "--tag", "v1.2.0", "--port", "8181")
         assert result.returncode == 0, result.stdout + result.stderr
         assert "set up for" not in result.stdout
-        assert "http://localhost:8181/istota" in result.stdout
+        assert "http://127.0.0.1:8181/istota" in result.stdout
 
     def test_a_recorded_key_is_not_replaced(self, mac):
         mac.set(instance={"name": "istota", "status": "Running"},
@@ -1171,14 +1171,16 @@ class TestCreate:
         result = _create(mac)
         assert result.returncode == 0, result.stdout + result.stderr
         assert ["exec", "istota", "auth", "invite", "alice", "--print-link"] in mac.stack_calls()
-        assert "http://localhost:8080/istota/auth/set-password?token=t0k3n" in result.stdout
+        assert "http://127.0.0.1:8080/istota/auth/set-password?token=t0k3n" in result.stdout
 
     @pytest.mark.parametrize("link", [
         "http://elsewhere.example/istota/auth/set-password?token=t0k3n",
-        "https://localhost:8080/istota/auth/set-password?token=t0k3n",
-        "http://localhost:8081/istota/auth/set-password?token=t0k3n",
-        "http://localhost:8080@elsewhere.example/istota/auth/set-password?token=t0k3n",
-        "http://localhost:8080/istota/auth/set-password?token=\x1b]0;t0k3n",
+        "https://127.0.0.1:8080/istota/auth/set-password?token=t0k3n",
+        "http://127.0.0.1:8081/istota/auth/set-password?token=t0k3n",
+        "http://127x0.0.1:8080/istota/auth/set-password?token=t0k3n",
+        "http://[::1]:8080/istota/auth/set-password?token=t0k3n",
+        "http://127.0.0.1:8080@elsewhere.example/istota/auth/set-password?token=t0k3n",
+        "http://127.0.0.1:8080/istota/auth/set-password?token=\x1b]0;t0k3n",
     ])
     def test_an_enrolment_link_elsewhere_is_neither_shown_nor_opened(self, mac, link):
         mac.set(auth_list="alice email=alice@example.com password_set=False disabled=False last_login=- live\n",
@@ -1187,14 +1189,23 @@ class TestCreate:
         rc, output = _run_in_terminal(mac, "create", "--tag", "v1.2.0", "--signing-key", SIGNING_KEY)
         assert rc == 0, output
         assert mac.calls("open") == []
-        assert link not in output and "is not at http://localhost:8080/" in output
+        assert link not in output and "is not at http://127.0.0.1:8080/" in output
+
+    def test_an_older_releases_localhost_link_still_opens(self, mac):
+        link = "http://localhost:8080/istota/auth/set-password?token=t0k3n"
+        mac.set(auth_list="alice email=alice@example.com password_set=False disabled=False last_login=- live\n",
+                vm={"config": True, "admin": "alice"}, instance={"name": "istota", "status": "Running"},
+                invite_link=link)
+        rc, output = _run_in_terminal(mac, "create", "--tag", "v1.2.0", "--signing-key", SIGNING_KEY)
+        assert rc == 0, output
+        assert mac.calls("open") == [[link]]
 
     def test_the_enrolment_link_opens_on_a_terminal(self, mac):
         mac.set(auth_list="alice email=alice@example.com password_set=False disabled=False last_login=- live\n",
                 vm={"config": True, "admin": "alice"}, instance={"name": "istota", "status": "Running"})
         rc, output = _run_in_terminal(mac, "create", "--tag", "v1.2.0", "--signing-key", SIGNING_KEY)
         assert rc == 0, output
-        assert mac.calls("open") == [["http://localhost:8080/istota/auth/set-password?token=t0k3n"]]
+        assert mac.calls("open") == [["http://127.0.0.1:8080/istota/auth/set-password?token=t0k3n"]]
 
     def test_without_a_login_it_says_how_to_make_one(self, mac):
         result = _create(mac)
@@ -1943,7 +1954,7 @@ class TestTheVmsLife:
 
     def test_open(self, running):
         assert running.run("open").returncode == 0
-        assert running.calls("open") == [["http://localhost:8181/istota"]]
+        assert running.calls("open") == [["http://127.0.0.1:8181/istota"]]
 
     def test_open_files_reveals_the_users_folder(self, running):
         (running.home / "Istota" / "Users" / "alice").mkdir(parents=True)
@@ -2221,7 +2232,7 @@ class TestSetPort:
         assert expression == ".portForwards[0].guestPort = 8282 | .portForwards[0].hostPort = 8282"
         assert "PORT=8282\n" in _state_file(running)
         assert running.state()["instance"]["status"] == "Running"
-        assert "http://localhost:8282/istota" in result.stdout
+        assert "http://127.0.0.1:8282/istota" in result.stdout
 
     def test_a_stopped_vm_is_moved_and_stopped_again(self, running):
         running.set(instance={"name": "istota", "status": "Stopped"})
@@ -2464,8 +2475,8 @@ def _run_in_terminal(mac: Mac, *args: str, timeout: float = 60, typed: str = "",
     return rc, b"".join(chunks).decode(errors="replace")
 
 
-SETUP_URL = "http://localhost:8181/istota/setup#code=ABCDE-FGHJK-MNPQR-STVWX"
-SETUP_STATE_URL = "http://localhost:8181/istota/api/setup/state"
+SETUP_URL = "http://127.0.0.1:8181/istota/setup#code=ABCDE-FGHJK-MNPQR-STVWX"
+SETUP_STATE_URL = "http://127.0.0.1:8181/istota/api/setup/state"
 
 
 class TestTheSetupVerb:
@@ -3284,7 +3295,7 @@ class TestRestore:
         assert ".portForwards[0].hostPort = 9191" in expression
         assert "PORT=9191\n" in _state_file(made)
         assert made.state()["vm"]["host_env"]["LOCAL_FORWARD_PORT"] == "9191"
-        assert "open http://localhost:9191/istota" in result.stdout
+        assert "open http://127.0.0.1:9191/istota" in result.stdout
         status = made.run("status")
         assert "nginx publishes on" not in status.stdout, status.stdout
 
@@ -3996,7 +4007,7 @@ class TestTheStandaloneConfigIsNeverWritten:
         old.write_text(text)
         result = mac.run("status")
         assert result.returncode == 0, result.stderr
-        assert "localhost:9191" in result.stdout
+        assert "127.0.0.1:9191/istota" in result.stdout
         assert str(mac.home / "Elsewhere") in result.stdout
         assert _create(mac, "--no-setup").returncode == 0
         assert old.read_text() == text
@@ -4009,7 +4020,7 @@ class TestTheStandaloneConfigIsNeverWritten:
         env.write_text(f"ISTOTA_SECRET_KEY={KEY}\nWORKSPACE=/tmp/nowhere\nPORT=9393\n")
         result = mac.run("status")
         assert result.returncode == 0, result.stderr
-        assert "localhost:8080" in result.stdout
+        assert "http://127.0.0.1:8080/istota" in result.stdout
         assert "/tmp/nowhere" not in result.stdout
 
 
@@ -4643,7 +4654,7 @@ class TestTheSetupInTheApp:
         result = _appliance_create(mac, release, "--web-setup-in-app")
         assert result.returncode == 0, result.stdout + result.stderr
         lines = [line for line in result.stdout.splitlines() if line.startswith("ISTOTA_SETUP_URL=")]
-        assert lines == ["ISTOTA_SETUP_URL=http://localhost:8080/istota/setup#code=ABCDE-FGHJK-MNPQR-STVWX"]
+        assert lines == ["ISTOTA_SETUP_URL=http://127.0.0.1:8080/istota/setup#code=ABCDE-FGHJK-MNPQR-STVWX"]
         assert mac.calls("open") == []
 
     def test_a_terminal_is_not_a_reason_to_open_a_browser(self, mac, release):
@@ -4655,7 +4666,7 @@ class TestTheSetupInTheApp:
             "--web-setup-in-app", "--cpus", "4", "--memory", "4", "--disk", "40")
         assert rc == 0, output
         assert mac.calls("open") == []
-        assert "ISTOTA_SETUP_URL=http://localhost:8080/istota/setup#code=" in output
+        assert "ISTOTA_SETUP_URL=http://127.0.0.1:8080/istota/setup#code=" in output
 
     def test_without_it_no_address_line_is_printed(self, mac, release):
         mac.set(page_states=["locked"], setup_web_sleep=2)
