@@ -348,6 +348,213 @@ class TestRefusalsWriteNothing:
         _nothing_written(world)
 
 
+FUTURE = "2099-01-01"
+
+
+def _seal(path: Path) -> None:
+    """The copy as a run with the master key leaves it: `<name>.age` alone."""
+    import pyrage.passphrase
+
+    sealed = pyrage.passphrase.encrypt(path.read_bytes(), db_backup.backup_passphrase(KEY))
+    path.with_name(path.name + ".age").write_bytes(sealed)
+    path.unlink()
+
+
+def _seal_config(world: World, date: str) -> None:
+    for name in ("config.toml", "admins"):
+        _seal(world.config_copy(date) / name)
+
+
+def _plain_config(world: World, date: str, admins: str = "mallory\n") -> None:
+    copy = world.config_copy(date)
+    copy.mkdir(parents=True, exist_ok=True)
+    (copy / "config.toml").write_text(world.config_text + 'default_model = "x"\n')
+    (copy / "admins").write_text(admins)
+
+
+def _seal_framework(world: World, date: str) -> None:
+    dated = world.workspace / "Backups" / "db" / "snapshots" / date
+    _seal(snapshots.compressed(dated, "framework/istota.db"))
+
+
+def _seal_location(world: World, date: str) -> None:
+    dated = world.workspace / "Backups" / "db" / "snapshots" / date
+    _seal(snapshots.compressed(dated, "alice/location.db"))
+
+
+class TestWhichCopyIsTaken:
+    """The workspace is a shared folder, so a dated name and a plain file say
+    nothing about who wrote them. Only a sealed copy does."""
+
+    def test_a_config_copy_dated_in_the_future_is_refused(self, world):
+        world.back_up()
+        _plain_config(world, FUTURE)
+        world.lose_the_vm()
+        rc, _, err = world.restore()
+        assert rc == 1
+        assert FUTURE in err and "future" in err and "--force" in err
+        _nothing_written(world)
+
+    def test_so_is_one_named_with_date(self, world):
+        world.back_up()
+        _plain_config(world, FUTURE)
+        world.lose_the_vm()
+        assert world.restore("--date", FUTURE)[0] == 1
+        _nothing_written(world)
+
+    def test_naming_an_earlier_day_restores_it(self, world):
+        world.back_up()
+        _plain_config(world, FUTURE)
+        world.lose_the_vm()
+        rc, out, err = world.restore("--date", DATE)
+        assert rc == 0, out + err
+        assert (world.config_dir / "admins").read_text() == "alice\n"
+
+    def test_a_plain_copy_beside_other_days_sealed_ones_is_refused(self, world):
+        world.back_up(OLDER, tasks=1)
+        world.back_up(DATE, tasks=1)
+        _seal_config(world, OLDER)
+        world.lose_the_vm()
+        rc, _, err = world.restore()
+        assert rc == 1
+        assert "not encrypted" in err and DATE in err and "--force" in err
+        _nothing_written(world)
+        rc, out, err = world.restore("--force")
+        assert rc == 0, out + err
+
+    def test_the_sealed_copy_wins_over_a_plain_one_of_the_same_day(self, world):
+        world.back_up()
+        _seal_config(world, DATE)
+        _seal_framework(world, DATE)
+        _seal_location(world, DATE)
+        _plain_config(world, DATE)
+        world.lose_the_vm()
+        rc, out, err = world.restore()
+        assert rc == 0, out + err
+        assert (world.config_dir / "admins").read_text() == "alice\n"
+        assert (world.config_dir / "config.toml").read_text() == world.config_text
+
+    def test_a_plain_admins_file_beside_a_sealed_config_is_refused(self, world):
+        world.back_up(DATE, tasks=1)
+        _seal(world.config_copy(DATE) / "config.toml")
+        world.lose_the_vm()
+        rc, _, err = world.restore()
+        assert rc == 1
+        assert "admins" in err and "not encrypted" in err
+        _nothing_written(world)
+
+    def test_the_date_and_the_admins_are_printed(self, world):
+        world.back_up()
+        _seal_config(world, DATE)
+        _seal_framework(world, DATE)
+        _seal_location(world, DATE)
+        world.lose_the_vm()
+        rc, out, err = world.restore()
+        assert rc == 0, out + err
+        assert f"config.toml of {DATE}, encrypted" in out
+        assert "admins: alice" in out
+        assert "not encrypted" not in out
+
+    def test_a_plain_framework_snapshot_beside_a_sealed_config_is_refused(self, world):
+        """With the sealed snapshots gone, the config copies still say how this
+        install writes its backups."""
+        world.back_up()
+        _seal_config(world, DATE)
+        world.lose_the_vm()
+        rc, _, err = world.restore()
+        assert rc == 1
+        assert "framework" in err and "not encrypted" in err
+        _nothing_written(world)
+        rc, out, err = world.restore("--force")
+        assert rc == 0, out + err
+        assert "rows), from a copy that is not encrypted" in out
+
+    def test_a_plain_config_beside_a_sealed_snapshot_is_refused(self, world):
+        world.back_up()
+        _seal_location(world, DATE)
+        world.lose_the_vm()
+        rc, _, err = world.restore()
+        assert rc == 1
+        assert "config.toml is not encrypted" in err
+        _nothing_written(world)
+
+    def test_a_plain_module_snapshot_beside_sealed_copies_is_rejected(self, world):
+        world.back_up()
+        _seal_config(world, DATE)
+        _seal_framework(world, DATE)
+        world.lose_the_vm()
+        rc, out, err = world.restore()
+        assert rc == 2, out + err
+        assert "location:alice: rejected" in out
+
+    def test_a_plain_copy_is_named_as_one(self, world):
+        world.back_up()
+        world.lose_the_vm()
+        rc, out, err = world.restore()
+        assert rc == 0, out + err
+        assert f"config.toml of {DATE}, not encrypted" in out
+
+    @pytest.mark.parametrize("admins, shown", [
+        ("# nobody\n", "no admin named"), ("alice\n\x1b[2Jbob\n", "'\\x1b[2Jbob'")])
+    def test_the_admins_line_says_what_the_file_does(self, world, admins, shown):
+        world.admins_text = admins
+        world.back_up()
+        world.lose_the_vm()
+        rc, out, err = world.restore()
+        assert rc == 0, out + err
+        assert shown in out and "\x1b" not in out
+
+    def test_a_framework_snapshot_dated_in_the_future_is_refused(self, world):
+        import shutil
+
+        world.back_up()
+        root = world.workspace / "Backups" / "db" / "snapshots"
+        shutil.copytree(root / DATE, root / FUTURE)
+        world.lose_the_vm()
+        rc, _, err = world.restore()
+        assert rc == 1
+        assert FUTURE in err and "future" in err
+        _nothing_written(world)
+        assert world.restore("--date", DATE)[0] == 0
+
+    def test_a_plain_framework_snapshot_beside_a_sealed_one_is_refused(self, world):
+        world.back_up(OLDER, tasks=1)
+        world.back_up(DATE, tasks=1)
+        _seal_framework(world, OLDER)
+        for date in (OLDER, DATE):
+            _seal_config(world, date)
+        world.lose_the_vm()
+        rc, _, err = world.restore()
+        assert rc == 1
+        assert "framework" in err
+        assert "not encrypted" in err and "--force" in err
+        _nothing_written(world)
+
+    def test_a_module_snapshot_dated_in_the_future_is_passed_over(self, world):
+        import shutil
+
+        world.back_up(places=2)
+        root = world.workspace / "Backups" / "db" / "snapshots"
+        shutil.copytree(root / DATE / "alice", root / FUTURE / "alice")
+        world.lose_the_vm()
+        rc, out, err = world.restore()
+        assert rc == 0, out + err
+        assert f"location:alice: skipped {FUTURE}" in out
+        assert f"location:alice: restored ({DATE}" in out
+
+    def test_a_module_with_no_snapshot_left_to_take_is_a_partial_restore(self, world):
+        import shutil
+
+        world.back_up()
+        root = world.workspace / "Backups" / "db" / "snapshots"
+        (root / FUTURE).mkdir()
+        shutil.move(root / DATE / "alice", root / FUTURE / "alice")
+        world.lose_the_vm()
+        rc, out, err = world.restore()
+        assert rc == 2, out + err
+        assert "location:alice: rejected" in out
+
+
 class TestARerun:
     def test_the_same_restore_again_changes_nothing_it_already_wrote(self, world):
         """The key and config a first run wrote are the same bytes on a second;
@@ -424,6 +631,14 @@ class TestTheStackFilesComeBack:
         rc, out, err = world.restore("--date", DATE, "--vm-dir", str(vm_dir))
         assert rc == 0, out + err
         assert (vm_dir / "stack.env").read_text() == "COMPOSE_PROFILES=old\n"
+
+    def test_a_set_dated_in_the_future_is_not_handed_back(self, world, vm_dir):
+        world.back_up()
+        _stack_files(world, FUTURE)
+        world.lose_the_vm()
+        rc, out, err = world.restore("--vm-dir", str(vm_dir))
+        assert rc == 0, out + err
+        assert list(vm_dir.iterdir()) == []
 
     def test_with_none_at_or_before_the_day_the_newest_is_used(self, world, vm_dir):
         world.back_up(OLDER)

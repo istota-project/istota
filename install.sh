@@ -44,6 +44,9 @@ Usage:
                          forwards every other flag to `istota-stack create`
                          (--workspace, --port, --cpus, ...); sets up in a
                          browser, or with --terminal-setup in the terminal
+      --scripts-only     install the Mac's istota-stack and istota and stop: no
+                         VM is made or changed; --tag TAG takes them from that
+                         release rather than from main
     --help               Show this help
   With no mode flag on a terminal you are asked to choose; with no mode flag
   and no terminal, --server is used.
@@ -107,6 +110,7 @@ section() { echo; echo -e "${_BOLD}━━━ $* ━━━${_RESET}"; echo; }
 MODE="server"
 MODE_EXPLICIT=false
 SETUP_IN_TERMINAL=false
+SCRIPTS_ONLY=false
 FORWARD_ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -124,6 +128,7 @@ while [ $# -gt 0 ]; do
             [ $# -ge 2 ] || die "--signing-key needs a value"
             SIGNING_KEY="$2"; shift 2 ;;
         --terminal-setup) SETUP_IN_TERMINAL=true; shift ;;
+        --scripts-only) SCRIPTS_ONLY=true; shift ;;
         --bare|--docker)
             die "$1 is gone: a server is one Debian 13 machine running the stack.
   Use --server (see --help)." ;;
@@ -848,8 +853,8 @@ newest_remote_release_tag() {
 
 # One file of the Mac half, from the checkout this ran from or else from the
 # branch this script was fetched from, put in place through a rename. Only to
-# run `create`: after the VM's first verified update, istota-stack replaces
-# itself and the template with the copies from the tag the VM verified.
+# run `create`: after an update to a signed release, istota-stack replaces
+# itself and the template with that release's copies, checked on this Mac.
 install_mac_file() {
     local source="$1" target="$2" mode="$3" tmp
     tmp="$(mktemp "$(dirname "$target")/.$(basename "$target").XXXXXX")"
@@ -863,16 +868,36 @@ install_mac_file() {
     mv -f "$tmp" "$target"
 }
 
+# The release the Mac half installed from the same place belongs to, which is
+# the newest one cut where it is main's. An update never installs an older one.
+write_scripts_release() {
+    local data="$1" tmp version
+    tmp="$(mktemp "${data}/.scripts-release.XXXXXX")"
+    install_mac_file pyproject.toml "$tmp" 0644
+    version="$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' "$tmp" | head -n 1)"
+    if [ -z "$version" ]; then
+        rm -f "$tmp"
+        die "could not read the release version from pyproject.toml."
+    fi
+    printf 'v%s\n' "$version" > "$tmp"
+    mv -f "$tmp" "${data}/scripts-release"
+}
+
 run_local() {
     [ "$(id -u)" -ne 0 ] || die "The local install runs as you, not root. Re-run it without sudo."
     if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
         die "The local install is for an Apple silicon Mac. A Debian 13 machine takes --server."
     fi
-    if ! command -v limactl >/dev/null 2>&1; then
+    # A release's own copies, when it is named and nothing else says where from.
+    if [ "$SCRIPTS_ONLY" = true ] && [ -n "$RELEASE_TAG" ] && [ -z "$REPO_ROOT" ]; then
+        case "$RELEASE_TAG" in -*|*[!A-Za-z0-9._-]*) die "'${RELEASE_TAG}' is not a tag name." ;; esac
+        REPO_BRANCH="$RELEASE_TAG"
+    fi
+    if [ "$SCRIPTS_ONLY" = false ] && ! command -v limactl >/dev/null 2>&1; then
         error "Lima is not installed: brew install lima, then re-run this."
         exit 69
     fi
-    if [ -z "$RELEASE_TAG" ]; then
+    if [ -z "$RELEASE_TAG" ] && [ "$SCRIPTS_ONLY" = false ]; then
         command -v git >/dev/null 2>&1 \
             || die "git is needed to find the newest release: xcode-select --install, or name the release with --tag."
         RELEASE_TAG="$(newest_remote_release_tag)"
@@ -880,16 +905,19 @@ run_local() {
 
     local bin="${ISTOTA_MAC_BIN_DIR:-$HOME/.local/bin}"
     local data="${XDG_DATA_HOME:-$HOME/.local/share}/istota"
-    section "Local install: ${RELEASE_TAG}"
+    section "Local install: ${RELEASE_TAG:-the commands alone}"
     mkdir -p "$bin" "$data"
     install_mac_file host/mac/istota-stack "${bin}/istota-stack" 0755
     install_mac_file host/mac/istota "${bin}/istota" 0755
     install_mac_file host/lima/istota.yaml "${data}/istota.yaml" 0644
+    write_scripts_release "$data"
     ok "istota-stack and istota in ${bin}"
     case ":${PATH}:" in
         *":${bin}:"*) ;;
         *) warn "${bin} is not on your PATH; add it in your shell's profile: export PATH=\"${bin}:\$PATH\"" ;;
     esac
+
+    [ "$SCRIPTS_ONLY" = false ] || exit 0
 
     # The setup runs in the VM: the browser opens on its page, or with
     # --terminal-setup the wizard asks on this terminal.
@@ -955,7 +983,9 @@ if [ "$MODE_EXPLICIT" = false ]; then
 fi
 
 case "$MODE" in
-    server)     run_server ;;
+    server)
+        [ "$SCRIPTS_ONLY" = false ] || die "--scripts-only goes with --local (see --help)."
+        run_server ;;
     local)      run_local ;;
     *)          die "Unknown mode: $MODE" ;;
 esac

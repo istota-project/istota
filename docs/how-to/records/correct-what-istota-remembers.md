@@ -51,7 +51,7 @@ Istota writes one file for each day in My files, in the folder `memories`.
 | The notes of a private room | Memory, in the room's menu | Nobody |
 | The notes of a shared room | Room notes, in the room's menu | Everyone in the room |
 | Your notes about a shared room | My notes, in the room's menu | Nobody |
-| A group's notebook | The group's page, under Groups | Every member |
+| A group's notebook | The group's page, under Groups | Every member. For All users, admins only |
 
 Every room also has dated memories of its own. They are used only when the bot searches in that room. Files shows them under Rooms but cannot change them. To correct one, ask the bot in that room:
 

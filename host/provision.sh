@@ -64,8 +64,8 @@
 # /srv/app/istota/release-key-history, beside it and never in host.env, records
 # each change of release key (istota-stack's header says how). A
 # RELEASE_SIGNING_KEY that history retired is not written to allowed_signers:
-# the key allowed_signers holds goes back into host.env instead, since a restore
-# installs a backup's host.env and a role may still hold the old key.
+# the key allowed_signers holds goes back into host.env instead, since a role
+# or an operator may still write the old key there.
 set -euo pipefail
 # The checkout it clones is what the images are built from: under a hardened
 # umask (027) it would be root-only, and out of uid 10001's reach in them.

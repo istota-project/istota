@@ -1,6 +1,5 @@
 """Wallet settings use the real store without returning secret-bearing input."""
 
-import json
 import logging
 from unittest.mock import AsyncMock
 
@@ -89,7 +88,8 @@ async def test_parse_and_store_errors_are_safe(signed_client, monkeypatch, caplo
     response = await signed_client.post(BASE + "/cards", content="x" * 70000, headers=ORIGIN)
     assert response.status_code == 413
     async def chunks():
-        yield json.dumps(card_body()).encode()
+        for _ in range(2):
+            yield b"x" * 35000
     assert (await signed_client.post(BASE + "/cards", content=chunks(), headers=ORIGIN)).status_code == 413
     def broken(*args, **kwargs):
         raise RuntimeError(MARKER)

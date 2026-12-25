@@ -1156,6 +1156,25 @@ async def test_the_largest_set_password_form_fits_under_the_limit(client, config
     assert page.redirected(response), response.text
 
 
+# The GET routes under /istota/api/ that answer with no session: whether an
+# install is set up, and what the phone app reads before anyone signs in.
+ANONYMOUS_API_GETS = {"/istota/api/setup/state", "/istota/api/mobile/config"}
+
+
+async def test_only_the_listed_api_reads_answer_without_a_session(client, configured):
+    paths = {
+        route.path for route in configured.app.routes
+        if "GET" in (getattr(route, "methods", None) or ()) and route.path.startswith("/istota/api/")
+    }
+    assert len(paths) > 100, "the app's routes were not found"
+    answered = set()
+    for path in sorted(paths):
+        response = await client.get(re.sub(r"\{[^}]+\}", "1", path))
+        if response.status_code != 401:
+            answered.add(path)
+    assert answered == ANONYMOUS_API_GETS
+
+
 # ISSUE-783: FastAPI reads a declared body parameter before any dependency
 # runs, so `require_auth` used to refuse an anonymous upload only after every
 # byte of it had arrived. A guard in front of the API refuses it unread.

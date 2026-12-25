@@ -2,7 +2,7 @@
 import json
 
 from istota import db, storage
-from istota.groups.policy import GroupError, require_group_member
+from istota.groups.policy import GroupError, require_group_member, require_notebook_editor
 from istota.memory.curation import audit
 from istota.memory.curation.file_lock import group_memory_lock_dir
 from istota.skills._loader import OVERLAY_UNREADABLY_LARGE, OVERLAY_UNREADABLE
@@ -34,7 +34,7 @@ def read_memory(conn, config, actor, group_id):
 
 
 def save_memory(conn, config, actor, group_id, payload):
-    require_group_member(conn, group_id, actor)
+    require_notebook_editor(conn, config, group_id, actor)
     group_dir = storage._contained_group_dir(config, group_id)
     if group_dir is None:
         result = storage.read_group_memory_result(config, group_id)
@@ -45,7 +45,7 @@ def save_memory(conn, config, actor, group_id, payload):
     def read():
         nonlocal before
         # No DB transaction survives the wait for the filesystem lock.
-        require_group_member(conn, group_id, actor)
+        require_notebook_editor(conn, config, group_id, actor)
         result = storage.read_group_memory_result(config, group_id)
         if result["status"] != "refused":
             before = text_files.revision(result.get("content", ""))
@@ -53,7 +53,7 @@ def save_memory(conn, config, actor, group_id, payload):
 
     def write(content):
         nonlocal audit_recorded
-        require_group_member(conn, group_id, actor)
+        require_notebook_editor(conn, config, group_id, actor)
         if not storage.write_group_memory(config, group_id, content):
             return False
         audit_recorded = audit.write_group_audit_log(
