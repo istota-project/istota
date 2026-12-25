@@ -17,8 +17,8 @@ dependencies = [
     "cryptography>=50",
     # Image pre-shrink for vision attachments runs on every task with an image
     # attachment, so Pillow + HEIC support live in core, not an extra.
-    "Pillow>=10.0.0",
-    "pillow-heif>=0.16.0",
+    "Pillow>=13.0.0",
+    "pillow-heif>=1.9.0",
     # `istota whatsapp pair` draws the pairing QR itself. Pure Python and no
     # runtime dependencies of its own, which is what makes it cheaper than the
     # `qrencode` package it replaces: a code the operator cannot render is a

@@ -15,6 +15,8 @@ REPO = Path(__file__).resolve().parent.parent
 FLOORS = {
     # The decoder httpx and requests use for `Content-Encoding: br`.
     "brotli": "1.2.1",
+    # Every image somebody sends.
+    "pillow": "13.0.0",
 }
 
 

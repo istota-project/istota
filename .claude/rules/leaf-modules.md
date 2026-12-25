@@ -125,6 +125,17 @@ Which bytes are images, asked of the bytes and never of a name. Two predicates, 
 
 **No Pillow.** A magic-number test must not decode; Pillow's peak memory is why `webui/app.py` serializes avatar decodes on one worker, and a download route must not join that queue. A leaf so the skill side shares the predicate (`browse screenshot` uses it) instead of a second table. stdlib-only leaf, imports nothing, never raises.
 
+## lib/image_formats.py
+
+Which decoders an image is offered to: `Image.open` tries every one Pillow has unless it is given `formats=`, so every call names a list. `tests/test_image_formats.py` sweeps `src/istota` and `docker/browser` and fails on a call that does not.
+
+- `IMAGE_FORMATS`: JPEG, PNG, GIF, WebP, BMP and TIFF, what Pillow decodes itself. For bytes that are never HEIF, such as a browser capture or the outbound WhatsApp copy.
+- `openable_formats()`: the same plus HEIF, for anything a person sends (attachments, avatars, lab reports). It registers pillow-heif's opener and leaves HEIF out when the plugin is missing, since Pillow raises `KeyError` for a name nothing is registered under. It is the one place that registers it.
+- The two cover `image_attachments.IMAGE_EXTENSIONS`, held by a test. An MPO phone photo opens as JPEG and is not named.
+- `ocr_leaf.IMAGE_FORMATS` is a copy, because nothing in `lib/` imports from `istota`; the test holds it equal.
+
+Imports the standard library, and Pillow inside the function.
+
 ## lib/audio_sniff.py
 
 Which bytes are audio the transcription pipeline decodes, asked of the bytes and never of a name or a declared mimetype: `sniff_audio`, plus `EXTENSION_BY_MEDIA_TYPE` for naming the copy. The caller stages a file off a messaging surface (a WhatsApp voice note), and the executor's pre-transcription pass screens by suffix, so a copy named with a suffix outside `AUDIO_EXTENSIONS` is skipped in silence. Ogg, MP3 (frame sync or `ID3`), ADTS AAC, MP4 by an audio-capable major brand, WAV, FLAC and WebM.
