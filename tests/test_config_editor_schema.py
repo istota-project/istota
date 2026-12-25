@@ -3,22 +3,50 @@ each key, and the subprocess that validates a document."""
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 from pathlib import Path
 
 import pytest
 
 from istota import apply as apply_module
-from istota.config import PRIVATE_HOST_CONSUMERS, VPN_PARTS, VPN_PROVIDERS, VPN_WHEN_DOWN, Config, UserConfig
+from istota.config import PRIVATE_HOST_CONSUMERS, VPN_PARTS, VPN_PROVIDERS, VPN_WHEN_DOWN, Config, ProviderConfig, UserConfig
 from istota.config_editor import check, schema
+
+
+WILDCARD_TABLES = {("users",): UserConfig(), ("providers",): ProviderConfig()}
+
+#: The `[security]` settings an admin may change without the typed confirmation:
+#: sizes, times, counts and housekeeping. A new field goes here or in `RISKY_KEYS`.
+SECURITY_NOT_RISKY = frozenset({
+    "credential_history_days", "credential_audit_days", "credential_exports_per_day",
+    "credential_backup_retention", "credential_broker.scan_max_bytes",
+    "credential_broker.leaf_validity_hours", "skill_proxy_timeout", "skill_proxy_timeouts",
+    "skill_client_wait_seconds", "vault_fetch_limit_per_task", "vault_writes_per_task",
+    "skill_proxy_max_connections", "skill_proxy_max_concurrent", "skill_proxy_max_output_mb",
+    "network_proxy_max_connections", "wallet_requests_per_task", "wallet_fills_per_purchase",
+    "wallet_authorization_minutes", "sandbox_cache_dir", "sandbox_cache_sweep_enabled",
+    "sandbox_cache_max_gb", "network.allow_pypi",
+})
+
+
+def _leaves(owner, prefix: str = "") -> set[str]:
+    found = set()
+    for field in dataclasses.fields(owner):
+        value = getattr(owner, field.name)
+        if dataclasses.is_dataclass(value):
+            found |= _leaves(value, f"{prefix}{field.name}.")
+        else:
+            found.add(prefix + field.name)
+    return found
 
 
 def _resolve(path: tuple[str, ...]) -> None:
     node = Config()
     for segment in path:
         if segment == "*":
-            assert path[:1] == ("users",), f"{'.'.join(path)}: only a user id is a wildcard"
-            node = UserConfig()
+            assert path[:1] in WILDCARD_TABLES, f"{'.'.join(path)}: no table of named entries"
+            node = WILDCARD_TABLES[path[:1]]
             continue
         assert hasattr(node, segment), f"{'.'.join(path)} is not on the Config tree"
         node = getattr(node, segment)
@@ -36,6 +64,8 @@ class TestReadOnly:
         "whatsapp.enabled", "whatsapp.provider", "web.session_secret_key",
         "db_path", "workspace_path", "config_path", "users", "admin_users",
         "workspace_mount_path", "nextcloud.dav_prefix",
+        "whatsapp.baileys.sidecar_command", "developer.gh_bin_path",
+        "developer.glab_bin_path", "skills_dir",
     ])
     def test_the_spec_list_is_read_only_with_a_reason(self, dotted):
         reason = schema.READ_ONLY[tuple(dotted.split("."))]
@@ -105,6 +135,22 @@ class TestRiskyAndTables:
         for path in schema.RISKY_KEYS:
             _resolve(path)
 
+    def test_each_security_setting_is_on_one_of_the_two_lists(self):
+        risky = {".".join(path[1:]) for path in schema.RISKY_KEYS if path[0] == "security"}
+        assert risky.isdisjoint(SECURITY_NOT_RISKY)
+        assert risky | SECURITY_NOT_RISKY == _leaves(Config().security)
+
+    @pytest.mark.parametrize("dotted", [
+        "security.network.enabled", "security.network.extra_hosts",
+        "security.passthrough_env_vars", "security.sandbox_ro_paths",
+        "security.credential_broker.enforce_reveal", "security.allow_unsandboxed_multi_user_vaults",
+        "brain.native.base_url", "providers.*.base_url", "web.oauth2_userinfo_endpoint",
+        "web.oauth2_token_endpoint", "web.auth_throttle_max_ip", "web.auth_throttle_max_email",
+        "web.auth_throttle_window_seconds",
+    ])
+    def test_a_setting_that_lowers_a_protection_is_risky(self, dotted):
+        assert tuple(dotted.split(".")) in schema.RISKY_KEYS
+
     def test_any_private_address_grant_is_risky(self):
         assert ("private_hosts",) in schema.RISKY_KEYS
         for consumer in PRIVATE_HOST_CONSUMERS:
@@ -139,7 +185,7 @@ class TestEditorKind:
         ("security.sandbox_enabled", bool, True, "bool"),
         ("scheduler.poll_interval", int, 2, "int"),
         ("bot_name", str, "Istota", "str"),
-        ("skills_dir", Path, Path("x"), "path"),
+        ("module_data_dir", Path, Path("x"), "path"),
         ("disabled_skills", list[str], [], "list"),
         ("web.token_storage", str, "ephemeral", "choice"),
         ("web.auth", list[str], ["email"], "multi_choice"),

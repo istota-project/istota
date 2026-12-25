@@ -6,7 +6,9 @@
   never written.
 - `RISKY_KEYS`: editable, but able to lock admins out or change the security
   posture, so a change needs a typed confirmation. Any change to the admins
-  file is risky too; it is not a config path, so it is not listed here.
+  file is risky too; it is not a config path, so it is not listed here. A `*`
+  segment is any name. Each `[security]` field is here or on the list of plain
+  ones in tests/test_config_editor_schema.py.
 - `TABLE_PATHS`: structured fields, edited as a TOML snippet (`set_toml`).
 - `editor_kind`: which control a field gets.
 
@@ -80,6 +82,16 @@ def _read_only() -> dict[tuple[str, ...], str]:
     web_ui = f"This page is served by it, and a wrong value has no recovery from here. {_ON_THE_HOST}"
     found[("web", "enabled")] = web_ui
     found[("web", "port")] = web_ui
+    runs_code = (
+        "The daemon runs what this names. Change it on the host, in "
+        "/srv/app/istota/config/config.toml, then restart the stack."
+    )
+    for path in [
+        ("whatsapp", "baileys", "sidecar_command"),
+        ("developer", "gh_bin_path"), ("developer", "glab_bin_path"),
+        ("skills_dir",),
+    ]:
+        found[path] = runs_code
     profile = f"Selects a compose profile, which changes the services the stack runs. {_ON_THE_HOST}"
     for path in [
         ("browser", "enabled"), ("browser", "api_url"),
@@ -123,20 +135,35 @@ RISKY_KEYS: frozenset[tuple[str, ...]] = frozenset({
     ("web", "oauth2_client_id"),
     # The file credential istota_web_oauth2_client_secret.
     ("web", "oauth2_client_secret"),
+    # Where the client secret and the sign-in token go, and who that says signed in.
+    ("web", "oauth2_token_endpoint"),
+    ("web", "oauth2_userinfo_endpoint"),
     ("web", "trusted_proxy_hops"),
+    ("web", "auth_throttle_window_seconds"),
+    ("web", "auth_throttle_max_email"),
+    ("web", "auth_throttle_max_ip"),
     ("email", "outbound_approval_floor"),
     ("email", "outbound_approval_default"),
     # Answers a stranger's first mail without asking, for every user who never chose.
     ("email", "answer_unknown_senders_default"),
     ("email", "confirm_sender_match"),
     ("security", "sandbox_enabled"),
+    ("security", "network", "enabled"),
+    ("security", "network", "extra_hosts"),
+    ("security", "passthrough_env_vars"),
+    ("security", "sandbox_ro_paths"),
+    ("security", "allow_unsandboxed_multi_user_vaults"),
     # Past "limited", a planted job can send what it was written with, or holds, anywhere.
     ("security", "scheduled_job_max_unapproved"),
     ("security", "skill_proxy_enabled"),
     ("security", "credential_broker", "enabled"),
+    ("security", "credential_broker", "enforce_reveal"),
     ("brain", "kind"),
     ("brain", "fallback"),
     ("brain", "room_selectable"),
+    # Every prompt goes to this address, with the provider's key.
+    ("brain", "native", "base_url"),
+    ("providers", "*", "base_url"),
     # Opens unauthenticated public routes that write per-user rows.
     ("sharing", "ocm", "enabled"),
     # Lifts the private-address refusal, for any consumer a host names: Chrome,
