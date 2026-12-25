@@ -2334,6 +2334,8 @@ class TestRestore:
         "HOST_LOOPBACK_BLOCK": ("1", "0"),
         "HOST_GATEWAY_ADDR": ("192.168.5.2", "192.0.2.1"),
         "HOST_LOOPBACK_ALLOW": ("", "11434"),
+        "HOST_PRIVATE_BLOCK": ("1", "0"),
+        "HOST_PRIVATE_ALLOW": ("10.0.0.5", "10.0.0.0/8 192.168.1.4:443"),
         "SECURITY_UPDATES_ENABLED": ("1", "0"),
         "SITE_DIR": ("", "/srv/site"),
         "APT_MIRROR": ("", "http://mirror.example.test/debian"),

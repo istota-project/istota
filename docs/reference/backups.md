@@ -169,7 +169,7 @@ The first two rows are the way in to the install, and are taken together or not 
 - With no `INGRESS` on the machine, the backup's is taken. When that is `direct`, the output says that the web UI will be served on every address of the machine.
 - With `INGRESS=proxied`, they are taken only if the machine's `host.env` has a `LISTEN_ADDR` and an `UPSTREAM_PROXY`. The machine's `LISTEN_ADDR` goes into the `NGINX_PUBLISH` lines. Until then the web UI is on the machine's loopback only.
 
-Every other setting that differs is listed at the end, with its value, under `not restored`. Among them are the release key (`RELEASE_SIGNING_KEY`), the address and the proxies of a proxied install, `HOST_LOOPBACK_ALLOW` and the rest of the Mac's loopback block, `SECURITY_UPDATES_ENABLED`, `SITE_DIR`, the package mirror and the `BROWSER_*_BIND` addresses. A value that looks like a credential is not printed. Check each value, then set the ones you want:
+Every other setting that differs is listed at the end, with its value, under `not restored`. Among them are the release key (`RELEASE_SIGNING_KEY`), the address and the proxies of a proxied install, `HOST_LOOPBACK_ALLOW` and the rest of the Mac's loopback block, `HOST_PRIVATE_BLOCK` and `HOST_PRIVATE_ALLOW`, `SECURITY_UPDATES_ENABLED`, `SITE_DIR`, the package mirror and the `BROWSER_*_BIND` addresses. A value that looks like a credential is not printed. Check each value, then set the ones you want:
 
 | Setting | Set with |
 |---|---|

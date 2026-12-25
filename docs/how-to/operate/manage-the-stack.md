@@ -55,6 +55,29 @@ Choose one way:
 
 If the daemon does not start after an edit, read its log. The web UI keeps the previous file as `config/config.toml.bak.<time>`, and so does `apply` when you give it `--backup 10`, which keeps the newest ten. `apply` without it, and an edit by hand, keep nothing, so copy the file first.
 
+### Close the local network to the containers
+
+The daemon and the web UI can open connections to other machines in the server's local network. If Istota needs few of those machines, or none, drop the rest at the server's firewall. This is off unless you turn it on.
+
+1. List the IPv4 address of everything there that Istota uses: Nextcloud, a mail server, a model server, an ntfy server. Look a name up from the server:
+
+   ```bash
+   getent ahostsv4 cloud.example.internal
+   ```
+
+2. Set the addresses, then the switch. An entry is an address or a range, with a TCP port if you want to open only that one:
+
+   ```bash
+   sudo istota-stack host-env HOST_PRIVATE_ALLOW="192.168.1.20 192.168.1.30:11434"
+   sudo istota-stack host-env HOST_PRIVATE_BLOCK=1
+   sudo systemctl restart istota-devbox-egress
+   ```
+
+3. If the last command fails, an entry is not valid, and no address is open. `sudo journalctl -u istota-devbox-egress -n 20` names it. Correct it and restart the unit again.
+4. Run `sudo istota doctor`, and send the bot a message that uses one of those services.
+
+Add an address before you connect another service in the local network, and change it when a machine gets a new one. To turn this off, set `HOST_PRIVATE_BLOCK=0` and restart the unit. [`host.env`](../../reference/environment-variables.md#hostenv-and-env) says what the block leaves open.
+
 ## Replace a credential
 
 1. Write the new value to a private file, with the credential's file name from [Credential files](../../reference/stack.md#credential-files):

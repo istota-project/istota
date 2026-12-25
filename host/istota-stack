@@ -4130,8 +4130,8 @@ cmd_import_bare_metal() {
 # What a restore takes from the backup's stack.env and host.env. They are plain
 # files in the workspace, which more than root can write, so only what describes
 # the install comes back: the ingress, the ports and the optional services, each
-# in the form setup writes it. What this machine trusts, runs, serves or lets in
-# stays its own, and so does what it alone knows (IGNORED). A proxied way in
+# in the form setup writes it. What this machine trusts, runs, serves, lets in or
+# lets out stays its own, and so does what it alone knows (IGNORED). A proxied way in
 # needs an address to listen on and the proxies to accept, which are this
 # machine's: with both in host.env the rest of it comes back too, and with either
 # there the machine is a proxied one, whatever the backup says. A machine that
@@ -4283,7 +4283,7 @@ restore_settings() {
     done
     log "the backup's own copies of the two files are in ${dir}"
     [ "${#kept[@]}" -gt 0 ] || return 0
-    log "not restored, because they decide what this machine trusts, runs or lets in, or are not in the form setup writes. This machine has its own values, or none:"
+    log "not restored, because they decide what this machine trusts, runs, lets in or lets out, or are not in the form setup writes. This machine has its own values, or none:"
     for line in "${kept[@]}"; do log "  ${line}"; done
     log "To set one of host.env's after checking it, run \`istota-stack host-env 'KEY=VALUE'\`, then ${SRC}/host/provision.sh. One of .env's is a line in ${ENV_FILE}, read at the next \`istota-stack up\`."
 }

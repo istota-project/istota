@@ -175,7 +175,7 @@ istota-stack host-env KEY=VALUE …
 | Writing credential files | Reads `{"secrets": {"NAME": "VALUE"}, "admins": "TEXT"}` from stdin. `null` keeps the file that is there, or makes an empty one, and names that are left out stay. An empty string empties a credential. `admins` replaces the whole list. It restarts nothing, so restart the stack for a new credential to be used |
 | The push key | Neither form replaces a key without `--force`. After that, every device has to enroll again. `import` reads the key from stdin, and not from a terminal |
 | Plugins | Installs the wheels in `plugins/src/` and restarts the daemon and the web UI onto them. `status` lists the wheels and says whether they are the ones installed. See [what `plugins sync` does](../plugin-packages.md#plugins-sync) |
-| A value of `host.env` | Keeps every other line. Nothing is restarted or provisioned: run `/srv/app/istota/src/host/provision.sh` for a value it reads. Setting `RELEASE_SIGNING_KEY` has the checks of `trust-signer` |
+| A value of `host.env` | Keeps every other line. Nothing is restarted or provisioned: run `/srv/app/istota/src/host/provision.sh` for a value it reads, or `systemctl restart istota-devbox-egress` for one that only the firewall reads. Setting `RELEASE_SIGNING_KEY` has the checks of `trust-signer` |
 
 ## Running the stack
 

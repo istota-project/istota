@@ -67,6 +67,12 @@ Programs in the sandbox can reach only a short list of hosts, such as the packag
 
 Some scheduled checks can run a shell or fetch from the daemon's own network. Only admins may set them up, because anyone who can edit that file, the bot included, would otherwise have that reach.
 
+### The daemon and the web service
+
+The limits above are on tasks. Istota's own services are not held to a list, because they have to reach whatever you connect, and that is often a Nextcloud or a model server in your own network. So code running in one of them, a skill plugin for example, can open a connection to any machine in the server's local network.
+
+**You can close that at the server's firewall**, except for the addresses you list. It is off on every install until you [turn it on](../how-to/operate/manage-the-stack.md#close-the-local-network-to-the-containers), because an address missing from the list stops a service that works. It also leaves three things open: name lookups to any address, services on the server itself, and the internet.
+
 ## Other people's words
 
 In a shared room, a member's turn runs with that member's full reach. Asking there is the decision that the answer may be read there. What stays out is the member's personal memory, which nobody asked for in that turn.
