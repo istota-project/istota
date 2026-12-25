@@ -72,6 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A restore on a busy or slow machine says so.** An encrypted backup that takes too much work to open right now is tried again a few times, and the message then names the machine and not the master key.
+
 - **Text is read from a HEIC photo of a lab report.** The health module's text extraction got nothing from an iPhone photo before it was converted.
 
 - **A location setup the iPhone app refuses leaves no device behind.** When the app does not accept the token that "Turn on location tracking" made for this phone, the token is removed from Devices again and the card shows the app's reason. If it cannot be removed, it stays in the list, where you can delete it.
