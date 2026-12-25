@@ -102,6 +102,8 @@ sudo tail /var/log/istota/browser-health.log       # what the watchdog did
 
 After too many restarts in half an hour, the watchdog gives up and alerts. Find the cause in `sudo istota-stack compose logs --tail 100 browser`, then let it work again with `sudo rm /var/lib/istota/browser-watchdog/crashloop_tripped`.
 
+If `ps` lists no browser, run `sudo istota doctor --only runtime.egress_rules`. When it fails, the unit that writes the browser's firewall rules did not start, and the stack runs without the browser. `systemctl status istota-devbox-egress` says why. Correct that, then run `sudo istota-stack up`.
+
 ## Check that it worked
 
 `sudo istota doctor --only browser` shows no failure. Then ask the bot to open a page and describe it.

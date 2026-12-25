@@ -281,6 +281,9 @@ services:
       # 1 while `istota-stack hold` keeps the containers off the network, for
       # doctor's runtime.egress_hold. Empty everywhere else.
       ISTOTA_EGRESS_HOLD: ${ISTOTA_EGRESS_HOLD:-}
+      # Whether the VM's egress unit was active when `istota-stack` started
+      # this, 1 or 0, for doctor's runtime.egress_rules. Empty everywhere else.
+      ISTOTA_EGRESS_RULES: ${ISTOTA_EGRESS_RULES:-}
       # Whether the VPN's two key files hold a key, 1 or 0, from `istota-stack`:
       # only the `vpn` service mounts them. Empty everywhere else.
       ISTOTA_VPN_KEY_SET: ${ISTOTA_VPN_KEY_SET:-}

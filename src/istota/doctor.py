@@ -1828,6 +1828,35 @@ def check_egress_hold(config: "Config", probe: bool) -> CheckResult:
     )
 
 
+EGRESS_RULES_ENV = "ISTOTA_EGRESS_RULES"
+
+
+def check_egress_rules(config: "Config", probe: bool) -> CheckResult:
+    """Whether the VM's egress unit was active when the stack last started.
+
+    The rules are on the host, where this process cannot see them, so
+    `istota-stack` says it through ``ISTOTA_EGRESS_RULES``. Without the unit it
+    leaves out the containers the rules hold (`egress_gated_services`).
+    """
+    name = "runtime.egress_rules"
+    said = os.environ.get(EGRESS_RULES_ENV, "").strip()
+    if said == "1":
+        return CheckResult(name, OK, "the machine's egress rules were in when the stack started", scope=DEPLOYMENT)
+    if said != "0":
+        return CheckResult(name, SKIP, "istota-stack did not start this, so nothing says", scope=DEPLOYMENT)
+    return CheckResult(
+        name, FAIL,
+        "istota-devbox-egress.service was not active when the stack started, so the "
+        "firewall's rules may not be in: the browser is not started, nor nginx behind "
+        "a proxy, and a devbox can reach the local network",
+        remedy=(
+            "On the VM: `systemctl status istota-devbox-egress` says why. Correct that, "
+            "then run `istota-stack up`."
+        ),
+        scope=DEPLOYMENT,
+    )
+
+
 VPN_KEY_SET_ENV = "ISTOTA_VPN_KEY_SET"
 VPN_PRESHARED_KEY_SET_ENV = "ISTOTA_VPN_PRESHARED_KEY_SET"
 
@@ -12676,6 +12705,7 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("runtime.workspace_xattr", check_workspace_xattr),
     ("runtime.workspace_mode", check_workspace_mode),
     ("runtime.egress_hold", check_egress_hold),
+    ("runtime.egress_rules", check_egress_rules),
     ("runtime.vpn", check_vpn),
     ("runtime.workspace_disk", check_workspace_disk),
     ("runtime.data_disk", check_data_disk),
@@ -12817,6 +12847,7 @@ CHECK_SCOPES: dict[str, str] = {
     "runtime.workspace_xattr": DEPLOYMENT,
     "runtime.workspace_mode": DEPLOYMENT,
     "runtime.egress_hold": DEPLOYMENT,
+    "runtime.egress_rules": DEPLOYMENT,
     # Deployment: the tunnel is another container of the running stack.
     "runtime.vpn": DEPLOYMENT,
     "runtime.workspace_disk": DEPLOYMENT,

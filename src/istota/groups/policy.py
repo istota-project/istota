@@ -32,7 +32,7 @@ def group_capabilities(conn, group_id: str, actor_id: str, *, is_admin: bool) ->
         "member": member, "owner": owner,
         "manage": bool(group) and not system and (owner or is_admin),
         "archive": bool(group) and not system and is_admin,
-        "read_memory": member, "edit_memory": member,
+        "read_memory": member, "edit_memory": member and (not system or is_admin),
         "leave": member and not system,
         "read_briefings": member,
         "author_briefings": member and (owner or (system and is_admin)),
@@ -54,3 +54,10 @@ def user_label(config, user_id: str) -> dict:
 def require_group_member(conn, group_id: str, actor_id: str) -> None:
     if not db.is_group_member(conn, group_id, actor_id):
         raise GroupError(404, "group_not_found", "Group not found")
+
+
+def require_notebook_editor(conn, config, group_id: str, actor_id: str) -> None:
+    """A member may edit the notebook; the one of All users takes an admin."""
+    require_group_member(conn, group_id, actor_id)
+    if not group_capabilities(conn, group_id, actor_id, is_admin=is_group_admin(config, actor_id))["edit_memory"]:
+        raise GroupError(403, "memory_read_only", "Only admins can edit the notebook of All users")

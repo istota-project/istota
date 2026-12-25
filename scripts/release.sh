@@ -287,6 +287,13 @@ git add CHANGELOG.md pyproject.toml
 # the version bump lands in this commit instead of leaving the tree dirty.
 [ -f web/vite-mock-api.ts ] && git add web/vite-mock-api.ts || true
 git commit -m "Bump version to $NEW"
+# A Mac takes its copies of these from a VM and checks each one itself against
+# the digest signed here, in the tag (host/mac/istota-stack, fetch_mac_files).
+MAC_DIGESTS=""
+for MAC_FILE in host/mac/istota-stack host/mac/istota host/lima/istota.yaml; do
+  MAC_DIGEST=$(git show "HEAD:$MAC_FILE" | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')
+  MAC_DIGESTS="${MAC_DIGESTS}istota-mac-sha256 ${MAC_DIGEST} ${MAC_FILE}"$'\n'
+done
 TITLE="Release $TAG"
 [ -n "$CODENAME" ] && TITLE="Release $TAG ($CODENAME)"
 # The message goes in through a file so it ends in a newline: `$(...)` strips
@@ -296,7 +303,7 @@ TAG_MSG=$(mktemp)
 TAG_SIGNERS=$(mktemp)
 WALK_SECTION=$(mktemp)
 trap 'rm -f "$TAG_MSG" "$TAG_SIGNERS" "$WALK_SECTION"' EXIT
-printf '%s\n\n%s\n' "$TITLE" "$NOTES" > "$TAG_MSG"
+printf '%s\n\n%s\n\n%s' "$TITLE" "$NOTES" "$MAC_DIGESTS" > "$TAG_MSG"
 git tag -s "$TAG" --cleanup=verbatim -F "$TAG_MSG"
 # Read once and tested as text: under pipefail a `cat-file | grep -q` fails
 # when grep closes the pipe early on a match.

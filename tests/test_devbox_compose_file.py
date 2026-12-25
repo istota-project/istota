@@ -110,6 +110,36 @@ class TestOneServicePerUser:
         assert services["devbox-alice"]["image"] == services["devbox-bob"]["image"] == "istota-devbox:t1"
         assert services["devbox-bob"]["pull_policy"] == "never"
 
+    def test_compose_reads_the_state_volume(self, tmp_path):
+        import json
+        import shutil
+
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "ISTOTA_TAG": "t1"}
+        for name in ("HOME", "DOCKER_CONFIG"):
+            if name in os.environ:
+                env[name] = os.environ[name]
+        if shutil.which("docker") is None or subprocess.run(
+            ["docker", "compose", "version"], capture_output=True, env=env, timeout=30,
+        ).returncode != 0:
+            pytest.skip("the docker compose CLI is not installed")
+        (tmp_path / "base.yml").write_text(yaml.safe_dump({"services": {"daemon": {
+            "image": "busybox", "healthcheck": {"test": ["CMD", "true"]},
+        }}, "volumes": {compose_file.STATE_VOLUME: {}}}))
+        (tmp_path / "devbox.yml").write_text(
+            compose_file.render_devbox_compose(_config(users=("alice",)), "/srv/app/istota/data"))
+        result = subprocess.run(
+            ["docker", "compose", "-p", "istota", "-f", "base.yml", "-f", "devbox.yml",
+             "config", "--format", "json"],
+            cwd=tmp_path, capture_output=True, text=True, timeout=60, env=env,
+        )
+        assert result.returncode == 0, result.stderr
+        doc = json.loads(result.stdout)
+        repos = _targets(doc["services"]["devbox-alice"])["/data/repos/alice"]
+        assert repos["volume"] == {"subpath": "repos/alice"}
+        volume = doc["volumes"][repos["source"]]
+        assert volume["name"] == f"istota_{repos['source']}"
+        assert volume["driver_opts"]["device"] == "/srv/app/istota/data"
+
     def test_the_label_names_the_owner(self):
         service = _doc(_config())["services"]["devbox-bob"]
         assert service["labels"] == {"com.istota.user_id": "bob"}
@@ -178,19 +208,45 @@ class TestTheMountsAreTheBoundary:
         assert shipped["services"]["daemon"]["volumes"][0] == (
             "${ISTOTA_DATA_DIR:-" + compose_file.STATE_VOLUME + "}:/data")
 
-    def test_with_a_state_directory_the_repos_are_a_bind_below_it(self):
-        """The daemon's /data is that directory on the VM, so the devbox has to
-        bind the same subtree rather than a volume the daemon does not use."""
-        services = _doc(_config(), "/srv/app/istota/data")["services"]
+    def test_with_a_state_directory_the_repos_are_a_subpath_of_a_volume_over_it(self):
+        """The daemon's /data is that directory on the VM, so the volume is a
+        bind of it. The path below it is resolved by Docker as a subpath, which
+        a link cannot take out of the directory."""
+        doc = _doc(_config(), "/srv/app/istota/data")
+        (state,) = [name for name in doc["volumes"] if name.startswith("devbox-state-")]
+        assert doc["volumes"][state] == {
+            "driver": "local",
+            "driver_opts": {"type": "none", "o": "bind", "device": "/srv/app/istota/data"},
+        }
         for user in ("alice", "bob"):
-            repos = _targets(services[f"devbox-{user}"])[f"/data/repos/{user}"]
+            repos = _targets(doc["services"][f"devbox-{user}"])[f"/data/repos/{user}"]
             assert repos == {
-                "type": "bind",
-                "source": f"/srv/app/istota/data/repos/{user}",
-                "target": f"/data/repos/{user}",
-                "bind": {"create_host_path": False},
+                "type": "volume", "source": state, "target": f"/data/repos/{user}",
+                "volume": {"subpath": f"repos/{user}"},
             }
-            assert all(m["source"] != compose_file.STATE_VOLUME for m in services[f"devbox-{user}"]["volumes"])
+
+    @pytest.mark.parametrize("state_dir", [None, "/srv/app/istota/data"])
+    def test_no_service_binds_a_host_path(self, state_dir):
+        for name, service in _doc(_config(), state_dir)["services"].items():
+            assert [m for m in service["volumes"] if m["type"] != "volume"] == [], name
+
+    def test_the_state_volume_is_never_the_shipped_files_own(self):
+        """The plain volume can hold a stack's state. Options on it would make
+        compose offer to recreate it, losing what it holds."""
+        doc = _doc(_config(), "/srv/app/istota/data")
+        assert compose_file.STATE_VOLUME not in doc["volumes"]
+        assert compose_file.STATE_VOLUME not in {
+            m["source"] for s in doc["services"].values() for m in s["volumes"]}
+
+    def test_a_volume_name_always_means_one_definition(self):
+        """Docker fixes a volume's options when it makes it, so a definition
+        that changes has to change the name too."""
+        def state_volume(state_dir):
+            (name,) = [v for v in _doc(_config(), state_dir)["volumes"] if v.startswith("devbox-state-")]
+            return name
+
+        assert state_volume("/srv/a/data") == state_volume("/srv/a/data/")
+        assert state_volume("/srv/a/data") != state_volume("/srv/b/data")
 
     @pytest.mark.parametrize("state_dir", ["relative/data", "/srv/../etc", "/"])
     def test_a_state_directory_that_is_not_an_absolute_directory_is_refused(self, state_dir):
@@ -241,6 +297,8 @@ class TestTheTransportGate:
         service = _doc(config)["services"]["devbox-alice"]
         assert "/data/repos/alice" not in _targets(service)
         assert "environment" not in service
+        volumes = _doc(config, "/srv/app/istota/data")["volumes"]
+        assert not [v for v in volumes if v.startswith("devbox-state-")]
 
     def test_with_it_the_supervisor_is_told_where_socket_and_repos_are(self):
         env = _doc(_config())["services"]["devbox-alice"]["environment"]
@@ -305,6 +363,31 @@ class TestTheCliVerb:
         ), "--state-dir", "relative/data")
         assert result.returncode == 1
         assert "--state-dir" in result.stderr
+
+    def test_a_linked_repos_directory_renders_no_host_path(self, tmp_path, monkeypatch, capsys):
+        """The verb creates the directory and accepts one that is there, so the
+        render is what must not carry a path the link would redirect."""
+        import argparse
+        from pathlib import PurePosixPath
+
+        from istota import cli
+
+        data = tmp_path / "data"
+        (data / "repos").mkdir(parents=True)
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (data / "repos" / "alice").symlink_to(elsewhere)
+        config = _config(users=("alice",))
+        config.developer.repos_dir = f"{data}/repos"
+        config.developer.devbox_proxy_socket_dir = f"{data}/devbox/cred"
+        config.developer.container.exec_socket_dir = f"{data}/devbox/exec"
+        monkeypatch.setattr(compose_file, "STATE_MOUNT", PurePosixPath(str(data)))
+        monkeypatch.setattr(cli, "load_config", lambda *a, **k: config)
+        assert cli.cmd_devbox_compose_file(argparse.Namespace(config=None, state_dir=str(data))) == 0
+        doc = yaml.safe_load(capsys.readouterr().out)
+        mounts = doc["services"]["devbox-alice"]["volumes"]
+        assert [m["type"] for m in mounts] == ["volume"] * len(mounts)
+        assert _targets(doc["services"]["devbox-alice"])[f"{data}/repos/alice"]["volume"] == {"subpath": "repos/alice"}
 
     def test_it_prints_the_rendered_file(self, tmp_path):
         result = self._run(tmp_path, (

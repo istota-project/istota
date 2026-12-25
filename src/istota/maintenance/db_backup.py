@@ -105,7 +105,7 @@ import time
 import zlib
 from collections.abc import Iterator
 from datetime import date as _date
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from istota.lib.atomic_write import atomic_writer, write_bytes_atomic, write_text_atomic
@@ -243,6 +243,37 @@ def config_copy_file(dated_dir: Path, name: str) -> Path | None:
     dir, or None: ``<name>.age`` from a run with a master key, or the plain
     ``<name>``. With both there the later write is the copy."""
     return _later_write([dated_dir / (name + ENCRYPTED_SUFFIX), dated_dir / name])
+
+
+def latest_copy_date() -> str:
+    """The last date a copy can carry: tomorrow in UTC, for one dated in a time
+    zone ahead of this clock."""
+    return (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
+
+
+def sealed_copy(*roots: Path | None) -> Path | None:
+    """A sealed config copy or snapshot in the dated dirs of ``roots``, if there
+    is one: it says that this install writes its backups sealed."""
+    for root in roots:
+        for dated in _dated_dirs(root) if root is not None else ():
+            for pattern in ("*" + ENCRYPTED_SUFFIX, "*/*" + ENCRYPTED_SUFFIX):
+                for found in dated.glob(pattern):
+                    if found.is_file():
+                        return found
+    return None
+
+
+def copy_rejection(date_str: str, copy: Path, sealed: Path | None) -> str | None:
+    """Why ``copy``, of the dated dir ``date_str``, is not one to restore
+    unasked, or None. The dirs are in a shared folder, so a name proves
+    nothing: a date to come would always be the newest, and a plain file is not
+    this install's own writing where it has ``sealed`` another copy, of
+    whichever file."""
+    if date_str > latest_copy_date():
+        return "is dated in the future"
+    if sealed is not None and not copy.name.endswith(ENCRYPTED_SUFFIX):
+        return f"is not encrypted, and other backups are ({sealed})"
+    return None
 
 
 def _compress(plain: Path, packed: Path) -> None:
