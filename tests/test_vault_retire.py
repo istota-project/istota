@@ -92,6 +92,18 @@ def test_transient_failures_retry_for_seven_days(configured, monkeypatch, failur
     assert not vault_retire.pending_users(config)
 
 
+def test_a_file_the_worker_cannot_open_is_retried_and_then_retired(configured, monkeypatch):
+    from istota.credentials import kdbx_worker, vault_retire
+    config, _ = configured
+    def slow(*args, **kwargs):
+        raise kdbx_worker.WorkerTimeout("no answer before the deadline")
+    monkeypatch.setattr(kdbx_worker, "read_vault", slow)
+    assert vault_retire.retire_user(config, "alice", now=1000).outcome == "retry"
+    assert store.secret_exists(config.db_path, "alice", "vault", "passphrase")
+    result = vault_retire.retire_user(config, "alice", now=1000 + 7*86400)
+    assert (result.outcome, result.reason) == ("skipped", "WorkerTimeout")
+
+
 def test_retired_config_keys_warn_but_stay_parseable(tmp_path, caplog):
     path = tmp_path / "config.toml"
     path.write_text('[scheduler]\nvault_sync_interval = 0\n[users.alice]\nvault_path = "credentials.kdbx"\n')

@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
+from istota.sandbox.service_http import ServiceError
 from istota.skills.ntfy import build_parser, cmd_send, main
 
 
@@ -45,13 +46,13 @@ class TestNtfySend:
         monkeypatch.delenv("NTFY_PASSWORD", raising=False)
 
         args = build_parser().parse_args(["send", "hi"])
-        with patch("istota.skills.ntfy.httpx.post", return_value=_ok_response()) as post:
+        with patch("istota.skills.ntfy.service_http.send", return_value=_ok_response()) as post:
             rc = cmd_send(args)
 
         assert rc == 0
         post.assert_called_once()
         kwargs = post.call_args.kwargs
-        assert post.call_args.args == ("https://ntfy.sh/alerts",)
+        assert post.call_args.args == ("POST", "https://ntfy.sh/alerts",)
         assert kwargs["content"] == "hi"
         assert "Authorization" not in kwargs["headers"]
 
@@ -65,9 +66,9 @@ class TestNtfySend:
         monkeypatch.setenv("NTFY_SERVER_URL", "https://ntfy.example.com/")
 
         args = build_parser().parse_args(["send", "hi"])
-        with patch("istota.skills.ntfy.httpx.post", return_value=_ok_response()) as post:
+        with patch("istota.skills.ntfy.service_http.send", return_value=_ok_response()) as post:
             cmd_send(args)
-        assert post.call_args.args == ("https://ntfy.example.com/alerts",)
+        assert post.call_args.args == ("POST", "https://ntfy.example.com/alerts",)
 
     def test_send_with_token_uses_bearer_auth(self, monkeypatch):
         monkeypatch.setenv("NTFY_TOPIC", "t")
@@ -77,7 +78,7 @@ class TestNtfySend:
         monkeypatch.setenv("NTFY_PASSWORD", "ignored")
 
         args = build_parser().parse_args(["send", "hi"])
-        with patch("istota.skills.ntfy.httpx.post", return_value=_ok_response()) as post:
+        with patch("istota.skills.ntfy.service_http.send", return_value=_ok_response()) as post:
             cmd_send(args)
         assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer tk_123"
 
@@ -88,7 +89,7 @@ class TestNtfySend:
         monkeypatch.setenv("NTFY_PASSWORD", "s3cret")
 
         args = build_parser().parse_args(["send", "hi"])
-        with patch("istota.skills.ntfy.httpx.post", return_value=_ok_response()) as post:
+        with patch("istota.skills.ntfy.service_http.send", return_value=_ok_response()) as post:
             cmd_send(args)
 
         expected = "Basic " + base64.b64encode(b"alice:s3cret").decode()
@@ -103,7 +104,7 @@ class TestNtfySend:
             "--tags", "warning,bell",
             "--click", "https://example.com/x",
         ])
-        with patch("istota.skills.ntfy.httpx.post", return_value=_ok_response()) as post:
+        with patch("istota.skills.ntfy.service_http.send", return_value=_ok_response()) as post:
             cmd_send(args)
         h = post.call_args.kwargs["headers"]
         assert h["Title"] == "hello"
@@ -118,7 +119,7 @@ class TestNtfySend:
             "--title", "evil\r\ninjected: x",
             "--tags", "ok\ntag",
         ])
-        with patch("istota.skills.ntfy.httpx.post", return_value=_ok_response()) as post:
+        with patch("istota.skills.ntfy.service_http.send", return_value=_ok_response()) as post:
             cmd_send(args)
         h = post.call_args.kwargs["headers"]
         assert "\n" not in h["Title"] and "\r" not in h["Title"]
@@ -131,7 +132,7 @@ class TestNtfySend:
         args = build_parser().parse_args([
             "send", "body", "--title", "📈 NOK BUY ↑", "--tags", "über",
         ])
-        with patch("istota.skills.ntfy.httpx.post", return_value=_ok_response()) as post:
+        with patch("istota.skills.ntfy.service_http.send", return_value=_ok_response()) as post:
             rc = cmd_send(args)
         assert rc == 0
         h = post.call_args.kwargs["headers"]
@@ -143,7 +144,7 @@ class TestNtfySend:
     def test_send_markdown_flag_sets_the_header(self, monkeypatch):
         monkeypatch.setenv("NTFY_TOPIC", "t")
         args = build_parser().parse_args(["send", "**bold**", "--markdown"])
-        with patch("istota.skills.ntfy.httpx.post", return_value=_ok_response()) as post:
+        with patch("istota.skills.ntfy.service_http.send", return_value=_ok_response()) as post:
             assert cmd_send(args) == 0
         assert post.call_args.kwargs["headers"]["Markdown"] == "yes"
 
@@ -152,7 +153,7 @@ class TestNtfySend:
         # arriving verbatim rather than being reinterpreted as markup.
         monkeypatch.setenv("NTFY_TOPIC", "t")
         args = build_parser().parse_args(["send", "3 * 4 = 12 #win"])
-        with patch("istota.skills.ntfy.httpx.post", return_value=_ok_response()) as post:
+        with patch("istota.skills.ntfy.service_http.send", return_value=_ok_response()) as post:
             assert cmd_send(args) == 0
         assert "Markdown" not in post.call_args.kwargs["headers"]
         assert post.call_args.kwargs["content"] == "3 * 4 = 12 #win"
@@ -160,7 +161,7 @@ class TestNtfySend:
     def test_send_no_topic_returns_error(self, monkeypatch, capsys):
         monkeypatch.delenv("NTFY_TOPIC", raising=False)
         args = build_parser().parse_args(["send", "hi"])
-        with patch("istota.skills.ntfy.httpx.post") as post:
+        with patch("istota.skills.ntfy.service_http.send") as post:
             rc = cmd_send(args)
         assert rc == 1
         post.assert_not_called()
@@ -171,7 +172,7 @@ class TestNtfySend:
     def test_send_http_error_returns_error_envelope(self, monkeypatch, capsys):
         monkeypatch.setenv("NTFY_TOPIC", "t")
         args = build_parser().parse_args(["send", "hi"])
-        with patch("istota.skills.ntfy.httpx.post", return_value=_err_response(403, "forbidden")):
+        with patch("istota.skills.ntfy.service_http.send", return_value=_err_response(403, "forbidden")):
             rc = cmd_send(args)
         assert rc == 1
         out = json.loads(capsys.readouterr().out)
@@ -182,8 +183,8 @@ class TestNtfySend:
         monkeypatch.setenv("NTFY_TOPIC", "t")
         args = build_parser().parse_args(["send", "hi"])
         with patch(
-            "istota.skills.ntfy.httpx.post",
-            side_effect=httpx.ConnectError("dns failed"),
+            "istota.skills.ntfy.service_http.send",
+            side_effect=ServiceError("connection_failed", "could not connect to ntfy.sh."),
         ):
             rc = cmd_send(args)
         assert rc == 1
@@ -205,7 +206,7 @@ class TestTopicValidation:
     def test_rejects_malformed_topic(self, monkeypatch, capsys, bad_topic):
         monkeypatch.setenv("NTFY_TOPIC", bad_topic)
         args = build_parser().parse_args(["send", "hi"])
-        with patch("istota.skills.ntfy.httpx.post") as post:
+        with patch("istota.skills.ntfy.service_http.send") as post:
             rc = cmd_send(args)
         assert rc == 1
         post.assert_not_called()
@@ -217,7 +218,7 @@ class TestTopicValidation:
     def test_accepts_valid_topic(self, monkeypatch, good_topic):
         monkeypatch.setenv("NTFY_TOPIC", good_topic)
         args = build_parser().parse_args(["send", "hi"])
-        with patch("istota.skills.ntfy.httpx.post", return_value=_ok_response()) as post:
+        with patch("istota.skills.ntfy.service_http.send", return_value=_ok_response()) as post:
             rc = cmd_send(args)
         assert rc == 0
         post.assert_called_once()
@@ -227,30 +228,30 @@ class TestTopicOverride:
     def test_flag_overrides_env_default(self, monkeypatch):
         monkeypatch.setenv("NTFY_TOPIC", "default-topic")
         args = build_parser().parse_args(["send", "hi", "--topic", "briefings"])
-        with patch("istota.skills.ntfy.httpx.post", return_value=_ok_response()) as post:
+        with patch("istota.skills.ntfy.service_http.send", return_value=_ok_response()) as post:
             rc = cmd_send(args)
         assert rc == 0
-        assert post.call_args.args == ("https://ntfy.sh/briefings",)
+        assert post.call_args.args == ("POST", "https://ntfy.sh/briefings",)
 
     def test_flag_works_without_env_default(self, monkeypatch):
         monkeypatch.delenv("NTFY_TOPIC", raising=False)
         args = build_parser().parse_args(["send", "hi", "--topic", "briefings"])
-        with patch("istota.skills.ntfy.httpx.post", return_value=_ok_response()) as post:
+        with patch("istota.skills.ntfy.service_http.send", return_value=_ok_response()) as post:
             rc = cmd_send(args)
         assert rc == 0
-        assert post.call_args.args == ("https://ntfy.sh/briefings",)
+        assert post.call_args.args == ("POST", "https://ntfy.sh/briefings",)
 
     def test_env_default_used_when_flag_absent(self, monkeypatch):
         monkeypatch.setenv("NTFY_TOPIC", "default-topic")
         args = build_parser().parse_args(["send", "hi"])
-        with patch("istota.skills.ntfy.httpx.post", return_value=_ok_response()) as post:
+        with patch("istota.skills.ntfy.service_http.send", return_value=_ok_response()) as post:
             cmd_send(args)
-        assert post.call_args.args == ("https://ntfy.sh/default-topic",)
+        assert post.call_args.args == ("POST", "https://ntfy.sh/default-topic",)
 
     def test_malformed_override_rejected(self, monkeypatch, capsys):
         monkeypatch.setenv("NTFY_TOPIC", "valid-default")
         args = build_parser().parse_args(["send", "hi", "--topic", "bad/topic"])
-        with patch("istota.skills.ntfy.httpx.post") as post:
+        with patch("istota.skills.ntfy.service_http.send") as post:
             rc = cmd_send(args)
         assert rc == 1
         post.assert_not_called()
@@ -266,7 +267,7 @@ class TestErrorRedaction:
         # Server reflects our header back in the 4xx body — without redaction
         # the bearer token would land in stdout and get indexed.
         leaky = "rejected: Authorization: Bearer tk_VERY_SECRET_123 was invalid"
-        with patch("istota.skills.ntfy.httpx.post", return_value=_err_response(403, leaky)):
+        with patch("istota.skills.ntfy.service_http.send", return_value=_err_response(403, leaky)):
             cmd_send(args)
         out = json.loads(capsys.readouterr().out)
         assert "tk_VERY_SECRET_123" not in out["error"]
@@ -276,7 +277,7 @@ class TestErrorRedaction:
         monkeypatch.setenv("NTFY_TOPIC", "t")
         args = build_parser().parse_args(["send", "hi"])
         leaky = "header was Basic dXNlcjpwYXNzd29yZA=="
-        with patch("istota.skills.ntfy.httpx.post", return_value=_err_response(401, leaky)):
+        with patch("istota.skills.ntfy.service_http.send", return_value=_err_response(401, leaky)):
             cmd_send(args)
         out = json.loads(capsys.readouterr().out)
         assert "dXNlcjpwYXNzd29yZA==" not in out["error"]
@@ -287,7 +288,7 @@ class TestErrorRedaction:
         args = build_parser().parse_args(["send", "hi"])
         # Non-httpx crash path — without the bare-except, we'd lose the JSON
         # envelope contract that scheduler._execute_command_task depends on.
-        with patch("istota.skills.ntfy.httpx.post", side_effect=RuntimeError("boom")):
+        with patch("istota.skills.ntfy.service_http.send", side_effect=RuntimeError("boom")):
             rc = cmd_send(args)
         assert rc == 1
         out = json.loads(capsys.readouterr().out)
@@ -339,5 +340,5 @@ class TestMain:
     def test_main_exits_with_cmd_send_returncode(self, monkeypatch):
         monkeypatch.setattr("sys.argv", ["istota-skill", "send", "hi"])
         monkeypatch.setenv("NTFY_TOPIC", "t")
-        with patch("istota.skills.ntfy.httpx.post", return_value=_ok_response()):
+        with patch("istota.skills.ntfy.service_http.send", return_value=_ok_response()):
             assert main() == 0

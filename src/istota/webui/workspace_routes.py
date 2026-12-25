@@ -754,6 +754,7 @@ async def api_workspace_delete(
         protected.check_delete(selected, parts, name)
         anchor, walk = place_anchor(selected)
         delete_entry(anchor, [*walk, *parts], name)
+        recent.forget_file(config, user["username"], anchor.joinpath(*walk, *parts, name))
         return {"status": "ok",
                 **_record(config, selected, user["username"], "file_deleted", "/".join([*parts, name]))}
 

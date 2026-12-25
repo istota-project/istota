@@ -456,9 +456,14 @@ class TestUploadBounds:
         assert called == []
         assert "error" in resp.json()
 
-    async def test_a_missing_content_length_is_refused(self, alice, config):
+    async def test_a_chunked_body_over_the_cap_is_refused(self, alice, config):
+        import istota.webui.app as mod
+
+        config.web.max_avatar_kb = 1
+
         async def _chunks():
-            yield b"whatever"
+            for _ in range(4):
+                yield b"x" * mod._AVATAR_MULTIPART_ALLOWANCE
 
         resp = await alice.put(
             "/istota/api/settings/avatar",

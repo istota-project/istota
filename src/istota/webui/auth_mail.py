@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from html import escape
 import logging
 from typing import TYPE_CHECKING
@@ -152,6 +153,28 @@ def build_number_hold_email(bot_name: str, display_name: str, code: str,
                 _p(f"<strong>{escape(code)}</strong>", _CODE_STYLE),
                 _p(escape(detail)),
             ])))
+
+
+def build_address_change_email(bot_name: str, display_name: str, changed_by: str, when: str,
+                               ip: str | None) -> tuple[str, str, str]:
+    """For the address that was replaced. The new one is left out: the reader may be somebody else."""
+    greeting = f"Hello {display_name}," if display_name else "Hello,"
+    source = f" from {ip}" if ip else ""
+    detail = (f"The email address you sign in to {bot_name} with was changed by {changed_by} at {when}{source}. "
+              "This address does not sign in any more. "
+              f"If you did not expect this, tell the person who runs this {bot_name} right away.")
+    return (f"{bot_name}: Your sign-in address was changed", f"{greeting}\n\n{detail}\n",
+            wrap_document(_p(escape(greeting)) + "\n" + _p(escape(detail))))
+
+
+def notify_address_changed(config: Config, old_address: str, display_name: str, *, changed_by: str,
+                           ip: str | None = None) -> bool:
+    """Tell ``old_address`` that it stopped being a sign-in address; quiet where no mail is set up."""
+    if not can_send(config):
+        return False
+    when = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return send_auth_email(config, old_address, *build_address_change_email(
+        config.bot_name, display_name, changed_by, when, ip))
 
 
 def build_export_notice_email(bot_name: str, display_name: str, when: str,

@@ -2,8 +2,8 @@
 
 ntfy is a one-way push channel (bot → device). Folding it into the transport
 abstraction makes it a first-class delivery target so there is no parallel
-delivery path left in the codebase — the httpx POST lives here and nowhere
-else. ``notifications._send_ntfy`` is now a thin sync shim that builds
+delivery path left in the codebase — the daemon's POST lives here and nowhere
+else, and goes out through `sandbox.service_http`, like the skill's. ``notifications._send_ntfy`` is now a thin sync shim that builds
 ``DeliveryOptions`` and calls this transport via ``run_coro``.
 
 ntfy is a per-user connected service: there is no global ``[ntfy]`` block. Each
@@ -18,11 +18,11 @@ import asyncio
 import base64
 import logging
 import sqlite3
+from functools import partial
 from typing import TYPE_CHECKING
 
-import httpx
-
 from istota.notifications import ntfy_headers
+from istota.sandbox import service_http
 from .._types import DeliveryOptions, IncomingMessage, TransportCapabilities
 
 if TYPE_CHECKING:
@@ -33,6 +33,9 @@ logger = logging.getLogger("istota.transport.ntfy")
 
 _NTFY_DEFAULT_PRIORITY = 3
 _NTFY_DEFAULT_SERVER = "https://ntfy.sh"
+_REQUEST_TIMEOUT = 10.0
+_REQUEST_DEADLINE = 30.0
+_MAX_RESPONSE_BYTES = 1024 * 1024
 
 __all__ = ["NtfyTransport", "ntfy_settings", "send_ntfy_async"]
 
@@ -111,18 +114,20 @@ def _build_headers(
 
 def _post_ntfy_blocking(
     settings: dict[str, str], message: str, options: DeliveryOptions,
-    raise_errors: bool = False,
+    raise_errors: bool = False, *, private_hosts=(),
 ) -> bool:
-    """The blocking httpx POST. Runs in a thread executor so it never blocks the
-    persistent asyncio loop the transport is awaited on."""
-    url = f"{settings['server_url'].rstrip('/')}/{settings['topic']}"
-
+    """The blocking POST. Runs in a thread executor so it never blocks the
+    persistent asyncio loop the transport is awaited on. ``private_hosts`` is
+    ``config.ntfy.private_hosts``: without it only a public server is reached."""
     for ascii_only in (False, True):
         try:
-            response = httpx.post(
-                url, content=message,
+            url = (f"{service_http.base_url(settings['server_url'])}/"
+                   f"{service_http.path_segment(settings['topic'])}")
+            response = service_http.send(
+                "POST", url, consumer="ntfy", private_hosts=private_hosts, content=message,
                 headers=_build_headers(settings, options, ascii_only=ascii_only),
-                timeout=10,
+                timeout=_REQUEST_TIMEOUT, deadline_seconds=_REQUEST_DEADLINE,
+                max_bytes=_MAX_RESPONSE_BYTES,
             )
             response.raise_for_status()
             return True
@@ -157,9 +162,10 @@ async def send_ntfy_async(
         logger.warning("ntfy not configured for user %s", user_id)
         return False
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(
-        None, _post_ntfy_blocking, settings, message, options or DeliveryOptions(),
-    )
+    return await loop.run_in_executor(None, partial(
+        _post_ntfy_blocking, settings, message, options or DeliveryOptions(),
+        private_hosts=config.ntfy.private_hosts,
+    ))
 
 
 class NtfyTransport:

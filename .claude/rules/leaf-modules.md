@@ -125,6 +125,17 @@ Which bytes are images, asked of the bytes and never of a name. Two predicates, 
 
 **No Pillow.** A magic-number test must not decode; Pillow's peak memory is why `webui/app.py` serializes avatar decodes on one worker, and a download route must not join that queue. A leaf so the skill side shares the predicate (`browse screenshot` uses it) instead of a second table. stdlib-only leaf, imports nothing, never raises.
 
+## lib/image_formats.py
+
+Which decoders an image is offered to: `Image.open` tries every one Pillow has unless it is given `formats=`, so every call names a list. `tests/test_image_formats.py` sweeps `src/istota` and `docker/browser` and fails on a call that does not.
+
+- `IMAGE_FORMATS`: JPEG, PNG, GIF, WebP, BMP and TIFF, what Pillow decodes itself. For bytes that are never HEIF, such as a browser capture or the outbound WhatsApp copy.
+- `openable_formats()`: the same plus HEIF, for anything a person sends (attachments, avatars, lab reports). It registers pillow-heif's opener and leaves HEIF out when the plugin is missing, since Pillow raises `KeyError` for a name nothing is registered under. It is the one place that registers it.
+- The two cover `image_attachments.IMAGE_EXTENSIONS`, held by a test. An MPO phone photo opens as JPEG and is not named.
+- `ocr_leaf.IMAGE_FORMATS` is a copy, because nothing in `lib/` imports from `istota`; the test holds it equal.
+
+Imports the standard library, and Pillow inside the function.
+
 ## lib/audio_sniff.py
 
 Which bytes are audio the transcription pipeline decodes, asked of the bytes and never of a name or a declared mimetype: `sniff_audio`, plus `EXTENSION_BY_MEDIA_TYPE` for naming the copy. The caller stages a file off a messaging surface (a WhatsApp voice note), and the executor's pre-transcription pass screens by suffix, so a copy named with a suffix outside `AUDIO_EXTENSIONS` is skipped in silence. Ogg, MP3 (frame sync or `ID3`), ADTS AAC, MP4 by an audio-capable major brand, WAV, FLAC and WebM.
@@ -313,6 +324,12 @@ This costs nothing new: every caller already handles the same answer from the al
 
 stdlib-only leaf, never raises.
 
+## lib/capped_decode.py
+
+`BodyDecoder(content_encoding).feed(raw)`: a response body decoded in pieces of at most `PIECE_BYTES` (64 KiB), for a caller that counts them against its own cap. It is lazy, so a caller that stops at its cap has decoded no more than one piece past it, whatever the ratio. No encoding, `identity`, `gzip` or `deflate` (zlib-wrapped or raw, told apart by the first two bytes); a gzip body may have several members. Another registered encoding (`_REFUSED`), more than one, or bytes that are not in the encoding named is `BadEncoding`, raised only once there is a body. A name that is no encoding (`utf-8`, `none`) is ignored. `ACCEPT_ENCODING` is the request header that matches it.
+
+Read by `sandbox/guarded_http.py`, `session/tools/web_fetch.py` and, as the vendored `docker/browser/lib/istota_capped_decode.py` (`scripts/sync-devbox-lib.sh`), the browser's PDF fetch. Stdlib-only for that copy. Tests: `tests/test_capped_decode.py`.
+
 ## lib/addresses.py
 
 `addresses_in_text(text)`: the addr-specs in free text (a bare address in a sentence, `<a@b.example>`, `mailto:a@b.example`), lowercased, deduplicated, in order. Its one caller is `mail.thread_grants.own_send_address`, which decides which recipient the user named for a fresh send under `outside_threads` (#1325 decision 2), so it errs toward finding nothing: a miss holds a mail for approval, and an address it invented could clear one. The tree's other address patterns (`sharing/itip.py`, `skills/wordpress/admin.py`, `mail/gmail_api.py`) are anchored validators for one value and cannot find an address inside a sentence.
@@ -370,6 +387,8 @@ stdlib-only leaf, never raises.
 ## lib/url_redact.py
 
 `redact_userinfo(url, *, remove=False)`: a configured URL safe to print, with any user name or password replaced by `[redacted]` (or removed, for a surface that says separately that the value is wrong). Moved out of `doctor.py` when the servarr skill needed the same rule for the URLs its `apps` verb and its doctor check show; importing `doctor` from a skill CLI pulls in its whole graph, and a second stripper had already disagreed with this one on a password holding `/`. An `@` anywhere past the netloc returns nothing of the URL, since that is a credential that ended the netloc early. `doctor` keeps `_redact_userinfo` and `_REDACTED` as import aliases. `redact_web_addresses(text)` applies it to every `scheme://` address in running text (an address runs to the next whitespace, so a quote in a password cannot end it early) and replaces each query and fragment, and does the same for a scheme-less request target an access log writes (`/path?query`); an address `redact_userinfo` calls unparseable becomes `scheme://[redacted]`. The scheme has no word boundary in front of it (`label_https://` matches) and is at most 32 characters, and a request target is found by one scan of each word rather than a regex, so a hostile access-log line costs linear time. It splits the address before replacing the userinfo, because `[redacted]@host` does not parse again (Python's bracketed-host check). Its caller is `istota-stack logs` (`maintenance/log_redact.py`, which runs it with the VM host's python3). stdlib-only leaf, never raises.
+
+`redact_one_use_links(text)` takes the query or fragment out of an address under `/istota/` that holds a `token=`, and out of the two known addresses (`/istota/secret`, `/istota/auth/set-password`) cut at the front by a search preview (`…cret?token=`). Every other address stays whole, because its reader is a model that has to follow ordinary links. Its caller is `private_replies.text_for_model` (`transport.md`, "Private replies"). A new one-use page needs its path in `_cut_starts`, and one with another parameter name needs both patterns.
 
 ## lib/https_endpoint.py
 

@@ -114,7 +114,14 @@ A room that was linked to a group keeps its own members and host.
 
 ## All users
 
-A built-in group of every account that is enabled. Its members cannot be changed by hand, and it cannot be archived. Everyone can read its notebook, files and past briefings, future users too. Only admins write its briefings and change its files on the web. A task uses it only in a room that is linked to it.
+A built-in group of every account that is enabled. Its members cannot be changed by hand, and it cannot be archived. Everyone can read its notebook, files and past briefings, future users too. A task uses it only in a room that is linked to it.
+
+| | Who can change it |
+|---|---|
+| Notebook, on the web | Every member |
+| Files, on the web | Admins |
+| Briefings | Admins |
+| Notebook, files and stored values, by a task | Admins' tasks. Anyone else's task reads them |
 
 ## Refusals
 

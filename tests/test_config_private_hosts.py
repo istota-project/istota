@@ -58,7 +58,7 @@ class TestTheConsumers:
     def test_the_seven_are_the_ones_with_the_field(self):
         assert PRIVATE_HOST_CONSUMERS == (
             "browser", "wordpress", "mail_accounts", "sharing", "servarr", "feeds", "heartbeat",
-            "egress",
+            "egress", "ntfy", "bookmarks",
         )
         for name in PRIVATE_HOST_CONSUMERS:
             assert getattr(Config(), name).private_hosts == []

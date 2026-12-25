@@ -52,7 +52,12 @@ except ImportError:  # pragma: no cover - exercised by the caller's error path
     Image = None
     ImageEnhance = None
 
+#: A copy of `image_formats.IMAGE_FORMATS`; `tests/test_image_formats.py` holds
+#: the two equal.
+IMAGE_FORMATS = ("JPEG", "PNG", "GIF", "WEBP", "BMP", "TIFF")
+
 __all__ = [
+    "IMAGE_FORMATS",
     "preprocess_image",
     "text_from_data",
     "ocr_image",
@@ -132,7 +137,7 @@ def ocr_image(image_path, preprocess: bool = False) -> dict:
         return {"status": "error", "error": f"Image not found: {path}"}
 
     try:
-        image = Image.open(path)
+        image = Image.open(path, formats=IMAGE_FORMATS)
         if preprocess:
             image = preprocess_image(image)
 

@@ -223,6 +223,7 @@ describe('the set-password page', () => {
     ['expired', 403, 'This form expired'],
     ['forbidden', 403, 'This form was interrupted'],
     ['unreachable', 0, 'Couldn’t reach Ada'],
+    ['unavailable', 503, 'Something went wrong'],
   ])('words %s and offers the form again', async (state, status, title) => {
     serve(link(), [[status, { state }]]);
     render(SetPassword, { token: TOKEN, navigate: vi.fn() });

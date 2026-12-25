@@ -11,6 +11,28 @@ logger = logging.getLogger(__name__)
 ALL_USERS = "all_users"
 
 
+def task_read_only_groups(config, user_id: str, group_ids, conn=None) -> frozenset[str]:
+    """Which of ``group_ids`` a task of ``user_id`` may read and not write.
+
+    All users, unless the user is an admin: its folder, notebook and stored
+    values reach every user's tasks, and everybody is a member. Asked by every
+    seam that lets a task write a group's store. A database that cannot answer
+    leaves a non-admin every group read-only.
+    """
+    group_ids = frozenset(group_ids or ())
+    if not group_ids or config.is_admin(user_id):
+        return frozenset()
+    try:
+        with db.get_db_if_present(config.db_path, conn) as opened:
+            if opened is None:
+                return group_ids
+            rows = opened.execute("SELECT group_id FROM groups WHERE system_key = ?", (ALL_USERS,)).fetchall()
+    except Exception:  # noqa: BLE001
+        logger.warning("could not read which groups are read-only for a task")
+        return group_ids
+    return group_ids & {row["group_id"] for row in rows}
+
+
 def sync_account_membership(conn, user_id: str, *, enabled: bool = True) -> None:
     """Apply an account lifecycle change inside its caller's write transaction."""
     disabled = conn.execute("SELECT disabled FROM web_auth_identities WHERE user_id = ?", (user_id,)).fetchone()

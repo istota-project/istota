@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ...lib import image_sniff
+from ...lib.image_formats import IMAGE_FORMATS
 from ...webui.chat_files import ChatFileError, chat_file_images, resolve_chat_file
 from . import media as media_rules
 from ._types import WhatsAppOutboundMedia
@@ -204,7 +205,7 @@ def _reencode_stream(handle) -> tuple[bytes, str, str] | None:
         return None
     handle.seek(0)
     try:
-        with Image.open(handle) as opened:
+        with Image.open(handle, formats=IMAGE_FORMATS) as opened:
             width, height = opened.size
             if width * height > MAX_SOURCE_PIXELS:
                 logger.warning("whatsapp.outbound.media_refused reason=too_many_pixels")
