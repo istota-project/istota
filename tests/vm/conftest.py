@@ -84,8 +84,8 @@ def vm(release) -> lima.Vm:
 def model(vm):
     """The scripted model endpoint, on the Mac's loopback.
 
-    Lima forwards the VM's host address to the Mac's loopback, so the daemon in
-    the VM reaches a listener bound to 127.0.0.1 here and nothing else on the
+    Lima forwards the VM's host address to the Mac's loopback while hostLoopback
+    is on, which `lima.Vm.start` sees to, so the daemon in the VM reaches a listener bound to 127.0.0.1 here and nothing else on the
     network can. A fixed port keeps the config every mode writes the same
     across sessions; a port in use falls back to an ephemeral one, which costs
     the next mode a setup run.

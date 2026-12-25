@@ -188,7 +188,7 @@ The stack runs in a Lima VM that the Mac's own `istota-stack` creates and contro
 |---|---|---|
 | `STORAGE` | `host-folder` | The workspace is the Mac folder at `/srv/mount/host-folder`. `istota-stack.service` requires that mount, and `provision.sh` never creates, chmods or chowns the folder |
 | `INGRESS` | `local` | nginx listens on the VM's loopback, which Lima forwards to the Mac's `localhost:<port>` |
-| `HOST_LOOPBACK_BLOCK`, `HOST_GATEWAY_ADDR`, `HOST_LOOPBACK_ALLOW` | `1`, `192.168.5.2`, empty | Containers cannot reach the Mac's loopback except DNS and the ports listed, and a devbox or the browser not even those ([The local VM](../explanation/security.md#the-local-vm)) |
+| `HOST_LOOPBACK_BLOCK`, `HOST_GATEWAY_ADDR`, `HOST_LOOPBACK_ALLOW` | `1`, `192.168.5.2`, empty | The VM's firewall keeps containers from the Mac's loopback except DNS and the ports listed, and a devbox or the browser not even those ([The local VM](../explanation/security.md#the-local-vm)) |
 | `LOCAL_FORWARD_PORT` | the Mac's `--port`, `8080` by default | The port Lima forwards. Setup refuses a `local` hostname on another port and publishes nginx and its own page on this one |
 
 Setup writes `[scheduler] cron_max_staleness_minutes = 720` for `local` ingress, so a job missed while the Mac slept runs once when it wakes, up to 12 hours late.
@@ -241,6 +241,8 @@ The `daemon` service has what bubblewrap needs to build a task's sandbox, and no
 The container starts in a short root phase. It delegates the container's cgroup to the daemon, so that each task gets its own `memory.max`, `pids.max` and `cpu.max`. It gives up `CAP_SYS_ADMIN` after the remount that needs it, and then drops to uid 10001 with every capability set empty. A `docker compose exec` does not inherit that drop; `istota` and `istota-stack exec` run through `istota-drop`, which makes it.
 
 `[security.network] enabled` is on by default: each task gets `--unshare-net` and reaches the network only through a proxy with a `host:port` allowlist. A config written by a release that rendered it from environment variables may still say `enabled = false`.
+
+The proxy limits tasks, not the daemon. The daemon's own connections, and those of every other service but the browser and the VPN, can go to any address in the server's local network unless [`HOST_PRIVATE_BLOCK`](environment-variables.md#hostenv-and-env) in `host.env` is on.
 
 [About where Istota runs](../explanation/deployment.md#why-the-machine-is-dedicated) says why these settings call for a dedicated machine.
 
@@ -311,7 +313,7 @@ With [`[vpn]`](configuration/core.md#vpn) on, one more container, `vpn`, holds t
 |---|---|---|
 | The console in the web UI, Admin > Browsers | A Unix socket per display in the `browser-console` volume | An admin's password or a mailed code. The web service signs in to VNC itself, from a read-only copy of the password |
 | The noVNC page | Port 6080 on the machine's loopback, `https://localhost:6080/instances.html` | The VNC password. Its index lists live user ids to anyone who reaches the port |
-| The API | Port 9223 on the machine's loopback | `Authorization: Bearer <token>` on every path except `/health`. A container with no token answers 503. Scoped requests need `X-Istota-User`: one path component, ASCII, with no control characters and no surrounding whitespace |
+| The API | Port 9223 on the machine's loopback, which on a Mac is the VM's | `Authorization: Bearer <token>` on every path except `/health`. A container with no token answers 503. Scoped requests need `X-Istota-User`: one path component, ASCII, with no control characters and no surrounding whitespace |
 
 `istota-stack` generates the VNC password (eight letters and digits, `secrets/istota_browser_vnc_password`) and the token (`secrets/istota_browser_api_token`), on an update too when one is missing. A `VNC_PASSWORD` in `.env` replaces the first. VNC reads only a password's first eight characters. A password that begins with `#`, holds a line break, or contains `__SKIP__`, `__COMM__`, `__EMPTY__` or `__BEGIN_VIEWONLY__` stops the browser from starting.
 

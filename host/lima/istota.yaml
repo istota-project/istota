@@ -76,7 +76,9 @@
 # that port to the Mac's loopback. The browser image builds natively for arm64;
 # Rosetta is there for an amd64 image forced with BROWSER_PLATFORM=linux/amd64.
 
-minimumLimaVersion: 2.0.0
+# The first with networkOpts.hostLoopback, which an older Lima ignores. The
+# Mac's istota-stack holds the same number (MIN_LIMA).
+minimumLimaVersion: 2.3.0
 
 # The Debian 13 image alone. `template:debian-13` also pulls in
 # `template:_default/mounts`, which mounts the whole Mac home into the VM, and a
@@ -85,6 +87,13 @@ base:
   - template:_images/debian-13
 
 vmType: vz
+
+# The VM does not reach what listens on the Mac's localhost. The Mac's
+# `istota-stack allow-host-port` turns this on while a port is allowed. Lima's
+# DNS and the internet do not depend on it.
+networkOpts:
+  hostLoopback: false
+
 cpus: 4
 memory: 4GiB
 disk: 40GiB
@@ -680,9 +689,12 @@ probes:
       timeout 600s bash -c "until test -x /usr/local/sbin/istota-stack; do sleep 5; done"
     hint: See /var/log/cloud-init-output.log in the guest
 
-# One forward, both sides the same port: `istota setup --hostname
+# The web port, first and both sides the same: `istota setup --hostname
 # localhost:8080` publishes nginx there. Another port is set at create (above),
-# or later with the Mac's `istota-stack set-port N`.
+# or later with the Mac's `istota-stack set-port N`, which edit the first entry.
+# Then the browser console. Lima takes the first entry that matches and forwards
+# every other port to the Mac by default, so the last one ignores the rest: a new
+# forward goes above it.
 portForwards:
   - guestIP: 127.0.0.1
     # `istota-stack setup --web --local` publishes the setup page here, and
@@ -691,3 +703,11 @@ portForwards:
     guestPort: 8080
     hostIP: 127.0.0.1
     hostPort: 8080
+  - guestIP: 127.0.0.1
+    guestPort: 6080
+    hostIP: 127.0.0.1
+    hostPort: 6080
+  - guestIP: 0.0.0.0
+    guestIPMustBeZero: false
+    proto: any
+    ignore: true

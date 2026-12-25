@@ -2137,7 +2137,9 @@ ENVIRONMENT_PAGE = ROOT / "docs" / "reference" / "environment-variables.md"
 
 #: Expansions in the machine's scripts that no line of `host.env` sets: a test's
 #: seam, and the unit's own paths.
-NOT_HOST_ENV_KEYS = frozenset({"ISTOTA_STACK_BIN", "ISTOTA_STACK_DIR", "ISTOTA_MOUNT_DIR"})
+NOT_HOST_ENV_KEYS = frozenset({
+    "ISTOTA_STACK_BIN", "ISTOTA_STACK_DIR", "ISTOTA_MOUNT_DIR", "ISTOTA_EGRESS_GATED_MARK",
+})
 
 
 def subsection_of(doc: str, heading: str) -> str:
