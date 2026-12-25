@@ -12,7 +12,7 @@ A server that people can already reach needs none of this. Serve it [at its own 
 
 ## Before you start
 
-- **Anyone on the internet will see your sign-in page.** Check first that you have an email sign-in and a password that is long and used nowhere else. The one-use codes that sign you in to the Mac app work only at `localhost`. To add an address and a password:
+- **Anyone on the internet will see your sign-in page.** Check first that you have an email sign-in and a password that is long and used nowhere else. The one-use codes that sign you in to the Mac app work only at `localhost`. To add an address and a password, with your own user ID in place of `alice` (`istota user list` shows it):
 
   ```bash
   istota auth add alice --email alice@example.com
@@ -176,7 +176,7 @@ The last line says whether the address reached this install from outside. The Ma
 | the address redirects | Remove the redirect rule for this name |
 | Istota's web app is not answering yet | It is starting. Try again in some minutes |
 | something answers, and not Istota | The name belongs to another site or tunnel, or the route has a path |
-| it was refused, or did not answer in time | With a proxy at home, your router may not let you reach your own public address from inside. Try the phone on mobile data |
+| it was refused, or did not answer in time | Istota may be starting or busy. Try again in some minutes, then restart it. With a proxy at home, your router may not let you reach your own public address from inside. Try the phone on mobile data |
 | the tunnel has no token | Run `set` with `--tunnel` again and paste the token. A [restored install](back-up-and-restore-a-mac-install.md) needs this, since backups leave the token out |
 
 ## Replace the token

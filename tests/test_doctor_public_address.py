@@ -150,6 +150,12 @@ def test_each_failure_to_connect_has_its_code(answer, exc, code, level):
     assert result.remedy and "Errno" not in result.detail
 
 
+def test_a_silence_behind_the_tunnel_is_not_blamed_on_it(answer):
+    slow = _chained(TimeoutError("timed out"))
+    assert "tunnel" not in answer(exc=slow, tunnel="cloudflare").remedy
+    assert "proxy" in answer(exc=slow, tunnel="").remedy
+
+
 REFUSED_CERTIFICATE = _chained(ssl.SSLError(1, "[SSL: TLSV1_UNRECOGNIZED_NAME] tlsv1 unrecognized name"))
 
 

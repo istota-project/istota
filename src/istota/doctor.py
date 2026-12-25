@@ -6841,7 +6841,9 @@ def _public_address_unreachable(found, config: "Config", exc: Exception) -> Chec
     if reason == "refused":
         return found(WARN, "refused", f"{public} refused the connection", looped)
     if reason == "timeout":
-        return found(WARN, "timed_out", f"{public} did not answer in time", looped)
+        # Cloudflare itself always answers: what is slow is behind it.
+        return found(WARN, "timed_out", f"{public} did not answer in time",
+                     "Istota may be starting or busy. Try again in some minutes, then restart Istota." if tunnel else looped)
     return found(WARN, "unreachable", f"{public} could not be reached", looped)
 
 
