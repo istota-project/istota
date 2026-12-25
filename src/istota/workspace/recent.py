@@ -27,16 +27,22 @@ in `RELIST_SECONDS`.
 Bodies are read through the workspace in both cases, and checked against the
 time and size that were listed: the mount can still serve the version before.
 
-A pass never raises, and a listing it could not make deletes nothing.
+A listing that could not be made deletes nothing. A folder or a file that
+cannot be read is left for later, `RETRY_SECONDS` or `SETTLE_SECONDS`, and the
+pass goes on with the others; only a server or a mount that does not answer at
+all ends it. `run_pass` never raises.
 """
 
 from __future__ import annotations
 
+import errno
 import hashlib
+import heapq
 import logging
 import os
 import re
 import sqlite3
+import stat
 import time
 from collections import defaultdict
 from collections.abc import Callable
@@ -46,7 +52,7 @@ from pathlib import Path
 
 from istota import db
 from istota.config import Config
-from istota.sandbox.confined import open_regular
+from istota.sandbox.confined import open_dir, open_regular
 from istota.workspace.listing import ListingError, list_dir
 
 logger = logging.getLogger("istota.workspace.recent")
@@ -55,11 +61,15 @@ LIST_LIMIT = 100
 MARKDOWN = (".md", ".markdown")
 #: A larger Markdown file goes by its modification time alone.
 MAX_BODY_BYTES = 1024 * 1024
+#: A full index gives up the file that has gone unchanged longest.
 MAX_FILES = 50_000
 MAX_DEPTH = 32
 FOLDER_MAX_ENTRIES = 10_000
 RELIST_SECONDS = 86_400
-#: How long the mount may lag behind a listing before its answer is accepted.
+#: When a folder that could not be listed is asked for again.
+RETRY_SECONDS = 300
+#: How long a listed version that cannot be read is waited for, from when it was
+#: first seen: the mount may lag behind the listing.
 SETTLE_SECONDS = 3600
 REQUEST_TIMEOUT = 10.0
 SKIPPED_FOLDERS = frozenset({"node_modules", "__pycache__"})
@@ -67,6 +77,10 @@ SKIPPED_FOLDERS = frozenset({"node_modules", "__pycache__"})
 #: `body_hash` of a file with no frontmatter rule: not Markdown, too large or
 #: unreadable. NULL is a Markdown file whose body has not been read yet.
 NO_BODY = ""
+
+#: Per user, the listed versions (time, size) whose body could not be read, and
+#: since when. In memory: a restart only starts a wait again.
+_waiting: dict[str, dict[str, tuple[float, int, float]]] = {}
 
 
 @dataclass
@@ -148,11 +162,19 @@ def _join(folder: str, name: str) -> str:
     return f"{folder}/{name}" if folder else name
 
 
+class FolderFailed(Exception):
+    """One folder could not be listed, where its storage does answer."""
+
+
 def _list_local(home: Path, folder: str) -> Folder | None:
     try:
         listing = list_dir(home, _split(folder), limit=FOLDER_MAX_ENTRIES)
     except ListingError:
         return None
+    except OSError as exc:
+        if exc.errno == errno.ENOTCONN or not os.path.isdir(home):
+            raise
+        raise FolderFailed(str(exc)) from exc
     files, folders = {}, {}
     for entry in listing.entries:
         if _skipped(entry.name):
@@ -161,7 +183,7 @@ def _list_local(home: Path, folder: str) -> Folder | None:
             files[entry.name] = (entry.size or 0, entry.modified)
         elif entry.kind == "dir" and entry.name not in SKIPPED_FOLDERS:
             folders[entry.name] = ""
-    return Folder(files, folders, truncated=listing.truncated or listing.skipped_names > 0)
+    return Folder(files, folders, truncated=listing.truncated)
 
 
 def _list_nextcloud(config: Config, root: str, folder: str) -> Folder | None:
@@ -173,7 +195,9 @@ def _list_nextcloud(config: Config, root: str, folder: str) -> Folder | None:
     except OcsError as exc:
         if exc.http_status in (403, 404):
             return None
-        raise
+        if exc.http_status is None and not _server_answers(config, root):
+            raise
+        raise FolderFailed(f"HTTP {exc.http_status}" if exc.http_status else str(exc)) from exc
     files, folders = {}, {}
     for entry in entries:
         name = entry["name"]
@@ -189,6 +213,16 @@ def _list_nextcloud(config: Config, root: str, folder: str) -> Folder | None:
             continue
         files[name] = (entry["size"] or 0, modified)
     return Folder(files, folders)
+
+
+def _server_answers(config: Config, root: str) -> bool:
+    from istota.nextcloud import OcsError, dav
+
+    try:
+        dav.propfind(config, root, depth=0, timeout=REQUEST_TIMEOUT)
+    except OcsError as exc:
+        return exc.http_status is not None
+    return True
 
 
 def _home_etag(config: Config, root: str) -> str | None:
@@ -208,6 +242,28 @@ def _home_etag(config: Config, root: str) -> str | None:
     return entries[0]["etag"] if entries else None
 
 
+def _still_there(home: Path, folder: str, names: set[str]) -> set[str]:
+    """Which of `names` are in `folder`, all of them when it cannot be told."""
+    fd = open_dir(home, *_split(folder))
+    if fd is None:
+        return names
+    found = set()
+    try:
+        for name in names:
+            try:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                found.add(name)
+                continue
+            if stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode):
+                found.add(name)
+    finally:
+        os.close(fd)
+    return found
+
+
 # --- one user's pass ----------------------------------------------------------
 
 
@@ -220,6 +276,11 @@ class _Pass:
     #: Whether the workspace can lag behind the listing (the mount).
     lags: bool
     index: _Index
+    waiting: dict[str, tuple[float, int, float]]
+    #: Folders that could not be listed, and why.
+    failed: dict[str, str] = field(default_factory=dict)
+    #: (changed, path), oldest first, once the index is full.
+    oldest: list[tuple[float, str]] | None = None
 
     def body_hash(self, path: str, size: int, modified: float) -> str | None:
         """The hash of the listed version's body, `NO_BODY` where there is no
@@ -229,21 +290,38 @@ class _Pass:
         if self.budget.reads <= 0:
             return None
         self.budget.reads -= 1
-        later = None if self.lags and self.now - modified < SETTLE_SECONDS else NO_BODY
-        fd = open_regular(self.home, _split(path), raise_mount_errors=True)
-        if fd is None:
-            return later
+        try:
+            data = self._read_version(path, size, modified)
+        except PermissionError:
+            return NO_BODY
+        except OSError as exc:
+            if exc.errno == errno.ENOTCONN:
+                raise
+            data = None
+        if data is not None:
+            self.waiting.pop(path, None)
+            return hashlib.sha256(body_below_frontmatter(data)).hexdigest()
+        since = self.now
+        if self.waiting.get(path, ())[:2] == (modified, size):
+            since = self.waiting[path][2]
+        self.waiting[path] = (modified, size, since)
+        if self.now - since < SETTLE_SECONDS:
+            return None
+        del self.waiting[path]
+        return NO_BODY
+
+    def _read_version(self, path: str, size: int, modified: float) -> bytes | None:
+        """The listed version's bytes, or None where the file is another one:
+        the mount still serves the one before, or a local file was written
+        since it was listed."""
+        fd = open_regular(self.home, _split(path), raise_errors=True)
         with os.fdopen(fd, "rb") as handle:
             data = handle.read(MAX_BODY_BYTES + 1)
             info = os.fstat(handle.fileno())
         # Nextcloud lists whole seconds.
         same_time = (int(info.st_mtime) == int(modified) if self.lags
                      else info.st_mtime == modified)
-        if not same_time or info.st_size != size or len(data) != size:
-            # On a local disk the file was written since it was listed: the
-            # next pass lists the new version.
-            return later if self.lags else None
-        return hashlib.sha256(body_below_frontmatter(data)).hexdigest()
+        return data if same_time and info.st_size == size == len(data) else None
 
     def visit(self, folder: str, etag: str, depth: int = 0) -> bool:
         """Bring `folder` and what is below it up to date. False when some of
@@ -256,33 +334,41 @@ class _Pass:
         if self.budget.folders <= 0:
             return False
         self.budget.folders -= 1
-        listing = self.list_folder(folder)
+        failed_before = len(self.failed)
+        try:
+            listing = self.list_folder(folder)
+        except FolderFailed as exc:
+            self.failed[folder] = str(exc)
+            return True
         if listing is None:
             # Gone since its parent was listed, or closed to us. What is known
             # of it stays; its going moves the parent's ETag.
             return True
-        if not listing.truncated:
-            self._drop_missing(folder, listing)
+        self._drop_missing(folder, listing)
         settled = True
         for name, (size, modified) in listing.files.items():
             settled &= self._take_file(folder, name, size, modified)
         for name in sorted(listing.folders):
             settled &= self.visit(_join(folder, name), listing.folders[name], depth + 1)
         if settled and (etag or known is None):
-            self.index.folders[folder] = (etag, self.now)
+            listed_at = self.now
+            if len(self.failed) > failed_before:
+                # Due again soon, and so is every folder above it.
+                listed_at -= RELIST_SECONDS - RETRY_SECONDS
+            self.index.folders[folder] = (etag, listed_at)
             self.index.touched_folders.add(folder)
         return settled
 
     def _take_file(self, folder: str, name: str, size: int, modified: float) -> bool:
         path = _join(folder, name)
         row = self.index.files.get(path)
+        changed = min(modified, self.now)
         if row is None:
-            if len(self.index.files) >= MAX_FILES:
+            if not self._make_room(changed):
                 return True
         elif row.modified == modified and row.size == size:
             return True
         body = None if is_markdown(name) else NO_BODY
-        changed = min(modified, self.now)
         if row is not None and row.body_hash and body is None:
             body = self.body_hash(path, size, modified)
             if body is None:
@@ -291,13 +377,41 @@ class _Pass:
                 changed = row.changed
         self.index.files[path] = FileRow(size, modified, changed, body)
         self.index.touched_files.add(path)
+        if self.oldest is not None:
+            heapq.heappush(self.oldest, (changed, path))
         return True
+
+    def _make_room(self, changed: float) -> bool:
+        """Whether a file that changed at `changed` has a place in the index,
+        in a full one by dropping an older file."""
+        files = self.index.files
+        if len(files) < MAX_FILES:
+            return True
+        if self.oldest is None:
+            self.oldest = [(row.changed, path) for path, row in files.items()]
+            heapq.heapify(self.oldest)
+        while self.oldest:
+            oldest, path = self.oldest[0]
+            row = files.get(path)
+            if row is not None and row.changed == oldest:
+                if oldest >= changed:
+                    return False
+                heapq.heappop(self.oldest)
+                self._drop_file(path)
+                return True
+            heapq.heappop(self.oldest)
+        return False
 
     def _drop_missing(self, folder: str, listing: Folder) -> None:
         index = self.index
-        for name in index.files_in[folder] - listing.files.keys():
+        files = index.files_in[folder] - listing.files.keys()
+        folders = index.folders_in[folder] - listing.folders.keys()
+        if listing.truncated:
+            files -= _still_there(self.home, folder, files)
+            folders -= _still_there(self.home, folder, folders)
+        for name in files:
             self._drop_file(_join(folder, name))
-        gone = [_join(folder, name) for name in index.folders_in[folder] - listing.folders.keys()]
+        gone = [_join(folder, name) for name in folders]
         while gone:
             path = gone.pop()
             for name in index.files_in[path]:
@@ -309,12 +423,14 @@ class _Pass:
     def _drop_file(self, path: str) -> None:
         if self.index.files.pop(path, None):
             self.index.touched_files.add(path)
+            self.waiting.pop(path, None)
 
     def read_bodies(self) -> None:
-        """Read bodies not yet known, the newest files first."""
-        waiting = [(row.changed, path) for path, row in self.index.files.items()
-                   if row.body_hash is None]
-        for _changed, path in sorted(waiting, reverse=True):
+        """Read bodies not yet known, the newest files first, and after them
+        the ones that could not be read before."""
+        unread = sorted((path in self.waiting, -row.changed, path)
+                        for path, row in self.index.files.items() if row.body_hash is None)
+        for _tried, _changed, path in unread:
             if self.budget.reads <= 0:
                 return
             row = self.index.files[path]
@@ -327,7 +443,7 @@ class _Pass:
 def scan_user(
     config: Config, user_id: str, *, now: float | None = None, budget: Budget | None = None,
 ) -> None:
-    """One pass over one user's home. Raises what a listing or read raised,
+    """One pass over one user's home. Raises when the storage does not answer,
     after storing what the pass had found by then."""
     home = config.workspace_root(user_id)
     if home is None:
@@ -353,14 +469,22 @@ def scan_user(
         if etag and _nothing_to_do(conn, user_id, etag, now):
             return
         index = _load(conn, user_id)
-    work = _Pass(home, list_folder, budget, now, config.storage_is_nextcloud, index)
+    work = _Pass(home, list_folder, budget, now, config.storage_is_nextcloud, index,
+                 _waiting.setdefault(user_id, {}))
     try:
         work.visit("", etag)
         work.read_bodies()
     finally:
-        _store(config, user_id, index)
+        _store(config, user_id, home, index)
+        for folder, reason in work.failed.items():
+            if (user_id, folder) not in _reported:
+                _reported.add((user_id, folder))
+                logger.warning("recent files: could not list folder=%r user=%s (%s)",
+                               folder, user_id, reason)
 
 
+#: Folders already reported, so one that keeps failing is logged once.
+_reported: set[tuple[str, str]] = set()
 #: Users whose last pass failed, so an outage is logged once.
 _failing: set[str] = set()
 
@@ -422,10 +546,15 @@ def _load(conn: sqlite3.Connection, user_id: str) -> _Index:
     return index
 
 
-def _store(config: Config, user_id: str, index: _Index) -> None:
+def _store(config: Config, user_id: str, home: Path, index: _Index) -> None:
     if not index.touched_files and not index.touched_folders:
         return
     with db.get_db(config.db_path) as conn:
+        # Looked at under the write lock: `istota user remove` moves the home,
+        # then forgets the user, so a pass can leave no row behind either way.
+        conn.execute("BEGIN IMMEDIATE")
+        if not os.path.isdir(home):
+            return
         for path in index.touched_files:
             row = index.files.get(path)
             if row is None:

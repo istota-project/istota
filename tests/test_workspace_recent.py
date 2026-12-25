@@ -1,6 +1,7 @@
 """The Files page's Recent index (`workspace/recent.py`): what counts as a
 change, and what a pass over the Nextcloud mount costs."""
 
+import errno
 import os
 from email.utils import formatdate
 
@@ -16,6 +17,15 @@ from .support import tree_watch_fake
 
 NOW = 1_800_000_000.0
 DAY = 86_400.0
+
+
+@pytest.fixture(autouse=True)
+def _fresh_process_state():
+    for state in (recent._waiting, recent._reported, recent._failing):
+        state.clear()
+    yield
+    for state in (recent._waiting, recent._reported, recent._failing):
+        state.clear()
 
 
 def _index(config, user="alice"):
@@ -180,6 +190,110 @@ def test_a_home_that_cannot_be_opened_deletes_nothing(local):
     assert [path for path, _ in _listed(local)] == ["a.txt"]
 
 
+def test_a_name_that_is_not_text_does_not_keep_deleted_files(local, monkeypatch):
+    from dataclasses import replace
+
+    _write(local, "a.txt", "x", NOW - DAY)
+    _write(local, "gone.txt", "x", NOW - DAY)
+    recent.scan_user(local, "alice", now=NOW)
+    (local.workspace_path / "Users/alice/gone.txt").unlink()
+    real = recent.list_dir
+    # Injected: APFS refuses such a name.
+    monkeypatch.setattr(
+        recent, "list_dir", lambda *a, **k: replace(real(*a, **k), skipped_names=1))
+    recent.scan_user(local, "alice", now=NOW)
+    assert [path for path, _ in _listed(local)] == ["a.txt"]
+
+
+def test_a_folder_too_large_to_list_drops_only_what_is_gone(local, monkeypatch):
+    import shutil
+
+    for n in range(6):
+        _write(local, f"f{n}.txt", "x", NOW - DAY)
+    _write(local, "sub/x.txt", "x", NOW - DAY)
+    _write(local, "kept/y.txt", "x", NOW - DAY)
+    recent.scan_user(local, "alice", now=NOW)
+    home = local.workspace_path / "Users/alice"
+    (home / "f3.txt").unlink()
+    shutil.rmtree(home / "sub")
+    monkeypatch.setattr(recent, "FOLDER_MAX_ENTRIES", 1)
+    recent.scan_user(local, "alice", now=NOW)
+    assert {path for path, _ in _listed(local)} == {
+        "f0.txt", "f1.txt", "f2.txt", "f4.txt", "f5.txt", "kept/y.txt"}
+
+
+def test_a_full_index_makes_room_for_a_newer_file(local, monkeypatch):
+    monkeypatch.setattr(recent, "MAX_FILES", 3)
+    for n in range(3):
+        _write(local, f"old{n}.txt", "x", NOW - (100 + n) * DAY)
+    recent.scan_user(local, "alice", now=NOW)
+    _write(local, "new.txt", "x", NOW - 5)
+    _write(local, "older.txt", "x", NOW - 300 * DAY)
+    for _ in range(2):
+        recent.scan_user(local, "alice", now=NOW)
+        assert [path for path, _ in _listed(local)] == ["new.txt", "old0.txt", "old1.txt"]
+
+
+def _unreadable(monkeypatch, name, code=errno.EIO):
+    real = recent.open_regular
+
+    def opened(root, parts, **kwargs):
+        if list(parts)[-1] == name:
+            raise OSError(code, "injected")
+        return real(root, parts, **kwargs)
+
+    monkeypatch.setattr(recent, "open_regular", opened)
+
+
+@pytest.mark.parametrize("budget", [1, 100])
+def test_a_file_that_cannot_be_read_does_not_hold_up_the_others(local, monkeypatch, budget):
+    _write(local, "bad.md", "---\na: 1\n---\nBody", NOW - DAY)
+    _write(local, "old.md", "---\na: 1\n---\nBody", NOW - 9 * DAY)
+    _unreadable(monkeypatch, "bad.md")
+    for n in range(3):
+        recent.scan_user(local, "alice", now=NOW + n, budget=Budget(folders=10, reads=budget))
+    _write(local, "old.md", "---\na: 22\n---\nBody", NOW)
+    recent.scan_user(local, "alice", now=NOW + 60)
+    assert _changed(local, "old.md") == NOW - 9 * DAY
+
+
+def test_a_changed_file_that_cannot_be_read_does_not_end_the_walk(local, monkeypatch):
+    _write(local, "a/bad.md", "---\na: 1\n---\nBody", NOW - 9 * DAY)
+    recent.scan_user(local, "alice", now=NOW)
+    _write(local, "a/bad.md", "---\na: 22\n---\nBody", NOW - 60)
+    _write(local, "b/new.txt", "x", NOW - 60)
+    _unreadable(monkeypatch, "bad.md")
+    recent.scan_user(local, "alice", now=NOW)
+    assert _changed(local, "b/new.txt") == NOW - 60
+    assert _changed(local, "a/bad.md") == NOW - 9 * DAY
+    # It is not waited for forever.
+    recent.scan_user(local, "alice", now=NOW + recent.SETTLE_SECONDS)
+    assert _changed(local, "a/bad.md") == NOW - 60
+
+
+def test_a_lost_mount_ends_the_pass(local, monkeypatch):
+    _write(local, "a.md", "Body", NOW - DAY)
+    _unreadable(monkeypatch, "a.md", errno.ENOTCONN)
+    with pytest.raises(OSError):
+        recent.scan_user(local, "alice", now=NOW)
+    recent.run_pass(local)  # never raises
+
+
+def test_a_local_folder_that_cannot_be_listed_does_not_hold_up_the_others(local, monkeypatch):
+    for name in ("a", "b", "c"):
+        _write(local, f"{name}/x.md", "---\na: 1\n---\nBody", NOW - 9 * DAY)
+    real = recent.list_dir
+
+    def listed(root, parts, **kwargs):
+        if parts == ["b"]:
+            raise OSError(errno.EIO, "injected")
+        return real(root, parts, **kwargs)
+
+    monkeypatch.setattr(recent, "list_dir", listed)
+    recent.scan_user(local, "alice", now=NOW)
+    assert [path for path, _ in _listed(local)] == ["a/x.md", "c/x.md"]
+
+
 def test_a_time_in_the_future_counts_as_now(local):
     _write(local, "a.txt", "x", NOW + 30 * DAY)
     recent.scan_user(local, "alice", now=NOW)
@@ -297,8 +411,26 @@ def test_a_mount_that_never_catches_up_is_not_waited_for_forever(mounted):
     _settle(config, fake)
     fake.put("plan.md", "Body, rewritten", NOW - 60, on_mount=False)
     tree_watch.run_pass(config, now=60)
+    recent.scan_user(config, "alice", now=NOW)
+    recent.scan_user(config, "alice", now=NOW + recent.SETTLE_SECONDS - 1)
+    assert _changed(config, "plan.md") == NOW - 9 * DAY
     recent.scan_user(config, "alice", now=NOW + recent.SETTLE_SECONDS)
     assert _changed(config, "plan.md") == NOW - 60
+
+
+def test_an_edit_synced_late_waits_for_the_mount_as_well(mounted):
+    """An app that was offline uploads with the time of the edit, so the wait
+    runs from when the change was seen."""
+    config, fake = mounted
+    fake.put("plan.md", "---\na: 1\n---\nBody", NOW - 9 * DAY)
+    _settle(config, fake)
+    edited = "---\na: 22\n---\nBody"
+    fake.put("plan.md", edited, NOW - 5 * 3600, on_mount=False)
+    tree_watch.run_pass(config, now=60)
+    recent.scan_user(config, "alice", now=NOW)
+    _write(config, "plan.md", edited, NOW - 5 * 3600)
+    recent.scan_user(config, "alice", now=NOW + 60)
+    assert _changed(config, "plan.md") == NOW - 9 * DAY
 
 
 def test_a_first_pass_over_budget_is_taken_up_by_the_next(mounted):
@@ -314,28 +446,75 @@ def test_a_first_pass_over_budget_is_taken_up_by_the_next(mounted):
     assert len(_listed(config)) == 7
 
 
-def test_a_failed_request_keeps_what_the_pass_had_and_what_was_known(mounted, monkeypatch):
-    config, fake = mounted
-    fake.put("a/x.txt", "x", NOW - DAY)
-    fake.put("b/y.txt", "x", NOW - DAY)
-    _settle(config, fake)
-    fake.put("a/x2.txt", "x", NOW)
-    fake.put("b/y2.txt", "x", NOW)
-    tree_watch.run_pass(config, now=60)
+def _refuse(monkeypatch, folder, status):
+    """`dav.propfind` that fails for one folder. Returns the working one."""
     working = dav.propfind
 
     def failing(config, path, **kwargs):
-        if path.endswith("/b"):
-            raise OcsError("Unavailable", 503, None, path)
+        if path.endswith(folder):
+            raise OcsError("Unavailable", status, None, path)
         return working(config, path, **kwargs)
 
     monkeypatch.setattr(dav, "propfind", failing)
-    recent.run_pass(config)  # never raises
-    listed = {path for path, _ in _listed(config)}
-    assert {"a/x.txt", "a/x2.txt", "b/y.txt"} <= listed and "b/y2.txt" not in listed
+    return working
+
+
+@pytest.mark.parametrize("status", [503, None])
+def test_a_folder_that_cannot_be_listed_does_not_hold_up_the_others(
+    mounted, monkeypatch, caplog, status,
+):
+    config, fake = mounted
+    for name in ("a", "b", "c"):
+        fake.put(f"{name}/x.md", "---\na: 1\n---\nBody", NOW - 9 * DAY)
+    working = _refuse(monkeypatch, "/b", status)
+    _settle(config, fake)
+    recent.scan_user(config, "alice", now=NOW)
+    assert _index(config)["complete"]
+    assert {"a/x.md", "c/x.md"} <= {path for path, _ in _listed(config)}
+    # Asked again now and then, not on every pass, and reported once.
+    assert fake.calls == []
+    recent.scan_user(config, "alice", now=NOW + recent.RETRY_SECONDS)
+    assert [r.getMessage() for r in caplog.records if "'b'" in r.getMessage()] != []
+    assert len([r for r in caplog.records if "'b'" in r.getMessage()]) == 1
+    # The rule still holds for the others.
+    fake.put("a/x.md", "---\na: 22\n---\nBody", NOW - DAY)
+    tree_watch.run_pass(config, now=60)
+    recent.scan_user(config, "alice", now=NOW + 1)
+    assert _changed(config, "a/x.md") == NOW - 9 * DAY
     monkeypatch.setattr(dav, "propfind", working)
-    recent.run_pass(config)
-    assert "b/y2.txt" in {path for path, _ in _listed(config)}
+    recent.scan_user(config, "alice", now=NOW + 1 + recent.RETRY_SECONDS)
+    assert _changed(config, "b/x.md") == NOW - 9 * DAY
+
+
+def test_a_folder_that_fails_later_keeps_what_was_known_of_it(mounted, monkeypatch):
+    config, fake = mounted
+    fake.put("b/y.txt", "x", NOW - DAY)
+    _settle(config, fake)
+    fake.put("b/y2.txt", "x", NOW)
+    tree_watch.run_pass(config, now=60)
+    _refuse(monkeypatch, "/b", 503)
+    recent.scan_user(config, "alice", now=NOW)
+    assert "b/y.txt" in dict(_listed(config))
+
+
+def test_a_server_that_does_not_answer_ends_the_pass(mounted, monkeypatch):
+    config, fake = mounted
+    for name in ("a", "b", "c"):
+        fake.put(f"{name}/x.txt", "x", NOW - DAY)
+    tree_watch.run_pass(config, now=0)
+    working, asked = dav.propfind, []
+
+    def down_from_b(config, path, **kwargs):
+        asked.append(path)
+        if "/Users/alice/b" in asked:
+            raise OcsError("Timed out", None, None, path)
+        return working(config, path, **kwargs)
+
+    monkeypatch.setattr(dav, "propfind", down_from_b)
+    with pytest.raises(OcsError):
+        recent.scan_user(config, "alice", now=NOW)
+    assert "/Users/alice/c" not in asked
+    assert "a/x.txt" in dict(_listed(config))
 
 
 # --- removal ---
@@ -350,3 +529,15 @@ def test_forgetting_a_user_leaves_the_others(local):
         assert recent.forget_user(conn, "alice") == 1
     assert _index(local) == {"files": [], "complete": False}
     assert _listed(local, "bob")
+
+
+def test_a_pass_that_ends_after_the_home_has_gone_writes_nothing(local):
+    """`istota user remove` moves the home while a pass may be under way."""
+    _write(local, "private.txt", "x", NOW)
+    home = local.workspace_path / "Users/alice"
+    index = recent._Index()
+    index.files["private.txt"] = recent.FileRow(1, NOW, NOW, "")
+    index.touched_files.add("private.txt")
+    home.rename(home.with_name("moved"))
+    recent._store(local, "alice", home, index)
+    assert _listed(local) == []
