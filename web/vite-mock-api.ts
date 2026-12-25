@@ -7040,6 +7040,32 @@ function mockOrdersCsv(): string {
   }
   return rows.join('\n') + '\n';
 }
+/* The Files page's Recent view. Each name has a body in VIEWER_TEXT or
+ * VIEWER_MEDIA, so a row opens. */
+function mockRecent() {
+  const files: [path: string, minutes: number, size: number][] = [
+    ['Notes & plans/note.md', 4, 2048],
+    ['image.png', 60, 240_000],
+    ['istota/scripts/weekly_report.py', 190, 1840],
+    ['demo-video.mp4', 1440, 12_000_000],
+    [
+      'Archive/2026/Correspondence with the landlord/Heating repair and refund/Second round/note.txt',
+      2900,
+      2048,
+    ],
+    ['document.pdf', 8600, 2048],
+    ['orders.csv', 43_200, 2048],
+  ];
+  return {
+    status: 'ready',
+    files: files.map(([path, minutes, size]) => ({
+      path,
+      view_path: `/Users/carol/${path}`,
+      size,
+      changed: new Date(Date.now() - minutes * 60_000).toISOString(),
+    })),
+  };
+}
 /* The Scripts index for the Files page. Paths are relative to
  * `scripts_view_path`; VIEWER_TEXT holds a body for each, keyed by name. */
 const mockScriptsIndex = {
@@ -11006,6 +11032,7 @@ const workspaceHandler: MockHandler = ({ url, method, body }) => {
   }
   if (method !== 'GET') return undefined;
   if (path === '/istota/api/workspace/scripts') return mockScriptsIndex;
+  if (path === '/istota/api/workspace/recent') return mockRecent();
   if (path === '/istota/api/workspace/places')
     return {
       places: workspacePlaces,

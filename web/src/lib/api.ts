@@ -8268,6 +8268,23 @@ export function getWorkspaceScripts(): Promise<WorkspaceScriptsIndex> {
   return apiFetch('/workspace/scripts');
 }
 
+export interface WorkspaceRecentFile {
+  /** Below My files; `view_path` is what the viewer opens. */
+  path: string;
+  view_path: string;
+  size: number;
+  /** When the content last changed, which a frontmatter edit does not move. */
+  changed: string;
+}
+export interface WorkspaceRecent {
+  /** `indexing` until the server has been through the whole folder once. */
+  status: 'ready' | 'indexing' | 'off';
+  files: WorkspaceRecentFile[];
+}
+export function getWorkspaceRecent(): Promise<WorkspaceRecent> {
+  return apiFetch('/workspace/recent');
+}
+
 /** One of the user's own config files: USER.md, CRON.md, TASKS.md,
  * HEARTBEAT.md, or `skills/<skill>` for a skill's overlay. */
 export interface WorkspaceConfigFile {

@@ -11,6 +11,7 @@ Open Files in the bar at the top. In a narrow window, and on a phone, it is unde
 ## Find a file
 
 - **My files** is your own folder. It is the first entry under the bot's name in the sidebar.
+- **Recent**, right below it, lists the files that you or Istota changed last. A change to a note's properties alone does not count.
 - **Rooms** and **Groups** list the folders of your rooms and groups.
 - **Linked folders** were added by the operator, and **Connections** has your own Nextcloud and Google Drive.
 

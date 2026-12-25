@@ -5,6 +5,7 @@
     FileCode,
     FileText,
     Globe,
+    History,
     House,
     MessageSquare,
     SlidersHorizontal,
@@ -44,6 +45,7 @@
   } = $props();
 
   const ENTRIES: { view: IndexView; label: string; icon: typeof House }[] = [
+    { view: 'recent', label: 'Recent', icon: History },
     { view: 'rooms', label: 'Rooms', icon: MessageSquare },
     { view: 'groups', label: 'Groups', icon: Users },
     { view: 'config', label: 'Configuration', icon: SlidersHorizontal },
