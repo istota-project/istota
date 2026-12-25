@@ -29,6 +29,8 @@ Controls (`scripts/test-vm-negative-control.sh`):
   socket is followed into another's;
 - `no-vm-reach-rule`: the INPUT rules that keep a devbox off the VM's own
   addresses are removed;
+- `private-block-off`: HOST_PRIVATE_BLOCK stays 0, so the daemon reaches a
+  private address that is not listed;
 - `devbox-repos-bind`: the rendered compose file binds each user's repos by host
   path, so a link there decides what the devbox is given.
 """
@@ -259,6 +261,55 @@ class TestADevboxReachesNoPrivateRange:
     def test_doctor_reports_the_egress_probe_ok(self, stack):
         result = lima.doctor(stack, "security.devbox_netfilter")
         assert result["status"] == "ok", result
+
+
+class TestTheLocalNetworkBlock:
+    """HOST_PRIVATE_BLOCK=1, from the daemon, with one of the two stand-ins listed.
+    Control: `private-block-off`."""
+
+    LISTED = f"{lima.PRIVATE_ADDR}:80"
+    UNLISTED = f"{lima.METADATA_ADDR}:80"
+    HOST_ENV = f"{lima.STACK}/host.env"
+
+    @pytest.fixture(scope="class")
+    def blocked(self, stack):
+        keys = ("HOST_PRIVATE_BLOCK", "HOST_PRIVATE_ALLOW")
+        before = {key: lima.env_value(stack, self.HOST_ENV, key) or "" for key in keys}
+        switch = "0" if _CONTROL == "private-block-off" else "1"
+        try:
+            lima.env_file_set(stack, self.HOST_ENV, {"HOST_PRIVATE_BLOCK": switch, "HOST_PRIVATE_ALLOW": self.LISTED})
+            stack.run("systemctl restart istota-devbox-egress.service")
+            yield stack
+        finally:
+            lima.env_file_set(stack, self.HOST_ENV, before)
+            stack.run("systemctl restart istota-devbox-egress.service")
+
+    def _from_daemon(self, vm: lima.Vm, targets: list[str]) -> dict:
+        cid = lima.container(vm, "daemon")
+        assert cid, "the daemon is not running"
+        out = vm.out(f"docker exec -u 10001 {cid} {VENV_PYTHON} -c {shlex.quote(CONNECT_PROBE)} "
+                     f"{shlex.quote(json.dumps(targets))}")
+        line = next(row for row in out.splitlines() if row.startswith("CONNECT="))
+        return json.loads(line[len("CONNECT="):])
+
+    def test_the_daemon_reaches_the_listed_address_only(self, blocked):
+        for target in (self.LISTED, self.UNLISTED):
+            assert blocked.ok(f"curl -s -m 5 -o /dev/null http://{target}/"), f"{target} does not answer the VM"
+        outcome = self._from_daemon(blocked, [self.LISTED, self.UNLISTED])
+        assert outcome[self.LISTED] == "reached", outcome
+        assert outcome[self.UNLISTED] != "reached", outcome
+
+    def test_the_stack_and_the_internet_stay_in_reach_by_name(self, blocked):
+        targets = ["web:8766", "nginx:80", "deb.debian.org:80"]
+        assert self._from_daemon(blocked, targets) == dict.fromkeys(targets, "reached")
+
+    def test_a_devbox_does_not_reach_the_listed_address(self, blocked):
+        assert _connect_from_devbox(blocked, lima.USER, [self.LISTED])[self.LISTED] != "reached"
+
+    def test_a_second_run_changes_nothing(self, blocked):
+        before = blocked.out("iptables -w 5 -S DOCKER-USER")
+        blocked.run("systemctl restart istota-devbox-egress.service")
+        assert blocked.out("iptables -w 5 -S DOCKER-USER") == before
 
 
 @parity.witness(10)

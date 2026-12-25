@@ -20,6 +20,7 @@
 #              secret-owned-by-root (row 12),
 #              apparmor-unconfined, apparmor-unnarrowed (row 20), no-egress-unit (row 10),
 #              every-cred-volume-everywhere (row 11), exec-socket-symlink (row 11),
+#              private-block-off (HOST_PRIVATE_BLOCK),
 #              devbox-repos-bind (the devbox's repositories mount),
 #              browser-on-default-network, no-browser-firewall (row 17),
 #              browser-uid-unhardened (#902), no-vm-reach-rule (#903),
@@ -120,6 +121,10 @@ control every-cred-volume-everywhere \
 control exec-socket-symlink \
     "row 11: the skill without the no-follow open at the exec socket's leaf" \
     "$D::TestAPlantedSocketSymlinkDoesNotReachAnotherDevbox::test_admins_socket_linked_to_bobs_is_refused"
+
+control private-block-off \
+    "HOST_PRIVATE_BLOCK=0, the egress unit re-run" \
+    "$D::TestTheLocalNetworkBlock::test_the_daemon_reaches_the_listed_address_only"
 
 control devbox-repos-bind \
     "the devbox's repositories bound by host path rather than as a volume's subpath" \

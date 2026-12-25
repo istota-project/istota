@@ -490,14 +490,17 @@ CONTAINER = "172.18.0.5"
 DEVBOX = "172.30.0.5"
 
 
-def _first_verdict(chain: list[list[str]], src: str, dst: str, proto: str, dport: int) -> str | None:
+def _first_verdict(chain: list[list[str]], src: str, dst: str, proto: str, dport: int,
+                   iface: tuple[str, str] = ("br-0a1b2c3d4e5f", "eth0")) -> str | None:
     """The target of the first DOCKER-USER rule a new packet matches, as iptables
     walks the chain. Only the matches these scripts write are modelled; any other
-    token fails the test rather than being skipped."""
+    token fails the test rather than being skipped. `iface` is the way in and out:
+    by default out of a compose bridge to the world."""
+    import fnmatch
     import ipaddress
 
     for rule in chain:
-        if "--ctorigdst" in rule or "--ctstate" in rule:
+        if "--ctorigdst" in rule or "--ctstate" in rule or "--ctdir" in rule:
             continue
         matched = True
         negate = False
@@ -512,6 +515,8 @@ def _first_verdict(chain: list[list[str]], src: str, dst: str, proto: str, dport
                 net = ipaddress.ip_network(rule[i + 1], strict=False)
                 addr = ipaddress.ip_address(src if token == "-s" else dst)
                 hit = addr in net
+            elif token in ("-i", "-o"):
+                hit = fnmatch.fnmatchcase(iface[token == "-o"], rule[i + 1].replace("+", "*"))
             elif token == "-p":
                 hit = rule[i + 1] == proto
             elif token == "--dport":
@@ -916,6 +921,7 @@ class TestTheHostLoopbackBlock:
             if not key.startswith(("HOST_", "INGRESS", "ISTOTA_DEVBOX_SUBNET", "ISTOTA_BROWSER_"))
         }
         run_env.update(PATH=f"{bindir}:{os.environ['PATH']}",
+                       ISTOTA_EGRESS_GATED_MARK=str(tmp_path / "gated-rules-in"),
                        IPT_STATE=str(tmp_path / "chain.json"), IPT_CALLS=str(tmp_path / "calls"))
         run_env.update(env)
         result = subprocess.run(["bash", str(EGRESS_SH), *args], capture_output=True,
@@ -1039,6 +1045,157 @@ class TestTheHostLoopbackBlock:
                                       "UPSTREAM_PROXY": ""}, ok=False)
         assert result.returncode != 0
         assert self._verdict(tmp_path, CONTAINER, "tcp", 8080) == "DROP"
+
+
+class TestTheLocalNetworkBlock:
+    """HOST_PRIVATE_BLOCK=1: no container opens a private address but its DNS and the
+    addresses in HOST_PRIVATE_ALLOW. Off by default, for a Nextcloud or a model
+    server on the local network."""
+
+    COMMENT_PREFIX = "istota-private:"
+    ON = {"HOST_PRIVATE_BLOCK": "1"}
+    LAN = ["169.254.169.254", "168.63.129.16", "10.0.0.1", "172.20.0.3", "192.168.1.1", "100.64.0.1"]
+    BRIDGE = "br-0a1b2c3d4e5f"
+
+    @pytest.fixture
+    def rig(self):
+        return TestTheHostLoopbackBlock()
+
+    def _rules(self, rig, tmp_path: Path) -> list[list[str]]:
+        return [r for r in rig._chain(tmp_path) if any(t.startswith(self.COMMENT_PREFIX) for t in r)]
+
+    def _verdict(self, rig, tmp_path, dst, dport=443, *, src=CONTAINER, proto="tcp", iface=(BRIDGE, "eth0")):
+        return _first_verdict(rig._chain(tmp_path), src, dst, proto, dport, iface)
+
+    @pytest.mark.parametrize("env", [
+        {}, {"HOST_PRIVATE_BLOCK": ""}, {"HOST_PRIVATE_BLOCK": "0"}, {"HOST_PRIVATE_ALLOW": "10.0.0.5"},
+    ])
+    def test_off_unless_asked(self, rig, tmp_path, env):
+        rig._run(tmp_path, env)
+        assert self._rules(rig, tmp_path) == []
+        assert self._verdict(rig, tmp_path, "192.168.1.1") != "DROP"
+
+    @pytest.mark.parametrize("source", [CONTAINER, BROWSER_NETWORK_PEER])
+    def test_the_daemon_meets_a_drop_for_each_range_and_a_listed_address_passes(self, rig, tmp_path, source):
+        """The daemon is on the default network and on the browser's."""
+        rig._run(tmp_path, {**self.ON, "HOST_PRIVATE_ALLOW": "192.168.1.20"})
+        for dest in self.LAN:
+            assert self._verdict(rig, tmp_path, dest, src=source) == "DROP", dest
+        assert self._verdict(rig, tmp_path, "192.168.1.20", src=source) == "RETURN"
+        assert self._verdict(rig, tmp_path, "1.1.1.1", src=source) != "DROP"
+
+    def test_it_drops_what_a_devbox_drops(self, rig, tmp_path):
+        rig._run(tmp_path, self.ON)
+        assert {r[r.index("-d") + 1] for r in self._rules(rig, tmp_path) if "DROP" in r} == WANTED
+
+    @pytest.mark.parametrize("allow", [
+        "10.0.0.5 192.168.8.0/24 10.0.1.9:8443 10.2.0.0/16:993",
+        "10.0.0.5,192.168.8.0/24, 10.0.1.9:8443,10.2.0.0/16:993",
+        " 010.000.000.005  192.168.8.0/24 10.0.1.9/32:8443 10.2.0.0/16:993 ",
+    ])
+    def test_an_entry_is_an_address_or_a_range_with_an_optional_tcp_port(self, rig, tmp_path, allow):
+        rig._run(tmp_path, {**self.ON, "HOST_PRIVATE_ALLOW": allow})
+        assert self._verdict(rig, tmp_path, "10.0.0.5", 8080) == "RETURN"
+        assert self._verdict(rig, tmp_path, "10.0.0.5", 5000, proto="udp") == "RETURN"
+        assert self._verdict(rig, tmp_path, "10.0.0.6", 8080) == "DROP"
+        assert self._verdict(rig, tmp_path, "192.168.8.77", 8080) == "RETURN"
+        assert self._verdict(rig, tmp_path, "192.168.9.77", 8080) == "DROP"
+        assert self._verdict(rig, tmp_path, "10.0.1.9", 8443) == "RETURN"
+        assert self._verdict(rig, tmp_path, "10.0.1.9", 8080) == "DROP"
+        assert self._verdict(rig, tmp_path, "10.0.1.9", 8443, proto="udp") == "DROP"
+        assert self._verdict(rig, tmp_path, "10.2.3.4", 993) == "RETURN"
+        assert self._verdict(rig, tmp_path, "10.2.3.4", 143) == "DROP"
+
+    def test_dns_and_the_stacks_own_traffic_pass(self, rig, tmp_path):
+        rig._run(tmp_path, self.ON)
+        for proto in ("udp", "tcp"):
+            assert self._verdict(rig, tmp_path, "192.168.1.1", 53, proto=proto) == "RETURN"
+        # nginx to web on one bridge, and a published port, rewritten to its container.
+        for out in (self.BRIDGE, "br-ffffffffffff"):
+            assert self._verdict(rig, tmp_path, "172.18.0.3", 8766, iface=(self.BRIDGE, out)) != "DROP"
+
+    def test_only_what_a_container_opens_is_dropped(self, rig, tmp_path):
+        """A client on the local network connects to nginx, and nginx answers it."""
+        rig._run(tmp_path, self.ON)
+        assert self._verdict(rig, tmp_path, "172.18.0.4", src="192.168.1.50", iface=("eth0", self.BRIDGE)) != "DROP"
+        rules = self._rules(rig, tmp_path)
+        # By direction, so a connection a container opened before the block is cut.
+        assert rules[0][rules[0].index("--ctdir") + 1] == "REPLY"
+        assert rules[0][rules[0].index("-j") + 1] == "RETURN"
+        assert not any("--ctstate" in r for r in rules)
+        assert all(r[:5] == ["-i", "br-+", "!", "-o", "br-+"] for r in rules)
+
+    def test_an_entry_opens_nothing_to_a_devbox_the_browser_or_the_vpn(self, rig, tmp_path):
+        rig._run(tmp_path, {**self.ON, "HOST_PRIVATE_ALLOW": "10.0.0.5"})
+        for source in (DEVBOX, BROWSER, VPN):
+            assert self._verdict(rig, tmp_path, "10.0.0.5", src=source) == "DROP"
+            assert self._verdict(rig, tmp_path, "10.0.0.5", 53, src=source, proto="udp") == "DROP"
+
+    def test_the_host_gateway_keeps_its_own_list(self, rig, tmp_path):
+        rig._run(tmp_path, {**self.ON, "HOST_LOOPBACK_BLOCK": "1", "HOST_GATEWAY_ADDR": GATEWAY,
+                            "HOST_LOOPBACK_ALLOW": "11434", "HOST_PRIVATE_ALLOW": GATEWAY})
+        assert self._verdict(rig, tmp_path, GATEWAY, 11434) == "RETURN"
+        assert self._verdict(rig, tmp_path, GATEWAY, 53, proto="udp") == "RETURN"
+        assert self._verdict(rig, tmp_path, GATEWAY, 8080) == "DROP"
+
+    def test_a_browser_grant_needs_no_entry(self, rig, tmp_path):
+        stub = tmp_path / "stack-stub"
+        stub.write_text("#!/bin/sh\necho 10.0.0.5\n")
+        stub.chmod(0o755)
+        rig._run(tmp_path, {**self.ON, "ISTOTA_STACK_BIN": str(stub)})
+        assert self._verdict(rig, tmp_path, "10.0.0.5", src=BROWSER) == "RETURN"
+        assert self._verdict(rig, tmp_path, "10.0.0.5") == "DROP"
+
+    def test_a_rerun_converges_and_a_changed_list_replaces_the_old(self, rig, tmp_path):
+        rig._run(tmp_path, {**self.ON, "HOST_PRIVATE_ALLOW": "10.0.0.5 10.0.0.6:443"})
+        first = rig._chain(tmp_path)
+        rig._run(tmp_path, {**self.ON, "HOST_PRIVATE_ALLOW": "10.0.0.5 10.0.0.6:443"})
+        assert rig._chain(tmp_path) == first
+        rig._run(tmp_path, {**self.ON, "HOST_PRIVATE_ALLOW": "10.0.0.6:443"})
+        assert self._verdict(rig, tmp_path, "10.0.0.5") == "DROP"
+        assert self._verdict(rig, tmp_path, "10.0.0.6") == "RETURN"
+
+    def test_turning_it_off_removes_only_its_rules(self, rig, tmp_path):
+        rig._run(tmp_path, {})
+        without = rig._chain(tmp_path)
+        rig._run(tmp_path, {**self.ON, "HOST_PRIVATE_ALLOW": "10.0.0.5"})
+        assert self._rules(rig, tmp_path)
+        rig._run(tmp_path, {"HOST_PRIVATE_BLOCK": "0", "HOST_PRIVATE_ALLOW": "10.0.0.5"})
+        assert rig._chain(tmp_path) == without
+
+    @pytest.mark.parametrize("bad", [
+        "nas.example.test", "10.0.0.256", "10.0.0", "10.0.0.0/33", "0.0.0.0/0", "10.0.0.5:0", "10.0.0.5:65536",
+        "10.0.0.5:https", "10.0.0.5:", "fd00::5", "10.0.0.5;id", "*",
+    ])
+    def test_a_list_it_cannot_read_allows_nothing_and_fails_the_unit(self, rig, tmp_path, bad):
+        result = rig._run(tmp_path, {**self.ON, "HOST_PRIVATE_ALLOW": f"10.0.0.7 {bad} 10.0.0.8"}, ok=False)
+        assert result.returncode != 0
+        assert f"HOST_PRIVATE_ALLOW: '{bad}'" in result.stderr
+        for dest in (*self.LAN, "10.0.0.7", "10.0.0.8"):
+            assert self._verdict(rig, tmp_path, dest) == "DROP", dest
+        assert self._verdict(rig, tmp_path, "192.168.1.1", 53, proto="udp") == "RETURN"
+        # The other sets are written all the same.
+        assert self._verdict(rig, tmp_path, "10.0.0.7", 53, src=BROWSER) == "DROP"
+
+    def test_a_switch_that_is_not_0_or_1_still_blocks(self, rig, tmp_path):
+        result = rig._run(tmp_path, {"HOST_PRIVATE_BLOCK": "yes"}, ok=False)
+        assert result.returncode != 0
+        assert "HOST_PRIVATE_BLOCK" in result.stderr
+        assert self._verdict(rig, tmp_path, "192.168.1.1") == "DROP"
+
+    def test_the_mark_says_that_these_settings_alone_failed(self, rig, tmp_path):
+        """istota-stack keeps the browser and a proxied nginx on it."""
+        mark = tmp_path / "gated-rules-in"
+        bad = {**self.ON, "HOST_PRIVATE_ALLOW": "nas"}
+        rig._run(tmp_path, bad, ok=False)
+        assert mark.exists()
+        rig._run(tmp_path, self.ON)
+        assert not mark.exists()
+        for other in ({"ISTOTA_BROWSER_SUBNET": "nas"}, {"ISTOTA_DEVBOX_SUBNET": "nas"},
+                      {"INGRESS": "proxied", "LISTEN_ADDR": "10.0.0.5", "UPSTREAM_PROXY": ""}):
+            mark.touch()
+            rig._run(tmp_path, {**bad, **other}, ok=False)
+            assert not mark.exists(), other
 
 
 class TestProvision:

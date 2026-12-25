@@ -175,7 +175,7 @@ istota-stack host-env KEY=VALUE …
 | Writing credential files | Reads `{"secrets": {"NAME": "VALUE"}, "admins": "TEXT"}` from stdin. `null` keeps the file that is there, or makes an empty one, and names that are left out stay. An empty string empties a credential. `admins` replaces the whole list. It restarts nothing, so restart the stack for a new credential to be used |
 | The push key | Neither form replaces a key without `--force`. After that, every device has to enroll again. `import` reads the key from stdin, and not from a terminal |
 | Plugins | Installs the wheels in `plugins/src/` and restarts the daemon and the web UI onto them. `status` lists the wheels and says whether they are the ones installed. See [what `plugins sync` does](../plugin-packages.md#plugins-sync) |
-| A value of `host.env` | Keeps every other line. Nothing is restarted or provisioned: run `/srv/app/istota/src/host/provision.sh` for a value it reads. Setting `RELEASE_SIGNING_KEY` has the checks of `trust-signer` |
+| A value of `host.env` | Keeps every other line. Nothing is restarted or provisioned: run `/srv/app/istota/src/host/provision.sh` for a value it reads, or `systemctl restart istota-devbox-egress` for one that only the firewall reads. Setting `RELEASE_SIGNING_KEY` has the checks of `trust-signer` |
 
 ## Running the stack
 
@@ -193,7 +193,7 @@ istota-stack vpn resume
 istota-stack browser-grant-addresses
 ```
 
-`down` interrupts running tasks. The stack starts again at the next boot unless `systemctl disable istota-stack` says otherwise. `up` refuses when there is no `config.toml`. When `istota-devbox-egress.service` is not active and cannot be started, `up` leaves out the browser, and nginx in `proxied` mode, with a warning, and starts the rest. `exec` runs as the daemon's user (uid 10001), and the stack must be up. **`compose` can delete containers and volumes**, as `docker compose` can.
+`down` interrupts running tasks. The stack starts again at the next boot unless `systemctl disable istota-stack` says otherwise. `up` refuses when there is no `config.toml`. When `istota-devbox-egress.service` is not active and cannot be started, `up` leaves out the browser, and nginx in `proxied` mode, with a warning, and starts the rest. It starts them too when the unit failed only on `HOST_PRIVATE_BLOCK` or `HOST_PRIVATE_ALLOW`, and warns. `exec` runs as the daemon's user (uid 10001), and the stack must be up. **`compose` can delete containers and volumes**, as `docker compose` can.
 
 ### What hold blocks
 

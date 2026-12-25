@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The containers can be kept off the server's local network.** `HOST_PRIVATE_BLOCK=1` in `host.env` drops what they open to private addresses, except DNS and the addresses you list in `HOST_PRIVATE_ALLOW`. It is off by default: before you turn it on, list your Nextcloud, mail server or model server if it is on the local network ([how to](docs/how-to/operate/manage-the-stack.md#close-the-local-network-to-the-containers)).
+
 - **Sign out everywhere.** The button is in Settings, under Security, and ends every session of your account, on phones too. Logging out ends that session on the server. A sign-in lasts at most 30 days, set by `auth_session_max_days` under `[web]`. **Upgrade note:** nobody is signed out by the update; in a tab that was open during it, reload the page before you log out.
 
 - **A WhatsApp number that moves to another phone has to be confirmed.** Whoever got a user's old number could write to the bot as that user. Now it answers nothing there until the user sends the code it mails them, or confirms it in the web app or in Talk; an admin can do it with `istota user ensure --confirm-whatsapp-number`. The same happens when you change phones or install WhatsApp again.
@@ -33,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Request bodies and the web container have limits.** A request to the web API may carry at most 1 MB, except uploads and the routes that save a file's text, which have limits of their own. The web container has a 2 GB memory limit and a 512 MB `/tmp`, set with `WEB_MEMORY_LIMIT` and `WEB_TMP_SIZE` in `.env`. **Upgrade note:** if you set `NGINX_CLIENT_MAX_BODY_SIZE`, `/tmp` takes that size, so raise `WEB_MEMORY_LIMIT` with it.
+- **The maps show their attribution in full.** The line naming OpenStreetMap and the tile provider stays on screen as text and links, on the location maps and on shared location maps. The `attribution` you set for `custom` tiles under `[web.map]` is shown beside the style's own.
+
+- **The assistant does not read Istota's own sign-in mail.** Sign-in codes, invitations and password links are left out of what it sees in its own mailbox, in connected accounts and in Gmail. A bounced mail is shown only to the user whose mail it returns. Gmail is read through the email skill, not the Google Workspace skill.
+
 - **A shared location token needs at least 32 characters.** One that is already stored keeps working; the log names its user, so that you can set up those devices again. A batch of points may hold up to 5,000 points and 2 MB, and after 20 wrong short tokens from one network in 15 minutes, further short ones from there are refused for a while.
 - **Every download from the web app carries a sandbox policy.** A client that shows a downloaded file as a page runs no scripts in it. The file viewer works as before.
 
@@ -45,6 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The browser and a proxied nginx start only with the firewall's rules in place.** `istota-stack up` starts them only while the machine's firewall unit is active, and `istota doctor` reports the unit as `runtime.egress_rules`. `systemctl status istota-devbox-egress` says why when it is not. The rest of the stack starts either way.
 - **More settings in the web config editor ask for a typed confirmation.** These are the ones that lower a protection. Settings that name a program are shown but not changed there; edit those in `config.toml`. The first-run setup server stops after an hour with nobody on it, unlocked or not.
+
+
 - **Only admins edit the notebook of All users.** Every member still reads it on the Groups page. Notebooks of other groups are unchanged.
 - **Request bodies and the web container have limits.** A request to the web API may carry at most 1 MB, except uploads and the routes that save a file's text, which have limits of their own. The web container has a 2 GB memory limit and a 512 MB `/tmp`, set with `WEB_MEMORY_LIMIT` and `WEB_TMP_SIZE` in `.env`. **Upgrade note:** if you set `NGINX_CLIENT_MAX_BODY_SIZE`, `/tmp` takes that size, so raise `WEB_MEMORY_LIMIT` with it.
 - **The maps show their attribution in full.** The line naming OpenStreetMap and the tile provider stays on screen as text and links, on the location maps and on shared location maps. The `attribution` you set for `custom` tiles under `[web.map]` is shown beside the style's own.
