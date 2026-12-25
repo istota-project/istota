@@ -1545,7 +1545,7 @@ def _istota_create(args, user_id: str) -> dict:
         return _istota_refusal(exc.code, "That event cannot be put on Istota's calendar")
 
     def build(conn, ops, config):
-        return istota_cal.upsert_op(istota_cal.new_uid(config.site.hostname), create=True, fields=fields)
+        return istota_cal.upsert_op(istota_cal.new_uid(config.site.link_hostname), create=True, fields=fields)
 
     result = _queue_istota_op(user_id, build)
     if result["status"] == "ok":

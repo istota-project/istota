@@ -6381,6 +6381,36 @@ function mockVpnCheck() {
   }
 }
 
+/** `VITE_MOCK_PUBLIC_ADDRESS`: `working` (the default), `off`, `proxy`, `unchecked` or `failed`. */
+function mockPublicAddress() {
+  const state = process.env.VITE_MOCK_PUBLIC_ADDRESS ?? 'working';
+  const own = state === 'proxy';
+  const checks: Record<string, ReturnType<typeof mockCheck> | null> = {
+    off: null,
+    unchecked: mockDoctorAnswered
+      ? mockCheck('ok', 'https://home.example.net answers with Istota')
+      : null,
+    failed: mockCheck(
+      'warn',
+      'Cloudflare has home.example.net and no connected tunnel for it',
+      'Check that the tunnel is running, and that its token is for the tunnel this name is published on.',
+    ),
+  };
+  return {
+    id: 'public_address',
+    label: 'Public address',
+    status: state === 'off' ? 'off' : 'configured',
+    address: state === 'off' ? '' : 'https://home.example.net',
+    local_address: 'http://localhost:8080',
+    tunnel: own || state === 'off' ? '' : 'cloudflare',
+    service_url: own ? 'http://localhost:8080' : 'http://istota:8080',
+    check:
+      state in checks
+        ? checks[state]
+        : mockCheck('ok', 'https://home.example.net answers with Istota'),
+  };
+}
+
 function mockAdminConnections() {
   const problems = MOCK_CONNECTIONS_PROBLEMS;
   return {
@@ -6441,7 +6471,10 @@ function mockAdminConnections() {
         enabled: true,
         client_id: problems ? '' : '1234567890-abc123def456.apps.googleusercontent.com',
         client_secret_set: !problems,
-        redirect_uri: 'https://istota.example.com/istota/api/settings/google/callback',
+        redirect_uris: [
+          'https://istota.example.com/istota/google/callback',
+          'http://localhost:8080/istota/google/callback',
+        ],
         services: [
           { service: 'gmail', label: 'Gmail', max_level: 'readonly' },
           { service: 'calendar', label: 'Calendar', max_level: 'full' },
@@ -6542,6 +6575,7 @@ function mockAdminConnections() {
         preshared_key_set: false,
         check: mockVpnCheck(),
       },
+      mockPublicAddress(),
     ],
   };
 }
@@ -9060,9 +9094,14 @@ const setupHandler: MockHandler = ({ url, method, body }) => {
     if (process.env.VITE_MOCK_SETUP_PHASE === 'configured') return { phase: 'configured' };
     return {
       phase: mockSetup.finished ? 'finishing' : mockSetup.unlocked ? 'open' : 'locked',
-      ...(MOCK_SETUP_RERUN ? { rerun: true, user_id: 'alex' } : {}),
+      ...(MOCK_SETUP_RERUN
+        ? { rerun: true, user_id: 'alex', public_address: 'home.example.net' }
+        : {}),
       local: true,
       host: 'localhost:5173',
+      local_address: 'localhost:5173',
+      // VITE_MOCK_SETUP_MAC=app or cli: setup inside a Mac's VM.
+      mac: process.env.VITE_MOCK_SETUP_MAC ?? '',
       modules_available: [
         { field: 'feeds_enabled', module: 'feeds' },
         { field: 'money_enabled', module: 'money' },

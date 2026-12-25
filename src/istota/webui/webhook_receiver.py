@@ -31,6 +31,7 @@ from istota.credentials.schema import INGEST_TOKEN_MIN_LENGTH
 from istota.location.models import LocationContext
 from istota.lib.rate_limit import SlidingWindow
 from istota.lib.timestamps import iso_now
+from istota.webui.origin import proxy_hops
 from istota.webui.request_guards import BodyError, client_network, read_bounded_body
 
 logger = logging.getLogger("istota.webui.webhook_receiver")
@@ -537,10 +538,10 @@ async def _receive_sms(provider: str, request: Request, background: BackgroundTa
         parsed = adapter.parse_webhook(SmsWebhookRequest(
             raw_body=raw_body,
             headers=request.headers,
-            # From the configured hostname, never a forwarded header: Twilio
+            # From the configured name, never a forwarded header: Twilio
             # signs the URL it called, so a caller-supplied host would let the
             # signature be computed over a string the caller chose.
-            public_url=f"https://{config.site.hostname}/webhooks/sms/{provider}",
+            public_url=f"https://{config.site.link_hostname}/webhooks/sms/{provider}",
         ))
     except SmsWebhookError as exc:
         logger.info("sms.inbound.rejected provider=%s reason=%s", provider, str(exc))
@@ -737,8 +738,7 @@ async def receive_location(
     if not auth_token:
         return JSONResponse({"error": "missing token"}, status_code=401)
 
-    hops = _config.web.trusted_proxy_hops if _config is not None else 0
-    source = client_network(request, hops)
+    source = client_network(request, proxy_hops(_config, request.headers.get("host")))
     loop = asyncio.get_running_loop()
     device, refusal = await loop.run_in_executor(
         _auth_pool, _authenticate_device, auth_token, source,

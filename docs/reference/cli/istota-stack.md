@@ -32,6 +32,7 @@ Run it as root on the machine. On a Mac, [the Mac's own `istota-stack`](istota-s
 | `hold` | Keeps the containers off the network, or lets them back on |
 | `logs` | Prints the logs with secrets taken out |
 | `vpn` | Shows the VPN for web reads, moves it to another server, checks it, or ends its suspension. See [The VPN for web reads](#the-vpn-for-web-reads) |
+| `public-address` | Gives a local install a public name, or shows whether it can be reached there. See [The public address](#the-public-address) |
 | `exec` | Runs a command in the daemon's container |
 | `compose` | Runs `docker compose` with the stack's files and settings |
 | `host-env` | Prints or sets a value of `host.env` |
@@ -56,7 +57,7 @@ Run it as root on the machine. On a Mac, [the Mac's own `istota-stack`](istota-s
 | 4 | `setup --web`: too many wrong setup codes |
 | 64 | A usage error |
 | 65 | A release, a tag or a signature was refused |
-| 78 | `logs`: a file with a secret could not be read. Nothing was printed |
+| 78 | `logs`: a file with a secret could not be read. Nothing was printed. `public-address`: refused, and nothing was changed |
 
 `exec` and `compose` return the status of the command they ran.
 
@@ -64,7 +65,7 @@ Run it as root on the machine. On a Mac, [the Mac's own `istota-stack`](istota-s
 
 A verb that changes something takes a lock. A second one waits up to ten minutes, and then fails and names the verb that holds it. `setup --web` does not wait. `config-apply` ends quietly and tries again later. Both do wait for `vpn watch`, which a timer starts. `vpn watch` itself takes the lock only during an outage of the VPN, and does nothing that minute if another verb holds it.
 
-These take no lock: `latest-tag`, `check-image`, `release-key`, `setup-code`, `setup-cancel`, `logs`, `exec`, `compose`, `stage`, `unstage`, `browser-grant-addresses`, `local-layers --status`, `plugins status`, `vpn status`, and `hold`, `host-env KEY` and `reclaim` when they only print.
+These take no lock: `latest-tag`, `check-image`, `release-key`, `setup-code`, `setup-cancel`, `logs`, `exec`, `compose`, `stage`, `unstage`, `browser-grant-addresses`, `local-layers --status`, `plugins status`, `vpn status`, `public-address status`, and `hold`, `host-env KEY` and `reclaim` when they only print.
 
 ## Update and rollback
 
@@ -234,6 +235,65 @@ While the VPN is suspended, reads of its sites do what [`when_down`](../configur
 `vpn resume` tries a suspended VPN at once and waits up to 60 seconds for the connection. If it does not connect, the VPN stays suspended, the container's last errors are printed, and the waits between tries begin again at 5 minutes. It exits 1 then, and when the VPN is held, cannot start or has no container. When the VPN is not suspended, it says so and exits 0.
 
 All four ask `am.i.mullvad.net`, whichever provider is used: for the exit, and `vpn watch` for whether anything gets through. `vpn watch` asks nothing while the container is healthy.
+
+### The public address
+
+```bash
+istota-stack public-address [status] [--json] [--no-check]             # the names, the front and a check
+istota-stack public-address set NAME --tunnel [--token-file FILE]      # through a Cloudflare tunnel the stack runs
+istota-stack public-address set NAME --proxy                           # behind a tunnel or proxy you run
+istota-stack public-address off [--forget-token]                       # at the local address alone
+```
+
+[How to reach a local install from outside](../../how-to/operate/reach-a-local-install-from-outside.md) has the steps around it. `set` and `off` write [`[site] public_hostname` and `tunnel`](../configuration/core.md#site). A changed name restarts the daemon, the web app and nginx, which interrupts running tasks. A new token for the same name replaces only the tunnel's container. The same values change nothing.
+
+| Option | Effect |
+|---|---|
+| `--tunnel` | Runs [the tunnel container](../stack.md#the-tunnel-container). It asks for the token without showing it, or reads it from stdin. Empty input keeps the stored one. The token alone or Cloudflare's whole install command is accepted, and only its form is checked |
+| `--token-file FILE` | Takes the token from a file on the machine: a regular file, not a link, that only its owner can read |
+| `--proxy` | Runs no tunnel, stops one that ran, and prints what the front has to do. A stored token is kept |
+| `--forget-token` | With `off`: empties the token's credential file too |
+| `--json` | With `status`: one JSON object |
+| `--no-check` | With `status`: leaves the check from outside out, which can take half a minute |
+
+`set` and `off` wait up to two minutes for Istota to answer again after a restart. `set` with `--tunnel` then waits up to 60 seconds for the tunnel to connect. It does not check the token with Cloudflare, or whether the name leads here; `status` does.
+
+`set` refuses with 78 when:
+
+- the stack is not set up, or its ingress is `direct` or `proxied`,
+- the name is not a DNS name of two labels or more,
+- Open Cloud Mesh is on and the name is that of your Nextcloud,
+- nobody could sign in from outside: there is no Nextcloud sign-in, and no user with an email sign-in who has a password or could be mailed a code,
+- there is no token, or the text is not one.
+
+| Code | Meaning |
+|---|---|
+| 0 | Done, or nothing to do. For `status`: the state could be read, whatever it is |
+| 1 | It failed, or the tunnel did not start or connect in time. The setting stays, and the tunnel goes on trying |
+| 64 | A usage error |
+| 78 | Refused |
+
+`status --json` has these keys:
+
+| Key | Value |
+|---|---|
+| `hostname` | The public name, or empty |
+| `local_address` | The address on this machine |
+| `tunnel` | `cloudflare`, `proxy` or `off` |
+| `tunnel_state` | `connected`, `connecting`, `stopped`, `left_out`, or empty without a tunnel |
+| `tunnel_problem` | Why it is not connected, or empty |
+| `reachable` | `true`, `false`, or `null` when that is not known |
+| `problem` | A code, or empty |
+| `message` | The same in words, with what to do |
+
+The codes of `problem` that come from the machine: `not_set_up`, `config`, `stack_stopped`, `held`, `no_token`, `tunnel_left_out`, `tunnel_stopped`, `off_unfinished`, `not_checked` and `check_failed`. Those that come from asking the public name, as [`web.public_address`](../doctor-checks.md#web) does: `dns_failed`, `no_dns`, `refused`, `timed_out`, `tls_failed`, `unreachable`, `private_address`, `starting`, `tunnel_down`, `service_unreachable`, `access`, `blocked`, `host_rewritten`, `visitor_hidden`, `redirected` and `not_istota`.
+
+| What happens to the install | The public address |
+|---|---|
+| `setup --force` with ingress `local` | Stays |
+| `setup --force` with `direct` or `proxied` | Is taken out, and setup says so. The token stays until `off --forget-token` |
+| `restore`, `import-standalone` | Comes along without the token. Run `set` with `--tunnel` again |
+| `rollback` to a release without this | Is ignored with a warning, and the tunnel's container is removed |
 
 ### What logs prints and redacts
 

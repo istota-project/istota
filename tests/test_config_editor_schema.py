@@ -58,7 +58,7 @@ class TestReadOnly:
             _resolve(path)
 
     @pytest.mark.parametrize("dotted", [
-        "site.hostname", "nextcloud.url", "nextcloud.username", "nextcloud.app_password",
+        "site.hostname", "site.public_hostname", "site.tunnel", "nextcloud.url", "nextcloud.username", "nextcloud.app_password",
         "devbox.network_subnet", "web.enabled", "web.port", "browser.enabled",
         "browser.api_url", "talk.signaling.enabled", "talk.signaling.url",
         "whatsapp.enabled", "whatsapp.provider", "web.session_secret_key",
@@ -92,6 +92,11 @@ class TestReadOnly:
     def test_each_host_reason_names_where_it_is_changed(self):
         for path in [("site", "hostname"), ("db_path",), ("browser", "enabled"), ("web", "port")]:
             assert "istota-stack" in schema.READ_ONLY[path]
+
+    @pytest.mark.parametrize("name", ["public_hostname", "tunnel"])
+    def test_the_public_address_has_a_verb_of_its_own(self, name):
+        assert "istota-stack public-address" in schema.READ_ONLY[("site", name)]
+        assert schema.editor_kind(("site", name), str, "") == "readonly"
 
 
 class TestVpn:

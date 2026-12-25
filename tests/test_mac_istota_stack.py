@@ -601,6 +601,49 @@ class TestForwarding:
         assert mac.stack_calls()[-1] == ["exec", "istota", "user", "list"]
 
 
+class TestPublicAddress:
+    """The VM's verb, forwarded: its token arrives on stdin and is on no argv."""
+
+    ARGS = ("public-address", "set", "istota.example.com", "--tunnel")
+
+    @pytest.fixture
+    def reading(self, mac, tmp_path) -> Path:
+        """`limactl` as the VM's verb: it says what stdin is and keeps what came on it."""
+        kept = tmp_path / "arrived"
+        stub = Path(mac.env["PATH"].split(":")[0]) / "limactl"
+        real = tmp_path / "real" / "limactl"
+        real.parent.mkdir()
+        stub.rename(real)
+        write_stub(stub,
+            "#!/bin/bash\n"
+            'case " $* " in *" public-address "*)\n'
+            f'  if [ -t 0 ]; then echo terminal; read -r line; else line="$(cat)"; fi\n'
+            f'  printf "%s" "$line" > "{kept}" ;;\n'
+            "esac\n"
+            f'exec "{real}" "$@" </dev/null\n'
+        )
+        mac.set(instance={"name": "istota", "status": "Running"})
+        return kept
+
+    def test_a_piped_token_arrives_and_is_on_no_argv(self, mac, reading):
+        result = subprocess.run([BASH, str(MAC_CLI), *self.ARGS], capture_output=True, text=True,
+                                env=mac.env, input="filler-token\n", timeout=60)
+        assert result.returncode == 0, result.stderr
+        assert reading.read_text() == "filler-token"
+        assert mac.stack_calls()[-1] == list(self.ARGS)
+        assert "filler-token" not in str(mac.calls("limactl"))
+
+    def test_a_terminal_stays_one(self, mac, reading):
+        """limactl gives the VM a terminal when it has one, which the prompt's hidden typing needs."""
+        rc, shown = _run_in_terminal(mac, *self.ARGS, typed="filler-token\n")
+        assert rc == 0 and "terminal" in shown
+        assert reading.read_text() == "filler-token"
+
+    def test_the_usage_names_it(self, mac):
+        usage = mac.run("help").stdout
+        assert "public-address" in usage and "--token-file is a file in the VM" in usage
+
+
 class TestFileArguments:
     """`apply <plan>` and `import-bare-metal <dir>` name paths on the Mac; the
     VM is handed a copy under its staging directory, removed afterwards."""
@@ -2383,7 +2426,7 @@ class TestTheProbe:
         assert f"key={SIGNING_KEY}" in result.stdout.splitlines()
 
 
-def _run_in_terminal(mac: Mac, *args: str, timeout: float = 60, **extra_env: str) -> tuple[int, str]:
+def _run_in_terminal(mac: Mac, *args: str, timeout: float = 60, typed: str = "", **extra_env: str) -> tuple[int, str]:
     """The script with a terminal on stdin and stdout, as a person runs it."""
     import threading
 
@@ -2393,6 +2436,8 @@ def _run_in_terminal(mac: Mac, *args: str, timeout: float = 60, **extra_env: str
         env={**mac.env, **extra_env},
     )
     os.close(slave)
+    if typed:
+        os.write(master, typed.encode())
     chunks: list[bytes] = []
 
     def read() -> None:

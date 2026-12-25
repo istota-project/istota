@@ -169,7 +169,7 @@ class _RecipientRefused(_Refused):
 # ------------------------------------------------------------------ discovery
 
 def endpoint(config) -> str:
-    """``https://<site hostname>/ocm``; http on a loopback name, as `external_origin` says."""
+    """``https://<the site's link name>/ocm``; http on a loopback name, as `external_origin` says."""
     from istota.webui.origin import external_origin
 
     host, scheme = external_origin(config)
@@ -694,7 +694,7 @@ def _sender_key(offer_owner: str) -> str:
 
 def _recipient(config, raw: str) -> str:
     cloud = parse_cloud_id(raw)
-    site = (config.site.hostname or "").strip().lower()
+    site = (config.site.link_hostname or "").strip().lower()
     if cloud is None or not site or cloud.host != site or cloud.path:
         raise _RecipientRefused(404, "recipient_not_found", "shareWith", "not_found")
     user_id = config.resolve_user_id(cloud.user)

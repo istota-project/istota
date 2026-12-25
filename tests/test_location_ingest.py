@@ -835,6 +835,20 @@ class TestWrongTokens:
         assert _guess(client, "tok") == 429
         assert _guess(client, "tok", address="192.0.2.2") == 200
 
+    def test_at_the_public_name_the_count_is_the_visitors_and_not_the_tunnels(self, client):
+        """nginx adds the tunnel's address there, which is the same for everybody."""
+        from istota.webui import webhook_receiver as wr
+
+        self.config.site.hostname, self.config.site.public_hostname = "localhost:8181", "istota.example.com"
+
+        def guess(token, visitor):
+            return client.post("/webhooks/location", params={"token": token}, json={"locations": []}, headers={
+                "Host": "istota.example.com", "X-Forwarded-For": f"{visitor}, 172.18.0.5"}).status_code
+
+        assert [guess(f"{i:04d}", "192.0.2.1") for i in range(wr.GUESSES_PER_NETWORK + 1)][-1] == 429
+        assert guess("tok", "192.0.2.1") == 429
+        assert guess("tok", "192.0.2.2") == 200
+
     def test_nobody_is_held_up_when_no_proxy_names_the_client(self, client):
         """Every client would share the proxy's count, a phone's included."""
         self.config.web.trusted_proxy_hops = 0

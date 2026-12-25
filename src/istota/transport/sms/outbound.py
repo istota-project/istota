@@ -352,7 +352,7 @@ def _deliver_sms_blocking(
         preferred_from_number=sender,
         text=rendered.text,
         encoding=rendered.encoding,
-        status_callback_url=f"https://{config.site.hostname}/webhooks/sms/{adapter.name}",
+        status_callback_url=f"https://{config.site.link_hostname}/webhooks/sms/{adapter.name}",
     )
     try:
         outcome = adapter.send(request)

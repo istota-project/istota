@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from telnyx import BadRequestError, APITimeoutError
 
 from istota import db
-from istota.config import Config, SmsConfig, TelnyxSmsConfig, UserConfig
+from istota.config import Config, SiteConfig, SmsConfig, TelnyxSmsConfig, UserConfig
 from istota.transport.sms.providers._types import (
     InboundSmsEvent,
     SmsDeliveryEvent,
@@ -43,7 +43,7 @@ def _config(tmp_path) -> Config:
     db.init_db(path)
     return Config(
         db_path=path,
-        site=SimpleNamespace(hostname="assistant.example.test"),
+        site=SiteConfig(hostname="assistant.example.test"),
         sms=SmsConfig(
             enabled=True,
             provider="telnyx",

@@ -3,11 +3,11 @@
 ``web_app`` and the first-run setup server both need them, and the setup
 server must run with no config, so it cannot import ``web_app`` (which loads
 config at import). Each app keeps its own policy around these: ``web_app``
-compares the origin with the external origin ``[site] hostname`` gives, or in
-no-auth mode with the loopback names; the setup server compares it with the
-request's own ``Host``.
+compares the origin with the configured name the request came in at
+(``webui.origin.request_origin``), or in no-auth mode with the loopback names;
+the setup server compares it with the request's own ``Host``.
 The ``Host`` check is ``web_app``'s alone, on an install with local login
-codes or no-auth.
+codes or no-auth, and so is ``forwarded_chain_refusal``.
 
 Stdlib only at import; what comes from Starlette and itsdangerous is imported
 where it is used.
@@ -33,6 +33,15 @@ class BodyError(Exception):
 
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+
+#: What the host guard answers with its 403. `doctor`'s `web.public_address`
+#: reads them back, to tell the guard's refusal from one a front made itself.
+UNKNOWN_HOST = "Unknown host"
+#: What doctor claims to come from when it asks at the public name: a
+#: documentation address (RFC 5737), which no visitor has.
+DOCTOR_FORWARDED_FOR = "192.0.2.77"
+
+HOST_REWRITTEN = "The proxy in front must pass the Host header on unchanged"
 
 
 def unique_fields(pairs):
@@ -133,6 +142,22 @@ def host_refusal(headers, allowed: frozenset[str]) -> str | None:
         return "missing host"
     if host not in allowed:
         return "unknown host"
+    return None
+
+
+def forwarded_chain_refusal(headers) -> str | None:
+    """Why a request at a loopback name did not come from this machine, or None.
+
+    The stack's nginx adds one ``X-Forwarded-For`` entry, its direct caller. A
+    second one, or Cloudflare's own header, means another proxy is in front
+    and rewrote ``Host`` to the loopback name.
+    """
+    if headers.get("cf-connecting-ip") is not None:
+        return "forwarded by Cloudflare"
+    # Starlette's `get` answers the first of several header lines.
+    lines = headers.getlist("x-forwarded-for") if hasattr(headers, "getlist") else [headers.get("x-forwarded-for", "")]
+    if "," in ",".join(lines):
+        return "forwarded by another proxy"
     return None
 
 

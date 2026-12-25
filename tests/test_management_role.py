@@ -1343,7 +1343,7 @@ class TestTheSkillPlugins:
         with the wheel already on the VM. Every position of the role's
         pattern is tried with every printable ASCII character."""
         role = self._task("assert")["vars"]["_istota_plugin_wheel_pattern"]
-        match = re.search(r'\[\[ "\$name" =~ (\S+) \]\]', ISTOTA_STACK.read_text())
+        match = re.search(r'\[\[ "\$name" =~ (\S+\.whl\$) \]\]', ISTOTA_STACK.read_text())
         assert match, "istota-stack's wheel name check is gone"
         script = match.group(1)
         accepted = 0

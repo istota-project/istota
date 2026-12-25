@@ -44,7 +44,7 @@ fi
 
 # --- Preflight: a config this stack must not run ---
 #
-# Before anything is written. Six refusals, each naming the fix:
+# Before anything is written. Seven refusals, each naming the fix:
 #   - it names the compose Nextcloud (`http://nextcloud`), no longer shipped, and it does not resolve;
 #   - the workspace mount is not the one the host provides: a daemon writing into an
 #     unmounted /mnt/shared writes into the container, and those files never reach
@@ -54,7 +54,8 @@ fi
 #     config not using it: an empty stand-in for a folder that went away (L1);
 #   - a URL and a workspace on the rclone mount without workspace_mount_path (no mount checks);
 #   - behind TLS, `[site] hostname` is not DOMAIN, a login that fails its origin check;
-#   - the Mac app's password-free `local_code` login under any ingress but `local` (row M1).
+#   - the Mac app's password-free `local_code` login under any ingress but `local` (row M1);
+#   - `[site] public_hostname` under any ingress but `local`: nginx has no listener for it there.
 # ISTOTA_TESTBED_SHARED_VOLUME_WORKSPACE is the full test tier's concession: its Nextcloud is
 # a shared Docker volume, so a mount point of any type passes. No operator sets it.
 python3 - "$CONFIG_FILE" <<'PY' || exit 78
@@ -123,6 +124,9 @@ if ingress in ("direct", "proxied") and urlsplit(f"//{config.site.hostname}").ho
 if config.web.has_method("local_code") and ingress not in ("", "local"):
     refusals.append(f'[web] auth has "local_code", the Mac app\'s login without a password, under '
                     f"INGRESS={ingress}; it is safe only on local ingress. Remove it from [web] auth.")
+if config.site.public_hostname and ingress not in ("", "local"):
+    refusals.append(f"[site] public_hostname is for local ingress and this stack is INGRESS={ingress}, "
+                    "which serves [site] hostname itself. Remove public_hostname from config.toml.")
 for refusal in refusals:
     print(f"[istota] REFUSE: {refusal}", file=sys.stderr)
 sys.exit(1 if refusals else 0)

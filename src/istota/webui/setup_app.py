@@ -871,6 +871,9 @@ def create_setup_app(
             "host": request.headers.get("host", ""),
             # What "Only on this computer" answers at: the port Lima forwards.
             "local_address": setup_wizard.local_address(state.forwarded_port or setup_wizard.DEFAULT_LOCAL_PORT),
+            # Only a Mac's VM has a forwarded port, and it is the only one a
+            # visitor can arrive on, so the address screen asks nothing there.
+            "mac": ("app" if state.desktop_app else "cli") if state.forwarded_port else "",
             "modules_available": [
                 {"field": name, "module": module}
                 for name, module, _question in setup_wizard._OPT_OUT_MODULES
@@ -896,6 +899,10 @@ def create_setup_app(
         # setup this is goes only to the session.
         if state.rerun and open_here:
             body["user_id"] = state.existing_user
+            if state.prior is not None and state.prior.public_hostname:
+                # Kept with `local` ingress and ended by the others, which the
+                # address screen says.
+                body["public_address"] = state.prior.public_hostname
             if state.prior is not None and state.prior.prior_sender_match is not None:
                 # What the page needs to say which of them this run changes.
                 body["sender_check"] = {

@@ -1679,8 +1679,15 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # channel with no confirmation gate. Serve static assets outside istota, from
 # a directory the agent cannot reach.
 
+# An install served at localhost:<port> can also be served at a public name:
+# `public_hostname`, a bare DNS name with no scheme or port. Links then use it,
+# and the Mac app keeps signing in at localhost. `tunnel = "cloudflare"` has the
+# stack run the tunnel; empty means you run the proxy in front yourself.
+
 # [site]
 # hostname = "istota.example.com"
+# public_hostname = ""
+# tunnel = ""
 
 # ============================================================================
 # Authenticated web interface (Nextcloud or native email login)

@@ -8,7 +8,7 @@ This guide shows you how to let people text the bot, through Twilio or Telnyx. I
 
 ## Before you start
 
-- **Istota needs a public web address with a valid certificate**, since the provider calls it. An install that only your Mac or your own network can open will not work.
+- **Istota needs a public web address with a valid certificate**, since the provider calls it. An install that answers only at `localhost` has to be [given one](../operate/reach-a-local-install-from-outside.md) first.
 - You need a phone number at the provider that can send and receive SMS. Rules for sending texts differ by country, and registering the number is between you and the provider. **Istota cannot check that.** If texts leave Istota and never arrive, look there first.
 - The provider charges for texts. An answer is one text of up to six parts (`max_segments`), and there is no monthly cap in Istota. Set a limit at the provider.
 - **A text is weak proof of who sent it.** A sender can be forged, and a SIM card can be swapped or copied. So a text [reaches much less](../../reference/messaging/sms.md#what-a-text-can-reach) than a message elsewhere.
@@ -132,7 +132,7 @@ sudo istota-stack compose logs --tail 200 web | grep sms.inbound.rejected
 | Reason | What to do |
 |---|---|
 | No line at all | The provider did not reach Istota, or got a 404 because `[sms]` is off. Look at the provider's log of calls |
-| `invalid signature` | The Auth Token or public key is wrong. For Twilio also when the address at Twilio is not exactly `https://`, `[site] hostname` and the path above |
+| `invalid signature` | The Auth Token or public key is wrong. For Twilio also when the address at Twilio is not exactly the one above, with `[site] hostname` or, where it is set, `public_hostname` |
 | `unexpected account`, `unexpected messaging service`, `unexpected messaging profile` | An id in the settings differs from the provider's |
 | `unexpected receiving number` | The number is not in `service_numbers` |
 | `unknown_sender` | The sender's number belongs to no user |

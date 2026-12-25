@@ -542,6 +542,18 @@ def test_a_bad_origin_closes_4403(admin_ws, headers):
         assert _closed_with(ws) == 4403
 
 
+@pytest.mark.parametrize("origin, code", [("https://example.com", 4400), ("http://localhost:8181", 4403)])
+def test_the_origin_follows_the_name_the_socket_came_in_at(setup, console_dir, monkeypatch, origin, code):
+    """At the public name of a local install; past the check, the empty ticket frame closes 4400."""
+    import istota.webui.app as mod
+
+    monkeypatch.setattr(mod._config, "site", SiteConfig(hostname="localhost:8181", public_hostname="example.com"))
+    with _ws_client("alice").websocket_connect(CONSOLE, headers={"Origin": origin}) as ws:
+        if code == 4400:
+            ws.send_text("")
+        assert _closed_with(ws) == code
+
+
 def test_no_ticket_frame_in_time_closes_4400(admin_ws, monkeypatch):
     monkeypatch.setattr(console, "TICKET_WAIT_SECONDS", 0.1)
     with admin_ws.websocket_connect(CONSOLE, headers=ORIGIN) as ws:

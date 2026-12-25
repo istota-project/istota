@@ -32,7 +32,7 @@ Compact JSON with no whitespace, in this key order:
 | --- | --- |
 | `istota` | The string `pair`. This is what tells a pairing payload apart from a location provisioning code (`{v, endpoint, token}`) or a plain address. |
 | `v` | The integer `1`. |
-| `server` | The installation's canonical base URL, built from `[site] hostname` alone, never from `Host` or `X-Forwarded-Host`: `https`, the host in ASCII (an internationalized name in its `xn--` form), the port only when it is not 443, and the path `/istota/` with its trailing slash. |
+| `server` | The installation's canonical base URL, built from `[site] public_hostname`, or without one from `[site] hostname`, never from `Host` or `X-Forwarded-Host`: `https`, the host in ASCII (an internationalized name in its `xn--` form), the port only when it is not 443, and the path `/istota/` with its trailing slash. |
 | `code` | 32 random bytes as unpadded, canonical base64url: 43 characters. |
 
 The payload is JSON rather than a URL so that a generic scanner, including the iPhone Camera app, does not offer to open it, which would put the code in a browser's history.
@@ -84,7 +84,7 @@ API routes answer `{"error": <name>}`:
 | 403 | `forbidden` | The origin check failed. |
 | 404 | `not_found` | The id is malformed, unknown, or another user's. |
 | 429 | `too_many_codes` | The user already has three live codes. |
-| 503 | `pairing_unavailable` | `[site] hostname` is unset, local plaintext HTTP, not a bare host, an IPv6 literal, or an internationalized name whose IDNA 2003 form names a different domain than browsers resolve (`ß`, joiners, width variants), so there is no canonical `server`. Discovery returns 503 for the first two as well. |
+| 503 | `pairing_unavailable` | There is no `[site] public_hostname`, and `[site] hostname` is unset, local plaintext HTTP, not a bare host, an IPv6 literal, or an internationalized name whose IDNA 2003 form names a different domain than browsers resolve (`ß`, joiners, width variants), so there is no canonical `server`. Discovery returns 503 for the first two as well. |
 | 503 | `unavailable` | The database could not be read or written. |
 
 The pair route answers `{"error": "mobile_handoff_failed"}`, as the other handoff routes do, and never echoes what was sent:

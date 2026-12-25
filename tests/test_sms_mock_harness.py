@@ -12,12 +12,11 @@ import base64
 import importlib.util
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from istota import db
-from istota.config import Config, SmsConfig, TelnyxSmsConfig, UserConfig
+from istota.config import Config, SiteConfig, SmsConfig, TelnyxSmsConfig, UserConfig
 from istota.transport.sms.providers._types import SmsWebhookError, SmsWebhookRequest
 from istota.transport.sms.providers.telnyx import build_adapter
 
@@ -48,7 +47,7 @@ def _config(tmp_path, public_key: str) -> Config:
     db.init_db(path)
     return Config(
         db_path=path,
-        site=SimpleNamespace(hostname="assistant.example.test"),
+        site=SiteConfig(hostname="assistant.example.test"),
         sms=SmsConfig(
             enabled=True,
             provider="telnyx",

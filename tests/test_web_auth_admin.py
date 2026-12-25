@@ -37,7 +37,7 @@ def session(client, mod, username, method="nextcloud", epoch=None):
     identity = web_auth.get_identity(mod._config.db_path, username)
     data = {"user": {"username": username, "display_name": username},
             "auth": {"method": method, "epoch": epoch if epoch is not None else identity.credential_epoch if identity else 0}}
-    secret = next(m.kwargs["secret_key"] for m in mod.app.user_middleware if m.cls.__name__ == "SessionMiddleware")
+    secret = mod._session_secret
     value = TimestampSigner(str(secret)).sign(base64.b64encode(json.dumps(data).encode())).decode()
     client.cookies.set("istota_session", value, domain="example.com", path="/istota/")
 

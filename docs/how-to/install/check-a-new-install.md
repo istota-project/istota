@@ -6,7 +6,7 @@ sidebar_label: Check a new install
 
 This guide shows you how to confirm that a new Istota install works, and what to do about the usual first problems.
 
-Run the commands on the machine, as root. On a Mac, run them as yourself: the Mac's `istota-stack` and `istota` pass them into the VM. With the Mac app, install both first in Settings, under Command-Line Tools.
+Run the commands on the machine, as root. On a Mac, run them as yourself: the Mac's `istota-stack` and `istota` pass them into the VM. With the Mac app, install both first in Settings, under CLI Tools.
 
 ## Check it
 

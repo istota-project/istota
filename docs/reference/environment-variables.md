@@ -125,6 +125,7 @@ These set the [browser watchdog](stack.md#the-health-verdict-and-the-watchdog). 
 | `ISTOTA_BROWSER_SUBNET`, `ISTOTA_BROWSER_GATEWAY`, `ISTOTA_BROWSER_ADDR`, `ISTOTA_BROWSER_IP_RANGE` | The browser network, from `host.env`'s `ISTOTA_BROWSER_SUBNET` (`172.29.0.0/24` by default): its `.1` gateway, the browser at `.2` and the rest from `.128/25` |
 | `CERTS_DIR`, `ACME_WEBROOT` | nginx's certificates (`letsencrypt/` with `TLS_CERT_SOURCE=acme`, else `certs/`) and the ACME webroot |
 | `ISTOTA_SITE_DIR` | `host.env`'s `SITE_DIR`, when nginx may serve it |
+| `ISTOTA_PUBLIC_HOSTNAME` | [`[site] public_hostname`](configuration/core.md#site), for nginx, which then listens for that name on a port that is not published. Empty unless ingress is `local` and the name is valid |
 | `BROWSER_PRIVATE_HOSTS` | The private hosts that `[private_hosts]` opens to the browser. Empty means none |
 | `VPN_HOSTS` | The sites of [`[vpn]`](configuration/core.md#vpn), for the browser: its `hosts`, or `*` for `all_sites`, then each of its `direct_hosts` after a `!`. Set while the VPN is enabled, even if it could not start. Empty means none, also when `uses` leaves out the browser |
 | `ISTOTA_VPN_KEY_SET`, `ISTOTA_VPN_PRESHARED_KEY_SET` | `1` when that VPN key's [credential file](stack.md#credential-files) holds a key, else `0` |

@@ -76,7 +76,7 @@ def write_stub(path: Path, text: str) -> None:
     On macOS the file is a hard link to a shared, read-only one. A shell stub
     links to a launcher that sources `<path>.body`, so its text can differ per
     test; any other script is shared by its whole text. A stub that is copied,
-    committed or run through a symlink of another name needs a file of its own:
+    moved, committed or run through a symlink of another name needs a file of its own:
     write that one with `write_text`.
     """
     path.unlink(missing_ok=True)

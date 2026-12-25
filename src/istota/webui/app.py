@@ -61,6 +61,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from starlette.background import BackgroundTask
+from starlette.datastructures import Headers
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.requests import ClientDisconnect
 from starlette.routing import compile_path
@@ -127,9 +128,11 @@ _UNSET = object()
 # module's own call sites and its tests use them. The bundle's cache policy and
 # mount are there too, shared with the first-run setup server.
 from .request_guards import (
-    BodyError, RenewSession, cross_site_refusal, host_refusal, origin_authority_refusal, origin_refusal,
-    published_authority, read_bounded_body, read_bounded_upload,
+    DOCTOR_FORWARDED_FOR, HOST_REWRITTEN, UNKNOWN_HOST, BodyError, RenewSession, cross_site_refusal,
+    forwarded_chain_refusal, host_refusal, origin_authority_refusal, origin_refusal, published_authority,
+    read_bounded_body, read_bounded_upload,
 )
+from .origin import is_on_the_other_name, is_public_request, proxy_hops, public_hosts, request_origin
 from .response_headers import ResponseHeaders
 from .static_dir import (  # noqa: F401 - re-export, see above
     cache_header_statics,
@@ -286,7 +289,8 @@ _session_secret = _resolve_session_secret()
 
 # `https_only` defaults to True so cookies carry `Secure`. Setup writes
 # `ISTOTA_WEB_INSECURE_COOKIES=1` for `local` ingress, plain http on loopback,
-# where Secure protects nothing and Safari and WKWebView drop the cookie.
+# where Secure protects nothing and Safari and WKWebView drop the cookie. It is
+# about `[site] hostname`: at the public name the cookie is always Secure.
 _https_only = os.environ.get("ISTOTA_WEB_INSECURE_COOKIES", "").strip() not in ("1", "true", "yes")
 
 API_BODY_GUARD_PREFIX = "/istota/api/"
@@ -462,13 +466,32 @@ class _ApiBodyAuthGuard:
 
 _SESSION_COOKIE = "istota_session"
 
+
+class _SessionCookies:
+    """The session cookie, always ``Secure`` on a request at the public name.
+
+    `SessionMiddleware` fixes the cookie's flags when it is built, so there
+    are two, differing in ``https_only`` alone, and each request takes one.
+    """
+
+    def __init__(self, inner, *, https_only: bool, **options) -> None:
+        self.local = SessionMiddleware(inner, https_only=https_only, **options)
+        self.public = SessionMiddleware(inner, https_only=True, **options)
+
+    async def __call__(self, scope, receive, send) -> None:
+        chosen = self.local
+        if scope["type"] in ("http", "websocket") and is_public_request(_config, Headers(scope=scope).get("host")):
+            chosen = self.public
+        await chosen(scope, receive, send)
+
+
 app = FastAPI(title="Istota Web", lifespan=lifespan)
 app.add_middleware(_ApiBodyAuthGuard)
 app.add_middleware(RenewSession, secret_key=_session_secret, session_cookie=_SESSION_COOKIE)
 # Outside RenewSession, so a sign-in past its age is gone before a cookie is renewed.
 app.add_middleware(_SessionAge)
 app.add_middleware(
-    SessionMiddleware,
+    _SessionCookies,
     secret_key=_session_secret,
     same_site="lax",
     https_only=_https_only,
@@ -478,15 +501,16 @@ app.add_middleware(
 )
 
 
-def _trusted_loopback_hosts(config: Config) -> frozenset[str] | None:
-    """The ``Host`` values a loopback-only install answers at, or None for any.
+def _trusted_hosts(config: Config) -> frozenset[str] | None:
+    """The ``Host`` values a local install answers at, or None for any.
 
-    ``local_code`` derives them from ``[site] hostname``; no-auth from the
-    port ``istota serve`` bound, which ``--port`` can make differ from
-    ``[web] port``.
+    ``local_code`` derives the loopback ones from ``[site] hostname`` and adds
+    the public name; no-auth derives them from the port ``istota serve``
+    bound, which ``--port`` can make differ from ``[web] port``, and has no
+    public name.
     """
     if config.web.has_method("local_code"):
-        return local_login_hosts(config.site.hostname)
+        return local_login_hosts(config.site.hostname) | public_hosts(config)
     if config.web.has_method("none"):
         return no_auth_hosts(_no_auth_port(config))
     return None
@@ -498,12 +522,15 @@ def _no_auth_port(config: Config) -> int:
 
 
 class _LocalLoginHostGuard:
-    """On a loopback-only install, answer only at its loopback names.
+    """On a local install, answer only at its own names.
 
-    That is an install with local login codes, or no-auth on a checkout.
+    That is an install with local login codes, which may have a public name
+    beside its loopback ones, or no-auth on a checkout.
     Against DNS rebinding: a page on another name resolving to 127.0.0.1 would
     otherwise reach the login code route and the API with its own ``Host``,
     and in no-auth mode the API as the local administrator (ISSUE-778).
+    With local codes, a request at a loopback name that came through another
+    proxy is refused too: the codes are for this machine alone.
     Pure ASGI rather than ``@app.middleware``, which would wrap every
     streamed response.
     """
@@ -515,20 +542,24 @@ class _LocalLoginHostGuard:
         config = _config
         allowed = None
         if scope["type"] in ("http", "websocket") and config is not None:
-            allowed = _trusted_loopback_hosts(config)
+            allowed = _trusted_hosts(config)
         if allowed is not None:
-            from starlette.datastructures import Headers
-
             headers = Headers(scope=scope)
+            refusal = None
             # Fetch Metadata stops a page on another site, which the Host
             # check cannot see, firing a side-effecting GET (ISSUE-778).
             if host_refusal(headers, allowed) or (
                 config.web.has_method("none") and cross_site_refusal(headers)
             ):
+                refusal = UNKNOWN_HOST
+            elif (config.web.has_method("local_code") and not is_public_request(config, headers.get("host"))
+                    and forwarded_chain_refusal(headers)):
+                refusal = HOST_REWRITTEN
+            if refusal is not None:
                 if scope["type"] == "websocket":
                     await send({"type": "websocket.close", "code": 1008})
                 else:
-                    await Response("Unknown host", status_code=403, media_type="text/plain")(scope, receive, send)
+                    await Response(refusal, status_code=403, media_type="text/plain")(scope, receive, send)
                 return
         await self.inner(scope, receive, send)
 
@@ -651,6 +682,10 @@ def _session_auth(request: Request) -> dict:
     user = _get_session_user(request)
     if not user or not _config:
         raise _UnauthorizedException()
+    # The localhost cookie goes to every port there, so a copy of it must not
+    # work from the internet. A session without the field is an older, local one.
+    if (request.session.get("public") is True) != is_public_request(_config, request.headers.get("host")):
+        raise _UnauthorizedException()
     auth = request.session.get("auth") or {}
     if not isinstance(auth, dict):
         raise _UnauthorizedException()
@@ -722,7 +757,9 @@ def _require_admin(user: dict = Depends(_require_api_auth)) -> dict:
 
 
 def _verify_origin(request: Request) -> None:
-    """Check Origin/Referer header against configured hostname for CSRF protection.
+    """Check Origin/Referer against the configured name the request came in at, for CSRF protection.
+
+    A page at the local name cannot post to the public one, nor the reverse.
 
     In no-auth mode a page on any site can still POST to the loopback port, so
     an Origin or Referer must name this listener or the Vite dev server, port
@@ -740,9 +777,9 @@ def _verify_origin(request: Request) -> None:
         raise _ForbiddenException("missing origin")
     if not _config or not _config.site.hostname:
         raise _ForbiddenException("site.hostname not configured")
-    hostname, scheme = _get_external_origin()
+    hostname, scheme = _request_origin(request)
     expected_scheme: str | None = scheme
-    if scheme == "http" or not _https_only:
+    if not is_public_request(_config, request.headers.get("host")) and (scheme == "http" or not _https_only):
         hostname = published_authority(hostname, request.headers.get("host") or "")
         if scheme == "https":
             # Insecure cookies on a public name say the front may be plain
@@ -753,16 +790,14 @@ def _verify_origin(request: Request) -> None:
         raise _ForbiddenException(refusal)
 
 
-def _get_external_origin() -> tuple[str, str]:
-    """Get the external hostname and scheme for OAuth redirect URIs.
+def _request_origin(request: Request) -> tuple[str, str]:
+    """The configured hostname and scheme the browser is at (`origin.request_origin`).
 
-    Requires site.hostname to be configured — does not fall back to
-    request headers, which can be forged. Scheme is `http` when hostname is
-    a literal localhost / loopback (Docker dev path); otherwise `https`.
+    ValueError when `[site] hostname` is not set: a request header picks
+    between the configured names and is never used itself. Links for somebody
+    else take `origin.external_origin`.
     """
-    from istota.webui.origin import external_origin
-
-    return external_origin(_config)
+    return request_origin(_config, request.headers.get("host"))
 
 
 class _ForbiddenException(Exception):
@@ -816,12 +851,16 @@ public_router = APIRouter(prefix=public_api.PREFIX)
 def _nc_redirect_uri(request: Request) -> str:
     """Compute the OAuth redirect URI for the NC flow.
 
-    Precedence: explicit ``web.oauth2_redirect_uri`` > derived from ``site.hostname``.
+    Precedence: explicit ``web.oauth2_redirect_uri`` > the name the browser is
+    at, where the cookie holding the OAuth state is. An explicit one on this
+    install's other name gives way: setup writes one from ``[site] hostname``,
+    and the return would find no state there.
     Must match the URI registered with the NC OAuth2 client exactly.
     """
-    if _config and _config.web.oauth2_redirect_uri:
-        return _config.web.oauth2_redirect_uri
-    hostname, scheme = _get_external_origin()
+    explicit = _config.web.oauth2_redirect_uri if _config else ""
+    if explicit and not is_on_the_other_name(_config, request.headers.get("host"), explicit):
+        return explicit
+    hostname, scheme = _request_origin(request)
     return f"{scheme}://{hostname}/istota/callback"
 
 
@@ -971,9 +1010,13 @@ def _check_csrf(request: Request, purpose: str, submitted: object) -> bool:
             and hmac.compare_digest(expected.encode(), submitted.encode()))
 
 
+def _proxy_hops(request: Request) -> int:
+    return proxy_hops(_config, request.headers.get("host"))
+
+
 def _client_ip(request: Request) -> str | None:
     """The client as every per-address limit counts it, the calendar feed's and OCM's included (`network_key`)."""
-    return client_network(request, _config.web.trusted_proxy_hops)
+    return client_network(request, _proxy_hops(request))
 
 
 def _handoff_source(request: Request) -> str:
@@ -990,7 +1033,7 @@ def _handoff_source(request: Request) -> str:
 
 def _client_address(request: Request) -> str | None:
     """The full client address, for what a person reads; budgets take `_client_ip`."""
-    return forwarded_address(request, _config.web.trusted_proxy_hops)
+    return forwarded_address(request, _proxy_hops(request))
 
 
 async def _own_budget(request: Request, email: str) -> web_auth.Own | None:
@@ -1234,6 +1277,7 @@ def _start_session(request: Request, user_id: str, display_name: str, method: st
     request.session["user"] = {"username": user_id, "display_name": display_name}
     request.session["auth"] = {"method": method, "epoch": epoch}
     request.session["session_id"] = secrets.token_hex(16)
+    request.session["public"] = is_public_request(_config, request.headers.get("host"))
 
 
 def _log_sign_in(request: Request, method: str, outcome: str, user_id: str | None = None) -> None:
@@ -1248,6 +1292,11 @@ async def _account_of(email: str) -> str | None:
     except Exception:
         return None
     return identity.user_id if identity else None
+
+
+def _cookies_are_secure(request: Request) -> bool:
+    """`_SessionCookies`' rule, for a cookie the app sets itself."""
+    return _https_only or is_public_request(_config, request.headers.get("host"))
 
 
 async def _signed_in(request: Request, response: Response, method: str, *, known: bool | None = None,
@@ -1273,7 +1322,7 @@ async def _signed_in(request: Request, response: Response, method: str, *, known
 async def _know_browser(request: Request, response: Response, user_id: str, epoch: int) -> bool:
     """Set the known-browser cookie; True when the user's new browsers are announced."""
     known_browser.remember(response, known_browser.entries(request.cookies, _session_secret), user_id, epoch,
-                           secret=_session_secret, secure=_https_only)
+                           secret=_session_secret, secure=_cookies_are_secure(request))
     request.session["known_browser"] = True
     try:
         return await asyncio.to_thread(web_auth.watch_browsers, _config.db_path, user_id)
@@ -2114,7 +2163,7 @@ async def _google_authorize(request: Request, scopes: list[str]):
     The registered client carries the operator's whole ceiling as its default
     scope; authlib prefers the ``scope`` passed here, so this is an override.
     """
-    hostname, scheme = _get_external_origin()
+    hostname, scheme = _request_origin(request)
     return await _oauth.google.authorize_redirect(
         request, f"{scheme}://{hostname}/istota/google/callback",
         scope=" ".join(scopes), access_type="offline", prompt="consent",
@@ -2435,7 +2484,8 @@ async def public_context(request: Request):
     pages (`_MOBILE_PAGES`) are always in the sheet.
     """
     page = request.query_params.get("page", "")
-    fields: dict = {"methods": list(_config.web.auth), "sheet": _in_app_sheet(request) or page in _MOBILE_PAGES}
+    methods = [m for m in _config.web.auth if m != "local_code" or _local_codes_offered(request)]
+    fields: dict = {"methods": methods, "sheet": _in_app_sheet(request) or page in _MOBILE_PAGES}
     purposes = _SIGN_IN_PAGE_PURPOSES.get(page)
     if purposes is not None:
         form, code_request = purposes
@@ -3011,10 +3061,15 @@ async def sign_in_code_submit(request: Request):
 # Local login codes (the Mac app). `istota web login-code` mints one inside the
 # VM and the app opens /istota/auth/local#<code>: the fragment never reaches a
 # server log, and the page drops it from history before posting it here.
+def _local_codes_offered(request: Request) -> bool:
+    """Whether local codes exist for this request: the method on, and never at the public name."""
+    return _config.web.has_method("local_code") and not is_public_request(_config, request.headers.get("host"))
+
+
 @auth_router.get("/auth/local")
 async def local_login_page(request: Request):
     """The Mac app's sign-in address: the signed-out page, which reads the code from the fragment."""
-    if not _config.web.has_method("local_code"):
+    if not _local_codes_offered(request):
         raise HTTPException(status_code=404)
     return await _public_shell(request, _LOCAL_SIGN_IN_SHELL)
 
@@ -3026,10 +3081,10 @@ async def local_login_submit(request: Request):
     ``redirect`` with the server's landing, else ``dead`` (400) for a code that
     is unknown, used, expired or retired by a newer one, or whose account
     changed since; ``unavailable`` (503) when the lookup fails; ``method_off``
-    (404) without `local_code`. The host guard has already answered any other
-    name with 403.
+    (404) without `local_code` and at the public name. The host guard has
+    already answered any other name with 403.
     """
-    if not _config.web.has_method("local_code"):
+    if not _local_codes_offered(request):
         return _public_answer("method_off", 404)
     try:
         body = await _read_public_json(request, _CODE_FIELDS, purpose="local-login")
@@ -3635,14 +3690,25 @@ def _resolve_tz(client_tz: str, fallback: str) -> str:
 
 
 @api_router.get("/setup/state")
-async def setup_state():
+async def setup_state(request: Request):
     """The first-run setup page's question, answered by an app that is set up.
 
     The page is in this bundle too; asked here, it says so and offers Sign in.
     No session is needed, and no other setup route exists in this app: the
     setup server (`webui/setup_app.py`) is a separate process.
+
+    ``public_name`` is whether the request came in at `[site] public_hostname`.
+    Doctor's `web.public_address` asks there, so a no means that the front
+    replaced the Host header. It sends `DOCTOR_FORWARDED_FOR` too, and
+    ``visitor`` says what the sign-in limit would count it as: its own address
+    (``known``), the one it claimed (``claimed``) or none (``unknown``).
     """
-    return {"phase": "configured"}
+    public = is_public_request(_config, request.headers.get("host"))
+    answer = {"phase": "configured", "public_name": public}
+    if public:
+        address = _client_ip(request)
+        answer["visitor"] = {None: "unknown", DOCTOR_FORWARDED_FOR: "claimed"}.get(address, "known")
+    return answer
 
 
 def _user_show_nav_unread_badges(username: str) -> bool:
@@ -3820,7 +3886,7 @@ async def api_me(request: Request, response: Response, user: dict = Depends(_req
                     return bool(db.list_user_groups(conn, username))
 
             features["groups"] = await asyncio.to_thread(_has_groups)
-        receiving = features["sharing_ocm"] and bool(_config.site.hostname)
+        receiving = features["sharing_ocm"] and bool(_config.site.link_hostname)
         if not features["workspace"] and _config.db_path:
             from istota import db
             from istota.workspace.places import list_places
@@ -3942,7 +4008,7 @@ async def api_account_password(request: Request, response: Response):
     # The new epoch, one on: this browser just gave the old password, so it stays known.
     known_browser.remember(
         response, known_browser.entries(request.cookies, _session_secret), identity.user_id,
-        identity.credential_epoch + 1, secret=_session_secret, secure=_https_only,
+        identity.credential_epoch + 1, secret=_session_secret, secure=_cookies_are_secure(request),
     )
     return {"signed_out": True}
 
@@ -8773,7 +8839,7 @@ def _google_workspace_connection_payload(config: Config) -> dict:
     Presence does not verify Google credentials.
     """
     from istota.credentials.google_scopes import offered_services, unoffered_scopes
-    from istota.webui.origin import external_origin
+    from istota.webui.origin import site_origins
 
     google = config.google_workspace
     missing = []
@@ -8783,12 +8849,10 @@ def _google_workspace_connection_payload(config: Config) -> dict:
     if not secret_set:
         missing.append("client_secret")
     try:
-        hostname, scheme = external_origin(config)
+        origins = site_origins(config)
     except ValueError:
-        redirect_uri = None
+        origins = []
         missing.append("site_hostname")
-    else:
-        redirect_uri = f"{scheme}://{hostname}/istota/google/callback"
     if not google.scopes:
         missing.append("scopes")
     if not google.enabled:
@@ -8803,7 +8867,8 @@ def _google_workspace_connection_payload(config: Config) -> dict:
         "enabled": bool(google.enabled),
         "client_id": google.client_id,
         "client_secret_set": secret_set,
-        "redirect_uri": redirect_uri,
+        # A connection returns to the name the browser is at, so each is registered.
+        "redirect_uris": [f"{scheme}://{hostname}/istota/google/callback" for hostname, scheme in origins],
         "services": offered_services(google.scopes),
         "additional_scopes": unoffered_scopes(google.scopes),
         "narrowed_users": _google_narrowed_users(config) if google.enabled else [],
@@ -8938,6 +9003,36 @@ def _vpn_connection_payload(config: Config) -> dict:
     }
 
 
+def _public_address_connection_payload(config: Config) -> dict | None:
+    """The public name of an install that answers at `localhost`, or None on any other.
+
+    Fetches nothing: whether the name leads here is the daemon's last
+    ``web.public_address`` row, and complete settings do not say it does.
+    """
+    from istota import doctor
+    from istota.config import is_loopback_hostname
+
+    site = config.site
+    if not is_loopback_hostname(site.hostname):
+        return None
+    check = None
+    if site.public_hostname:
+        check = _recorded_checks(config, "web.public_address", card="public_address").get("web.public_address")
+        # Recorded before the name was set.
+        if check and check["status"] == doctor.SKIP:
+            check = None
+    return {
+        "id": "public_address",
+        "label": "Public address",
+        "status": "configured" if site.public_hostname else "off",
+        "address": f"https://{site.public_hostname}" if site.public_hostname else "",
+        "local_address": f"http://{site.hostname}",
+        "tunnel": site.tunnel,
+        "service_url": doctor.TUNNEL_SERVICE_URL if site.tunnel else doctor.own_front_service(config),
+        "check": check,
+    }
+
+
 def _whatsapp_connection_payload() -> dict:
     """One card's worth of facts about the deployment's WhatsApp link.
 
@@ -9013,7 +9108,8 @@ async def admin_connections(_: dict = Depends(_require_admin)):
     google = await asyncio.to_thread(_google_workspace_connection_payload, config)
     servarr = await asyncio.to_thread(_servarr_connection_payload, config)
     vpn = await asyncio.to_thread(_vpn_connection_payload, config)
-    return {"connections": [nextcloud, payload, google, servarr, vpn]}
+    public = await asyncio.to_thread(_public_address_connection_payload, config)
+    return {"connections": [nextcloud, payload, google, servarr, vpn, *([public] if public else [])]}
 
 
 @api_router.get("/admin/connections/whatsapp/pairing")
@@ -19999,14 +20095,14 @@ def _sharing_listing(user_id: str) -> dict:
         feed_link = events.token_info(conn, user_id)
         if feed_link is not None:
             feed_link = {key: _iso_utc(value) for key, value in feed_link.items()}
-        receiving = bool(_config.sharing.ocm.enabled and _config.site.hostname)
+        receiving = bool(_config.sharing.ocm.enabled and _config.site.link_hostname)
         shares = sources.sources_for_user(conn, user_id, kinds=("ocm_share",))
         # With OCM off the section stays while shares do, so they can still
         # be removed; no new offer can arrive then, so none are listed.
         if receiving or shares:
             ocm = {
                 "enabled": receiving,
-                "federated_id": f"{user_id}@{_config.site.hostname}" if receiving else None,
+                "federated_id": f"{user_id}@{_config.site.link_hostname}" if receiving else None,
                 "pending": ([_ocm_offer_dict(offer) for offer in shared_source.waiting(conn, user_id)]
                             if receiving else []),
                 "shares": [_ocm_share_dict(share) for share in shares],
@@ -20024,7 +20120,7 @@ def _sharing_listing(user_id: str) -> dict:
             "effective_delivery": events.effective_delivery(_config, delivery),
             "email_enabled": bool(_config.email.enabled),
             "feed": feed_link,
-            "can_link": bool(_config.site.hostname),
+            "can_link": bool(_config.site.link_hostname),
             "reachable_elsewhere": events.feed_reachable_elsewhere(_config),
         },
         # Folders shared over OCM. Absent while OCM is off, so the card hides
@@ -20146,7 +20242,7 @@ async def settings_sharing_calendar_feed(user: dict = Depends(_require_api_auth)
     """Make the user's Istota calendar feed link, or replace it; the URL is shown this once."""
     if _config is None or not _config.db_path:
         return _sharing_refusal(503, "unavailable", "Config not loaded")
-    if not _config.site.hostname:
+    if not _config.site.link_hostname:
         return _sharing_refusal(503, "no_hostname", "This server has no public name to link to.")
     try:
         url = await asyncio.to_thread(_issue_calendar_feed, user["username"])
@@ -20954,7 +21050,7 @@ def _location_webhook_url(token: str = "<token>") -> str:
     carries a working URL) and ``/location/settings-info`` (which leaves the
     placeholder, since it must never echo a stored token).
     """
-    hostname = _config.site.hostname if _config else ""
+    hostname = _config.site.link_hostname if _config else ""
     if not hostname:
         return f"/webhooks/location?token={token}"
     return f"https://{hostname}/webhooks/location?token={token}"
@@ -22650,7 +22746,7 @@ async def api_location_devices_mint(request: Request, user: dict = Depends(_requ
             "The location module is off for this user, so an ingest "
             "token would not be accepted. Enable it in Settings first.",
         )
-    if not _config.site.hostname:
+    if not _config.site.link_hostname:
         # With no hostname the webhook URL is relative: the QR decoder rejects
         # it for not being https, and a tracker cannot post to it. Reachable
         # only on a no-auth install, where `_verify_origin` does not check.

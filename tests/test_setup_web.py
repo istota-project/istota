@@ -14,6 +14,7 @@ import re
 import tomllib
 import types
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -1784,7 +1785,15 @@ class TestTheForwardedPort:
 
     def test_with_no_forward_the_local_address_is_8080(self, server):
         _app, client = server
-        assert client.get("/istota/api/setup/state").json()["local_address"] == "localhost:8080"
+        body = client.get("/istota/api/setup/state").json()
+        assert body["local_address"] == "localhost:8080"
+        assert body["mac"] == ""
+
+    @pytest.mark.parametrize(("extra", "mac"), [("", "cli"), ("ISTOTA_DESKTOP_APP=1\n", "app")])
+    def test_state_says_a_macs_vm_and_what_set_it_up(self, dirs, clock, extra, mac):
+        (dirs.vm_dir / "host.env").write_text("LOCAL_FORWARD_PORT=8181\n" + extra)
+        _app, client = _make(dirs, clock)
+        assert client.get("/istota/api/setup/state").json()["mac"] == mac
 
     def test_validate_refuses_another_port_in_plain_words(self, forwarding):
         _app, client = forwarding
@@ -2143,6 +2152,36 @@ class TestARerunFinish:
         assert (dirs.vm_dir / setup_app.SETUP_DONE).exists()
         assert db_path.read_bytes() == db_before
         assert len(list((dirs.data_dir / "config").glob("config.toml.bak.*"))) == 1
+
+    @staticmethod
+    def _with_public_address(dirs) -> Path:
+        """A stack at a public name, its tunnel's token stored."""
+        _set_up(dirs, **_NATIVE_STACK, public_hostname="istota.example.com", tunnel="cloudflare")
+        token = dirs.vm_dir / "secrets" / "istota_cloudflare_tunnel_token"
+        token.unlink()
+        token.write_text("stub-token")
+        return token
+
+    def test_a_public_address_and_its_token_are_kept(self, dirs, clock, _every_module):
+        self._with_public_address(dirs)
+        before = _stack_files(dirs)
+        _app, client = _rerun(dirs, clock)
+        assert "public_address" not in client.get("/istota/api/setup/state").json()
+        assert _unlock(client).status_code == 200
+        # For the address screen, which says what another choice does to it.
+        assert client.get("/istota/api/setup/state").json()["public_address"] == "istota.example.com"
+        assert _finish(client).status_code == 200
+        assert _stack_files(dirs) == before
+
+    def test_an_address_of_its_own_ends_the_public_one(self, dirs, clock, _every_module):
+        token = self._with_public_address(dirs)
+        _app, client = _rerun(dirs, clock)
+        assert _unlock(client).status_code == 200
+        _draft(client, ingress="direct", hostname="istota.example.net", tls_cert_source="acme")
+        assert _finish(client).status_code == 200
+        site = tomllib.loads((dirs.data_dir / "config" / "config.toml").read_text())["site"]
+        assert site == {"hostname": "istota.example.net"}
+        assert token.read_text() == "stub-token"
 
     def test_an_edit_is_written(self, dirs, clock, _every_module):
         _set_up(dirs, **_NATIVE_STACK)

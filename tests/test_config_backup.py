@@ -180,6 +180,13 @@ class TestRuntimeKeys:
 
         assert set(VPN_SECRETS) <= _omitted(_gather(install, ""), "daemon_only")
 
+    def test_the_tunnels_token_is_named_as_left_out_and_not_restored(self, install):
+        from istota.setup_wizard import TUNNEL_SECRETS
+
+        assert TUNNEL_SECRETS <= _omitted(_gather(install, ""), "daemon_only")
+        for name in TUNNEL_SECRETS:
+            assert backup.destination_refusal("file", name)
+
     def test_the_policy_refuses_runtime_and_unknown_destinations(self):
         assert backup.destination_refusal("file", "istota_web_session_secret_key")
         assert backup.destination_refusal("file", "istota_browser_api_token")

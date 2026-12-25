@@ -37,7 +37,8 @@
 #              localize-stops-mount-at-once (istota-stack localize-workspace)
 #   host-folder: no-workspace-marker (row L1), host-loopback-unblocked,
 #              no-browser-firewall-on-host-folder, gateway-grant-not-refused (row L2),
-#              default-mounts-in-template (row L3), mac-shim-without-drop (row L4)
+#              default-mounts-in-template (row L3), mac-shim-without-drop (row L4),
+#              no-tunnel-firewall (the public address's tunnel)
 #   proxied:   no-allow-list, no-docker-user-rule (row 18),
 #              role-user-settings-unchecked (the management role's --check)
 #
@@ -241,6 +242,14 @@ control default-mounts-in-template \
 control mac-shim-without-drop \
     "row L4: the Mac CLI's exec sent to compose exec daemon, past istota-drop" \
     "$VM/test_host_folder.py::TestTheMacCliExecsAsTheDaemon::test_the_mac_cli_execs_as_10001_with_no_capabilities"
+
+T="$VM/test_public_address.py::TestWhatTheTunnelReaches"
+control no-tunnel-firewall \
+    "the VM without the firewall rules for the tunnel's container" \
+    "$T::test_it_reaches_no_other_port_of_nginx" \
+    "$T::test_it_reaches_no_listener_on_the_vm" \
+    "$T::test_it_reaches_no_port_on_the_mac" \
+    "$T::test_it_reaches_no_private_range"
 
 control mac-network-unsettled \
     "the VM without hostLoopback off and without the forward that ignores the rest" \

@@ -1754,6 +1754,44 @@ def local_login_hosts(hostname: str) -> frozenset[str]:
     return _loopback_hosts(int(port), ("localhost", "127.0.0.1"))
 
 
+def is_loopback_hostname(hostname: str) -> bool:
+    """Whether ``[site] hostname`` names this machine alone, port or no port.
+
+    Such an install is served over plain http, and is the only one that may
+    name a ``public_hostname`` beside it. ValueError for an unparsable one.
+    """
+    # A bare `::1` has no name to urlsplit, and is taken as written.
+    return (urlsplit(f"//{hostname}").hostname or hostname) in ("localhost", "127.0.0.1", "::1")
+
+
+_DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def public_hostname_refusal(name: str) -> str | None:
+    """Why ``[site] public_hostname`` cannot be ``name``, or None when it can.
+
+    A bare DNS name of two labels or more, in any case. It decides which
+    requests are trusted, so nothing is trimmed or repaired.
+    """
+    if not name.isascii():
+        return "write an internationalized name in its xn-- form"
+    labels = name.lower().split(".")
+    if len(name) > 253 or not all(_DNS_LABEL.fullmatch(label) for label in labels):
+        return "it must be a bare DNS name such as istota.example.com, with no scheme, port or path"
+    if labels[-1] == "localhost":
+        return "it is a loopback name"
+    # A browser reads a name whose last label is a number as an IPv4 address.
+    if not labels[-1][0].isalpha():
+        return "it must be a name and not an IP address"
+    if len(labels) < 2:
+        return "it must have a domain, as in istota.example.com"
+    return None
+
+
+SITE_TUNNELS = ("cloudflare",)
+"""``[site] tunnel`` values besides empty, which is a front the person runs."""
+
+
 VITE_DEV_PORT = 5173
 """The Vite dev server's port, `DEV_PORT` in `web/vite.config.ts` (held equal by
 `tests/test_no_auth_web_mode.py`). Its pages may post to a no-auth listener."""
@@ -1915,10 +1953,13 @@ class WebConfig:
 
 @dataclass
 class SiteConfig:
-    """The deployment's public DNS name.
+    """The names the web app answers at.
 
-    Used by the web app for OAuth2 redirect derivation, origin/CSRF checks,
-    and webhook URLs.
+    ``hostname`` is where the install itself is served: a public DNS name, or
+    ``localhost:<port>`` on a local one. Such a local install may also answer
+    at ``public_hostname``, through a tunnel or a front in front of it. What a
+    request is held to follows the name it came in at (`webui.origin`); what
+    is written for somebody else to open uses ``link_hostname``.
 
     The agent-writable static web root (``enabled`` / ``base_path``) was
     removed in ISSUE-194: a publicly-served directory the agent could write
@@ -1928,6 +1969,13 @@ class SiteConfig:
     tripping a gate. Serving static assets is now entirely outside istota.
     """
     hostname: str = ""        # e.g. "istota.example.com"
+    public_hostname: str = "" # a bare DNS name, only beside a loopback hostname
+    tunnel: str = ""          # "cloudflare", or "" for a front of the person's own
+
+    @property
+    def link_hostname(self) -> str:
+        """The name to put in a link."""
+        return self.public_hostname or self.hostname
 
 
 @dataclass
@@ -7489,6 +7537,7 @@ def load_config(
     _validate_advisor_model(config)
     _validate_nextcloud_workspace(config)
     _validate_local_login(config)
+    _validate_public_hostname(config)
     _validate_sharing_ocm(config)
     _validate_sms(config)
     _validate_whatsapp(config)
@@ -7620,7 +7669,7 @@ def sms_structural_config_errors(config: Config) -> list[str]:
         errors.append("default_sender_number must be an exact E.164 number")
     elif sms.default_sender_number not in sms.service_numbers:
         errors.append("default_sender_number must be present in service_numbers")
-    if not config.site.hostname.strip():
+    if not config.site.link_hostname.strip():
         errors.append("site.hostname is required")
     if not 1 <= sms.max_segments <= 10:
         errors.append("max_segments must be between 1 and 10")
@@ -7672,20 +7721,52 @@ def _validate_local_login(config: Config) -> None:
         )
 
 
+def _validate_public_hostname(config: Config) -> None:
+    """The second name a local install answers at, and what carries it there.
+
+    A name that cannot be used stops the load, since it decides which requests
+    are trusted. A tunnel that cannot run costs only the tunnel.
+    """
+    site = config.site
+    if site.public_hostname:
+        refusal = public_hostname_refusal(site.public_hostname)
+        if refusal:
+            raise ValueError(f"[site] public_hostname is {site.public_hostname!r}: {refusal}")
+        if not is_loopback_hostname(site.hostname):
+            raise ValueError(
+                "[site] public_hostname is for an install whose [site] hostname is "
+                f"localhost:<port>; this one is served at its own address already ({site.hostname!r})"
+            )
+        site.public_hostname = site.public_hostname.lower()
+    if site.tunnel and site.tunnel not in SITE_TUNNELS:
+        report_problem(
+            "discarded", ("site", "tunnel"),
+            "[site] tunnel must be one of %s or empty; ignoring %r", ", ".join(SITE_TUNNELS), site.tunnel,
+        )
+        site.tunnel = ""
+    if site.tunnel and not site.public_hostname:
+        report_problem(
+            "discarded", ("site", "tunnel"),
+            "[site] tunnel is set with no public_hostname for it to serve; ignoring it",
+        )
+        site.tunnel = ""
+
+
 def _validate_sharing_ocm(config: Config) -> None:
-    """OCM is served on ``[site] hostname``, so not on the operator's Nextcloud host.
+    """OCM is served on the site's link name, so not on the operator's Nextcloud host.
 
     A proxied install sharing a hostname with the Nextcloud it fronts would
     put istota's ``/ocm/`` and ``<user>@<host>`` ids over Nextcloud's own.
     Hosts are compared without scheme, port or path.
     """
-    if not config.sharing.ocm.enabled or not config.nextcloud.url or not config.site.hostname:
+    if not config.sharing.ocm.enabled or not config.nextcloud.url or not config.site.link_hostname:
         return
-    site_host = urlsplit(f"//{config.site.hostname.strip()}").hostname
+    site_host = urlsplit(f"//{config.site.link_hostname.strip()}").hostname
     nextcloud_host = urlsplit(config.nextcloud.url.strip()).hostname
     if site_host and site_host == nextcloud_host:
         raise ValueError(
-            "[sharing.ocm] enabled needs [site] hostname to be a host of istota's own; "
+            f"[sharing.ocm] enabled needs [site] {'public_hostname' if config.site.public_hostname else 'hostname'} "
+            "to be a host of istota's own; "
             f"it is the host of [nextcloud] url ({site_host!r}), whose OCM it would shadow"
         )
 

@@ -859,6 +859,8 @@ istota setup --vm-dir DIR [OPTIONS]          # the questions in the terminal
 istota setup --web [--local] [--force] --vm-dir DIR   # in a browser
 istota setup --desktop-app --vm-dir DIR      # hand a local install to the Mac app
 istota setup --forwarded-port N --vm-dir DIR # move a local install to localhost:N, nothing else
+istota setup --public-address NAME --public-front cloudflare|proxy --vm-dir DIR   # a public name, nothing else
+istota setup --no-public-address --vm-dir DIR   # take it away again
 istota setup --snapshot DIR --vm-dir DIR     # copies for a browser setup that does not finish
 istota setup --restore DIR --vm-dir DIR
 ```
@@ -875,6 +877,9 @@ istota setup --restore DIR --vm-dir DIR
 | `--storage local\|host-folder` | Without one: the server's disk, or the folder that a Mac shares. A later run keeps it |
 | `--no-email-login` | No sign-in with an email address |
 | `--data-dir DIR` | The state directory. `/data` in the image |
+| `--public-address NAME` | Writes the [public name](../configuration/core.md#site) of a local install and changes nothing else. Exits 0 when it was so already, 3 when it changed, 78 when it was refused and 1 when it failed |
+| `--public-front cloudflare\|proxy` | With it: whether the stack runs a Cloudflare tunnel, or a front of your own is there |
+| `--no-public-address` | Takes the public name away, with the same exit codes |
 | `--shape container` | Which kind of install to set up. The image sets it, and there is no other |
 
 ```bash

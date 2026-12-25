@@ -95,7 +95,8 @@ def _location_blocks(path: Path) -> dict[str, str]:
 
 
 @pytest.mark.parametrize("name", [
-    "istota.conf.template", "root-locations.conf", "root-locations-site.conf", "direct-http.conf"])
+    "istota.conf.template", "root-locations.conf", "root-locations-site.conf", "direct-http.conf",
+    "listen-public.conf"])
 def test_every_location_says_what_it_logs(name):
     blocks = _location_blocks(NGINX / name)
     assert blocks

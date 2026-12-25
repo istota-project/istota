@@ -47,7 +47,7 @@ The user's answer to an invitation is recorded when it comes from that address, 
 
 ### The feed
 
-`https://<hostname>/istota/calendar/<token>.ics`. **There is no sign-in. The address is the key**, and whoever has it reads all events that were not cancelled, past ones too, also those sent as invitations. It is shown once. nginx keeps it out of its log. Reset address and Remove address end the old one at once. One address answers 120 requests an hour.
+`https://<hostname>/istota/calendar/<token>.ics`, with the [public hostname](configuration/core.md#site) of a local install that has one. **There is no sign-in. The address is the key**, and whoever has it reads all events that were not cancelled, past ones too, also those sent as invitations. It is shown once. nginx keeps it out of its log. Reset address and Remove address end the old one at once. One address answers 120 requests an hour.
 
 ## Invitations to the bot
 
@@ -55,7 +55,7 @@ A meeting invitation in mail that the organizer sent to the bot's own address is
 
 ## Folders
 
-`<user id>@<hostname>` is a user's federated address. [The operator turns this on](../how-to/operate/turn-on-folder-shares.md).
+`<user id>@<hostname>` is a user's federated address, with the public hostname of a local install that has one. [The operator turns this on](../how-to/operate/turn-on-folder-shares.md).
 
 | | |
 |---|---|

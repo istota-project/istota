@@ -41,10 +41,14 @@ The top level of `config.toml`, and the tables that belong to no single channel 
 | Setting | Default | Description |
 |---|---|---|
 | `hostname` | `""` | The public DNS name, with the port when it is not 443 (`istota.example.com:8443`). Used for the OAuth2 redirect, the origin check, webhook addresses and links |
+| `public_hostname` | `""` | A second name for an install whose `hostname` is `localhost:<port>`, answered over HTTPS on port 443 through a tunnel or a proxy on the same machine. A DNS name of two labels or more, without a scheme, port, path or wildcard; an international name in its `xn--` form. Links, webhook addresses, the calendar feed and federated addresses then use it. Any other value, or one beside a `hostname` that is not local, stops the config from loading |
+| `tunnel` | `""` | `"cloudflare"`: the stack runs a [Cloudflare tunnel](../stack.md#the-tunnel-container) for `public_hostname`. Empty: nothing does, and a front of your own is expected. Another value, or one without `public_hostname`, is ignored with a warning |
 
 The origin check compares scheme, name and port. While `hostname` is empty, a location device cannot be added: creating its token answers 409. SMS and one-use links need it too.
 
 On the stack, `istota setup --hostname` writes it. In `direct` and `proxied` ingress its name must equal `DOMAIN` in `host.env`, which has no port, or the daemon refuses to start. `istota-stack setup --force` changes both. The local VM writes `localhost:<port>`.
+
+[`istota-stack public-address`](../cli/istota-stack.md#the-public-address) writes `public_hostname` and `tunnel`. The stack refuses to start with `public_hostname` under any ingress but `local`, and Open Cloud Mesh refuses one that is the host of `[nextcloud] url`. The web app answers at both names. Each has its own sessions, and a page at one cannot post to the other.
 
 `enabled` and `base_path` are retired and ignored with a warning. Istota serves no directory that a task can write.
 
@@ -56,14 +60,14 @@ On the stack, `istota setup --hostname` writes it. In `direct` and `proxied` ing
 | `port` | `8766` | Its port |
 | `auth` | `["nextcloud"]` | Sign-in methods, [below](#sign-in-methods). A single string is accepted. An unknown name is dropped with a warning. `ISTOTA_WEB_AUTH`, comma-separated, overrides it |
 | `session_secret_key` | `""` | Key that sessions are signed with. `ISTOTA_WEB_SESSION_SECRET_KEY` overrides it |
-| `trusted_proxy_hops` | `0` | Trusted proxies in front of the web app. It picks the client address out of `X-Forwarded-For` for `auth_throttle_max_ip`. Safe only when the web app cannot be reached around those proxies |
+| `trusted_proxy_hops` | `0` | Trusted proxies in front of the web app. It picks the client address out of `X-Forwarded-For` for `auth_throttle_max_ip`. Safe only when the web app cannot be reached around those proxies. Leave out the front of `[site] public_hostname`: it is counted by itself, unless this is `0` |
 | `token_storage` | `"ephemeral"` | Where users' Nextcloud tokens are kept. `"ephemeral"`: in the session only. `"encrypted"`: in the database, which posting to Talk as the user and syncing read state to Talk need. A Nextcloud OAuth token gives full access to the account. `"encrypted"` needs `ISTOTA_WEB_TOKEN_KEY`, at least 32 characters, in the web process only. Any other value is read as `"ephemeral"` with a warning. `istota setup` writes `"encrypted"` on the stack, whose entrypoint makes the key in `/data/.web_token_key`. `ISTOTA_WEB_TOKEN_STORAGE` overrides it |
 | `oauth2_provider` | `""` | Public URL of the Nextcloud users sign in at, with no trailing slash |
 | `oauth2_client_id` | `""` | The Nextcloud OAuth 2.0 client's id |
 | `oauth2_client_secret` | `""` | Its secret. `ISTOTA_WEB_OAUTH2_CLIENT_SECRET` overrides it |
 | `oauth2_token_endpoint` | `""` | Token URL for server-to-server requests, when it differs from the public one |
 | `oauth2_userinfo_endpoint` | `""` | The same for the user information URL |
-| `oauth2_redirect_uri` | `""` | Redirect URI. Empty derives it from the request |
+| `oauth2_redirect_uri` | `""` | Redirect URI. Empty derives it from the request. One on `[site] hostname` or `public_hostname` gives way to the name that the browser is at |
 | `auth_enrol_ttl_hours` | `168` | Lifetime of an enrolment link |
 | `auth_reset_ttl_hours` | `1` | Lifetime of a password reset link |
 | `auth_step_up_ttl_minutes` | `10` | Lifetime of a confirmation for a sensitive action: an emailed code, or the account password where mail is not set up. Deleting a user's job or briefing takes either |
@@ -87,7 +91,7 @@ The four lifetimes, `auth_session_max_days`, `auth_throttle_max_email`, `auth_th
 |---|---|
 | `"nextcloud"` | OAuth2 against Nextcloud |
 | `"email"` | An email identity, with a password or an emailed code. Identities are managed with [`istota auth`](../cli/istota.md#web-login-identities). Codes work without passwords once SMTP is set up |
-| `"local_code"` | The Mac app's one-use codes from `istota web login-code`. Needs `[site] hostname = "localhost:<port>"`, or the config does not load. The web app then answers only at `localhost` and `127.0.0.1` on that port. The stack refuses it under any ingress but `local` |
+| `"local_code"` | The Mac app's one-use codes from `istota web login-code`. Needs `[site] hostname = "localhost:<port>"`, or the config does not load. The web app then answers only at `localhost` and `127.0.0.1` on that port, and at `[site] public_hostname`, where these codes are refused. The stack refuses it under any ingress but `local` |
 | `"none"` | Nothing. It must be the only method, and only `istota serve` on the loopback address accepts it; the stack and a direct uvicorn refuse it. It answers only at `localhost`, `127.0.0.1` and `[::1]` on the port `serve` bound, and accepts a POST only from that origin or the Vite dev server on port 5173. A public proxy in front of it gives everyone access |
 
 `istota setup` writes `"nextcloud"` when it is given `--oauth-client-id`, and `"email"` unless `--no-email-login`. [How to move sign-in to email](../../how-to/operate/move-sign-in-to-email.md) has the safe order for replacing one with the other.

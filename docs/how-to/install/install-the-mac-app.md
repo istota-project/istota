@@ -37,19 +37,21 @@ The app names anything the Mac is missing. With a requirement missing, it offers
 
 2. Choose the folder for Istota's files, `~/Istota` by default, and the port its window opens on. The folder cannot be in iCloud or a cloud storage folder, or under Documents, Desktop or Downloads. Leave Resources as it is unless you want another size for the VM.
 3. Wait for the progress screen. Nothing is downloaded in this step. If you choose Cancel…, Resume continues later, also after you quit the app.
-4. When the setup page opens in the window, answer its screens. For how people reach Istota, choose "Only on this computer". [Setup questions](../../reference/setup-questions.md) describes each one.
+4. When the setup page opens in the window, answer its screens. Istota answers at `localhost` on this Mac, and you can [give it a public address](../operate/reach-a-local-install-from-outside.md) afterwards. [Setup questions](../../reference/setup-questions.md) describes each one.
 
 The app then signs you in and opens the web UI. In the background it installs Claude Code and Google Chrome inside the VM. Istota works meanwhile, except for what needs them: a Claude subscription as the model, and browsing the web. The menu shows their progress, with Retry if one fails. An outbound firewall such as Little Snitch may hold these downloads until you allow the app's `limactl` to connect.
 
 ## Install the command-line tools
 
-If you want `istota-stack` and `istota` in Terminal, open Settings, Command-Line Tools, and choose `/usr/local/bin` or `~/.local/bin`. macOS asks for an administrator password for `/usr/local/bin` unless your account can already write there. If the command-line install is also on this Mac, choose `/usr/local/bin`, since `~/.local/bin/istota-stack` is that install's own command.
+If you want `istota-stack` and `istota` in Terminal, open Settings, CLI Tools, and choose `/usr/local/bin` or `~/.local/bin`. macOS asks for an administrator password for `/usr/local/bin` unless your account can already write there. If the command-line install is also on this Mac, choose `/usr/local/bin`, since `~/.local/bin/istota-stack` is that install's own command.
 
 ## Check that it worked
 
 Send the bot a message in the window. If it answers, the install works. If it does not, install the command-line tools and follow [how to check a new install](check-a-new-install.md).
 
 To open Istota at login, choose Open at Login in the menu-bar menu. Closing the window leaves Istota running; Quit Istota stops it.
+
+Istota answers on this Mac only. For your phone, the iPhone app or text messages, [give it a public address](../operate/reach-a-local-install-from-outside.md).
 
 ## Related
 

@@ -1,0 +1,64 @@
+# The Cloudflare tunnel for `[site] public_hostname`: cloudflared, which connects out
+# to Cloudflare and passes what arrives there on to nginx.
+#
+# istota-stack adds this file with -f when `[site] tunnel` is "cloudflare" and the
+# container can start (`tunnel_left_out` has the conditions). The token is the base
+# file's secret, mounted here and on no other service.
+#
+# The name's route is set in Cloudflare's dashboard, with http://istota:8080 as its
+# Service URL (`istota.doctor.TUNNEL_SERVICE_URL`): the alias below, and the listener
+# of docker/nginx/listen-public.conf. The network holds nginx and this container
+# alone, so no route written there finds the daemon, web or the browser by name.
+services:
+  cloudflared:
+    # The digest is the multi-architecture index's.
+    image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+    # istota-stack pulls it before `up`, where a failure costs the tunnel alone.
+    pull_policy: never
+    command: ["tunnel", "--no-autoupdate", "run"]
+    # The token file's owner; it is 0400.
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    secrets:
+      - istota_cloudflare_tunnel_token
+    environment:
+      TUNNEL_TOKEN_FILE: /run/secrets/istota_cloudflare_tunnel_token
+      TUNNEL_METRICS: 127.0.0.1:20241
+      # Debug would log each request's address and headers.
+      TUNNEL_LOGLEVEL: info
+    # Healthy is connected to Cloudflare, which is what `ready` asks.
+    healthcheck:
+      test: ["CMD", "cloudflared", "tunnel", "--metrics", "127.0.0.1:20241", "ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    networks:
+      tunnel: {}
+    restart: unless-stopped
+    # The base file's `x-logging`, which an anchor cannot reach from here.
+    logging:
+      driver: ${ISTOTA_LOG_DRIVER:-json-file}
+      options:
+        tag: "{{.Name}}"
+
+  nginx:
+    networks:
+      default: {}
+      tunnel:
+        aliases: [istota]
+
+networks:
+  tunnel:
+    driver_opts:
+      # Fixed for the VM's firewall (host/istota-devbox-egress.sh), which matches this
+      # container by its interface. Linux allows 15 characters, and the egress hold
+      # needs the `br-`.
+      com.docker.network.bridge.name: br-istota-tun

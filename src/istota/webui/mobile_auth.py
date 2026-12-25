@@ -257,21 +257,22 @@ def pairing_server(config) -> str:
     parts = urlsplit(f"//{host}")
     if (parts.username is not None or parts.password is not None or parts.path or parts.query
             or parts.fragment or not parts.hostname):
-        raise ValueError("site.hostname is not a bare host")
+        raise ValueError("the site's hostname is not a bare host")
     port = parts.port
     if port is not None and not 1 <= port <= 65535:
-        raise ValueError("site.hostname has an invalid port")
+        raise ValueError("the site's hostname has an invalid port")
     name = parts.hostname.lower()
     if ":" in name:
-        raise ValueError("site.hostname is an IPv6 literal")
+        raise ValueError("the site's hostname is an IPv6 literal")
     try:
         authority = name.encode("idna").decode("ascii")
     except UnicodeError as exc:
-        raise ValueError("site.hostname is not a valid domain name") from exc
+        raise ValueError("the site's hostname is not a valid domain name") from exc
     # The stdlib codec is IDNA 2003, which remaps some names (ß, joiners, width
-    # forms) to a different domain than browsers and iOS resolve.
-    if authority.encode("ascii").decode("idna") != name:
-        raise ValueError("site.hostname has no unambiguous ASCII form")
+    # forms) to a different domain than browsers and iOS resolve. An ASCII name,
+    # an xn-- one included, was not converted.
+    if not name.isascii() and authority.encode("ascii").decode("idna") != name:
+        raise ValueError("the site's hostname has no unambiguous ASCII form")
     if port is not None and port != 443:
         authority += f":{port}"
     return f"https://{authority}{WEB_UI_BASE_PATH}/"

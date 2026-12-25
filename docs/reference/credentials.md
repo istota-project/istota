@@ -39,6 +39,7 @@ The account is the bot's own, or the install's. On the stack each one with a var
 | Browser console password | none | file `istota_browser_vnc_password`, made by setup or `istota-stack`. `VNC_PASSWORD` in `.env` wins | The console on port 6080 asks for it, and the one in the web app answers it itself. Not in Admin > Configuration |
 | VPN private key | none | none: file `istota_vpn_wireguard_private_key` | Connects the VPN of [`[vpn]`](configuration/core.md#vpn). Only the VPN container gets it |
 | VPN preshared key | none | none: file `istota_vpn_wireguard_preshared_key` | The same, for a provider that gives one. `airvpn` needs it |
+| Cloudflare tunnel token | none | none: file `istota_cloudflare_tunnel_token` | Connects the [tunnel container](stack.md#the-tunnel-container), the only one that gets it. [`istota-stack public-address`](cli/istota-stack.md#the-public-address) stores it. Not in Admin > Configuration |
 | Master key | none | `ISTOTA_SECRET_KEY`, kept at `/data/.secret_key` | Encrypts what users store. At least 32 characters |
 | Key for web tokens | none | `ISTOTA_WEB_TOKEN_KEY` | Encrypts users' Nextcloud tokens, with `[web] token_storage = "encrypted"`. Separate from the master key |
 

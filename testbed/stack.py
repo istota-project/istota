@@ -838,6 +838,7 @@ SECRET_NAMES: tuple[str, ...] = (
     "istota_browser_vnc_password",
     "istota_vpn_wireguard_private_key",
     "istota_vpn_wireguard_preshared_key",
+    "istota_cloudflare_tunnel_token",
 )
 
 #: What the scripted endpoint is sent as a key. Nothing in this tier can use a

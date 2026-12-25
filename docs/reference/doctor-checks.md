@@ -30,7 +30,7 @@ A `skip` is not a pass. The forge checks skip when no forge token is configured,
 | `runtime.workspace_xattr` | Extended-attribute calls on a workspace file fail cleanly rather than with `EIO` |
 | `runtime.workspace_mode` | The configured storage mode agrees with the mount the workspace is on |
 | `runtime.egress_hold` | Whether `istota-stack hold` keeps the stack's containers off the network; warns while it does |
-| `runtime.egress_rules` | `istota-devbox-egress.service`, which writes the machine's firewall rules, was active when the stack started. Fails when it was not: the browser is then not started, nor nginx in `proxied` mode. Both are started when only `HOST_PRIVATE_BLOCK` or `HOST_PRIVATE_ALLOW` is not valid, and the check fails with that |
+| `runtime.egress_rules` | `istota-devbox-egress.service`, which writes the machine's firewall rules, was active when the stack started. Fails when it was not: the browser is then not started, nor nginx in `proxied` mode, nor the tunnel of a [public address](stack.md#the-tunnel-container). All three are started when only `HOST_PRIVATE_BLOCK` or `HOST_PRIVATE_ALLOW` is not valid, and the check fails with that |
 | `runtime.vpn` | Whether the VPN of [`[vpn]`](configuration/core.md#vpn) works, and which address, city and country web reads leave from. Fails when it leaves from this server's own address. Warns when it is suspended, with the reason, what reads of its sites do and the next try, and when it cannot start, has no key or has no connection. Those three fail instead where the machine does not [check the VPN every minute](cli/istota-stack.md#the-vpn-for-web-reads). Also warns when the exit is in another country than the settings say, when nothing limits it, when no site uses it, and when the exit cannot be read. Asks `am.i.mullvad.net` once directly and once through the VPN. Asks nothing while the VPN is off or suspended, nor when `uses` is empty, which is a warning |
 | `runtime.workspace_disk` | The local workspace's disk has room left: warns under 10% or 2 GiB free, fails under 2% |
 | `runtime.data_disk` | The disk holding the databases (on a VM, also Docker's images and volumes) has room left. The remedy names `istota-stack reclaim` |
@@ -115,7 +115,7 @@ These skip when the developer skill has no forge token configured.
 | `talk.signaling_chat_relay` | The signaling server relays chat messages, not only refresh hints |
 | `talk.signaling_auth` | Talk is in external signaling mode and has a token key |
 | `talk.signaling_watchers` | Every live room has a connected watcher and none has fallen behind |
-| `sms.common` | SMS is configured locally, without contacting a provider |
+| `sms.common` | SMS is configured locally, without contacting a provider. Warns when the provider could not reach the install, which answers at `localhost` alone |
 | `sms.twilio` | Twilio's settings are complete |
 | `sms.telnyx` | Telnyx's settings are complete |
 | `whatsapp.common` | WhatsApp is configured locally, without contacting Meta |
@@ -145,6 +145,7 @@ These skip when the developer skill has no forge token configured.
 | `web.auth` | Login prerequisites: methods, hostname, mail, identities, admins, proxy IP checks and the session secret, as seven results |
 | `web.static` | The web UI's build exists. *image* |
 | `web.tls` | In `direct` ingress, nginx serves a certificate a client accepts |
+| `web.public_address` | On an install with a [`[site] public_hostname`](configuration/core.md#site), a visitor there reaches this install. Otherwise names what is in the way: no DNS record, no connected tunnel, a refused certificate, Cloudflare Access, or a proxy that sends another `Host`. A name that cannot be looked up, one that this network's own DNS answers with a private address, and a tunnel that is down are warnings, what somebody has to correct is a failure. Asks from the install's own network. Skipped at start-up |
 | `web.build_current` | The served web bundle is current for this checkout. Skips on the stack |
 | `web.basemap` | The map pages have a background that will render. Opens no connection |
 | `web.avatar_import` | How the last import of Nextcloud profile pictures went |
@@ -156,7 +157,7 @@ These skip when the developer skill has no forge token configured.
 |---|---|
 | `servarr.connection` | Each configured arr app answers with its key, one result per app |
 | `sharing.ics_feeds` | How the calendar feeds users shared with Istota are doing, as counts |
-| `sharing.ocm` | A remote server can reach the Open Cloud Mesh receiver at `[site] hostname` |
+| `sharing.ocm` | A remote server can reach the Open Cloud Mesh receiver at `[site] public_hostname`, or without one at `[site] hostname` |
 | `services.user_addresses` | Every ntfy and Karakeep server that users entered may be reached. Warns for one on a private address with no grant, with the [`[private_hosts]`](configuration/core.md#private_hosts) line to add, and for an address that cannot be used, as a count. It names the host and no user. Skipped where the master key is missing |
 
 ## Users and configuration
