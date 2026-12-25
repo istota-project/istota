@@ -25,14 +25,19 @@ node ids in the setup classes red.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import stat
 import subprocess
+import sys
+import termios
 import time
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -5342,6 +5347,560 @@ class TestTheTunnelOverlay:
         assert f'TUNNEL_BRIDGE="{name}"' in (REPO / "host" / "istota-devbox-egress.sh").read_text()
 
 
+def _tunnel_token(filler: str = "filler") -> str:
+    """What cloudflared takes as a token, made of filler."""
+    fields = {"a": filler * 5, "t": "00000000-0000-4000-8000-000000000000", "s": filler * 6}
+    return base64.b64encode(json.dumps(fields).encode()).decode()
+
+
+#: `istota setup --public-address` as the script sees it: `[site]` rewritten,
+#: exit 3 when that changed it, and a guide on stdout.
+PUBLIC_ADDRESS_ONESHOT = r'''
+import os, sys
+args = sys.argv[1:]
+path = os.path.join(os.environ["ISTOTA_STACK_DIR"], "config", "config.toml")
+name = args[args.index("--public-address") + 1] if "--public-address" in args else ""
+text = '[site]\nhostname = "localhost:8181"\n'
+if name:
+    text += f'public_hostname = "{name.lower()}"\n'
+    if args[args.index("--public-front") + 1] == "cloudflare":
+        text += 'tunnel = "cloudflare"\n'
+    print("GUIDE for", name)
+before = open(path).read()
+if before != text:
+    open(path, "w").write(text)
+    sys.exit(3)
+'''
+
+
+class _PublicStack(_TunnelStack):
+    """A local stack with no public name yet, and one tunnel container once `up` ran."""
+
+    OFF = '[site]\nhostname = "localhost:8181"\n'
+
+    def __init__(self, fx: Fixture) -> None:
+        super().__init__(fx)
+        self.config(self.OFF)
+        self.secret(self.TOKEN, "")
+        (fx.root / "oneshot.py").write_text(PUBLIC_ADDRESS_ONESHOT)
+        fx.env.update(STUB_TUNNEL_CONTAINER="tun1", ISTOTA_TUNNEL_WAIT="0")
+        stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
+        stub.write_text(stub.read_text().replace(
+            'case "$args" in\n',
+            'case "$args" in\n'
+            '  *" istota setup --vm-dir /vm "*"-public-address "*)\n'
+            '    echo "one-shot read-only=${ISTOTA_CONFIG_READ_ONLY:-unset}" >> "$STUB_CALLS"\n'
+            '    if [ -n "${STUB_PUBLIC_RC:-}" ]; then echo "Error: the reason" >&2; exit "$STUB_PUBLIC_RC"; fi\n'
+            f'    exec {sys.executable} -I "{fx.root}/oneshot.py" "$@" ;;\n'
+            '  *" compose "*" up -d "*) env > "$STUB_CALLS.up-env"; exit "${STUB_UP_RC:-0}" ;;\n'
+            '  *" cloudflared tunnel "*" ready "*) exit "${STUB_READY_RC:-0}" ;;\n'
+            '  *" istota doctor "*)\n'
+            '    [ -z "${STUB_DOCTOR_SLEEP:-}" ] || sleep "$STUB_DOCTOR_SLEEP"\n'
+            '    printf "%s" "${STUB_DOCTOR:-}"; exit "${STUB_DOCTOR_RC:-0}" ;;\n',
+            1,
+        ))
+
+    def verb(self, *args: str, stdin: str = "", **env: str) -> subprocess.CompletedProcess:
+        self.fx.calls.unlink(missing_ok=True)
+        return subprocess.run(
+            ["bash", str(SCRIPT), "public-address", *args], capture_output=True, text=True,
+            input=stdin, env={**self.fx.env, **env}, timeout=60,
+        )
+
+    def site(self) -> dict:
+        return tomllib.loads((self.fx.stack / "config" / "config.toml").read_text())["site"]
+
+    def token(self) -> str:
+        return (self.fx.stack / "secrets" / self.TOKEN).read_text()
+
+    def owed(self) -> bool:
+        return (self.fx.stack / ".restart-owed").exists()
+
+    def acts(self) -> list[str]:
+        """What the last run did to containers, in order."""
+        seen = []
+        for call in self.fx.docker_calls():
+            for mark, name in ((" istota setup ", "config"), ("rm -f tun1", "remove"), (" up -d ", "up"),
+                               (" restart daemon web", "restart"), (" ready", "ready")):
+                if mark in f" {call} ":
+                    seen.append(name)
+            if call.endswith(" restart"):
+                seen.append("restart all")
+        return seen
+
+    def snapshot(self) -> dict:
+        return {str(path): path.read_bytes() for path in sorted(self.fx.stack.rglob("*"))
+                if path.is_file() and ".git" not in path.parts and path.name != ".stack.lock"}
+
+
+@pytest.fixture
+def public(fx) -> _PublicStack:
+    return _PublicStack(fx)
+
+
+class TestPublicAddressSet:
+    NAME = "istota.example.com"
+
+    def test_a_tunnel_is_set_with_the_token_on_stdin(self, public):
+        token = _tunnel_token()
+        result = public.verb("set", self.NAME, "--tunnel", stdin=token + "\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert public.site() == {"hostname": "localhost:8181", "public_hostname": self.NAME, "tunnel": "cloudflare"}
+        assert public.token() == token
+        # The container is made anew, since one reads its token when it starts.
+        assert public.acts() == ["config", "remove", "up", "restart", "ready"]
+        assert "one-shot read-only=false" in public.fx.docker_calls()
+        assert "GUIDE for" in result.stdout and "the tunnel is connected" in result.stdout
+        assert not public.owed()
+        assert not list(public.fx.stack.glob(".setup.*"))
+
+    def test_a_front_of_the_persons_own_needs_no_token_and_no_container(self, public):
+        public.verb("set", self.NAME, "--tunnel", stdin=_tunnel_token())
+        result = public.verb("set", self.NAME, "--proxy")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert public.site() == {"hostname": "localhost:8181", "public_hostname": self.NAME}
+        assert public.acts() == ["config", "remove", "up", "restart"]
+        assert public.token() == _tunnel_token()
+
+    @pytest.mark.parametrize("stdin", ["same token", ""])
+    def test_the_same_values_restart_nothing(self, public, stdin):
+        public.verb("set", self.NAME, "--tunnel", stdin=_tunnel_token())
+        result = public.verb("set", self.NAME, "--tunnel", stdin=stdin and _tunnel_token())
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert public.acts() == ["config", "ready"]
+        assert public.token() == _tunnel_token()
+        assert not public.owed()
+
+    def test_a_replaced_token_makes_the_container_anew_and_restarts_nothing_else(self, public):
+        public.verb("set", self.NAME, "--tunnel", stdin=_tunnel_token())
+        result = public.verb("set", self.NAME, "--tunnel", stdin=_tunnel_token("second"))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert public.token() == _tunnel_token("second")
+        assert public.acts() == ["config", "remove", "up", "ready"]
+
+    def test_the_same_values_start_a_stopped_tunnel(self, public):
+        public.verb("set", self.NAME, "--tunnel", stdin=_tunnel_token())
+        result = public.verb("set", self.NAME, "--tunnel", STUB_VPN_STATE="exited none 0")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert public.acts() == ["config", "up", "ready"]
+
+    @pytest.mark.parametrize("wrap", [
+        "{}", "  {}\n\n", "cloudflared tunnel run --token {}", "sudo cloudflared service install {}",
+        "docker run cloudflare/cloudflared:latest tunnel --no-autoupdate run --token {}",
+        "brew install cloudflared && \nsudo cloudflared service install {}\n", "--token={}", "'{}'",
+        "{} {}",
+    ])
+    def test_the_token_is_found_in_what_the_dashboard_gives(self, public, wrap):
+        result = public.verb("set", self.NAME, "--tunnel", stdin=wrap.replace("{}", _tunnel_token()))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert public.token() == _tunnel_token()
+
+    @pytest.mark.parametrize("pasted", [
+        "SENTINEL-not-a-token",
+        base64.b64encode(b"SENTINEL, long enough to look like a token").decode(),
+        base64.b64encode(b'{"a": "SENTINEL", "t": "only two of the three"}').decode(),
+        base64.b64encode(b'["SENTINEL", "SENTINEL", "SENTINEL"]').decode(),
+        _tunnel_token("SENTINEL")[:-9],
+        _tunnel_token("SENTINEL") + " " + _tunnel_token("another"),
+        "\x00\xff\n",
+    ])
+    def test_what_is_not_one_token_is_refused_and_not_repeated(self, public, pasted):
+        before = public.snapshot()
+        result = public.verb("set", self.NAME, "--tunnel", stdin=pasted)
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "not a tunnel token" in result.stderr and "Traceback" not in result.stderr
+        output = result.stdout + result.stderr
+        assert "SENTINEL" not in output and not any(len(word) > 60 for word in output.split())
+        assert public.snapshot() == before and public.acts() == []
+
+    def test_no_token_and_none_stored_is_refused(self, public):
+        result = public.verb("set", self.NAME, "--tunnel")
+        assert result.returncode == 78 and "no token was given" in result.stderr
+        assert public.acts() == []
+
+    def test_the_token_is_in_no_argv_environment_output_or_other_file(self, public):
+        """Every process the verb starts is asked, not only docker."""
+        bindir = Path(public.fx.env["PATH"].split(":")[0])
+        seen = public.fx.root / "seen"
+        for name in ("python3", "docker", "setpriv"):
+            real = shutil.which(name, path=public.fx.env["PATH"])
+            kept = public.fx.root / f"real-{name}"
+            if Path(real).parent == bindir:
+                Path(real).rename(kept)
+                real = str(kept)
+            (bindir / name).write_text(
+                f'#!/bin/bash\n{{ printf "%s\\n" "$0 $*"; env; }} >> "{seen}"\nexec "{real}" "$@"\n')
+            (bindir / name).chmod(0o755)
+        token = _tunnel_token("SENTINEL")
+        first = public.verb("set", self.NAME, "--tunnel", stdin=token)
+        assert first.returncode == 0, first.stderr
+        failed = public.verb("set", self.NAME, "--tunnel", stdin=_tunnel_token("sentinel"), STUB_UP_RC="1")
+        assert failed.returncode == 1
+        text = seen.read_text() + "".join(r.stdout + r.stderr for r in (first, failed))
+        assert " -I -c " in text and "public-address" in text
+        assert token not in text and _tunnel_token("sentinel") not in text
+        holders = [path for path, held in public.snapshot().items() if _tunnel_token("sentinel").encode() in held]
+        assert [Path(path).name for path in holders] == [public.TOKEN]
+
+    @pytest.mark.parametrize("shape", ["private", "readable", "link", "absent", "empty"])
+    def test_a_token_file(self, public, tmp_path, shape):
+        path = tmp_path / "SENTINEL-path"
+        path.write_text("" if shape == "empty" else _tunnel_token())
+        path.chmod(0o644 if shape == "readable" else 0o600)
+        if shape == "link":
+            path = tmp_path / "SENTINEL-link"
+            path.symlink_to(tmp_path / "SENTINEL-path")
+        elif shape == "absent":
+            path.unlink()
+        # A stored one is not what somebody naming a file asked for.
+        public.secret(public.TOKEN, "stored")
+        result = public.verb("set", self.NAME, "--tunnel", "--token-file", str(path), stdin="not read")
+        if shape == "private":
+            assert result.returncode == 0, result.stderr
+            assert public.token() == _tunnel_token()
+        else:
+            assert result.returncode == 78, result.stderr
+            assert public.token() == "stored" and public.acts() == []
+        # Somebody may give the token itself in place of a path.
+        assert "SENTINEL" not in result.stdout + result.stderr
+
+    @pytest.mark.parametrize("name", ["https://istota.example.com", "istota.example.com:443", "istota", "a.b/c", "a b.c",
+                                      "SENTINELtoken==", "x." * 130 + "com"])
+    def test_what_is_no_name_is_refused_before_a_token_is_asked_for(self, public, name):
+        result = public.verb("set", name, "--tunnel", stdin="not read")
+        assert result.returncode == 78, result.stderr
+        assert "bare DNS name" in result.stderr and "SENTINEL" not in result.stderr
+        assert public.acts() == []
+
+    @pytest.mark.parametrize("args", [
+        ("set",), ("set", "istota.example.com"), ("set", "--tunnel"), ("set", "istota.example.com", "--tunnel", "--proxy"),
+        ("set", "istota.example.com", "--proxy", "--token-file", "/x"), ("set", "istota.example.com", "--tunnel", "extra"),
+        ("set", "istota.example.com", "--tunnel", "--token-file"), ("off", "extra"), ("off", "--forget-token", "x"),
+        ("status", "--bogus"), ("bogus",), ("--json", "extra"),
+    ])
+    def test_anything_else_is_a_usage_error(self, public, args):
+        result = public.verb(*args)
+        assert result.returncode == 64, result.stdout + result.stderr
+        assert public.fx.docker_calls() == []
+
+    @pytest.mark.parametrize("case,message", [
+        ("direct", "its own address already"), ("proxied", "its own address already"), ("no config", "not set up yet"),
+    ])
+    def test_an_install_it_cannot_be_for(self, public, case, message):
+        if case == "no config":
+            (public.fx.stack / "config" / "config.toml").unlink()
+        else:
+            path = public.fx.stack / "host.env"
+            path.write_text(path.read_text().replace("INGRESS=local", f"INGRESS={case}"))
+        result = public.verb("set", self.NAME, "--proxy")
+        assert result.returncode == 78 and message in result.stderr, result.stderr
+        assert public.fx.docker_calls() == []
+
+    def test_a_refusal_of_the_one_shots_changes_nothing(self, public):
+        public.verb("off")  # every one-shot makes the generated secrets that are missing
+        before = public.snapshot()
+        result = public.verb("set", self.NAME, "--tunnel", stdin=_tunnel_token(), STUB_PUBLIC_RC="78")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "the reason" in result.stderr
+        assert public.acts() == ["config"]
+        assert public.snapshot() == before
+
+    @pytest.mark.parametrize("fails", [{"STUB_UP_RC": "1"}, {"STUB_PUBLIC_RC": "1"}])
+    def test_a_run_that_failed_after_the_write_is_finished_by_the_next(self, public, fails):
+        # The write itself may have been done before the one-shot died.
+        if "STUB_PUBLIC_RC" in fails:
+            public.config(f'{public.OFF}public_hostname = "{self.NAME}"\n')
+        result = public.verb("set", self.NAME, "--proxy", **fails)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert f"public-address set {self.NAME} --proxy` again" in result.stderr
+        assert public.owed()
+        again = public.verb("set", self.NAME, "--proxy")
+        assert again.returncode == 0, again.stderr
+        assert "restart all" in public.acts()
+        assert not public.owed()
+
+    def test_a_stopped_stack_stays_stopped(self, public):
+        result = public.verb("set", self.NAME, "--tunnel", stdin=_tunnel_token(), STUB_DAEMON="")
+        assert result.returncode == 0, result.stderr
+        assert public.acts() == ["config", "remove"]
+        assert public.site()["public_hostname"] == self.NAME and public.token()
+        assert "istota-stack up" in result.stdout
+        assert not public.owed()
+
+    def test_a_tunnel_that_does_not_connect_says_why(self, public):
+        result = public.verb("set", self.NAME, "--tunnel", stdin=_tunnel_token(), STUB_READY_RC="1",
+                             STUB_VPN_LOGS=TestPublicAddressStatus.LOGS)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "is set, and its tunnel was not connected" in result.stderr
+        assert "Unauthorized: Invalid tunnel secret" in result.stderr
+        assert public.site()["public_hostname"] == self.NAME and not public.owed()
+
+    def test_a_tunnel_left_out_says_why(self, public):
+        result = public.verb("set", self.NAME, "--tunnel", stdin=_tunnel_token(), STUB_TUNNEL_CONTAINER="",
+                             STUB_MISSING_IMAGES=public.image(), STUB_PULL_FAILS="1")
+        assert result.returncode == 1
+        assert "its tunnel did not start: its image is not on this machine" in result.stderr
+
+    @staticmethod
+    def _in_terminal(public, *sent: str) -> tuple[int, str]:
+        """The verb with a terminal, each line sent once the prompt or the last one is out."""
+        import pty
+
+        primary, secondary = pty.openpty()
+        proc = subprocess.Popen(
+            ["bash", str(SCRIPT), "public-address", "set", TestPublicAddressSet.NAME, "--tunnel"],
+            stdin=secondary, stdout=secondary, stderr=secondary, env=public.fx.env,
+        )
+        shown = b""
+        deadline = time.monotonic() + 40
+
+        def read() -> bool:
+            nonlocal shown
+            assert time.monotonic() < deadline, shown
+            if not select.select([primary], [], [], 0.2)[0]:
+                return False
+            shown += os.read(primary, 4096)
+            return True
+
+        try:
+            while b"Paste the tunnel" not in shown:
+                assert read() or proc.poll() is None, shown
+            for line in sent:
+                time.sleep(0.2)
+                os.write(primary, line.encode())
+            while read() or proc.poll() is None:
+                pass
+            echo = bool(termios.tcgetattr(secondary)[3] & termios.ECHO)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            os.close(secondary)
+            os.close(primary)
+        assert echo, "the terminal was left without echo"
+        return proc.returncode, shown.decode(errors="replace")
+
+    def test_a_terminal_is_asked_without_echo(self, public):
+        token = _tunnel_token()
+        rc, shown = self._in_terminal(public, token + "\n")
+        assert rc == 0, shown
+        assert public.token() == token
+        assert token not in shown and token[:20] not in shown
+
+    def test_a_paste_over_several_lines_is_read_whole(self, public):
+        token = _tunnel_token()
+        rc, shown = self._in_terminal(public, "brew install cloudflared && \n",
+                                      f"sudo cloudflared service install {token}\n")
+        assert rc == 0, shown
+        assert public.token() == token and token[:20] not in shown
+
+    def test_enter_alone_keeps_the_stored_token(self, public):
+        public.secret(public.TOKEN, _tunnel_token())
+        rc, shown = self._in_terminal(public, "\n")
+        assert rc == 0, shown
+        assert "Enter alone keeps the stored one" in shown and public.token() == _tunnel_token()
+
+    def test_the_one_shot_itself(self, public, tmp_path):
+        """The script and the real `istota setup`: its options, its exit codes, its refusal."""
+        from istota import db, user_profiles
+        from istota.webui import auth as web_auth
+
+        db_path = tmp_path / "data" / "db" / "istota.db"
+        db_path.parent.mkdir(parents=True)
+        db.init_db(db_path)
+        user_profiles.ensure_profile(db_path, "alice")
+        web_auth.upsert_identity(db_path, "alice", "alice@example.com")
+        public.config('db_path = "/data/db/istota.db"\n[site]\nhostname = "localhost:8181"\n[web]\nenabled = true\nauth = ["email"]\n')
+        (tmp_path / "data" / "config").symlink_to(public.fx.stack / "config")
+        (public.fx.root / "oneshot.py").write_text(
+            "import os, sys\n"
+            f"sys.path.insert(0, {str(REPO / 'src')!r})\n"
+            "args = sys.argv[1:]\n"
+            "vm = next(a[:-4] for a in args if a.endswith(':/vm'))\n"
+            "args = args[args.index('setup'):]\n"
+            "args[args.index('/vm')] = vm\n"
+            f"sys.argv = ['istota', *args, '--data-dir', {str(tmp_path / 'data')!r}]\n"
+            "from istota.cli import main\nmain()\n"
+        )
+        env = {"ISTOTA_SETUP_SHAPE": "container"}
+        refused = public.verb("set", self.NAME, "--proxy", **env)
+        assert refused.returncode == 78, refused.stdout + refused.stderr
+        assert "istota auth set-password alice" in refused.stderr
+        web_auth.set_password(db_path, "alice", "a long enough passphrase")
+        result = public.verb("set", self.NAME, "--proxy", **env)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert public.site()["public_hostname"] == self.NAME
+        assert "http://localhost:8181" in result.stdout and "X-Forwarded-Proto" in result.stdout
+        assert public.acts() == ["config", "remove", "up", "restart"]
+        assert public.verb("set", self.NAME, "--proxy", **env).returncode == 0
+        assert public.acts() == ["config", "remove"]
+        assert public.verb("off", **env).returncode == 0
+        assert public.site() == {"hostname": "localhost:8181"}
+
+
+class TestPublicAddressOff:
+    @pytest.mark.parametrize("forget", [False, True])
+    def test_it_takes_the_name_and_the_container_away(self, public, forget):
+        public.verb("set", "istota.example.com", "--tunnel", stdin=_tunnel_token())
+        result = public.verb("off", *(["--forget-token"] if forget else []))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert public.site() == {"hostname": "localhost:8181"}
+        assert public.acts() == ["config", "remove", "up", "restart"]
+        assert public.token() == ("" if forget else _tunnel_token())
+
+    def test_twice_restarts_nothing(self, public):
+        result = public.verb("off", STUB_TUNNEL_CONTAINER="")
+        assert result.returncode == 0, result.stderr
+        assert public.acts() == ["config"]
+
+
+class TestPublicAddressStatus:
+    """`status --json` is read by the Mac app: one object, these keys, and exit
+    0 whenever the state could be read."""
+
+    KEYS = ["hostname", "local_address", "tunnel", "tunnel_state", "tunnel_problem", "reachable", "problem", "message"]
+    LOGS = (
+        "2026-12-24T20:01:02Z INF Starting tunnel tunnelID=00000000-0000-4000-8000-000000000000\\n"
+        "2026-12-24T20:01:03Z ERR Register tunnel error from server side error=\"Unauthorized: Invalid tunnel secret\" ip=198.51.100.7\\n"
+        "2026-12-24T20:01:04Z INF Retrying connection in up to 4s\\n"
+    )
+
+    @staticmethod
+    def _doctor(status: str, code: str, detail: str = "the detail", remedy: str = "the remedy") -> str:
+        from istota import doctor
+
+        return doctor.render_json([doctor.CheckResult("web.public_address", status, detail, remedy, code=code)], secrets=())
+
+    def _json(self, public, *args, **env) -> dict:
+        result = public.verb(*(args or ("status", "--json")), **env)
+        assert result.returncode == 0, result.stdout + result.stderr
+        document = json.loads(result.stdout)
+        assert list(document) == self.KEYS
+        assert result.stdout.count("\n") == 1
+        return document
+
+    @pytest.fixture
+    def on(self, public) -> _PublicStack:
+        public.config(public.CONFIG)
+        public.secret(public.TOKEN, _tunnel_token())
+        return public
+
+    def test_a_tunnel_that_works(self, on):
+        assert self._json(on, STUB_DOCTOR=self._doctor("ok", "", "https://istota.example.com answers with Istota", "")) == {
+            "hostname": "istota.example.com", "local_address": "http://localhost:8080", "tunnel": "cloudflare",
+            "tunnel_state": "connected", "tunnel_problem": "", "reachable": True, "problem": "",
+            "message": "https://istota.example.com answers with Istota.",
+        }
+        assert any(call.endswith("istota-drop istota doctor --only web.public_address --json")
+                   for call in on.fx.docker_calls()), on.fx.docker_calls()
+
+    def test_the_old_spelling_without_the_word_status(self, on):
+        assert self._json(on, "--json")["tunnel_state"] == "connected"
+
+    def test_a_tunnel_that_has_not_connected(self, on):
+        document = self._json(on, STUB_READY_RC="1", STUB_VPN_LOGS=self.LOGS, STUB_DOCTOR_RC="1",
+                              STUB_DOCTOR=self._doctor("warn", "tunnel_down"))
+        assert document["tunnel_state"] == "connecting"
+        assert "Invalid tunnel secret" in document["tunnel_problem"] and "INF" not in document["tunnel_problem"]
+        assert (document["reachable"], document["problem"], document["message"]) == (
+            False, "tunnel_down", "The detail. the remedy.")
+
+    def test_a_log_line_cannot_carry_a_token_or_a_control_character(self, on):
+        document = self._json(on, STUB_READY_RC="1",
+                              STUB_VPN_LOGS=f"2026-12-24T20:01:03Z ERR bad \\033[31m{_tunnel_token()} \\007x\\n")
+        assert document["tunnel_problem"] == "bad [removed] x"
+
+    @pytest.mark.parametrize("env,state,problem", [
+        ({"STUB_VPN_STATE": "exited none 0"}, "stopped", "tunnel_stopped"),
+        ({"STUB_TUNNEL_CONTAINER": ""}, "stopped", "tunnel_stopped"),
+        ({"STUB_DAEMON": ""}, "connected", "stack_stopped"),
+    ])
+    def test_what_is_known_without_asking_from_outside(self, on, env, state, problem):
+        document = self._json(on, **env)
+        assert (document["tunnel_state"], document["problem"], document["reachable"]) == (state, problem, False)
+        assert document["message"]
+        assert not any("doctor" in call for call in on.fx.docker_calls())
+
+    def test_a_tunnel_left_out(self, on):
+        document = self._json(on, STUB_TUNNEL_CONTAINER="", STUB_MISSING_IMAGES=on.image())
+        assert (document["tunnel_state"], document["problem"]) == ("left_out", "tunnel_left_out")
+        assert "image" in document["tunnel_problem"]
+        on.secret(on.TOKEN, "")
+        document = self._json(on, STUB_TUNNEL_CONTAINER="")
+        assert (document["tunnel_state"], document["problem"], document["reachable"]) == ("left_out", "no_token", False)
+
+    def test_a_front_of_the_persons_own(self, on):
+        on.config(on.CONFIG.replace('tunnel = "cloudflare"\n', ""))
+        document = self._json(on, STUB_DOCTOR=self._doctor("fail", "service_unreachable"), STUB_DOCTOR_RC="1")
+        assert (document["tunnel"], document["tunnel_state"], document["tunnel_problem"]) == ("proxy", "", "")
+        assert (document["reachable"], document["problem"]) == (False, "service_unreachable")
+
+    def test_no_public_address(self, public):
+        document = self._json(public)
+        assert (document["hostname"], document["tunnel"], document["tunnel_state"]) == ("", "off", "")
+        assert (document["reachable"], document["problem"]) == (None, "")
+        assert not any("doctor" in call for call in public.fx.docker_calls())
+
+    def test_its_port_is_the_published_one(self, public):
+        with (public.fx.stack / ".env").open("a") as env:
+            env.write("NGINX_PUBLISH=127.0.0.1:8181:80\n")
+        assert self._json(public)["local_address"] == "http://localhost:8181"
+
+    def test_an_install_with_an_address_of_its_own(self, public):
+        path = public.fx.stack / "host.env"
+        path.write_text(path.read_text().replace("INGRESS=local", "INGRESS=direct"))
+        document = self._json(public)
+        assert (document["local_address"], document["tunnel"], document["problem"]) == ("", "off", "")
+        assert "own address" in document["message"]
+
+    @pytest.mark.parametrize("answer", ["", "not json", "[]", "{}", '[{"name": "config.loaded", "status": "fail"}]'])
+    def test_an_answer_that_did_not_come_is_not_a_no(self, on, answer):
+        document = self._json(on, STUB_DOCTOR=answer, STUB_DOCTOR_RC="1")
+        assert (document["reachable"], document["problem"]) == (None, "check_failed")
+
+    def test_a_name_the_loader_would_refuse(self, on):
+        on.config(on.CONFIG.replace("istota.example.com", "https://istota.example.com"))
+        document = self._json(on)
+        assert (document["hostname"], document["problem"], document["reachable"]) == ("", "config", False)
+        assert "bare DNS name" in document["message"]
+
+    def test_before_setup(self, public):
+        (public.fx.stack / "config" / "config.toml").unlink()
+        assert self._json(public)["problem"] == "not_set_up"
+
+    def test_a_config_that_cannot_be_read_is_a_failure(self, public):
+        public.config("not toml [")
+        result = public.verb("status", "--json")
+        assert result.returncode == 1 and result.stdout == ""
+        assert "could not be read" in result.stderr
+
+    def test_it_waits_for_no_lock_and_writes_nothing(self, on):
+        before = on.snapshot()
+        held = HeldLock(on.fx.stack / ".stack.lock", "update")
+        try:
+            assert self._json(on, ISTOTA_STACK_LOCK_WAIT="0", STUB_DOCTOR=self._doctor("ok", ""))["reachable"] is True
+        finally:
+            held.release()
+        assert on.snapshot() == before
+
+    def test_the_check_from_outside_has_a_limit(self, on):
+        """`timeout` is coreutils', absent on macOS, so a stand-in shows the wiring."""
+        stub = Path(on.fx.env["PATH"].split(":")[0]) / "timeout"
+        stub.write_text('#!/bin/bash\necho "limit $1 $(basename "$2")" >> "$STUB_CALLS"\n'
+                        'case "$*" in *doctor*) exit 124 ;; esac\nshift\nexec "$@"\n')
+        stub.chmod(0o755)
+        document = self._json(on)
+        assert (document["reachable"], document["problem"]) == (None, "check_failed")
+        assert "limit 30 bash" in on.fx.docker_calls() and "limit 10 docker" in on.fx.docker_calls()
+
+    def test_for_a_person(self, on):
+        result = on.verb(STUB_DOCTOR=self._doctor("ok", "", "https://istota.example.com answers with Istota", ""))
+        assert result.returncode == 0
+        for said in ("https://istota.example.com", "http://localhost:8080", "Cloudflare tunnel", "connected", "answers with Istota"):
+            assert said in result.stdout, result.stdout
+        on.config(on.OFF)
+        assert "no public address" in on.verb().stdout
+
+
 class TestThePublicAddressReader:
     """Root reads `[site]` with no istota to import, so these hold it to the loader."""
 
@@ -6408,6 +6967,7 @@ class TestTheStackLock:
         ("restore",), ("import-standalone",), ("retire-bare-metal",), ("put-files",),
         ("localize-workspace",), ("up",), ("down",), ("host-env", "STORAGE=local"),
         ("push-key", "create"), ("push-key", "import"), ("plugins", "sync"), ("vpn", "resume"),
+        ("public-address", "off"), ("public-address", "set", "istota.example.com", "--proxy"),
     ])
     def test_every_writing_verb_is_locked(self, fx, args):
         before = (fx.stack / "host.env").read_text()
@@ -6421,7 +6981,8 @@ class TestTheStackLock:
         assert (fx.stack / "host.env").read_text() == before, args
 
     @pytest.mark.parametrize("args", [("exec", "istota", "doctor"), ("compose", "ps"), ("check-image",),
-                                      ("host-env", "INGRESS"), ("release-key",), ("release-key", "--json")])
+                                      ("host-env", "INGRESS"), ("release-key",), ("release-key", "--json"),
+                                      ("public-address",), ("public-address", "status", "--json")])
     def test_a_verb_that_writes_nothing_takes_no_lock(self, fx, args):
         held = HeldLock(self._lock(fx), "update")
         try:

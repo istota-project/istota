@@ -97,6 +97,18 @@
 #                               restart it when it is down, suspend it when that does not
 #                               help, and retry it with a growing delay
 #   istota-stack vpn resume     retry a suspended VPN now; exits 1 when it stays down
+#   istota-stack public-address [status] [--json]
+#                               the name a local install also answers at, what is in
+#                               front of it, and what a check from outside says
+#   istota-stack public-address set NAME --tunnel [--token-file FILE]
+#                               answer at https://NAME through a Cloudflare tunnel the
+#                               stack runs, its token from FILE, else asked for or read
+#                               on stdin, else the stored one; never on a command line
+#   istota-stack public-address set NAME --proxy
+#                               answer at https://NAME behind a tunnel or proxy you run
+#   istota-stack public-address off [--forget-token]
+#                               answer at the local address alone; the token is kept
+#                               unless told otherwise
 #   istota-stack exec <cmd...>  run a command in the daemon container as uid 10001
 #   istota-stack compose <...>  docker compose, with this stack's files and settings
 #   istota-stack host-env KEY | KEY=VALUE...
@@ -262,7 +274,7 @@ images_loaded=""
 IMAGES_NAMESPACE=istota-images
 # Exit codes: 1 a failure, 2 `apply` or `plugins sync` changed something, 3 the older image
 # refused the database (rollback), 64 usage, 65 a tag refused, 78 a secret
-# file `logs` cannot read.
+# file `logs` cannot read, or a public address refused with nothing changed.
 EXIT_REFUSED_TAG=65
 LATEST_BRANCH=main
 
@@ -1458,13 +1470,17 @@ overlay_image_present() { docker image inspect "$(overlay_image "$1")" >/dev/nul
 
 vpn_image_present() { overlay_image_present "$VPN_OVERLAY"; }
 
+# Run a program for at most $1 seconds.
+bounded() {
+    # macOS, where the tests run, has no timeout.
+    if command -v timeout >/dev/null 2>&1; then timeout "$@"; else "${@:2}"; fi
+}
+
 # Pull the image an overlay pins, and print why when it cannot be. `up` waits for
 # it, and istota-stack.service gives an `up` 15 minutes, so the pull has a limit.
 pull_overlay_image() {
-    local error limit=()
-    # macOS, where the tests run, has no timeout.
-    if command -v timeout >/dev/null 2>&1; then limit=(timeout "$OVERLAY_PULL_TIMEOUT"); fi
-    if ! error="$(${limit[@]+"${limit[@]}"} docker pull --quiet "$(overlay_image "$1")" 2>&1 >/dev/null)"; then
+    local error
+    if ! error="$(bounded "$OVERLAY_PULL_TIMEOUT" docker pull --quiet "$(overlay_image "$1")" 2>&1 >/dev/null)"; then
         echo "its image could not be pulled ($(tail -n 1 <<<"${error:-no answer in ${OVERLAY_PULL_TIMEOUT} seconds}")); the next \`istota-stack up\` tries again"
     fi
 }
@@ -1522,16 +1538,19 @@ TUNNEL_TOKEN=istota_cloudflare_tunnel_token
 # is no `hostname`. The rules are config.py's `_validate_public_hostname`, and a
 # test holds the two to one answer.
 public_address_settings() {
-    local path="${CONFIG_DIR}/config.toml"
-    [ -f "$path" ] || return 0
-    python3 -I -X utf8 - "$path" <<'PY' 2>/dev/null || true
+    [ ! -f "${CONFIG_DIR}/config.toml" ] || read_public_address || true
+}
+
+# The same, failing when the config cannot be read.
+read_public_address() {
+    python3 -I -X utf8 - "${CONFIG_DIR}/config.toml" <<'PY' 2>/dev/null
 import os, re, stat, sys, tomllib
 from urllib.parse import urlsplit
 TUNNELS = ("cloudflare",)
 LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
 if not stat.S_ISREG(os.fstat(fd).st_mode):
-    sys.exit(0)
+    sys.exit(1)
 with os.fdopen(fd, "rb") as f:
     document = tomllib.loads(f.read(1 << 20).decode())
 table = document.get("site")
@@ -1587,7 +1606,7 @@ tunnel_left_out() {
     elif [ -n "$ingress" ] && [ "$ingress" != local ]; then
         echo "[site] public_hostname is for INGRESS=local"
     elif ! secret_file_set "$TUNNEL_TOKEN"; then
-        echo "the secret file ${TUNNEL_TOKEN} is empty"
+        echo "the secret file ${TUNNEL_TOKEN} is empty (\`istota-stack public-address set NAME --tunnel\` takes the token)"
     elif [ ! -f "$TUNNEL_OVERLAY" ]; then
         echo "this release has no tunnel service"
     fi
@@ -1773,6 +1792,410 @@ cmd_vpn_rotate() {
     if [ "$(vpn_field "$before" address)" = "$(vpn_field "$after" address)" ]; then
         echo "That is the same exit: the pick among the matching relays is random. Run it again for another."
     fi
+}
+
+# --- the public-address verb --------------------------------------------------
+
+# Seconds `set --tunnel` gives the container to connect. The variable is the tests'.
+TUNNEL_WAIT="${ISTOTA_TUNNEL_WAIT:-60}"
+# Above doctor's own limit for the fetch, 15 seconds, by the start of its container
+# process. `status` asks for nothing else that waits on a network.
+ADDRESS_CHECK_TIMEOUT=30
+EXIT_REFUSED_ADDRESS=78
+
+refuse_address() { echo "[istota-stack] REFUSE: $*" >&2; exit "$EXIT_REFUSED_ADDRESS"; }
+
+# Whether container $1 is connected to Cloudflare: its healthcheck, asked now
+# rather than at the next of its 30 second turns.
+tunnel_ready() {
+    bounded 10 docker exec "$1" cloudflared tunnel --metrics 127.0.0.1:20241 ready </dev/null >/dev/null 2>&1
+}
+
+# cloudflared's last error, without its time. It names no token itself; anything
+# as long as one goes all the same.
+tunnel_last_problem() {
+    { docker logs --tail 200 "$1" 2>&1 || true; } \
+        | LC_ALL=C sed $'s/\x1b\\[[0-9;]*m//g' | LC_ALL=C tr -d '\000-\011\013-\037\177' \
+        | LC_ALL=C sed -nE 's/^[0-9TZ:.+-]+ (ERR|FTL) //p' \
+        | LC_ALL=C sed -E 's#[A-Za-z0-9+/_=-]{40,}#[removed]#g' \
+        | cut -c1-300 | tail -n 1
+}
+
+# The tunnel container as `state=` and `problem=` lines, given
+# public_address_settings' lines: connected, connecting, stopped or left_out.
+tunnel_state() {
+    local settings="$1" reason id state _health _restarts
+    reason="$(tunnel_left_out "$settings")"
+    id="$(tunnel_containers | head -n 1)"
+    if [ -n "$id" ]; then
+        read -r state _health _restarts <<<"$(vpn_container_state "$id")"
+        case "$state" in
+            running|restarting)
+                if tunnel_ready "$id"; then
+                    state=connected
+                else
+                    state=connecting
+                    reason="${reason:-$(tunnel_last_problem "$id")}"
+                fi ;;
+            *) state=stopped ;;
+        esac
+    elif [ -n "$reason" ]; then
+        state=left_out
+    elif ! overlay_image_present "$TUNNEL_OVERLAY"; then
+        state=left_out
+        reason="its image is not on this machine (\`istota-stack up\` pulls it)"
+    else
+        state=stopped
+    fi
+    printf 'state=%s\nproblem=%s\n' "$state" "$reason"
+}
+
+# `status`, from what the shell found on argv and doctor's answer on stdin.
+# `problem` is doctor's code for web.public_address, or one of the codes below,
+# for what is known without asking it. The Mac app reads the JSON.
+PUBLIC_ADDRESS_STATUS_PY='
+import json, sys
+as_json, hostname, local, front, state, trouble, known, reason = sys.argv[1:]
+message = {
+    "not_set_up": "Istota is not set up yet.",
+    "own_address": "This install is served at its own address already, so it takes no public address beside it.",
+    "off": "This install has no public address.",
+    "config": f"The public address in config.toml cannot be used: {reason}.",
+    "stack_stopped": "The stack is not running: `istota-stack up` starts it.",
+    "held": "The stack is held off the network: `istota-stack hold off` lifts that.",
+    "no_token": "The tunnel has no token: `istota-stack public-address set NAME --tunnel` takes one.",
+    "tunnel_left_out": f"The tunnel does not run: {trouble}.",
+    "tunnel_stopped": "The tunnel is stopped: `istota-stack up` starts it.",
+}.get(known, "")
+reachable = None if known in ("not_set_up", "own_address", "off") else False
+# The hold stops what goes out: the tunnel, and the question itself, but not a
+# front that reaches in.
+if known == "held" and front == "proxy":
+    reachable = None
+problem = "" if known in ("own_address", "off") else known
+if not known:
+    try:
+        row = json.load(sys.stdin)[0]
+        if row["name"] != "web.public_address" or row["status"] == "skip" or row["code"] == "not_checked":
+            raise ValueError
+        problem = row["code"]
+        reachable = row["status"] == "ok"
+        message = ". ".join(part.strip().rstrip(".") for part in (row["detail"], row["remedy"]) if part.strip()) + "."
+        if "." not in message.split()[0]:
+            message = message[0].upper() + message[1:]
+    except (ValueError, LookupError, TypeError, AttributeError, RecursionError):
+        reachable, problem = None, "check_failed"
+        message = "The check from outside did not run. Try again in a minute."
+if as_json == "1":
+    print(json.dumps({
+        "hostname": hostname, "local_address": local, "tunnel": front, "tunnel_state": state,
+        "tunnel_problem": trouble, "reachable": reachable, "problem": problem, "message": message,
+    }))
+    sys.exit()
+print("public address: " + (f"https://{hostname}" if hostname else "none"))
+if local:
+    print("local address:  " + local)
+if front != "off":
+    print("front:          " + ("a Cloudflare tunnel this stack runs" if front == "cloudflare" else "your own tunnel or proxy"))
+if state:
+    print("tunnel:         " + state.replace("_", " ") + (f" ({trouble})" if trouble else ""))
+print("from outside:   " + message if hostname else message)
+'
+
+# Reads, takes no lock, and answers while another verb holds it, so it can be
+# polled. Exits 0 unless the config is there and cannot be read.
+cmd_public_address_status() {
+    local json=0 settings="" hostname="" local_address="" front=off lines state="" trouble="" known="" reason=""
+    local ingress publish answer=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --json) json=1 ;;
+            *) usage >&2; exit 64 ;;
+        esac
+        shift
+    done
+    ingress="$(env_get "$HOST_ENV" INGRESS)"
+    if [ ! -e "${CONFIG_DIR}/config.toml" ] && [ ! -L "${CONFIG_DIR}/config.toml" ]; then
+        known=not_set_up
+    else
+        settings="$(read_public_address)" || die "${CONFIG_DIR}/config.toml could not be read."
+        hostname="$(setting_field "$settings" hostname)"
+        reason="$(setting_field "$settings" problem)"
+        if [ -n "$settings" ]; then front="$(setting_field "$settings" tunnel)"; front="${front:-proxy}"; fi
+        if [ -z "$ingress" ] || [ "$ingress" = local ]; then
+            publish="$(env_get "$ENV_FILE" NGINX_PUBLISH)"
+            publish="${publish%:*}"
+            publish="${publish##*:}"
+            case "$publish" in ''|*[!0-9]*) publish=8080 ;; esac
+            local_address="http://localhost:${publish}"
+        fi
+        if [ "$front" = cloudflare ]; then
+            lines="$(tunnel_state "$settings")"
+            state="$(setting_field "$lines" state)"
+            trouble="$(setting_field "$lines" problem)"
+        fi
+        if [ "$front" = off ]; then
+            known=off
+            [ -n "$local_address" ] || known=own_address
+        elif [ -n "$reason" ]; then
+            known=config
+        elif [ -z "$local_address" ]; then
+            known=config
+            reason="[site] public_hostname is for INGRESS=local"
+        elif [ -z "$(compose ps -q "$(main_service)" 2>/dev/null)" ]; then
+            known=stack_stopped
+        elif egress_held; then
+            known=held
+        elif [ "$state" = left_out ] && ! secret_file_set "$TUNNEL_TOKEN"; then
+            known=no_token
+        elif [ "$state" = left_out ] || [ "$state" = stopped ]; then
+            known="tunnel_${state}"
+        else
+            answer="$(bounded "$ADDRESS_CHECK_TIMEOUT" "$BASH" "$0" exec istota doctor --only web.public_address --json \
+                </dev/null 2>/dev/null)" || true
+        fi
+    fi
+    python3 -I -X utf8 -c "$PUBLIC_ADDRESS_STATUS_PY" \
+        "$json" "$hostname" "$local_address" "$front" "$state" "$trouble" "$known" "$reason" <<<"$answer"
+}
+
+# A tunnel token out of what was pasted, on stdout: the token itself or the whole
+# `cloudflared` line the dashboard gives. As cloudflared reads one, that is
+# base64 of a JSON object with `a`, `t` and `s`. A terminal is asked without echo,
+# and goes on being read while the paste is not over. Exits 3 for nothing given
+# and 4 for anything else, which is never repeated.
+TUNNEL_TOKEN_PY='
+import base64, json, os, re, select, sys, termios
+LIMIT = 1 << 16
+
+def tokens(text):
+    found = set()
+    for word in re.findall(r"[A-Za-z0-9+/]{20,}={0,2}", text):
+        try:
+            fields = json.loads(base64.b64decode(word, validate=True))
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(fields, dict) and all(isinstance(fields.get(k), str) and fields[k] for k in "ats"):
+            found.add(word)
+    return found
+
+def ask():
+    sys.stderr.write(sys.argv[1])
+    sys.stderr.flush()
+    before = termios.tcgetattr(0)
+    quiet = list(before)
+    quiet[3] &= ~(termios.ECHO | termios.ECHONL)
+    termios.tcsetattr(0, termios.TCSAFLUSH, quiet)
+    text = ""
+    try:
+        while len(text) < LIMIT:
+            line = os.read(0, 4096).decode("ascii", "replace")
+            text += line
+            if not line or not text.strip() or tokens(text):
+                break
+            unfinished = not line.endswith("\n") or line.rstrip().endswith(("&&", "\\"))
+            if not unfinished and not select.select([0], [], [], 1)[0]:
+                break
+    finally:
+        # Drops what is left of the paste, or the shell would read it next.
+        termios.tcsetattr(0, termios.TCSAFLUSH, before)
+        sys.stderr.write("\n")
+    return text
+
+try:
+    text = ask() if os.isatty(0) else sys.stdin.buffer.read(LIMIT).decode("ascii", "replace")
+except KeyboardInterrupt:
+    sys.exit(130)
+if not text.strip():
+    sys.exit(3)
+found = tokens(text)
+if len(found) != 1:
+    sys.exit(4)
+print(found.pop())
+'
+
+# `istota setup --public-address` or `--no-public-address` in a one-shot container
+# with the config directory open, on copies of the env files, which it only reads.
+# stdout is what is left for the person to do.
+public_address_config() {
+    # Its own returns: it is called on the left of `||`, where set -e is off.
+    trap 'rm -rf "${staging:-}"' EXIT
+    new_staging || return 1
+    if [ "$(id -u)" -eq 0 ]; then chown -R "$ISTOTA_UID:$ISTOTA_UID" "$staging" || return 1; fi
+    ISTOTA_CONFIG_READ_ONLY=false oneshot -v "${staging}:/vm" "$(main_service)" \
+        istota setup --vm-dir /vm "$@" </dev/null
+}
+
+# Write the config, then the token when there is one to write ($1 is `-` for none),
+# then bring a running stack onto both. $2 is the command to run after a failure
+# and the rest is public_address_config's, whose output goes into the caller's
+# `guide`; `stack_is_down` is the caller's too. RESTART_OWED is there from before the
+# first write until the restart is done, so the next run finishes one that died.
+apply_public_address() {
+    local token="$1" again="$2" owed="" changed="" new_token="" rc=0
+    shift 2
+    if [ -e "$RESTART_OWED" ]; then owed=1; else touch "$RESTART_OWED"; fi
+    guide="$(public_address_config "$@")" || rc=$?
+    case "$rc" in
+        0) ;;
+        3) changed=1 ;;
+        78) [ -n "$owed" ] || rm -f "$RESTART_OWED"; exit "$EXIT_REFUSED_ADDRESS" ;;
+        *) printf '%s\n' "$guide" >&2
+           die "the public address could not be changed (the one-shot container exited ${rc}). Run ${again} again." ;;
+    esac
+    if [ "$token" != - ]; then
+        rc=0
+        printf '{"secrets": {"%s": "%s"}}' "$TUNNEL_TOKEN" "$token" | cmd_put_files >/dev/null || rc=$?
+        case "$rc" in
+            0) ;;
+            2) new_token=1 ;;
+            *) die "the tunnel's token could not be written, and config.toml is changed already. Run ${again} again." ;;
+        esac
+    fi
+    # A container reads its token when it starts, and one no config names has no
+    # more to do. Not left to the `up`, which starts nothing on a stopped stack.
+    if [ -n "$new_token" ] || [ -z "$(setting_field "$(public_address_settings)" tunnel)" ]; then
+        remove_tunnel_containers || die "the tunnel's container could not be removed. Run ${again} again."
+    fi
+    if [ -z "$(compose ps -q "$(main_service)" 2>/dev/null)" ]; then
+        rm -f "$RESTART_OWED"
+        stack_is_down=1
+        return 0
+    fi
+    if [ -n "$owed" ]; then
+        restart_for_config || die "the stack did not restart. Run ${again} again."
+        return 0
+    fi
+    if [ -n "$changed" ]; then
+        log "restarting daemon and web"
+        stack_up && compose restart "$(main_service)" web || die "the stack did not restart. Run ${again} again."
+    elif [ -n "$new_token" ] || ! tunnel_as_configured; then
+        stack_up || die "the stack did not start. Run ${again} again."
+    fi
+    rm -f "$RESTART_OWED"
+}
+
+remove_tunnel_containers() {
+    local id
+    for id in $(tunnel_containers); do
+        docker rm -f "$id" >/dev/null || return 1
+    done
+}
+
+# Whether the tunnel's container runs exactly when the config asks for one.
+tunnel_as_configured() {
+    local id state="" _health _restarts
+    [ -n "$(setting_field "$(public_address_settings)" tunnel)" ] || return 0
+    id="$(tunnel_containers | head -n 1)"
+    [ -n "$id" ] || return 1
+    read -r state _health _restarts <<<"$(vpn_container_state "$id")"
+    [ "$state" = running ]
+}
+
+cmd_public_address_set() {
+    local name="${1:-}" front="" token_file="" token=- rc=0 stored="" prompt again guide="" stack_is_down="" id deadline
+    local ingress problem
+    case "$name" in ''|-*) usage >&2; exit 64 ;; esac
+    shift
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --tunnel) [ "${front:-cloudflare}" = cloudflare ] || { usage >&2; exit 64; }; front=cloudflare ;;
+            --proxy) [ "${front:-proxy}" = proxy ] || { usage >&2; exit 64; }; front=proxy ;;
+            --token-file) [ "$#" -ge 2 ] && [ -n "$2" ] || { usage >&2; exit 64; }; token_file="$2"; shift ;;
+            --token-file=?*) token_file="${1#*=}" ;;
+            *) usage >&2; exit 64 ;;
+        esac
+        shift
+    done
+    [ -n "$front" ] || { usage >&2; exit 64; }
+    [ -z "$token_file" ] || [ "$front" = cloudflare ] || { usage >&2; exit 64; }
+    # Before anything is asked for. The one-shot has the whole rule; what is not
+    # even a name may be a token in the wrong place, so it reaches no argv and
+    # is not repeated.
+    if [ "${#name}" -gt 253 ] || ! [[ "$name" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]; then
+        refuse_address "NAME must be a bare DNS name such as istota.example.com, with no scheme, port or path. Nothing was changed."
+    fi
+    if [ ! -f "${CONFIG_DIR}/config.toml" ] || [ -z "$(env_get "$ENV_FILE" ISTOTA_TAG)" ]; then
+        refuse_address "istota is not set up yet: \`istota-stack setup --web\` first."
+    fi
+    ingress="$(env_get "$HOST_ENV" INGRESS)"
+    if [ -n "$ingress" ] && [ "$ingress" != local ]; then
+        refuse_address "this install is served at its own address already (INGRESS=${ingress}). Nothing was changed."
+    fi
+
+    if [ "$front" = cloudflare ]; then
+        ! secret_file_set "$TUNNEL_TOKEN" || stored=1
+        prompt="Paste the tunnel's token and press Enter; it is not shown${stored:+ (Enter alone keeps the stored one)}: "
+        if [ -n "$token_file" ]; then
+            is_private_file "$token_file" \
+                || refuse_address "--token-file must name a private regular file on this machine (mode 0600), not a link. The token can come on standard input instead. Nothing was changed."
+            token="$(python3 -I -c "$TUNNEL_TOKEN_PY" "$prompt" < "$token_file")" || rc=$?
+            stored=""
+        else
+            token="$(python3 -I -c "$TUNNEL_TOKEN_PY" "$prompt")" || rc=$?
+        fi
+        case "$rc" in
+            0) ;;
+            3)
+                [ -n "$stored" ] || refuse_address "no token was given. Copy it from the tunnel's page in the Cloudflare dashboard. Nothing was changed."
+                token=- ;;
+            4) refuse_address "that is not a tunnel token. Copy it, or the whole line that starts with cloudflared, from the tunnel's page in the Cloudflare dashboard. Nothing was changed." ;;
+            *) exit "$rc" ;;
+        esac
+    fi
+
+    # Only now: a person at the prompt holds nothing up.
+    take_stack_lock public-address
+    again="\`istota-stack public-address set ${name} --$([ "$front" = proxy ] && echo proxy || echo tunnel)\`"
+    apply_public_address "$token" "$again" --public-address "$name" --public-front "$front"
+    release_stack_lock
+    name="$(setting_field "$(public_address_settings)" hostname)"
+    printf '%s\n' "$guide"
+    if [ -n "$stack_is_down" ]; then
+        log "https://${name} is set. The stack is not running: \`istota-stack up\` starts it."
+        return 0
+    elif [ "$front" = cloudflare ] && egress_held; then
+        log "https://${name} is set. The stack is held off the network, and the tunnel with it, until \`istota-stack hold off\`."
+        return 0
+    elif [ "$front" = cloudflare ]; then
+        id="$(tunnel_containers | head -n 1)"
+        [ -n "$id" ] || die "https://${name} is set and its tunnel did not start: $(setting_field "$(tunnel_state "$(public_address_settings)")" problem). Run ${again} again."
+        log "waiting for the tunnel to connect"
+        deadline=$(( SECONDS + TUNNEL_WAIT ))
+        until tunnel_ready "$id"; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+                problem="$(tunnel_last_problem "$id")"
+                die "https://${name} is set, and its tunnel was not connected after ${TUNNEL_WAIT} seconds${problem:+ (${problem})}. It goes on trying: \`istota-stack public-address\` says how it is. If the token is wrong, run ${again} again with the right one."
+            fi
+            sleep 2
+        done
+        log "the tunnel is connected"
+    fi
+    log "\`istota-stack public-address\` checks https://${name} from outside."
+}
+
+cmd_public_address_off() {
+    local token=- guide="" stack_is_down="" had="" again="istota-stack public-address off"
+    case "$#:${1:-}" in
+        0:) ;;
+        1:--forget-token) token=""; again="${again} --forget-token" ;;
+        *) usage >&2; exit 64 ;;
+    esac
+    [ -f "${CONFIG_DIR}/config.toml" ] && [ -n "$(env_get "$ENV_FILE" ISTOTA_TAG)" ] \
+        || refuse_address "istota is not set up yet, so it has no public address."
+    take_stack_lock public-address
+    [ -z "$(public_address_settings)" ] || had=1
+    apply_public_address "$token" "\`${again}\`" --no-public-address
+    log "${had:+the public address is off. }Istota answers at its local address alone."
+}
+
+cmd_public_address() {
+    case "${1:-}" in
+        set) shift; cmd_public_address_set "$@" ;;
+        off) shift; cmd_public_address_off "$@" ;;
+        status) shift; cmd_public_address_status "$@" ;;
+        *) cmd_public_address_status "$@" ;;
+    esac
 }
 
 # --- a VPN that is down ------------------------------------------------------
@@ -3446,7 +3869,7 @@ prepare_setup() {
 # lines it does not own, and rclone.conf, so a re-run with the same answers
 # keeps it byte for byte rather than re-salting the password (#720).
 new_staging() {
-    staging="$(mktemp -d "${STACK}/.setup.XXXXXX")"
+    staging="$(mktemp -d "${STACK}/.setup.XXXXXX")" || return 1
     for f in .env host.env rclone.conf; do
         if [ -f "${STACK}/${f}" ]; then cp "${STACK}/${f}" "${staging}/${f}"; fi
     done
@@ -4047,11 +4470,12 @@ apply_plan_file() {
 # with no group or other permission bits: the rule `istota apply` holds a
 # sidecar to, checked here because the staged copy is always 0400.
 require_private_file() {
-    local path="$1" what="$2"
-    if [ -z "$(find -P "$path" -maxdepth 0 -type f ! -perm -0001 ! -perm -0002 ! -perm -0004 \
-            ! -perm -0010 ! -perm -0020 ! -perm -0040 2>/dev/null)" ]; then
-        die "${what} must be a private regular file (mode 0600), not a link: ${path}"
-    fi
+    is_private_file "$1" || die "$2 must be a private regular file (mode 0600), not a link: $1"
+}
+
+is_private_file() {
+    [ -n "$(find -P "$1" -maxdepth 0 -type f ! -perm -0001 ! -perm -0002 ! -perm -0004 \
+        ! -perm -0010 ! -perm -0020 ! -perm -0040 2>/dev/null)" ]
 }
 
 # Reads `istota apply --format json`'s result document (the last line of its
@@ -5944,6 +6368,8 @@ main() {
         # watch takes it itself, without waiting, and only during an outage.
         vpn)
             case "${1:-}" in rotate|resume) take_stack_lock "vpn $1" ;; esac ;;
+        # set and off take it themselves, once the token has been read.
+        public-address) ;;
     esac
     case "$command" in
         update) cmd_update "$@" ;;
@@ -5970,6 +6396,7 @@ main() {
         push-key) cmd_push_key "$@" ;;
         plugins) cmd_plugins "$@" ;;
         vpn) cmd_vpn "$@" ;;
+        public-address) cmd_public_address "$@" ;;
         down) compose down ;;
         exec) [ "$#" -gt 0 ] || { usage >&2; exit 64; }; stack_exec "$@" ;;
         compose) compose "$@" ;;

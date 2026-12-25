@@ -68,7 +68,9 @@
 #
 # Every other verb is the VM's own `istota-stack`, run as root in the VM with
 # its arguments unchanged and its exit status passed back (apply, rollback,
-# setup-cancel, exec, compose, up, down, ...). `apply <plan>` and
+# public-address, setup-cancel, exec, compose, up, down, ...). `public-address set
+# NAME --tunnel` asks here for the tunnel's token, or reads it on standard input
+# (`< FILE`); its --token-file is a file in the VM. `apply <plan>` and
 # `import-bare-metal <dir>` take a path on the Mac, copied into the VM for the
 # call and removed afterwards, as is apply's `--secrets-file <file>`. `istota`
 # beside this script is the VM's `istota`.
