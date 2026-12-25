@@ -310,6 +310,11 @@ are switched on again there, and a `search` without `--token` and `notify` leave
 that conversation out; the search names it in `switched_off_conversations`. Tell
 the user so, and do not look for the text elsewhere.
 
+A message that carries a one-use link for the user (a secret link, held mail, a
+job approval) reads as a fixed text such as `the job approval notice`, and a
+`search` leaves it out. The link is the user's to open; point them to the
+message in Talk.
+
 `talk delete` removes a conversation for everyone and refuses without
 `--confirmed`.
 
