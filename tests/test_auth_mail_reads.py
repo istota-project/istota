@@ -542,7 +542,7 @@ _KNOWN = {
     # Asks `is_auth_mail` itself, or hands the mail to a function that does.
     "skills/email/__init__.py": {
         "cmd_list", "cmd_search", "cmd_from_senders", "cmd_thread", "cmd_attachments",
-        "_read_one", "_gmail_list", "_gmail_message", "_gmail_thread", "_posture_thread",
+        "_read_one", "_gmail_list", "_gmail_message", "_gmail_source", "_gmail_thread", "_posture_thread",
         "_watch_gmail",
         "_read_scoped",  # `_read_one` asks; `mark` and `delete` show no text
         "get_emails_from_senders", "get_newsletters",  # library, with no caller in a task

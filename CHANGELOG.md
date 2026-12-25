@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **You can ask whether an email is genuine.** `email read` can show every header or the source of a message, in the bot's mailbox, connected IMAP accounts and Gmail. It also reports what the receiving mail server recorded about the sender, in Gmail, and in the bot's mailbox when `authserv_id` is set.
+
 - **An install on your own computer can have a public address.** Such an install answered at `localhost` only, so the iPhone app, a location tracker, text messages and WhatsApp through Meta could not reach it. The Mac app's settings and `istota-stack public-address` now give it a name such as `istota.example.com`, through a Cloudflare tunnel that Istota runs or a tunnel or proxy of your own, and say what is wrong when the name does not lead there. The guide "How to reach a local install from outside" has the steps.
 
 - **A code after the password, in a new browser.** `[web] auth_new_browser_code` is off by default.
