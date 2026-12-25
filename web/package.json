@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev",
-    "build": "vite build && npm run build:render",
+    "build": "vite build && node scripts/check-csp.mjs && npm run build:render",
     "build:render": "vite build --app -c vite.render.config.ts",
     "preview": "vite preview",
     "prepare": "svelte-kit sync || echo ''",

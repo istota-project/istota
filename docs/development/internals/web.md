@@ -117,6 +117,23 @@ The UI ships a favicon, an Apple touch icon and a web app manifest, so adding it
 
 The manifest asks for a portrait orientation. The layout is a single column with a docked composer, and landscape leaves too little height once the keyboard is up. That request only binds an Android home-screen install: iOS ignores the manifest key (the native shell locks iPhone to portrait itself, and leaves iPad free to rotate), and an ordinary browser tab cannot be locked at all.
 
+### Response headers
+
+`src/istota/webui/response_headers.py` puts the browser policy on every answer of the web app and of the setup server, and leaves alone a header that the answer already has.
+
+| Answer | Header |
+|---|---|
+| All, except the plain-text 500 of an unhandled error | `Content-Security-Policy: frame-ancestors 'self'`, `Referrer-Policy: same-origin`, `X-Content-Type-Options: nosniff` |
+| The signed-out pages | `frame-ancestors 'none'`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` |
+| A download | `Content-Security-Policy: default-src 'none'; sandbox` |
+| `/istota/api/`, where the route sets none | `Cache-Control: private, no-store` |
+| `/istota/_app/immutable/` | `Cache-Control: public, max-age=31536000, immutable`, and never a session cookie |
+| The other files of the bundle | `Cache-Control: no-cache` |
+
+The API sends a JavaScript file as `application/octet-stream`. Map requests and the video players in feeds send Istota's address as the referrer, because some of those hosts ask for one.
+
+Each built page also carries a script policy in a `<meta>`, written by SvelteKit from `web/csp.js`. Scripts come from the bundle, or are inline ones named by their hash. Frames are the app's own and the YouTube and Vimeo players, and forms go to the app. `npm run build` checks the scripts of every page against its policy (`web/scripts/check-csp.mjs`). The policy does not limit pictures, media, styles or the hosts a page connects to, since feeds and map styles name any host. A site served at the root through `SITE_DIR` gets no header and no policy from the app.
+
 ## Chat tasks and rooms
 
 A sent message becomes a `source_type="web"` task with `output_target="web"`. It is an interactive task — it loads conversation context, the room's `CHANNEL.md`, and the `guidelines/web.md` channel guidelines. Because `web` is a stream surface, the result and progress are not pushed anywhere; they live in the `task_events` log, which the `/api/chat/tasks/{id}/stream` SSE endpoint tails.

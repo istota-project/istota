@@ -1,8 +1,8 @@
 #!/bin/bash
 # Re-apply the devbox egress rules in DOCKER-USER: no devbox reaches link-local
 # and cloud metadata, the Azure host agent, RFC 1918 or CGNAT addresses. The
-# host-loopback block, the browser's rules, the VPN's and the proxied listener's
-# rule, further down, are the stack's other DOCKER-USER rules, kept here so one script
+# private-range block, the host-loopback block, the browser's rules, the VPN's and
+# the proxied listener's rule, further down, are the stack's other DOCKER-USER rules, kept here so one script
 # owns the chain. The VM's-own-addresses rules are the one part in INPUT.
 #
 # Ported from the Ansible role's istota-devbox-iptables.sh.j2, with the same
@@ -41,6 +41,13 @@ canonical_ipv4() {
     read -r -a octets <<< "$1"
     echo "$((10#${octets[0]})).$((10#${octets[1]})).$((10#${octets[2]})).$((10#${octets[3]}))"
 }
+
+is_port() {
+    [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$1" -le 65535 ]
+}
+
+# What no devbox and no browser reaches, and with HOST_PRIVATE_BLOCK no container.
+PRIVATE_RANGES="169.254.0.0/16 168.63.129.16/32 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10"
 
 DEVBOX_SUBNET_DEFAULT="172.30.0.0/24"
 devbox_failed=0
@@ -124,6 +131,78 @@ if [ "${1:-}" = "--browser-grants" ]; then
     exit 0
 fi
 
+# --- The local network (HOST_PRIVATE_BLOCK=1, off by default) ---
+#
+# Drops what a container opens to a private range, except the addresses in
+# HOST_PRIVATE_ALLOW and port 53: Docker's resolver asks a non-loopback upstream
+# from the container's address, and that upstream is often the local router.
+# Only what leaves the compose bridges matches (`-i br-+ ! -o br-+`), so the
+# containers' traffic to each other and to a published port passes, and so does the
+# VM's own. The replies' RETURN is for a client or proxy on the local network, and
+# matches the direction so that a connection a container opened before the block, or
+# to an address since taken off the list, is dropped too.
+#
+# First of the DOCKER-USER sets, so it ends up behind the others, which decide
+# before it: an entry here opens nothing to a devbox, to the browser or on the
+# host gateway, and the ports in HOST_LOOPBACK_ALLOW and the browser's grants need
+# no entry. The list is read whole before a rule changes. One that cannot be read
+# allows nothing and an unknown switch value blocks, and both fail the unit. IPv4
+# only, as the stack's networks are.
+PRIVATE_COMMENT="istota-private: containers open private addresses only as listed"
+private_failed=0
+private_block="${HOST_PRIVATE_BLOCK:-0}"
+# Written when a bad value here is all that failed the unit: the sets the browser and
+# a proxied nginx rely on are in, so istota-stack does not take those two down.
+EGRESS_GATED_MARK="${ISTOTA_EGRESS_GATED_MARK:-/run/istota-egress-gated-rules-in}"
+private_allowed=()
+
+if [ "$private_block" != "0" ]; then
+    if [ "$private_block" != "1" ]; then
+        echo "HOST_PRIVATE_BLOCK is 0 or 1, not '${private_block}'; blocking" >&2
+        private_failed=1
+    fi
+    read -r -a entries <<< "$(printf '%s' "${HOST_PRIVATE_ALLOW:-}" | tr ',\n' '  ')"
+    # bash before 4.4 calls an empty array unbound.
+    for entry in ${entries[@]+"${entries[@]}"}; do
+        if ! [[ "$entry" =~ ^([0-9.]+)(/([0-9]{1,2}))?(:([0-9]+))?$ ]]; then
+            private_failed=1
+        else
+            address="${BASH_REMATCH[1]}" prefix="${BASH_REMATCH[3]:-32}" port="${BASH_REMATCH[5]}"
+            if is_ipv4 "$address" && [ "$((10#$prefix))" -ge 1 ] && [ "$((10#$prefix))" -le 32 ] \
+                    && { [ -z "$port" ] || is_port "$port"; }; then
+                private_allowed+=("$(canonical_ipv4 "$address")/$((10#$prefix)) ${port}")
+                continue
+            fi
+            private_failed=1
+        fi
+        echo "HOST_PRIVATE_ALLOW: '${entry}' is not ADDRESS[/PREFIX][:PORT] in IPv4; allowing none" >&2
+        private_allowed=()
+        break
+    done
+fi
+
+private_rule() {
+    iptables -w 5 -I DOCKER-USER 1 -i br-+ ! -o br-+ "$@" -m comment --comment "$PRIVATE_COMMENT"
+}
+rm -f "$EGRESS_GATED_MARK"
+remove_rules_commented "$PRIVATE_COMMENT"
+if [ "$private_block" != "0" ]; then
+    for dest in $PRIVATE_RANGES; do
+        private_rule -d "$dest" -j DROP
+    done
+    for entry in ${private_allowed[@]+"${private_allowed[@]}"}; do
+        read -r dest port <<< "$entry"
+        if [ -n "$port" ]; then
+            private_rule -d "$dest" -p tcp --dport "$port" -j RETURN
+        else
+            private_rule -d "$dest" -j RETURN
+        fi
+    done
+    private_rule -p udp --dport 53 -j RETURN
+    private_rule -p tcp --dport 53 -j RETURN
+    private_rule -m conntrack --ctdir REPLY -j RETURN
+fi
+
 ensure_drop() {
     local dest="$1"
     local comment="$2"
@@ -170,10 +249,6 @@ iptables -w 5 -S DOCKER-USER | { grep -F -- "--comment \"${LOOPBACK_COMMENT}\"" 
     | sed 's/^-A /-D /' | while read -r rule; do
         eval "iptables -w 5 ${rule}"
     done
-
-is_port() {
-    [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$1" -le 65535 ]
-}
 
 loopback_block="${HOST_LOOPBACK_BLOCK:-0}"
 if [ "$loopback_block" != "0" ] && [ -n "$loopback_block" ]; then
@@ -225,7 +300,6 @@ remove_rules_commented "$BROWSER_GRANT_COMMENT"
 browser_rule() {
     iptables -w 5 -I DOCKER-USER 1 -s "$browser_addr" "$@" -m comment --comment "$BROWSER_COMMENT"
 }
-PRIVATE_RANGES="169.254.0.0/16 168.63.129.16/32 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10"
 for dest in $PRIVATE_RANGES; do
     browser_rule -d "$dest" -j DROP
 done
@@ -317,3 +391,7 @@ if [ "${INGRESS:-}" = "proxied" ]; then
 fi
 
 [ "$loopback_failed" = 0 ] && [ "$browser_failed" = 0 ] && [ "$devbox_failed" = 0 ] || exit 1
+if [ "$private_failed" != 0 ]; then
+    : > "$EGRESS_GATED_MARK"
+    exit 1
+fi

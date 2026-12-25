@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.support import rotation as rotation_records
 
@@ -191,16 +192,27 @@ if name == "security":
 # limactl
 instance = state.get("instance")
 if argv[:1] == ["--version"]:
-    out(f"limactl version {state.get('version', '2.2.1')}\n")
+    out(f"limactl version {state.get('version', '2.3.1')}\n")
     sys.exit(0)
 verb = argv[0]
 if verb == "list":
+    if "--yq" in argv:
+        # NETWORK_QUERY's answer: hostLoopback, and whether a last rule ignores
+        # every other port. An instance a test wrote by hand has both settled.
+        if not instance or state.get("facts_rc"):
+            sys.exit(1)
+        out(json.dumps(instance.get("loopback", False)) + "," + json.dumps(instance.get("closed", True)) + "\n")
+        sys.exit(0)
     if instance and instance["name"] == argv[-1]:
         out(instance["status"] + "\n")
     sys.exit(0)
 if verb == "create":
     name_arg = next(a for a in argv if a.startswith("--name="))
-    state["instance"] = {"name": name_arg.split("=", 1)[1], "status": "Stopped"}
+    with open(argv[-1]) as fh:
+        template = fh.read()
+    state["instance"] = {"name": name_arg.split("=", 1)[1], "status": "Stopped",
+                         "loopback": "hostLoopback: false" not in template,
+                         "closed": "ignore: true" in template}
     save()
     sys.exit(state.get("create_rc", 0))
 if verb in ("start", "stop"):
@@ -231,7 +243,18 @@ if verb == "edit":
     if state.get("edit_rc"):
         sys.exit(state["edit_rc"])
     if "--set" in argv:
-        instance["edited"] = argv[argv.index("--set") + 1]
+        expression = argv[argv.index("--set") + 1]
+        if "hostLoopback" in expression or '"ignore"' in expression:
+            if state.get("network_edit_rc"):
+                sys.exit(state["network_edit_rc"])
+            instance.setdefault("network_edits", []).append(expression)
+            for value in (True, False):
+                if f".networkOpts.hostLoopback = {json.dumps(value)}" in expression:
+                    instance["loopback"] = value
+            if '"ignore": true' in expression:
+                instance["closed"] = True
+        else:
+            instance["edited"] = expression
     for flag in ("--cpus", "--memory", "--disk"):
         if flag in argv:
             instance[flag[2:]] = argv[argv.index(flag) + 1]
@@ -384,6 +407,7 @@ if verb == "shell":
         save()
         sys.exit(rc)
     if stack[:1] == ["host-env"]:
+        time.sleep(state.get("host_env_sleep", 0))
         env = vm.setdefault("host_env", {})
         if len(stack) == 2 and "=" not in stack[1]:
             out(env.get(stack[1], "") + "\n")
@@ -980,9 +1004,22 @@ class TestCreate:
         assert "brew install lima" in result.stderr
 
     def test_an_old_limactl_is_refused(self, mac):
-        mac.set(version="1.2.1")
-        result = _create(mac)
-        assert result.returncode == 69, result.stdout + result.stderr
+        for version in ("1.2.1", "2.2.9"):
+            mac.set(version=version)
+            result = _create(mac)
+            assert result.returncode == 69, result.stdout + result.stderr
+            assert f"limactl {version} is too old; Lima 2.3.0 or later" in result.stderr
+            assert "brew upgrade lima" in result.stderr
+        assert not any(c[:1] == ["create"] for c in mac.calls("limactl"))
+
+    @pytest.mark.parametrize("version", ["2.3.0", "2.10.0", "3.0.0", "2.3.0-beta.1"])
+    def test_a_current_limactl_is_taken(self, mac, version):
+        mac.set(version=version)
+        assert _create(mac).returncode == 0
+
+    def test_the_script_and_the_template_name_one_lima(self):
+        template = yaml.safe_load(TEMPLATE.read_text())
+        assert f"\nMIN_LIMA={template['minimumLimaVersion']}\n" in MAC_CLI.read_text()
 
     def test_a_release_without_a_signing_key_takes_the_projects(self, mac):
         result = mac.run("create", "--tag", "v1.2.0")
@@ -1763,8 +1800,9 @@ class TestTheVmsLife:
     def test_start(self, running):
         running.set(instance={"name": "istota", "status": "Stopped"})
         assert running.run("start").returncode == 0
-        assert running.calls("limactl") == [["list", "--format", "{{.Status}}", "istota"],
-                                            ["start", "--tty=false", "istota"]]
+        reads = (["--version"], ["list", "--format", "json"])
+        assert [c for c in running.calls("limactl") if c[:1] != reads[0] and c[:3] != reads[1]] == [
+            ["list", "--format", "{{.Status}}", "istota"], ["start", "--tty=false", "istota"]]
 
     def test_start_refuses_a_web_port_taken_since_create(self, running):
         """#969: Lima's host agent logs the bind failure and starts anyway, and
@@ -1786,13 +1824,13 @@ class TestTheVmsLife:
         assert "other" not in result.stderr
         assert not any(c[:1] == ["start"] for c in running.calls("limactl"))
 
-    def test_start_warns_about_the_other_forwarded_ports(self, running):
+    def test_start_warns_about_the_browser_consoles_port(self, running):
         running.set(instance={"name": "istota", "status": "Stopped"},
                     port_holders={"6080": "com.docker", "9223": "com.docker"})
         result = running.run("start")
         assert result.returncode == 0, result.stdout + result.stderr
-        assert "WARNING: port 6080" in result.stdout and "WARNING: port 9223" in result.stdout
-        assert "32768" not in result.stdout
+        assert "WARNING: port 6080" in result.stdout
+        assert "9223" not in result.stdout
         assert ["start", "--tty=false", "istota"] in running.calls("limactl")
 
     def test_a_running_vm_holds_its_own_port(self, running):
@@ -1820,10 +1858,10 @@ class TestTheVmsLife:
         assert running.calls("limactl")[-1] == ["autostart", verb, "istota"]
 
     def test_allow_and_deny_a_host_port(self, running):
-        running.set(vm={**running.state()["vm"], "host_env": {"HOST_LOOPBACK_ALLOW": "1234"}})
+        assert running.run("allow-host-port", "1234").returncode == 0
         assert running.run("allow-host-port", "11434").returncode == 0
         assert running.state()["vm"]["host_env"]["HOST_LOOPBACK_ALLOW"] == "1234 11434"
-        assert running.vm_calls()[-1] == ["systemctl", "restart", "istota-devbox-egress.service"]
+        assert ["systemctl", "restart", "istota-devbox-egress.service"] in running.vm_calls()
         assert running.run("deny-host-port", "1234").returncode == 0
         assert running.state()["vm"]["host_env"]["HOST_LOOPBACK_ALLOW"] == "11434"
 
@@ -1900,6 +1938,214 @@ class TestTheVmsLife:
 
 def _state_file(mac: Mac) -> str:
     return (mac.home / ".config" / "istota-stack" / "istota.env").read_text()
+
+
+def _older_vm(mac: Mac, status: str, *, allow: str = "", block: str = "1") -> None:
+    """A made VM whose lima.yaml has neither network setting, and no list of
+    allowed ports on the Mac."""
+    state = mac.state()
+    env = {**state["vm"].get("host_env", {}), "HOST_LOOPBACK_BLOCK": block, "HOST_LOOPBACK_ALLOW": allow}
+    mac.set(vm={**state["vm"], "host_env": env},
+            instance={"name": "istota", "status": status, "loopback": True, "closed": False})
+    path = mac.home / ".config" / "istota-stack" / "istota.env"
+    path.write_text("".join(line for line in path.read_text().splitlines(True)
+                            if not line.startswith("HOST_PORTS=")))
+
+
+def _instance(mac: Mac) -> dict:
+    return mac.state()["instance"]
+
+
+class TestTheVmsNetwork:
+    """The VM reaches programs on the Mac's localhost only while a port is
+    allowed, and the Mac forwards the web port and the browser console alone.
+    Lima holds both settings and takes an edit only of a stopped VM."""
+
+    @pytest.fixture
+    def running(self, mac):
+        assert _create(mac, "--port", "8181").returncode == 0
+        mac.calls_path.unlink()
+        return mac
+
+    @staticmethod
+    def _edits(mac: Mac) -> list[str]:
+        return [c[c.index("--set") + 1] for c in mac.calls("limactl") if c[:1] == ["edit"] and "--set" in c]
+
+    @staticmethod
+    def _restarts(mac: Mac) -> int:
+        return sum(1 for c in mac.calls("limactl") if c[:1] == ["start"])
+
+    def test_a_new_vm_needs_no_edit(self, running):
+        assert _instance(running)["loopback"] is False and _instance(running)["closed"] is True
+        assert "HOST_PORTS=none\n" in _state_file(running)
+        assert running.run("stop").returncode == 0
+        assert running.run("start").returncode == 0
+        assert self._edits(running) == []
+
+    def test_stop_settles_an_older_vm_once(self, running):
+        _older_vm(running, "Running")
+        assert running.run("stop").returncode == 0
+        assert _instance(running)["loopback"] is False and _instance(running)["closed"] is True
+        (edit,) = self._edits(running)
+        assert edit.startswith(".portForwards += [")
+        assert edit.endswith(" | .networkOpts.hostLoopback = false")
+        calls = running.calls("limactl")
+        assert calls.index(["stop", "istota"]) < next(i for i, c in enumerate(calls) if c[:1] == ["edit"])
+        assert not any(c[:1] in (["create"], ["delete"]) for c in calls)
+        assert running.run("start").returncode == 0
+        assert running.run("stop").returncode == 0
+        assert len(self._edits(running)) == 1
+
+    def test_the_appended_forwards_are_the_templates(self, running):
+        _older_vm(running, "Running")
+        assert running.run("stop").returncode == 0
+        (edit,) = self._edits(running)
+        appended = json.loads(edit.split(".portForwards += ", 1)[1].split(" | ", 1)[0])
+        assert appended == yaml.safe_load(TEMPLATE.read_text())["portForwards"][1:]
+
+    def test_an_older_vms_allowed_ports_keep_working(self, running):
+        _older_vm(running, "Running", allow="11434,1234 80a")
+        result = running.run("stop")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _instance(running)["loopback"] is True and _instance(running)["closed"] is True
+        assert "HOST_PORTS=11434 1234\n" in _state_file(running)
+        assert "stays open to istota for port 11434 1234" in result.stdout
+
+    def test_a_vm_with_the_block_off_keeps_its_access(self, running):
+        _older_vm(running, "Running", block="0")
+        result = running.run("stop")
+        assert _instance(running)["loopback"] is True and _instance(running)["closed"] is True
+        assert "HOST_LOOPBACK_BLOCK is not 1" in result.stdout
+        assert "HOST_PORTS" not in _state_file(running)
+        assert running.run("start").returncode == 0
+        assert "Network:    istota reaches every program on this Mac's localhost" in running.run("status").stdout
+
+    def test_create_on_a_stopped_older_vm_reads_its_ports(self, running):
+        _older_vm(running, "Stopped", allow="11434")
+        assert _create(running).returncode == 0
+        assert "HOST_PORTS=11434\n" in _state_file(running)
+
+    def test_a_vm_lima_is_too_old_for_is_not_called_missing(self, running):
+        """Lima lists an instance below its minimumLimaVersion with no status."""
+        made = running.home / ".lima" / "istota"
+        made.mkdir(parents=True)
+        (made / "lima.yaml").write_text("minimumLimaVersion: 2.3.0\n")
+        running.set(version="2.2.1", instance={"name": "istota", "status": ""})
+        result = running.run("start")
+        assert result.returncode == 69, result.stdout + result.stderr
+        assert "istota needs Lima 2.3.0 or later" in result.stderr
+
+    def test_a_vm_that_does_not_stop_is_said_so(self, running):
+        """set-port stops a VM it started; the edit after a stop hides no failure."""
+        running.set(instance={"name": "istota", "status": "Stopped"}, setup_rc=3, stop_rc=1)
+        result = running.run("set-port", "8282")
+        assert result.returncode == 3, result.stdout + result.stderr
+        assert "the VM did not stop" in result.stdout
+
+    def test_starting_a_stopped_older_vm_closes_the_forwards_and_reads_its_ports(self, running):
+        """host.env is readable only once the VM runs, so the loopback waits."""
+        _older_vm(running, "Stopped")
+        result = running.run("start")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _instance(running)["closed"] is True and _instance(running)["loopback"] is True
+        assert "HOST_PORTS=none\n" in _state_file(running)
+        assert "takes new network settings at its next stop" in result.stdout
+        assert running.run("stop").returncode == 0
+        assert _instance(running)["loopback"] is False
+
+    @pytest.mark.parametrize("args", [("set-port", "8282"), ("set-size", "--cpus", "3")])
+    def test_a_verb_that_restarts_the_vm_settles_it(self, running, args):
+        _older_vm(running, "Running", allow="11434")
+        result = running.run(*args)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _instance(running)["closed"] is True and _instance(running)["loopback"] is True
+        assert _instance(running)["status"] == "Running"
+
+    def test_what_the_vm_writes_later_is_not_read(self, running):
+        env = running.state()["vm"]["host_env"]
+        running.set(vm={**running.state()["vm"], "host_env": {**env, "HOST_LOOPBACK_ALLOW": "5432"}})
+        assert running.run("stop").returncode == 0
+        assert running.run("start").returncode == 0
+        assert _instance(running)["loopback"] is False
+        assert running.run("allow-host-port", "11434").returncode == 0
+        assert running.state()["vm"]["host_env"]["HOST_LOOPBACK_ALLOW"] == "11434"
+
+    def test_the_first_port_and_the_last_restart_the_vm(self, running):
+        result = running.run("allow-host-port", "11434")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _instance(running) == {**_instance(running), "loopback": True, "status": "Running"}
+        assert running.state()["vm"]["stack_up"] is True
+        assert "root in the VM can then reach every program that listens there" in result.stdout
+        assert self._restarts(running) == 1
+        assert running.run("allow-host-port", "1234").returncode == 0
+        assert running.run("deny-host-port", "11434").returncode == 0
+        assert self._restarts(running) == 1 and _instance(running)["loopback"] is True
+        assert running.run("deny-host-port", "1234").returncode == 0
+        assert self._restarts(running) == 2 and _instance(running)["loopback"] is False
+        assert running.state()["vm"]["host_env"]["HOST_LOOPBACK_ALLOW"] == ""
+        assert "HOST_PORTS=none\n" in _state_file(running)
+
+    def test_a_stopped_stack_stays_stopped_across_the_restart(self, running):
+        running.set(vm={**running.state()["vm"], "stack_up": False})
+        assert running.run("allow-host-port", "11434").returncode == 0
+        assert running.state()["vm"]["stack_up"] is False
+
+    def test_a_refused_edit_fails_the_verb_and_a_rerun_goes_on(self, running):
+        running.set(network_edit_rc=1)
+        result = running.run("allow-host-port", "11434")
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "`istota-stack allow-host-port 11434` again" in result.stderr
+        assert _instance(running)["status"] == "Running"
+        assert running.state()["vm"]["stack_up"] is True
+        running.set(network_edit_rc=0)
+        assert running.run("allow-host-port", "11434").returncode == 0
+        assert _instance(running)["loopback"] is True
+
+    def test_a_refused_edit_does_not_fail_a_stop(self, running):
+        _older_vm(running, "Running")
+        running.set(network_edit_rc=1)
+        result = running.run("stop")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "WARNING: Lima did not take istota's network settings" in result.stdout
+
+    def test_a_stopped_vm_is_told_to_start_first(self, running):
+        running.set(instance={"name": "istota", "status": "Stopped"})
+        result = running.run("allow-host-port", "11434")
+        assert result.returncode == 1 and "istota-stack start" in result.stderr
+
+    def test_an_older_lima_still_runs_a_made_vm(self, running):
+        _older_vm(running, "Running", allow="11434")
+        running.set(version="2.2.1")
+        stopped = running.run("stop")
+        assert stopped.returncode == 0, stopped.stdout + stopped.stderr
+        assert "limactl 2.2.1 cannot close this Mac's localhost" in stopped.stdout
+        assert running.run("start").returncode == 0
+        assert running.run("allow-host-port", "1234").returncode == 0
+        assert running.state()["vm"]["host_env"]["HOST_LOOPBACK_ALLOW"] == "11434 1234"
+        assert self._edits(running) == []
+
+    def test_a_vm_that_does_not_answer_still_stops(self, running):
+        _older_vm(running, "Running", allow="11434")
+        running.set(host_env_sleep=30)
+        result = running.run("stop", ISTOTA_STOP_TIMEOUT="1")
+        assert result.returncode == 0, result.stderr
+        assert _instance(running)["status"] == "Stopped"
+        assert _instance(running)["loopback"] is True
+
+    @pytest.mark.parametrize("args", [("status",), ("start",), ("update", "v1.3.0")])
+    def test_a_running_older_vm_is_named(self, running, args):
+        _older_vm(running, "Running")
+        assert "takes new network settings at its next stop" in running.run(*args).stdout
+        assert running.run("stop").returncode == 0
+        assert running.run("start").returncode == 0
+        assert "network settings" not in running.run("status").stdout
+
+    def test_a_new_vm_starts_with_no_port_allowed(self, running):
+        assert running.run("allow-host-port", "11434").returncode == 0
+        assert running.run("destroy", "--force", stdin="istota\n").returncode == 0
+        assert _create(running).returncode == 0
+        assert "HOST_PORTS=none\n" in _state_file(running)
+        assert _instance(running)["loopback"] is False
 
 
 class TestSetPort:

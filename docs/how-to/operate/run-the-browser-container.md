@@ -62,7 +62,7 @@ The console closes after an hour. Do not give console links to users.
 
 Do not publish port 6080. Its first page lists user names to anyone who can reach it.
 
-On a Mac, run the first command inside `istota-stack shell`. Port 6080 is already on the Mac, so it needs no tunnel.
+On a Mac, run the first command inside `istota-stack shell`. The Mac forwards port 6080, so it needs no tunnel.
 
 ## Clear what it remembers
 

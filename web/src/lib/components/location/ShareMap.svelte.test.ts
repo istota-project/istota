@@ -99,6 +99,7 @@ vi.mock('$lib/api', () => api);
 const { fillApiDouble } = await import('$lib/test/apiDouble');
 await fillApiDouble(api);
 
+import { mapRequest } from '$lib/basemap';
 import ShareMap from './ShareMap.svelte';
 
 const RASTER: BasemapSpec = {
@@ -168,6 +169,7 @@ describe('ShareMap', () => {
     expect(map.options.cooperativeGestures).toBe(true);
     expect(map.options.dragRotate).toBe(false);
     expect(map.options.attributionControl).toBe(false);
+    expect(map.options.transformRequest).toBe(mapRequest);
     expect(map.disableRotation).toHaveBeenCalled();
     const nav = map.controls[0] as { options: { showCompass: boolean } };
     expect(nav.options.showCompass).toBe(false);

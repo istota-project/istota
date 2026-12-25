@@ -191,8 +191,13 @@ class Vm:
         return entry.get("status", "") if entry else ""
 
     def start(self) -> None:
-        if self.status() == "Running":
+        entry = self.info() or {}
+        if entry.get("status") == "Running":
             return
+        # The scripted model listens on the Mac's loopback, which the template
+        # closes to the VM; `tests/vm/test_mac_network.py` runs the VM with it closed.
+        if not (entry.get("config", {}).get("networkOpts") or {}).get("hostLoopback"):
+            self.edit(".networkOpts.hostLoopback = true")
         # A start whose probe reports late still leaves a running VM (seen in
         # Stage 6), so the answer is read from the VM rather than from the exit.
         _run_host(["limactl", "start", "--tty=false", self.name], timeout=CREATE_TIMEOUT, check=False)
@@ -210,11 +215,14 @@ class Vm:
             time.sleep(5)
         raise VmError(f"{self.name} did not come up: status {self.status()!r}")
 
+    def edit(self, expression: str) -> None:
+        """Change the instance's lima.yaml; Lima takes it only while the VM is stopped."""
+        _run_host(["limactl", "edit", "--tty=false", "--set", expression, self.name], timeout=120)
+
     def set_mounts(self, mounts: list[dict]) -> None:
         """Replace the VM's Lima mounts; the VM is restarted to apply them."""
         self.stop()
-        expression = ".mounts = " + json.dumps(mounts)
-        _run_host(["limactl", "edit", "--tty=false", "--set", expression, self.name], timeout=120)
+        self.edit(".mounts = " + json.dumps(mounts))
         self.start()
 
 

@@ -22,7 +22,7 @@ Run it as yourself, never with `sudo`. The VM is the Lima instance `istota`, or 
 | `set-port` | Moves the web UI to another port. See [Start, port and size](#start-port-and-size) |
 | `size` | Prints what the Mac has and what the VM may take, as `KEY=VALUE` lines |
 | `set-size` | Changes the VM's CPUs, memory or disk |
-| `allow-host-port` | Lets containers reach one TCP port of programs on the Mac |
+| `allow-host-port` | Lets containers reach one TCP port of programs on the Mac. See [Ports between the Mac and the VM](#ports-between-the-mac-and-the-vm) |
 | `deny-host-port` | Takes that back |
 | `setup` | Runs the VM's setup, in the terminal or with `--web` in the browser |
 | `update` | Runs the VM's update, and then brings this command up to the same release. See [Setup and update](#setup-and-update) |
@@ -46,7 +46,7 @@ A verb that ran in the VM returns the VM's code. Otherwise:
 | 1 | Refused or failed |
 | 64 | A usage error |
 | 65 | A release folder whose signature does not match |
-| 69 | `limactl` is missing or older than 2.0 |
+| 69 | `limactl` is missing or older than 2.3 |
 | 78 | A folder, a port, a size, this Mac, or a key in the Keychain was refused |
 
 ## Create
@@ -119,17 +119,33 @@ istota-stack size
 ```
 
 - `open --files` selects your folder under `Users` in Finder, or `Users` itself when there are several. It refuses with 78 when `Users` is a link.
-- `start` refuses with 78 when another program uses the web port. It warns about 6080, 9223 and 32768, which the VM also uses.
+- `start` refuses with 78 when another program uses the web port. It warns about 6080, the port of the browser's console.
 - `set-port` changes the port and keeps every other setting. Comments in `config.toml` are lost; the old file stays in the VM as `config.toml.bak.<time>`. Addresses with the old port stop working. It refuses with 78 a port in use, 6080 and 9223, and a VM whose release is too old to change the port alone. Update that VM first.
 - `set-size` keeps what you do not give. **A disk can grow and never shrink.**
 - `set-port` and `set-size` restart a VM that runs. `set-port` starts a stopped one for the change and stops it again. Both can be run again after a failure.
+
+### Ports between the Mac and the VM
+
+The Mac forwards two ports of the VM to its own `localhost`: the web port and 6080, the [browser's console](../stack.md#the-browser-container). Nothing else that listens in the VM is on the Mac.
 
 ```bash
 istota-stack allow-host-port N
 istota-stack deny-host-port N
 ```
 
-Containers cannot reach programs that listen on the Mac's own address (`localhost`). `allow-host-port` opens one port, for a model server on the Mac for example. **Every task and the browser can then use it.**
+The VM cannot reach programs that listen on the Mac's `localhost`. `allow-host-port` opens one port to containers, for a model server on the Mac for example. **Every task can then use it.** The browser and a devbox cannot.
+
+Two settings are behind this. The VM's firewall lets containers through to the listed ports only. Lima's `networkOpts.hostLoopback` is on while at least one port is allowed. **While it is on, root in the VM reaches every program on the Mac's `localhost`, not only the listed ports.** `deny-host-port` for the last port turns it off.
+
+- Lima takes the setting only while the VM is stopped. The first port allowed and the last one denied therefore restart the VM. The ports between them do not.
+- The VM has to be running for both commands. Both can be run again after a failure.
+- The list is kept on the Mac, as `HOST_PORTS` beside the options of `create`. Writing `HOST_LOOPBACK_ALLOW` in the VM's `host.env` does not turn the Lima setting on.
+- A VM made by `create` or `restore` has no port allowed.
+- An existing VM takes both settings at its next `stop` or `start`, or when `set-port` or `set-size` restarts it. The ports in its `host.env` stay allowed. When the VM is stopped and its ports are not known yet, `start` closes the forwards and reads the ports, and the following `stop` does the rest. `status` has a `Network:` line until then.
+- A VM with `HOST_LOOPBACK_BLOCK` other than `1` in its `host.env`, and no list on the Mac yet, keeps its access to every program on the Mac's `localhost`. The `Network:` line says so.
+- With a Lima older than 2.3, an existing VM still starts and stops, without the settings, and `status` says so. A VM that was made with Lima 2.3 needs that version.
+
+This does not cover the Mac's address in the local network. A program on the Mac that listens on all addresses is reachable from the VM there. A proxy in the Mac's network settings that listens on `localhost` cannot be reached from the VM.
 
 ## Setup and update
 

@@ -122,6 +122,8 @@ HOST_ENV_VARS = {
     "HOST_LOOPBACK_BLOCK": "istota_host_loopback_block",
     "HOST_GATEWAY_ADDR": "istota_host_gateway_addr",
     "HOST_LOOPBACK_ALLOW": "istota_host_loopback_allow",
+    "HOST_PRIVATE_BLOCK": "istota_host_private_block",
+    "HOST_PRIVATE_ALLOW": "istota_host_private_allow",
     "ISTOTA_BROWSER_SUBNET": "istota_browser_subnet",
     "SITE_DIR": "istota_site_dir",
 }
@@ -228,13 +230,16 @@ def _host_vars(host_env: dict[str, str], stack_env: dict[str, str], notes: list[
             extra[key] = value
         elif key == "LISTEN_PORT":
             out[variable] = int(value) if value.isdigit() else value
-        elif key == "HOST_LOOPBACK_BLOCK":
-            out[variable] = value == "1"
+        elif key in ("HOST_LOOPBACK_BLOCK", "HOST_PRIVATE_BLOCK"):
+            # On unless 0 or empty, as istota-devbox-egress.sh reads them.
+            out[variable] = value not in ("", "0")
         elif key in ("ZRAM_ENABLED", "SECURITY_UPDATES_ENABLED"):
             # On unless 0, as provision.sh reads them.
             out[variable] = value != "0"
         elif key == "HOST_LOOPBACK_ALLOW":
             out[variable] = [int(p) if p.isdigit() else p for p in value.split()]
+        elif key == "HOST_PRIVATE_ALLOW":
+            out[variable] = value.replace(",", " ").split()
         else:
             out[variable] = value
     if extra:

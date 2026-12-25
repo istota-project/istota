@@ -23,7 +23,7 @@ What the bot reads for an answer goes to the model provider, and stays in the hi
 
 | Who gets it | What | When |
 |---|---|---|
-| The provider of map tiles | Which part of the map you look at, from your browser. So it sees the neighbourhood and your IP address | You open a map. [`[web.map]`](../configuration/core.md#webmap) sets the provider, OpenFreeMap by default. With a CARTO key of your own in Location settings, it is CARTO |
+| The provider of map tiles | Which part of the map you look at, from your browser. So it sees the neighbourhood, your IP address and the address of your Istota | You open a map. [`[web.map]`](../configuration/core.md#webmap) sets the provider, OpenFreeMap by default. With a CARTO key of your own in Location settings, it is CARTO |
 | OpenStreetMap's address search (Nominatim) | **The exact position of a stop**, from the server and without your name | You open a day, or the bot sums one up, and a stop is at no saved place. The answer is kept on the server, with the position rounded to about 11 metres, for all users and [as long as points are](#how-long-it-is-kept) |
 | The same | The text of an event's address | You ask the bot whether you attended something in your calendar |
 | The model provider | What the bot reads | You ask the bot |
