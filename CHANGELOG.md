@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **On a Mac, updates check the Mac's own files against the release's signature.** `istota-stack update` does this for the new `istota-stack`, `istota` and VM template before it installs them. For a release without signed copies, or one installed with `--unsigned`, run `install.sh --local --scripts-only` to update them. After `istota-stack destroy`, a new VM takes the newest release and the project's key: give `--tag` and `--signing-key` if you use a fork or an unsigned release.
+
 - **An ntfy or Karakeep server on a private address needs a grant.** **Upgrade note:** for a server in your local network or in a container beside Istota, add `"ntfy.example.internal" = ["ntfy"]` or `"karakeep.example.internal" = ["bookmarks"]` below `[private_hosts]` in `config.toml`, or add the name to the host's list if it is there, then restart. Until then nothing is sent to it, and `istota doctor --only services.user_addresses` lists each host with the line to add. A server address holds no user name, `?` or `#`: put the ntfy user name and password in their own fields.
 
 - **Large uploads go straight through nginx, up to 101 MB.** nginx passes an upload to the web app as it arrives, and its default request limit is 101M. **Upgrade note:** if you set `max_upload_mb` or `max_attachment_mb` above 100, set `NGINX_CLIENT_MAX_BODY_SIZE` in `.env` to at least one megabyte more. With direct ingress one address can have 256 requests in progress at once, and the access log has no URL for a request that nginx refuses before it has read the headers.
