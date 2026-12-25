@@ -28,6 +28,7 @@ An install can have custom skills too: [plugins](plugin-packages.md), and skills
 | `contacts` | [Contacts](contacts.md) in Nextcloud and Google | Everyone | | Nextcloud contacts, or Google with contacts allowed |
 | `devbox` | A Linux container of your own, for programs the sandbox does not have | Everyone | | Devboxes |
 | `developer` | [Work on repositories](#repositories). The repositories are for admins | Everyone | | |
+| `editing` | Changing a text somebody else wrote, and keeping it theirs | Everyone | | |
 | `email` | Reading and sending [mail](messaging/email.md), from the bot's mailbox and your own accounts | Everyone | `email`, `signup` | |
 | `feeds` | Your [feeds](modules/feeds.md) | Everyone | | |
 | `files` | Files in your workspace | Everyone | Always | |
@@ -64,7 +65,7 @@ An install can have custom skills too: [plugins](plugin-packages.md), and skills
 | `whatsapp` | An extra message to your own [WhatsApp](messaging/whatsapp.md) | Everyone | | WhatsApp |
 | `whisper` | Text of recordings | Everyone | `mp3`, `wav`, `ogg`, `flac`, `m4a`, `opus`, `webm`, `weba`, `mp4`, `aac`, `wma` | |
 | `wordpress` | [WordPress sites](wordpress.md) | Everyone | | |
-| `writing` | Making a text sound like a person wrote it | Everyone | | |
+| `writing` | How the bot writes, in every reply and every text | Everyone | Always | |
 
 A skill that is offered may still have nothing to work with. `bookmarks`, for one, says that no Karakeep is connected until you enter your access in the web app's settings.
 
@@ -101,7 +102,7 @@ When the first is loaded, so are the others.
 
 | Where | Skills |
 |---|---|
-| A guest's message in a shared room may use only | `room`, `sensitive_actions`, `untrusted_input`, `writing` |
+| A guest's message in a shared room may use only | `editing`, `room`, `sensitive_actions`, `untrusted_input`, `writing` |
 | A scheduled job with [limited network access](files/cron-md.md#network-access) needs your approval for | `browse`, `devbox`, `google_workspace`, `nextcloud`, `relay`, `servarr`, `shares`, `wordpress`, and every plugin |
 
 What each may do in a shared room beyond that is in [Shared rooms](shared-rooms.md#what-a-task-can-reach).

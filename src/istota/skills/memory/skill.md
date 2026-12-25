@@ -14,6 +14,8 @@ You have three persistent memory targets for each user:
 
 Reading is automatic. You never need to `cat` USER.md or query the KG before writing. Write through the CLI commands below, never `echo >>`.
 
+When you learn something about your principal or about this room that will matter again (a preference, a recurring need, a decision), save it without waiting to be asked. The next section says where it goes.
+
 ### Classify before writing
 
 Before storing anything in memory, decide which of these branches it falls into:
