@@ -22,28 +22,22 @@ import sys
 import tempfile
 from pathlib import Path
 
-FLOCK_STUB = """#!/usr/bin/env python3
-import fcntl, sys, time
-args = sys.argv[1:]
-nonblock, wait = False, None
-while args and args[0].startswith("-"):
-    flag = args.pop(0)
-    if flag == "-n":
-        nonblock = True
-    elif flag == "-w":
-        wait = float(args.pop(0))
-    else:
-        sys.exit(f"flock stub: unsupported option {flag}")
-fd = int(args[0])
-deadline = None if wait is None else time.monotonic() + wait
-while True:
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        sys.exit(0)
-    except BlockingIOError:
-        if nonblock or (deadline is not None and time.monotonic() >= deadline):
-            sys.exit(1)
-        time.sleep(0.05)
+FLOCK_STUB = r"""#!/usr/bin/perl
+use strict; use Fcntl ":flock";
+my ($nonblock, $wait) = (0, undef);
+while (@ARGV && $ARGV[0] =~ /^-/) {
+  my $flag = shift @ARGV;
+  if ($flag eq "-n") { $nonblock = 1 }
+  elsif ($flag eq "-w") { $wait = shift @ARGV }
+  else { print STDERR "flock stub: unsupported option $flag\n"; exit 1 }
+}
+open(my $fd, ">>&=", $ARGV[0]) or die "flock stub: descriptor $ARGV[0]: $!\n";
+my $left = defined $wait ? $wait : undef;
+until (flock($fd, LOCK_EX | LOCK_NB)) {
+  exit 1 if $nonblock || (defined $left && $left <= 0);
+  select(undef, undef, undef, 0.05);
+  $left -= 0.05 if defined $left;
+}
 """
 
 
