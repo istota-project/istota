@@ -16,7 +16,7 @@ Run it as yourself, never with `sudo`. The VM is the Lima instance `istota`, or 
 | `start` | Starts the VM, and the stack with it |
 | `stop` | Stops the stack, for at most 60 seconds, and then the VM |
 | `status` | Shows the VM, the release, the containers and the folder |
-| `open` | Opens the web UI in the browser, or with `--files` the workspace in Finder |
+| `open` | Opens the web UI in the browser, or with `--files` shows the workspace in Finder |
 | `shell` | Opens a shell in the VM |
 | `autostart` | `on` or `off`: whether the VM starts when you log in |
 | `set-port` | Moves the web UI to another port. See [Start, port and size](#start-port-and-size) |
@@ -118,6 +118,7 @@ istota-stack set-size [--cpus N] [--memory GIB] [--disk GIB]
 istota-stack size
 ```
 
+- `open --files` selects your folder under `Users` in Finder, or `Users` itself when there are several. It refuses with 78 when `Users` is a link.
 - `start` refuses with 78 when another program uses the web port. It warns about 6080, 9223 and 32768, which the VM also uses.
 - `set-port` changes the port and keeps every other setting. Comments in `config.toml` are lost; the old file stays in the VM as `config.toml.bak.<time>`. Addresses with the old port stop working. It refuses with 78 a port in use, 6080 and 9223, and a VM whose release is too old to change the port alone. Update that VM first.
 - `set-size` keeps what you do not give. **A disk can grow and never shrink.**

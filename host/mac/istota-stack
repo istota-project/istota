@@ -1245,6 +1245,7 @@ reconcile_port() {
 
 enrolment() {
     local admin="$1" port="$2" url listing line email="" link=""
+    local own_page="^http://localhost:${2}/istota/[A-Za-z0-9._~%/?=&+-]*\$"
     url="http://localhost:${port}/istota"
     if [ -z "$admin" ]; then
         log "open ${url}"
@@ -1269,6 +1270,10 @@ enrolment() {
             fi
             link="$(vm_stack exec istota auth add "$admin" --email "$email" --print-link </dev/null | grep -E '^https?://' | tail -n 1 || true)" ;;
     esac
+    if [ -n "$link" ] && ! [[ "$link" =~ $own_page ]]; then
+        log "the enrolment link the VM gave is not at http://localhost:${port}/, so it is not shown here; \`istota auth invite ${admin} --print-link\` prints one."
+        return 0
+    fi
     if [ -z "$link" ]; then
         log "no enrolment link came back; \`istota auth invite ${admin} --print-link\` makes one."
         return 0
@@ -2094,18 +2099,20 @@ cmd_open() {
     case "${1:-}" in
         "") open "http://localhost:$(port_or_default)/istota" ;;
         --files)
+            # -R selects the folder in Finder and starts nothing.
             folder="$(workspace_or_default)"
             users="${folder}/Users"
+            [ ! -L "$users" ] || fail "$EX_CONFIG" "${users} is a link, which Istota never makes; it was not opened."
             if [ -d "$users" ]; then
                 only="$(find "$users" -mindepth 1 -maxdepth 1 -type d ! -name '.*')"
                 if [ -n "$only" ] && [ "$(printf '%s\n' "$only" | wc -l | tr -d ' ')" = 1 ]; then
-                    open "$only"
+                    open -R "$only"
                     return
                 fi
-                open "$users"
+                open -R "$users"
                 return
             fi
-            open "$folder" ;;
+            open -R "$folder" ;;
         *) usage_error ;;
     esac
 }

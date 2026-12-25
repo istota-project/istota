@@ -310,7 +310,7 @@ if verb == "shell":
         out(state.get("auth_list", "") + "state=unchanged\n")
         sys.exit(0)
     if stack[:3] == ["exec", "istota", "auth"]:
-        out("http://localhost:8080/istota/auth/set-password?token=t0k3n\nstate=updated\n")
+        out(state.get("invite_link", "http://localhost:8080/istota/auth/set-password?token=t0k3n") + "\nstate=updated\n")
         sys.exit(0)
     if stack[:1] == ["update"]:
         sys.stdout.write("building\n" * 30)
@@ -1092,6 +1092,29 @@ class TestCreate:
         assert ["exec", "istota", "auth", "invite", "alice", "--print-link"] in mac.stack_calls()
         assert "http://localhost:8080/istota/auth/set-password?token=t0k3n" in result.stdout
 
+    @pytest.mark.parametrize("link", [
+        "http://elsewhere.example/istota/auth/set-password?token=t0k3n",
+        "https://localhost:8080/istota/auth/set-password?token=t0k3n",
+        "http://localhost:8081/istota/auth/set-password?token=t0k3n",
+        "http://localhost:8080@elsewhere.example/istota/auth/set-password?token=t0k3n",
+        "http://localhost:8080/istota/auth/set-password?token=\x1b]0;t0k3n",
+    ])
+    def test_an_enrolment_link_elsewhere_is_neither_shown_nor_opened(self, mac, link):
+        mac.set(auth_list="alice email=alice@example.com password_set=False disabled=False last_login=- live\n",
+                vm={"config": True, "admin": "alice"}, instance={"name": "istota", "status": "Running"},
+                invite_link=link)
+        rc, output = _run_in_terminal(mac, "create", "--tag", "v1.2.0", "--signing-key", SIGNING_KEY)
+        assert rc == 0, output
+        assert mac.calls("open") == []
+        assert link not in output and "is not at http://localhost:8080/" in output
+
+    def test_the_enrolment_link_opens_on_a_terminal(self, mac):
+        mac.set(auth_list="alice email=alice@example.com password_set=False disabled=False last_login=- live\n",
+                vm={"config": True, "admin": "alice"}, instance={"name": "istota", "status": "Running"})
+        rc, output = _run_in_terminal(mac, "create", "--tag", "v1.2.0", "--signing-key", SIGNING_KEY)
+        assert rc == 0, output
+        assert mac.calls("open") == [["http://localhost:8080/istota/auth/set-password?token=t0k3n"]]
+
     def test_without_a_login_it_says_how_to_make_one(self, mac):
         result = _create(mac)
         assert result.returncode == 0, result.stdout + result.stderr
@@ -1843,7 +1866,31 @@ class TestTheVmsLife:
     def test_open_files_reveals_the_users_folder(self, running):
         (running.home / "Istota" / "Users" / "alice").mkdir(parents=True)
         assert running.run("open", "--files").returncode == 0
-        assert running.calls("open") == [[_resolved(running.home / "Istota" / "Users" / "alice")]]
+        assert running.calls("open") == [["-R", _resolved(running.home / "Istota" / "Users" / "alice")]]
+
+    @pytest.mark.parametrize("users", [("alice.app",), ("alice", "bob.app"), ()])
+    def test_open_files_only_ever_reveals(self, running, users):
+        """Whatever a folder is named, Finder selects it."""
+        for name in users:
+            (running.home / "Istota" / "Users" / name / "Contents" / "MacOS").mkdir(parents=True)
+        assert running.run("open", "--files").returncode == 0
+        (argv,) = running.calls("open")
+        assert argv[0] == "-R" and len(argv) == 2
+
+    def test_open_files_refuses_a_users_link(self, running, tmp_path):
+        (tmp_path / "Tool.app").mkdir()
+        (running.home / "Istota" / "Users").symlink_to(tmp_path / "Tool.app")
+        result = running.run("open", "--files")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "is a link" in result.stderr
+        assert running.calls("open") == []
+
+    def test_open_files_passes_over_a_users_link_to_elsewhere(self, running, tmp_path):
+        users = running.home / "Istota" / "Users"
+        users.mkdir()
+        (users / "alice").symlink_to(tmp_path)
+        assert running.run("open", "--files").returncode == 0
+        assert running.calls("open") == [["-R", _resolved(users)]]
 
     def test_shell(self, running):
         assert running.run("shell").returncode == 0
