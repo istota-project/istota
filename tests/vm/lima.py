@@ -614,6 +614,14 @@ WEB_PORT = 8080
 _web_forward: tuple[subprocess.Popen, int] | None = None
 
 
+def web_port_is_taken(vm: Vm) -> bool:
+    """Whether a program other than this VM's Lima holds `WEB_PORT` on the Mac."""
+    agent = Path.home() / ".lima" / vm.name / "ha.pid"
+    own = agent.read_text().strip() if agent.exists() else ""
+    holders = _run_host(["lsof", "-nP", "-t", f"-iTCP:{WEB_PORT}", "-sTCP:LISTEN"], check=False).stdout.split()
+    return any(pid != own for pid in holders)
+
+
 def web_port(vm: Vm) -> int:
     """The Mac port that reaches this VM's nginx.
 
@@ -622,10 +630,7 @@ def web_port(vm: Vm) -> int:
     requests, writes included. Then a port of this session's own over ssh.
     """
     global _web_forward
-    agent = Path.home() / ".lima" / vm.name / "ha.pid"
-    own = agent.read_text().strip() if agent.exists() else ""
-    holders = _run_host(["lsof", "-nP", "-t", f"-iTCP:{WEB_PORT}", "-sTCP:LISTEN"], check=False).stdout.split()
-    if all(pid == own for pid in holders):
+    if not web_port_is_taken(vm):
         return WEB_PORT
     if _web_forward is None or _web_forward[0].poll() is not None:
         with socket.socket() as probe:
