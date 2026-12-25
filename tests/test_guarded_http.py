@@ -12,9 +12,12 @@ transport, which stands in for the network and nothing of istota's.
 from __future__ import annotations
 
 import base64
+import gzip
 import re
 import threading
 import time
+import tracemalloc
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -235,6 +238,75 @@ class TestTheBody:
         assert "feed-secret" not in str(err.value)
         assert "/big" not in str(err.value)
         assert str(err.value) == "too_large"
+
+
+def _gzipped_zeros(mib: int) -> bytes:
+    compressor = zlib.compressobj(9, zlib.DEFLATED, 31)
+    block = b"\0" * (1024 * 1024)
+    return b"".join(compressor.compress(block) for _ in range(mib)) + compressor.flush()
+
+
+class TestAnEncodedBody:
+    """The cap is on the decoded body and holds while it is decoded."""
+
+    CAP = 1024 * 1024
+
+    def test_the_request_names_what_the_reader_undoes(self, server, client):
+        server.routes["/f"] = (200, {}, b"ok")
+        _send(client, server.url("/f"))
+        _send(client, server.url("/f"), headers={"accept-encoding": "identity"})
+        sent = [r["headers"]["accept-encoding"] for r in server.received]
+        assert sent == ["gzip, deflate", "identity"]
+
+    @pytest.mark.parametrize("encoding,encode", [("gzip", gzip.compress), ("deflate", zlib.compress)])
+    def test_an_encoded_body_comes_back_decoded(self, server, client, encoding, encode):
+        body = b"a line of the feed\n" * 10_000
+        server.routes["/f"] = (200, {"Content-Encoding": encoding}, encode(body))
+        response = _send(client, server.url("/f"))
+        assert response.content == body
+        assert "content-encoding" not in response.headers
+
+    def test_a_body_at_the_cap_after_decoding_is_read(self, server, client):
+        server.routes["/f"] = (200, {"Content-Encoding": "gzip"}, gzip.compress(b"x" * 1000))
+        assert len(_send(client, server.url("/f"), max_bytes=1000).content) == 1000
+        with pytest.raises(GuardRefused) as err:
+            _send(client, server.url("/f"), max_bytes=999)
+        assert err.value.code == "too_large"
+
+    @pytest.mark.parametrize("read", ["send", "stream"])
+    @pytest.mark.parametrize("encoding,code", [("gzip", "too_large"), ("gzip, gzip", "bad_encoding")])
+    def test_memory_stays_near_the_cap(self, server, client, read, encoding, code):
+        body = _gzipped_zeros(100)
+        if encoding == "gzip, gzip":
+            body = gzip.compress(body)
+        server.routes["/f"] = (200, {"Content-Encoding": encoding}, body)
+        tracemalloc.start()
+        try:
+            with pytest.raises(GuardRefused) as err:
+                if read == "send":
+                    _send(client, server.url("/f"), max_bytes=self.CAP)
+                else:
+                    with _stream(client, server.url("/f"), max_bytes=self.CAP) as answer:
+                        for _chunk in answer.chunks:
+                            pass
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert err.value.code == code
+        assert peak < 4 * self.CAP
+
+    @pytest.mark.parametrize("encoding", ["br", "zstd"])
+    def test_an_encoding_it_does_not_undo_is_refused(self, server, client, encoding):
+        server.routes["/f"] = (200, {"Content-Encoding": encoding}, b"\x0b\x02\x80text\x03")
+        with pytest.raises(GuardRefused) as err:
+            _send(client, server.url("/f"))
+        assert err.value.code == "bad_encoding"
+
+    def test_a_body_that_is_not_in_its_encoding_is_refused(self, server, client):
+        server.routes["/f"] = (200, {"Content-Encoding": "gzip"}, b"<rss></rss>")
+        with pytest.raises(GuardRefused) as err:
+            _send(client, server.url("/f"))
+        assert err.value.code == "bad_encoding"
 
 
 class TestRedirects:

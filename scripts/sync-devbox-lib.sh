@@ -27,6 +27,7 @@ sync_pairs=(
     "src/istota/sandbox/user_scope.py:docker/browser/lib/istota_user_scope.py"
     "src/istota/sandbox/net_guard.py:docker/browser/lib/istota_net_guard.py"
     "src/istota/sandbox/vpn_route.py:docker/browser/lib/istota_vpn_route.py"
+    "src/istota/lib/capped_decode.py:docker/browser/lib/istota_capped_decode.py"
     "src/istota/lib/browser_console.py:docker/browser/lib/istota_browser_console.py"
 )
 

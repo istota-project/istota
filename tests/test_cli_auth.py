@@ -57,6 +57,24 @@ def test_add_requires_profile_and_create_user_bootstraps(config, invoke):
     assert "state=updated" in invoke("add", "alice", "--email", "new@example.com")[1]
 
 
+def test_changing_an_address_mails_the_old_one(config, identity, invoke, monkeypatch):
+    from istota.webui import auth_mail
+
+    config.email.enabled = True
+    sent, accepted = [], True
+    monkeypatch.setattr(auth_mail, "send_auth_email", lambda _config, to, *parts: sent.append((to, parts)) or accepted)
+    assert invoke("add", "alice", "--email", "alice@example.com")[0] == 0
+    assert sent == []
+    code, _, err = invoke("add", "alice", "--email", "new@example.com")
+    assert (code, err) == (0, "")
+    assert [to for to, _ in sent] == ["alice@example.com"]
+    assert "new@example.com" not in " ".join(sent[0][1])
+    accepted = False
+    code, out, err = invoke("add", "alice", "--email", "newer@example.com")
+    assert code == 0 and "state=updated" in out
+    assert "old address could not be mailed" in err
+
+
 @pytest.mark.parametrize("user_id", ["..", "Alice", "a/b", "-alice", "a" * 33])
 def test_create_user_rejects_invalid_id(config, invoke, user_id):
     assert invoke("add", "--email", "alice@example.com", "--create-user", "--", user_id)[0] == 1

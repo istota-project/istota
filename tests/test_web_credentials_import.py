@@ -12,6 +12,17 @@ BASE = "/istota/api/settings/credentials/import"
 ORIGIN = {"Origin": "https://example.com"}
 
 
+@pytest.fixture(autouse=True)
+def import_window(monkeypatch):
+    """A fresh per-user budget for each test."""
+    import istota.webui.app as mod
+    from istota.lib.rate_limit import SlidingWindow
+
+    window = SlidingWindow(mod._CREDENTIAL_IMPORT_WINDOW_SECONDS, mod._CREDENTIAL_IMPORT_MAX_PER_USER)
+    monkeypatch.setattr(mod, "_credential_import_window", window)
+    return window
+
+
 def upload(data, keyfile=None):
     parts = [("file", ("fixture.kdbx", data))]
     if keyfile is not None:
@@ -129,3 +140,70 @@ async def test_an_installation_backup_points_at_the_admin_page(signed_client, co
     assert r.json()["detail"] == credential_read.INSTALLATION_BACKUP_REFUSAL
     assert "installation-value-41" not in r.text
     assert store.get_secret(config.db_path, "alice", "vault_entries", "email_imap_password") is None
+
+
+@pytest.mark.parametrize("suffix", ["", "/preview"])
+async def test_the_file_is_never_opened_in_the_web_process(signed_client, monkeypatch, suffix):  # noqa: F811
+    import hashlib
+
+    def refuse(*args, **kwargs):
+        pytest.fail("the web process opened an uploaded file")
+
+    monkeypatch.setattr(credential_read, "open_database", refuse)
+    monkeypatch.setattr(credential_read, "parse_vault", refuse)
+    data = kdbx([{"title": "portal"}])
+    fields = {"passphrase": PASSPHRASE}
+    if not suffix:
+        fields |= {"selected": '["portal"]', "digest": hashlib.sha256(data).hexdigest()}
+    r = await signed_client.post(BASE + suffix, files=upload(data), data=fields, headers=ORIGIN)
+    assert r.status_code == 200, r.text
+
+
+async def test_a_file_that_outlasts_the_worker_is_refused_while_the_app_answers(
+        signed_client, monkeypatch, tmp_path):  # noqa: F811
+    """The child is killed at its deadline, and other requests are answered while it runs."""
+    import asyncio
+    import sys
+
+    from istota.credentials import kdbx_worker
+
+    marker = tmp_path / "started"
+    monkeypatch.setattr(kdbx_worker, "VAULT_TIMEOUT_SECONDS", 3.0)
+    monkeypatch.setattr(kdbx_worker, "default_command", lambda timeout=0: [
+        sys.executable, "-c", f"import time; open({str(marker)!r}, 'w').close(); time.sleep(60)"])
+    data = kdbx([{"title": "portal"}])
+    task = asyncio.create_task(signed_client.post(
+        BASE + "/preview", files=upload(data), data={"passphrase": PASSPHRASE}, headers=ORIGIN))
+    for _ in range(200):
+        if marker.exists():
+            break
+        await asyncio.sleep(0.02)
+    assert marker.exists()
+    assert (await signed_client.get("/istota/api/me")).status_code == 200
+    # One file is open for the whole installation; a second is refused at once.
+    second = await signed_client.post(BASE + "/preview", files=upload(data),
+                                      data={"passphrase": PASSPHRASE}, headers=ORIGIN)
+    assert second.status_code == 503
+    assert not task.done()
+    r = await task
+    assert r.status_code == 400
+    assert "too much" in r.json()["detail"]
+    assert r.headers["cache-control"] == "no-store"
+
+
+async def test_attempts_are_limited_per_user(signed_client, import_window):  # noqa: F811
+    import time
+
+    for _ in range(import_window.max_hits):
+        assert import_window.admit("alice", time.monotonic())
+    for suffix in ("", "/preview"):
+        r = await signed_client.post(BASE + suffix, files=upload(b"x"),
+                                     data={"passphrase": PASSPHRASE}, headers=ORIGIN)
+        assert r.status_code == 429
+    assert import_window.admit("bob", time.monotonic())
+
+
+async def test_both_routes_spend_the_budget(signed_client, import_window):  # noqa: F811
+    for suffix in ("", "/preview"):
+        await signed_client.post(BASE + suffix, files=upload(b"x"), data={"passphrase": "wrong"}, headers=ORIGIN)
+    assert len(import_window._hits["alice"]) == 2

@@ -84,7 +84,7 @@ On a restore:
 | A credential in a list | Without the configuration, only where the list has the same entry at that place now |
 | The push signing key | Only where `[push] signing_key_path` is `push/signing.pem` in the config directory. Any other path is restored with `istota-stack push-key import`. Refused when the key on the machine changed since the review |
 | A `.toml` that holds a real credential | Refused |
-| Opening the file | In a process of its own, for up to 30 seconds and 1 GiB of memory, one at a time in the install |
+| Opening the file | In a process of its own, for up to 30 seconds and 1 GiB of memory, one at a time in the install, together with KeePass imports |
 | Tries | Ten previews and submissions in ten minutes for each admin |
 
 The file and its password stay in the browser, and nothing decrypted is kept on the server.

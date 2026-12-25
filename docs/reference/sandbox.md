@@ -40,7 +40,7 @@ A command blocked in a read on a FUSE mount survives its kill until the read ret
 | Its own two proxy sockets | Read-only | When that proxy is on |
 | The user's workspace, `Users/<id>/` | Read-write | Unless files are withheld |
 | The room's folder, `Channels/<token>/` | Read-write | Unless the room's notes are withheld, as for a public job |
-| `Groups/<id>/`, for each group the task may use | Read-write | Not for a guest, someone else's mail or a text message |
+| `Groups/<id>/`, for each group the task may use | Read-write. All users is read-only unless the user is an admin | Not for a guest, someone else's mail or a text message |
 | Linked resources (`istota resource`) | As the resource says | Unless files are withheld |
 | The user's repositories, `<repos_dir>/<id>/`, with the package cache in them | Read-write | An admin's task, with the developer skill on and not withheld |
 | A package cache under `sandbox_cache_dir` | Read-write | When that is set and the row above does not apply |
@@ -126,7 +126,7 @@ A skill command runs outside the sandbox, so its path arguments are checked firs
 | Skill commands running at once | 8 | `skill_proxy_max_concurrent` |
 | Output of one command | 16 MB | `skill_proxy_max_output_mb` |
 | Run time of one command | 300 seconds | `skill_proxy_timeout` |
-| Size of one request, and the time it may take to arrive | 4 MiB, 30 seconds | Fixed |
+| Size of one request, and the time it may take to arrive | 4 MiB and 10,000 arguments, 30 seconds | Fixed |
 
 Skill commands run in the task's cgroup, so its memory, process and CPU limits cover them. A task that uses a heavy skill may need a higher memory limit. When a task ends, the proxy closes its connections and kills any command still running.
 

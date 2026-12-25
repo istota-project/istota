@@ -1146,12 +1146,14 @@ export function getAdminUsers() {
   return apiFetch<AdminUsers>('/admin/users');
 }
 
-export function createAdminUser(user: { user_id: string; email: string; display_name?: string }) {
-  return apiFetch<{ sent: boolean }>('/admin/users', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(user),
-  });
+/** Create a user and invite them. An ID that already carries access (one named
+ *  in the admins file) is refused with a step-up reason until `step_up`,
+ *  action `admin_identity_change`, comes with it. */
+export function createAdminUser(
+  user: { user_id: string; email: string; display_name?: string },
+  step_up?: StepUpProof,
+): Promise<{ sent: boolean }> {
+  return groupRequest('/admin/users', 'POST', { ...user, step_up });
 }
 
 export type AdminUserAction = 'invite' | 'reset' | 'disable' | 'enable' | 'logout-all' | 'remove';
@@ -1324,15 +1326,16 @@ export function resetAdminUserWhatsApp(userId: string) {
   });
 }
 
-/** Attach or change the login email. A change signs the user out everywhere. */
+/** Attach or change the login email. A change signs the user out everywhere.
+ *  Needs step-up action `admin_identity_change`. */
 export function setAdminUserIdentity(
   userId: string,
   body: { email: string; invite: boolean; add_to_addresses: boolean },
-) {
-  return apiFetch<AdminUserDetail>(`/admin/users/${encodeURIComponent(userId)}/identity`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+  step_up: StepUpProof,
+): Promise<AdminUserDetail> {
+  return groupRequest(`/admin/users/${encodeURIComponent(userId)}/identity`, 'PUT', {
+    ...body,
+    step_up,
   });
 }
 
@@ -6810,7 +6813,8 @@ export type StepUpAction =
   | 'admin_config_backup'
   | 'admin_briefing_delete'
   | 'admin_cron_delete'
-  | 'admin_browser_console';
+  | 'admin_browser_console'
+  | 'admin_identity_change';
 /** How a sensitive action is confirmed: the account password, or a mailed
  *  code. `methods` is every one the account has, the server's default first;
  *  `method` is the one this request opened. */
@@ -8287,8 +8291,9 @@ export interface WorkspaceRecent {
   status: 'ready' | 'indexing' | 'off';
   files: WorkspaceRecentFile[];
 }
+/** Bounded, and below the page's refresh interval: no refresh starts while one is out. */
 export function getWorkspaceRecent(): Promise<WorkspaceRecent> {
-  return apiFetch('/workspace/recent');
+  return apiFetch('/workspace/recent', undefined, 20_000);
 }
 
 /** One of the user's own config files: USER.md, CRON.md, TASKS.md,

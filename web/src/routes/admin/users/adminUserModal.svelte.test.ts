@@ -71,6 +71,17 @@ function detail(overrides: Partial<AdminUserDetail> = {}): AdminUserDetail {
   };
 }
 
+const PROOF = { request_id: 'r1', password: 'my passphrase' };
+
+/** The step-up dialog the login save opens, answered with the account password. */
+async function confirmWithPassword() {
+  const confirm = await screen.findByRole('dialog', { name: 'Confirm sensitive action' });
+  await fireEvent.input(await within(confirm).findByLabelText('Account password'), {
+    target: { value: PROOF.password },
+  });
+  await fireEvent.click(within(confirm).getByRole('button', { name: 'Confirm' }));
+}
+
 const props = () => ({
   userId: 'bob',
   onClose: vi.fn(),
@@ -90,6 +101,12 @@ afterEach(cleanup);
 beforeEach(() => {
   vi.clearAllMocks();
   api.updateAdminUser.mockImplementation(async () => detail());
+  api.startStepUp.mockResolvedValue({
+    method: 'password',
+    methods: ['password'],
+    request_id: PROOF.request_id,
+    expires_at: '',
+  });
 });
 
 describe('the admin user editor', () => {
@@ -301,15 +318,37 @@ describe('the admin user editor', () => {
     expect(within(dialog).getByRole('checkbox', { name: /Also add/ })).toBeChecked();
     expect(within(dialog).getByRole('checkbox', { name: /Send invitation/ })).not.toBeChecked();
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Change login email' }));
+    await confirmWithPassword();
     await waitFor(() =>
-      expect(api.setAdminUserIdentity).toHaveBeenCalledWith('bob', {
-        email: 'robert@example.com',
-        invite: false,
-        add_to_addresses: true,
-      }),
+      expect(api.setAdminUserIdentity).toHaveBeenCalledWith(
+        'bob',
+        {
+          email: 'robert@example.com',
+          invite: false,
+          add_to_addresses: true,
+        },
+        PROOF,
+      ),
     );
     expect(api.updateAdminUser).not.toHaveBeenCalled();
     expect(await within(dialog).findByRole('status')).toHaveTextContent('Login email saved');
+  });
+
+  it('sends no login email without a confirmation, and keeps a refused one in its dialog', async () => {
+    api.setAdminUserIdentity.mockRejectedValue(
+      new api.GroupApiError(403, '', 'That password was not accepted. Try again.', 'bad'),
+    );
+    const { dialog } = await open();
+    await fireEvent.input(within(dialog).getByRole('textbox', { name: /Login email/ }), {
+      target: { value: 'robert@example.com' },
+    });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Change login email' }));
+    const confirm = await screen.findByRole('dialog', { name: 'Confirm sensitive action' });
+    expect(api.startStepUp).toHaveBeenCalledWith('admin_identity_change', 'bob');
+    expect(api.setAdminUserIdentity).not.toHaveBeenCalled();
+    await confirmWithPassword();
+    expect(await within(confirm).findByRole('alert')).toHaveTextContent('was not accepted');
+    expect(within(dialog).queryByText(/was not accepted/)).toBeNull();
   });
 
   it('keeps the address a login save appended when the list has unsaved edits', async () => {
@@ -335,6 +374,7 @@ describe('the admin user editor', () => {
       target: { value: 'robert@example.com' },
     });
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Change login email' }));
+    await confirmWithPassword();
     await within(dialog).findByRole('status');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() =>

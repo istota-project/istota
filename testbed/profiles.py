@@ -150,10 +150,10 @@ FORGE = Profile("forge", services=("model", "gitlab"), config=FORGE_CONFIG)
 #: leaves it.
 NETWORK = Profile("network", services=("model", "gitlab", "tls"))
 
-# ntfy needs no config at all: it is a per-user connected service in the
-# encrypted secrets store rather than a config block, so the scenario points
-# the daemon at the stub with `istota secret ensure` inside the container. See
-# `services/ntfy.py::NtfyService.config` for why that is not a gap.
+# No config of its own: ntfy is a per-user connected service in the encrypted
+# secrets store rather than a config block, so the scenario points the daemon at
+# the stub with `istota secret ensure` inside the container, and the stub's own
+# `config()` grants its host to ntfy in `[private_hosts]`.
 NOTIFY = Profile("notify", services=("model", "ntfy"))
 
 #: No config of its own: the feeds module is on by default (modules are

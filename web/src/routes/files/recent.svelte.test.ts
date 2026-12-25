@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
 import { __history } from '../../../vitest-stubs/app-navigation';
@@ -7,18 +7,11 @@ import Files from './+page.svelte';
 
 const api = vi.hoisted(() => ({}) as ApiDouble);
 const openFile = vi.hoisted(() => vi.fn());
-const visible = vi.hoisted(() => ({ fire: () => {} }));
 const notifyError = vi.hoisted(() => vi.fn());
 vi.mock('$lib/fileViewer/store.svelte', () => ({ viewer: { openFile } }));
 vi.mock('$lib/api', () => api);
 vi.mock('$lib/userContext', () => ({
   getCurrentUser: () => ({ user: { username: 'alice', bot_name: 'Helper' } }),
-}));
-vi.mock('@minot/ui/ui/visibility', () => ({
-  onDocumentVisible: (fn: () => void) => {
-    visible.fire = fn;
-    return () => {};
-  },
 }));
 vi.mock('@minot/ui/stores/notices', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -119,11 +112,51 @@ it('says when the list is not complete yet, is off, or could not be read', async
   expect(await within(view).findByRole('button', { name: 'plan.md' })).toBeTruthy();
 });
 
-it('reads again on returning to the page, and keeps the rows if that fails', async () => {
+it('says so when opening it again fails, and keeps the rows', async () => {
   const view = await openRecent();
   await within(view).findByRole('button', { name: 'plan.md' });
+  const section = screen.getByRole('region', { name: 'Helper' });
+  await fireEvent.click(within(section).getByRole('link', { name: 'My files' }));
   api.getWorkspaceRecent.mockRejectedValueOnce(new Error('down'));
-  visible.fire();
+  await fireEvent.click(within(section).getByRole('link', { name: 'Recent' }));
   await waitFor(() => expect(notifyError).toHaveBeenCalled());
-  expect(within(view).getByRole('button', { name: 'plan.md' })).toBeTruthy();
+  expect(await screen.findByRole('button', { name: 'plan.md' })).toBeTruthy();
+});
+
+describe('while it stays open', () => {
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+  afterEach(() => vi.useRealTimers());
+
+  it('drops a deleted file by itself, and a failed refresh changes nothing', async () => {
+    const view = await openRecent();
+    await within(view).findByRole('button', { name: 'plan.md' });
+    api.getWorkspaceRecent.mockRejectedValueOnce(new Error('down'));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(api.getWorkspaceRecent).toHaveBeenCalledTimes(2);
+    expect(within(view).getByRole('button', { name: 'plan.md' })).toBeTruthy();
+    expect(notifyError).not.toHaveBeenCalled();
+    api.getWorkspaceRecent.mockResolvedValue({ ...recent, files: recent.files.slice(1) });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await waitFor(() => expect(within(view).queryByRole('button', { name: 'plan.md' })).toBeNull());
+    expect(within(view).getByRole('button', { name: 'report.pdf' })).toBeTruthy();
+  });
+
+  it('leaves a slow first read to report its own failure', async () => {
+    let fail = (_: Error) => {};
+    api.getWorkspaceRecent.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+    const view = await openRecent();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(api.getWorkspaceRecent).toHaveBeenCalledTimes(1);
+    fail(new Error('down'));
+    expect(await within(view).findByRole('button', { name: 'Retry' })).toBeTruthy();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await within(view).findByRole('button', { name: 'plan.md' })).toBeTruthy();
+  });
+
+  it('is not read while another view is open', async () => {
+    render(Files);
+    await screen.findByRole('region', { name: 'Helper' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(api.getWorkspaceRecent).not.toHaveBeenCalled();
+  });
 });
