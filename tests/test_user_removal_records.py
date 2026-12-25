@@ -103,6 +103,8 @@ def test_the_small_per_user_tables_go_into_the_archive(config):
                      "VALUES ('alice', 'x@example.com', 9, 'other')")
         conn.execute("INSERT INTO workspace_pins (user_id, provider, ref, name) "
                      "VALUES ('alice', 'workspace', 'Users/alice/a.md', 'a.md')")
+        conn.execute("INSERT INTO workspace_file_index (user_id, path, size, modified_at, changed_at) "
+                     "VALUES ('alice', 'a.md', 1, 0, 0)")
         conn.execute("INSERT INTO heartbeat_state (user_id, check_name) VALUES ('alice', 'disk')")
         conn.execute("INSERT INTO reminder_state (user_id, queue, content_hash) VALUES ('alice', '[]', 'h')")
         conn.execute("INSERT INTO heartbeat_state (user_id, check_name) VALUES ('bob', 'disk')")
@@ -121,6 +123,7 @@ def test_the_small_per_user_tables_go_into_the_archive(config):
             left = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE user_id = 'alice'").fetchone()[0]
             assert left == 0, table
             assert len(_archived(report.archive, table)) == 1, table
+        assert conn.execute("SELECT COUNT(*) FROM workspace_file_index").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM heartbeat_state WHERE user_id = 'bob'").fetchone()[0] == 1
         assert thread_grants.is_live(conn, config, user_id="bob", thread_key="rm_thread",
                                      address="vendor@example.com")

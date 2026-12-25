@@ -6,6 +6,7 @@ import json
 import logging
 import sqlite3
 from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import PurePosixPath
 from urllib.parse import quote, urlencode
 
@@ -30,7 +31,7 @@ from istota.workspace.listing import ListingError, list_dir, list_file
 from istota.lib.filenames import safe_filename
 from istota.workspace.places import Place, list_places, place_anchor, share_index_shown
 from istota.workspace.reach import deployment_notes, place_reach
-from istota.workspace import config_files, editable, protected, quick_notes, scripts, text_files
+from istota.workspace import config_files, editable, protected, quick_notes, recent, scripts, text_files
 from istota.workspace.quick_notes import QuickNoteError
 from istota.workspace.writes import delete_entry, make_folder, write_new_file
 
@@ -439,6 +440,33 @@ async def api_workspace_scripts(request: Request, user: dict = Depends(require_a
     if payload is None:
         return JSONResponse({"error": "No workspace is configured."}, status_code=503)
     return payload
+
+
+@router.get("/recent")
+async def api_workspace_recent(request: Request, user: dict = Depends(require_auth)):
+    """My files by when their content last changed, from the daemon's index."""
+    config = getattr(request.app.state, "istota_config", None)
+    refusal = _no_workspace(config)
+    if refusal is not None:
+        return refusal
+    if not config.scheduler.recent_files_interval:
+        return {"status": "off", "files": []}
+
+    def query():
+        with db.get_db(config.db_path) as conn:
+            return recent.recent_files(conn, user["username"])
+
+    found = await asyncio.to_thread(query)
+    return {
+        "status": "ready" if found["complete"] else "indexing",
+        "files": [{
+            "view_path": f"/Users/{user['username']}/{row['path']}",
+            "path": row["path"],
+            "size": row["size"],
+            "changed": datetime.fromtimestamp(row["changed_at"], timezone.utc)
+                       .strftime("%Y-%m-%dT%H:%M:%SZ"),
+        } for row in found["files"]],
+    }
 
 
 @router.get("/config-files")

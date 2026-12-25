@@ -92,6 +92,8 @@ EXPECTED_BINDINGS: list[tuple[str, str | None]] = [
     ("sharing-ocm-expire", None),
     ("shared-files", "shared_file_check_interval"),
     ("tasks-file-poll", "tasks_file_poll_interval"),
+    # Added after the baseline extraction: the Files page's Recent list.
+    ("recent-files", "recent_files_interval"),
     ("cleanup", "briefing_check_interval"),
     ("status-write", None),
     ("db-health", "db_health_check_interval"),
@@ -162,6 +164,7 @@ EXPECTED_BACKGROUND = {
     "travel-timezone",
     "email-poll",
     "sharing-ics-poll",
+    "recent-files",
     "db-health",
     "doctor",
     "browser-instances",
@@ -185,6 +188,8 @@ EXPECTED_OVERLAP_EXPECTED = {
     "travel-timezone",
     "email-poll",
     "sharing-ics-poll",
+    # A first pass over a large home on the mount.
+    "recent-files",
     "heartbeats",
     # A language's first pass runs minutes of model calls; a tick finding it alive is normal.
     "i18n-translate",
