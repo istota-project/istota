@@ -49,11 +49,9 @@ from fastapi import (
     APIRouter,
     Depends,
     FastAPI,
-    File,
     HTTPException,
     Query,
     Request,
-    UploadFile,
     WebSocket,
 )
 from fastapi.responses import (
@@ -66,6 +64,7 @@ from fastapi.responses import (
 from starlette.background import BackgroundTask
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.requests import ClientDisconnect
+from starlette.routing import compile_path
 
 from istota import db as _db
 from istota import user_profiles
@@ -128,7 +127,7 @@ _UNSET = object()
 # mount are there too, shared with the first-run setup server.
 from .request_guards import (
     BodyError, RenewSession, cross_site_refusal, host_refusal, origin_authority_refusal, origin_refusal,
-    published_authority, read_bounded_body,
+    published_authority, read_bounded_body, read_bounded_upload,
 )
 from .static_dir import (  # noqa: F401 - re-export, see above
     cache_header_statics,
@@ -309,18 +308,68 @@ DEVICE_TOKEN_ROUTES = frozenset({
 })
 
 
+API_BODY_LIMIT = 1024 * 1024
+
+# The routes whose bodies may be larger than `API_BODY_LIMIT`: the uploads, and
+# the JSON that carries a file's or a document's text. Each reads its body
+# under a cap of its own, whatever content type the request declares.
+# `tests/test_web_body_limits.py` holds the uploads equal to the routes.
+LARGE_BODY_ROUTES = frozenset({
+    ("POST", "/istota/api/chat/attachments"),
+    ("POST", "/istota/api/chat/voice"),
+    ("PUT", "/istota/api/settings/avatar"),
+    ("PUT", "/istota/api/admin/avatar"),
+    ("POST", "/istota/api/settings/credentials/import"),
+    ("POST", "/istota/api/settings/credentials/import/preview"),
+    ("POST", "/istota/api/feeds/import-opml"),
+    ("POST", "/istota/api/money/config/import"),
+    ("POST", "/istota/api/money/transactions/import"),
+    ("POST", "/istota/api/money/portfolio/import"),
+    ("POST", "/istota/api/health/panels/upload"),
+    ("POST", "/istota/api/health/csv/import"),
+    ("POST", "/istota/api/health/encounters/extract"),
+    ("POST", "/istota/api/health/immunizations/extract"),
+    ("POST", "/istota/api/health/documents"),
+    ("POST", "/istota/api/workspace/upload"),
+    ("POST", "/istota/api/admin/config/restore/preview"),
+    ("POST", "/istota/api/admin/config/restore/requests"),
+    ("POST", "/istota/api/briefings/preview"),
+    ("POST", "/istota/api/workspace/notes"),
+    ("PUT", "/istota/api/workspace/notes"),
+    ("PUT", "/istota/api/workspace/files"),
+    ("PUT", "/istota/api/workspace/config-files/{name:path}"),
+    ("PUT", "/istota/api/groups/{group_id}/memory"),
+})
+_LARGE_BODY_PATTERNS = tuple((method, compile_path(path)[0]) for method, path in LARGE_BODY_ROUTES)
+
+
+def _reads_large_body(scope) -> bool:
+    return any(method == scope["method"] and pattern.match(scope["path"])
+               for method, pattern in _LARGE_BODY_PATTERNS)
+
+
+def _replay_body(body: bytes, receive):
+    """An ASGI ``receive`` that hands over ``body`` once, then the real one."""
+    pending = [{"type": "http.request", "body": body, "more_body": False}]
+
+    async def replay():
+        return pending.pop() if pending else await receive()
+
+    return replay
+
+
 async def _body_request_authorized(request: Request) -> bool:
     from istota.lib.tokens import bearer_token
 
     presented = bearer_token(request.headers.get("authorization", ""))
-    if presented is not None and (request.method, request.url.path) in DEVICE_TOKEN_ROUTES:
+    if presented is not None and (request.scope["method"], request.scope["path"]) in DEVICE_TOKEN_ROUTES:
         # The bearer alone, as the route will check it: never the cookie beside it.
         return await asyncio.to_thread(_authenticate_device, presented) is not None
     return await _stream_authorized(request)
 
 
 class _ApiBodyAuthGuard:
-    """Refuse a request to the API that may carry a body and has no live session.
+    """Refuse an API body that has no live session, or is over `API_BODY_LIMIT`.
 
     FastAPI reads a declared body parameter (`UploadFile`, `Form`, `Body`)
     before any dependency runs, so `require_auth` refused an anonymous upload
@@ -330,6 +379,11 @@ class _ApiBodyAuthGuard:
     no-auth mode passes; on a `DEVICE_TOKEN_ROUTES` route carrying a bearer,
     the question is the device token instead. Added before `SessionMiddleware`
     so it runs inside it and sees the decoded session.
+
+    The body is then read here, up to the limit, and replayed to the route.
+    Reading it is what bounds one with no declared length: a cap raised from
+    inside the route's own read would meet the handlers that catch every parse
+    error. A `LARGE_BODY_ROUTES` route gets the unread stream.
     """
 
     def __init__(self, inner) -> None:
@@ -338,9 +392,24 @@ class _ApiBodyAuthGuard:
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] == "http" and scope["path"].startswith(API_BODY_GUARD_PREFIX):
             request = Request(scope)
-            if _may_carry_body(scope, request.headers) and not await _body_request_authorized(request):
-                await JSONResponse({"error": "unauthorized"}, status_code=401)(scope, receive, send)
-                return
+            if _may_carry_body(scope, request.headers):
+                if not await _body_request_authorized(request):
+                    await JSONResponse({"error": "unauthorized"}, status_code=401)(scope, receive, send)
+                    return
+                if not _reads_large_body(scope):
+                    try:
+                        body = await read_bounded_body(
+                            Request(scope, receive), API_BODY_LIMIT, require_length=False,
+                        )
+                    except BodyError as exc:
+                        # No `max_bytes`: a client shows that as the route's own cap.
+                        refusal = (
+                            {"error": "The request is too large.", "code": "too_large"}
+                            if exc.status == 413 else {"error": exc.message}
+                        )
+                        await JSONResponse(refusal, status_code=exc.status)(scope, receive, send)
+                        return
+                    receive = _replay_body(body, receive)
         await self.inner(scope, receive, send)
 
 
@@ -17092,7 +17161,7 @@ def _save_room_attachment(
 
 @api_router.post("/chat/attachments")
 async def chat_upload_attachment(
-    file: UploadFile = File(...),
+    request: Request,
     room: int | None = None,
     user: dict = Depends(_require_api_auth),
     _csrf: None = Depends(_verify_origin),
@@ -17103,18 +17172,20 @@ async def chat_upload_attachment(
     the next message should reference. The web client sends ``room`` for an
     incognito room only: the iOS shell's uploader refuses a URL with a query."""
     chat = _config.web.chat
-    name = file.filename or "upload"
+    try:
+        upload = await read_bounded_upload(
+            request, chat.max_attachment_mb * 1024 * 1024,
+            too_large=f"file exceeds {chat.max_attachment_mb} MB",
+        )
+    except BodyError as exc:
+        return JSONResponse({"error": exc.message}, status_code=exc.status)
+    name, data = upload.filename or "upload", upload.data
     # Checked on the extension the stored file will carry, so the allowlist and
     # the name on disk cannot disagree (`x.html ` is stored and checked as html).
     ext = filename_parts(name)[1].lower().lstrip(".")
     if chat.attachment_extensions and ext not in chat.attachment_extensions:
         return JSONResponse(
             {"error": f"file type .{ext} not allowed"}, status_code=400,
-        )
-    data = await file.read()
-    if len(data) > chat.max_attachment_mb * 1024 * 1024:
-        return JSONResponse(
-            {"error": f"file exceeds {chat.max_attachment_mb} MB"}, status_code=413,
         )
     from istota.workspace.listing import ListingError
 

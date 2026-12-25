@@ -196,12 +196,16 @@ async def test_strict_payloads(client, payload):
     assert (await client.patch(BASE + "/groups/family", json=payload)).status_code == 422
 
 
-async def test_bounded_stream_and_invalid_json(client):
-    async def body():
-        yield b"{" + b" " * (64 * 1024)
+async def test_bounded_stream_and_invalid_json(client, configured):
+    async def body(size):
+        yield b"{" + b" " * size
+    # The route's own cap, then the app's, which answers before the stream ends.
+    assert (await client.patch(BASE + "/groups/family", content=body(64 * 1024))).status_code == 413
+
+    async def endless():
+        yield b"{" + b" " * configured.API_BODY_LIMIT
         pytest.fail("body consumed beyond cap")
-    response = await client.patch(BASE + "/groups/family", content=body())
-    assert response.status_code == 413
+    assert (await client.patch(BASE + "/groups/family", content=endless())).status_code == 413
     assert (await client.patch(BASE + "/groups/family", content=b"{bad")).status_code == 422
 
 

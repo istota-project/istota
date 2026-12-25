@@ -58,6 +58,7 @@ Everything the stack reads is under `/srv/app/istota`:
 | `rclone-rc/`, `rclone-rc.env` | The mount's control socket and its password |
 | `plugins/` | Skill plugin wheels in `src/`, and the tree they are installed into |
 | `backups/setup-<time>/` | `.env`, `host.env` and `rclone.conf` from before a setup re-run, root only, the newest ten |
+| `backups/restore-<time>/` | The backup's own `stack.env` and `host.env`, as [a restore](backups.md#the-settings-a-restore-takes) read them, root only |
 | `reclaimed.log` | A line for each build cache prune |
 | `allowed_signers`, `release-key-history` | The release key, and the keys it replaced |
 | `.stack.lock` | Held by every `istota-stack` command that writes. It names the command holding it |
@@ -132,7 +133,7 @@ These volumes are in no backup.
 | `proxied` | one private address (`LISTEN_ADDR:LISTEN_PORT`), allowing only `UPSTREAM_PROXY` | on the hop from the proxy: a self-signed certificate the proxy pins (`TLS_CERT_SOURCE=self-signed`), a certificate from files, or none |
 | `direct` | ports 80 and 443 on every address | a certificate from certbot on the VM (`TLS_CERT_SOURCE=acme`) or from files |
 
-The published ports are `NGINX_PUBLISH` and `NGINX_PUBLISH_TLS` in `.env`, which setup writes per mode. nginx refuses to start in a mode it cannot render, such as `proxied` with no upstream address.
+The published ports are `NGINX_PUBLISH` and `NGINX_PUBLISH_TLS` in `.env`, which setup writes per mode. nginx refuses to start in a mode it cannot render, such as `proxied` with no upstream address. In `proxied` mode the machine's firewall also admits only `UPSTREAM_PROXY`, and `istota-stack up` does not start nginx while `istota-devbox-egress.service`, which writes that rule, is not active.
 
 In `direct` mode, before the first certificate exists, nginx serves only the ACME challenge and the redirect on port 80, and `istota doctor`'s `web.tls` reports a failure.
 
@@ -145,6 +146,7 @@ In `direct` mode, before the first certificate exists, nginx serves only the ACM
 | A chat attachment | 25 MB | `[web.chat] max_attachment_mb` |
 | A file in Files | 100 MB | `[web.workspace] max_upload_mb` |
 | Any request body at nginx | `101M` | `NGINX_CLIENT_MAX_BODY_SIZE` in `.env` |
+| `/istota/api/`, except the uploads and the routes that carry a file's or document's text | 1 MB | fixed |
 | `/istota/auth/` | 8k | fixed |
 | `/istota/public/api/`, the signed-out pages' calls | 32k, and 128k for `/istota/public/api/credential-link` | fixed |
 | `/webhooks/location` | 10m | fixed |
@@ -166,6 +168,15 @@ These hold for `INGRESS=direct`. Behind a proxy or a tunnel all visitors come fr
 | Pause within a request body | 30 seconds |
 
 Each HTTP/2 request counts as one, and so does each open chat stream. An IPv6 client counts by its full address. A connection that has not sent its headers yet is not counted.
+
+The web container has a memory limit, and its `/tmp` is memory that counts towards it. An upload in Files is held in `/tmp` while it arrives.
+
+| `.env` | Default | Purpose |
+|---|---|---|
+| `WEB_MEMORY_LIMIT` | `2G` | The container's memory limit, half of the smallest supported machine |
+| `WEB_TMP_SIZE` | `512M`, or `NGINX_CLIENT_MAX_BODY_SIZE` where you set it | The size of the container's `/tmp`, shared by the uploads in progress. An upload that finds it full is answered with a 503 |
+
+To take larger uploads, raise `NGINX_CLIENT_MAX_BODY_SIZE` and `WEB_MEMORY_LIMIT` together. Opening a KeePass file can take 1 GB of the container's memory, so keep the memory limit at least 1.25 GB above `WEB_TMP_SIZE`.
 
 A restart waits out the stop timeout when a browser tab holds the chat stream open.
 
@@ -193,15 +204,17 @@ What each devbox gets, and nothing else:
 | `devbox-home-<user>` | `/home/dev` | Its persistent home |
 | `devbox-exec-<user>` | `/run/istota-exec` | The exec transport's socket, which the server inside the box creates and the daemon reaches at `[developer.container] exec_socket_dir`/`<user>` |
 | `devbox-cred-<user>` | `/run/istota-cred` | The credential proxy's socket, which Istota creates at `[developer] devbox_proxy_socket_dir`/`<user>`. The proxy answers on it as that user, whoever connects. No other container mounts it, and no task sandbox binds a credential socket directory |
-| The user's repositories | `/data/repos/<user>` | The same path on both sides |
+| The user's folder in `devbox-state-…`, a volume over `/srv/app/istota/data` | `/data/repos/<user>` | The user's repositories, at the same path on both sides |
 
 The credential proxy has no forge token to give unless `[devbox] forge_users` names the user. Then any code in that devbox can read the token.
+
+`/data/repos/<user>` has to be a folder inside `/data`. If it is a link to a place outside, Docker refuses to start that devbox. Removing the `devbox-state-…` volume does not remove the repositories.
 
 Setup writes both socket directories under `/data/devbox/` when the developer skill is on. A socket directory or `repos_dir` outside `/data` is refused, because only mounts there are handed to uid 10001 at start.
 
 A devbox reset is a request on the exec transport and needs no Docker access: the server empties `/home/dev` if it is a mount point, answers and exits, and `restart: unless-stopped` starts the box again.
 
-The devbox network has a fixed subnet (`[devbox] network_subnet`, `172.30.0.0/24` by default). `istota-devbox-egress.service` on the machine drops its traffic to link-local and cloud metadata, RFC 1918 and CGNAT addresses. A stack run without that unit leaves a devbox able to reach the local network.
+The devbox network has a fixed subnet (`[devbox] network_subnet`, `172.30.0.0/24` by default). `istota-devbox-egress.service` on the machine drops its traffic to link-local and cloud metadata, RFC 1918 and CGNAT addresses. A stack run without that unit leaves a devbox able to reach the local network, and `istota doctor`'s `runtime.egress_rules` fails.
 
 ## The daemon's container
 
@@ -282,7 +295,7 @@ The container's log has a line for each connection the proxy could not make: `eg
 - a service on the stack's own machine. The connection is dropped and times out, which also cuts the browser and a devbox off from a DNS resolver on one of the machine's non-loopback addresses
 - on a Mac, the Mac's loopback: a name that resolves to `HOST_GATEWAY_ADDR` (`192.168.5.2`), or that address itself, opens nothing and logs a warning
 
-The browser has the fixed address `172.29.0.2`. `ISTOTA_BROWSER_SUBNET` in `host.env` moves its network to another `x.y.z.0/24`.
+The browser has the fixed address `172.29.0.2`. `ISTOTA_BROWSER_SUBNET` in `host.env` moves its network to another `x.y.z.0/24`. The rules for that address come from `istota-devbox-egress.service`, and `istota-stack up` does not start the browser while that unit is not active.
 
 ### The VPN container
 

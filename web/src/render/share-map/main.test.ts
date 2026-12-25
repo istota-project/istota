@@ -31,20 +31,20 @@ const ml = vi.hoisted(() => {
     addSource() {}
     addLayer() {}
     addControl() {}
+    off() {
+      return this;
+    }
+    getStyle() {
+      return { sources: {} };
+    }
     areTilesLoaded() {
       return true;
     }
     resize() {}
     remove() {}
   }
-  class AttributionControl {
-    onAdd() {
-      return document.createElement('div');
-    }
-    onRemove() {}
-  }
   class NavigationControl {}
-  return { maps, module: { default: { Map: FakeMap, NavigationControl, AttributionControl } } };
+  return { maps, module: { default: { Map: FakeMap, NavigationControl } } };
 });
 vi.mock('maplibre-gl', () => ml.module);
 

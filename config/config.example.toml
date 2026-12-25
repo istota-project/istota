@@ -1742,7 +1742,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # api_key = ""                                     # carto only; public
 # dark_style = ""                                  # custom only: MapLibre style URL
 # light_style = ""                                 # custom only
-# attribution = ""                                 # custom only
+# attribution = ""                                 # custom only: text and <a> links
 
 # [web.workspace]
 # max_upload_mb = 100           # Maximum size of a Workspace upload. Above 100 on the

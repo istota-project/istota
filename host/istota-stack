@@ -202,7 +202,7 @@ STACK="${ISTOTA_STACK_DIR:-/srv/app/istota}"
 SRC="${STACK}/src"
 ALLOWED_SIGNERS="${STACK}/allowed_signers"
 # One line per release key change, root's, outside host.env for the egress
-# hold's reasons (#946): a restore and the role both write host.env.
+# hold's reasons (#946): the role writes host.env, and it is copied to backups.
 RELEASE_KEY_HISTORY="${STACK}/release-key-history"
 ENV_FILE="${STACK}/.env"
 HOST_ENV="${STACK}/host.env"
@@ -489,6 +489,31 @@ cmd_hold() {
     fi
 }
 
+# --- the egress rules --------------------------------------------------------
+
+EGRESS_UNIT=istota-devbox-egress.service
+
+# Whether the unit that writes the firewall's rules is active: 1 or 0, or empty
+# on a machine without systemd, which has no units.
+egress_rules_state() {
+    command -v systemctl >/dev/null 2>&1 || return 0
+    if systemctl is-active --quiet "$EGRESS_UNIT" 2>/dev/null; then echo 1; else echo 0; fi
+}
+
+# The compose services started only while those rules are in, one per line. A
+# new container that relies on them is added here and nowhere else.
+egress_gated_services() {
+    echo browser
+    # Unquoted as systemd reads it for the unit.
+    if [ "$(env_get "$HOST_ENV" INGRESS | tr -d "\"'")" = proxied ]; then echo nginx; fi
+}
+
+# The lines of $1 that are not lines of $2.
+lines_without() {
+    if [ -z "$2" ]; then printf '%s\n' "$1"; return 0; fi
+    grep -vxF -f <(printf '%s\n' "$2") <<<"$1" || true
+}
+
 # --- compose -----------------------------------------------------------------
 
 # Refuse a file this script would act on as root unless it is a regular file
@@ -615,6 +640,8 @@ compose() {
     # For doctor, which cannot see the host's nft tables.
     local hold=""
     if egress_held; then hold=1; fi
+    local rules
+    rules="$(egress_rules_state)"
     (
         # Only a pin that is set: compose passes an empty variable as an empty
         # build arg, which overrides the Dockerfile's default and fails the build.
@@ -667,6 +694,7 @@ compose() {
         ISTOTA_WORKSPACE_FSTYPE="$fstype" \
         ISTOTA_WORKSPACE_MARKER_REQUIRED="$marker" \
         ISTOTA_EGRESS_HOLD="$hold" \
+        ISTOTA_EGRESS_RULES="$rules" \
         ISTOTA_HOST_ENV="$HOST_ENV" \
         CERTS_DIR="$certs" \
         ACME_WEBROOT="${STACK}/acme" \
@@ -2130,12 +2158,32 @@ refuse_older_checkout_on_pinned_browser_network() {
     die "${tag} predates the browser's fixed network, and cannot build while the stack runs on it. Run \`istota-stack down\`, then this update again; nothing was changed."
 }
 
+# "id service" for each of the stack's containers, one-off ones left out.
+stack_containers() {
+    docker ps -a --filter "label=com.docker.compose.project=${PROJECT}" --filter label=com.docker.compose.oneoff=False \
+        --format '{{.ID}} {{.Label "com.docker.compose.service"}}'
+}
+
+# Remove the containers of the services in $1; $2 is the reason the log gives.
+# Fails when one could not be removed.
+remove_containers_of() {
+    local services="$1" reason="$2" id service failed=0
+    while read -r id service; do
+        [ -n "$id" ] || continue
+        if grep -qxF -- "$service" <<<"$services"; then
+            log "removing the ${service} container: ${reason}"
+            docker rm -f "$id" >/dev/null || { log "WARNING: could not remove the ${service} container (${id})"; failed=1; }
+        fi
+    done < <(stack_containers)
+    return "$failed"
+}
+
 # `up -d`, then the containers of services no active profile names removed:
 # compose counts a service whose profile was turned off as defined, so neither
 # `down` nor `--remove-orphans` stops its container. One-off containers (setup,
 # apply) are left alone.
 stack_up() {
-    local active id service tag missing arg status vpn=0 without_vpn=() up_args=(up -d --remove-orphans)
+    local active services tag missing="" withheld="" arg status vpn=0 without_vpn=() up_args=(up -d --remove-orphans)
     if egress_held && ! egress_hold_table_present; then
         die "the stack is held (${EGRESS_HOLD_FILE}), but ${HELD_WITHOUT_TABLE}"
     fi
@@ -2149,6 +2197,13 @@ stack_up() {
         render_devbox_compose "$tag" \
             || die "the devbox compose file could not be rendered; the stack was not started."
     fi
+    # The unit is wanted by istota-stack.service; this covers an `up` by hand,
+    # and a unit that failed at boot and would succeed now.
+    # Before the grants unit below, which writes the same chain.
+    if [ "$(egress_rules_state)" = 0 ]; then
+        systemctl start "$EGRESS_UNIT" 2>/dev/null || true
+        [ "$(egress_rules_state)" != 0 ] || withheld="$(egress_gated_services)"
+    fi
     # A changed browser grant need not wait for the timer. Not a child of
     # this: that unit asks this script for the addresses, and takes no lock to do it.
     systemctl start --no-block istota-browser-grants.service 2>/dev/null || true
@@ -2157,7 +2212,18 @@ stack_up() {
     # Decided once, for the service list and the `up` alike. Left out, a running
     # vpn container is an orphan to this `up`, which removes it.
     if vpn_can_start; then vpn=1; fi
-    active="$(WITH_VPN="$vpn" compose config --services)"
+    # Checked: with set -e off, an empty list would withhold nothing.
+    services="$(WITH_VPN="$vpn" compose config --services)" \
+        || { log "compose could not list the stack's services (above); the stack was not started."; return 1; }
+    active="$(lines_without "$services" "$withheld")"
+    withheld="$(lines_without "$services" "$active")"
+    if [ -n "$withheld" ]; then
+        log "WARNING: ${EGRESS_UNIT} is not active, so the firewall's rules may not be in; not started: $(echo "$withheld" | tr '\n' ' ')"
+        log "\`systemctl status istota-devbox-egress\` says why. Correct that, then run \`istota-stack up\`."
+        # Docker restarts a container of the last run by itself, so one may be up.
+        remove_containers_of "$withheld" "the firewall's rules are not in" \
+            || { log "a container that needs the firewall's rules is still there; the stack was not started."; return 1; }
+    fi
     # The app's images came from a release archive: an `up` that built one
     # would fetch from the network (Chrome, for the browser's), which a VM
     # with none fails half-way. What a local layer has not made yet waits
@@ -2167,9 +2233,11 @@ stack_up() {
         missing="$(missing_service_images "$tag")"
         if [ -n "$missing" ]; then
             log "no image for $(echo "$missing" | tr '\n' ' ')on ${tag} yet (\`istota-stack local-layers\` makes it); starting the rest"
-            # shellcheck disable=SC2207
-            up_args+=($(grep -vxF -f <(printf '%s\n' "$missing") <<<"$active" || true))
         fi
+    fi
+    if [ -n "${missing}${withheld}" ]; then
+        # shellcheck disable=SC2207
+        up_args+=($(lines_without "$active" "$missing"))
     fi
     # Explicit: a caller on the left of `||` runs this with set -e off.
     WITH_VPN="$vpn" compose "${up_args[@]}" || {
@@ -2179,17 +2247,10 @@ stack_up() {
         # must not cost the rest of the stack.
         log "WARNING: the stack did not start with the VPN; starting it without. Reads meant for the VPN fail, until \`istota-stack vpn watch\` suspends it and they do what when_down says; \`istota-stack up\` tries it again."
         for arg in "${up_args[@]}"; do [ "$arg" = vpn ] || without_vpn+=("$arg"); done
-        active="$(WITH_VPN=0 compose config --services)"
+        active="$(lines_without "$(WITH_VPN=0 compose config --services)" "$withheld")"
         WITH_VPN=0 compose "${without_vpn[@]}" || return $?
     }
-    docker ps -a --filter "label=com.docker.compose.project=${PROJECT}" --filter label=com.docker.compose.oneoff=False \
-            --format '{{.ID}} {{.Label "com.docker.compose.service"}}' | while read -r id service; do
-        [ -n "$id" ] || continue
-        if ! grep -qxF -- "$service" <<<"$active"; then
-            log "removing the ${service} container: no active profile names it"
-            docker rm -f "$id" >/dev/null || log "WARNING: could not remove the ${service} container (${id})"
-        fi
-    done
+    remove_containers_of "$(lines_without "$(stack_containers | sed 's/^[^ ]* //')" "$active")" "no active profile names it" || true
 }
 
 # An update or a rollback runs the outgoing release's istota-stack, and
@@ -3637,7 +3698,7 @@ setup_did_not_finish() {
     local rc="$1" path
     if [ -n "$setup_rerun" ]; then
         case "$rc" in
-            3) log "setup timed out after an hour without a request." ;;
+            3) log "setup timed out after an hour with nobody on it." ;;
             4) log "setup stopped after too many wrong setup codes." ;;
             *) log "setup did not finish." ;;
         esac
@@ -3646,7 +3707,7 @@ setup_did_not_finish() {
         exit "$rc"
     fi
     if [ "$rc" -eq 3 ]; then
-        log "setup timed out after an hour without a request; nothing was installed on the host. Run \`istota-stack setup --web\` again."
+        log "setup timed out after an hour with nobody on it; nothing was installed on the host. Run \`istota-stack setup --web\` again."
     elif [ "$rc" -eq 4 ]; then
         log "setup stopped after too many wrong setup codes; nothing was installed on the host. Run \`istota-stack setup --web\` again for a new code."
     else
@@ -4066,6 +4127,167 @@ cmd_import_bare_metal() {
         "$(main_service)" istota migrate import-bare-metal --source /import "$@"
 }
 
+# What a restore takes from the backup's stack.env and host.env. They are plain
+# files in the workspace, which more than root can write, so only what describes
+# the install comes back: the ingress, the ports and the optional services, each
+# in the form setup writes it. What this machine trusts, runs, serves or lets in
+# stays its own, and so does what it alone knows (IGNORED). A proxied way in
+# needs an address to listen on and the proxies to accept, which are this
+# machine's: with both in host.env the rest of it comes back too, and with either
+# there the machine is a proxied one, whatever the backup says. A machine that
+# names no way in takes the backup's `direct`, which serves every address, and
+# restore_settings says so.
+#
+# Prints `env` or `host`, a tab and the KEY=VALUE to set, or `kept`, a tab and a
+# setting that differs from this machine's and was not taken.
+RESTORE_SETTINGS_PY='
+import os, re, stat, sys
+
+PROFILES = {"browser", "signaling", "location", "whatsapp-baileys"}
+IGNORED = {
+    "ISTOTA_TAG", "ISTOTA_TAG_UNSIGNED", "ISTOTA_TAG_OBJECT", "ISTOTA_PREVIOUS_TAG",
+    "ISTOTA_PREVIOUS_TAG_UNSIGNED", "ISTOTA_PREVIOUS_TAG_OBJECT", "ISTOTA_IMAGE",
+    "ISTOTA_SECRETS_DIR", "COMPOSE_PROJECT_NAME", "ISTOTA_DESKTOP_APP", "LOCAL_FORWARD_PORT",
+}
+CERT_SOURCES = {"local": {""}, "direct": {"acme", "files"}, "proxied": {"", "self-signed", "files"}}
+KINDS = {".env": "env", "host.env": "host"}
+WAY_IN = {"INGRESS", "DOMAIN", "TLS_CERT_SOURCE", "ACME_EMAIL", "LISTEN_PORT",
+          "NGINX_PUBLISH", "NGINX_PUBLISH_TLS", "ISTOTA_WEB_INSECURE_COOKIES"}
+
+
+def read(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        sys.exit(f"[istota-stack] REFUSE: {path}: {exc.strerror}")
+    with os.fdopen(fd, "rb") as fh:
+        info = os.fstat(fh.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            sys.exit(f"[istota-stack] REFUSE: {path} is not a plain file")
+        text = fh.read(1 << 20).decode("utf-8", "replace")
+    found = {}
+    for line in text.split("\n"):
+        key, sep, value = line.partition("=")
+        if sep and re.fullmatch(r"[A-Z_][A-Z0-9_]*", key):
+            found[key] = value
+    return found
+
+
+def port(value):
+    return re.fullmatch(r"[1-9][0-9]{0,4}", value) is not None and int(value) <= 65535
+
+
+def published(value, slot):
+    """The nginx publish line as setup writes it for this ingress, with this
+    machine address in place of the old one; else None."""
+    if ingress == "direct":
+        return value if value == {"80": "80:80", "443": "443:443"}[slot] else None
+    if value == f"127.0.0.1::{slot}":
+        return value
+    old = "127.0.0.1" if ingress == "local" else backup["host.env"].get("LISTEN_ADDR", "")
+    new = "127.0.0.1" if ingress == "local" else listen
+    head, tail = f"{old}:", f":{slot}"
+    if ingress == "local" and slot == "443":
+        return None
+    if value.startswith(head) and value.endswith(tail) and port(value[len(head):-len(tail)]):
+        return new + value[len(old):]
+    return None
+
+
+def taken(name, key, value):
+    if key in WAY_IN and not way_in:
+        return None
+    if key == "INGRESS":
+        return value
+    if key == "DOMAIN":
+        return value if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}(:[1-9][0-9]{0,4})?", value) else None
+    if key == "TLS_CERT_SOURCE" and name == "host.env":
+        return value if value in CERT_SOURCES[ingress] else None
+    if key == "ACME_EMAIL" and name == "host.env":
+        return value if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+", value) else None
+    if key == "LISTEN_PORT" and name == "host.env":
+        return value if port(value) else None
+    if name != ".env":
+        return None
+    if key == "NGINX_PUBLISH":
+        return published(value, "80")
+    if key == "NGINX_PUBLISH_TLS":
+        return published(value, "443")
+    if key == "ISTOTA_WEB_INSECURE_COOKIES":
+        return value if value == ("1" if ingress == "local" else "0") else None
+    if key == "COMPOSE_PROFILES":
+        return value if set(value.split(",")) <= PROFILES | {""} else None
+    if key in ("WEB_PORT", "BROWSER_API_PORT", "BROWSER_VNC_PORT"):
+        return value if port(value) else None
+    if key == "NGINX_CLIENT_MAX_BODY_SIZE":
+        return value if re.fullmatch(r"[1-9][0-9]{0,11}[kKmMgG]?", value) else None
+    return None
+
+
+stack_env, host_env, own_env, own_host = map(read, sys.argv[1:5])
+backup = {".env": stack_env, "host.env": host_env}
+own = {".env": own_env, "host.env": own_host}
+was = host_env.get("INGRESS") or "local"
+listen = own_host.get("LISTEN_ADDR", "")
+behind = listen or own_host.get("UPSTREAM_PROXY")
+ingress = own_host.get("INGRESS") or ("proxied" if behind else was)
+way_in = ingress == was and ingress in CERT_SOURCES and (
+    ingress != "proxied" or bool(listen and own_host.get("UPSTREAM_PROXY")))
+kept = []
+for name, settings in backup.items():
+    for key, value in settings.items():
+        if key in IGNORED:
+            continue
+        new = taken(name, key, value)
+        if new is not None:
+            print(f"{KINDS[name]}\t{key}={new}")
+        # Empty and absent are one, but for the layers: absent is all of them.
+        elif value != own[name].get(key, None if key == "ISTOTA_LOCAL_LAYERS" else ""):
+            # A credential, or bytes a terminal would act on: the name alone.
+            shown = re.search("PASSWORD|SECRET|TOKEN|_KEY$", key) is None or key == "RELEASE_SIGNING_KEY"
+            shown = shown and re.fullmatch(r"[ -~]{0,300}", value) is not None
+            kept.append(f"{key}={value} ({name})" if shown else f"{key} ({name})")
+for line in kept[:60]:
+    print(f"kept\t{line}")
+if len(kept) > 60:
+    print(f"kept\tand {len(kept) - 60} more")
+'
+
+restore_settings() {
+    local staging="$1" dir f settings kind line env=() host=() kept=()
+    [ -e "${staging}/stack.env" ] || [ -L "${staging}/stack.env" ] \
+        || [ -e "${staging}/host.env" ] || [ -L "${staging}/host.env" ] || return 0
+    settings="$(python3 -I -c "$RESTORE_SETTINGS_PY" \
+        "${staging}/stack.env" "${staging}/host.env" "$ENV_FILE" "$HOST_ENV")" \
+        || die "could not read the backup's .env and host.env; the databases and config.toml are restored, and this machine's .env and host.env are unchanged."
+    while IFS=$'\t' read -r kind line; do
+        case "$kind" in
+            env) env+=("$line") ;;
+            host) host+=("$line") ;;
+            kept) kept+=("$line") ;;
+        esac
+    done <<<"$settings"
+    if [ "${#env[@]}" -gt 0 ]; then file_set "$ENV_FILE" "${env[@]}"; fi
+    if [ "${#host[@]}" -gt 0 ]; then file_set "$HOST_ENV" "${host[@]}"; fi
+    log "restored in .env and host.env: ${env[*]-}${env[*]:+ }${host[*]:-nothing in host.env}"
+    case " ${host[*]-} " in *" INGRESS=direct "*)
+        log "the web UI will be served on every address of this machine, on ports 80 and 443, as the backup says. If this install was behind a reverse proxy, do not start it: set INGRESS, LISTEN_ADDR and UPSTREAM_PROXY first." ;;
+    esac
+    # The next `up` copies this machine's files over the day's in the workspace.
+    install -d -m 0700 "${STACK}/backups"
+    dir="$(mktemp -d "${STACK}/backups/restore-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")"
+    for f in stack.env host.env; do
+        if [ -e "${staging}/${f}" ]; then install_staged "${staging}/${f}" "${dir}/${f}" 0600; fi
+    done
+    log "the backup's own copies of the two files are in ${dir}"
+    [ "${#kept[@]}" -gt 0 ] || return 0
+    log "not restored, because they decide what this machine trusts, runs or lets in, or are not in the form setup writes. This machine has its own values, or none:"
+    for line in "${kept[@]}"; do log "  ${line}"; done
+    log "To set one of host.env's after checking it, run \`istota-stack host-env 'KEY=VALUE'\`, then ${SRC}/host/provision.sh. One of .env's is a line in ${ENV_FILE}, read at the next \`istota-stack up\`."
+}
+
 # `istota migrate restore-workspace` in a one-shot container: the master key
 # from stdin into /data/.secret_key, config.toml and admins from the
 # workspace's Backups/config/, the databases from its snapshots. The local
@@ -4075,18 +4297,17 @@ cmd_import_bare_metal() {
 # one-shot does not share.
 #
 # The module hands back the stack's .env and host.env copies (stack.env,
-# host.env, copied in by copy_stack_env_out) in a staging directory, as setup's
-# wizard does; they go in place here, except .env's tag lines, which name the
-# old VM's images and stay this VM's, as host.env's ISTOTA_DESKTOP_APP does. Then what the restored config and
-# profiles need is built and the host provisioned; the caller starts the stack.
+# host.env, copied in by copy_stack_env_out) in a staging directory, and
+# restore_settings takes from them what describes the install. Then what the
+# restored config and profiles need is built and the host provisioned; the
+# caller starts the stack.
 cmd_restore() {
-    local running owner=() tag rc=0 key saved=() desktop hold="" arg args=()
+    local running owner=() tag rc=0 hold="" arg args=()
     for arg in "$@"; do
         if [ "$arg" = --hold ]; then hold=1; else args+=("$arg"); fi
     done
     set -- ${args[@]+"${args[@]}"}
     tag="$(env_get "$ENV_FILE" ISTOTA_TAG)"
-    desktop="$(env_get "$HOST_ENV" ISTOTA_DESKTOP_APP)"
     [ -n "$tag" ] || die "no image yet: run \`istota-stack update <tag>\` first."
     running="$(compose ps -q)" || die "could not ask docker compose whether the stack is running; nothing was restored."
     if [ -n "$running" ]; then
@@ -4115,22 +4336,7 @@ cmd_restore() {
     if [ "$(id -u)" -eq 0 ]; then chown root:root "$staging"; fi
     chmod 0700 "$staging"
 
-    if [ -e "${staging}/stack.env" ] || [ -L "${staging}/stack.env" ]; then
-        for key in ISTOTA_TAG ISTOTA_TAG_UNSIGNED ISTOTA_TAG_OBJECT \
-                ISTOTA_PREVIOUS_TAG ISTOTA_PREVIOUS_TAG_UNSIGNED ISTOTA_PREVIOUS_TAG_OBJECT; do
-            saved+=("${key}=$(env_get "$ENV_FILE" "$key")")
-        done
-        install_staged "${staging}/stack.env" "$ENV_FILE"
-        env_set "${saved[@]}"
-        log "restored .env from the workspace, keeping this VM's tag (${tag})"
-    fi
-    if [ -e "${staging}/host.env" ] || [ -L "${staging}/host.env" ]; then
-        install_staged "${staging}/host.env" "$HOST_ENV"
-        # Like the tag: this VM's images came from a release archive, whatever
-        # the backed-up install's did.
-        [ "$desktop" != 1 ] || file_set "$HOST_ENV" ISTOTA_DESKTOP_APP=1
-        log "restored host.env from the workspace"
-    fi
+    restore_settings "$staging"
     render_devbox_compose "$tag"
     build_what_setup_needs "$tag"
     if provision_outdated; then

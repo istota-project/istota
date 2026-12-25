@@ -3752,7 +3752,7 @@ class TestInstallingTheNewestRelease:
     def test_local_passes_the_resolved_tag_to_create(self):
         run_local = _install_function("run_local")
         resolve = run_local.index('RELEASE_TAG="$(newest_remote_release_tag)"')
-        assert resolve < run_local.index('section "Local install: ${RELEASE_TAG}"')
+        assert resolve < run_local.index('section "Local install: ${RELEASE_TAG:-')
         assert resolve < run_local.index('create --tag "$RELEASE_TAG"')
 
     def test_cloud_init_installs_the_newest_release_when_no_tag_is_filled_in(self):
