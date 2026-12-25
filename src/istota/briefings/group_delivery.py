@@ -1,5 +1,6 @@
 """Connect the saved-edition ledger to existing transports and task workers."""
 
+import logging
 import smtplib
 from types import SimpleNamespace
 
@@ -9,6 +10,9 @@ from istota import db
 from istota.briefings import group_store as store
 from istota.groups.policy import GroupError
 from istota.groups.service import _transaction
+from istota.sandbox.service_http import ServiceError
+
+logger = logging.getLogger("istota.briefings.group_delivery")
 
 
 def queue_deliveries(conn, config, *, now=None):
@@ -98,7 +102,8 @@ def _send_part(config, recipient, run, destination, part):
     settings = ntfy_settings(config, recipient["user_id"])
     if not settings or any(settings[key] != value for key, value in destination.items()):
         raise GroupError(409, "destination_changed", "Destination changed before send")
-    _post_ntfy_blocking(settings, part["body"], DeliveryOptions(title=run["subject"], markdown=True), raise_errors=True)
+    _post_ntfy_blocking(settings, part["body"], DeliveryOptions(title=run["subject"], markdown=True), raise_errors=True,
+                        private_hosts=config.ntfy.private_hosts)
     return None
 
 
@@ -107,6 +112,8 @@ def _failure_state(exc):
     # disconnect or malformed success response cannot prove that.
     if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout,
                         ConnectionRefusedError, smtplib.SMTPResponseException, smtplib.SMTPRecipientsRefused)):
+        return "failed"
+    if isinstance(exc, ServiceError) and exc.nothing_sent:
         return "failed"
     if isinstance(exc, httpx.HTTPStatusError) and 400 <= exc.response.status_code < 500:
         return "failed"
@@ -155,6 +162,8 @@ def deliver_task(task, config, *, now=None):
             except GroupError:
                 raise
             except Exception as exc:
+                if isinstance(exc, ServiceError):  # its text is fit to show; others' may not be
+                    logger.error("group briefing not sent to %s's ntfy: %s", recipient["user_id"], exc)
                 state = _failure_state(exc)
                 error = "delivery_failed" if state == "failed" else "acceptance_unknown"
             with db.get_db(config.db_path) as conn:
