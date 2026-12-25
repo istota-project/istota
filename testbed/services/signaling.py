@@ -43,10 +43,13 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
-#: The image tag both compose files default to. Pinned, and the same version
-#: verified on the estate: `chat-relay` landed in 2.1.0, so anything older
-#: connects fine and silently only ever sends a bare refresh.
-IMAGE_TAG = "2.1.1"
+#: The image tag and digest the compose file defaults to. `chat-relay` landed in
+#: 2.1.0, so anything older connects fine and silently only ever sends a bare
+#: refresh.
+IMAGE_TAG = (
+    "2.2.1"
+    "@sha256:af696b8f5b71d4f3e76f952cadd0484fafced9538938abd452d7903faa50a38a"
+)
 
 #: The compose service name, which is also the hostname every other container
 #: on the compose network reaches it by.

@@ -5,6 +5,7 @@ import json
 from collections import OrderedDict
 import re
 import sqlite3
+import time
 from unittest.mock import AsyncMock, MagicMock
 
 from httpx import ASGITransport, AsyncClient
@@ -1390,3 +1391,44 @@ async def test_a_device_token_outlives_its_web_session(client, configured, tmp_p
     response = await client.post("/istota/api/workspace/notes", json={"content": "Buy milk"},
                                  headers={"authorization": f"Bearer {token}"})
     assert response.status_code == 201
+
+
+# --- how long a sign-in lasts: seven days from the last use ---------------
+
+def cookie_signed_ago(client, mod, monkeypatch, seconds):
+    """Alice's session cookie, as signed `seconds` ago."""
+    now = int(time.time())
+    epoch = web_auth.get_identity(mod._config.db_path, "alice").credential_epoch
+    with monkeypatch.context() as patched:
+        patched.setattr(TimestampSigner, "get_timestamp", lambda self: now - seconds)
+        set_session(client, mod, {"user": {"username": "alice", "display_name": "Alice"},
+                                  "auth": {"method": "email", "epoch": epoch}})
+    return client.cookies.get("istota_session")
+
+
+async def test_use_renews_the_session_cookie(client, configured, built, monkeypatch):
+    old = cookie_signed_ago(client, configured, monkeypatch, 6 * 24 * 60 * 60)
+    answer = await client.get("/istota/api/me")
+    assert answer.status_code == 200
+    assert "Max-Age=604800" in answer.headers["set-cookie"]
+    new = client.cookies.get("istota_session")
+    assert new != old and new.split(".")[0] == old.split(".")[0]
+
+
+async def test_a_cookie_signed_within_the_hour_is_left_alone(client, configured, built, monkeypatch):
+    """The answer varies by cookie, so a new one each time would empty the browser's cache."""
+    cookie_signed_ago(client, configured, monkeypatch, 30 * 60)
+    answer = await client.get("/istota/api/me")
+    assert answer.status_code == 200 and "set-cookie" not in answer.headers
+
+
+async def test_a_cookie_unused_for_seven_days_is_not_renewed(client, configured, built, monkeypatch):
+    cookie_signed_ago(client, configured, monkeypatch, 7 * 24 * 60 * 60 + 60)
+    answer = await client.get("/istota/api/me")
+    assert answer.status_code == 401 and "set-cookie" not in answer.headers
+
+
+async def test_signing_out_with_an_old_cookie_clears_it(client, configured, built, monkeypatch):
+    cookie_signed_ago(client, configured, monkeypatch, 2 * 60 * 60)
+    await client.get("/istota/logout")
+    assert "istota_session" not in client.cookies

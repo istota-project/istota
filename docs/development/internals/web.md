@@ -82,7 +82,7 @@ The shipped proxies suppress access logs for `/istota/auth/set-password`, `/isto
 4. Nextcloud redirects back to `/istota/callback` with an authorization code
 5. Istota exchanges the code for an access token; NC inlines `user_id` in the token response, so identity is known without a second round-trip
 6. Token retention follows `web.token_storage`: ephemeral discards it; encrypted retains it with the web-only token key. The cookie carries the user and authentication method/epoch.
-7. If the username exists in `config.users` (or auto-seeds a `user_profiles` row), a signed session cookie is set (7-day expiry)
+7. If the username exists in `config.users` (or auto-seeds a `user_profiles` row), a signed session cookie is set (7-day expiry, renewed on use once the cookie is an hour old)
 8. Subsequent requests validate the session method and any attached email identity, including its disabled state and credential epoch
 
 If the token response doesn't include `user_id` (older NC versions or custom auth backends), istota falls back to fetching identity from the OCS userinfo endpoint with the bearer token before discarding it.

@@ -126,9 +126,8 @@ _UNSET = object()
 # module's own call sites and its tests use them. The bundle's cache policy and
 # mount are there too, shared with the first-run setup server.
 from .request_guards import (
-    BodyError, cross_site_refusal, host_refusal, origin_authority_refusal, origin_refusal, published_authority,
-    read_bounded_body,
-    read_bounded_upload,
+    BodyError, RenewSession, cross_site_refusal, host_refusal, origin_authority_refusal, origin_refusal,
+    published_authority, read_bounded_body, read_bounded_upload,
 )
 from .static_dir import (  # noqa: F401 - re-export, see above
     cache_header_statics,
@@ -414,15 +413,18 @@ class _ApiBodyAuthGuard:
         await self.inner(scope, receive, send)
 
 
+_SESSION_COOKIE = "istota_session"
+
 app = FastAPI(title="Istota Web", lifespan=lifespan)
 app.add_middleware(_ApiBodyAuthGuard)
+app.add_middleware(RenewSession, secret_key=_session_secret, session_cookie=_SESSION_COOKIE)
 app.add_middleware(
     SessionMiddleware,
     secret_key=_session_secret,
     same_site="lax",
     https_only=_https_only,
     max_age=7 * 24 * 60 * 60,  # 7 days
-    session_cookie="istota_session",
+    session_cookie=_SESSION_COOKIE,
     path="/istota/",
 )
 
@@ -17813,11 +17815,9 @@ async def _avatar_upload_part(request: Request, raw: bytes):
     try:
         form = await parser.parse()
     # `MultiPartException` is Starlette's own and covers the limits above.
-    # `FormParserError` is the underlying parser's, is an unrelated class, and
-    # is what a body that does not match its declared boundary actually raises
-    # — reachable by any authenticated caller, and by a truncated proxy write.
-    # Uncaught it was a 500 with a traceback, carrying none of the `{error}`
-    # shape the client reads.
+    # A body that does not match its declared boundary raises it too from
+    # Starlette 1.7; older ones let the parser's `FormParserError` through,
+    # an unrelated class.
     except (MultiPartException, FormParserError) as e:
         raise AvatarError(400, "that upload is not a valid multipart body") from e
     try:
