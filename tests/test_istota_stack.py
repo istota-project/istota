@@ -5127,7 +5127,14 @@ class _TunnelStack(_VpnStack):
         super().__init__(fx)
         shutil.copy(REPO / "docker" / _VpnStack.OVERLAY, fx.src / "docker")
         self.secret(self.TOKEN, "stub-token")
-        stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
+        bindir = Path(fx.env["PATH"].split(":")[0])
+        (bindir / "systemctl").write_text(
+            '#!/bin/sh\ncase "$*" in *is-active*istota-devbox-egress*) exit "${STUB_EGRESS_DOWN:-0}" ;; esac\nexit 0\n')
+        (bindir / "systemctl").chmod(0o755)
+        (bindir / "curl").write_text(
+            '#!/bin/sh\necho "curl $*" >> "$STUB_CALLS"\nexit "${STUB_WEB_DOWN:-0}"\n')
+        (bindir / "curl").chmod(0o755)
+        stub = bindir / "docker"
         stub.write_text(stub.read_text().replace(
             'case "$args" in\n',
             'case "$args" in\n'
@@ -5204,6 +5211,7 @@ class TestTheTunnelOverlay:
         ("ingress", "is for INGRESS=local"),
         ("image", "could not be pulled (no such host)"),
         ("config", "it must be a bare DNS name"),
+        ("firewall", "the firewall rules that keep it from your network are not in place"),
     ])
     def test_what_it_needs(self, tunnel, missing, reason):
         env = {}
@@ -5217,6 +5225,8 @@ class TestTheTunnelOverlay:
             tunnel.host_env("INGRESS=direct")
         elif missing == "image":
             env = {"STUB_MISSING_IMAGES": tunnel.image(), "STUB_PULL_FAILS": "1"}
+        elif missing == "firewall":
+            env = {"STUB_EGRESS_DOWN": "3"}
         elif missing == "config":
             tunnel.config(tunnel.CONFIG.replace("istota.example.com", "https://istota.example.com"))
         result, call, seen = tunnel.up(**env)
@@ -5804,6 +5814,28 @@ class TestPublicAddressSet:
         assert public.site() == {"hostname": "localhost:8181"}
 
 
+class TestPublicAddressWaitsForWeb:
+    """The Mac app calls the change done when the verb ends, and nginx answers
+    503 until the restarted web listens."""
+
+    def verbs(self, public, **env):
+        yield public.verb("set", "istota.example.com", "--tunnel", stdin=_tunnel_token(), **env)
+        yield public.verb("off", **env)
+
+    def test_it_asks_until_web_answers(self, public):
+        for result in self.verbs(public):
+            assert result.returncode == 0, result.stderr
+            asked = [c for c in public.fx.docker_calls() if c.startswith("curl ")]
+            assert asked and asked[-1].endswith("/istota/api/setup/state")
+            assert "does not answer yet" not in result.stdout + result.stderr
+            public.fx.calls.unlink()
+
+    def test_one_that_never_answers_is_said_and_does_not_undo_the_change(self, public):
+        for result in self.verbs(public, STUB_WEB_DOWN="22", ISTOTA_WEB_WAIT="0"):
+            assert result.returncode == 0, result.stderr
+            assert "does not answer yet" in result.stdout + result.stderr
+
+
 class TestPublicAddressOff:
     @pytest.mark.parametrize("forget", [False, True])
     def test_it_takes_the_name_and_the_container_away(self, public, forget):
@@ -5989,6 +6021,13 @@ class TestPublicAddressStatus:
     def test_an_answer_that_did_not_come_is_not_a_no(self, on, answer):
         document = self._json(on, STUB_DOCTOR=answer, STUB_DOCTOR_RC="1")
         assert (document["reachable"], document["problem"]) == (None, "check_failed")
+
+    def test_without_the_check_it_answers_at_once_and_asks_nobody(self, on):
+        result = on.verb("status", "--json", "--no-check")
+        document = json.loads(result.stdout)
+        assert (document["hostname"], document["tunnel"]) == ("istota.example.com", "cloudflare")
+        assert (document["reachable"], document["problem"]) == (None, "not_checked")
+        assert not any("doctor" in call for call in on.fx.docker_calls())
 
     def test_a_name_the_loader_would_refuse(self, on):
         on.config(on.CONFIG.replace("istota.example.com", "https://istota.example.com"))

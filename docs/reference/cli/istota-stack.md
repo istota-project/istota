@@ -239,7 +239,7 @@ All four ask `am.i.mullvad.net`, whichever provider is used: for the exit, and `
 ### The public address
 
 ```bash
-istota-stack public-address [status] [--json]                          # the names, the front and a check
+istota-stack public-address [status] [--json] [--no-check]             # the names, the front and a check
 istota-stack public-address set NAME --tunnel [--token-file FILE]      # through a Cloudflare tunnel the stack runs
 istota-stack public-address set NAME --proxy                           # behind a tunnel or proxy you run
 istota-stack public-address off [--forget-token]                       # at the local address alone
@@ -254,8 +254,9 @@ istota-stack public-address off [--forget-token]                       # at the 
 | `--proxy` | Runs no tunnel, stops one that ran, and prints what the front has to do. A stored token is kept |
 | `--forget-token` | With `off`: empties the token's credential file too |
 | `--json` | With `status`: one JSON object |
+| `--no-check` | With `status`: leaves the check from outside out, which can take half a minute |
 
-`set` with `--tunnel` waits up to 60 seconds for the tunnel to connect. It does not check the token with Cloudflare, or whether the name leads here; `status` does.
+`set` and `off` wait up to two minutes for Istota to answer again after a restart. `set` with `--tunnel` then waits up to 60 seconds for the tunnel to connect. It does not check the token with Cloudflare, or whether the name leads here; `status` does.
 
 `set` refuses with 78 when:
 
@@ -285,7 +286,7 @@ istota-stack public-address off [--forget-token]                       # at the 
 | `problem` | A code, or empty |
 | `message` | The same in words, with what to do |
 
-The codes of `problem` that come from the machine: `not_set_up`, `config`, `stack_stopped`, `held`, `no_token`, `tunnel_left_out`, `tunnel_stopped`, `off_unfinished` and `check_failed`. Those that come from asking the public name, as [`web.public_address`](../doctor-checks.md#web) does: `dns_failed`, `no_dns`, `refused`, `timed_out`, `tls_failed`, `unreachable`, `private_address`, `starting`, `tunnel_down`, `service_unreachable`, `access`, `blocked`, `host_rewritten`, `redirected` and `not_istota`.
+The codes of `problem` that come from the machine: `not_set_up`, `config`, `stack_stopped`, `held`, `no_token`, `tunnel_left_out`, `tunnel_stopped`, `off_unfinished`, `not_checked` and `check_failed`. Those that come from asking the public name, as [`web.public_address`](../doctor-checks.md#web) does: `dns_failed`, `no_dns`, `refused`, `timed_out`, `tls_failed`, `unreachable`, `private_address`, `starting`, `tunnel_down`, `service_unreachable`, `access`, `blocked`, `host_rewritten`, `visitor_hidden`, `redirected` and `not_istota`.
 
 | What happens to the install | The public address |
 |---|---|

@@ -97,9 +97,10 @@
 #                               restart it when it is down, suspend it when that does not
 #                               help, and retry it with a growing delay
 #   istota-stack vpn resume     retry a suspended VPN now; exits 1 when it stays down
-#   istota-stack public-address [status] [--json]
+#   istota-stack public-address [status] [--json] [--no-check]
 #                               the name a local install also answers at, what is in
-#                               front of it, and what a check from outside says
+#                               front of it, and what a check from outside says,
+#                               which --no-check leaves out
 #   istota-stack public-address set NAME --tunnel [--token-file FILE]
 #                               answer at https://NAME through a Cloudflare tunnel the
 #                               stack runs, its token from FILE, else asked for or read
@@ -1609,7 +1610,16 @@ tunnel_left_out() {
         echo "the secret file ${TUNNEL_TOKEN} is empty (\`istota-stack public-address set NAME --tunnel\` takes the token)"
     elif [ ! -f "$TUNNEL_OVERLAY" ]; then
         echo "this release has no tunnel service"
+    elif ! tunnel_is_walled; then
+        echo "the firewall rules that keep it from your network are not in place (\`systemctl status istota-devbox-egress\` says why; provision.sh sets them again)"
     fi
+}
+
+# Whether host/istota-devbox-egress.sh ran on this boot: without its rules the
+# tunnel's container reaches the private networks this machine does.
+tunnel_is_walled() {
+    command -v systemctl >/dev/null 2>&1 || return 0
+    systemctl is-active --quiet istota-devbox-egress.service 2>/dev/null
 }
 
 # vpn_can_start's question for the tunnel, which never fails the `up` either.
@@ -1801,9 +1811,38 @@ TUNNEL_WAIT="${ISTOTA_TUNNEL_WAIT:-60}"
 # Above doctor's own limit for the fetch, 15 seconds, by the start of its container
 # process. `status` asks for nothing else that waits on a network.
 ADDRESS_CHECK_TIMEOUT=30
+# Seconds a restarted web gets to answer before the verb ends without it.
+WEB_WAIT="${ISTOTA_WEB_WAIT:-120}"
 EXIT_REFUSED_ADDRESS=78
 
 refuse_address() { echo "[istota-stack] REFUSE: $*" >&2; exit "$EXIT_REFUSED_ADDRESS"; }
+
+# The port nginx is published on, from NGINX_PUBLISH's `address:port:80`.
+local_port() {
+    local publish
+    publish="$(env_get "$ENV_FILE" NGINX_PUBLISH)"
+    publish="${publish%:*}"
+    publish="${publish##*:}"
+    case "$publish" in ''|*[!0-9]*) publish=8080 ;; esac
+    echo "$publish"
+}
+
+# After a restart nginx shows its starting page until web listens. The Mac app
+# reports the change as done when this script ends, so that is not before.
+wait_for_web() {
+    local port said="" deadline=$(( SECONDS + WEB_WAIT ))
+    port="$(local_port)"
+    until curl -fsS -m 5 -o /dev/null -H "Host: localhost:${port}" \
+            "http://127.0.0.1:${port}/istota/api/setup/state" 2>/dev/null; do
+        if [ "$SECONDS" -ge "$deadline" ]; then
+            log "WARN: Istota does not answer yet. Give it a minute, then reload its page."
+            return 0
+        fi
+        [ -n "$said" ] || log "waiting for Istota to answer again"
+        said=1
+        sleep 2
+    done
+}
 
 # Whether container $1 is connected to Cloudflare: its healthcheck, asked now
 # rather than at the next of its 30 second turns.
@@ -1867,8 +1906,9 @@ message = {
     "no_token": "The tunnel has no token: `istota-stack public-address set NAME --tunnel` takes one.",
     "tunnel_left_out": f"The tunnel does not run: {trouble}.",
     "tunnel_stopped": "The tunnel is stopped: `istota-stack up` starts it.",
+    "not_checked": "It was not checked from outside.",
 }.get(known, "")
-reachable = None if known in ("not_set_up", "own_address", "off", "off_unfinished") else False
+reachable = None if known in ("not_set_up", "own_address", "off", "off_unfinished", "not_checked") else False
 # The hold stops what goes out: the tunnel, and the question itself, but not a
 # front that reaches in.
 if known == "held" and front == "proxy":
@@ -1881,7 +1921,7 @@ if not known:
             raise ValueError
         problem = row["code"]
         # Asked and answered by this network, not by what visitors reach.
-        reachable = None if problem == "private_address" else row["status"] == "ok"
+        reachable = None if problem == "private_address" else row["status"] == "ok" or problem == "visitor_hidden"
         message = ". ".join(part.strip().rstrip(".") for part in (row["detail"], row["remedy"]) if part.strip()) + "."
         if "." not in message.split()[0]:
             message = message[0].upper() + message[1:]
@@ -1907,11 +1947,12 @@ print("from outside:   " + message if hostname else message)
 # Reads, takes no lock, and answers while another verb holds it, so it can be
 # polled. Exits 0 unless the config is there and cannot be read.
 cmd_public_address_status() {
-    local json=0 settings="" hostname="" local_address="" front=off lines state="" trouble="" known="" reason=""
-    local ingress publish answer=""
+    local json=0 check=1 settings="" hostname="" local_address="" front=off lines state="" trouble="" known="" reason=""
+    local ingress answer=""
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --json) json=1 ;;
+            --no-check) check=0 ;;
             *) usage >&2; exit 64 ;;
         esac
         shift
@@ -1925,11 +1966,7 @@ cmd_public_address_status() {
         reason="$(setting_field "$settings" problem)"
         if [ -n "$settings" ]; then front="$(setting_field "$settings" tunnel)"; front="${front:-proxy}"; fi
         if [ -z "$ingress" ] || [ "$ingress" = local ]; then
-            publish="$(env_get "$ENV_FILE" NGINX_PUBLISH)"
-            publish="${publish%:*}"
-            publish="${publish##*:}"
-            case "$publish" in ''|*[!0-9]*) publish=8080 ;; esac
-            local_address="http://localhost:${publish}"
+            local_address="http://localhost:$(local_port)"
         fi
         if [ "$front" = cloudflare ]; then
             lines="$(tunnel_state "$settings")"
@@ -1953,6 +1990,8 @@ cmd_public_address_status() {
             known=no_token
         elif [ "$state" = left_out ] || [ "$state" = stopped ]; then
             known="tunnel_${state}"
+        elif [ "$check" = 0 ]; then
+            known=not_checked
         else
             answer="$(bounded "$ADDRESS_CHECK_TIMEOUT" "$BASH" "$0" exec istota doctor --only web.public_address --json \
                 </dev/null 2>/dev/null)" || true
@@ -2168,7 +2207,9 @@ cmd_public_address_set() {
     if [ -n "$stack_is_down" ]; then
         log "https://${name} is set. The stack is not running: \`istota-stack up\` starts it."
         return 0
-    elif [ "$front" = cloudflare ] && egress_held; then
+    fi
+    wait_for_web
+    if [ "$front" = cloudflare ] && egress_held; then
         log "https://${name} is set. The stack is held off the network, and the tunnel with it, until \`istota-stack hold off\`."
         return 0
     elif [ "$front" = cloudflare ]; then
@@ -2205,6 +2246,7 @@ cmd_public_address_off() {
     # Before the config: a run that dies later has closed the address already.
     remove_tunnel_containers || die "the tunnel's container could not be removed. Nothing else was changed. Run \`${again}\` again."
     apply_public_address "$token" "\`${again}\`" --no-public-address
+    [ -n "$stack_is_down" ] || wait_for_web
     log "${had:+the public address is off. }Istota answers at its local address alone."
 }
 
