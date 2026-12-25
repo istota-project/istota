@@ -126,7 +126,7 @@ A skill command runs outside the sandbox, so its path arguments are checked firs
 | Skill commands running at once | 8 | `skill_proxy_max_concurrent` |
 | Output of one command | 16 MB | `skill_proxy_max_output_mb` |
 | Run time of one command | 300 seconds | `skill_proxy_timeout` |
-| Size of one request, and the time it may take to arrive | 4 MiB, 30 seconds | Fixed |
+| Size of one request, and the time it may take to arrive | 4 MiB and 10,000 arguments, 30 seconds | Fixed |
 
 Skill commands run in the task's cgroup, so its memory, process and CPU limits cover them. A task that uses a heavy skill may need a higher memory limit. When a task ends, the proxy closes its connections and kills any command still running.
 
