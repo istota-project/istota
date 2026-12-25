@@ -9,6 +9,7 @@ header picks between them and is never used itself.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from istota.config import is_loopback_hostname
 
@@ -51,6 +52,23 @@ def public_hosts(config: Config | None) -> frozenset[str]:
 def is_public_request(config: Config | None, host_header: str | None) -> bool:
     """Whether a request with this ``Host`` came in at `[site] public_hostname`."""
     return (host_header or "").strip().lower() in public_hosts(config)
+
+
+def is_on_the_other_name(config: Config | None, host_header: str | None, address: str) -> bool:
+    """Whether ``address`` is at the name of this install the request did not come in at.
+
+    False for an install with one name, and for an address at any name that is
+    not the install's own. A loopback address counts on any port, since a
+    cookie is held to the host alone.
+    """
+    if not public_hosts(config):
+        return False
+    try:
+        authority = urlsplit(address).netloc
+        local = bool(authority) and is_loopback_hostname(authority.lower())
+    except ValueError:
+        return False
+    return local if is_public_request(config, host_header) else is_public_request(config, authority)
 
 
 #: The path the SvelteKit app is served under (`web/svelte.config.js`).

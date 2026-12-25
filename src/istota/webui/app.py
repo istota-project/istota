@@ -130,7 +130,7 @@ from .request_guards import (
     BodyError, cross_site_refusal, forwarded_chain_refusal, host_refusal, origin_authority_refusal,
     origin_refusal, published_authority, read_bounded_body,
 )
-from .origin import is_public_request, public_hosts, request_origin
+from .origin import is_on_the_other_name, is_public_request, public_hosts, request_origin
 from .static_dir import (  # noqa: F401 - re-export, see above
     cache_header_statics,
     pick_static_dir as _pick_static_dir,
@@ -711,11 +711,14 @@ def _nc_redirect_uri(request: Request) -> str:
     """Compute the OAuth redirect URI for the NC flow.
 
     Precedence: explicit ``web.oauth2_redirect_uri`` > the name the browser is
-    at, where the cookie holding the OAuth state is.
+    at, where the cookie holding the OAuth state is. An explicit one on this
+    install's other name gives way: setup writes one from ``[site] hostname``,
+    and the return would find no state there.
     Must match the URI registered with the NC OAuth2 client exactly.
     """
-    if _config and _config.web.oauth2_redirect_uri:
-        return _config.web.oauth2_redirect_uri
+    explicit = _config.web.oauth2_redirect_uri if _config else ""
+    if explicit and not is_on_the_other_name(_config, request.headers.get("host"), explicit):
+        return explicit
     hostname, scheme = _request_origin(request)
     return f"{scheme}://{hostname}/istota/callback"
 

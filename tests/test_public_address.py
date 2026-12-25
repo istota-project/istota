@@ -15,7 +15,9 @@ import pytest
 
 from istota.config import Config, GoogleWorkspaceConfig, SiteConfig, load_config
 from istota.webui import auth as web_auth
-from istota.webui.origin import external_origin, is_public_request, request_origin, web_ui_url
+from istota.webui.origin import (
+    external_origin, is_on_the_other_name, is_public_request, request_origin, web_ui_url,
+)
 from istota.webui.request_guards import forwarded_chain_refusal
 from tests.support import web_sign_in as page
 
@@ -356,6 +358,15 @@ class TestTheOAuthRedirects:
             await client.get("/istota/login", params={"go": "1"})
         assert hop.call_args.args[1] == "https://other.example.com/istota/callback"
 
+    @pytest.mark.parametrize("explicit", [f"{LOCAL_ORIGIN}/istota/callback", f"{PUBLIC_ORIGIN}/istota/callback"])
+    async def test_an_explicit_redirect_to_the_other_name_gives_way(self, two_names, host, origin, explicit):
+        """Setup writes one from `[site] hostname`, and the state cookie is not at that name."""
+        two_names._config.web.oauth2_redirect_uri = explicit
+        hop = two_names._oauth.nextcloud.authorize_redirect = AsyncMock(return_value=RedirectResponse("/x"))
+        async with _client(two_names, host) as client:
+            await client.get("/istota/login", params={"go": "1"})
+        assert hop.call_args.args[1] == f"{origin}/istota/callback"
+
     async def test_google_returns_to_the_name_it_left(self, two_names, host, origin):
         two_names._config.google_workspace = GoogleWorkspaceConfig(
             enabled=True, client_id="id", client_secret="secret",
@@ -366,6 +377,38 @@ class TestTheOAuthRedirects:
             assert page.redirected(await _sign_in(client, origin))
             await client.get("/istota/google/connect")
         assert hop.call_args.args[1] == f"{origin}/istota/google/callback"
+
+
+class TestTheOtherName:
+    config = Config(site=SiteConfig(hostname=LOCAL, public_hostname=PUBLIC))
+
+    @pytest.mark.parametrize("host, address, other", [
+        (PUBLIC, f"{LOCAL_ORIGIN}/istota/callback", True),
+        (PUBLIC, "http://LOCALHOST:8181/istota/callback", True),
+        # A cookie is held to the host and not the port, so a local install's
+        # published port is its own name too.
+        (PUBLIC, "http://127.0.0.1:8080/istota/callback", True),
+        (PUBLIC, f"{PUBLIC_ORIGIN}/istota/callback", False),
+        (LOCAL, f"{PUBLIC_ORIGIN}/istota/callback", True),
+        (LOCAL, "https://ISTOTA.example.com:443/istota/callback", True),
+        (LOCAL, f"{LOCAL_ORIGIN}/other/path", False),
+        # Anybody else's address is the operator's choice.
+        (PUBLIC, "https://other.example.com/istota/callback", False),
+        (LOCAL, "https://other.example.com/istota/callback", False),
+        (LOCAL, f"{PUBLIC_ORIGIN}:8443/istota/callback", False),
+        (PUBLIC, "https://localhost.example.com/istota/callback", False),
+        (PUBLIC, "http://[broken/istota/callback", False),
+        (PUBLIC, "/istota/callback", False),
+    ])
+    def test_which_address_is_on_it(self, host, address, other):
+        assert is_on_the_other_name(self.config, host, address) is other
+
+    def test_an_install_with_one_name_has_no_other(self):
+        for hostname in (LOCAL, PUBLIC):
+            alone = Config(site=SiteConfig(hostname=hostname))
+            for host in (LOCAL, PUBLIC, None):
+                assert not is_on_the_other_name(alone, host, f"{LOCAL_ORIGIN}/istota/callback")
+                assert not is_on_the_other_name(alone, host, f"{PUBLIC_ORIGIN}/istota/callback")
 
 
 def test_the_google_card_lists_every_address_to_register(two_names):
