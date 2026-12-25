@@ -3919,12 +3919,13 @@ class TestWebAuthMethods:
         values = {
             "auth_enrol_ttl_hours": 24, "auth_reset_ttl_hours": 2,
             "auth_sign_in_code_ttl_minutes": 5, "auth_min_password_length": 16,
+            "auth_new_browser_code": True,
             "auth_throttle_window_seconds": 600, "auth_throttle_max_email": 5,
             "auth_throttle_max_ip": 20, "auth_mail_link_max_email": 2,
             "trusted_proxy_hops": 1,
         }
         path = tmp_path / "config.toml"
-        path.write_text("[web]\n" + "\n".join(f"{key} = {value}" for key, value in values.items()))
+        path.write_text("[web]\n" + "\n".join(f"{key} = {str(value).lower()}" for key, value in values.items()))
         cfg = load_config(path)
         for key, value in values.items():
             assert getattr(cfg.web, key) == value

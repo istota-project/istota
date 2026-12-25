@@ -72,13 +72,52 @@ async def test_the_method_is_password_without_mail_and_no_mail_is_attempted(clie
 async def test_an_admin_action_offers_the_password_first_and_mails_nothing(client, configured, mail):
     configured._config.email.enabled = True
     assert signed_in(await sign_in(client))
-    body = await _start(client, action="admin_config_change")
+    body = await _start(client, action="admin_cron_delete")
     assert body["method"] == "password"
     assert body["methods"] == ["password", "email"]
     assert body["email_hint"] == "a•••@example.com"
     assert mail == []
-    body = await _start(client, "email", action="admin_config_change")
+    body = await _start(client, "email", action="admin_cron_delete")
     assert body["method"] == "email" and len(mail) == 1
+
+
+@pytest.mark.parametrize("action", sorted(web_auth.MAILED_CODE_ADMIN_ACTIONS))
+async def test_the_actions_that_hand_over_the_installation_take_only_the_code(client, configured, mail, action):
+    configured._config.email.enabled = True
+    assert signed_in(await sign_in(client))
+    body = await _start(client, action=action)
+    assert body["method"] == "email" and body["methods"] == ["email"]
+    assert body["server_command"] == "istota auth step-up-code alice"
+    assert len(mail) == 1
+    refused = await client.post(STEP_UP, json={"action": action, "method": "password"}, headers=ORIGIN)
+    assert refused.status_code == 400
+    configured._config.email.enabled = False
+    assert (await _start(client, action=action))["methods"] == ["password"]
+
+
+async def test_the_operator_prints_the_code_of_a_waiting_admin_action(client, configured, monkeypatch):
+    configured._config.email.enabled = True
+    monkeypatch.setattr(configured.web_auth_mail, "send_auth_email", lambda *args: False)
+    path = configured._config.db_path
+    assert signed_in(await sign_in(client))
+    with pytest.raises(ValueError, match="start it in the web app"):
+        web_auth.mint_step_up_code(path, "alice")
+    # A vault action's code is only ever mailed.
+    await _start(client, action="export")
+    with pytest.raises(ValueError, match="start it in the web app"):
+        web_auth.mint_step_up_code(path, "alice")
+    body = await _start(client, action="admin_config_backup")
+    with db.get_db(path) as conn:
+        conn.executemany("INSERT INTO web_auth_attempts (kind, key, at) VALUES ('step_up_code', ?, ?)",
+                         [("alice@example.com", web_auth._timestamp())] * web_auth.SIGN_IN_CODE_DAILY_FAILURES)
+        session = conn.execute("SELECT session_hash FROM web_auth_step_ups WHERE request_id=?",
+                               (body["request_id"],)).fetchone()[0]
+    action, minted = web_auth.mint_step_up_code(path, "alice")
+    assert action == "admin_config_backup"
+    key = session_value(client)["session_id"]
+    assert web_auth._digest(key) == session
+    assert web_auth.redeem_step_up(path, body["request_id"], "alice", action, "another-session", minted.code) == "dead"
+    assert web_auth.redeem_step_up(path, body["request_id"], "alice", action, key, minted.code) == "ok"
 
 
 @pytest.mark.parametrize("action", ["export", "recovery_reveal", "backup_recipient",
@@ -305,11 +344,11 @@ class TestTheBrowserConsoleAction:
         assert configured._STEP_UP_LABELS[self.ACTION] == "open a user's browser console"
 
     async def test_a_password_request_opens_and_its_password_redeems(self, client, configured, mail):
-        configured._config.email.enabled = True
+        """Without mail, the password is what confirms it."""
         assert signed_in(await sign_in(client))
         body = await _start(client, action=self.ACTION)
         assert body["method"] == "password"
-        assert body["methods"] == ["password", "email"]
+        assert body["methods"] == ["password"]
         assert mail == []
         reason = web_auth.redeem_password_step_up(
             configured._config.db_path, web_auth.policy_from_config(configured._config), body["request_id"],

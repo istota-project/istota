@@ -26,6 +26,7 @@
   let method = $state<StepUpMethod | ''>('');
   let methods = $state<StepUpMethod[]>([]);
   let hint = $state('');
+  let serverCommand = $state('');
   let code = $state('');
   let password = $state('');
   let startError = $state('');
@@ -46,6 +47,7 @@
       method = result.method;
       methods = result.methods ?? [result.method];
       hint = result.email_hint ?? '';
+      serverCommand = result.server_command ?? '';
       code = '';
       password = '';
       startError = '';
@@ -155,6 +157,11 @@
       <Field label="Confirmation code">
         <Input bind:value={code} inputmode="numeric" autocomplete="one-time-code" maxlength={6} />
       </Field>
+      {#if serverCommand}
+        <p class="caption">
+          If no mail arrives, <code>{serverCommand}</code> on the server prints a code.
+        </p>
+      {/if}
     {/if}
     {#if alternative}
       <div class="alternative">

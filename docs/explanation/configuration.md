@@ -26,7 +26,7 @@ Some settings are a mix. The file says what users may choose from, and each user
 
 The web app talks to browsers, so it is the part of Istota that is easiest to attack. So it cannot write `config.toml` or restart the stack itself. It leaves a request, and a program on the machine takes it, checks that the result is a configuration Istota can start with, writes it and restarts. That way no change arrives half-written, each one is in the history, the other admins hear of it, and the earlier files are kept. It is not a wall around the settings: treat access to the web app's own container as access to the configuration.
 
-An admin's session alone is not enough either. Each change needs their password or a code again, since a browser that was left open would otherwise be as good as a shell.
+An admin's session alone is not enough either. Each change needs a mailed code again, or their password where there is no mail, since a browser that was left open would otherwise be as good as a shell.
 
 The page cannot change everything. Some settings have to agree with something outside the file, such as the address in the certificate, the mount of the workspace, or which containers run. Others would close the page itself, and leave nobody there to correct them. Those are changed on the machine.
 

@@ -206,6 +206,8 @@ src/istota/
 ├── webui/                # The FastAPI web UI backend → web-ui.md
 │   ├── app.py            # Authenticated web UI (email and Nextcloud OAuth2 sign-in, admin dashboard)
 │   ├── auth.py           # Native email identities, scrypt passwords, one-use links and session epochs
+│   ├── known_browser.py  # The signed cookie naming the users who signed in from a browser: picks a budget and decides the new-browser notice, authenticates nothing → web-ui.md
+│   ├── common_passwords.py  # The passwords `password_policy_error` refuses as common ones
 │   ├── webhook_receiver.py  # FastAPI: Overland GPS, etc.
 │   ├── garmin_routes.py  # Module-agnostic Garmin auth router (/api/garmin/*), shared by Health + Location
 │   ├── setup_app.py      # The first-run setup server (`istota setup --web`): runs with no config, one-use setup code, in-memory draft → install.md

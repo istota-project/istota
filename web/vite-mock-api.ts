@@ -6638,9 +6638,19 @@ function adminBrowsersHandler({ url, method, body }: MockReq): unknown | undefin
 
 function configEditorHandler({ url, method, body }: MockReq): unknown | undefined {
   if (url === '/istota/api/settings/step-up' && method === 'POST') {
+    const { action, method: asked } = (body ?? {}) as { action?: string; method?: string };
+    if (/^admin_(config_|browser_)/.test(action ?? '')) {
+      return {
+        method: 'email',
+        methods: ['email'],
+        request_id: 'mock-step-up',
+        email_hint: 's•••@example.com',
+        server_command: 'istota auth step-up-code alice',
+        expires_at: mockIso(Date.now() + 600_000),
+      };
+    }
     // The password first, a code when asked, as the server answers an
     // account that has both.
-    const asked = (body as { method?: string } | null)?.method;
     return {
       method: asked === 'email' ? 'email' : 'password',
       methods: ['password', 'email'],
@@ -8883,7 +8893,7 @@ const publicContextHandler: MockHandler = ({ url, method }) => {
 
 // The sign-in pages (`/istota/login`, `/istota/auth/sign-in-code`,
 // `/istota/auth/reset`). Each refusal is reached by what is typed: the
-// password `wrong` is refused, the address `throttled@example.com` is
+// password `wrong` is refused and `newbrowser` asks for a code, the address `throttled@example.com` is
 // throttled and `nobody` is no address; the code `000000` is wrong and
 // `111111` dead. Anything else signs in, landing on the dashboard. The
 // Mac app's page (`/istota/auth/local#<code>`) is refused the code `used`.
@@ -8894,6 +8904,7 @@ const signInHandler: MockHandler = ({ url, method, body }) => {
   const fields = (body ?? {}) as Record<string, string>;
   if (url === '/istota/public/api/sign-in') {
     if (fields.password === 'wrong') return { __status: 400, state: 'failed', ...common };
+    if (fields.password === 'newbrowser') return { state: 'code_required', ...common };
     return { state: 'redirect', ...common, redirect: '/istota/' };
   }
   if (url === '/istota/public/api/sign-in-code/request') {

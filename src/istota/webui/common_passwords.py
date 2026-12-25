@@ -1,0 +1,59 @@
+"""Passwords that every guesser tries first, refused whoever sets one.
+
+A short list, compared without case. Those under eight characters are left out,
+since the length rule refuses them.
+"""
+
+COMMON_PASSWORDS = frozenset("""
+00000000 000000000 0000000000 000000000000 11111111 111111111 1111111111 111111111111
+11112222 11223344 1122334455 112233445566 12121212 121212121212 12312312 123123123 123123123123
+12341234 123412341234 12344321 1234512345 123454321 123456654321 12345678 1234567890 12345678900
+123456789012 1234567890123 12345678901234 123456789 1234567890a 1234567890q 123456789a 123456789q
+12345678910 1234567891011 123456789101112 1234567890qwerty 12345qwert 123456qwerty 1234qwer 1234qwerasdf
+1234qwerasdfzxcv 123qwe123 123qwe123qwe 123qweasd 123qweasdzxc 1a2b3c4d 1a2b3c4d5e 1a2b3c4d5e6f
+1q2w3e4r 1q2w3e4r5t 1q2w3e4r5t6y 1q2w3e4r5t6y7u 1qaz1qaz 1qaz2wsx 1qaz2wsx3edc 1qaz2wsx3edc4rfv 1qazxsw2
+1qazxsw23edc 22222222 222222222222 33333333 333333333333 44444444 555555555555 55555555
+66666666 666666666666 77777777 777777777777 87654321 88888888 888888888888 987654321 9876543210 987654321012
+99999999 999999999999 0123456789 01234567890 012345678901 0987654321 098765432100 1029384756 147258369
+147258369147 159753456 159357456 741852963 789456123 789456123000
+a1b2c3d4 a1b2c3d4e5 a1b2c3d4e5f6 aa123456 aa12345678 aaaaaaaa aaaaaaaaaaaa abc12345 abc123456 abc123456789
+abc123abc123 abcabcabcabc abcd1234 abcd12345678 abcd1234abcd abcdefgh abcdefgh1234 abcdefghi abcdefghij
+abcdefghijkl abcdefghijklm abcdefghijklmnop abcdefghijklmnopqrstuvwxyz abcdef123456 access123456 admin123
+admin1234 admin12345 admin123456 admin1234567 admin12345678 admin123admin administrator administrator1
+adminadmin adminadmin123 adminadminadmin adminpassword asdf1234 asdf1234asdf asdfasdf asdfasdfasdf asdfghjk
+asdfghjkl asdfghjkl123 asdfghjkl1234 asdfjkl; asdfqwer1234
+baseball baseball1 baseball123 baseball1234 basketball basketball1 basketball123 batman123456 beautiful1
+blink182 butterfly butterfly1 butterfly123 changeme changeme1 changeme123 changeme1234 changeme12345
+changemenow changemeplease charlie123456 cheesecake123 chocolate chocolate1 chocolate123 chocolate1234
+computer computer1 computer123 computer1234 correcthorsebatterystaple
+daniel123456 default123456 defaultpassword dragon123456
+facebook123 football football1 football123 football1234 forever123456 freedom123456 fuckyou123456
+google123456 hello123456 hello1234567 hellohello123 hellohellohello helloworld helloworld123 helloworld1234
+hunter123456 iloveyou iloveyou1 iloveyou12 iloveyou123 iloveyou1234 iloveyou12345 iloveyou123456
+iloveyouforever iloveyousomuch internet internet123 jennifer123 jordan123456 letmein1 letmein123 letmein1234
+letmein12345 letmein123456 letmeinletmein letmeinnow123 liverpool liverpool1 liverpool123 lovelove
+lovelovelove loveyou123456 manchester123 master123456 michael123456 michelle123 minecraft123 monkey123456
+monkeymonkey mustang123456 mypassword mypassword1 mypassword12 mypassword123 mypassword1234 newpassword
+newpassword1 newpassword123 nintendo123 p@ssw0rd p@ssw0rd1 p@ssw0rd12 p@ssw0rd123 p@ssw0rd1234 p@ssw0rd12345
+p@ssword p@ssword1 p@ssword123 p@ssword1234 pa$$w0rd pa$$w0rd1234 pa$$word1234 pass123456 pass12345678
+pass1234pass passpass passpasspass passw0rd passw0rd1 passw0rd12 passw0rd123 passw0rd1234 passw0rd12345
+passwort passwort1 passwort123 passwort1234 password password! password1 password1! password12 password12!
+password123 password123! password1234 password1234! password12345 password12345! password123456
+password1234567 password12345678 password123456789 password1234567890 password123password password2023
+password2024 password2025 password2026 password2027 password4321 password99999 passwordpassword
+passwordpassword1 password_123 password-123 password@123 password@1234 pokemon123456 princess princess1
+princess123 princess1234 princess12345
+qazwsxedc qazwsxedc123 qazwsxedcrfv qazwsxedcrfvtgb qwe123456 qwer1234 qwer12345678 qwer1234qwer
+qwerasdfzxcv qwerqwer qwerqwerqwer qwerty12 qwerty123 qwerty1234 qwerty12345 qwerty123456 qwerty1234567
+qwerty12345678 qwerty123456789 qwerty1234567890 qwertyqwerty qwertyqwerty123 qwertyui qwertyuiop qwertyuiop1
+qwertyuiop12 qwertyuiop123 qwertyuiop1234 qwertyuiop123456 qwertyuiop[] qwertyuiop[]\\ qwertyuiopasdfghjkl
+qwertyuiopasdfghjklzxcvbnm qwertzuiop qwertzuiop123
+samsung123 samsung123456 secret123456 secretpassword secretsecret shadow123456 soccer123456 spiderman
+spiderman1 spiderman123 starwars starwars1 starwars123 starwars1234 summer123456 sunshine sunshine1
+sunshine123 sunshine1234 sunshine12345 superman superman1 superman123 superman1234 superman12345 supersecret
+supersecret1 supersecret123 superstar123 test1234 test12345 test123456 test12345678 test1234test testpassword
+testpassword1 testpassword123 testtest testtest1234 testtesttest thisisapassword thisismypassword
+trustno1 trustno1trustno1 verysecret123 victoria123 welcome1 welcome12 welcome123 welcome1234 welcome12345
+welcome123456 welcome2024 welcome2025 welcome2026 welcometohell welcomewelcome whatever whatever1 whatever123
+whatever1234 zaq12wsx zaq12wsxcde3 zaq1xsw2 zxcvbnm1 zxcvbnm123 zxcvbnm12345 zxcvbnm123456 zxcvbnmzxcvbnm
+""".split()) | {"correct horse battery staple"}

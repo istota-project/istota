@@ -19,6 +19,7 @@ import sqlite3
 import traceback
 
 from istota.db import get_db
+from istota.webui.common_passwords import COMMON_PASSWORDS
 
 logger = logging.getLogger(__name__)
 _N, _R, _P = 32768, 8, 1
@@ -157,6 +158,8 @@ def password_policy_error(password: str, policy: Policy, *, email: str, user_id:
         return f"Password must be at least {max(8, policy.min_password_length)} characters"
     if password.casefold() in (normalize_email(email), user_id.casefold()):
         return "Password must differ from your email address and user ID"
+    if password.strip().casefold() in COMMON_PASSWORDS:
+        return "That password is one of the most common ones. Choose another"
     return None
 
 
@@ -545,6 +548,17 @@ def _retire_epoch(conn: sqlite3.Connection, user_id: str, current: int) -> None:
         ON CONFLICT(user_id) DO UPDATE SET credential_epoch = excluded.credential_epoch""", (user_id, epoch))
 
 
+def watch_browsers(db_path: Path, user_id: str) -> bool:
+    """Whether this user's new browsers were announced before; from now on they are.
+
+    The first call for a user is no news to them: a first sign-in ever, or the
+    first since the install began to keep known browsers.
+    """
+    with get_db(db_path) as conn:
+        return conn.execute("INSERT OR IGNORE INTO web_auth_browser_watch (user_id) VALUES (?)",
+                            (user_id,)).rowcount == 0
+
+
 def touch_login(db_path: Path, user_id: str) -> None:
     with get_db(db_path) as conn:
         conn.execute("UPDATE web_auth_identities SET last_login_at = ? WHERE user_id = ?", (_timestamp(), user_id))
@@ -818,6 +832,14 @@ def mint_sign_in_code(db_path: Path, user_id: str) -> MintedCode:
         return MintedCode(_set_code(conn, rows[0], identity), rows[0]["created_at"], rows[0]["expires_at"], len(rows))
 
 
+def sign_in_account(db_path: Path, secret: str) -> str | None:
+    """Whose code this client was last sent, for the log. None for an address nobody has."""
+    with get_db(db_path) as conn:
+        row = conn.execute("SELECT user_id FROM web_auth_sign_ins WHERE secret_hash = ? AND user_id IS NOT NULL "
+                           "ORDER BY id DESC LIMIT 1", (_digest(secret),)).fetchone()
+        return row["user_id"] if row else None
+
+
 def redeem_sign_in_code(db_path: Path, secret: str, code: str,
                         *, own: Own | None = None) -> tuple[str, tuple[str, str, int] | None]:
     """``("ok", (user_id, email, epoch))``, ``("bad", None)`` or ``("dead", None)``.
@@ -869,7 +891,8 @@ def redeem_sign_in_code(db_path: Path, secret: str, code: str,
 
 
 def authenticate(db_path: Path, policy: Policy, email: str, password: str, *, ip: str | None,
-                 own: Own | None = None) -> tuple[str, Identity | None]:
+                 own: Own | None = None, signs_in: bool = True) -> tuple[str, Identity | None]:
+    """``signs_in=False`` when a code is still to come, which records the sign-in itself."""
     try:
         email = normalize_email(email)
         if not check_and_record(db_path, policy, email=email, ip=ip, own=own):
@@ -891,7 +914,7 @@ def authenticate(db_path: Path, policy: Policy, email: str, password: str, *, ip
                     or not _has_profile(conn, identity.user_id)):
                 return "bad", None
             conn.execute("UPDATE web_auth_identities SET password_hash = ?, last_login_at = ? WHERE user_id = ?",
-                         (upgraded, _timestamp(), identity.user_id))
+                         (upgraded, _timestamp() if signs_in else current.last_login_at, identity.user_id))
             return "ok", _require_identity(conn, identity.user_id)
     except Exception as exc:
         # Keep frames for diagnosis, but never exception text: backend errors
@@ -905,6 +928,10 @@ STEP_UP_ACTIONS = (
     "admin_config_change", "admin_briefing_delete", "admin_cron_delete", "admin_browser_console",
     "admin_config_backup", "admin_identity_change",
 )
+# What gives an admin the installation's credentials, its settings or another
+# user's signed-in browser. The account password alone does not confirm these
+# where the install can mail a code.
+MAILED_CODE_ADMIN_ACTIONS = frozenset({"admin_config_backup", "admin_config_change", "admin_browser_console"})
 
 # A code mailed to say a WhatsApp number is still its user's (#1384). Not a
 # web action: whoever holds the number can ask for one and guess at it, so it
@@ -979,6 +1006,30 @@ def start_step_up(db_path, policy, user_id: str, action: str, session_key: str,
         _open_step_up(conn, policy, identity, action, session_key, request_id, "email",
                       _code_digest(request_id, code))
         return request_id, code
+
+
+def mint_step_up_code(db_path: Path, user_id: str) -> tuple[str, MintedCode]:
+    """Operator recovery: ``(action, code)`` for the admin action the user has waiting for a mailed code.
+
+    As `mint_sign_in_code` does, it replaces the mailed code and clears the
+    failure count. Admin actions only: for the vault the mailbox is the proof.
+    """
+    with get_db(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        identity = _require_identity(conn, user_id)
+        actions = [action for action in STEP_UP_ACTIONS if action.startswith("admin_")]
+        rows = conn.execute(
+            f"SELECT * FROM web_auth_step_ups WHERE user_id=? AND method='email' AND used_at IS NULL AND expires_at>? "
+            f"AND attempts<? AND credential_epoch=? AND action IN ({','.join('?' * len(actions))}) ORDER BY id DESC",
+            (user_id, _timestamp(), SIGN_IN_CODE_ATTEMPTS, identity.credential_epoch, *actions)).fetchall()
+        if identity.disabled or not rows:
+            raise ValueError("No admin action of this user waits for a code; ask them to start it in the web app first")
+        row = rows[0]
+        code = f"{secrets.randbelow(10**6):06d}"
+        conn.execute("UPDATE web_auth_step_ups SET code_hash=?, attempts=0 WHERE id=?",
+                     (_code_digest(row["request_id"], code), row["id"]))
+        conn.execute("DELETE FROM web_auth_attempts WHERE kind='step_up_code' AND key=?", (identity.email,))
+        return row["action"], MintedCode(code, row["created_at"], row["expires_at"], len(rows))
 
 
 def start_password_step_up(db_path, policy, user_id: str, action: str, session_key: str) -> tuple[str, str] | None:

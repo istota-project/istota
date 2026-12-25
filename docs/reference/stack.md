@@ -306,7 +306,7 @@ With [`[vpn]`](configuration/core.md#vpn) on, one more container, `vpn`, holds t
 
 | | Reached at | Authentication |
 |---|---|---|
-| The console in the web UI, Admin > Browsers | A Unix socket per display in the `browser-console` volume | An admin's password or a mailed code. The web service signs in to VNC itself, from a read-only copy of the password |
+| The console in the web UI, Admin > Browsers | A Unix socket per display in the `browser-console` volume | A code mailed to an admin, or their password where mail is not set up. The web service signs in to VNC itself, from a read-only copy of the password |
 | The noVNC page | Port 6080 on the machine's loopback, `https://localhost:6080/instances.html` | The VNC password. Its index lists live user ids to anyone who reaches the port |
 | The API | Port 9223 on the machine's loopback | `Authorization: Bearer <token>` on every path except `/health`. A container with no token answers 503. Scoped requests need `X-Istota-User`: one path component, ASCII, with no control characters and no surrounding whitespace |
 

@@ -232,3 +232,17 @@ it('confirms on Enter in the code field', async () => {
     expect(submit).toHaveBeenCalledWith({ request_id: 'request-3', code: '123456' }),
   );
 });
+
+it('says how to get a code on the server when the answer names the command', async () => {
+  vi.mocked(startStepUp).mockResolvedValue({
+    request_id: 'request-1',
+    method: 'email' as const,
+    methods: ['email' as const],
+    email_hint: 'a•••@example.com',
+    server_command: 'istota auth step-up-code alice',
+    expires_at: 'later',
+  });
+  render(StepUpDialog, { action: 'admin_config_backup', onConfirm: vi.fn(), onCancel: vi.fn() });
+  expect(await screen.findByText('istota auth step-up-code alice')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Use my password instead' })).toBeNull();
+});

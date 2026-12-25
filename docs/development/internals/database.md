@@ -128,6 +128,7 @@ See [notifications and the inbox](web.md#notifications).
 | `web_auth_identities` | Native web login identities: email, scrypt `password_hash`, `credential_epoch` (bumped to revoke sessions), `disabled`. Separate from inbound email routing addresses |
 | `web_auth_retired_epochs` | The epoch of a user with no email identity: one whose identity was deleted, who was removed, or who signed out everywhere. Sessions with an older one stay revoked |
 | `web_auth_ended_sessions` | Ids of web sessions that logged out, so a copy of the cookie is refused. Kept for `[web] auth_session_max_days` and seven days more |
+| `web_auth_browser_watch` | Users whose sign-ins from a new browser are announced: everyone from their first sign-in on |
 | `web_auth_tokens` | One-use enrol, reset and login links, stored as digests |
 | `web_auth_sign_ins` | Pending email sign-ins: a code and a client secret, both stored as digests |
 | `web_auth_attempts` | Sign-in attempts by kind and key, for throttling |

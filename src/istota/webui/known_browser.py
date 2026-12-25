@@ -41,6 +41,17 @@ def entries(cookies: Mapping[str, str], secret: str) -> dict[str, int]:
     return {user: epoch for user, epoch in value.items() if type(epoch) is int}
 
 
+def describe(user_agent: str) -> str:
+    """The browser in words of our own: whoever signed in chose the User-Agent, and its owner reads this."""
+    system = next((name for mark, name in (
+        ("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("CrOS", "ChromeOS"),
+        ("Windows", "Windows"), ("Macintosh", "Mac"), ("Linux", "Linux")) if mark in user_agent), None)
+    program = next((name for mark, name in (
+        ("Edg", "Edge"), ("FxiOS", "Firefox"), ("Firefox", "Firefox"), ("CriOS", "Chrome"), ("Chrome", "Chrome"),
+        ("Safari", "Safari")) if mark in user_agent), "a browser")
+    return f"{program} on {system}" if system else program
+
+
 def own_budget(known: dict[str, int], identity: Identity | None) -> Own | None:
     """The budget a browser that has signed in as ``identity`` spends, or None for a stranger's.
 

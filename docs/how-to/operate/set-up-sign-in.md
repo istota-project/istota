@@ -41,6 +41,20 @@ A new install has email sign-in, unless you chose otherwise in setup. If you wan
 
 A user with an address can sign in with a password, or with a six-digit code that is mailed to them. Codes, invitations and "Forgot password?" need [the bot's mail](../connect/set-up-the-bot-mailbox.md) to be set up.
 
+## Ask for a code in a new browser
+
+A password can be guessed, reused or phished. To ask for an emailed code after it in every browser that the user has not signed in from:
+
+1. Check that mail arrives: sign in once with "Email code".
+2. Set this in `config.toml`, and run `sudo istota-stack apply`:
+
+   ```toml
+   [web]
+   auth_new_browser_code = true
+   ```
+
+If mail stops arriving, print the code on the server, [as below](#help-somebody-whose-mail-does-not-arrive). If you turn mail off, the password alone is enough again. Nextcloud sign-in is not affected, since Nextcloud has a second factor of its own to turn on.
+
 ## Let people sign in with Nextcloud
 
 **Whoever has a user ID on that Nextcloud gets the Istota account with the same ID.** Istota compares nothing else, not even the email address, and upper and lower case count as the same. So use only a Nextcloud whose admins you trust and where people cannot choose an ID themselves. If Istota has users already, compare the IDs that this command lists with the accounts there before you go on:
@@ -103,9 +117,21 @@ Or, if they have the page for the emailed code open:
 sudo istota auth sign-in-code alice
 ```
 
-It prints a code and when the sign-in was asked for. **Ask the user when they pressed "Email me a code", and compare the times before you read out the code.** Anyone can ask in their name, and the code signs in the browser that asked.
+It prints a code and when the sign-in was asked for. **Ask the user when they asked for the code, and compare the times before you read out the code.** Anyone can ask in their name, and the code signs in the browser that asked.
 
 This also helps when the page refuses every code. After 20 wrong ones for an address within a day it takes no more, whoever typed them. A browser that the user has signed in from before is counted apart, so they can also use that one.
+
+An admin who is asked for a mailed code in the Admin pages gets one with `sudo istota auth step-up-code alice`.
+
+## See who signed in
+
+Each attempt leaves a line in the log, with the method, the result, the client's address and the user. The user is `-` when the attempt matched nobody. What was typed is never logged.
+
+```bash
+sudo istota-stack logs --since 24h | grep sign_in
+```
+
+The address is `-` unless [`trusted_proxy_hops`](../../reference/configuration/core.md#web) is set. Users are told about a [sign-in from a new browser](../../reference/web-interface.md#signing-in).
 
 ## Check that it worked
 
@@ -120,7 +146,7 @@ sudo istota doctor --only web.auth
 | `web.auth.methods` | `[web] auth` names no method. Nobody can sign in |
 | `web.auth.session_secret` | The key that signs the sessions is missing |
 | `web.auth.site_hostname` | The hostname is missing. Links in mails cannot be made |
-| `web.auth.mail` | Mail is off. Only passwords work, and you hand out links |
+| `web.auth.mail` | Mail is off. Only passwords work, you hand out links, and `auth_new_browser_code` has no effect |
 | `web.auth.identities` | With email as the only method, somebody has no address or is disabled. Or mail is off and somebody has no password. Or an address belongs to no user. `sudo istota auth list` shows which |
 | `web.auth.admins` | Several people can sign in and [no admin is named](manage-users.md#choose-who-is-an-admin) |
 | `web.auth.proxy_ip` | Password attempts are not limited by client address, only by email address. Set [`trusted_proxy_hops`](../../reference/configuration/core.md#web) if nobody can get around your proxy, else leave it |
