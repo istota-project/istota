@@ -41,7 +41,7 @@ logger = logging.getLogger("istota.sharing.ocm")
 
 router = APIRouter()
 
-#: Two running and four waiting, so the last one admitted starts within about 20 seconds.
+#: Two running and four waiting, so the last one admitted waits for two others at most.
 MAX_IN_FLIGHT = 6
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ocm")
 _places = threading.BoundedSemaphore(MAX_IN_FLIGHT)
@@ -104,8 +104,8 @@ def _receive(handler, config, body: bytes, headers: dict, address: str | None) -
 def _submit(*args) -> Future | None:
     """`_receive` on the routes' own threads, or None when every place is taken.
 
-    A place is freed when the work ends, not when the request does: a sender
-    that hangs up leaves its thread waiting.
+    A sender that hangs up gives back a waiting place at once, and a running
+    one only when its thread is done.
     """
     if not _places.acquire(blocking=False):
         return None

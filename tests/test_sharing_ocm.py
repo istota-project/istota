@@ -445,15 +445,16 @@ class TestRoutesUnderLoad:
     def held(self, monkeypatch):
         """`receive_share` replaced by one that waits, as on a slow sender."""
         release = threading.Event()
-        running = []
+        running, bodies = [], []
 
         def wait(conn, config, body, headers, *, client_address=None):
             running.append(threading.current_thread().name)
+            bodies.append(json.loads(body))
             assert release.wait(30)
             return ocm.OcmAnswer(201, {"recipientDisplayName": "alice"})
 
         monkeypatch.setattr(ocm, "receive_share", wait)
-        yield SimpleNamespace(release=release, running=running)
+        yield SimpleNamespace(release=release, running=running, bodies=bodies)
         release.set()
 
     @staticmethod
@@ -501,12 +502,12 @@ class TestRoutesUnderLoad:
 
         transport = ASGITransport(app=self._app(config))
         async with AsyncClient(transport=transport, base_url=f"https://{SITE}") as client:
-            offers = [asyncio.create_task(client.post("/ocm/shares", json={})) for _ in range(6)]
+            offers = [asyncio.create_task(client.post("/ocm/shares", json=n)) for n in range(6)]
             async with asyncio.timeout(20):
-                while ocm_routes._places._value or not held.running:
+                while ocm_routes._places._value or len(held.bodies) < 2:
                     await asyncio.sleep(0.01)
             # The sender hanging up frees no place while its thread still waits.
-            running = offers[0]
+            running = offers[held.bodies[0]]
             running.cancel()
             await asyncio.gather(running, return_exceptions=True)
             assert (await client.post("/ocm/shares", json={})).status_code == 429
