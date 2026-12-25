@@ -814,6 +814,9 @@ def _login_icon_src() -> str | None:
 _AUTH_PAGE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 _LOGIN_FAILURE_SECONDS = 0.150
 _password_slots = asyncio.Semaphore(4)
+# How many may wait for a slot: about a second of work at the shipped cost.
+_PASSWORD_QUEUE_MAX = 32
+_password_waiting = 0
 # Bounded memory and per-key windows: random addresses cannot spend a global
 # quota. This cheap gate precedes the database's authoritative reservation.
 _login_ingress: OrderedDict[tuple, deque] = OrderedDict()
@@ -834,6 +837,35 @@ def _check_csrf(request: Request, purpose: str, submitted: object) -> bool:
 
 
 def _client_ip(request: Request) -> str | None:
+    """The client as every per-address limit counts it, the calendar feed's and OCM's included (`_network_key`)."""
+    address = _client_address(request)
+    return None if address is None else _network_key(address)
+
+
+def _network_key(address: str) -> str:
+    """An IPv4 address as it is, an IPv6 one as its /64: the least a network hands out."""
+    ip = ipaddress.ip_address(address)
+    if ip.version == 4:
+        return str(ip)
+    if ip.ipv4_mapped is not None:
+        return str(ip.ipv4_mapped)
+    return str(ipaddress.ip_network((ip.packed[:8] + bytes(8), 64)))
+
+
+def _handoff_source(request: Request) -> str:
+    """Whom a phone handoff attempt is counted against, a proxy in front or not."""
+    source = _client_ip(request)
+    if source is not None:
+        return source
+    host = request.client.host if request.client else "unknown"
+    try:
+        return _network_key(host)
+    except ValueError:
+        return host
+
+
+def _client_address(request: Request) -> str | None:
+    """The full client address, for what a person reads; budgets take `_client_ip`."""
     hops = _config.web.trusted_proxy_hops
     if hops <= 0:
         return None
@@ -846,16 +878,20 @@ def _client_ip(request: Request) -> str | None:
         return None
 
 
-def _admit_password_request(email: str, ip: str | None, policy: web_auth.Policy) -> float | None:
+def _admit_password_request(email: str, ip: str | None, policy: web_auth.Policy, *,
+                            budget: str = "") -> float | None:
     """The reservation's stamp (a positive monotonic time), or None when refused.
+
+    ``budget`` names a separate count with the same limits, for a form whose
+    requests are no password attempts.
 
     Called without an await on the event loop: check and reservation are one
     operation. Refusals never extend either window.
     """
     now = time.monotonic()
-    keys = [(str(_config.db_path), "email", email, policy.throttle_max_email)]
+    keys = [(str(_config.db_path), f"{budget}email", email, policy.throttle_max_email)]
     if ip is not None:
-        keys.append((str(_config.db_path), "ip", ip, policy.throttle_max_ip))
+        keys.append((str(_config.db_path), f"{budget}ip", ip, policy.throttle_max_ip))
     for root, kind, value, maximum in keys:
         times = _login_ingress.get((root, kind, value))
         if times is not None:
@@ -935,10 +971,14 @@ async def login_email(request: Request):
         email = web_auth.normalize_email(email)
         ip = _client_ip(request)
         policy = web_auth.policy_from_config(_config)
-        if _admit_password_request(email, ip, policy):
-            status, identity = await _run_password_work(
-                web_auth.authenticate, _config.db_path, policy, email, password, ip=ip,
-            )
+        admitted = _admit_password_request(email, ip, policy)
+        if admitted is not None:
+            try:
+                status, identity = await _run_password_work(
+                    web_auth.authenticate, _config.db_path, policy, email, password, ip=ip,
+                )
+            except _PasswordQueueFull:
+                _release_password_request(email, ip, admitted)
     if status == "ok" and identity is not None:
         # authenticate has already checked the live profile atomically with
         # the credential. Never seed one here, even after an operator deletion.
@@ -955,10 +995,24 @@ async def login_email(request: Request):
     return _public_answer("failed", 400)
 
 
+class _PasswordQueueFull(Exception):
+    """`_PASSWORD_QUEUE_MAX` requests already wait for a KDF slot."""
+
+
 async def _run_password_work(function, *args, **kwargs):
-    """Keep a KDF slot until the worker ends, including on client disconnect."""
+    """Keep a KDF slot until the worker ends, including on client disconnect.
+
+    Raises `_PasswordQueueFull`, with nothing run, past the queue's bound.
+    """
+    global _password_waiting
     slots = _password_slots
-    await slots.acquire()
+    if slots.locked() and _password_waiting >= _PASSWORD_QUEUE_MAX:
+        raise _PasswordQueueFull
+    _password_waiting += 1
+    try:
+        await slots.acquire()
+    finally:
+        _password_waiting -= 1
     work = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
 
     def finished(task):
@@ -1057,7 +1111,7 @@ def _mobile_error(exc) -> JSONResponse:
 async def mobile_request(request: Request):
     try:
         fields = await read_handoff_fields(request, _config, json_body=True, names={"challenge", "state"})
-        source = _client_ip(request) or (request.client.host if request.client else "unknown")
+        source = _handoff_source(request)
         attempt = await asyncio.to_thread(mobile_auth.create_request, _config.db_path, source=source, **fields)
     except (BodyError, mobile_auth.HandoffError, sqlite3.Error) as exc:
         return _mobile_error(exc)
@@ -1076,7 +1130,7 @@ async def mobile_pair(request: Request):
     try:
         fields = await read_handoff_fields(request, _config, json_body=True,
                                            names={"pairing", "challenge", "state"})
-        source = _client_ip(request) or (request.client.host if request.client else "unknown")
+        source = _handoff_source(request)
         approval = await asyncio.to_thread(mobile_auth.redeem_pairing, _config, source=source, **fields)
     except (BodyError, mobile_auth.HandoffError, sqlite3.Error) as exc:
         return _mobile_error(exc)
@@ -1250,8 +1304,9 @@ async def set_password_submit(request: Request):
 
     ``{token, password, confirm_password}``. ``redirect`` with the server's
     landing; ``mismatch`` (400) and ``weak`` (400, with the policy's
-    ``message``) leave the link live; ``dead`` (400) for a link that is not,
-    and for a write or a session that failed.
+    ``message``) leave the link live, and so does ``unavailable`` (503) while
+    too many passwords are being checked; ``dead`` (400) for a link that is
+    not, and for a write or a session that failed.
     """
     if not _config.web.has_method("email"):
         return _public_answer("method_off", 404)
@@ -1275,6 +1330,8 @@ async def set_password_submit(request: Request):
         result = await _run_password_work(
             web_auth.consume_and_set_password, _config.db_path, token, record.purpose, password, policy,
         )
+    except _PasswordQueueFull:
+        return _public_answer("unavailable", 503)
     except Exception:
         logger.warning("Auth link password update failed")
         return _public_answer("dead", 400)
@@ -2767,7 +2824,8 @@ async def reset_submit(request: Request):
     """Ask for a password reset link: ``{email}``, CSRF purpose ``reset``.
 
     Always ``sent``, the lookup and the mail running after the response, so
-    nothing says whether the address can sign in.
+    nothing says whether the address can sign in or whether the caller's
+    budget was spent, which drops the request.
     """
     if not _config.web.has_method("email"):
         return _public_answer("method_off", 404)
@@ -2777,8 +2835,11 @@ async def reset_submit(request: Request):
         return _public_answer(refusal.state, refusal.status)
     response = _public_answer("sent")
     email = body["email"]
-    if len(email) <= 320:
-        email = web_auth.normalize_email(email)
+    if len(email) > 320:
+        return response
+    email = web_auth.normalize_email(email)
+    # A budget of its own: a run of wrong passwords is when a reset is needed.
+    if _admit_password_request(email, _client_ip(request), web_auth.policy_from_config(_config), budget="reset-"):
         key = (str(_config.db_path), email)
         # Reserve after the last await, so a cancelled request cannot leave a
         # marker for a background task that was never handed off.
@@ -3558,12 +3619,15 @@ async def api_account_password(request: Request):
     started = time.monotonic()
     ip = _client_ip(request)
     changed = False
-    if _admit_password_request(identity.email, ip, policy):
+    admitted = _admit_password_request(identity.email, ip, policy)
+    if admitted is not None:
         try:
             changed = await _run_password_work(
                 web_auth.change_password, _config.db_path, policy, identity,
                 payload["current_password"], payload["new_password"], ip=ip,
             )
+        except _PasswordQueueFull:
+            _release_password_request(identity.email, ip, admitted)
         except Exception:
             logger.warning("Account password update failed")
             raise HTTPException(status_code=503, detail="Password could not be changed. Try again later.")
@@ -3648,6 +3712,7 @@ async def _admin_send_auth_link(config, user_id: str, purpose: str):
 
 @api_router.post("/admin/users")
 async def admin_create_user(request: Request, _: dict = Depends(_require_admin), _csrf: None = Depends(_verify_origin)):
+    """Create a user and invite them. One who exists is refused: `admin_user_set_identity` changes theirs."""
     config = _config
     try:
         payload = await request.json()
@@ -3664,10 +3729,24 @@ async def admin_create_user(request: Request, _: dict = Depends(_require_admin),
     canonical = config.resolve_user_id(payload["user_id"])
     if canonical is not None and canonical != payload["user_id"]:
         raise HTTPException(status_code=400, detail=f"User ID differs only in case from {canonical!r}")
+
+    def refuse_taken():
+        with _db.get_db(config.db_path) as conn:
+            web_auth.reject_existing_user(conn, payload["user_id"])
+            web_auth.reject_address_conflicts(conn, payload["user_id"], email)
+
+    # `upsert_identity` repeats both under its lock; here they come before a confirmation is asked for.
+    await _admin_auth_write(refuse_taken)
+    if canonical is not None or config.is_named_admin(payload["user_id"]):
+        # No profile is needed for a name to carry access: the admins file and
+        # config.toml both give it some before anybody signs in as it.
+        refusal = await _require_step_up(request, payload, "admin_identity_change")
+        if refusal is not None:
+            return refusal
     identity = await _admin_auth_write(
         web_auth.upsert_identity, config.db_path, payload["user_id"], email,
         create_profile=True, display_name=payload.get("display_name", ""), reject_case_collision=True,
-        reject_address_holders=True,
+        reject_address_holders=True, reject_existing=True,
     )
     return await _admin_send_auth_link(config, identity.user_id, "enrol")
 
@@ -4008,14 +4087,26 @@ async def admin_user_whatsapp_reset(
     return detail
 
 
+def _refuse_admin_identity(config, admin: dict, user_id: str, email: str) -> None:
+    """The refusals a read can give, before the proof is spent; `_write_admin_identity` decides under its lock."""
+    with _db.get_db(config.db_path) as conn:
+        if user_profiles.get_profile(config.db_path, user_id, conn=conn) is None:
+            raise HTTPException(status_code=404, detail="No profile for this user.")
+        try:
+            web_auth.reject_address_conflicts(conn, user_id, email)
+        except ValueError as exc:
+            logger.info("admin_user_conflict admin=%s user=%s kind=email", admin["username"], user_id)
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
 def _write_admin_identity(
     config, admin: dict, user_id: str, email: str, add_to_addresses: bool,
-) -> tuple[dict, str, str | None, list[str]]:
+) -> tuple[dict, str, str | None, list[str], str | None]:
     """Attach or change the login email, in one transaction with the address append.
 
     Returns the GET body; ``attached``, ``changed`` or ``unchanged``; why an
-    asked-for append was skipped (``managed``), or None; and the contact
-    fields that changed.
+    asked-for append was skipped (``managed``), or None; the contact fields
+    that changed; and the login email a change replaced, or None.
     """
     from istota.notifications.resolvers import admin_profile_change
     from istota.notifications.store import hand_to_daemon
@@ -4059,7 +4150,8 @@ def _write_admin_identity(
                 conn, user_id, admin_name=_admin_display_name(admin), fields=fields,
             )])
         detail = _admin_user_detail(conn, config, user_id)
-    return _with_options(config, detail), outcome, skipped, fields
+    replaced = previous.email if outcome == "changed" else None
+    return _with_options(config, detail), outcome, skipped, fields, replaced
 
 
 @api_router.put("/admin/users/{user_id}/identity")
@@ -4067,8 +4159,12 @@ async def admin_user_set_identity(
     user_id: str, request: Request, admin: dict = Depends(_require_admin),
     _csrf: None = Depends(_verify_origin),
 ):
-    """Attach or change the login email. A change signs the user out everywhere
-    and voids their outstanding links; `upsert_identity` does both."""
+    """Attach or change the login email, with a step-up proof from the acting admin.
+
+    A change signs the user out everywhere and voids their outstanding links;
+    `upsert_identity` does both. The replaced address is mailed about it, the
+    admin's own included.
+    """
     config = _config
     try:
         payload = await request.json()
@@ -4084,7 +4180,17 @@ async def admin_user_set_identity(
     if not re.fullmatch(r"[^\s@]+@[^\s@]+", email):
         raise HTTPException(status_code=400, detail="Enter a valid email address.")
     try:
-        detail, outcome, skipped, fields = await asyncio.to_thread(
+        await asyncio.to_thread(_refuse_admin_identity, config, admin, user_id, email)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.warning("Admin identity update failed")
+        raise HTTPException(status_code=503, detail="Identity could not be updated. Try again later.")
+    refusal = await _require_step_up(request, payload, "admin_identity_change")
+    if refusal is not None:
+        return refusal
+    try:
+        detail, outcome, skipped, fields, replaced = await asyncio.to_thread(
             _write_admin_identity, config, admin, user_id, email,
             payload.get("add_to_addresses", False),
         )
@@ -4093,6 +4199,12 @@ async def admin_user_set_identity(
     except Exception:
         logger.warning("Admin identity update failed")
         raise HTTPException(status_code=503, detail="Identity could not be updated. Try again later.")
+    if replaced is not None:
+        # Before the invitation, whose failure ends the request.
+        await asyncio.to_thread(
+            web_auth_mail.notify_address_changed, config, replaced, detail["profile"]["display_name"],
+            changed_by=_admin_display_name(admin), ip=_client_address(request),
+        )
     invite = "skipped"
     try:
         if payload.get("invite", False):
@@ -7507,7 +7619,7 @@ async def admin_config_backup(
             logger.info("admin_config_backup admin=%s result=step_up_refused", user_id)
             return refusal
         payload, counts = await asyncio.to_thread(
-            _build_config_backup, user_id, keyfile, _client_ip(request),
+            _build_config_backup, user_id, keyfile, _client_address(request),
         )
     except _ConfigRefusal as refusal:
         logger.info("admin_config_backup admin=%s result=%s", user_id, refusal.error)
@@ -18872,7 +18984,7 @@ async def settings_credentials_export(request: Request, user: dict = Depends(_re
     refusal = await _require_step_up(request, body, "export")
     if refusal:
         return refusal
-    ip = _client_ip(request)
+    ip = _client_address(request)
     user_agent = " ".join(request.headers.get("user-agent", "")[:200].split())
     try:
         payload, when = await asyncio.to_thread(_build_credential_export, user["username"], keyfile, ip, user_agent)
@@ -19847,10 +19959,12 @@ _STEP_UP_LABELS = {
     "admin_cron_delete": "delete a scheduled job",
     "admin_browser_console": "open a user's browser console",
     "admin_config_backup": "download a backup of this instance's configuration and credentials",
+    "admin_identity_change": "set a sign-in address",
 }
 # Codes that guard no vault: an admin may ask for one without the vault gate.
 _ADMIN_STEP_UP_ACTIONS = frozenset({"admin_config_change", "admin_briefing_delete", "admin_cron_delete",
-                                    "admin_browser_console", "admin_config_backup"})
+                                    "admin_browser_console", "admin_config_backup",
+                                    "admin_identity_change"})
 # Actions the account password may confirm where the install can mail a code.
 # Opt-in, so a new action takes the code: for the vault the mailbox is the
 # second factor, since a phished password must not export or reveal it
@@ -19942,6 +20056,15 @@ def _step_up_methods(identity, action: str) -> list[str]:
     return methods
 
 
+def _no_step_up_identity(user_id: str, action: str) -> str:
+    """What a user with no usable email identity is told: only the operator can give them one."""
+    if action == "admin_identity_change":
+        return ("Setting a sign-in address is confirmed with your own email login, and your account has none. "
+                f"On the server, istota auth add {user_id} --email ADDRESS --print-link adds one.")
+    return ("This needs a code sent to your sign-in email address, and your account has none. "
+            "Ask the operator to add one.")
+
+
 def _email_hint(email: str) -> str:
     return email[0] + "•••@" + email.rsplit("@", 1)[-1]
 
@@ -19968,11 +20091,13 @@ async def settings_step_up(request: Request, user: dict = Depends(_require_api_a
     else:
         await _credential_isolation(user["username"])
     if (not isinstance(action, str) or action not in web_auth.STEP_UP_ACTIONS
-            or (name is not None and (not isinstance(name, str) or not re.fullmatch(r"[a-z0-9_.-]{1,128}", name)))):
+            or (name is not None and (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9 _.@'-]{1,128}", name)))):
         raise HTTPException(status_code=400, detail="invalid confirmation action")
     identity = await asyncio.to_thread(web_auth.get_identity, _config.db_path, user["username"])
     if identity is None or identity.disabled:
-        raise HTTPException(status_code=403, detail="step_up_unavailable")
+        detail = (_no_step_up_identity(user["username"], action) if action == "admin_identity_change"
+                  else "step_up_unavailable")
+        raise HTTPException(status_code=403, detail=detail)
     methods = _step_up_methods(identity, action)
     if not methods:
         raise HTTPException(status_code=403, detail=_no_step_up_method(user["username"]))
@@ -20006,7 +20131,7 @@ async def settings_step_up(request: Request, user: dict = Depends(_require_api_a
     payload["expires_at"] = web_auth._timestamp(_config.web.auth_step_up_ttl_minutes * 60)
     response = JSONResponse(payload, headers={"Cache-Control": "no-store"})
     response.background = BackgroundTask(_send_step_up, _config, user["username"], action, code, name,
-                                         _client_ip(request))
+                                         _client_address(request))
     return response
 
 
@@ -20021,11 +20146,15 @@ async def _redeem_password_step_up(request: Request, identity, action: str, proo
     reason = "throttled"
     admitted = _admit_password_request(identity.email, ip, policy)
     if admitted is not None:
-        reason = await _run_password_work(
-            web_auth.redeem_password_step_up, _config.db_path, policy, proof.get("request_id"),
-            identity.user_id, action, _step_up_session(request), password, ip=ip)
-        if reason == "ok":
-            # A right password is not a sign-in attempt: hand the slot back.
+        checked = True
+        try:
+            reason = await _run_password_work(
+                web_auth.redeem_password_step_up, _config.db_path, policy, proof.get("request_id"),
+                identity.user_id, action, _step_up_session(request), password, ip=ip)
+        except _PasswordQueueFull:
+            checked = False
+        if reason == "ok" or not checked:
+            # Neither a right password nor one nobody checked is a sign-in attempt.
             _release_password_request(identity.email, ip, admitted)
     if reason != "ok":
         await asyncio.sleep(max(0, _LOGIN_FAILURE_SECONDS - (time.monotonic() - started)))
@@ -20045,8 +20174,7 @@ async def _require_step_up(request: Request, body: dict, action: str) -> JSONRes
     user_id = _require_api_auth(request)["username"]
     identity = await asyncio.to_thread(web_auth.get_identity, _config.db_path, user_id)
     reason, method = "unavailable", None
-    detail = ("This needs a code sent to your sign-in email address, and your account has none. "
-              "Ask the operator to add one.")
+    detail = _no_step_up_identity(user_id, action)
     if identity is not None and not identity.disabled:
         proof = body.get("step_up")
         if not isinstance(proof, dict):

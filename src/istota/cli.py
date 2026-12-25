@@ -1939,6 +1939,16 @@ def cmd_auth(args):
                 state = "created"
             elif previous == identity and password is None and not wants_link:
                 state = "unchanged"
+            if previous is not None and previous.email != identity.email:
+                from .webui import auth_mail
+
+                profile = user_profiles.get_profile(db_path, user_id)
+                sent = auth_mail.notify_address_changed(
+                    config, previous.email, profile.display_name if profile else "",
+                    changed_by="the operator, on the server",
+                )
+                if not sent and auth_mail.can_send(config):
+                    print("warning: the old address could not be mailed about the change", file=sys.stderr)
             if password is not None:
                 web_auth.set_password(db_path, user_id, password)
             if wants_link:

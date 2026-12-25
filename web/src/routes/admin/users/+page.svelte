@@ -9,6 +9,8 @@
     type AdminUsers,
     type AdminUser,
     type AdminUserAction,
+    GroupApiError,
+    type StepUpProof,
   } from '$lib/api';
   import {
     Alert,
@@ -27,8 +29,10 @@
     Card,
     Timestamp,
   } from '@minot/ui';
+  import { StepUpDialog, isStepUpRefusal } from '$lib/components/settings';
   import UserCell from '$lib/admin/UserCell.svelte';
   import { signInStateLabel } from '$lib/admin/signInState';
+  import { failureMessage } from '@minot/ui/ui/failure';
   import { createConfirm } from '@minot/ui/ui/confirm.svelte';
   import { notifyError } from '@minot/ui/stores/notices';
   import AdminUserModal from './AdminUserModal.svelte';
@@ -43,6 +47,8 @@
   /* The user whose settings editor is open, or null. */
   let editing = $state<string | null>(null);
   let formOpen = $state(false);
+  let confirmingCreate = $state(false);
+  let formError = $state('');
   const confirmation = createConfirm<{ user: AdminUser; action: AdminUserAction }>();
   const pending = $derived(confirmation.target);
   const disableCopy =
@@ -77,20 +83,49 @@
         'Use 1–32 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit.',
       );
     }
+    formError = '';
+    try {
+      await create();
+    } catch (e) {
+      // An ID that already carries access is confirmed first. `unavailable`
+      // means this admin has no way to confirm, which the form says.
+      if (!isStepUpRefusal(e) || (e as GroupApiError).reason === 'unavailable') throw e;
+      confirmingCreate = true;
+      return false;
+    }
+  }
+
+  async function createConfirmed(proof: StepUpProof) {
+    try {
+      await create(proof);
+    } catch (e) {
+      if (isStepUpRefusal(e)) throw e;
+      formError = failureMessage(e);
+    }
+  }
+
+  async function create(proof?: StepUpProof) {
+    const submitted = userId;
     busy = true;
     try {
-      await createAdminUser({ user_id: userId, email, display_name: displayName });
+      await createAdminUser({ user_id: userId, email, display_name: displayName }, proof);
       notice = 'Identity saved and invitation sent.';
       const created = userId;
       userId = email = displayName = '';
       formOpen = false;
       // The editor holds everything the create form does not ask for.
       editing = created;
-    } catch (e) {
-      if (!(e instanceof AuthError)) throw e;
-      failed(e);
-    } finally {
       await load();
+    } catch (e) {
+      if (e instanceof AuthError) return failed(e);
+      await load();
+      // The user is saved before the invitation is sent, so sending the form
+      // again would only be told they exist. Their row sends another.
+      const saved = view?.users.some((user) => user.user_id === submitted);
+      if (!(e instanceof GroupApiError) || e.status < 500 || !saved) throw e;
+      formOpen = false;
+      notifyError(e.message);
+    } finally {
       busy = false;
     }
   }
@@ -102,7 +137,7 @@
 
   function add() {
     userId = email = displayName = '';
-    notice = '';
+    notice = formError = '';
     formOpen = true;
   }
 
@@ -285,6 +320,7 @@
   submitLabel="Add and invite"
   busyLabel="Sending…"
   {busy}
+  error={formError}
   canSubmit={!!view?.email_enabled && !!userId.trim() && !!email.trim()}
   onSubmit={submit}
   onCancel={() => (formOpen = false)}
@@ -303,6 +339,16 @@
     </p>
   </FormStack>
 </FormModal>
+
+{#if confirmingCreate}
+  <StepUpDialog
+    action="admin_identity_change"
+    name={userId}
+    onConfirm={createConfirmed}
+    onComplete={() => (confirmingCreate = false)}
+    onCancel={() => (confirmingCreate = false)}
+  />
+{/if}
 
 {#if editing}
   <AdminUserModal

@@ -161,6 +161,35 @@ def _has_profile(conn: sqlite3.Connection, user_id: str) -> bool:
     return conn.execute("SELECT 1 FROM user_profiles WHERE user_id = ?", (user_id,)).fetchone() is not None
 
 
+def reject_existing_user(conn: sqlite3.Connection, user_id: str) -> None:
+    """ValueError for a user who has a profile or a login."""
+    if _has_profile(conn, user_id):
+        raise ValueError(f"{user_id} already exists. Change their login email in their settings.")
+    if _get_identity(conn, user_id) is not None:
+        raise ValueError(f"{user_id} already exists as a login with no profile. "
+                         "Remove their email login first.")
+
+
+def reject_address_conflicts(
+    conn: sqlite3.Connection, user_id: str, email: str, *, logins: bool = True, holders: bool = True,
+) -> None:
+    """ValueError when another user has ``email`` as a login or in their ``email_addresses``."""
+    if logins:
+        conflict = conn.execute("SELECT user_id FROM web_auth_identities WHERE email = ? AND user_id != ?",
+                                (email, user_id)).fetchone()
+        if conflict:
+            raise ValueError(f"That address is already a login for {conflict['user_id']}")
+    current = _get_identity(conn, user_id)
+    # Only a *new* login email is judged: resubmitting the one already held
+    # passes even beside a duplicate stored before the rule, the way
+    # `find_identity_conflicts` passes an address already on the user's list.
+    if holders and (current is None or current.email != email):
+        from istota.user_profiles import find_identity_conflicts
+        holder = find_identity_conflicts(conn, user_id, email_addresses=[email]).get(email)
+        if holder:
+            raise ValueError(f"That address is already an email address of {holder}")
+
+
 def get_identity(db_path: Path, user_id: str) -> Identity | None:
     with get_db(db_path) as conn:
         return _get_identity(conn, user_id)
@@ -251,13 +280,15 @@ def _invalidate_tokens(conn: sqlite3.Connection, user_id: str, purpose: str | No
 def upsert_identity(
     db_path: Path, user_id: str, email: str, *, create_profile: bool = False,
     display_name: str = "", reject_case_collision: bool = False,
-    reject_address_holders: bool = False, conn: sqlite3.Connection | None = None,
+    reject_address_holders: bool = False, reject_existing: bool = False,
+    conn: sqlite3.Connection | None = None,
 ) -> Identity:
     """Attach or change ``user_id``'s login email.
 
     ``reject_address_holders`` also refuses an address another user holds in
     their ``email_addresses``: mail to it would route to that user while the
-    login belongs to this one. Pass ``conn`` to run inside the caller's
+    login belongs to this one. ``reject_existing`` refuses a user who has a
+    profile or a login already, for a caller that only creates. Pass ``conn`` to run inside the caller's
     transaction, uncommitted; otherwise this opens its own `BEGIN IMMEDIATE`.
     """
     email = normalize_email(email)
@@ -265,7 +296,7 @@ def upsert_identity(
         raise ValueError("Email must not be empty")
     kwargs = dict(create_profile=create_profile, display_name=display_name,
                   reject_case_collision=reject_case_collision,
-                  reject_address_holders=reject_address_holders)
+                  reject_address_holders=reject_address_holders, reject_existing=reject_existing)
     if conn is not None:
         return _upsert_identity(conn, user_id, email, **kwargs)
     with get_db(db_path) as own:
@@ -276,22 +307,13 @@ def upsert_identity(
 def _upsert_identity(
     conn: sqlite3.Connection, user_id: str, email: str, *, create_profile: bool,
     display_name: str, reject_case_collision: bool, reject_address_holders: bool,
+    reject_existing: bool,
 ) -> Identity:
     from istota.user_profiles import reject_user_id_case_collision
     reject_user_id_case_collision(conn, user_id)
-    conflict = conn.execute("SELECT user_id FROM web_auth_identities WHERE email = ? AND user_id != ?",
-                            (email, user_id)).fetchone()
-    if conflict and reject_case_collision:
-        raise ValueError(f"That address is already a login for {conflict['user_id']}")
-    current = _get_identity(conn, user_id)
-    # Only a *new* login email is judged: resubmitting the one already held
-    # passes even beside a duplicate stored before the rule, the way
-    # `find_identity_conflicts` passes an address already on the user's list.
-    if reject_address_holders and (current is None or current.email != email):
-        from istota.user_profiles import find_identity_conflicts
-        holder = find_identity_conflicts(conn, user_id, email_addresses=[email]).get(email)
-        if holder:
-            raise ValueError(f"That address is already an email address of {holder}")
+    if reject_existing:
+        reject_existing_user(conn, user_id)
+    reject_address_conflicts(conn, user_id, email, logins=reject_case_collision, holders=reject_address_holders)
     if not _has_profile(conn, user_id):
         if not create_profile:
             raise ValueError("No user profile for this identity")
@@ -790,7 +812,7 @@ def authenticate(db_path: Path, policy: Policy, email: str, password: str, *, ip
 STEP_UP_ACTIONS = (
     "export", "recovery_reveal", "backup_recipient", "history_restore", "history_purge",
     "admin_config_change", "admin_briefing_delete", "admin_cron_delete", "admin_browser_console",
-    "admin_config_backup",
+    "admin_config_backup", "admin_identity_change",
 )
 
 # A code mailed to say a WhatsApp number is still its user's (#1384). Not a
