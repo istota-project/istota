@@ -155,6 +155,7 @@ A job whose precheck is `email watch` on a connected account reads mail stranger
 Each of these is known. What a user should take from them is in [About network access](../../explanation/network-access.md#what-this-does-not-protect-against).
 
 - **Attended turns.** As above: H-2 stays open for them.
+- **ntfy and Karakeep.** Their requests go out from the daemon's side, to a server the user named. `sandbox/service_http.py` sends them through `guarded_send`, so a private address needs an `ntfy` or `bookmarks` grant in `[private_hosts]`. A grant covers every port on the host.
 - **HEARTBEAT.md `url-health`.** The check runs from the daemon's network, and a task can write the file. It and every redirect hop reach only a host with a `heartbeat` grant in `[private_hosts]`. A grant covers every port and scheme on the host.
 - **Delayed egress.** A limited task can write text into memory or a file, and a later attended turn can read it and act on it. A public job's answer is delivered, and may be indexed where a job's output is.
 - **`scheduled_job_max_unapproved`.** Under the default `public`, no person reads the text of a public job, and that text is what it can carry out. Under `full` every job has what an approved `open:` gives, so a limited task that can write `CRON.md` can get out of its limits by writing a job. `istota doctor` warns. `limited` asks for both.

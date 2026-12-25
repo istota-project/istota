@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A WhatsApp number that moves to another phone has to be confirmed.** Whoever got a user's old number could write to the bot as that user. Now it answers nothing there until the user sends the code it mails them, or confirms it in the web app or in Talk; an admin can do it with `istota user ensure --confirm-whatsapp-number`. The same happens when you change phones or install WhatsApp again.
 
-- **The Files page lists what changed last.** Recent, right below My files, shows the files that you or the bot changed, newest first, wherever they are in your folder. A change to a note's properties alone does not bring it up. Istota reads your files once in the background after the update, so for the first while the list can be short and can still count such a change.
+- **The Files page lists what changed last.** Recent, right below My files, shows the files that you or the bot changed, newest first, wherever they are in your folder. A change to a note's properties alone does not bring it up. Istota reads your files once in the background after the update, so for the first while the list can be short and can still count such a change. An open list refreshes by itself, and a file deleted on the Files page leaves it at once.
 
 - **Chosen websites can be read through a VPN.** Some websites refuse a server's address or visitors from another country, and Istota could read them from its own address only. You can now connect a WireGuard VPN, in setup or under Admin > Configuration, and choose the country and the websites: a list, or all of them with exceptions. You also choose what uses it, of the browser, page fetches and feeds, Tumblr and Are.na included. Mail, chat and models stay direct. Admin > Connections shows whether it works and where it leaves from.
 
@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`istota doctor` warns when the browser stops getting through Cloudflare.** Each failed check looked like one more blocked site, so nobody noticed for two weeks when it broke in December. The new check warns after five failures in a row on at least two sites. It names no site and no user, and the count starts again when the browser restarts.
 
 ### Changed
+
+- **The assistant does not read Istota's own sign-in mail.** Sign-in codes, invitations and password links are left out of what it sees in its own mailbox, in connected accounts and in Gmail. A bounced mail is shown only to the user whose mail it returns. Gmail is read through the email skill, not the Google Workspace skill.
+
+- **An ntfy or Karakeep server on a private address needs a grant.** **Upgrade note:** for a server in your local network or in a container beside Istota, add `"ntfy.example.internal" = ["ntfy"]` or `"karakeep.example.internal" = ["bookmarks"]` below `[private_hosts]` in `config.toml`, or add the name to the host's list if it is there, then restart. Until then nothing is sent to it, and `istota doctor --only services.user_addresses` lists each host with the line to add. A server address holds no user name, `?` or `#`: put the ntfy user name and password in their own fields.
 
 - **Large uploads go straight through nginx, up to 101 MB.** nginx passes an upload to the web app as it arrives, and its default request limit is 101M. **Upgrade note:** if you set `max_upload_mb` or `max_attachment_mb` above 100, set `NGINX_CLIENT_MAX_BODY_SIZE` in `.env` to at least one megabyte more. With direct ingress one address can have 256 requests in progress at once, and the access log has no URL for a request that nginx refuses before it has read the headers.
 

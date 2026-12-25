@@ -22,7 +22,7 @@ import pytest
 from testbed import profiles, services
 from testbed import stack as stack_support
 from testbed.httpstub import LOOPBACK, HttpStub
-from testbed.services import REGISTRY, ServiceCall, feeds, gitlab, mail, signaling, tls_target
+from testbed.services import REGISTRY, ServiceCall, feeds, gitlab, mail, ntfy, signaling, tls_target
 from testbed.services.model_endpoint import serve_script
 
 REPO = Path(__file__).resolve().parents[1]
@@ -320,8 +320,7 @@ class TestServiceConfigNamesOnlyRealKeys:
 
         `mail` costs nothing: `serve()` starts no container — the profile's
         compose overlay does that. `signaling` is the same shape. `nextcloud`
-        and `ntfy` return nothing by design; their stubs' own tests say so
-        (`tests/test_testbed_stubs.py`).
+        returns nothing by design.
         """
         endpoint = serve_script([{"text": "ok"}])
         forge = gitlab.serve(tmp_path / "repos")
@@ -329,6 +328,7 @@ class TestServiceConfigNamesOnlyRealKeys:
         hpb = signaling.serve()
         documents = feeds.serve()
         target = tls_target.serve(tmp_path / "tls")
+        push = ntfy.serve()
         try:
             yield {
                 endpoint.name: endpoint,
@@ -337,8 +337,10 @@ class TestServiceConfigNamesOnlyRealKeys:
                 hpb.name: hpb,
                 documents.name: documents,
                 target.name: target,
+                push.name: push,
             }
         finally:
+            push.close()
             target.close()
             documents.close()
             hpb.close()
