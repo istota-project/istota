@@ -66,6 +66,7 @@ def api(monkeypatch, tmp_path):
     monkeypatch.setattr(module.chrome, "ensure_chrome", lambda inst: launch(inst) if inst.pw_context is None else None)
     monkeypatch.setattr(module.chrome, "get_context", lambda inst, **kw: inst.pw_context)
     monkeypatch.setattr(module.chrome, "is_cdp_connected", lambda inst: inst is not None and inst.pw_context is not None)
+    module.real_navigate_and_wait = module._navigate_and_wait
     monkeypatch.setattr(module, "_navigate_and_wait", lambda *a, **kw: None)
     monkeypatch.setattr(module.browsing, "wait_for_datadome", lambda page: None)
     monkeypatch.setattr(module.browsing, "simulate_human_behavior", lambda *a, **kw: None)
@@ -1046,7 +1047,7 @@ CAPTURE_RECORD = {"offset": [0, 87], "window": {"x": 0, "y": 0, "w": 1440, "h": 
 
 @pytest.fixture
 def challenge(api, monkeypatch):
-    state = {"presses": [], "title_after_press": None, "on_page": [False],
+    state = {"presses": [], "title_after_press": None, "on_page": [False], "lands_on": None,
              "real_detect_captcha": api.browsing.detect_captcha}
     monkeypatch.setattr(api.visual, "build_capture", lambda *a, **kw: (dict(CAPTURE_RECORD), ""))
     monkeypatch.setattr(
@@ -1067,6 +1068,8 @@ def challenge(api, monkeypatch):
 
     def click(x, y, **kw):
         state["presses"].append((x, y))
+        if state["lands_on"]:
+            api.pool.instance_for("alice").pw_context.pages[0].url = state["lands_on"]
         return True
 
     def on_page(page):
@@ -1119,8 +1122,9 @@ class TestTheChallengeIsPressedAtOnce:
         assert len(challenge["presses"]) == 1
 
     def test_a_clear_that_lands_on_another_host_is_a_navigation_mismatch(self, api, challenge):
-        """The committed-navigation check returned before the solve ran."""
-        response = post(api, "/render", url="https://other.example/")
+        """The committed-navigation check ran on the challenged page, before the clear."""
+        challenge["lands_on"] = "https://other.example/"
+        response = post(api, "/render", url="https://example.com/")
         assert response.status_code == 502
         assert response.json["error"] == "navigation_mismatch"
 
@@ -1131,6 +1135,7 @@ class TestTheChallengeIsPressedAtOnce:
         assert challenge["presses"] == []
 
     def test_no_cloudflare_checkbox_means_no_press(self, api, challenge, monkeypatch):
+        challenge["title_after_press"] = "just a moment"
         monkeypatch.setattr(
             api.browsing, "cloudflare_checkbox_target",
             lambda page: (None, api.browsing.CF_TARGET_NONE),

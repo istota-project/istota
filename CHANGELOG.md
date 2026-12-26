@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With Mullvad, the VPN for web reads can leave from several places. `[vpn] exits` gives a list of servers a name, and `host_exits` says which site uses which. Named exits need `provider = "mullvad"`; the other providers keep their one exit.
 - The bot can open one page through a named VPN exit, for a site that differs by country or refuses the server. Ask for the exit by its name, or let the bot choose. The page opens signed out and closes after the read, and challenge pages are solved there too.
 - `istota doctor` reads through each named VPN exit and names one that does not work. The VPN card and `istota-stack vpn status` list the exits with their servers and sites.
+- `istota local-models` lists the speech and memory-search models that run on the machine, with their size, the memory they need and whether they are in use. It also downloads and removes them, and `prune` finds files that nothing uses.
+- `istota-skill whisper transcribe --model cohere-2b` and `--model cohere-nano` transcribe with Cohere Transcribe 2, which makes far fewer mistakes than Whisper `small` in the 14 languages it knows. An operator downloads the model first with `istota local-models download cohere-2b` (1.4 GB) or `cohere-nano` (0.5 GB). They give text without segments or subtitles.
+- Voice messages in 14 languages are transcribed by Cohere Transcribe 2 once an operator has downloaded `cohere-2b` (or `cohere-nano`) and `language-detector` with `istota local-models`. Whisper keeps every other language, and any message where the language is unclear or something fails. An install with `WHISPER_MAX_MODEL=small` stays on Whisper.
+
+### Deprecated
+
+- `istota-skill whisper download NAME` still works. `istota local-models download whisper-NAME` replaces it.
 
 ### Changed
 
@@ -26,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The bot's browser gets through a Cloudflare challenge page a few seconds sooner. It recognises the page by its title, presses the checkbox before doing anything else there, and waits less for a challenge that might clear by itself. If the press leads to a page on another host, the read fails with `navigation_mismatch` and no longer returns that page.
 - The Talk rooms `general`, `logs` and `alerts` are made even when Nextcloud is slow or down at the first start. They used to wait for the next restart, and alerts sent until then were lost. The daemon now tries again until the rooms are there, and a request that timed out is reported as one.
 - When a table edited in Admin > Configuration lacks its first line, such as `[exits]`, the message names the line to add.
 - A file posted in Talk is found by its Nextcloud id. A posted file from the bot's own workspace, such as an export it shared with you, is now the one the bot reads; it was looked up by name in the folder of all Talk files, and could be missing or a different file with that name. The bot can also read files posted in Talk where its workspace is one folder of its Nextcloud files.

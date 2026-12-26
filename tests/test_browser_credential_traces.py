@@ -191,8 +191,9 @@ def _extract(monkeypatch, page, fields):
     return browse_api.extract()
 
 
-def _extract_url(monkeypatch, challenge):
-    """/extract by url, with the navigation's challenge verdict chosen by the test."""
+def _extract_url(monkeypatch, challenge, title_by_then=None):
+    """/extract by url, with the navigation's challenge verdict chosen by the test,
+    and the window's when the page is about to be read."""
     page = mock.Mock()
     page.url = "https://portal.example/login"
     page.is_closed.return_value = False
@@ -204,6 +205,7 @@ def _extract_url(monkeypatch, challenge):
     monkeypatch.setattr(browse_api, "_checked_url", lambda url: (url, None))
     monkeypatch.setattr(browse_api, "_create_session", lambda **kwargs: ("s1", page))
     monkeypatch.setattr(browse_api, "_navigate_and_wait", lambda *args, **kwargs: challenge)
+    monkeypatch.setattr(browse_api, "_title_challenge", lambda: title_by_then)
     monkeypatch.setattr(browse_api, "_close_session", lambda sid: None)
     monkeypatch.setattr(browse_api.browsing, "wait_for_datadome", lambda page: None)
     monkeypatch.setattr(browse_api.browsing, "simulate_human_behavior", lambda page, **kwargs: None)
@@ -217,12 +219,13 @@ def _extract_url(monkeypatch, challenge):
 
 class TestNoPageEvaluateIntoALiveChallenge:
     def test_a_challenge_skips_the_pdf_probe_and_the_password_read(self, monkeypatch):
-        page = _extract_url(monkeypatch, challenge="just a moment")
+        page = _extract_url(monkeypatch, challenge="just a moment", title_by_then="just a moment")
         page.evaluate.assert_not_called()
         page.query_selector_all.assert_called_once_with("input")
 
-    def test_a_clear_page_still_reads_its_passwords_into_the_redactor(self, monkeypatch):
-        page = _extract_url(monkeypatch, challenge=None)
+    @pytest.mark.parametrize("met", [None, "just a moment"], ids=["never", "until-now"])
+    def test_a_clear_page_still_reads_its_passwords_into_the_redactor(self, monkeypatch, met):
+        page = _extract_url(monkeypatch, challenge=met)
         scripts = [call.args[0] for call in page.evaluate.call_args_list]
         assert scripts == [browse_api.pdf_text._PDF_PROBE_JS, browse_api._PASSWORD_VALUES_JS,
                            browse_api.browsing._DOCUMENT_ANSWER_JS]

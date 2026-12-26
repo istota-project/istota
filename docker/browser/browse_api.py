@@ -912,11 +912,39 @@ class AddressRefused(RuntimeError):
         self.cause = cause
 
 
+#: How long a challenge gets to clear by itself before its checkbox is pressed.
+#: The title cannot say whether it is one that does. Live, the widget had made up
+#: its mind and drawn the checkbox 3s after the title (BOT_DETECTION.md), and a
+#: press before that is wasted, so this and the settle pause leave a slow host
+#: room. `_solve_challenge` waits longer again where there is nothing to press.
+CHALLENGE_SELF_CLEAR_S = 8
+
+
 def _challenge_settle_pause():
     """The humanized wait after a challenge window, before the page is read
     again. One function so both call sites share it and a test can skip it
     without patching the interpreter's `time.sleep`."""
     time.sleep(browsing.gauss_clamp(3.5, 1.0, 2.0, 5.0))
+
+
+def _title_challenge(wid=None):
+    """The challenge a window shows right now by its title, or None. No CDP."""
+    return xdotool.challenge_title_verdict(
+        xdotool.window_title(wid, display=_request_instance().display))
+
+
+def _wait_out_title_challenge():
+    """The passive wait after a navigation. The challenge still up after it, or None."""
+    def wait():
+        return xdotool.wait_for_challenges(
+            timeout_s=CHALLENGE_SELF_CLEAR_S, display=_request_instance().display)
+
+    challenge = wait()
+    _challenge_settle_pause()
+    if not _title_challenge():
+        return None
+    # A title that came up only during the pause has not had its wait.
+    return challenge or wait()
 
 
 def _document_url(url):
@@ -1202,12 +1230,13 @@ def _navigate_and_wait(page, url, timeout_ms=30000):
        Chrome's error page raises NavigationFailed, after the same one retry
        unless a retry cannot change why (`_a_repeat_can_help`)
 
-    Returns the challenge phrase still showing when step 3 ran out of time,
-    and None when the page is clear. Every caller has to branch on it: the
-    passive wait at step 4 was calibrated for a challenge that clears, and a
-    CDP call made while one is still running is the detection vector
-    BOT_DETECTION.md documents. `wait_for_datadome` is the first such call in
-    every one of them.
+    Returns the challenge title still showing when step 3 ran out of time,
+    and None when the page is clear. A challenge is returned only for the
+    document asked for, so `page.url` is then the address it is guarding.
+    Every caller has to branch on it: the passive wait at step 4 was calibrated
+    for a challenge that clears, and a CDP call made while one is still running
+    is the detection vector BOT_DETECTION.md documents. `wait_for_datadome` is
+    the first such call in every one of them.
     """
     chrome.connect_cdp(_request_instance())
 
@@ -1228,21 +1257,23 @@ def _navigate_and_wait(page, url, timeout_ms=30000):
                 _navigate_verbatim(page, url, timeout_ms)
             else:
                 xdotool.navigate(url, timeout_s=timeout_ms // 1000, display=_request_instance().display)
-            challenge = xdotool.wait_for_challenges(timeout_s=15, display=_request_instance().display)
-            _challenge_settle_pause()
-            if challenge:
-                return challenge
 
-            # time.sleep and X11 calls do not dispatch Patchright events.
-            # Pump its queue after the passive challenge window, before
-            # reading page.url (a cached property), without evaluating JS.
+            # Until the new document commits, the window shows the last one's
+            # title. Only a pump of Patchright's queue: nothing is evaluated.
             page.wait_for_timeout(1)
             while not seen.arrivals and time.monotonic() < deadline:
                 page.wait_for_timeout(100)
+            challenge = _wait_out_title_challenge() if seen.arrivals else None
+
+            # time.sleep and X11 calls do not dispatch Patchright events.
+            # Pump its queue after the passive challenge window, before
+            # reading page.url (a cached property), without evaluating JS, so
+            # it is safe with a challenge still up.
+            page.wait_for_timeout(1)
             landed = page.url
             problem = _landing_problem(url, landed, seen, since)
             if problem is None:
-                return None
+                return challenge
             if isinstance(problem, NavigationMismatch):
                 log.warning(
                     "Navigation mismatch on attempt %d: requested=%s landed=%s",
@@ -1278,7 +1309,7 @@ def _captcha_response(session_id, challenge=None, **extra):
     and is None when `detect_captcha` is what decided. The two are worth
     telling apart: on the title verdict nothing has read the page at all, so
     there is no title, text or link list to be had and none is being withheld.
-    The phrase comes from `xdotool.CHALLENGE_TITLE_PATTERNS`, so this quotes
+    The phrase comes from `xdotool.CHALLENGE_TITLES`, so this quotes
     itself rather than page-controlled text.
 
     Records when the tab last answered a challenge, so a renderer that later
@@ -1416,7 +1447,7 @@ def _same_site(requested, landed):
     return wanted[1].removeprefix("www.") == got[1].removeprefix("www.")
 
 
-def _solve_challenge(session_id, page, requested_url=None, wid=None):
+def _solve_challenge(session_id, page, guarded_url=None, wid=None):
     """Press a Cloudflare challenge once, as soon as it is found. Returns the outcome.
 
     A challenge used to be answered `captcha` and left for the caller to press
@@ -1435,10 +1466,11 @@ def _solve_challenge(session_id, page, requested_url=None, wid=None):
     the checkbox still reads the frame over CDP, as `click_challenge` always
     has; BOT_DETECTION.md records that traffic passing on the interstitial.
 
-    `requested_url` is set when the challenge was met on navigation: the
-    committed-navigation check in `_navigate_and_wait` returned before it ran,
-    so a cleared page on another host raises NavigationMismatch rather than
-    reading someone else's site as the answer.
+    `guarded_url` is the challenged page's address when the request navigated
+    there. The committed-navigation check passed on that page, and a clear
+    loads another, so one on another host raises NavigationMismatch rather
+    than reading someone else's site as the answer. It is not the address the
+    caller asked for: that may have redirected to the challenged host.
 
     `wid` is the X11 window of a page that is not in the profile's: a read
     through an exit, whose `session_id` is a name for the log and no session's.
@@ -1491,16 +1523,20 @@ def _solve_challenge(session_id, page, requested_url=None, wid=None):
         return "press_failed"
     did_press = bool(pressed.get("ok"))
     # A widget that passed on its own is not pressed; the page behind it may
-    # still be loading, which the waits below cover.
-    if not did_press and pressed.get("error") != "challenge_solved":
-        log.info("Challenge solve on %s: not pressed: %s", session_id, pressed.get("error"))
-        return pressed.get("error") or "press_refused"
+    # still be loading, which the waits below cover. A challenge with no widget
+    # to press can only clear by itself, and gets the same waits.
+    unpressed = None if did_press else pressed.get("error") or "press_refused"
+    if unpressed:
+        log.info("Challenge solve on %s: not pressed: %s", session_id, unpressed)
+        if unpressed not in ("challenge_solved", "no_challenge"):
+            return unpressed
     if did_press:
         with _sessions_lock:
             live = _sessions.get(session_id)
             if live is not None:
                 live["challenge_pressed_at"] = time.time()
-    blocked = "still_challenged" if did_press else "widget_solved_page_blocked"
+    blocked = "still_challenged" if did_press else (
+        "widget_solved_page_blocked" if unpressed == "challenge_solved" else unpressed)
 
     try:
         if xdotool.wait_for_challenges(timeout_s=15, wid=wid, display=display):
@@ -1521,11 +1557,11 @@ def _solve_challenge(session_id, page, requested_url=None, wid=None):
         return blocked
     if did_press:
         _press_ended(page, cleared=True)
-    if requested_url and not _same_site(requested_url, page.url):
+    if guarded_url and not _same_site(guarded_url, page.url):
         if _is_error_page(page.url):
             # The reload behind the challenge failed, with nothing listening for why.
-            raise NavigationFailed(requested_url, page.url, requested_url, "unknown")
-        raise NavigationMismatch(requested_url, page.url)
+            raise NavigationFailed(guarded_url, page.url, guarded_url, "unknown")
+        raise NavigationMismatch(guarded_url, page.url)
     # scripts/bump-chrome.sh accepts a Chrome on the pressed form of this line.
     log.info("Challenge solve on %s: cleared %s", session_id,
              "after a press" if did_press else "without a press")
@@ -1759,12 +1795,12 @@ def _exit_page(inst, name):
             xdotool.raise_window(profile, display=inst.display)
 
 
-def _solve_on_exit(page, wid, name, requested_url):
+def _solve_on_exit(page, wid, name):
     """`_solve_challenge` in the exit's own window, or `window_not_found` and no press."""
     if wid is None:
         log.warning("Challenge on exit %s: its window could not be told, not pressed", name)
         return "window_not_found"
-    return _solve_challenge(f"exit {name}", page, requested_url=requested_url, wid=wid)
+    return _solve_challenge(f"exit {name}", page, guarded_url=page.url, wid=wid)
 
 
 def _goto_through_exit(page, wid, url, name, timeout_ms, since):
@@ -1778,19 +1814,17 @@ def _goto_through_exit(page, wid, url, name, timeout_ms, since):
             # A document that arrived is read however much of it is still loading.
             log.info("Navigation through an exit: %s", type(error).__name__)
         _challenge_settle_pause()
-        page.wait_for_timeout(1)
         challenge = xdotool.wait_for_challenges(
-            timeout_s=15, wid=wid, display=_request_instance().display,
+            timeout_s=CHALLENGE_SELF_CLEAR_S, wid=wid, display=_request_instance().display,
             read_title=None if wid else lambda: _title_or_none(page))
-        if challenge:
-            return challenge
+        page.wait_for_timeout(1)
         landed = page.url
         problem = _landing_problem(url, landed, seen, since, name)
         if isinstance(problem, NavigationMismatch) and landed == "about:blank":
             problem = _load_failure(url, landed, seen.nav, since, name)
         if problem is not None:
             raise problem
-    return None
+    return challenge
 
 
 def _title_or_none(page):
@@ -1846,14 +1880,14 @@ def _read_through_exit(data, read):
     try:
         with _exit_page(inst, name) as (page, wid):
             challenge = _goto_through_exit(page, wid, url, name, data.get("timeout", 30) * 1000, since)
-            solved = _solve_on_exit(page, wid, name, url) if challenge else None
+            solved = _solve_on_exit(page, wid, name) if challenge else None
             if solved in (None, CHALLENGE_CLEARED):
                 challenge = None
                 browsing.wait_for_datadome(page)
                 _wait_for_selector(page, data.get("wait_for"))
                 if browsing.detect_captcha(page):
                     if solved is None:
-                        solved = _solve_on_exit(page, wid, name, page.url)
+                        solved = _solve_on_exit(page, wid, name)
                     else:
                         _press_did_not_hold()
                         solved = "still_challenged"
@@ -1948,7 +1982,7 @@ def browse():
             # inner_text, wait_for_selector and the content extraction alike --
             # and a challenge that has not cleared is exactly the window
             # BOT_DETECTION.md says not to do that in.
-            solved = _solve_challenge(session_id, page, requested_url=url)
+            solved = _solve_challenge(session_id, page, guarded_url=page.url)
             if solved != CHALLENGE_CLEARED:
                 return _captcha_response(session_id, challenge, challenge_press=solved)
 
@@ -1971,7 +2005,7 @@ def browse():
                 # Pressed once already; a second press starts it over.
                 _press_did_not_hold()
                 return _captcha_response(session_id, challenge_press="still_challenged")
-            solved = _solve_challenge(session_id, page)
+            solved = _solve_challenge(session_id, page, guarded_url=page.url if url else None)
             if solved != CHALLENGE_CLEARED:
                 return _captcha_response(session_id, challenge_press=solved)
 
@@ -2621,6 +2655,9 @@ def extract():
                     browsing.wait_for_datadome(page)
                 browsing.simulate_human_behavior(page, display=_request_instance().display)
                 _refuse_late_error_page(page, url)
+                # Cleared meanwhile, the page is the site's, whose password
+                # values _extract_answer has to keep out of the answer.
+                challenge = challenge and _title_challenge()
         except Exception as e:
             _close_session(session_id)
             return _navigation_error_response(e, _credential_values, mask_secrets=data.get("mask_secrets", False))
@@ -2796,7 +2833,7 @@ def render_page():
                 # below is as much a CDP call as the DataDome evaluate, and a
                 # challenge that has not cleared is the window BOT_DETECTION.md
                 # says not to make one in.
-                solved = _solve_challenge(session_id, page, requested_url=url)
+                solved = _solve_challenge(session_id, page, guarded_url=page.url)
                 if solved != CHALLENGE_CLEARED:
                     return _captcha_response(session_id, challenge, challenge_press=solved)
 
@@ -2816,7 +2853,7 @@ def render_page():
                 if solved is not None:
                     _press_did_not_hold()
                     return _captcha_response(session_id, challenge_press="still_challenged")
-                solved = _solve_challenge(session_id, page)
+                solved = _solve_challenge(session_id, page, guarded_url=page.url)
                 if solved != CHALLENGE_CLEARED:
                     return _captcha_response(session_id, challenge_press=solved)
 

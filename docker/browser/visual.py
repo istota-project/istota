@@ -277,8 +277,6 @@ def page_to_screen(record, css_x, css_y):
 # The X11 window title is what does track the foreground tab, exactly and
 # immediately, and it is the signal wait_for_challenges() already polls.
 
-CHROME_TITLE_SUFFIXES = (" - Google Chrome", " - Chromium")
-
 # How long to let Chrome repaint the window title after the tab switch.
 FOREGROUND_SETTLE_S = 0.6
 FOREGROUND_POLL_S = 0.05
@@ -325,20 +323,13 @@ class Foreground:
                 f"code={self.code!r})")
 
 
-def _strip_chrome_suffix(title):
-    for suffix in CHROME_TITLE_SUFFIXES:
-        if title.endswith(suffix):
-            return title[: -len(suffix)].strip()
-    return title.strip()
-
-
 def titles_agree(window_title, doc_title):
     """Does the X11 window title name the page whose document title this is?
 
     None means the question could not be answered -- an untitled page, or a
     window that reported nothing -- which is not the same as "no".
     """
-    shown = _strip_chrome_suffix(window_title or "")
+    shown = (window_title or "").strip()
     wanted = (doc_title or "").strip()
     if not shown or not wanted:
         return None
@@ -410,7 +401,7 @@ def bring_to_front(page, others=(), owned=(), *, wid=None, display):
         return Foreground(
             False, False, "tab_not_foreground",
             f"asked for the tab titled {doc_title!r} and the window is "
-            f"showing {_strip_chrome_suffix(window_title)!r}",
+            f"showing {window_title!r}",
         )
 
     # A collision with a tab this session did not open is the more general

@@ -148,6 +148,7 @@ def navigation(monkeypatch):
         sleep=lambda _: None, monotonic=lambda: next(ticks),
     ))
     monkeypatch.setattr(browse_api.xdotool, "wait_for_challenges", lambda **kw: None)
+    monkeypatch.setattr(browse_api.xdotool, "window_title", lambda *a, **kw: "News")
     navigate = mock.Mock()
     monkeypatch.setattr(browse_api.xdotool, "navigate", navigate)
     return page, navigate
@@ -731,14 +732,51 @@ def test_an_iframe_request_does_not_legitimize_a_wrong_navigation(navigation, wr
         browse_api._navigate_and_wait(page, REQUESTED)
 
 
-def test_challenge_does_not_retry_or_read_the_page(navigation, monkeypatch):
-    page, navigate = navigation
+@pytest.fixture
+def challenged(monkeypatch):
     monkeypatch.setattr(browse_api.xdotool, "wait_for_challenges", lambda **kw: "just a moment")
-    page.wait_for_timeout = mock.Mock()
+    monkeypatch.setattr(browse_api.xdotool, "window_title", lambda *a, **kw: "Just a moment...")
+
+
+def test_challenge_does_not_retry_or_read_the_page(navigation, challenged):
+    """`Page` has no way to evaluate, so a read of it would raise."""
+    page, navigate = navigation
+
+    def drive(*a, **kw):
+        page.navigation(REQUESTED)
+        page.commit(REQUESTED)
+
+    navigate.side_effect = drive
     assert browse_api._navigate_and_wait(page, REQUESTED) == "just a moment"
-    page.wait_for_timeout.assert_called_once_with(1)
     assert navigate.call_count == 1
     assert not any(page.listeners.values())
+
+
+def test_a_challenge_on_another_document_is_a_mismatch(navigation, challenged):
+    page, navigate = navigation
+
+    def drive(*a, **kw):
+        page.navigation(OLD)
+        page.commit(OLD)
+
+    navigate.side_effect = drive
+    with pytest.raises(browse_api.NavigationMismatch):
+        browse_api._navigate_and_wait(page, REQUESTED)
+    assert navigate.call_count == 2
+
+
+def test_a_challenge_that_clears_in_the_settle_pause_is_none(navigation, challenged, monkeypatch):
+    page, navigate = navigation
+    titles = ["Just a moment..."]
+    monkeypatch.setattr(browse_api.xdotool, "window_title", lambda *a, **kw: titles[0])
+    monkeypatch.setattr(browse_api, "_challenge_settle_pause", lambda: titles.__setitem__(0, "News"))
+
+    def drive(*a, **kw):
+        page.navigation(REQUESTED)
+        page.commit(REQUESTED)
+
+    navigate.side_effect = drive
+    assert browse_api._navigate_and_wait(page, REQUESTED) is None
 
 
 @pytest.mark.parametrize(("requested", "landed"), [
