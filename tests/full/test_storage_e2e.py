@@ -98,12 +98,25 @@ class TestAFileWrittenThroughStorage:
 
         Worth stating because it is the part that could plausibly not work:
         Nextcloud is being told about a file that appeared underneath it without
-        its knowledge, and nothing in this repo runs `occ files:scan` or
-        configures a watcher. It turns out a PROPFIND of the parent picks the
-        file up immediately, which is what makes every other storage assertion
-        in this tier possible.
+        its knowledge, and nothing in this repo runs `occ files:scan`. A
+        PROPFIND of the parent picks it up because `provision-nc.sh` sets
+        `filesystem_check_changes` on the mount. The first write and listing
+        below are the control: without that option a folder still shows what it
+        held at its first full scan, and only a later file goes missing.
         """
         nextcloud = stack.service("nextcloud")
+        _run(stack, (
+            "from istota import storage;"
+            "p = pathlib.Path('/tmp/first.txt'); p.write_text('first');"
+            "storage.upload_file_to_inbox_v2(c, 'testuser', p)"
+        ))
+        # Listed twice from the top, so the folder's size is computed: an
+        # uncomputed one is rescanned whatever the option says.
+        for path in (BOT_MOUNT_POINT, *(f"{BOT_MOUNT_POINT}/{p}" for p in (
+            "Users", "Users/testuser", "Users/testuser/inbox",
+        ))) * 2:
+            nextcloud.files(path)
+        time.sleep(1.1)  # storage mtimes are whole seconds
         name = _unique("note") + ".txt"
         body = f"written by storage.py for {name}"
 
