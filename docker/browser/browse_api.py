@@ -25,6 +25,7 @@ import sys
 import threading
 import time
 import uuid
+from types import SimpleNamespace
 from typing import NamedTuple
 from urllib.parse import quote, urlsplit
 
@@ -1013,13 +1014,23 @@ def _net_error(failure):
     return match.group(1) if match else None
 
 
-def _connect_cause(url, since):
-    """What egress_proxy recorded for a url's host, in this Chrome, since then."""
+def _host_and_port(url):
+    """``(host, port)`` as the egress proxy was asked for them, or None."""
     parts = _document_url(url)
     if len(parts) == 1:
         return None
-    port = parts[2] or (443 if parts[0] == "https" else 80)
-    return egress_proxy.failure_cause(_request_instance().slot, parts[1], port, since)
+    return parts[1], parts[2] or (443 if parts[0] == "https" else 80)
+
+
+def _connect_cause(url, since, exit_name=None):
+    """What egress_proxy recorded for a url's host, in this Chrome, since then.
+
+    ``exit_name`` is the exit a task asked for, here and in the functions below.
+    """
+    asked_for = _host_and_port(url)
+    if asked_for is None:
+        return None
+    return egress_proxy.failure_cause(_request_instance().slot, *asked_for, since, exit_name)
 
 
 def _vpn_exit(url):
@@ -1033,15 +1044,15 @@ def _vpn_exit(url):
 CONNECT_CODES = (None, "ERR_TUNNEL_CONNECTION_FAILED", "ERR_TIMED_OUT", "ERR_CONNECTION_TIMED_OUT")
 
 
-def _load_failure(requested, landed, nav, since):
+def _load_failure(requested, landed, nav, since, exit_name=None):
     """The NavigationFailed for an error page, from the tab's last navigation request."""
     url, code, status = nav["url"] or requested, nav["error"], nav["status"]
     cause = None
     # On plain http the proxy's empty 502 looks like the site's.
     if code in CONNECT_CODES or (status == 502 and urlsplit(url).scheme == "http"):
-        cause = _connect_cause(url, since)
+        cause = _connect_cause(url, since, exit_name)
     if cause:
-        vpn_exit = _vpn_exit(url) if cause == egress_proxy.VPN_EXIT_UNAVAILABLE else None
+        vpn_exit = (exit_name or _vpn_exit(url)) if cause == egress_proxy.VPN_EXIT_UNAVAILABLE else None
         return NavigationFailed(requested, landed, url, cause, code, vpn_exit=vpn_exit)
     if code == "ERR_UNEXPECTED_PROXY_AUTH":
         # A 407 from a site on https. The proxy never sends one.
@@ -1062,9 +1073,9 @@ def _refuse_late_error_page(page, requested):
         raise NavigationFailed(requested, page.url, requested, "unknown")
 
 
-def _refusal_cause(url, since):
+def _refusal_cause(url, since, exit_name=None):
     """Which of the proxy's two refusals this was, once `_is_proxy_refusal` said it was one."""
-    own = _connect_cause(url, since) == egress_proxy.OWN_ADDRESS
+    own = _connect_cause(url, since, exit_name) == egress_proxy.OWN_ADDRESS
     return egress_proxy.OWN_ADDRESS if own else egress_proxy.PRIVATE_ADDRESS
 
 
@@ -1076,6 +1087,101 @@ def _is_proxy_refusal(response):
         and response.status == 403
         and response.headers.get(egress_proxy.REFUSED_HEADER.lower()) == mark
     )
+
+
+def _navigation_targets(url):
+    """The addresses that are the requested document, before any redirect."""
+    requested = _document_url(url)
+    targets = {requested}
+    if requested[0] == "http":
+        # Chrome may upgrade HTTP before emitting any request event.
+        targets.add(("https", *requested[1:]))
+    if not urlsplit(url).scheme:
+        targets.add(("http", *requested[1:]))
+    return targets
+
+
+@contextmanager
+def _watched_navigation(page, targets):
+    """What the main frame does while a navigation to one of `targets` is asked for.
+
+    `committed` are the documents that answer the request, `arrivals` every one
+    that committed, and `refused` those the egress proxy refused.
+    """
+    seen = SimpleNamespace(
+        committed=set(), arrivals=[], refused=set(),
+        # The main frame's latest navigation request: one it replaced, or an
+        # iframe's, says nothing about the page.
+        nav={"request": None, "url": None, "error": None, "status": None},
+        shown=None,  # `nav` as the error page committed: Chrome soon reloads that page by itself
+    )
+    nav = seen.nav
+
+    def on_request(req):
+        if not req.is_navigation_request() or req.frame != page.main_frame:
+            return
+        nav.update(request=req, url=req.url, error=None, status=None)
+        previous = req.redirected_from
+        if previous is not None and _document_url(previous.url) in targets:
+            targets.add(_document_url(req.url))
+
+    def on_response(response):
+        req = response.request
+        if not req.is_navigation_request() or req.frame != page.main_frame:
+            return
+        if _is_proxy_refusal(response):
+            seen.refused.add(_document_url(response.url))
+        if req == nav["request"]:
+            nav["status"] = response.status
+
+    def on_failed(req):
+        for recorded in (nav, seen.shown):
+            if recorded is not None and req == recorded["request"]:
+                recorded["error"] = _net_error(req.failure)
+
+    def on_commit(frame):
+        if frame != page.main_frame:
+            return
+        address = _document_url(frame.url)
+        if _is_error_page(frame.url):
+            seen.shown = dict(nav)
+        seen.arrivals.append(address)
+        # Once the requested document commits, later main-frame commits
+        # can be client-side redirects. An iframe cannot vouch for one.
+        if not _is_error_page(frame.url) and (address in targets or seen.committed):
+            seen.committed.add(address)
+
+    page.on("request", on_request)
+    page.on("response", on_response)
+    page.on("requestfailed", on_failed)
+    page.on("framenavigated", on_commit)
+    try:
+        yield seen
+    finally:
+        page.remove_listener("request", on_request)
+        page.remove_listener("response", on_response)
+        page.remove_listener("requestfailed", on_failed)
+        page.remove_listener("framenavigated", on_commit)
+
+
+def _landing_problem(url, landed, seen, since, exit_name=None):
+    """None when the tab shows the document asked for, else the error to answer.
+
+    Raises AddressRefused for one the egress proxy refused, which no repeat changes.
+    """
+    address = _document_url(landed)
+    if address in seen.refused:
+        raise AddressRefused(landed, _refusal_cause(landed, since, exit_name))
+    if address in seen.committed:
+        return None
+    if _is_error_page(landed):
+        return _load_failure(url, landed, seen.shown or seen.nav, since, exit_name)
+    if not seen.arrivals:
+        # Still connecting at the deadline, with the tab where it was.
+        failed = _load_failure(url, landed, seen.nav, since, exit_name)
+        if failed.reason in egress_proxy.CAUSES:
+            return failed
+    return NavigationMismatch(url, landed)
 
 
 def _navigate_and_wait(page, url, timeout_ms=30000):
@@ -1111,64 +1217,12 @@ def _navigate_and_wait(page, url, timeout_ms=30000):
     for attempt in range(2):
         # A pending event from a previous attempt must not prove this one.
         page.wait_for_timeout(1)
-        targets = {requested}
-        if requested[0] == "http":
-            # Chrome may upgrade HTTP before emitting any request event.
-            targets.add(("https", *requested[1:]))
-        if not urlsplit(url).scheme:
-            targets.add(("http", *requested[1:]))
-        committed = set()
-        arrivals = []
-        refused = set()
         # Where the last attempt went, which an error page's own address hides.
         went_to = failed.url if failed else landed
         failed = None
-        # The main frame's latest navigation request: one it replaced, or an
-        # iframe's, says nothing about the page.
-        nav = {"request": None, "url": None, "error": None, "status": None}
-        shown = None  # `nav` as the error page committed: Chrome soon reloads that page by itself
+        targets = _navigation_targets(url)
         deadline = time.monotonic() + timeout_ms / 1000
-
-        def on_request(req):
-            if not req.is_navigation_request() or req.frame != page.main_frame:
-                return
-            nav.update(request=req, url=req.url, error=None, status=None)
-            previous = req.redirected_from
-            if previous is not None and _document_url(previous.url) in targets:
-                targets.add(_document_url(req.url))
-
-        def on_response(response):
-            req = response.request
-            if not req.is_navigation_request() or req.frame != page.main_frame:
-                return
-            if _is_proxy_refusal(response):
-                refused.add(_document_url(response.url))
-            if req == nav["request"]:
-                nav["status"] = response.status
-
-        def on_failed(req):
-            for seen in (nav, shown):
-                if seen is not None and req == seen["request"]:
-                    seen["error"] = _net_error(req.failure)
-
-        def on_commit(frame):
-            nonlocal shown
-            if frame != page.main_frame:
-                return
-            address = _document_url(frame.url)
-            if _is_error_page(frame.url):
-                shown = dict(nav)
-            arrivals.append(address)
-            # Once the requested document commits, later main-frame commits
-            # can be client-side redirects. An iframe cannot vouch for one.
-            if not _is_error_page(frame.url) and (address in targets or committed):
-                committed.add(address)
-
-        page.on("request", on_request)
-        page.on("response", on_response)
-        page.on("requestfailed", on_failed)
-        page.on("framenavigated", on_commit)
-        try:
+        with _watched_navigation(page, targets) as seen:
             page.bring_to_front()
             if went_to is not None and _differs_only_by_case(requested, _document_url(went_to)):
                 _navigate_verbatim(page, url, timeout_ms)
@@ -1183,40 +1237,28 @@ def _navigate_and_wait(page, url, timeout_ms=30000):
             # Pump its queue after the passive challenge window, before
             # reading page.url (a cached property), without evaluating JS.
             page.wait_for_timeout(1)
-            while not arrivals and time.monotonic() < deadline:
+            while not seen.arrivals and time.monotonic() < deadline:
                 page.wait_for_timeout(100)
             landed = page.url
-            if _document_url(landed) in refused:
-                raise AddressRefused(landed, _refusal_cause(landed, since))
-            if _document_url(landed) in committed:
+            problem = _landing_problem(url, landed, seen, since)
+            if problem is None:
                 return None
-            if _is_error_page(landed):
-                failed = _load_failure(url, landed, shown or nav, since)
-            elif not arrivals:
-                # Still connecting at the deadline, with the tab where it was.
-                failed = _load_failure(url, landed, nav, since)
-                if failed.reason not in egress_proxy.CAUSES:
-                    failed = None
-            if failed is None:
+            if isinstance(problem, NavigationMismatch):
                 log.warning(
                     "Navigation mismatch on attempt %d: requested=%s landed=%s",
                     attempt + 1, url, landed,
                 )
                 continue
+            failed = problem
             log.warning(
                 "Navigation failed on attempt %d: requested=%s reason=%s net_error=%s",
                 attempt + 1, url, failed.reason, failed.net_error,
             )
             # The omnibox can go to a remembered address instead of the one typed,
             # and then the repeat asks for another page.
-            asked_for = committed or _document_url(failed.url) in targets
+            asked_for = seen.committed or _document_url(failed.url) in targets
             if asked_for and not _a_repeat_can_help(failed):
                 raise failed
-        finally:
-            page.remove_listener("request", on_request)
-            page.remove_listener("response", on_response)
-            page.remove_listener("requestfailed", on_failed)
-            page.remove_listener("framenavigated", on_commit)
 
     raise failed or NavigationMismatch(url, landed)
 
@@ -1529,13 +1571,16 @@ def _pdf_deadline():
     return time.monotonic() + left
 
 
-def _read_pdf(page, data, session_id):
+def _read_pdf(page, data, session_id, exit_name=None):
     """`(pdf, text)`, `(error_body, None)` or None when the tab shows no PDF (#850).
 
     Chrome's viewer has no DOM text, so the ordinary read of a PDF is empty
     and used to come back as an `ok`. The text is scrubbed like any page's,
     and kept on the session, so paging a kept session through a long PDF by
     offset fetches and parses it once.
+
+    With `exit_name` it is fetched through that exit, and from public addresses
+    only, as its page was.
     """
     pdf_url, user_agent = pdf_text.probe(page)
     if pdf_url is None:
@@ -1546,12 +1591,14 @@ def _read_pdf(page, data, session_id):
         cached = (_sessions.get(session_id) or {}).get("pdf_text")
     if cached is not None and cached[0] == key:
         return cached[1], cached[2]
+    grants, route = egress_proxy.granted_hosts(), egress_proxy.vpn_route()
+    if exit_name:
+        grants, route = (), egress_proxy.through_exit(route, exit_name)
     pdf = pdf_text.read_pdf(
         pdf_url, deadline=_pdf_deadline(), user_agent=user_agent,
         cookies_for=lambda url: page.context.cookies([url]),
-        private_hosts=egress_proxy.granted_hosts(), own_hosts=egress_proxy.own_hosts(),
-        deny_address=egress_proxy.is_loopback,
-        vpn=egress_proxy.vpn_route(),
+        private_hosts=grants, own_hosts=egress_proxy.own_hosts(),
+        deny_address=egress_proxy.is_loopback, vpn=route,
     )
     if isinstance(pdf, pdf_text.PdfFailure):
         return _scrub_extracted(pdf_text.failure_response(pdf), _credential_values, mask), None
@@ -1626,6 +1673,171 @@ def _pdf_render_result(page, pdf, text, max_chars, offset, mode):
     }
 
 
+def _wait_for_selector(page, selector):
+    """A page that never shows it is read as it is."""
+    if selector:
+        try:
+            page.wait_for_selector(selector, timeout=10000)
+        except Exception:
+            pass
+
+
+def _scrubbed_json(data, result, status_code):
+    return jsonify(_scrub_extracted(
+        result, _credential_values, mask_secrets=data.get("mask_secrets", False))), status_code
+
+
+def _browse_answer(page, data, offset, session_id=None, exit_name=None):
+    """`/browse`'s answer for the page on show, with its status code. The caller scrubs it."""
+    pdf = _read_pdf(page, data, session_id, exit_name)
+    if pdf is not None and pdf[1] is None:
+        return pdf[0], 422
+    if pdf is not None:
+        return _pdf_browse_result(page, pdf[0], pdf[1], data.get("max_chars"), offset), 200
+    content = browsing.extract_page_content(
+        page,
+        max_chars=data.get("max_chars"),
+        max_links=data.get("max_links"),
+        offset=offset,
+        scrub=lambda value: _scrub_extracted(value, _credential_values, mask_secrets=data.get("mask_secrets", False)),
+    )
+    result = {"status": "ok", **content}
+    _add_page_signals(result, page)
+    return result, 200
+
+
+# ---------------------------------------------------------------------------
+# Reading a page through a named VPN exit
+# ---------------------------------------------------------------------------
+
+#: How long after its document an exit's page may go on loading before it is read.
+EXIT_LOAD_WAIT_MS = 10000
+
+
+def _exit_refusal(data):
+    """Why a request naming an exit cannot be served, as a 400, or None."""
+    name, known = data["exit"], egress_proxy.exit_names()
+    if not known:
+        answer = {"error": "exits_not_configured"}
+    elif not isinstance(name, str) or name not in known:
+        answer = {"error": "unknown_exit", "exits": list(known)}
+    elif data.get("session_id") or data.get("keep_session"):
+        answer = {"error": "exit_with_session"}
+    elif not data.get("url"):
+        answer = {"error": "exit_needs_url"}
+    else:
+        return None
+    return jsonify({"status": "error", **answer}), 400
+
+
+def _goto_through_exit(page, url, name, timeout_ms, since):
+    """Open `url` in an exit's page. Returns the challenge still up, or None.
+
+    `page.goto` and not the omnibox: this page has a window of its own, and X11
+    input goes to whichever window the display puts it in.
+    """
+    target = url if urlsplit(url).scheme else "https://" + url.lstrip("/")
+    with _watched_navigation(page, _navigation_targets(url)) as seen:
+        try:
+            page.goto(target, wait_until="domcontentloaded", timeout=timeout_ms)
+            page.wait_for_load_state("load", timeout=EXIT_LOAD_WAIT_MS)
+        except Exception as error:
+            # A document that arrived is read however much of it is still loading.
+            log.info("Navigation through an exit: %s", type(error).__name__)
+        _challenge_settle_pause()
+        page.wait_for_timeout(1)
+        challenge = xdotool.wait_for_challenges(timeout_s=15, read_title=lambda: _title_or_none(page))
+        if challenge:
+            return challenge
+        landed = page.url
+        problem = _landing_problem(url, landed, seen, since, name)
+        if isinstance(problem, NavigationMismatch) and landed == "about:blank":
+            problem = _load_failure(url, landed, seen.nav, since, name)
+        if problem is not None:
+            raise problem
+    return None
+
+
+def _title_or_none(page):
+    try:
+        return page.title()
+    except Exception:
+        return None
+
+
+def _exit_used(name, url, since):
+    """An answer's `exit`: which one, and the relay that read the url's host, if known."""
+    try:
+        asked_for = _host_and_port(url)
+    except ValueError:
+        asked_for = None
+    relay = egress_proxy.relay_used(_request_instance().slot, name, *asked_for, since) if asked_for else None
+    return {"name": name, "relay": relay}
+
+
+def _with_exit(answer, used):
+    response = app.make_response(answer)
+    if response.is_json:
+        response.set_data(app.json.dumps({**response.get_json(), "exit": used}))
+    else:
+        response.headers["X-Browse-Exit"] = json.dumps(used)
+    return response
+
+
+def _read_through_exit(data, read):
+    """`read(page, exit name)` of the requested page, opened through the exit asked for.
+
+    The page is in a fresh context that ends with the request: no cookie or
+    sign-in of the profile's goes to the site, and none of the site's is kept.
+    The context's proxy setting is what picks the exit. A challenge is answered
+    and not pressed, since a press is X11 input too.
+    """
+    refusal = _exit_refusal(data)
+    if refusal:
+        return refusal
+    name = data["exit"]
+    url, refusal = _checked_url(data["url"])
+    if refusal:
+        return refusal
+    _cleanup_expired(allow_pressure_eviction=False)
+    inst = _request_instance()
+    if not _claim_temporary_context(inst.user_id, data.get("owner")):
+        return _capacity_response(SessionCapacityError(
+            "No browser session is free for a read through an exit. Close one and try again.", 30))
+    mask = bool(data.get("mask_secrets", False))
+    since = time.monotonic()
+    shown = url
+    try:
+        proxy = {"server": f"http://127.0.0.1:{egress_proxy.exit_port(inst.slot, name)}"}
+        with chrome.temporary_context(inst, proxy=proxy, no_viewport=True, accept_downloads=False) as context:
+            page = context.new_page()
+            challenge = _goto_through_exit(page, url, name, data.get("timeout", 30) * 1000, since)
+            if not challenge:
+                browsing.wait_for_datadome(page)
+                _wait_for_selector(page, data.get("wait_for"))
+            if challenge or browsing.detect_captcha(page):
+                answer = jsonify({
+                    "status": "captcha",
+                    "session_retained": False,
+                    "message": (
+                        "The site answered with a challenge. A page read through an exit is "
+                        "closed again, so nobody can solve it there."
+                    ),
+                    "challenge": challenge,
+                    "challenge_press": "not_on_an_exit",
+                })
+            else:
+                _refuse_late_error_page(page, url)
+                answer = read(page, name)
+            shown = page.url
+    except Exception as error:
+        shown = getattr(error, "url", None) or shown
+        answer = _navigation_error_response(error, _credential_values, mask_secrets=mask)
+    finally:
+        _release_temporary_context(inst.user_id)
+    return _with_exit(answer, _exit_used(name, shown, since))
+
+
 @app.route("/browse", methods=["POST"])
 def browse():
     """Navigate to URL and return page content."""
@@ -1634,6 +1846,9 @@ def browse():
         offset = checked_offset(data.get("offset", 0))
     except ValueError as error:
         return jsonify({"error": str(error)}), 400
+    if data.get("exit") is not None:
+        return _read_through_exit(data, lambda page, exit_name: _scrubbed_json(
+            data, *_browse_answer(page, data, offset, exit_name=exit_name)))
     _cleanup_expired(allow_pressure_eviction=bool(data.get("session_id")))
     url = data.get("url", "")
     session_id = data.get("session_id")
@@ -1705,11 +1920,7 @@ def browse():
         if url and not skip_behavior:
             browsing.simulate_human_behavior(page, display=_request_instance().display)
 
-        if wait_for:
-            try:
-                page.wait_for_selector(wait_for, timeout=10000)
-            except Exception:
-                pass
+        _wait_for_selector(page, wait_for)
 
         if browsing.detect_captcha(page):
             if solved is not None:
@@ -1722,22 +1933,7 @@ def browse():
 
         if url:
             _refuse_late_error_page(page, url)
-        status_code = 200
-        pdf = _read_pdf(page, data, session_id)
-        if pdf is not None and pdf[1] is None:
-            result, status_code = pdf[0], 422
-        elif pdf is not None:
-            result = _pdf_browse_result(page, pdf[0], pdf[1], data.get("max_chars"), offset)
-        else:
-            content = browsing.extract_page_content(
-                page,
-                max_chars=data.get("max_chars"),
-                max_links=data.get("max_links"),
-                offset=offset,
-                scrub=lambda value: _scrub_extracted(value, _credential_values, mask_secrets=data.get("mask_secrets", False)),
-            )
-            result = {"status": "ok", **content}
-            _add_page_signals(result, page)
+        result, status_code = _browse_answer(page, data, offset, session_id)
         if solved == CHALLENGE_CLEARED:
             result["challenge_solved"] = True
 
@@ -1813,6 +2009,23 @@ def _masked_screenshot(page, full_page):
     return out.getvalue()
 
 
+def _screenshot_size_refusal(img_bytes):
+    """Refused rather than truncated: a truncated PNG is a corrupt PNG.
+
+    Only full_page gets anywhere near this, and the remedy is named.
+    """
+    if len(img_bytes) <= visual.MAX_SCREENSHOT_BYTES:
+        return None
+    return jsonify({
+        "status": "error",
+        "error": (
+            f"screenshot is {len(img_bytes)} bytes, over the "
+            f"{visual.MAX_SCREENSHOT_BYTES} byte cap -- take a viewport "
+            f"capture and scroll instead of full_page"
+        ),
+    }), 413
+
+
 @app.route("/screenshot", methods=["POST"])
 def screenshot():
     """Take a screenshot of the current page.
@@ -1825,6 +2038,12 @@ def screenshot():
     session_id.
     """
     data = request.get_json()
+    if data.get("exit") is not None:
+        def read(page, exit_name):
+            img_bytes = page.screenshot(full_page=data.get("full_page", False))
+            return _screenshot_size_refusal(img_bytes) or Response(
+                img_bytes, mimetype="image/png", headers={"X-Browse-Capture-Error": "not_on_an_exit"})
+        return _read_through_exit(data, read)
     _cleanup_expired(allow_pressure_eviction=bool(data.get("session_id")))
     url = data.get("url")
     session_id = data.get("session_id")
@@ -1899,19 +2118,11 @@ def screenshot():
         # pointer agree by construction rather than by coincidence.
         verdict = _capture_foreground(page)
         img_bytes = _masked_screenshot(page, full_page)
-        if len(img_bytes) > visual.MAX_SCREENSHOT_BYTES:
-            # Refused rather than truncated: a truncated PNG is a corrupt PNG.
-            # Only full_page gets anywhere near this, and the remedy is named.
+        refusal = _screenshot_size_refusal(img_bytes)
+        if refusal:
             if created_new:
                 _close_session(session_id)
-            return jsonify({
-                "status": "error",
-                "error": (
-                    f"screenshot is {len(img_bytes)} bytes, over the "
-                    f"{visual.MAX_SCREENSHOT_BYTES} byte cap -- take a viewport "
-                    f"capture and scroll instead of full_page"
-                ),
-            }), 413
+            return refusal
 
         headers = {}
         record, why = visual.build_capture(
@@ -1950,9 +2161,10 @@ def screenshot():
         return jsonify({"status": "error", "error": str(e)}), 500
 
 
-# Live /render-document contexts per user. Each counts against the same
-# session budget a tab does, and no tab is ever closed to make room for one.
-_document_renders = Counter()
+# Live temporary contexts per user: a rendered document, or a page read through
+# an exit. Each counts against the same session budget a tab does, and no tab is
+# ever closed to make room for one.
+_temporary_contexts = Counter()
 
 _RENDER_DOCUMENT_STATUS = {
     "bad_request": 400,
@@ -1972,27 +2184,31 @@ def _render_document_error(reason, detail=None):
     return jsonify(body), _RENDER_DOCUMENT_STATUS.get(reason, 502)
 
 
-def _claim_document_render(user_id):
-    """Count one render against `user_id`'s session budget, or refuse. Evicts nothing."""
+def _claim_temporary_context(user_id, owner=None):
+    """Count one context against `user_id`'s session budget, or refuse. Evicts nothing.
+
+    On the isolated profile the budget is each `owner`'s, as in `_create_session`.
+    """
     if MAX_SESSIONS <= 0 or MAX_TOTAL_SESSIONS <= 0:
         return False
     if _get_memory_pct() > MEMORY_REJECT_PCT:
         return False
     with _sessions_lock:
-        own = _document_renders[user_id] + sum(
-            1 for session in _sessions.values() if session.get("user_id") == user_id)
-        total = len(_sessions) + sum(_document_renders.values())
+        own = _temporary_contexts[user_id] + sum(
+            1 for session in _sessions.values() if session.get("user_id") == user_id
+            and (user_id != ISOLATED_PROFILE or session.get("owner") == owner))
+        total = len(_sessions) + sum(_temporary_contexts.values())
         if own >= MAX_SESSIONS or total >= MAX_TOTAL_SESSIONS:
             return False
-        _document_renders[user_id] += 1
+        _temporary_contexts[user_id] += 1
     return True
 
 
-def _release_document_render(user_id):
+def _release_temporary_context(user_id):
     with _sessions_lock:
-        _document_renders[user_id] -= 1
-        if _document_renders[user_id] <= 0:
-            del _document_renders[user_id]
+        _temporary_contexts[user_id] -= 1
+        if _temporary_contexts[user_id] <= 0:
+            del _temporary_contexts[user_id]
 
 
 @app.route("/render-document", methods=["POST"])
@@ -2013,7 +2229,7 @@ def render_document_endpoint():
         return _render_document_error(refusal)
     inst = _request_instance()
     user_id = inst.user_id
-    if not _claim_document_render(user_id):
+    if not _claim_temporary_context(user_id):
         return _render_document_error("capacity")
     try:
         options = document_render.context_options(envelope)
@@ -2023,7 +2239,7 @@ def render_document_endpoint():
         log.warning("render-document failed: %s", type(error).__name__)
         outcome = document_render.Outcome(None, "render_failed")
     finally:
-        _release_document_render(user_id)
+        _release_temporary_context(user_id)
     if outcome.reason:
         log.info("render-document refused: %s%s", outcome.reason,
                  f" ({outcome.detail})" if outcome.detail else "")
@@ -2258,17 +2474,73 @@ def _scrub_extracted(value, secrets, mask_secrets=False):
     return value
 
 
+def _extract_answer(page, data, challenge=None):
+    """`/extract`'s answer for the page on show."""
+    selector = data.get("selector", "body")
+    max_chars = max(1, min(int(data.get("max_chars") or EXTRACT_MAX_CHARS), RENDER_MAX_CHARS))
+    limit = max(1, min(int(data.get("limit") or 20), EXTRACT_MAX_ELEMENTS))
+    mask = data.get("mask_secrets", False)
+    # Passwords can be autofilled without a credential action. Read their
+    # values only into the redactor, never into the returned element data.
+    # Chrome's password manager is off by policy, so under a challenge the
+    # read skipped is of values a challenge page would have set itself.
+    secrets = set(_credential_values)
+    try:
+        pdf_url = None if challenge else pdf_text.probe(page)[0]
+        if pdf_url is not None:
+            return jsonify(_scrub_extracted({
+                "status": "error",
+                "error": "pdf_document",
+                "message": (
+                    "The page is a PDF, which has no elements to select. Read its "
+                    "text with `browse render` or `browse get`."
+                ),
+                "url": page.url,
+                "content_type": pdf_text.PDF_CONTENT_TYPE,
+            }, secrets, mask_secrets=mask)), 422
+
+        if not challenge:
+            secrets |= set(page.evaluate(_PASSWORD_VALUES_JS))
+        elements = page.query_selector_all(selector)
+        filled = [field.handle for field in _live_filled(page) if field.frame is page.main_frame]
+        results = []
+        for el in elements[:limit]:
+            entry = el.evaluate(_EXTRACT_ELEMENT_JS, filled)
+            value = entry.get("value", "")
+            if any(secret and _secret_pattern(secret).search(value) for secret in secrets):
+                entry.pop("value", None)
+            # Scrub before the budgets: truncation can otherwise leave a
+            # credential prefix which no longer matches the complete secret.
+            entry = _scrub_extracted(entry, secrets, mask_secrets=mask)
+            for key, value in entry.items():
+                if isinstance(value, str):
+                    entry[key] = value[:max_chars if key in ("text", "html", "value") else 500]
+            results.append(entry)
+
+        result = {
+            "status": "ok",
+            "url": page.url,
+            "selector": selector,
+            "count": len(results),
+            "elements": results,
+        }
+        if not challenge:
+            _add_page_signals(result, page)
+        return jsonify(_scrub_extracted(result, secrets, mask_secrets=mask))
+    except Exception as e:
+        return jsonify(_scrub_extracted({"status": "error", "error": str(e)}, secrets, mask_secrets=mask)), 500
+
+
 @app.route("/extract", methods=["POST"])
 def extract():
     """Extract content by CSS selector."""
     data = request.get_json()
+    if data.get("exit") is not None:
+        return _read_through_exit(data, lambda page, exit_name: _extract_answer(page, data))
     _cleanup_expired(allow_pressure_eviction=bool(data.get("session_id")))
     url = data.get("url")
     session_id = data.get("session_id")
-    selector = data.get("selector", "body")
     timeout = data.get("timeout", 30) * 1000
-    max_chars = max(1, min(int(data.get("max_chars") or EXTRACT_MAX_CHARS), RENDER_MAX_CHARS))
-    limit = max(1, min(int(data.get("limit") or 20), EXTRACT_MAX_ELEMENTS))
 
     url, refusal = _checked_url(url)
     if refusal:
@@ -2319,63 +2591,13 @@ def extract():
         if _page_is_gone(page):
             raise RuntimeError("Tab not found")
 
-        pdf_url = None if challenge else pdf_text.probe(page)[0]
-        if pdf_url is not None:
-            if created_new:
-                _close_session(session_id)
-            return jsonify(_scrub_extracted({
-                "status": "error",
-                "error": "pdf_document",
-                "message": (
-                    "The page is a PDF, which has no elements to select. Read its "
-                    "text with `browse render` or `browse get`."
-                ),
-                "url": page.url,
-                "content_type": pdf_text.PDF_CONTENT_TYPE,
-            }, _credential_values, mask_secrets=data.get("mask_secrets", False))), 422
-
-        # Passwords can be autofilled without a credential action. Read their
-        # values only into the redactor, never into the returned element data.
-        # Chrome's password manager is off by policy, so under a challenge the
-        # read skipped is of values a challenge page would have set itself.
-        secrets = set(_credential_values)
-        if not challenge:
-            secrets |= set(page.evaluate(_PASSWORD_VALUES_JS))
-        elements = page.query_selector_all(selector)
-        filled = [field.handle for field in _live_filled(page) if field.frame is page.main_frame]
-        results = []
-        for el in elements[:limit]:
-            entry = el.evaluate(_EXTRACT_ELEMENT_JS, filled)
-            value = entry.get("value", "")
-            if any(secret and _secret_pattern(secret).search(value) for secret in secrets):
-                entry.pop("value", None)
-            # Scrub before the budgets: truncation can otherwise leave a
-            # credential prefix which no longer matches the complete secret.
-            entry = _scrub_extracted(entry, secrets, mask_secrets=data.get("mask_secrets", False))
-            for key, value in entry.items():
-                if isinstance(value, str):
-                    entry[key] = value[:max_chars if key in ("text", "html", "value") else 500]
-            results.append(entry)
-
-        result = {
-            "status": "ok",
-            "url": page.url,
-            "selector": selector,
-            "count": len(results),
-            "elements": results,
-        }
-        if not challenge:
-            _add_page_signals(result, page)
-
-        if created_new:
-            _close_session(session_id)
-
-        return jsonify(_scrub_extracted(result, secrets, mask_secrets=data.get("mask_secrets", False)))
+        return _extract_answer(page, data, challenge)
     except Exception as e:
+        return jsonify(_scrub_extracted({"status": "error", "error": str(e)}, _credential_values,
+                                        mask_secrets=data.get("mask_secrets", False))), 500
+    finally:
         if created_new:
             _close_session(session_id)
-        return jsonify(_scrub_extracted({"status": "error", "error": str(e)},
-                                        locals().get("secrets", _credential_values), mask_secrets=data.get("mask_secrets", False))), 500
 
 
 # How many frames `include_frames` will actually read. Separate from the
@@ -2430,6 +2652,38 @@ def _collect_frames(page, include_frames):
     return payload, capped
 
 
+def _render_answer(page, data, offset, session_id=None, exit_name=None):
+    """`/render`'s answer for the page on show, with its status code. The caller scrubs it."""
+    mode = data.get("mode", "full")
+    include_frames = bool(data.get("include_frames"))
+    max_chars = max(
+        1, min(int(data.get("max_chars") or render.DEFAULT_MAX_CHARS), RENDER_MAX_CHARS),
+    )
+    pdf = _read_pdf(page, data, session_id, exit_name)
+    if pdf is not None and pdf[1] is None:
+        return pdf[0], 422
+    if pdf is not None:
+        return _pdf_render_result(page, pdf[0], pdf[1], max_chars, offset, mode), 200
+    html = page.content()
+    frame_payload, frames_capped = _collect_frames(page, include_frames)
+    html = _scrub_extracted(html, _credential_values, mask_secrets=data.get("mask_secrets", False))
+    frame_payload = _scrub_extracted(frame_payload, _credential_values, mask_secrets=data.get("mask_secrets", False))
+    rendered = render.to_markdown(
+        html, base_url=page.url, mode=mode, max_chars=max_chars,
+        frames=frame_payload, include_frames=include_frames,
+        frames_capped=frames_capped, offset=offset,
+        scrub=lambda value: _scrub_extracted(value, _credential_values, mask_secrets=data.get("mask_secrets", False)),
+    )
+    result = {
+        "status": "ok",
+        "url": page.url,
+        "title": page.title(),
+        **rendered,
+    }
+    _add_page_signals(result, page)
+    return result, 200
+
+
 @app.route("/render", methods=["POST"])
 def render_page():
     """Render the page to markdown — the structure-preserving read path.
@@ -2457,18 +2711,16 @@ def render_page():
         offset = checked_offset(data.get("offset", 0))
     except ValueError as error:
         return jsonify({"error": str(error)}), 400
+    if data.get("exit") is not None:
+        return _read_through_exit(data, lambda page, exit_name: _scrubbed_json(
+            data, *_render_answer(page, data, offset, exit_name=exit_name)))
     _cleanup_expired(allow_pressure_eviction=bool(data.get("session_id")))
     url = data.get("url")
     session_id = data.get("session_id")
-    include_frames = bool(data.get("include_frames"))
-    mode = data.get("mode", "full")
     timeout = data.get("timeout", 30) * 1000
     wait_for = data.get("wait_for")
     keep_session = data.get("keep_session", False)
     skip_behavior = data.get("skip_behavior", False)
-    max_chars = max(
-        1, min(int(data.get("max_chars") or render.DEFAULT_MAX_CHARS), RENDER_MAX_CHARS),
-    )
 
     url, refusal = _checked_url(url)
     if refusal:
@@ -2515,11 +2767,7 @@ def render_page():
             browsing.wait_for_datadome(page)
             if not skip_behavior:
                 browsing.simulate_human_behavior(page, display=_request_instance().display)
-            if wait_for:
-                try:
-                    page.wait_for_selector(wait_for, timeout=10000)
-                except Exception:
-                    pass
+            _wait_for_selector(page, wait_for)
             if browsing.detect_captcha(page):
                 if solved is not None:
                     _press_did_not_hold()
@@ -2530,30 +2778,7 @@ def render_page():
 
         if url:
             _refuse_late_error_page(page, url)
-        status_code = 200
-        pdf = _read_pdf(page, data, session_id)
-        if pdf is not None and pdf[1] is None:
-            result, status_code = pdf[0], 422
-        elif pdf is not None:
-            result = _pdf_render_result(page, pdf[0], pdf[1], max_chars, offset, mode)
-        else:
-            html = page.content()
-            frame_payload, frames_capped = _collect_frames(page, include_frames)
-            html = _scrub_extracted(html, _credential_values, mask_secrets=data.get("mask_secrets", False))
-            frame_payload = _scrub_extracted(frame_payload, _credential_values, mask_secrets=data.get("mask_secrets", False))
-            rendered = render.to_markdown(
-                html, base_url=page.url, mode=mode, max_chars=max_chars,
-                frames=frame_payload, include_frames=include_frames,
-                frames_capped=frames_capped, offset=offset,
-                scrub=lambda value: _scrub_extracted(value, _credential_values, mask_secrets=data.get("mask_secrets", False)),
-            )
-            result = {
-                "status": "ok",
-                "url": page.url,
-                "title": page.title(),
-                **rendered,
-            }
-            _add_page_signals(result, page)
+        result, status_code = _render_answer(page, data, offset, session_id)
         if solved == CHALLENGE_CLEARED:
             result["challenge_solved"] = True
 
@@ -4238,6 +4463,7 @@ def health():
         "secret_capture_download": True,
         "secret_discovery": True,
         "card_fill": True,
+        "vpn_exits": list(egress_proxy.exit_names()),
         "browser_connected": bool(instances) and running,
         "cdp_healthy": not wedged,
         "cdp_consecutive_failures": sum(cdp["consecutive_failures"] for cdp in records),

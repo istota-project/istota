@@ -1022,7 +1022,7 @@ def challenge_title_verdict(title):
     return normalised if normalised in CHALLENGE_TITLES else None
 
 
-def wait_for_challenges(timeout_s=15, *, display):
+def wait_for_challenges(timeout_s=15, *, display=None, read_title=None):
     """Wait for a Cloudflare/security challenge to clear, by X11 title polling.
 
     Returns the challenge title still showing when the wait ran out, and None
@@ -1041,8 +1041,14 @@ def wait_for_challenges(timeout_s=15, *, display):
     thing distinguishing it from success, so the one page where the container
     already knew a challenge was running was also the one page it opened
     Runtime.evaluate on.
+
+    `read_title` replaces the window's title for a page that is in a window of
+    its own, which the display cannot tell from the main one.
     """
-    title = window_title(display=display)
+    if read_title is None:
+        def read_title():
+            return window_title(display=display)
+    title = read_title()
     phrase = challenge_phrase(title)
     if not phrase:
         return None
@@ -1050,7 +1056,7 @@ def wait_for_challenges(timeout_s=15, *, display):
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         time.sleep(1.5)
-        title = window_title(display=display)
+        title = read_title()
         phrase = challenge_phrase(title)
         if not phrase:
             log.info("Challenge resolved (title=%r)", title)

@@ -321,7 +321,8 @@ def causes(monkeypatch):
     """What the egress proxy recorded, by (host, port), and what was asked of it."""
     known, asked = {}, []
 
-    def failure_cause(slot, host, port, since):
+    def failure_cause(slot, host, port, since, exit_name=None):
+        assert exit_name is None
         asked.append((slot, host, port))
         return known.get((host, port))
 
