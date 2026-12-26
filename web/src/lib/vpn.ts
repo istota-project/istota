@@ -1,3 +1,5 @@
+import type { AdminVpnExit } from '$lib/api';
+
 /** The `[vpn]` providers by name, and where a set of answers leaves from: the
  *  setup page and Admin > Connections. The ids are `VPN_PROVIDERS` in
  *  `config.py`, held equal by `setupDraft.test.ts`. */
@@ -58,33 +60,34 @@ export function vpnExit(vpn: VpnExit): string {
 /** The VPN's own exit, as `host_exits` names it: `DEFAULT_EXIT` in `vpn_route.py`. */
 const DEFAULT_EXIT = 'default';
 
-export interface VpnNamedExit {
+export interface VpnNamedExit extends AdminVpnExit {
   /** Empty for the websites that have no exit name that can be used. */
   name: string;
   kind: 'default' | 'named' | 'unknown';
-  relays: string[];
   hosts: string[];
 }
 
 /** Every exit with the websites assigned to it: the VPN's own first, if a website
  *  names it, then the named ones, then the names that are no exit. */
 export function vpnNamedExits(
-  exits: Record<string, string[]>,
+  exits: Record<string, AdminVpnExit>,
   hostExits: Record<string, string>,
 ): VpnNamedExit[] {
   const assigned = new Set(Object.values(hostExits));
   const hosts = (name: string) => Object.keys(hostExits).filter((host) => hostExits[host] === name);
 
+  const nothing: AdminVpnExit = { place: '', relays: [], problem: '' };
+
   const listed: VpnNamedExit[] = [];
   if (assigned.delete(DEFAULT_EXIT)) {
-    listed.push({ name: DEFAULT_EXIT, kind: 'default', relays: [], hosts: hosts(DEFAULT_EXIT) });
+    listed.push({ ...nothing, name: DEFAULT_EXIT, kind: 'default', hosts: hosts(DEFAULT_EXIT) });
   }
-  for (const [name, relays] of Object.entries(exits)) {
+  for (const [name, exit] of Object.entries(exits)) {
     assigned.delete(name);
-    listed.push({ name, kind: 'named', relays, hosts: hosts(name) });
+    listed.push({ ...exit, name, kind: 'named', hosts: hosts(name) });
   }
   for (const name of assigned) {
-    listed.push({ name, kind: 'unknown', relays: [], hosts: hosts(name) });
+    listed.push({ ...nothing, name, kind: 'unknown', hosts: hosts(name) });
   }
   return listed;
 }

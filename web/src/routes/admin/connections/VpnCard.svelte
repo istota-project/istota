@@ -79,6 +79,10 @@
     if (isSet === null) return 'Unknown';
     return isSet ? 'Set' : 'Not set';
   }
+
+  function sentence(text: string): string {
+    return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
+  }
 </script>
 
 <ConnectionCard
@@ -192,6 +196,10 @@
         <dd>{vpnParts(connection.uses) || 'Nothing'}</dd>
         <dt>{connection.provider === 'custom' ? 'Server' : 'Leave from'}</dt>
         <dd>{leavesFrom}</dd>
+        {#if connection.exits_supported}
+          <dt>Owned servers only</dt>
+          <dd>{connection.owned_only ? 'Yes' : 'No'}</dd>
+        {/if}
         <dt>If it stays down</dt>
         <dd>{VPN_WHEN_DOWN[connection.when_down] ?? connection.when_down}</dd>
         <dt>Private key</dt>
@@ -259,14 +267,19 @@
                     ? 'No exit has this name, so reads through it fail.'
                     : 'These websites name no exit, so reads of them fail.'}
                 </span>
-              {:else if exit.relays.length === 0}
-                <span class="stale">It has no relays, so reads through it fail.</span>
               {:else}
-                <span>
-                  {#each exit.relays as relay, i (relay)}
-                    <span class="relay">{relay}{i < exit.relays.length - 1 ? ',' : ''}</span>{' '}
-                  {/each}
-                </span>
+                {#if exit.place}
+                  <span>{exit.place}</span>
+                {/if}
+                {#if exit.problem}
+                  <span class="stale">{sentence(exit.problem)} Reads through it fail.</span>
+                {:else if exit.relays.length > 0}
+                  <span class:caption={exit.place}>
+                    {#each exit.relays as relay, i (relay)}
+                      <span class="relay">{relay}{i < exit.relays.length - 1 ? ',' : ''}</span>{' '}
+                    {/each}
+                  </span>
+                {/if}
               {/if}
               {#if exit.hosts.length > 0}
                 {@render sites(exit.hosts)}

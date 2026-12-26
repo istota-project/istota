@@ -2,7 +2,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, cleanup, screen, waitFor, fireEvent, within } from '@testing-library/svelte';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
 
-import type { AdminNextcloudCheck, AdminVpnConnection, AdminVpnOutage } from '$lib/api';
+import type {
+  AdminNextcloudCheck,
+  AdminVpnConnection,
+  AdminVpnExit,
+  AdminVpnOutage,
+} from '$lib/api';
 
 /**
  * The VPN card on `/admin/connections`: status only.
@@ -57,6 +62,7 @@ function connection(over: Partial<AdminVpnConnection> = {}): AdminVpnConnection 
     countries: ['Poland'],
     cities: [],
     relays: [],
+    owned_only: false,
     exits: {},
     host_exits: {},
     exits_supported: true,
@@ -80,6 +86,16 @@ function outage(over: Partial<AdminVpnOutage> = {}): AdminVpnOutage {
     next_retry_at: '2026-12-24T09:10:00Z',
     ...over,
   };
+}
+
+function exit(over: Partial<AdminVpnExit> = {}): AdminVpnExit {
+  return { place: '', relays: [], problem: '', ...over };
+}
+
+/** What the card shows beside the name of a named exit. */
+function exitRow(card: ReturnType<typeof within>, name: string): HTMLElement {
+  const label = within(card.getByTestId('vpn-exits')).getByText(name, { selector: 'dt' });
+  return label.nextElementSibling as HTMLElement;
 }
 
 async function mount(over: Partial<AdminVpnConnection> = {}) {
@@ -214,7 +230,10 @@ describe('the VPN card', () => {
 
   it('shows each named exit with its relays and its websites', async () => {
     const card = await mount({
-      exits: { warsaw: ['pl-waw-wg-102', 'pl-waw-wg-101'], new_york: ['us-nyc-wg-301'] },
+      exits: {
+        warsaw: exit({ relays: ['pl-waw-wg-102', 'pl-waw-wg-101'] }),
+        new_york: exit({ relays: ['us-nyc-wg-301'] }),
+      },
       host_exits: { pl: 'warsaw', 'news.example.com': 'warsaw', 'shop.example.pl': 'default' },
     });
     const exits = within(card.getByTestId('vpn-exits'));
@@ -234,12 +253,12 @@ describe('the VPN card', () => {
 
   it('says which exits cannot work', async () => {
     const card = await mount({
-      exits: { new_york: [] },
+      exits: { new_york: exit({ problem: 'it names no relay' }) },
       host_exits: { 'example.net': 'warsow', 'example.com': '' },
     });
     const exits = within(card.getByTestId('vpn-exits'));
     const row = (name: string) => exits.getByText(name, { selector: 'dt' }).nextElementSibling;
-    expect(row('new_york')).toHaveTextContent('It has no relays, so reads through it fail.');
+    expect(row('new_york')).toHaveTextContent('It names no relay. Reads through it fail.');
     expect(row('warsow')).toHaveTextContent('No exit has this name');
     expect(row('warsow')).toHaveTextContent('example.net');
     expect(row('No valid name')).toHaveTextContent('example.com');
@@ -248,21 +267,81 @@ describe('the VPN card', () => {
   it('says that another provider has no named exits', async () => {
     const card = await mount({
       provider: 'airvpn',
-      exits: { warsaw: ['pl-waw-wg-101'] },
+      exits: {
+        warsaw: exit({ relays: ['pl-waw-wg-101'] }),
+        malmo: exit({ place: 'Malmö, Sweden' }),
+      },
       host_exits: { pl: 'warsaw' },
       exits_supported: false,
     });
     const exits = card.getByTestId('vpn-exits');
+    expect(exitRow(card, 'malmo').textContent?.trim()).toBe('Malmö, Sweden');
     expect(exits).toHaveTextContent('Named exits work with Mullvad only');
     expect(exits).toHaveTextContent('pl-waw-wg-101');
     expect(exits).not.toHaveTextContent('A task can also');
+  });
+
+  it('names the place of an exit first, then its relays, then its websites', async () => {
+    const relays = Array.from(
+      { length: 10 },
+      (_, i) => `se-mma-wg-${String(i + 1).padStart(3, '0')}`,
+    );
+    const card = await mount({
+      exits: {
+        malmo: exit({ place: 'Malmö, Sweden', relays }),
+        warsaw: exit({ relays: ['pl-waw-wg-101'] }),
+      },
+      host_exits: { se: 'malmo' },
+    });
+    const malmo = exitRow(card, 'malmo');
+    expect(malmo.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      `Malmö, Sweden ${relays.join(', ')} se`,
+    );
+    expect(within(malmo).getByText('Malmö, Sweden').closest('.caption')).toBeNull();
+    // Apart from each other, so that a narrow row can break between any two.
+    for (const relay of relays) {
+      expect(
+        within(malmo)
+          .getByText(new RegExp(`^${relay}`))
+          .closest('.caption'),
+      ).toBeTruthy();
+    }
+    expect(
+      within(exitRow(card, 'warsaw')).getByText('pl-waw-wg-101').closest('.caption'),
+    ).toBeNull();
+  });
+
+  it('says why a place has no relay', async () => {
+    const card = await mount({
+      exits: {
+        new_york: exit({
+          place: 'New York, USA',
+          problem: 'mullvad has no city "New York" in USA. Close to it: New York NY',
+        }),
+      },
+      host_exits: { 'news.example.com': 'new_york' },
+    });
+    const row = exitRow(card, 'new_york');
+    expect(row).toHaveTextContent('New York, USA');
+    expect(row).toHaveTextContent(
+      'Mullvad has no city "New York" in USA. Close to it: New York NY. Reads through it fail.',
+    );
+    expect(row).toHaveTextContent('news.example.com');
+  });
+
+  it.each([
+    [{ owned_only: true }, 'Yes'],
+    [{ owned_only: false }, 'No'],
+    [{ provider: 'airvpn', exits_supported: false }, undefined],
+  ])('says whether only owned servers are used, for %j', async (over, value) => {
+    expect(setting(await mount(over), 'Owned servers only')).toBe(value);
   });
 
   it('counts the websites with an exit of their own as using the VPN', async () => {
     const over = {
       hosts: [],
       direct_hosts: ['shop.example.com'],
-      exits: { malmo: ['se-mma-wg-101'] },
+      exits: { malmo: exit({ place: 'Malmö, Sweden', relays: ['se-mma-wg-101'] }) },
     };
     const card = await mount({ ...over, host_exits: { 'example.pl': 'malmo' } });
     expect(card.getByText(/Only the ones with an exit of their own/)).toBeTruthy();
