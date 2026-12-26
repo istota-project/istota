@@ -1,5 +1,6 @@
 """Configuration loading for istota.config module."""
 
+import dataclasses
 import logging
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from istota.config import (
     SiteConfig,
     SleepCycleConfig,
     UserConfig,
+    VpnConfig,
     load_config,
 )
 
@@ -2695,6 +2697,22 @@ class TestVpnConfig:
         )
         assert problems
         assert key not in f"{problems} {vpn.problem()} {caplog.text}"
+
+    @pytest.mark.parametrize("name", [f.name for f in dataclasses.fields(VpnConfig) if f.name != "emptied_exits"])
+    def test_a_key_in_a_value_of_the_wrong_type_is_repeated_nowhere(self, tmp_path, caplog, name):
+        """Each is refused by the mapper, before the `[vpn]` rules see it."""
+        key = "k" * 43 + "="
+        takes_text = type(getattr(VpnConfig(), name)) is str
+        value = f'["{key}"]' if takes_text else f'"{key}"'
+        _vpn, problems = self._load(tmp_path, f"{name} = {value}\n")
+        (said, *_) = [message for _kind, path, message in problems if path == name]
+        assert "(a key)" in said and name in said
+        assert key not in f"{problems} {caplog.text}"
+
+    def test_a_key_as_an_item_of_the_wrong_type_is_not_repeated(self, tmp_path, caplog):
+        key = "k" * 43 + "="
+        _vpn, problems = self._load(tmp_path, f'hosts = [["{key}"]]\n')
+        assert problems and key not in f"{problems} {caplog.text}"
 
     def test_an_ipv6_address_is_dropped(self, tmp_path):
         vpn, problems = self._load(tmp_path, self.NAMED.replace("10.64.0.2/32", "2001:db8::2/128"))
