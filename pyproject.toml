@@ -89,6 +89,13 @@ memory-search = [
 whisper = [
     "faster-whisper>=1.1.0",
     "psutil>=5.9.0",
+    # Runs the Cohere Transcribe models. Pinned exactly: a young project whose
+    # releases change its API and its native library together.
+    "transcribe-cpp==0.6.0",
+    # `skills/whisper/cohere.py` decodes audio itself. Both also come with
+    # faster-whisper.
+    "av>=11",
+    "numpy>=2.0",
 ]
 # The WebSocket client for the Talk signaling transport ([talk.signaling]).
 # `websockets` rather than `aiohttp`: asyncio-native, small, and one job — and
@@ -361,7 +368,7 @@ markers = [
     "full: end-to-end against the full compose stack incl. a real Nextcloud (needs a Docker daemon and minutes to boot, run with -n0; deselected by default)",
     "testbed: in-process wire tests against a real mail server (needs a Docker daemon but no istota image, run with -n0; deselected by default)",
     "vm: boots a Lima VM provisioned by host/provision.sh and runs the stack in it (needs limactl and tens of minutes on a first run, run with -n0; deselected by default; run via scripts/test-vm.sh)",
-    "ml: needs a heavy ML extra, memory-search (onnxruntime) or whisper (faster-whisper); deselected by default, run via `uv sync --all-extras` then `-m ml`",
+    "ml: needs a heavy ML extra, memory-search (onnxruntime) or whisper (faster-whisper, transcribe-cpp); deselected by default, run via `uv sync --all-extras` then `-m ml`",
     "requires_dac: needs POSIX permission bits to constrain the process (skipped as root)",
     "profile: which testbed profile the `stack` fixture should hand this test (default \"base\"; `fresh=True` for a private stack)",
     "script: the turns the scripted model endpoint should replay for this test",

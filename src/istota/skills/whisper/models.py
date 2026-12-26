@@ -9,7 +9,10 @@ from istota.lib.local_models import LocalModel
 
 _WHISPER = {model.name.removeprefix("whisper-"): model for model in local_models.WHISPER}
 
-# Approximate RAM requirements per model (GB), smallest first
+# The Cohere models are picked by name, never by `auto`.
+_COHERE = {model.name: model for model in (local_models.COHERE_2B, local_models.COHERE_NANO)}
+
+# Approximate RAM requirements per Whisper model (GB), smallest first
 MODEL_REQUIREMENTS = {name: model.memory_gb for name, model in _WHISPER.items()}
 
 # Default headroom: 0.3 GB. Override via RAM_HEADROOM_MB env var.
@@ -63,6 +66,10 @@ def engine_installed(module: str) -> bool:
     return importlib.util.find_spec(module) is not None
 
 
+def is_cohere(name: str) -> bool:
+    return name in _COHERE
+
+
 def _get_max_model() -> str:
     """Return the max model for auto-selection, from env or default."""
     env_val = os.environ.get("WHISPER_MAX_MODEL", "").strip()
@@ -91,12 +98,10 @@ def select_model(
     available = get_available_memory_gb() if available_gb is None else available_gb
 
     if preferred and preferred != "auto":
-        if preferred not in MODEL_REQUIREMENTS:
-            raise ValueError(
-                f"Unknown model '{preferred}'. "
-                f"Available: {', '.join(MODEL_REQUIREMENTS)}"
-            )
-        needed = MODEL_REQUIREMENTS[preferred]
+        known = {**_WHISPER, **_COHERE}
+        if preferred not in known:
+            raise ValueError(f"Unknown model '{preferred}'. Available: {', '.join(known)}")
+        needed = known[preferred].memory_gb
         if needed + headroom > available:
             raise ValueError(
                 f"Model '{preferred}' needs ~{needed:.1f} GB but only "
@@ -130,7 +135,7 @@ def usage() -> tuple[frozenset[str], dict[str, str]]:
     usable = total - _get_headroom_gb()
     never = {
         model.name: f"needs {model.memory_gb:g} GB of memory, and this machine has {total:.1f} GB"
-        for model in _WHISPER.values() if model.memory_gb > usable
+        for model in (*_WHISPER.values(), *_COHERE.values()) if model.memory_gb > usable
     }
     try:
         picked = select_model(available_gb=total)
@@ -148,7 +153,7 @@ def list_models() -> list[dict]:
     """List available models with download status and RAM requirements."""
     return [
         {"name": name, "ram_gb": model.memory_gb, "downloaded": _is_downloaded(model)}
-        for name, model in _WHISPER.items()
+        for name, model in {**_WHISPER, **_COHERE}.items()
     ]
 
 
@@ -169,14 +174,26 @@ def model_directory(name: str) -> Path:
     return files["model.bin"].parent
 
 
+def cohere_file(name: str) -> Path:
+    """A Cohere model's file. Never downloads it: 1.4 GB would come out of the
+    time the caller has for the recording."""
+    files = local_models.local_copy(_COHERE[name])
+    if files is None:
+        raise local_models.ModelFileError(
+            f"'{name}' is not downloaded. An operator runs `istota local-models download {name}` on the server"
+        )
+    return next(iter(files.values()))
+
+
 def download_model(name: str) -> dict:
     """Deprecated: `istota local-models download` is the command for this."""
-    if name not in _WHISPER:
+    known = {**_WHISPER, **_COHERE}
+    if name not in known:
         return {
             "status": "error",
-            "error": f"Unknown model '{name}'. Available: {', '.join(_WHISPER)}",
+            "error": f"Unknown model '{name}'. Available: {', '.join(known)}",
         }
-    model = _WHISPER[name]
+    model = known[name]
     deprecated = f"An operator runs `istota local-models download {model.name}` instead."
     try:
         local_models.quiet_hub()

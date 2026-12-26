@@ -421,7 +421,7 @@ The marker a host folder's workspace carries at its root (`MARKER_NAME`, `.istot
 
 ## lib/local_models.py
 
-The model files Istota runs itself. `LocalModel` pins a Hugging Face repository, a commit and each file's path, SHA-256 and size; `LOCAL_MODELS` is the registry by name; `fetch_model(model, *, download=True)` returns each file's path on disk, keyed by its path in the repository. Memory search's embedding model is `EMBEDDING` and the Whisper sizes are `WHISPER`, smallest first; `skills/whisper/models.MODEL_REQUIREMENTS` is derived from their `memory_gb`. `istota local-models` is the operator's command over it (`maintenance/model_cache.py`).
+The model files Istota runs itself. `LocalModel` pins a Hugging Face repository, a commit and each file's path, SHA-256 and size; `LOCAL_MODELS` is the registry by name; `fetch_model(model, *, download=True)` returns each file's path on disk, keyed by its path in the repository. Memory search's embedding model is `EMBEDDING` and the Whisper sizes are `WHISPER`, smallest first, beside `COHERE_2B` and `COHERE_NANO`; `skills/whisper/models.MODEL_REQUIREMENTS` is derived from their `memory_gb`. `istota local-models` is the operator's command over it (`maintenance/model_cache.py`).
 
 - **Every file is hashed on every fetch, cached or not.** The Hub client checks a download's size and not its digest. The 90 MB embedding model costs about 45 ms.
 - **The cached copy first, with no request.** A missing file is downloaded; one with another digest is downloaded again with `force_download`, since the client would otherwise hand back the altered copy. A download with the wrong digest raises `ModelFileError` and is never returned.
@@ -429,6 +429,7 @@ The model files Istota runs itself. `LocalModel` pins a Hugging Face repository,
 - **`local_copy(model)` checks presence and size, never the digest**, for a caller that loads a large file per message and for `local-models list`. That is sound because `fetch_model` hashed the file when it arrived and deletes a download that fails, so a file of the right size and wrong bytes is not left for it to find.
 - **Whisper is loaded from its pinned directory** (`models.model_directory`), not by name: faster-whisper resolves a name against the repository's `main` with a request per load.
 - `download=False` raises `ModelFileError` in place of downloading, for a caller that only asks whether a model is here.
+- `model_threads()` is the thread count for any of them: the usable CPUs, at most 4, since a task's CPU quota is invisible to the count.
 - **It imports no runtime.** `huggingface_hub` is imported inside the fetch and onnxruntime not at all, so listing or downloading a model loads none. Quieting the Hub's progress bars is the caller's: memory search turns them off, a command a person runs may want them.
 
 Imports nothing from istota.

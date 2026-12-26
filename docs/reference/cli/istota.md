@@ -564,7 +564,7 @@ istota local-models prune [--json]           # what nothing uses, with sizes
 istota local-models prune --yes              # delete it
 ```
 
-These are the models that the machine runs itself: the Whisper sizes for transcription and the model for memory search. `list` gives the names. Istota pins the exact files of each model, and `download` refuses a file with another checksum.
+These are the models that the machine runs itself: the Whisper sizes and the two Cohere Transcribe models for transcription, and the model for memory search. `list` gives the names. Istota pins the exact files of each model, and `download` refuses a file with another checksum.
 
 | State | Meaning |
 |---|---|

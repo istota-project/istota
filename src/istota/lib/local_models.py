@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -131,7 +132,34 @@ WHISPER = (
     ),
 )
 
-LOCAL_MODELS: dict[str, LocalModel] = {model.name: model for model in (EMBEDDING, *WHISPER)}
+COHERE_2B = LocalModel(
+    name="cohere-2b",
+    repo="handy-computer/cohere-transcribe-2.0-gguf",
+    revision="c5ee570b152bafdede71a08da15a10526d889209",
+    files=(ModelFile(
+        "cohere-transcribe-2.0-Q4_K_M.gguf",
+        "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890",
+        1_404_711_296,
+    ),),
+    use="transcription, 14 languages",
+    memory_gb=2.0,
+)
+COHERE_NANO = LocalModel(
+    name="cohere-nano",
+    repo="handy-computer/cohere-transcribe-2.0-nano-gguf",
+    revision="e964315c3683c5c767418452ccce0819f455ac11",
+    files=(ModelFile(
+        "cohere-transcribe-2.0-nano-Q8_0.gguf",
+        "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+        527_797_280,
+    ),),
+    use="transcription, 14 languages",
+    memory_gb=1.1,
+)
+
+LOCAL_MODELS: dict[str, LocalModel] = {
+    model.name: model for model in (EMBEDDING, *WHISPER, COHERE_2B, COHERE_NANO)
+}
 
 
 class ModelFileError(RuntimeError):
@@ -159,6 +187,17 @@ def local_copy(model: LocalModel) -> dict[str, Path] | None:
             return None
         found[file.path] = path
     return found
+
+
+def model_threads() -> int:
+    """How many threads to give a model."""
+    if hasattr(os, "sched_getaffinity"):  # not on macOS
+        usable = len(os.sched_getaffinity(0))
+    else:
+        usable = os.cpu_count() or 1
+    # A task's CPU quota does not show here, and waiting threads spend it: on a
+    # two-core quota, twelve took twice as long as four.
+    return min(usable, 4)
 
 
 def quiet_hub() -> None:

@@ -1,7 +1,7 @@
 ---
 name: whisper
 triggers: [transcribe, whisper, audio, voice, speech, dictation, recording, voice memo]
-description: Local audio transcription using faster-whisper (CPU, int8)
+description: Local audio transcription with Whisper or Cohere Transcribe (CPU)
 cli: true
 file_types: [mp3, wav, ogg, flac, m4a, opus, webm, weba, mp4, aac, wma]
 companion_skills: [untrusted_input]
@@ -68,8 +68,12 @@ istota-skill whisper models
 | small | 2.5 | Moderate | Good general-purpose |
 | medium | 5.0 | Slow | High quality |
 | large-v3 | 10.0 | Slowest | Best quality |
+| cohere-2b | 2.0 | Moderate | Much better than small in its languages |
+| cohere-nano | 1.1 | Fast | Better than small in its languages |
 
-With `--model auto` (default), the largest model that fits in available RAM is selected.
+With `--model auto` (default), the largest Whisper model that fits in available RAM is selected.
+
+The two `cohere` models know 14 languages: ar, de, el, en, es, fr, it, ja, ko, nl, pl, pt, vi, zh. They give text only, with no segments, no subtitles and no report of the language they heard, so pass `--language` when you know it. `istota-skill whisper models` shows whether one is downloaded; an operator downloads it. In a language outside the 14 they write nonsense without an error, so use Whisper when you are not sure.
 
 ## Guidelines
 

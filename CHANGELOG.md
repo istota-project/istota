@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The bot can open one page through a named VPN exit, for a site that differs by country or refuses the server. Ask for the exit by its name, or let the bot choose. The page opens signed out and closes after the read, and challenge pages are solved there too.
 - `istota doctor` reads through each named VPN exit and names one that does not work. The VPN card and `istota-stack vpn status` list the exits with their servers and sites.
 - `istota local-models` lists the speech and memory-search models that run on the machine, with their size, the memory they need and whether they are in use. It also downloads and removes them, and `prune` finds files that nothing uses.
+- `istota-skill whisper transcribe --model cohere-2b` and `--model cohere-nano` transcribe with Cohere Transcribe 2, which makes far fewer mistakes than Whisper `small` in the 14 languages it knows. An operator downloads the model first with `istota local-models download cohere-2b` (1.4 GB) or `cohere-nano` (0.5 GB). They give text without segments or subtitles.
 
 ### Deprecated
 

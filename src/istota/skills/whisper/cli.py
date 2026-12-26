@@ -22,6 +22,7 @@ from istota.skills._hostpath import READ, host_path, write_roots
 from istota.skills.whisper.models import (
     download_model,
     get_available_memory_gb,
+    is_cohere,
     list_models,
 )
 from istota.skills.whisper.transcribe import (
@@ -131,6 +132,9 @@ def _save_beside(dest: Path, text: str) -> str:
 
 def cmd_transcribe(args) -> dict:
     """Transcribe an audio file."""
+    if args.output in ("srt", "vtt") and is_cohere(args.model):
+        return error_envelope(f"{args.model} gives no subtitles. Use a Whisper model for --output {args.output}")
+
     save_to = None
     if args.save:
         save_to, refusal = _save_destination(args.audio_path, args.output)

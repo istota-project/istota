@@ -1,9 +1,9 @@
-"""Core transcription logic using faster-whisper."""
+"""Core transcription logic: faster-whisper, and Cohere Transcribe when named."""
 
 import time
 from pathlib import Path
 
-from istota.skills.whisper.models import model_directory, select_model
+from istota.skills.whisper.models import cohere_file, is_cohere, model_directory, select_model
 
 
 def transcribe_audio(
@@ -33,6 +33,9 @@ def transcribe_audio(
     # `memory_search index file` carry, for the first reason.
     if not audio_path.is_file():
         return {"status": "error", "error": f"Not a regular file: {path}"}
+
+    if is_cohere(model):
+        return _transcribe_with_cohere(audio_path, model, language)
 
     try:
         from faster_whisper import WhisperModel
@@ -85,6 +88,40 @@ def transcribe_audio(
         "processing_seconds": round(elapsed, 2),
         "text": " ".join(full_text_parts),
         "segments": segments,
+    }
+
+
+def _transcribe_with_cohere(audio_path: Path, model: str, language: str | None) -> dict:
+    from istota.skills.whisper import cohere
+
+    if language and language not in cohere.LANGUAGES:
+        return {
+            "status": "error",
+            "error": f"'{model}' does not know the language '{language}'. "
+                     f"It knows: {', '.join(sorted(cohere.LANGUAGES))}. Use a Whisper model",
+        }
+    try:
+        select_model(model)
+        weights = cohere_file(model)
+        start = time.monotonic()
+        samples = cohere.decode_audio(audio_path)
+        text = cohere.transcribe(weights, samples, language)
+    except ImportError:
+        return {
+            "status": "error",
+            "error": "transcribe-cpp not installed. Install with: uv sync --extra whisper",
+        }
+    except Exception as e:
+        return {"status": "error", "error": str(e) or type(e).__name__}
+    return {
+        "status": "ok",
+        "model": model,
+        # It does not report what it heard, so this is what it was told.
+        "language": language,
+        "language_probability": None,
+        "duration_seconds": round(len(samples) / cohere.SAMPLE_RATE, 2),
+        "processing_seconds": round(time.monotonic() - start, 2),
+        "text": text,
     }
 
 

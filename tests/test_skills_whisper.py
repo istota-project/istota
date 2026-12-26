@@ -161,6 +161,7 @@ class TestListModels:
         )
         assert {m["name"]: m["downloaded"] for m in list_models()} == {
             "tiny": False, "base": False, "small": True, "medium": False, "large-v3": False,
+            "cohere-2b": False, "cohere-nano": False,
         }
 
     def test_without_the_hub_client_nothing_is_downloaded(self, monkeypatch):

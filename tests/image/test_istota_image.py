@@ -525,6 +525,17 @@ class TestGroupBTheRuntime:
         assert result.stdout.strip() == "InvalidProtobuf", result.stdout
         assert result.stderr == ""
 
+    def test_the_speech_runtime_loads_and_prints_nothing(self, istota_image):
+        # Its wheel brings a Vulkan backend that needs a library the image has
+        # not got; the CPU one must load without it, and without a message.
+        result = sh(istota_image, (
+            "python -c \"import av; from istota.skills.whisper import cohere; "
+            "print(cohere._runtime().backend_available('cpu'))\""
+        ))
+        assert_ok(result, "loading transcribe-cpp in the image")
+        assert result.stdout.strip() == "True", result.stdout
+        assert result.stderr == ""
+
     @pytest.mark.parametrize("module", ["torch", "transformers", "sentence_transformers"])
     def test_the_torch_stack_is_not_in_the_image(self, istota_image, module):
         result = sh(istota_image, f"python -c 'import {module}'")
