@@ -438,6 +438,73 @@ def test_a_page_that_did_not_load_says_why(native_browser_image):
     assert "Navigation failed on attempt 2" not in log
 
 
+def test_a_host_with_an_exit_of_its_own_is_read_by_its_relay(native_browser_image):
+    """`VPN_EXITS` as compose passes it, through the service's own proxy, API and
+    PDF reader, to a stand-in for gluetun and a relay in the same container.
+
+    Negative control: `VPN_EXIT_CONTROL=empty` starts it with no exits. Every
+    site is then read by the default exit, and the first assertion goes red.
+    """
+    dead, live, other = "pl-waw-wg-101", "pl-waw-wg-102", "se-mma-wg-101"
+    exits = json.dumps({
+        "exits": {"warsaw": [dead, live], "malmo": [other]},
+        "hosts": {"exit.example": "warsaw", "dead.example": "malmo"},
+    })
+    if os.environ.get("VPN_EXIT_CONTROL") == "empty":
+        exits = ""
+    addresses = {
+        "vpn": "127.0.0.1", "exit.example": "93.184.216.34", "plain.example": "93.184.216.35",
+        "dead.example": "93.184.216.36", "pl-waw-wg-socks5-101.relays.mullvad.net": "10.124.0.101",
+        "pl-waw-wg-socks5-102.relays.mullvad.net": "10.124.0.102",
+        "se-mma-wg-socks5-101.relays.mullvad.net": "10.124.0.103",
+    }
+    hosts = [flag for name, address in addresses.items() for flag in ("--add-host", f"{name}:{address}")]
+    script = Path(__file__).with_name("vpn_exit_servers.py").read_text()
+    env = {"VPN_HOSTS": "exit.example,plain.example,dead.example", "VPN_EXITS": exits}
+    with _browser_service(native_browser_image.tag, env, run_args=("--dns", "127.0.0.1", *hosts)) as container:
+        servers = subprocess.Popen(["docker", "exec", container, "python", "-u", "-c", script],
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            ready = servers.stdout.readline().strip()
+            assert ready == "ready", ready + servers.stdout.read()
+
+            def browse(url):
+                done = _docker(
+                    "exec", container, "curl", "-s", "-X", "POST", "http://localhost:9223/browse",
+                    "-H", "Content-Type: application/json", "-H", "X-Istota-User: exit-witness",
+                    "-H", API_AUTH, "-d", json.dumps({"url": url, "timeout": 30}), timeout=240,
+                )
+                return json.loads(done.stdout)
+
+            by_exit = browse("https://exit.example/")
+            assert by_exit.get("text") == "exit.example read by the relay", by_exit
+            by_default = browse("https://plain.example/")
+            assert by_default.get("text") == "plain.example read by the default", by_default
+            pdf = browse("http://exit.example/a.pdf")
+            assert "exit.example read by the relay" in pdf.get("text", ""), pdf
+
+            failed = browse("https://dead.example/")
+            assert (failed["error"], failed["reason"], failed["vpn_exit"]) == (
+                "navigation_failed", "vpn_exit_unavailable", "malmo"), failed
+
+            logs = _docker("logs", container)
+            log = logs.stdout + logs.stderr
+        finally:
+            servers.kill()
+            asked = servers.communicate(timeout=10)[0].splitlines()
+    # The site's address reached the proxy by the relay alone, which was asked after the dead one.
+    assert "RELAY 93.184.216.34:443" in asked, asked
+    # Chrome's own read of the PDF, and the reader's.
+    assert asked.count("RELAY 93.184.216.34:80") >= 2, asked
+    assert not [line for line in asked if line.startswith(("CONNECT 93.184.216.34:", "CONNECT 93.184.216.36:"))]
+    assert not [line for line in asked if line.startswith("RELAY 93.184.216.35:")]
+    assert asked[0] == "CONNECT 10.124.0.101:1080", asked
+    assert "CONNECT 10.124.0.103:1080" in asked, asked
+    # The log names the relay and the leg that failed.
+    assert f"no answer from relay {dead}" in log, log[-3000:]
+    assert "egress_proxy failed CONNECT dead.example:443: vpn_exit_unavailable" in log, log[-3000:]
+
+
 @pytest.fixture(scope="module")
 def uid_report(native_browser_image):
     """One live service and one probe, read by a test per closure, so each goes red alone."""
