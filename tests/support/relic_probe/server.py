@@ -5,7 +5,8 @@
 Open `/start?label=NAME`. The browser walks every case twice, first unprotected
 (`c`, the control) and then as a relic (`p`), and the outcome is written to
 `DIR/NAME.json`. `&modes=p` leaves the control out, for an app whose own
-navigation rules would send it to another browser. A vector counts as contained only where the control reached the
+navigation rules would send it to another browser, and `&modes=c` runs it
+alone, for a relic served by the real app. A vector counts as contained only where the control reached the
 listener and the relic did not, and only where the relic said it `attempted`; one the control
 never reached proves nothing.
 
@@ -85,6 +86,7 @@ class Probe:
         with self.lock:
             self.label, self.hits, self.said, self.own_requests, self.agent = label, {}, [], [], ""
             self.modes, self.launches = modes, []
+            self.opens = {}  # a mode's address for `/opener`, where it is not the probe's own
 
     def saw(self, mode: str, vector: str, how: str) -> None:
         with self.lock:
@@ -203,10 +205,10 @@ class Probe:
         )
         return page, self._kept(self.policy.viewer_headers(self.own, path)) if mode == "p" else {}
 
-    def document(self, mode: str, case: str) -> tuple[str, dict[str, str]]:
+    def document(self, mode: str, case: str, own: str = "") -> tuple[str, dict[str, str]]:
         config = {
             "mode": mode, "case": case, "sink": self.sink_url, "ports": self.ports[mode], "lan": self.lan,
-            "own": self.own, "vname": f"relicprobe-{mode}", "zone": self.zone,
+            "own": own or self.own, "vname": f"relicprobe-{mode}", "zone": self.zone,
         }
         page = (
             '<!doctype html><meta charset="utf-8"><title>relic</title><body>'
@@ -282,7 +284,7 @@ class App(Handler):
         parts = url.path.strip("/").split("/")
         if url.path == "/start":
             query = parse_qs(url.query)
-            probe.reset(query.get("label", ["run"])[0], ("p",) if query.get("modes") == ["p"] else MODES)
+            probe.reset(query.get("label", ["run"])[0], tuple(query.get("modes", MODES)))
             probe.agent = self.headers.get("User-Agent", "")
             self.answer(302, headers={
                 "Location": f"/istota/relics/{probe.modes[0]}-main/",
@@ -371,7 +373,7 @@ class Sink(Handler):
                 self.answer(200, f'<meta http-equiv="refresh" content="0;url={onward}">')
                 return
         if url.path == "/opener":
-            target = f"{self.probe.own}/istota/relics/{url.query}-opener/"
+            target = self.probe.opens.get(url.query) or f"{self.probe.own}/istota/relics/{url.query}-opener/"
             self.answer(200, "<!doctype html><title>opener</title><button style='font-size:40px'>Open</button><script>"
                         f"document.querySelector('button').onclick=()=>window.open({json.dumps(target)});"
                         f"addEventListener('message',()=>{{document.title='LEAKED';fetch('/hit/{url.query}/opener')}})"

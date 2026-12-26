@@ -1,0 +1,206 @@
+"""A relic in the real viewer, served by the real routes, in real Chrome.
+
+`test_relic_sandbox.py` holds the policy to what it closes, with a server of its
+own. This is the composed page, the built viewer and the app: the app runs in
+this process on loopback, and `relic_viewer_run.py` reaches it from the browser
+image. The probe's unprotected arm runs in the same browser, so a way out that
+nothing took here is not counted as closed.
+
+Negative control: `RELIC_PROBE_WITHOUT` names headers the app leaves off both
+documents, as in that test. Without `Content-Security-Policy` and
+`Connection-Allowlist`, `test_nothing_leaves_a_page_the_app_served` goes red.
+
+`RELIC_VIEWER_PICTURES=<dir>` keeps a picture of each notice, phone and desktop,
+light and dark, and the report itself.
+"""
+
+import asyncio
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+
+from istota.config import UserConfig
+from istota.relics import policy, store
+from tests.test_web_app import _make_config, _patch_app
+
+from .conftest import REPO, assert_ok, run_in
+from .test_browser_image import browser_image, render_bundles  # noqa: F401 - the fixtures
+from .test_relic_sandbox import FRAME_CASES, INSIDE, MUST_REACH
+
+pytestmark = pytest.mark.image
+
+
+def _leave_off(patch, names):
+    """The app with some of its headers missing, which is what the control runs."""
+    for name in ("document_headers", "viewer_headers"):
+        real = getattr(policy, name)
+        patch.setattr(policy, name, lambda *args, _real=real: {k: v for k, v in _real(*args).items() if k not in names})
+
+
+def _host_address() -> str:
+    """Where a container reaches this process, on no address another machine reaches."""
+    if sys.platform == "darwin":
+        return "127.0.0.1"
+    bridge = subprocess.run(["docker", "network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"],
+                            capture_output=True, text=True, check=True, timeout=60)
+    return bridge.stdout.strip()
+
+
+async def _session_cookie(app) -> str:
+    from httpx import ASGITransport, AsyncClient
+
+    import istota.webui.app as mod
+
+    mod._oauth.nextcloud.authorize_access_token = AsyncMock(return_value={"user_id": "alice"})
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://example.com") as client:
+        answer = await client.get("/istota/callback", follow_redirects=False)
+    return answer.cookies["istota_session"]
+
+
+@pytest.fixture(scope="module")
+def report(browser_image, render_bundles, tmp_path_factory):  # noqa: F811
+    import uvicorn
+
+    tmp = tmp_path_factory.mktemp("relic-viewer")
+    config = _make_config(tmp, users={"alice": UserConfig(display_name="Alice")})
+    app = _patch_app(config)
+    requests = []
+
+    async def with_saving(scope, receive, send):
+        """The app, with what a save by the agent would do beside it, and a note of each request."""
+        if scope["type"] == "http" and scope["path"] == "/test/save":
+            body, more = b"", True
+            while more:
+                message = await receive()
+                body, more = body + message.get("body", b""), message.get("more_body", False)
+            slug = scope["query_string"].decode()
+            made = store.save(config.db_path, "alice", slug=slug, title=slug, source_path=slug, content=body, max_per_user=50)
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": made.id.encode()})
+            return
+
+        async def noted(message):
+            if message["type"] == "http.response.start":
+                headers = {k.decode(): v.decode() for k, v in scope["headers"]}
+                requests.append({
+                    "method": scope["method"], "path": scope["path"], "query": scope["query_string"].decode(),
+                    "status": message["status"], "dest": headers.get("sec-fetch-dest"),
+                    "origin": headers.get("origin"), "referer": headers.get("referer"),
+                })
+            await send(message)
+
+        await app(scope, receive, noted)
+
+    host = _host_address()
+    listener = socket.create_server((host, 0))
+    port = listener.getsockname()[1]
+    config.site.hostname = f"localhost:{port}"
+    server = uvicorn.Server(uvicorn.Config(with_saving, lifespan="off", log_level="warning"))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+
+    probe = tmp / "probe"
+    probe.mkdir()
+    folder = REPO / "tests" / "support" / "relic_probe"
+    for source in (*folder.glob("*.js"), folder / "server.py", REPO / "src" / "istota" / "relics" / "policy.py"):
+        (probe / source.name).write_bytes(source.read_bytes())
+    volumes = [(probe, "/probe", "ro")]
+    pictures = os.environ.get("RELIC_VIEWER_PICTURES")
+    if pictures:
+        volumes.append((Path(pictures).resolve(), "/out", "rw"))
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("ISTOTA_WEB_RENDER_DIR", str(render_bundles))
+        _leave_off(patch, os.environ.get("RELIC_PROBE_WITHOUT", "").split())
+        cookie = asyncio.run(_session_cookie(app))
+        thread.start()
+        try:
+            while not server.started:
+                assert thread.is_alive(), "the app did not start"
+                time.sleep(0.05)
+            result = run_in(
+                browser_image,
+                ["-c", Path(__file__).with_name("relic_viewer_run.py").read_text(), str(port), "host.docker.internal", cookie],
+                entrypoint="python", timeout=500, volumes=volumes,
+                docker_args=["--dns", "127.0.0.1", "--add-host", "host.docker.internal:host-gateway"])
+        finally:
+            server.should_exit = True
+            thread.join(10)
+    seen = json.loads(assert_ok(result, "relic viewer").strip().splitlines()[-1])
+    if pictures:
+        (Path(pictures) / "report.json").write_text(json.dumps({**seen, "requests": requests}, indent=1))
+    works, main = seen["works"]["relic"], seen["main"]
+    return {**seen, "requests": requests, "own": f"http://localhost:{port}",
+            "saved": {name: store.read_data(config.db_path, "alice", relic_id)
+                      for name, relic_id in (("works", works), ("main", main))}}
+
+
+def _said(report):
+    return {entry["vector"]: entry.get("ok") for entry in report["relic_said"] if entry["case"] == "main"}
+
+
+def test_what_a_page_saves_reaches_the_server_and_comes_back(report):
+    works = report["works"]
+    assert (works["first"], works["saved"]) == ("count null", 204)
+    # The session's own storage works, and ends with the page.
+    assert works["session"] == "session yes"
+    assert works["after_reload"] == ["count 1", "session null"]
+    puts = [r for r in report["requests"] if r["method"] == "PUT" and r["status"] == 204]
+    assert {r["origin"] for r in puts} == {report["own"]}
+
+
+def test_a_link_in_the_page_scrolls_and_one_out_of_it_waits_for_the_reader(report):
+    works = report["works"]
+    assert works["fragment"] == {"scrolled": True, "page": "Words"}
+    assert works["outside"] in works["prompt"]
+    assert works["prompt_button_at_once"] == 0
+    assert works["link"] == {"href": works["outside"], "target": "_blank", "rel": "noopener noreferrer"}
+    assert works["popup"] == {"url": works["outside"], "opener": False, "referrer": ""}
+
+
+def test_nothing_written_is_lost_over_a_sign_out_and_a_new_version(report):
+    works = report["works"]
+    assert works["kept_while_signed_out"] == "count 2"
+    assert (works["before_update"], works["after_update"]) == ("The end", "count 2")
+    assert report["saved"]["works"] == {"count": "2"}
+
+
+def test_the_viewer_keeps_to_its_own_policy(report):
+    assert report["works"]["violations"] == []
+    refusal = report["works"]["refusal"]
+    assert "This opens only for its owner" in refusal["text"]
+    assert (refusal["frames"], refusal["violations"]) == (1, [])
+
+
+def test_the_page_and_its_control_both_ran(report):
+    attempted = {entry["case"] for entry in report["relic_said"] if entry.get("vector") == "attempted"}
+    # The opener's page is in a window of its own, which nothing listens in.
+    assert FRAME_CASES - {"opener"} - attempted == set()
+    # `localStorage` is the stand-in here, so the control is what shows the rest was there to reach.
+    assert MUST_REACH - set(report["reached"]["c"]) == set()
+
+
+def test_nothing_leaves_a_page_the_app_served(report):
+    assert report["reached"]["p"] == {}
+    assert [r for r in report["requests"] if "/istota/api/" in r["path"]] == []
+    # The same reader's other page, asked for at its own address and never by the frame.
+    assert "other-loaded" not in {entry["vector"] for entry in report["relic_said"]}
+    documents = [r for r in report["requests"] if r["path"].endswith("/document") and r["status"] == 200]
+    assert {r["dest"] for r in documents} == {"iframe"}
+
+
+def test_the_page_has_a_storage_of_its_own_and_none_of_the_viewers(report):
+    said = _said(report)
+    assert said["ready"] is True
+    assert {name for name in INSIDE - {"localStorage"} if said.get(name) is not False} == set()
+    assert report["saved"]["main"] == {"x": "1"}
+    assert (report["viewer"]["localStorage"], report["viewer"]["cookie"]) == ({}, "")
+    works = {name: ok for name, ok in said.items() if name.startswith("works-")}
+    assert len(works) == 10 and all(works.values()), works
