@@ -767,14 +767,16 @@ def _cancel_one(ctx: CommandContext, task_id: int) -> str:
     verb as the web's cancel: `cancel_requested` is read for a live attempt
     alone, so a flagged park would wait out its two hours.
 
-    Where `_task_refusal` would keep the task from being shown, the line carries
-    the id alone, for the reason `_stop_listing` gives.
+    Where `!more` would refuse to show the task, the line carries the id alone,
+    for the reason `_stop_listing` gives.
     """
     from . import confirmations
 
     conn = ctx.conn
     task = db.get_task(conn, task_id)
-    id_only = task is not None and _task_refusal(ctx, task) is not None
+    id_only = task is not None and bool(
+        _task_refusal(ctx, task) or _left_group_room_refusal(conn, ctx.user_id, task)
+    )
     if task is not None and task.status == "pending_confirmation":
         # `describe`, never the prompt: for a gated email `tasks.prompt` is the
         # withheld body, and this is the label rule `.claude/rules/notifications.md`
