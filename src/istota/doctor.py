@@ -1908,8 +1908,9 @@ _VPN_RELAYS_REMEDY = (
 )
 
 
-def _vpn_exit_settings_concerns(vpn) -> list[tuple[str, str]]:
-    """What in the named exits' settings makes reads fail, as (detail, remedy)."""
+def _vpn_exit_settings_concerns(vpn, route) -> list[tuple[str, str]]:
+    """What in the named exits' settings makes reads fail, as (detail, remedy).
+    ``route`` is ``vpn``'s own, which has each exit's relays."""
     from istota.config import VPN_EXITS_PROVIDER
     from istota.sandbox.vpn_route import DEFAULT_EXIT
 
@@ -1921,7 +1922,7 @@ def _vpn_exit_settings_concerns(vpn) -> list[tuple[str, str]]:
             "Take exits and host_exits out of [vpn], or use that provider.",
         )]
     concerns = []
-    empty = [name for name, relays in vpn.exits.items() if not relays]
+    empty = [name for name, _ in route.exits if not route.relays_of(name)]
     if empty:
         have, them = ("have", "them") if len(empty) > 1 else ("has", "it")
         concerns.append((
@@ -1938,7 +1939,7 @@ def _vpn_exit_settings_concerns(vpn) -> list[tuple[str, str]]:
     return concerns
 
 
-def _vpn_exit_findings(vpn, readings) -> tuple[list[str], list[tuple[str, str]]]:
+def _vpn_exit_findings(route, readings) -> tuple[list[str], list[tuple[str, str]]]:
     """What each named exit's `vpn_exit.Reading` says: the ones that work, with the
     relay each left by, and the concerns. Exits that failed alike share one."""
     from istota.sandbox import vpn_exit
@@ -1947,7 +1948,7 @@ def _vpn_exit_findings(vpn, readings) -> tuple[list[str], list[tuple[str, str]]]
     concerns: list[tuple[str, str]] = []
     failed: dict[str, list[str]] = {}
     for name, reading in readings.items():
-        found, relays = reading.exit, vpn.exits[name]
+        found, relays = reading.exit, route.relays_of(name)
         if found is None:
             failed.setdefault(reading.reason, []).append(name)
         elif found.relay in relays:
@@ -2057,7 +2058,9 @@ def check_vpn(config: "Config", probe: bool) -> CheckResult:
             "the exit can be in any country, because no country, city or relay is set",
             "Set [vpn] countries.",
         ))
-    concerns += _vpn_exit_settings_concerns(vpn)
+    # Any part's route has the exits.
+    route = vpn.route(vpn.uses[0])
+    concerns += _vpn_exit_settings_concerns(vpn, route)
 
     def answer(detail: str) -> CheckResult:
         if not concerns:
@@ -2096,9 +2099,8 @@ def check_vpn(config: "Config", probe: bool) -> CheckResult:
             remedy="That service may be down. Run the check again later; if it stays, "
                    "`istota-stack vpn status` on the VM shows the VPN's own state.",
         )
-    # Any part's route has the exits, and "" is no exit's name.
-    route = vpn.route(vpn.uses[0])
-    named = [name for name, relays in route.exits if relays] if through.exit is not None else []
+    named = [name for name, _ in route.exits if route.relays_of(name)] if through.exit is not None else []
+    # "" is no exit's name.
     readings = vpn_exit.read_at_once({"": None, **{name: through_exit(route, name) for name in named}})
     direct = readings.pop("")
     if through.exit is None:
@@ -2136,7 +2138,7 @@ def check_vpn(config: "Config", probe: bool) -> CheckResult:
                 "Location databases are sometimes wrong about a VPN's address, and spell countries "
                 "differently. If a site still refuses this exit, run `istota-stack vpn rotate` on the VM.",
             ))
-    working, failing = _vpn_exit_findings(vpn, readings)
+    working, failing = _vpn_exit_findings(route, readings)
     if working:
         detail += f"; named exits: {', '.join(working)}"
     concerns += failing

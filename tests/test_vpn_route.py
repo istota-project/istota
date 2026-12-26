@@ -9,6 +9,7 @@ import os
 import socket
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -17,16 +18,23 @@ from istota.config import VPN_PARTS, VpnConfig
 from istota.sandbox import vpn_route
 from istota.sandbox.vpn_route import (
     DEFAULT_EXIT,
+    MAX_EXIT_RELAYS,
     MAX_REPLY_HEAD_BYTES,
     VPN_PROXY,
     ExitUnavailable,
+    Place,
+    Relay,
     RelayFailed,
+    RelayList,
     SiteFailed,
     VpnRoute,
     Way,
+    choose_relays,
+    exit_from_json,
     handshake,
     open_connection,
     openings,
+    read_relays,
     reads_go_direct,
     relay_address,
     relay_failed,
@@ -34,6 +42,7 @@ from istota.sandbox.vpn_route import (
     relay_proxy_host,
     through_exit,
     vpn_addresses,
+    why_no_relay,
 )
 from tests.support.vpn_proxies import (
     DEAD,
@@ -44,6 +53,7 @@ from tests.support.vpn_proxies import (
     WORKS,
     VpnProxies,
 )
+from tests.support.vpn_relays import FETCHED_AT, RELAYS, RelaysFile, document
 from tests.support.vpn_state import StateFile, state
 
 ROUTE = VpnRoute(("example.gov", "example.org", "192.0.2.7", "2.8"))
@@ -207,6 +217,255 @@ class TestThroughExit:
         host.write()
         assert self.ROUTE.way("example.pl", True) is None
         assert through_exit(self.ROUTE, "malmo").way("example.pl", True) == Way("malmo", MALMO)
+
+
+KNOWN = RelayList(FETCHED_AT, tuple(Relay(*entry) for entry in RELAYS))
+MALMO_OWNED = ("se-mma-wg-001", "se-mma-wg-002")
+
+
+class TestChoosingRelays:
+    @pytest.mark.parametrize("country,city", [
+        ("Sweden", "Malmö"), ("sweden", "malmo"), ("SWEDEN", "MALMÖ"), (" Sweden ", "Malmo\u0308"),
+    ])
+    def test_a_city_however_it_is_written(self, country, city):
+        assert choose_relays(Place(country, city), False, KNOWN) == (*MALMO_OWNED, "se-mma-wg-101")
+
+    @pytest.mark.parametrize("city", ["New York NY", "New York, NY", "new-york  ny."])
+    def test_punctuation_is_a_space(self, city):
+        assert choose_relays(Place("USA", city), False, KNOWN) == ("us-nyc-wg-301", "us-nyc-wg-501")
+
+    @pytest.mark.parametrize("place", [
+        Place("USA", "New York"), Place("USA", "NY"), Place("Poland", "Malmö"), Place("Swede", ""),
+        Place("", ""), Place("", "Malmö"), Place("-", ""), Place("Sweden", "-"),
+    ], ids=str)
+    def test_part_of_a_name_or_no_name_is_no_place(self, place):
+        assert choose_relays(place, False, KNOWN) == ()
+
+    def test_a_country_alone_is_all_of_it(self):
+        assert choose_relays(Place("Sweden"), False, KNOWN) == (*MALMO_OWNED, "se-mma-wg-101", "se-sto-wg-001")
+
+    def test_only_the_owned_ones_of_a_place(self):
+        assert choose_relays(Place("Sweden", "Malmö"), True, KNOWN) == MALMO_OWNED
+        assert choose_relays(Place("USA", "Portland OR"), True, KNOWN) == ()
+
+    def test_the_first_ten_by_name_that_are_left(self):
+        """Counted after the rented ones are gone, or they would use up the ten."""
+        relays = [Relay(f"se-mma-wg-{n:03}", "Sweden", "Malmö", n % 2 == 0) for n in range(40, 0, -1)]
+        known = RelayList(FETCHED_AT, tuple(relays))
+        owned = [f"se-mma-wg-{n:03}" for n in range(2, 41, 2)]
+        assert MAX_EXIT_RELAYS == 10
+        assert choose_relays(Place("Sweden", "Malmö"), True, known) == tuple(owned[:10])
+        assert choose_relays(Place("Sweden"), False, known)[-1] == "se-mma-wg-010"
+
+    def test_a_place_with_no_list(self):
+        assert choose_relays(Place("Sweden", "Malmö"), False, None) == ()
+
+    def test_a_written_list_is_used_as_it_is(self):
+        written = ("se-mma-wg-101", "xx-yyy-wg-999", "se-mma-wg-001")
+        assert choose_relays(written, False, KNOWN) == choose_relays(written, False, None) == written
+
+    def test_a_written_list_loses_what_is_not_known_to_be_owned(self):
+        written = ("se-mma-wg-002", "se-mma-wg-101", "xx-yyy-wg-999", "se-mma-wg-001")
+        assert choose_relays(written, True, KNOWN) == ("se-mma-wg-002", "se-mma-wg-001")
+        assert choose_relays(written, True, None) == ()
+
+
+class TestWhyNoRelay:
+    @pytest.mark.parametrize("wanted,owned_only,known", [
+        (Place("Sweden", "Malmö"), True, KNOWN), (("xx-yyy-wg-999",), False, None),
+    ])
+    def test_nothing_is_said_of_an_exit_with_relays(self, wanted, owned_only, known):
+        assert why_no_relay(wanted, owned_only, known) == ""
+
+    @pytest.mark.parametrize("wanted,owned_only", [
+        (Place("Sweden", "Malmö"), False), (Place("Nowhere"), True), (("se-mma-wg-001",), True),
+    ])
+    def test_no_list(self, wanted, owned_only):
+        assert why_no_relay(wanted, owned_only, None) == "there is no usable list of mullvad's servers"
+
+    @pytest.mark.parametrize("place,said", [
+        (Place("Swedn", "Malmö"), 'mullvad has no country "Swedn". Close to it: Sweden'),
+        (Place("Brazil"), 'mullvad has no country "Brazil"'),
+        (Place("-"), 'mullvad has no country "-"'),
+        (Place("usa", "New York"), 'mullvad has no city "New York" in USA. Close to it: New York NY'),
+        (Place("USA", "Portlnd OR"), 'mullvad has no city "Portlnd OR" in USA. Close to it: Portland OR'),
+        (Place("Poland", "Malmö"), 'mullvad has no city "Malmö" in Poland'),
+        (Place("USA", "Portland OR"), "mullvad has servers in Portland OR, USA, and owns none of them"),
+    ], ids=str)
+    def test_a_place(self, place, said):
+        assert why_no_relay(place, True, KNOWN) == said
+
+    def test_a_country_with_nothing_owned(self):
+        known = RelayList(FETCHED_AT, (Relay("xx-yyy-wg-001", "Atlantis", "Port", False),))
+        assert why_no_relay(Place("atlantis"), True, known) == "mullvad has servers in Atlantis, and owns none of them"
+
+    def test_three_near_names_at_most_and_those_that_go_on_first(self):
+        cities = ["Newport", "New York NY", "New York VT", "New York PA", "New York AL"]
+        known = RelayList(FETCHED_AT, tuple(
+            Relay(f"us-aaa-wg-{n:03}", "USA", city, True) for n, city in enumerate(cities)))
+        assert why_no_relay(Place("USA", "New York"), False, known).endswith(
+            "Close to it: New York AL, New York NY, New York PA")
+
+    @pytest.mark.parametrize("known", [KNOWN, None])
+    def test_a_written_list(self, known):
+        assert why_no_relay((), False, known) == "it names no relay"
+        assert why_no_relay(("se-mma-wg-101", "xx-yyy-wg-999"), True, KNOWN) == "mullvad owns none of its relays"
+
+
+class TestReadingTheRelayList:
+    @pytest.fixture
+    def file(self, tmp_path, monkeypatch):
+        return RelaysFile(tmp_path / "relays.json").used_by(monkeypatch, vpn_route)
+
+    def test_what_the_host_writes(self, file):
+        file.write()
+        assert read_relays() == read_relays(str(file.path)) == KNOWN
+
+    @pytest.mark.parametrize("change", [
+        {"version": 2}, {"version": True}, {"version": "1"}, {"version": 1.0}, {"surprise": 1},
+        {"fetched_at": "1798300000"}, {"fetched_at": 1.5}, {"fetched_at": True}, {"fetched_at": None},
+        {"fetched_at": -1}, {"fetched_at": 10**12},
+        {"relays": {}}, {"relays": None}, {"relays": []}, {"relays": ["se-mma-wg-001"]},
+    ], ids=str)
+    def test_a_document_of_another_shape_is_none(self, file, change):
+        file.write(**change)
+        assert read_relays() is None
+
+    @pytest.mark.parametrize("missing", ["version", "fetched_at", "relays"])
+    def test_a_missing_field_is_none(self, file, missing):
+        file.write_text(json.dumps({key: value for key, value in document().items() if key != missing}))
+        assert read_relays() is None
+
+    @pytest.mark.parametrize("entry", [
+        ["se-mma-wg-003", "Sweden", "Malmö"], ["se-mma-wg-003", "Sweden", "Malmö", True, 1], {"name": 1}, None,
+        ["se-mma-wg-3", "Sweden", "Malmö", True], ["SE-MMA-WG-003", "Sweden", "Malmö", True],
+        ["se-mma-wg-003\n", "Sweden", "Malmö", True], ["se-mma-ovpn-003", "Sweden", "Malmö", True],
+        [3, "Sweden", "Malmö", True], ["se-mma-wg-003", None, "Malmö", True], ["se-mma-wg-003", "Sweden", 3, True],
+        ["se-mma-wg-003", "S" * 65, "Malmö", True], ["se-mma-wg-003", "Sweden", "M" * 65, True],
+        ["se-mma-wg-003", "Swe\nden", "Malmö", True], ["se-mma-wg-003", "Sweden", "Mal\u202emö", True],
+        ["se-mma-wg-003", "Sweden", "Malmö", 1], ["se-mma-wg-003", "Sweden", "Malmö", "true"],
+        ["se-mma-wg-003", "Sweden", "Malmö", None], ["se-mma-wg-001", "Sweden", "Malmö", False],
+    ], ids=str)
+    def test_one_bad_relay_spoils_the_list(self, file, entry):
+        """The last is a relay the list has already."""
+        file.write([*RELAYS, entry])
+        assert read_relays() is None
+
+    @pytest.mark.parametrize("text", ["", "[]", "null", "{", "[" * 60_000, "1" * 5000], ids=[
+        "empty", "list", "null", "cut off", "nested", "long number"])
+    def test_what_is_no_document_is_none(self, file, text):
+        file.write_text(text)
+        assert read_relays() is None
+
+    def test_an_oversize_file_is_none(self, file):
+        text = json.dumps(document())
+        file.write_text(text.ljust(512 * 1024))
+        assert read_relays() == KNOWN
+        file.write_text(text.ljust(512 * 1024 + 1))
+        assert read_relays() is None
+
+    def test_anything_but_a_regular_file_is_none(self, file, tmp_path):
+        assert read_relays() is None
+        (tmp_path / "real.json").write_text(json.dumps(document()))
+        file.path.symlink_to(tmp_path / "real.json")
+        assert read_relays() is None
+        file.remove()
+        os.mkfifo(file.path)
+        assert read_relays() is None
+
+    def test_an_unchanged_file_is_not_read_again(self, file, monkeypatch):
+        file.write()
+        first = read_relays()
+        monkeypatch.setattr(vpn_route.json, "loads", lambda body: pytest.fail("parsed again"))
+        assert read_relays() is first
+
+    def test_a_new_file_of_the_same_size_and_time_is(self, file):
+        """The host gives the file the list's own time."""
+        file.write()
+        before = os.stat(file.path)
+        assert read_relays() == KNOWN
+        relays = [["se-mma-wg-003", *RELAYS[0][1:]], *RELAYS[1:]]
+        new = file.path.with_suffix(".next")
+        new.write_text(json.dumps(document(relays)))
+        os.utime(new, ns=(before.st_atime_ns, before.st_mtime_ns))
+        os.replace(new, file.path)
+        assert os.stat(file.path).st_size == before.st_size
+        assert read_relays().relays[0].name == "se-mma-wg-003"
+
+    def test_one_log_line_each_time_it_stops_being_usable(self, file, caplog):
+        for spoil in (file.remove, lambda: file.write_text("{")):
+            file.write()
+            assert read_relays() == KNOWN
+            spoil()
+            assert read_relays() is None and read_relays() is None
+        assert [record.levelno for record in caplog.records] == [logging.WARNING] * 2
+
+
+class TestExitsByPlace:
+    """`VpnRoute.way` with exits whose relays come from the published list."""
+
+    PLACES = VpnRoute(
+        ("*",), exits=(("malmo", Place("Sweden", "Malmö")), ("written", ("pl-waw-wg-101", "pl-waw-wg-001"))),
+        host_exits=(("se", "malmo"), ("pl", "written")),
+    )
+    OWNED = replace(PLACES, owned_only=True)
+
+    @pytest.fixture(autouse=True)
+    def file(self, tmp_path, monkeypatch):
+        return RelaysFile(tmp_path / "relays.json").used_by(monkeypatch, vpn_route)
+
+    def test_a_place_and_a_written_list(self, file):
+        file.write()
+        assert self.PLACES.way("example.se", True) == Way("malmo", (*MALMO_OWNED, "se-mma-wg-101"))
+        assert self.PLACES.way("example.pl", True) == Way("written", ("pl-waw-wg-101", "pl-waw-wg-001"))
+        assert self.OWNED.way("example.se", True) == Way("malmo", MALMO_OWNED)
+        assert self.OWNED.way("example.pl", True) == Way("written", ("pl-waw-wg-001",))
+        assert self.OWNED.way("example.com", True) == Way()
+
+    def test_one_route_follows_a_new_list(self, file):
+        """The browser's proxy keeps one route for as long as it runs."""
+        file.write()
+        assert self.OWNED.way("example.se", True).relays == MALMO_OWNED
+        file.write([["se-mma-wg-000", "Sweden", "Malmö", True], *RELAYS[1:]])
+        assert self.OWNED.way("example.se", True).relays == ("se-mma-wg-000", "se-mma-wg-001")
+        file.remove()
+        assert self.OWNED.way("example.se", True) == Way("malmo", ())
+        file.write()
+        assert self.OWNED.way("example.se", True).relays == MALMO_OWNED
+
+    def test_without_a_list_only_an_unfiltered_written_list_works(self):
+        assert self.PLACES.way("example.se", True) == Way("malmo", ())
+        assert self.PLACES.way("example.pl", True).relays == ("pl-waw-wg-101", "pl-waw-wg-001")
+        assert self.OWNED.way("example.pl", True) == Way("written", ())
+
+    def test_a_written_list_never_asks_for_the_file(self, monkeypatch):
+        monkeypatch.setattr(vpn_route, "read_relays", lambda: pytest.fail("read"))
+        assert self.PLACES.relays_of("written") == ("pl-waw-wg-101", "pl-waw-wg-001")
+        assert self.OWNED.relays_of("gone") == self.OWNED.relays_of("") == ()
+
+    def test_through_an_exit(self, file):
+        file.write()
+        assert through_exit(self.OWNED, "malmo").way("example.com", True) == Way("malmo", MALMO_OWNED)
+        assert through_exit(self.PLACES, "malmo").way("example.com", True).relays[-1] == "se-mma-wg-101"
+
+
+class TestAnExitAsJson:
+    @pytest.mark.parametrize("value,exit_value", [
+        ([], ()), (["pl-waw-wg-101", "pl-waw-wg-102"], WARSAW),
+        ({"country": "Sweden", "city": "Malmö"}, Place("Sweden", "Malmö")),
+        ({"country": "Sweden", "city": ""}, Place("Sweden")),
+    ], ids=str)
+    def test_a_list_or_a_place(self, value, exit_value):
+        assert exit_from_json(value) == exit_value
+
+    @pytest.mark.parametrize("value", [
+        None, "pl-waw-wg-101", 7, [7], [["pl-waw-wg-101"]], {}, {"country": "Sweden"}, {"city": "Malmö"},
+        {"country": "Sweden", "city": None}, {"country": 7, "city": ""},
+        {"country": "Sweden", "city": "Malmö", "owned": True}, {"country": "Sweden", "town": "Malmö"},
+    ], ids=str)
+    def test_anything_else_is_refused(self, value):
+        with pytest.raises(ValueError):
+            exit_from_json(value)
 
 
 @pytest.fixture
