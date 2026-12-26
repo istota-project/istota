@@ -51,6 +51,7 @@ HEAVY_MODULES = frozenset(
         "faster_whisper",
         "onnxruntime",
         "av",
+        "transcribe_cpp",
     }
 )
 

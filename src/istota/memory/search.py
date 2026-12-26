@@ -109,24 +109,11 @@ def _quiet_model_libraries():
     """
     try:
         import onnxruntime
-        from huggingface_hub.utils import disable_progress_bars
-        from huggingface_hub.utils import logging as hub_logging
 
-        disable_progress_bars()
-        hub_logging.set_verbosity_error()
+        local_models.quiet_hub()
         onnxruntime.set_default_logger_severity(3)  # errors only
     except Exception as e:
         logger.debug("Could not quiet the embedding model's libraries: %s", e)
-
-
-def _model_threads() -> int:
-    if hasattr(os, "sched_getaffinity"):  # not on macOS
-        usable = len(os.sched_getaffinity(0))
-    else:
-        usable = os.cpu_count() or 1
-    # A task's CPU quota does not show here, and waiting threads spend it: on a
-    # two-core quota, twelve took twice as long as four.
-    return min(usable, 4)
 
 
 def _load_model() -> _EmbeddingModel:
@@ -148,7 +135,7 @@ def _load_model() -> _EmbeddingModel:
     options.enable_cpu_mem_arena = False
     # Left to itself onnxruntime pins one thread to each of the machine's CPUs,
     # and prints an error for each one a container may not use.
-    options.intra_op_num_threads = _model_threads()
+    options.intra_op_num_threads = local_models.model_threads()
     session = onnxruntime.InferenceSession(
         str(files["onnx/model.onnx"]), options, providers=["CPUExecutionProvider"],
     )

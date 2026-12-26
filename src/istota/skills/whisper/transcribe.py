@@ -1,17 +1,23 @@
-"""Core transcription logic using faster-whisper."""
+"""Core transcription logic: faster-whisper, and Cohere Transcribe when named."""
 
 import time
 from pathlib import Path
 
-from istota.skills.whisper.models import select_model
+from istota.skills.whisper.models import cohere_file, is_cohere, model_directory, select_model
 
 
 def transcribe_audio(
     path: str,
     model: str = "auto",
     language: str | None = None,
+    voice_seconds: float | None = None,
 ) -> dict:
-    """Transcribe an audio file using faster-whisper.
+    """Transcribe an audio file.
+
+    faster-whisper does it, unless `model` names a Cohere model, or this is a
+    voice message, with `voice_seconds` to do it in and the model left to us, and
+    `voice.transcribe` takes it.
+    A result from Cohere has no `segments`.
 
     Returns a result dict with status, model used, detected language,
     duration, processing time, text, and segments.
@@ -34,6 +40,25 @@ def transcribe_audio(
     if not audio_path.is_file():
         return {"status": "error", "error": f"Not a regular file: {path}"}
 
+    if voice_seconds is not None and model == "auto":
+        from istota.skills.whisper import voice
+
+        start = time.monotonic()
+        heard = voice.transcribe(audio_path, language, voice_seconds)
+        if heard is not None:
+            return {
+                "status": "ok",
+                "model": heard.model,
+                "language": heard.language,
+                "language_probability": None if heard.probability is None else round(heard.probability, 4),
+                "duration_seconds": round(heard.seconds, 2),
+                "processing_seconds": round(time.monotonic() - start, 2),
+                "text": heard.text,
+            }
+
+    if is_cohere(model):
+        return _transcribe_with_cohere(audio_path, model, language)
+
     try:
         from faster_whisper import WhisperModel
     except ImportError:
@@ -48,7 +73,7 @@ def transcribe_audio(
         return {"status": "error", "error": str(e)}
 
     start = time.monotonic()
-    whisper_model = WhisperModel(model_name, device="cpu", compute_type="int8")
+    whisper_model = WhisperModel(str(model_directory(model_name)), device="cpu", compute_type="int8")
     segments_iter, info = whisper_model.transcribe(
         str(audio_path),
         language=language,
@@ -85,6 +110,40 @@ def transcribe_audio(
         "processing_seconds": round(elapsed, 2),
         "text": " ".join(full_text_parts),
         "segments": segments,
+    }
+
+
+def _transcribe_with_cohere(audio_path: Path, model: str, language: str | None) -> dict:
+    from istota.skills.whisper import cohere
+
+    if language and language not in cohere.LANGUAGES:
+        return {
+            "status": "error",
+            "error": f"'{model}' does not know the language '{language}'. "
+                     f"It knows: {', '.join(sorted(cohere.LANGUAGES))}. Use a Whisper model",
+        }
+    try:
+        select_model(model)
+        weights = cohere_file(model)
+        start = time.monotonic()
+        samples = cohere.decode_audio(audio_path)
+        text = cohere.transcribe(weights, samples, language)
+    except ImportError:
+        return {
+            "status": "error",
+            "error": "transcribe-cpp not installed. Install with: uv sync --extra whisper",
+        }
+    except Exception as e:
+        return {"status": "error", "error": str(e) or type(e).__name__}
+    return {
+        "status": "ok",
+        "model": model,
+        # It does not report what it heard, so this is what it was told.
+        "language": language,
+        "language_probability": None,
+        "duration_seconds": round(len(samples) / cohere.SAMPLE_RATE, 2),
+        "processing_seconds": round(time.monotonic() - start, 2),
+        "text": text,
     }
 
 
