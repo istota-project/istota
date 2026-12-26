@@ -204,6 +204,9 @@ class Email:
     labels: tuple = ()
     # What `mail.marks` reads off the message; never in JSON output.
     marks: MessageMarks = field(default_factory=MessageMarks)
+    # The namespace of an IMAP `id`, as on `EmailEnvelope`: the two find the
+    # message's own ledger row. 0 for Gmail and for one built by hand.
+    uidvalidity: int = 0
     # The message as the server sent it, where `read_email` was asked to keep it.
     source: bytes | None = field(default=None, repr=False)
 
@@ -702,9 +705,10 @@ def read_email(
 
         if keep_source:
             mailbox.email_message_class = _SourceMessage
+        uidvalidity = _folder_uidvalidity(mailbox, folder)
         # Fetch specific email by UID
         for msg in mailbox.fetch(AND(uid=email_id), mark_seen=False):
-            email = _msg_to_email(msg)
+            email = _msg_to_email(msg, uidvalidity)
             if keep_source:
                 email.source = msg.source
             return email
@@ -712,7 +716,7 @@ def read_email(
     raise RuntimeError(f"Email {email_id} not found in {folder}")
 
 
-def _msg_to_email(msg) -> Email:
+def _msg_to_email(msg, uidvalidity: int = 0) -> Email:
     """Map an imap-tools message to a full Email (headers, both body parts, manifest)."""
     manifest = [
         {
@@ -760,6 +764,7 @@ def _msg_to_email(msg) -> Email:
         display_names=display_names,
         calendar_parts=_calendar_parts(getattr(msg, "obj", None)),
         marks=marks_of(getattr(msg, "obj", None)),
+        uidvalidity=uidvalidity,
     )
 
 
@@ -814,9 +819,10 @@ def fetch_emails_full(
         _select(mailbox, folder, config)
         # A message that cannot be parsed is left out rather than costing the
         # caller (a briefing source, the thread walk) every other one.
+        uidvalidity = _folder_uidvalidity(mailbox, folder)
         return _fetch_each(
             mailbox, fetch_criteria, limit=limit, reverse=True,
-            build=_msg_to_email, unparsed=lambda uid: None,
+            build=lambda msg: _msg_to_email(msg, uidvalidity), unparsed=lambda uid: None,
         )
 
 

@@ -496,6 +496,12 @@ def logs(
         return f"(could not read logs: {exc})"
 
 
+def failed_one_shot(message: str) -> str:
+    """The one-shot service compose says failed, or "" when it names none."""
+    found = re.search(r'service "([\w.-]+)" didn\'t complete successfully', message)
+    return found.group(1) if found else ""
+
+
 def _service_record(
     args: list[str], service: str, *, env: dict | None = None
 ) -> dict | None:
@@ -2521,8 +2527,10 @@ class StackPool:
                 # `up` waits on web's `depends_on: daemon: service_healthy`, so
                 # a daemon that refused to start fails `up` itself, and the
                 # refusal is in the daemon's log rather than in compose's output.
+                # A one-shot service that failed keeps its reason the same way.
+                service = failed_one_shot(str(exc)) or DAEMON_SERVICE
                 raise ComposeError(
-                    f"{exc}\n--- daemon logs ---\n{logs(args, DAEMON_SERVICE, tail=40)}"
+                    f"{exc}\n--- {service} logs ---\n{logs(args, service, tail=40)}"
                 ) from exc
             if build:
                 self._built = True

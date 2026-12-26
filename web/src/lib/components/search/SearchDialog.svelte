@@ -11,10 +11,13 @@
 
   let {
     open = $bindable(false),
-    controller = createSearch(),
+    userId,
+    controller = createSearch(userId),
     features = {},
   }: {
     open?: boolean;
+    /** Whose recent searches to show. Read once: remount the dialog for another user. */
+    userId: string;
     features?: Partial<User['features']>;
     controller?: ReturnType<typeof createSearch>;
   } = $props();

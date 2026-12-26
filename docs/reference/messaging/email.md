@@ -24,13 +24,19 @@ The first line that applies decides:
 
 1. Mail to a signup address is stored.
 2. An answer to a held mail or draft, and a calendar's answer to an [invitation from Istota](../sharing.md), are handled at once. They start no task.
-3. A reply on an [email thread](#email-threads) that Istota has as a room belongs to the thread's host.
+3. A reply on an [email thread](#email-threads) that Istota has as a room belongs to the thread's host. The host's own mail to the bot alone goes to [their private email room](#the-private-email-room) and not to the thread.
 4. Mail to a plus address belongs to that user.
 5. Mail from an address in a user's settings belongs to that user.
 6. A reply to a mail the bot sent belongs to the user it was sent for.
 7. Anything else is ignored. It stays in the mailbox until it is deleted there.
 
-When a user asks the bot about its mailbox, it finds that user's mail and the mail that belongs to nobody. A **delivery report**, such as "Undelivered Mail Returned to Sender", contains the mail it is about, so the bot finds it only for the user that mail was sent for. A report that names no user's mail, such as one on an invitation, is shown to nobody. The operator finds it in the mailbox itself.
+**An address can come from the user's Nextcloud account.** This happens once, when Istota starts and finds a user in `config.toml` who is not in its database yet and has no address there. The address of the Nextcloud account with the same ID is then saved in the user's settings. The bot's account can read it only where it may see other accounts' addresses, and nothing is saved while Nextcloud gives no answer about a user who has no address in Istota either. An address that is another user's, or that two of these Nextcloud accounts have, is saved for nobody. The log then has a warning that names the users, and the address can be added in the settings of the user it belongs to. After that the settings alone count: a new address in Nextcloud changes nothing, and one the user removes stays removed.
+
+When a user asks the bot about its mailbox, it finds that user's mail and the mail that belongs to nobody. That is mail from a stranger to the bot's plain address. Newsletters in a briefing are taken from it too.
+
+Mail keeps the user it came in for. It stays theirs in the mailbox when they change their address or delete the thread's room, and so do later replies on that thread. Three kinds of mail are shown to nobody: mail of an account that was removed, also to an account made later with the same ID, mail to a plus address that names no user, and some delivery reports.
+
+A **delivery report**, such as "Undelivered Mail Returned to Sender", contains the mail it is about, so the bot finds it only for the user that mail was sent for. A report that names no user's mail, such as one on an invitation, is shown to nobody. The operator finds it in the mailbox itself.
 
 ## Which incoming mail waits
 
@@ -165,7 +171,7 @@ A thread with somebody other than the user and the bot becomes a [shared room](.
 - a stranger's first mail to the plus address is let in
 - two or more people besides the bot are on a mail that belongs to the user
 
-Everyone in From, To and Cc is a participant. The host is the only member, and other Istota users on it count as correspondents.
+Everyone in From, To and Cc is a participant. Mail between the host and the bot alone is not part of the thread, also when it is a reply on it. The host is the only member, and other Istota users on it count as correspondents.
 
 ### When the bot replies
 
@@ -176,7 +182,7 @@ Everyone in From, To and Cc is a participant. The host is the only member, and o
 
 Naming is `@Istota` anywhere, or the bot's name as the first word of a line. Quoted text does not count.
 
-A reply goes to everyone on the last mail, as far as the rules above let it out. `!istota off` as the first line of a mail [switches the bot off](../../how-to/chat/switch-istota-off-in-a-room.md) on the thread. The bot does not say that it is an AI, unless `thread_disclosure_footer` is on.
+A reply goes to the people on the mail it answers, as far as the rules above let it out. The sender is in To and everyone else in Cc. A mail that arrives in the meantime adds nobody, but somebody it dropped from the thread gets no reply. A mail with only one person besides the bot, or without the host, drops nobody. If the host is not on the mail being answered, a later one from or to its sender counts as well. `!istota off` as the first line of a mail [switches the bot off](../../how-to/chat/switch-istota-off-in-a-room.md) on the thread. The bot does not say that it is an AI, unless `thread_disclosure_footer` is on.
 
 ### The thread in web chat
 
@@ -193,7 +199,7 @@ It gives the sender, the thread, the start of the new text, and what happened. A
 
 ## The private email room
 
-Mail between a user and the bot alone is one room of the user's. Their first mail makes it. In web chat it is read-only: write a mail to go on. Mail that the bot sends to the user's own addresses is added to it. A scheduled job delivers there with `target = "email"`.
+Mail between a user and the bot alone is one room of the user's. Their first mail makes it. A user can write to the bot alone from a thread they host: the question and the answer stay in this room, and nobody else on the thread gets them. The bot then has only what the mail quotes of the thread, and can look the thread up when asked. Another user's mail to the bot alone from the thread is still the thread's. In web chat it is read-only: write a mail to go on. Mail that the bot sends to the user's own addresses is added to it. A scheduled job delivers there with `target = "email"`.
 
 ## Connected accounts
 

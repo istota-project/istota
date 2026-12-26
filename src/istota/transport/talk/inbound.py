@@ -14,6 +14,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
+
 from istota import confirmations, db
 from istota.rooms import veto as room_veto
 from istota.rooms import speech_gate
@@ -56,6 +58,34 @@ _ROSTER_CURRENT_SECONDS = 10.0
 def _roster_just_fetched(conversation_token: str) -> bool:
     cached = _participant_cache.get(conversation_token)
     return cached is not None and time.monotonic() - cached[1] < _ROSTER_CURRENT_SECONDS
+
+# When a membership message last made this process read a room's roster again. A
+# roster requested before that is never cached: it can lack whoever joined.
+_roster_changed_at: dict[str, float] = {}
+
+# The reconciliation pass reads the roster of a room somebody's deliveries go to
+# unless it is younger than this, which only matters where every poll cycle is
+# a full sweep.
+_DELIVERY_ROSTER_SECONDS = 60.0
+
+# How long a pass waits for the settings and HEARTBEAT.md files that
+# name delivery rooms: the workspace can be a network mount.
+_DELIVERY_ROOMS_TIMEOUT_SECONDS = 10.0
+
+# The system messages Talk posts when who can read a conversation changes
+# (nextcloud/spreed, `lib/Chat/SystemMessage/Listener.php`). Opening a
+# conversation to guests adds nobody by itself, and closing it removes them.
+# A guest who joins through the link, somebody invited by mail and a user who
+# joined through the link and leaves are announced by nothing, which is what
+# the reconciliation pass is for.
+_MEMBERSHIP_MESSAGES = frozenset({
+    "user_added", "user_removed",
+    "group_added", "group_removed",
+    "circle_added", "circle_removed",
+    "federated_user_added", "federated_user_removed",
+    "phone_added", "phone_removed",
+    "guests_allowed", "guests_disallowed",
+})
 
 # Per page of the signaling drain's fetch: what `poll_messages(timeout=0)`
 # allowed the one request it used to make.
@@ -225,6 +255,24 @@ def is_addressed(message: dict, bot_username: str) -> bool:
     )
 
 
+async def _fetch_roster(client: TalkClient, conversation_token: str) -> list[dict]:
+    """One conversation's participants from Talk, cached. Raises on a failure.
+
+    Stamped with when it was asked for, and cached only over an older answer:
+    the reconciliation pass and the event stream can have a request for one
+    room out at once, and the slower one must not bring back a roster from
+    before a join. An empty answer is not cached: the bot is on every roster,
+    so it says the read failed.
+    """
+    asked = time.monotonic()
+    participants = await client.get_participants(conversation_token)
+    cached = _participant_cache.get(conversation_token)
+    superseded = asked < _roster_changed_at.get(conversation_token, asked)
+    if participants and not superseded and (cached is None or cached[1] <= asked):
+        _participant_cache[conversation_token] = (participants, asked)
+    return participants
+
+
 async def _get_participants(
     client: TalkClient,
     conversation_token: str,
@@ -253,8 +301,7 @@ async def _get_participants(
             return participants
 
     try:
-        participants = await client.get_participants(conversation_token)
-        _participant_cache[conversation_token] = (participants, now)
+        participants = await _fetch_roster(client, conversation_token)
         logger.debug(
             "Room %s (type=%s) has %d participants → %s",
             conversation_token, conv_type, len(participants),
@@ -556,6 +603,8 @@ class _RoomPlan:
     needs_participants: bool
     needs_cursor_init: bool
     needs_backfill: bool
+    # A membership change here was announced and its roster not read since.
+    roster_unknown: bool = False
     # Filled by the fetch phase.
     participants: list[dict] | None = None
     latest_id: int | None = None
@@ -647,8 +696,150 @@ def _plan_room_pass(
             needs_backfill=not db.has_cached_talk_messages(
                 conn, conversation_token,
             ) and not room_veto.is_vetoed_ref(conn, "talk", conversation_token),
+            roster_unknown=db.roster_unknown(conn, canonical),
         ))
     return plans
+
+
+async def _refresh_delivery_rosters(
+    config: Config, client: TalkClient, plans: list[_RoomPlan], *, due: bool,
+) -> dict[str, float]:
+    """Read again who is in the rooms a personal delivery depends on.
+
+    A join that no message announced, or whose message was missed, is found
+    here and nowhere else. ``due`` is the pass that also archives, every five
+    minutes: it covers each room some user's deliveries go to. A room whose
+    last announced change could not be read (`db.mark_roster_unknown`) is asked
+    about on every pass, so its deliveries resume soon after Talk answers. No
+    other room costs a request.
+
+    Returns when each roster was asked for, by conversation. A room whose read
+    failed is left as it was.
+    Once Talk does not answer at all the rest wait for the next pass, rather
+    than each running into its own timeout.
+    """
+    candidates = [
+        plan for plan in plans
+        if plan.conv_type not in (1, 4) and not plan.needs_participants
+        and (due or plan.roster_unknown)
+    ]
+    if not candidates:
+        return {}
+    rooms = await _delivery_rooms(config)
+    if rooms is None:
+        return {}
+    asked: dict[str, float] = {}
+    for plan in candidates:
+        now = time.monotonic()
+        if not plan.roster_unknown:
+            cached = _participant_cache.get(plan.token)
+            if plan.token not in rooms or (
+                cached and cached[0] and now - cached[1] < _DELIVERY_ROSTER_SECONDS
+            ):
+                continue
+        try:
+            await _fetch_roster(client, plan.token)
+        except Exception as e:  # noqa: BLE001 — the pass goes on without it
+            logger.warning(
+                "Could not re-read the participants of %s: %s",
+                plan.token, type(e).__name__,
+            )
+            if isinstance(e, httpx.TransportError):
+                break
+            continue
+        asked[plan.token] = now
+    return asked
+
+
+def _apply_delivery_rosters(
+    conn, config: Config, asked: dict[str, float],
+) -> None:
+    """Record what `_refresh_delivery_rosters` read, inside the write phase.
+
+    Taken from the cache, not from the answer: a join applied while the request
+    was out has either put a newer roster there or left none.
+    """
+    for conversation_token, since in asked.items():
+        cached = _participant_cache.get(conversation_token)
+        if cached is None or not cached[0] or cached[1] < since:
+            continue
+        _sync_talk_roster(conn, config, conversation_token, cached[0], current=True)
+
+
+async def _delivery_rooms(config: Config) -> set[str] | None:
+    """`routing.talk_delivery_rooms` off the loop, or None when it failed."""
+    from ..routing import talk_delivery_rooms
+
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(
+                talk_delivery_rooms, config, busy_timeout_ms=DB_BUSY_TIMEOUT_MS,
+            ),
+            timeout=_DELIVERY_ROOMS_TIMEOUT_SECONDS,
+        )
+    except Exception as e:  # noqa: BLE001 — must never abort the poll batch
+        logger.warning("Could not read which Talk rooms deliveries go to: %s: %s",
+                       type(e).__name__, e)
+        return None
+
+
+def _membership_changed(messages: list[dict]) -> bool:
+    return any(
+        msg.get("messageType") == "system"
+        and str(msg.get("systemMessage") or "") in _MEMBERSHIP_MESSAGES
+        for msg in messages
+    )
+
+
+async def _read_changed_rosters(
+    client: TalkClient, results: list[tuple[str, list[dict]]], conv_types: dict,
+) -> dict[str, list[dict] | None]:
+    """A fresh roster for each conversation of the batch whose people changed.
+
+    None is a roster that could not be read. The cached one is dropped first,
+    so nothing in the batch can use it either way. A roster always holds the
+    bot, so an empty answer is a failed read. Talk posts no such message in a
+    one-to-one conversation.
+    """
+    changed: dict[str, list[dict] | None] = {}
+    for conversation_token, messages in results:
+        if conv_types.get(conversation_token, 1) == 1 or not _membership_changed(messages):
+            continue
+        _roster_changed_at[conversation_token] = time.monotonic()
+        _participant_cache.pop(conversation_token, None)
+        roster: list[dict] = []
+        try:
+            roster = await _fetch_roster(client, conversation_token)
+        except Exception as e:  # noqa: BLE001 — recorded as unknown instead
+            logger.warning(
+                "The people in %s changed and could not be read (%s); the room "
+                "counts as shared until they are",
+                conversation_token, type(e).__name__,
+            )
+        changed[conversation_token] = roster or None
+    return changed
+
+
+def _apply_changed_roster(
+    conn, config: Config, conversation_token: str, roster: list[dict] | None,
+) -> None:
+    """Record one of `_read_changed_rosters`' answers, before any message of the
+    batch is handled. A room switched off is no exception: deliveries still
+    reach it."""
+    if roster is None:
+        room_token = (
+            db.resolve_room_token(conn, "talk", conversation_token)
+            or db._canonical_room_token(conn, conversation_token, cross_surface=False)
+        )
+        if db.get_room(conn, room_token) is not None:
+            db.mark_roster_unknown(conn, room_token, "talk")
+        return
+    # The reconciliation pass may have asked again since.
+    cached = _participant_cache.get(conversation_token)
+    _sync_talk_roster(
+        conn, config, conversation_token,
+        cached[0] if cached and cached[0] else roster, current=True,
+    )
 
 
 async def _fetch_room_pass(
@@ -1077,6 +1268,10 @@ async def reconcile_talk_rooms(
         plans = _plan_room_pass(conn, config, conversations, conv_types, conv_names)
 
     await _fetch_room_pass(client, config, plans)
+    archive_pass = full_sweep if archive is None else archive
+    rosters_asked = {} if stale_listing else (
+        await _refresh_delivery_rosters(config, client, plans, due=bool(archive_pass))
+    )
 
     async with contextlib.AsyncExitStack() as stack:
         # Instrumentation outermost, then the transport lock, then the
@@ -1093,6 +1288,7 @@ async def reconcile_talk_rooms(
             conn, config, client, plans,
             full_sweep=full_sweep, open_poll=open_poll,
         )
+        _apply_delivery_rosters(conn, config, rosters_asked)
 
         # Read back rather than reconstructed from the plans: `_apply_room_pass`
         # re-reads a cursor another writer may have initialised since the plan
@@ -1124,7 +1320,7 @@ async def reconcile_talk_rooms(
         live_talk_tokens = {
             c.get("token") for c in conversations if c.get("token")
         }
-        if (full_sweep if archive is None else archive) and live_talk_tokens:
+        if archive_pass and live_talk_tokens:
             n = db.archive_orphaned_talk_rooms(conn, live_talk_tokens)
             if n:
                 logger.info("Archived %d Talk room(s) no longer in Nextcloud", n)
@@ -1646,13 +1842,15 @@ def _sync_talk_roster(
         present.append(ref.surface_ref)
         if ref.user_id:
             present_users.add(ref.user_id)
+    if current:
+        db.clear_roster_unknown(conn, room_token, "talk")
+    if baseline:
+        db.mark_audience_baseline(conn, room_token, "talk")
     db.sync_room_roster(
         conn, room_token=room_token, surface="talk", present=present,
     )
     if current:
         _drop_departed_talk_members(conn, room_token, present, present_users)
-    if baseline:
-        db.mark_audience_baseline(conn, room_token, "talk")
 
 
 #: How many classifier calls one batch runs at once.
@@ -1667,6 +1865,7 @@ async def _classify_batch_ahead(
     client: TalkClient,
     results: list[tuple[str, list[dict]]],
     conv_types: dict,
+    unread: frozenset[str] = frozenset(),
 ) -> dict[tuple[str, int], "speech_gate.GateDecision"]:
     """The speech gate's classifier answers for a batch, keyed ``(token, id)``.
 
@@ -1676,7 +1875,8 @@ async def _classify_batch_ahead(
     classifier rung, so only those are submitted, and `classify_ahead` drops
     the ones in a room holding one human; each sees the turns ahead of it in
     the batch, guests' included, which are not stored yet. A turn this pass did not answer is
-    decided in the transaction without one, which fails closed.
+    decided in the transaction without one, which fails closed. ``unread`` names
+    the conversations whose roster was just asked for and not answered.
 
     The calls run concurrently, a few at a time, under one deadline for the
     whole pass: each window depends on the text of earlier turns and not on
@@ -1700,7 +1900,7 @@ async def _classify_batch_ahead(
         if conversation_token not in on:
             continue
         earlier: list[tuple[str, str]] = []
-        participants: list[dict] | None = None
+        participants: list[dict] | None = [] if conversation_token in unread else None
         for msg in messages:
             if msg.get("messageType", "") == "system":
                 continue
@@ -1881,7 +2081,13 @@ async def _process_poll_results(
     held_acks: list[tuple[str, int, int, int | None, str | None]] = []
     # Before the transaction opens: a classifier call under it would hold the
     # WAL write lock for the whole model call.
-    ahead = await _classify_batch_ahead(config, client, results, conv_types)
+    #
+    # The rosters first, so the classifier and every turn below read the same
+    # people, a turn sent before the join in this batch included: its answer
+    # is posted after it.
+    changed = await _read_changed_rosters(client, results, conv_types)
+    unread = frozenset(token for token, roster in changed.items() if roster is None)
+    ahead = await _classify_batch_ahead(config, client, results, conv_types, unread)
     offer_replies = await _classify_replies_ahead(config, results)
 
     async with contextlib.AsyncExitStack() as stack:
@@ -1900,6 +2106,13 @@ async def _process_poll_results(
         for conversation_token, messages in results:
             if not messages:
                 continue
+
+            if conversation_token in changed:
+                _apply_changed_roster(
+                    conn, config, conversation_token, changed[conversation_token],
+                )
+                if conversation_token not in unread:
+                    synced_rosters.add(conversation_token)
 
             # Process messages in order (oldest first)
             for msg in messages:
@@ -1973,7 +2186,9 @@ async def _process_poll_results(
                     actor_id = author.user_id
 
                 conv_type = conv_types.get(conversation_token, 1)
-                participants = await _await_in_txn(
+                # Not asked again in this batch once it did not answer: each
+                # try can run to the timeout with the write lock held.
+                participants = [] if conversation_token in unread else await _await_in_txn(
                     hold, _get_participants(client, conversation_token, conv_type),
                 )
                 if participants and conversation_token not in synced_rosters:

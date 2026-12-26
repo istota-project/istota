@@ -497,7 +497,8 @@ def test_a_reported_handoff_wakes_it_and_a_confirmed_completion_closes_it(scenar
         assert _task_status(vm, task_id) == "completed"
         assert scenario.assignment()["state"] == "completed", scenario.assignment()
         notices = scenario.notices()
-        assert f"closed:{scenario.assignment_id}" in notices, notices
+        # The user ended it, so the bell has nothing left to tell them.
+        assert f"closed:{scenario.assignment_id}" not in notices, notices
         assert notices.get(f"completion:{scenario.assignment_id}") != "open", notices
         assert notices.get(f"handoff:{scenario.assignment_id}:{scenario.action_id}") != "open", notices
         time.sleep(1)

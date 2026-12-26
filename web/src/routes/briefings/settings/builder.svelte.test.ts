@@ -458,6 +458,16 @@ describe('briefing block builder', () => {
     expect(screen.getAllByTitle('Off')).toHaveLength(1);
   });
 
+  it('says why a briefing in a room the user left does not run', async () => {
+    const listed = await api.getBriefings();
+    listed.briefings[0].room_refused = "room 'x' is not one of your rooms";
+    api.getBriefings.mockResolvedValue(listed);
+    page.url = new URL('http://localhost/istota/briefings/settings?name=morning');
+    await mount();
+    expect(screen.getByText("You are not in this briefing's room")).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /^Enabled/ })).toBeEnabled();
+  });
+
   it('opens an empty disabled schedule by URL with its schedule beside its content', async () => {
     page.url = new URL('http://localhost/istota/briefings/settings?name=muted');
     await mount();

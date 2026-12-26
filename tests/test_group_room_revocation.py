@@ -841,6 +841,27 @@ class TestAnAdminOutsideTheGroup:
         assert "isn't yours" not in str(reply)
         assert _task_row(config, task_id)["cancel_requested"] == 1
 
+    @pytest.mark.parametrize("actor, in_the_room, described", [
+        ("carol", False, False), ("bob", True, True),
+    ])
+    async def test_a_stop_describes_the_task_only_to_a_member(
+        self, config, room, actor, in_the_room, described,
+    ):
+        from istota import commands, confirmations
+
+        config.admin_users = {"carol"}
+        task_id = _task(config, room, "bob", status="running")
+        with db.get_db(config.db_path) as conn:
+            label = confirmations.describe_prompt(db.get_task(conn, task_id).prompt)
+            here = room if in_the_room else db.create_web_chat_room(conn, actor, "Mine").token
+            reply = await commands.cmd_stop(commands.CommandContext(
+                config=config, conn=conn, user_id=actor, conversation_token=here,
+                surface="web", args=str(task_id),
+            ))
+        assert f"#{task_id}" in reply
+        assert (label in reply) is described
+        assert _task_row(config, task_id)["cancel_requested"] == 1
+
     @_needs_web
     async def test_the_admin_task_events_view_follows_the_group(self, client, config, room):
         """The dashboard's cross-user events view refuses a group-room task to

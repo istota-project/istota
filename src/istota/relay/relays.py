@@ -376,10 +376,16 @@ _REPLY_NOTICES = {
 
 
 def answer_body(relay, text: str) -> str:
-    """One stable attribution header outside the exact authorized answer."""
+    """One stable attribution header outside the exact authorized answer.
+
+    The one for a removed account is no longer than any with an id, so an
+    answer that was accepted still fits when it is returned.
+    """
     from istota.confirmations import flatten
 
-    return f"Answer from {flatten(relay['recipient_user_id'])}:\n\n{text}"
+    sender = relay["recipient_user_id"]
+    header = "Removed user:" if sender == db.REMOVED_USER else f"Answer from {flatten(sender)}:"
+    return f"{header}\n\n{text}"
 
 
 def _answer_fits(config, relay, text: str) -> bool:
@@ -861,7 +867,7 @@ async def deliver_question(config, row) -> None:
     try:
         with db.get_db(config.db_path) as conn:
             relay = conn.execute("SELECT origin,surface FROM message_relays WHERE id=?", (row["relay_id"],)).fetchone()
-        if relay is None:
+        if relay is None or relay["origin"] is None:
             raise RequestError("request_unavailable")
         if row["state"] == "queued":
             await verify_private_audience(config, actor_user_id=row["requester_user_id"], origin=json.loads(relay["origin"]))

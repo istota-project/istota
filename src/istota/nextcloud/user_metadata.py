@@ -2,6 +2,7 @@
 
 import logging
 
+from istota import user_profiles
 from istota.config import Config
 from istota.nextcloud.compat import ocs_get
 
@@ -45,7 +46,9 @@ def hydrate_user_configs(config: Config) -> None:
 
     Override logic:
     - display_name: always uses Nextcloud's value (canonical source)
-    - email: API email appended to email_addresses if not already present (case-insensitive)
+    - email: seed-only. Stored in the profile of a user who has none yet and
+      whose config.toml block names no address, if it is no other user's
+      (`user_profiles.seed_nextcloud_addresses`). Used only if it was stored.
     - timezone: seed-only (ISSUE-102). Nextcloud fills in the timezone only
       when the user has not set one in the Istota UI; an explicit Istota value
       wins over Nextcloud and survives restarts.
@@ -56,6 +59,7 @@ def hydrate_user_configs(config: Config) -> None:
         logger.info("Skipping user hydration: Nextcloud not configured")
         return
 
+    addresses: dict[str, str] = {}
     for user_id, user_config in config.users.items():
         # Fetch basic user info (display name, email)
         info = fetch_user_info(config, user_id)
@@ -66,13 +70,7 @@ def hydrate_user_configs(config: Config) -> None:
                 user_config.display_name = api_name
                 logger.debug("Set display_name for %s: %s", user_id, api_name)
 
-            # email: append if not already present
-            api_email = info.get("email", "")
-            if api_email:
-                existing_lower = [e.lower() for e in user_config.email_addresses]
-                if api_email.lower() not in existing_lower:
-                    user_config.email_addresses.append(api_email)
-                    logger.info("Hydrated email for %s: %s", user_id, api_email)
+            addresses[user_id] = info.get("email") or ""
 
         # Timezone is seed-only (ISSUE-102): Nextcloud fills it in only when the
         # user hasn't set one in the Istota UI. A timezone the user picked in the
@@ -86,3 +84,12 @@ def hydrate_user_configs(config: Config) -> None:
             if tz:
                 user_config.timezone = tz
                 logger.debug("Seeded timezone for %s from Nextcloud: %s", user_id, tz)
+
+    # After the loop: it needs every account's address, and it makes the rows of
+    # new users, which carry the name and timezone set above.
+    stored = user_profiles.seed_nextcloud_addresses(
+        config.db_path, config.users, addresses,
+    )
+    for user_id, address in stored.items():
+        config.users[user_id].email_addresses = [address]
+        logger.info("Stored the Nextcloud address of %s", user_id)

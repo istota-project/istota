@@ -192,9 +192,10 @@ def host_present(conn: sqlite3.Connection, room_token: str, user_id: str) -> boo
     """Whether ``user_id`` is still in the room: a member, and not someone every
     one of whose participant rows has ended (they left the surface's roster).
 
-    A member who hid the room is still in it. Hiding drops web membership and
-    writes a dismissal tombstone, but it is a view preference; reading it as
-    leaving would take a room's host away because they tidied their sidebar.
+    A member who hid the room is still in it: hiding is a view preference and
+    keeps the membership. A dismissal without a member row is a hide from before
+    it did, one `db._migrate_hidden_room_members` could not restore, and counts
+    the same.
     """
     room_token = db._canonical_room_token(conn, room_token, cross_surface=False)
     if not (db.is_room_member(conn, room_token, user_id)
@@ -317,11 +318,9 @@ def settings_refusal(conn: sqlite3.Connection, room_token: str, user_id: str) ->
     settings: every member has those. In a group-owned room they are the
     group's current owners', at any headcount (`groups.rooms`).
 
-    Hiding a Talk-backed room drops the hider's membership, so a room can
-    count one human while two are in it (ISSUE-1242). A room that reads as
-    private is therefore its host's while the host is present, a host who hid
-    it included (`host_present`), and otherwise its one member's; never a
-    non-member's.
+    A room that reads as private is its host's while the host is present, a
+    host who hid it included (`host_present`), and otherwise its one member's;
+    never a non-member's (ISSUE-1242).
     """
     room_token = db._canonical_room_token(conn, room_token, cross_surface=False)
     room = db.get_room(conn, room_token)

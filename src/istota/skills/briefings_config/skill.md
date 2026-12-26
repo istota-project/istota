@@ -25,10 +25,11 @@ istota-skill briefings_config schedule set --name NAME [--cron CRON] [--title TI
 istota-skill briefings_config schedule remove --name NAME [--confirmed]
 ```
 
-`schedule list` returns the user's timezone and each briefing with `name`, `title`, `cron`, `timezone`, `output`, `conversation_token`, `enabled`, `held` and `next_run`. Run it before you describe or change a schedule; do not answer from memory.
+`schedule list` returns the user's timezone and each briefing with `name`, `title`, `cron`, `timezone`, `output`, `conversation_token`, `enabled`, `held`, `room_refused` and `next_run`. Run it before you describe or change a schedule; do not answer from memory.
 
 - `held` is `null`, or `{at, by_label}` when an administrator has paused the briefing. A held briefing does not run, whatever `enabled` says. Only an administrator can lift the hold; the user can still change and save the schedule meanwhile.
-- `next_run` is the next time the cron fires, in the user's timezone. It is `null` when the briefing is disabled or held.
+- `room_refused` is `null`, or says why the briefing is not run: it names a room the user is not in, usually one they have left. Set another room, or another `--output` with `--conversation-token ""`: the stored room is checked whatever the output is.
+- `next_run` is the next time the cron fires, in the user's timezone. It is `null` when the briefing is disabled, held or refused for its room.
 
 `schedule set` creates a briefing or changes one. Flags you leave out keep their stored value, so pass only what the user asked to change. A new name needs `--cron`. `--title ""` clears the title, and the name is shown in its place. The answer has `state` (`created`, `updated` or `noop`) and the briefing as `schedule list` shows it.
 

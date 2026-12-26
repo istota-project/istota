@@ -33,14 +33,18 @@
  * `chat.ts` change belonging to the stage that touches the drain. The two
  * inputs above already cover everything it would report.
  *
- * A report is about the moment a request ended, and nothing here is stamped:
- * a send bounded at 30s can report a gap that closed while it was stalling,
- * so the banner can come back up for one backoff step after the connection
- * has actually returned. Left alone deliberately — the probe corrects it
- * within 5s, and the alternative is a generation on every call site.
+ * Two readings of the one fact (ISSUE-1502). `online` is the last report, so a
+ * caller whose own request just failed can ask it whether that was a gap.
+ * `settledOnline` moves only once the last report has stood for a while, and is
+ * what anything shown to the user reads: on a weak connection requests fail and
+ * answer in turn, and `online` turns over with every one of them.
  *
- * Nothing here reports to the user. The banner reads `online`; a connectivity
- * state is not an event, so it never goes through `notify()`.
+ * A report is about the moment a request ended, and nothing here is stamped:
+ * a send bounded at 30s can report a gap that closed while it was stalling.
+ * The first probe corrects that before `settledOnline` has moved.
+ *
+ * Nothing here reports to the user. The chat page raises the notice; a
+ * connectivity state is not an event, so it is never raised from here.
  */
 import { get, writable, type Readable } from 'svelte/store';
 import { getChatConfig, type SendFailure } from '$lib/api';
@@ -50,7 +54,7 @@ import { onDocumentVisible } from '@minot/ui/ui/visibility';
  * How long a probe may run before it counts as a gap.
  *
  * Far below `SEND_TIMEOUT_MS`: a send is worth waiting 30s for because it is
- * the user's message, while a probe is a question we will ask again in five
+ * the user's message, while a probe is a question we will ask again in a few
  * seconds and whose slow answer is itself the answer.
  */
 export const PROBE_TIMEOUT_MS = 5_000;
@@ -58,14 +62,21 @@ export const PROBE_TIMEOUT_MS = 5_000;
 /**
  * Probe cadence while offline, in ms; the last entry repeats.
  *
- * Front-loaded because the common gap is short (a lift, a tunnel, a handover)
- * and the user is looking at the banner, and flattened at a minute because the
- * long gap is a phone in a pocket with no signal, where each probe is a radio
- * wake for an answer nothing is waiting on.
+ * The first is quick because most failures are one lost request, and it is what
+ * clears those before `settledOnline` moves. Flattened at 20s because a server
+ * that comes back fires no `online` event, so this is how long the notice can
+ * outlast the outage.
  */
-export const PROBE_BACKOFF_MS = [5_000, 10_000, 20_000, 40_000, 60_000];
+export const PROBE_BACKOFF_MS = [1_000, 5_000, 10_000, 20_000];
+
+/** How long a gap must last to count as settled. Leaves the first probe time to answer. */
+export const SETTLE_OFFLINE_MS = 3_000;
+
+/** How long the answers must last before a settled gap is over. */
+export const SETTLE_ONLINE_MS = 2_000;
 
 const state = writable(true);
+const settled = writable(true);
 
 /**
  * Whether the app can currently reach its server.
@@ -78,8 +89,12 @@ const state = writable(true);
  */
 export const online: Readable<boolean> = { subscribe: state.subscribe };
 
+/** `online`, once it has stopped changing. For what the user sees. */
+export const settledOnline: Readable<boolean> = { subscribe: settled.subscribe };
+
 let listening = false;
 let timer: ReturnType<typeof setTimeout> | null = null;
+let settleTimer: ReturnType<typeof setTimeout> | null = null;
 let backoffStep = 0;
 let inFlight: Promise<boolean> | null = null;
 let offlineHandler: (() => void) | null = null;
@@ -137,9 +152,24 @@ function probeNow(): void {
   void probeAndRearm();
 }
 
+function settle(next: boolean, delay: number): void {
+  if (settleTimer !== null) clearTimeout(settleTimer);
+  settleTimer = null;
+  if (get(settled) === next) return;
+  if (delay === 0) {
+    settled.set(next);
+    return;
+  }
+  settleTimer = setTimeout(() => {
+    settleTimer = null;
+    settled.set(next);
+  }, delay);
+}
+
 function setOnline(next: boolean): void {
   if (get(state) === next) return;
   state.set(next);
+  settle(next, next ? SETTLE_ONLINE_MS : SETTLE_OFFLINE_MS);
   if (next) {
     cancelSchedule();
     backoffStep = 0;
@@ -149,6 +179,12 @@ function setOnline(next: boolean): void {
     backoffStep = 0;
     armProbe();
   }
+}
+
+/** The browser says there is no interface, which no later answer can soften. */
+function interfaceDown(): void {
+  setOnline(false);
+  settle(false, 0);
 }
 
 /**
@@ -228,7 +264,7 @@ export function startConnectivity(): () => void {
   if (listening) return () => {};
   listening = true;
 
-  offlineHandler = () => setOnline(false);
+  offlineHandler = interfaceDown;
   onlineHandler = () => probeNow();
   window.addEventListener('offline', offlineHandler);
   window.addEventListener('online', onlineHandler);
@@ -237,7 +273,7 @@ export function startConnectivity(): () => void {
 
   // A page loaded with the interface already down — the case the whole feature
   // exists for — has no event coming to tell it so.
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) setOnline(false);
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) interfaceDown();
 
   // Starting while already offline arms nothing above: `setOnline` returns
   // early on an unchanged value, and `armProbe` refuses before `listening`.

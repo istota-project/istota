@@ -6256,10 +6256,31 @@ def _confirmation_cards(conn, task_ids) -> dict[int, dict]:
     return cards
 
 
-def _load_task_events(task_id: int, since_seq: int) -> list[dict]:
-    from istota import db
+def _load_task_events(
+    task_id: int, since_seq: int, viewer: str, *, admin_view: bool = False,
+) -> list[dict]:
+    """A task's events after ``since_seq`` as ``viewer`` may read them.
+
+    An admin who is not the owner gets the steps and the answer. The question a
+    turn parks on is the owner's alone, and its text streams before anybody
+    knows it is one, so no text or reasoning streams to them. ``admin_view``
+    (the admin dashboard's snapshot) keeps that text for a task that never asked.
+    """
+    from istota import confirmations, db
     with db.get_db(_config.db_path) as conn:
         events = db.get_task_events(conn, task_id, since_seq)
+        task = db.get_task(conn, task_id)
+        if task is None or task.user_id != viewer:
+            if not admin_view or task is None or task.confirmation_prompt is not None:
+                hidden = {"text_delta", "thinking"}
+                if _config.scheduler.progress_show_text:
+                    # The kind then carries the model's text beside the notices.
+                    hidden.add("progress_text")
+                events = [ev for ev in events if ev["kind"] not in hidden]
+            for ev in events:
+                if ev["kind"] in ("confirmation", "confirmed"):
+                    ev["payload"] = {"prompt": confirmations.PRIVATE_GATE_TEXT}
+            return events
         # The stored frame says nothing about who answers; that is decided
         # when it is served, since the room or the hold can change after.
         if any(ev["kind"] == "confirmation" for ev in events):
@@ -6370,7 +6391,7 @@ async def chat_task_events(
 ):
     """Snapshot of a task's events (web chat reconnect / late connect)."""
     await _authorize_task_access(task_id, user)
-    events = await asyncio.to_thread(_load_task_events, task_id, since_seq)
+    events = await asyncio.to_thread(_load_task_events, task_id, since_seq, user["username"])
     # Polling-fallback backstop: a terminal task whose `done` the client can't
     # reach (a crash that skipped finish()) gets a synthesized terminal frame so
     # the poll loop settles instead of spinning forever. Retries no longer reach
@@ -6413,7 +6434,8 @@ async def chat_task_stream(
             # stream at the next read, whether or not the cancel has landed.
             if await asyncio.to_thread(_task_delivery_refused, task_id, user["username"]):
                 return
-            events = await asyncio.to_thread(_load_task_events, task_id, last)
+            events = await asyncio.to_thread(
+                _load_task_events, task_id, last, user["username"])
             for ev in events:
                 last = ev["seq"]
                 payload = json.dumps(ev["payload"])
@@ -7143,7 +7165,9 @@ async def admin_task_events(
     if owner is None or await asyncio.to_thread(
             _task_delivery_refused, task_id, user["username"]):
         raise HTTPException(status_code=404, detail="task not found")
-    events = await asyncio.to_thread(_load_task_events, task_id, since_seq)
+    events = await asyncio.to_thread(
+        _load_task_events, task_id, since_seq, user["username"], admin_view=True,
+    )
     return {"events": events}
 
 
@@ -10384,8 +10408,8 @@ def _chat_update_room(
         # in a shared room they are the host's. Colour and hiding stay per
         # member. Checked before any write, so a refused body changes nothing.
         if name is not None or any(v is not _UNSET for v in (model, effort, brain, provider)):
-            # The handle outlives membership (a hidden Talk-backed room), so
-            # ask for current membership as `push_notifications` does.
+            # A handle can outlive membership, so ask for current membership
+            # as `push_notifications` does.
             if not db.is_room_member(conn, room.token, username):
                 raise _RoomSettingsRefused(room_policy.NOT_A_MEMBER_REFUSAL)
             refusal = room_policy.settings_refusal(conn, room.token, username)
@@ -10500,18 +10524,17 @@ def _chat_update_room(
             if archived is not None:
                 reg = db.get_room(conn, updated.token)
                 if _is_talk_backed(conn, reg, updated.token):
-                    # Shared Talk room: hide per-user via membership, never via
-                    # the global archived flag (ISSUE-134) — that would hide it
-                    # from the other participants too. Mirror _chat_delete_room:
-                    # the dismissal tombstone is what makes the hide durable
-                    # against the poll's membership re-seed, so write/clear it
-                    # alongside the membership change.
+                    # Shared Talk room: hide per-user via the dismissal, never
+                    # via the global archived flag (ISSUE-134) — that would hide
+                    # it from the other participants too. Membership stays, as
+                    # in the arm below and in _chat_delete_room.
                     if archived:
-                        db.remove_room_member(conn, updated.token, username)
                         db.dismiss_room(conn, updated.token, username)
                     else:
                         # Un-hiding is the member's own act on a room they
-                        # already read: not a join (D3).
+                        # already read: not a join (D3). The insert is for a
+                        # hide from before membership was kept that
+                        # `_migrate_hidden_room_members` left alone.
                         db.add_room_member(
                             conn, updated.token, username, acknowledged=True,
                         )
@@ -10624,16 +10647,12 @@ def _chat_delete_room(username: str, room_id: int) -> str:
             return "group_managed"
         if db.count_active_web_tasks(conn, room.token, username) > 0:
             return "busy"
-        # Drop only this user's membership and archive their own handle; the
-        # global `rooms.archived` flag stays reserved for "the bot left the
-        # Nextcloud room" (archive_orphaned_talk_rooms).
+        # Hide it for this user and archive their own handle; the global
+        # `rooms.archived` flag stays reserved for "the bot left the Nextcloud
+        # room" (archive_orphaned_talk_rooms). Membership stays: their handle
+        # still opens the room, so they count among its readers. The dismissal
+        # keeps it off the web list until they post in it (`record_inbound`).
         if removal == "hide":
-            db.remove_room_member(conn, room.token, username)
-            # Durable hide tombstone: the poll-time Talk-room registration
-            # backfill re-adds membership for every participant, so dropping the
-            # membership row alone wouldn't keep the room hidden. The tombstone
-            # excludes it from the web list until the user re-engages (posts in
-            # the room), which clears it via `record_inbound`.
             db.dismiss_room(conn, room.token, username)
             db.update_web_chat_room(conn, room_id, archived=True)
             return "ok"
@@ -10859,7 +10878,7 @@ def _chat_member_room(conn, username: str, room_id: int):
     """``(handle, registry room)`` when ``username`` holds this handle *and* is a
     member of its room, else None.
 
-    Both, because a handle survives a Talk-backed room's per-user hide; the
+    Both, because a handle alone is not membership; the
     membership endpoints answer members only, and a 404 for everything else
     says nothing about whether the room exists.
     """
@@ -11284,12 +11303,11 @@ def _chat_memory_room(username: str, room_id: int):
     no id oracle, the rule the star and delete endpoints already set.
 
     **Membership is checked, not inferred from the handle.** Owner scoping alone
-    looks like a membership check and is not one: `_chat_delete_room` on a
-    Talk-origin room deliberately keeps the handle row and merely archives it
-    (`webui/app.py`, the ISSUE-134 hide), and `db.get_web_chat_room` applies no
-    archived filter — so a user who left a shared room would keep write access
-    to the one file every remaining member's tasks are given as standing
-    instructions. `db.delete_message` is the neighbouring room-wide write and
+    looks like a membership check and is not one: a handle can outlive the
+    member row (someone who left a Talk conversation keeps it until the next
+    fresh roster), and `db.get_web_chat_room` does not ask — so a user who left
+    a shared room would keep write access to the one file every remaining
+    member's tasks are given as standing instructions. `db.delete_message` is the neighbouring room-wide write and
     gates on `db.is_room_member` for the same reason; this follows it.
     """
     from istota import db, storage
@@ -11893,7 +11911,8 @@ def _answer_turns(rows) -> list[tuple[str, int]]:
 
 
 def _assistant_message_dict(
-    row, text: str, status: str, *, confirmation: bool = False, trace_hidden: bool = False,
+    row, text: str, status: str, *, viewer: str | None, confirmation: bool = False,
+    trace_hidden: bool = False,
 ) -> dict:
     """Build a transcript assistant-message dict from a row that carries the
     enrichment columns (status / actions_taken / execution_trace / started_at /
@@ -11902,11 +11921,15 @@ def _assistant_message_dict(
     degrades to a plain `text` bubble. `_row_get` tolerates either source.
 
     ``trace_hidden`` (`_traces_hidden`) gives that same plain bubble while the
-    task is still there."""
+    task is still there. ``viewer`` reads the questions the turn asked only when
+    the task is theirs (`confirmations.trace_for_others`)."""
+    from istota import confirmations
     if trace_hidden:
         status = "completed"
     created_at = _turn_created_at(row)
     trace = None if trace_hidden else _row_get(row, "execution_trace")
+    if trace and (viewer is None or _row_get(row, "task_user_id") != viewer):
+        trace = confirmations.trace_for_others(trace)
     actions = None if trace_hidden else _row_get(row, "actions_taken")
     if confirmation:
         out = {
@@ -11918,6 +11941,10 @@ def _assistant_message_dict(
         # renders the prompt alone as it always did.
         if trace:
             out["segments"] = _trace_segments(trace, actions, "", status=status)
+            # The card below it approves, so the open question reads whole here
+            # even where the stored entry only says that one was asked.
+            if out["segments"] and out["segments"][-1]["kind"] == "gate":
+                out["segments"][-1]["text"] = text
         return out
     out = {
         "role": "assistant", "text": text,
@@ -12239,6 +12266,7 @@ _SPINE_COLUMNS = (
     "SELECT m.role AS role, m.body AS body, m.task_id AS task_id, "
     "  m.id AS msg_id, m.created_at AS created_at, t.status AS status, "
     "  t.actions_taken AS actions_taken, t.execution_trace AS execution_trace, "
+    "  t.user_id AS task_user_id, "
     "  t.started_at AS started_at, t.completed_at AS completed_at, "
     "  t.model_used AS model_used, (s.message_id IS NOT NULL) AS starred, "
     "  m.attachments AS attachments, t.attachments AS task_attachments, "
@@ -12313,6 +12341,7 @@ _AUX_TS_ABOVE = "tasks.created_at >= datetime(?, '-1 hour')"
 # as the COALESCE fallback source and for `_task_duration_seconds`.
 _AUX_COLUMNS = (
     "SELECT id, prompt, result, status, error, confirmation_prompt, declinable, "
+    "user_id AS task_user_id, "
     "(private_park = 1 AND EXISTS (SELECT 1 FROM whatsapp_skill_requests r "
     "WHERE r.id = tasks.whatsapp_confirmation_request_id AND r.kind = 'location_share')) "
     "AS location_private_park, "
@@ -13021,7 +13050,7 @@ def _chat_room_messages(
             d.update(_row_attachment_fields(r, username, access=attachment_access))
         else:  # assistant — a stored assistant row is by definition a completed turn
             d = _assistant_message_dict(
-                r, r["body"], r["status"] or "completed",
+                r, r["body"], r["status"] or "completed", viewer=username,
                 trace_hidden=(token, tid) in hidden_traces,
             )
             _decorate_outgoing_mail(d, mail_view)
@@ -13070,7 +13099,8 @@ def _chat_room_messages(
             continue
         if status == "completed":
             messages.append({
-                **_assistant_message_dict(r, r["result"] or "", status), "unstored": True,
+                **_assistant_message_dict(r, r["result"] or "", status, viewer=username),
+                "unstored": True,
             })
         elif status == "pending_confirmation":
             # An email thread room records the mail; its task's question is
@@ -13079,13 +13109,15 @@ def _chat_room_messages(
                 continue
             parked_turn = _assistant_message_dict(
                 r, r["confirmation_prompt"] or r["result"] or "", status, confirmation=True,
+                viewer=username,
             )
             parked_turn.update(confirm_cards.get(tid, {}))
             messages.append(parked_turn)
             active_tasks.append({"id": tid, "status": status})
         elif status in ("failed", "cancelled"):
             messages.append({
-                **_assistant_message_dict(r, r["result"] or r["error"] or "", status),
+                **_assistant_message_dict(
+                    r, r["result"] or r["error"] or "", status, viewer=username),
                 "unstored": True,
             })
         else:  # pending / locked / running — placeholder slot to stream into
@@ -15514,7 +15546,7 @@ def _cross_room_message_dict(
         d.update(_row_attachment_fields(r, username, access=attachment_access))
     elif r["role"] == "assistant":
         d = _assistant_message_dict(
-            r, r["body"], r["status"] or "completed",
+            r, r["body"], r["status"] or "completed", viewer=username,
             trace_hidden=(r["room_token"], r["task_id"]) in hidden_traces,
         )
         _decorate_outgoing_mail(d, (mail_views or {}).get(r["room_token"]))
@@ -17967,10 +17999,8 @@ async def chat_download_file(
 # with, and the three 200 branches do not agree.
 #
 # What the window does *not* claim is that any particular user action ends the
-# grant. On a Talk-origin room it usually does not: `room_dismissals` is a
-# display tombstone and the poll re-adds a dropped `room_members` row, so
-# hiding a shared room does not stop the two people being in that Talk
-# conversation together. `db.shares_room_with` says so at length. The cache
+# grant. Hiding a room does not: `room_dismissals` is a display tombstone and
+# the member row stays, so the two people are still in that room together. `db.shares_room_with` says so at length. The cache
 # rule is the weaker and true one — whatever the predicate answers, a client
 # may hold that answer for five minutes and no longer.
 #
@@ -21422,8 +21452,8 @@ def _user_web_rooms(user_id: str) -> list[dict]:
     channel room is offered and marked, since pinning one is a deliberate
     choice.
 
-    Membership, not the handle, decides what is listed: a handle outlives
-    membership (a Talk-backed hide archives it rather than deleting it). Apart
+    Membership, not the handle, decides what is listed: a handle can outlive
+    membership. Apart
     from the shared rooms the client disables, it has to stay a *subset* of
     what `_validate_descriptor_rooms` accepts, or the dropdown offers a room the
     save then refuses — a subset, not an equality, since the visibility filter
@@ -22220,12 +22250,13 @@ def _write_self_profile(
 # Phase 7b — User-managed briefings (briefing_configs table)
 # ============================================================================
 
-def _briefing_to_dict(b) -> dict:
+def _briefing_to_dict(b, room_refused: str | None = None) -> dict:
     """Serialize a UserBriefing row for the API.
 
     ``managed`` is the constant ``"db"``, kept for one release so a cached
     client that still checks it keeps working; nothing current reads it.
     ``held`` is ``{at, by_label}`` while an administrator holds the briefing.
+    ``room_refused`` says why no run is queued, for a room the user is not in.
     """
     from istota.user_briefings import hold_view
 
@@ -22239,6 +22270,7 @@ def _briefing_to_dict(b) -> dict:
         "output": b.output or "talk",
         "enabled": bool(b.enabled),
         "held": hold_view(_config, getattr(b, "admin_hold_at", None), getattr(b, "admin_hold_by", None)),
+        "room_refused": room_refused,
     }
 
 
@@ -22258,9 +22290,13 @@ async def settings_briefings(user: dict = Depends(_require_api_auth)) -> dict:
 
     from istota import user_briefings as _ub
 
+    from istota.transport.route_checks import briefing_room_refusals
+
     rows = _ub.list_briefings(_config.db_path, user["username"])
+    refused = await asyncio.to_thread(
+        briefing_room_refusals, _config, user["username"], rows)
     return {
-        "briefings": [_briefing_to_dict(r) for r in rows],
+        "briefings": [_briefing_to_dict(r, refused.get(r.name)) for r in rows],
         "rooms": _user_talk_rooms(user["username"]),
         "outputs": await asyncio.to_thread(_deliverable_surfaces, user["username"]),
     }

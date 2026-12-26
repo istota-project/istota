@@ -3,7 +3,18 @@ import { search, type SearchGroup } from '$lib/api';
 import { loadSetting, saveSetting } from '@minot/ui/ui/persisted';
 import { latest } from '@minot/ui/ui/latest';
 
+// Per user, as chat drafts are: two people can take turns in one browser.
 const RECENTS_KEY = 'istota.search.recent';
+
+// The list from before the name carried a user. Nobody can say whose it was.
+function dropUnownedRecents() {
+  try {
+    localStorage.removeItem(RECENTS_KEY);
+  } catch {
+    // Storage refused: nothing can be read from it either.
+  }
+}
+
 type Source = { source: string; label: string };
 interface SearchState {
   query: string;
@@ -17,8 +28,10 @@ interface SearchState {
   recentQueries: string[];
 }
 
-export function createSearch() {
-  const saved = loadSetting<unknown>(RECENTS_KEY, []);
+export function createSearch(userId: string) {
+  const recentsKey = `${RECENTS_KEY}:${userId}`;
+  dropUnownedRecents();
+  const saved = loadSetting<unknown>(recentsKey, []);
   const state = writable<SearchState>({
     query: '',
     results: [],
@@ -134,7 +147,7 @@ export function createSearch() {
         8,
       );
       state.update((s) => ({ ...s, recentQueries }));
-      saveSetting(RECENTS_KEY, recentQueries);
+      saveSetting(recentsKey, recentQueries);
     },
     close() {
       cancel();

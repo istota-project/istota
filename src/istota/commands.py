@@ -766,11 +766,17 @@ def _cancel_one(ctx: CommandContext, task_id: int) -> str:
     A `pending_confirmation` task is **declined**, not flagged, through the same
     verb as the web's cancel: `cancel_requested` is read for a live attempt
     alone, so a flagged park would wait out its two hours.
+
+    Where `!more` would refuse to show the task, the line carries the id alone,
+    for the reason `_stop_listing` gives.
     """
     from . import confirmations
 
     conn = ctx.conn
     task = db.get_task(conn, task_id)
+    id_only = task is not None and bool(
+        _task_refusal(ctx, task) or _left_group_room_refusal(conn, ctx.user_id, task)
+    )
     if task is not None and task.status == "pending_confirmation":
         # `describe`, never the prompt: for a gated email `tasks.prompt` is the
         # withheld body, and this is the label rule `.claude/rules/notifications.md`
@@ -778,7 +784,7 @@ def _cancel_one(ctx: CommandContext, task_id: int) -> str:
         label = confirmations.describe(conn, task)
         confirmations.decline(conn, task, by=ctx.surface)
         conn.commit()
-        return f"Discarded task #{task_id}: {label}"
+        return f"Discarded task #{task_id}." if id_only else f"Discarded task #{task_id}: {label}"
 
     outcome = stop_task(conn, ctx.config, task_id) if task is not None else None
     if outcome is None:
@@ -787,9 +793,10 @@ def _cancel_one(ctx: CommandContext, task_id: int) -> str:
         # cancellation that did not happen, the rule `cmd_confirm` states for
         # its own acks: key the reply on what happened, not on what was asked.
         return f"Task #{task_id} is no longer active."
-    label = confirmations.describe_prompt(task.prompt)
     verb = "Cancelled" if outcome == "cancelled" else "Cancelling"
-    return f"{verb} task #{task_id}: {label}"
+    if id_only:
+        return f"{verb} task #{task_id}."
+    return f"{verb} task #{task_id}: {confirmations.describe_prompt(task.prompt)}"
 
 
 @command(
@@ -1375,9 +1382,9 @@ def _in_incognito_room(ctx: CommandContext) -> bool:
 def _task_refusal(ctx: CommandContext, task: "db.Task") -> str | None:
     """The refusal for showing ``task`` here, else None.
 
-    A shared room may see its own turns. A task from another room, or from
-    before the room was shared, is the user's own: its trace and prompt can hold
-    more than the transcript shows.
+    A shared room may see its own turns. A task from another room, from before
+    the room was shared, or a job whose answer the room was not given, is the
+    user's own: its trace and prompt can hold more than the transcript shows.
     """
     conn = ctx.conn
     here = db._canonical_room_token(conn, _room_token(ctx))
@@ -1386,7 +1393,10 @@ def _task_refusal(ctx: CommandContext, task: "db.Task") -> str | None:
         if task.conversation_token else None
     )
     if task_room == here and not (
-        _in_shared_room(ctx) and db.turns_before_sharing(conn, here, [task.id])
+        _in_shared_room(ctx) and (
+            db.turns_before_sharing(conn, here, [task.id])
+            or db.unposted_jobs(conn, here, [task.id])
+        )
     ):
         return None
     if task.incognito:
@@ -3540,6 +3550,8 @@ async def cmd_export(ctx: CommandContext):
 
 @command("more", "Show execution trace for a task: `!more #31875` or `!more 31875`", weak="checked")
 async def cmd_more(ctx: CommandContext):
+    from . import confirmations
+
     config, conn, user_id, args = ctx.config, ctx.conn, ctx.user_id, ctx.args
     task_id = parse_task_id(args)
     if task_id is None:
@@ -3559,13 +3571,17 @@ async def cmd_more(ctx: CommandContext):
     if refusal is not None:
         return refusal
 
+    raw_trace = task.execution_trace
+    if raw_trace and (task.user_id != user_id or _in_shared_room(ctx)):
+        raw_trace = confirmations.trace_for_others(raw_trace)
+
     if not task.execution_trace:
         if task.status in ("pending", "locked", "running"):
             return f"Task #{task_id} is still {task.status} — trace available after completion."
         return f"Task #{task_id} has no execution trace (pre-trace task or non-streaming execution)."
 
     try:
-        trace = json.loads(task.execution_trace)
+        trace = json.loads(raw_trace)
     except (json.JSONDecodeError, TypeError):
         return f"Task #{task_id} has a corrupted execution trace."
 
@@ -3654,9 +3670,10 @@ def retry_refusal(config, user_id: str, task: "db.Task") -> str | None:
 def _author_left_room(conn, room_token: str, user_id: str) -> bool:
     """Whether ``user_id`` is out of the room, not only out of its web list.
 
-    Hiding a Talk room or removing a WhatsApp group in web chat deletes the
-    member row while the person is still in the conversation, so a present
-    participant row decides first.
+    A present participant row decides first: removing a WhatsApp group in web
+    chat deletes the member row while the person is still in the conversation,
+    and a Talk departure keeps it until the next fresh roster. A dismissal
+    without a member row is a hide from before hiding kept the membership.
     """
     rows, present = conn.execute(
         "SELECT COUNT(*), COUNT(*) FILTER (WHERE left_at IS NULL) "

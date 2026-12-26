@@ -61,9 +61,9 @@ def cmd_search(args) -> dict:
     """Search memory chunks.
 
     The `channel:` namespace holds the room's turns, whoever joined since. One
-    from before the room was shared is found only by what its transcript shows
-    (`db.drop_unshown_turns`). The room is `ISTOTA_CONVERSATION_TOKEN`, which
-    the proxy sets from the task.
+    from before the room was shared, or a job's, is found only by what its
+    transcript shows (`db.drop_unshown_turns`). The room is
+    `ISTOTA_CONVERSATION_TOKEN`, which the proxy sets from the task.
     """
     from istota import db
     from istota.memory.search import search

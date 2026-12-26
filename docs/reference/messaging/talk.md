@@ -26,7 +26,7 @@ In a conversation of two it answers everything. In one with more people the rule
 | `@bot yes` | Answers a waiting question |
 | A mention of someone else | Read as `@` and their name |
 
-A new conversation is noticed within a minute or so. Who is in a conversation is looked up again after at most five minutes.
+A new conversation is noticed within a minute or so. When Talk reports that somebody was added or removed, or that guests are allowed or no longer allowed, Istota looks up at once who is in the conversation. A guest who joins through a link and a person invited by mail are reported by nothing: Istota sees them at the next message after at most five minutes. In a conversation that receives your alerts, log, briefings or job results, it looks every five minutes without a message.
 
 ## The answer
 

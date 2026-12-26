@@ -430,9 +430,8 @@ class TestHidingAPromotedRoom:
             assert db.get_room(conn, token) is not None
             assert db.is_room_dismissed(conn, token, "alice")
             assert db.get_room_binding(conn, token, "talk") is not None
-            # Membership dropped, but the transcript and the other participants
-            # are untouched — the delete must not reach Talk's side of it.
-            assert not db.is_room_member(conn, token, "alice")
+            # Hidden, not left: they can still open it, so they stay a member.
+            assert db.is_room_member(conn, token, "alice")
 
         # `token` being absent from the listing proves nothing on its own: the
         # old hard-delete path satisfies it too, by destroying the room. What

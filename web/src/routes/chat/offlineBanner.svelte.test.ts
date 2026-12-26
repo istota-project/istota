@@ -22,7 +22,8 @@
  * the connection returns, and the take-down on leaving /chat.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, cleanup, screen, waitFor } from '@testing-library/svelte';
+import { render, cleanup, fireEvent, screen, waitFor } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -61,7 +62,13 @@ vi.mock('$lib/stores/chat', async () => {
 });
 
 import { getChatSession } from '$lib/stores/chat';
-import { online, noteTransport } from '$lib/stores/connectivity';
+import {
+  noteTransport,
+  online,
+  SETTLE_OFFLINE_MS,
+  SETTLE_ONLINE_MS,
+} from '$lib/stores/connectivity';
+import { DRAFT_STORAGE_KEY } from '$lib/stores/drafts';
 import { notices, clearNotices } from '@minot/ui/stores/notices';
 import Page from './+page.svelte';
 import Harness from '$lib/currentUserHarness.test.svelte';
@@ -101,6 +108,15 @@ const renderPage = () => render(Harness, { component: Page, user: person });
  */
 const bandText = () => document.querySelector('.notice-region')?.textContent ?? '';
 
+/** Report a transport result and let it last, without spending the time. */
+function settle(reachable: boolean) {
+  vi.useFakeTimers();
+  noteTransport(!reachable, 'unreachable');
+  noteTransport(reachable, 'unreachable');
+  vi.advanceTimersByTime(reachable ? SETTLE_ONLINE_MS : SETTLE_OFFLINE_MS);
+  vi.useRealTimers();
+}
+
 beforeEach(() => {
   // Any request the page or its components make goes through `apiFetch`, which
   // reports every completion to the connectivity store — so a stub that
@@ -111,14 +127,14 @@ beforeEach(() => {
     'fetch',
     vi.fn(() => new Promise<Response>(() => {})),
   );
-  noteTransport(true);
+  settle(true);
   clearNotices();
 });
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
-  noteTransport(true);
+  settle(true);
   clearNotices();
 });
 
@@ -131,13 +147,47 @@ describe('the offline notice', () => {
   it('appears when a request finds no server, and goes when one does', async () => {
     renderPage();
 
-    noteTransport(false, 'unreachable');
+    settle(false);
     expect(get(online)).toBe(false);
     await waitFor(() => expect(bandText()).toMatch(OFFLINE_TEXT));
 
     // No reload: the same store flipping back takes it away.
-    noteTransport(true);
+    settle(true);
     await waitFor(() => expect(bandText()).not.toMatch(OFFLINE_TEXT));
+  });
+
+  it('says nothing while a weak connection drops some requests and answers others', async () => {
+    const raised: number[] = [];
+    const unsubscribe = notices.subscribe((list) => raised.push(list.length));
+    renderPage();
+    for (let i = 0; i < 6; i++) {
+      noteTransport(false, 'unreachable');
+      await tick();
+      noteTransport(true);
+      await tick();
+    }
+    unsubscribe();
+    expect(raised.every((n) => n === 0)).toBe(true);
+  });
+
+  it('keeps the draft of a message sent while the notice is still up', async () => {
+    // `send()` reads `online` and posts at once, so the composer must not take
+    // the message for a queued one, whose draft it drops.
+    const session = getChatSession() as any;
+    session.rooms.set([{ id: 1, token: 't1', name: 'Room 1', origin: 'web' }]);
+    session.activeRoomId.set(1);
+    session.send = vi.fn(() => new Promise(() => {}));
+    const { container } = renderPage();
+    settle(false);
+    noteTransport(true);
+    await tick();
+    const field = container.querySelector('textarea')!;
+    await fireEvent.input(field, { target: { value: 'half sent' } });
+    await fireEvent.keyDown(field, { key: 'Enter' });
+    await waitFor(() => expect(session.send).toHaveBeenCalled());
+    expect(localStorage.getItem(DRAFT_STORAGE_KEY) ?? '').toContain('half sent');
+    session.rooms.set([]);
+    session.activeRoomId.set(null);
   });
 
   it('is rendered by the drawer alone, never into the page\u2019s own layout', async () => {
@@ -154,7 +204,7 @@ describe('the offline notice', () => {
     // the page rendered itself would be a flow sibling and would reflow the
     // pane. So: every node carrying the text belongs to the drawer.
     renderPage();
-    noteTransport(false, 'unreachable');
+    settle(false);
     await waitFor(() => expect(bandText()).toMatch(OFFLINE_TEXT));
 
     const carriers = [...document.querySelectorAll('*')].filter(
@@ -171,7 +221,7 @@ describe('the offline notice', () => {
 
   it('puts nothing in the composer dock, which is where it used to live', async () => {
     renderPage();
-    noteTransport(false, 'unreachable');
+    settle(false);
     await waitFor(() => expect(bandText()).toMatch(OFFLINE_TEXT));
 
     const dock = document.querySelector('.composer-dock');
@@ -181,7 +231,7 @@ describe('the offline notice', () => {
 
   it('is raised as a sticky notice, so the store cannot retract a live condition', async () => {
     renderPage();
-    noteTransport(false, 'unreachable');
+    settle(false);
     await waitFor(() => expect(bandText()).toMatch(OFFLINE_TEXT));
 
     const raised = get(notices).filter((n) => n.key === 'chat:offline');
@@ -196,7 +246,7 @@ describe('the offline notice', () => {
     // one to promise, so the page that raised it has to be the page that ends
     // it. `clearNotices` deliberately will not.
     renderPage();
-    noteTransport(false, 'unreachable');
+    settle(false);
     await waitFor(() => expect(get(notices).some((n) => n.key === 'chat:offline')).toBe(true));
 
     cleanup();
@@ -205,7 +255,7 @@ describe('the offline notice', () => {
 
   it('states it once, however many requests fail', async () => {
     renderPage();
-    noteTransport(false, 'unreachable');
+    settle(false);
     await waitFor(() => expect(bandText()).toMatch(OFFLINE_TEXT));
 
     noteTransport(false, 'timeout');

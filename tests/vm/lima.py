@@ -567,6 +567,20 @@ def env_value(vm: Vm, path: str, key: str) -> str:
                   f"{shlex.quote(path)} 2>/dev/null || true")
 
 
+def drop_other_release_images(vm: Vm, keep: str) -> None:
+    """Remove this tier's release images of every tag but `keep`.
+
+    `istota-stack` keeps the release before the current one for a rollback, so
+    a session after one on another tree holds two sets, about 16 GB, and a
+    further image build fills the VM's disk.
+    """
+    listed = vm.out("docker images --format '{{.Repository}}:{{.Tag}}'").splitlines()
+    others = [image for image in listed
+              if re.match(r"istota[a-z-]*:vmtier-", image) and not image.endswith(f":{keep}")]
+    if others:
+        vm.run("docker image rm " + " ".join(map(shlex.quote, others)), check=False)
+
+
 def running_image(vm: Vm, service: str) -> str:
     """The image reference a stack service's container was created from, or ''."""
     cid = container(vm, service)

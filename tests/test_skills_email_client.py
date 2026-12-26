@@ -136,9 +136,10 @@ class TestOwnership:
         assert extract_user_from_recipient(app_config, env) == "bob"
         assert resolve_email_owner(app_config, None, env) == "bob"
 
-    def test_plus_address_unknown_user_is_unowned(self, app_config):
+    def test_a_plus_address_of_no_user_is_private(self, app_config):
         env = _env("1", "stranger@out.com", to=["bot+ghost@example.com"])
-        assert resolve_email_owner(app_config, None, env) is None
+        owner = resolve_email_owner(app_config, None, env)
+        assert owner is not None and owner not in app_config.users
 
     def test_sender_match_owns(self, app_config):
         env = _env("1", "dana@personal.com", to=[BOT])

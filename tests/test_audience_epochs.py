@@ -408,8 +408,11 @@ class TestTheReaders:
     def test_the_resurfaced_previous_tasks_come_from_before_a_join(self, config):
         with db.get_db(config.db_path) as conn:
             token = _talk_group(conn, config)
-            _turn(conn, token, "alice", "briefing: the house sale", "Posted.",
-                  source="briefing", mirror=False)
+            post = "the house sale is on friday"
+            ident = _turn(conn, token, "alice", "write the briefing", post,
+                          source="briefing", mirror=False)
+            db.store_turn_message(conn, token, role="assistant", body=post,
+                                  task_id=ident, origin_surface="briefing")
             _sync_talk_roster(conn, config, token, [ALICE, BOB, MAX, BOT])
             context = _db_context(config, conn, _front_stage_task(conn, token))
         assert "house sale" in context

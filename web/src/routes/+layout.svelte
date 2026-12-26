@@ -517,7 +517,10 @@
 {:else}
   <LoadState {loading} {error}>
     {#if user}
-      <SearchDialog bind:open={searchOpen} features={user.features} />
+      <!-- Keyed: a cached user can give way to another live one under this page. -->
+      {#key user.username}
+        <SearchDialog bind:open={searchOpen} userId={user.username} features={user.features} />
+      {/key}
       <nav class="app-nav">
         <a href="{base}/" class="app-name">
           <img class="sigil" src="{base}/octopus-sigil.webp" alt="" width="19" height="20" />

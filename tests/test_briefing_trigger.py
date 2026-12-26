@@ -26,8 +26,9 @@ class TestCheckBriefingTriggers:
         )
         return cfg
 
+    @patch("istota.scheduler.refuse_unjoined_briefing")
     @patch("istota.scheduler.db")
-    def test_processes_valid_trigger(self, mock_db, tmp_path):
+    def test_processes_valid_trigger(self, mock_db, _rooms, tmp_path):
         cfg = self._make_config(tmp_path)
         triggers_dir = tmp_path / "triggers"
         triggers_dir.mkdir()

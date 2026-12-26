@@ -2813,9 +2813,13 @@ def format_channel_data(
 
     Like format_day_data, with the user_id of each task named. A job answering a
     stranger's mail is left out: the room's notes are withheld from that task, so
-    what it wrote does not become them.
+    what it wrote does not become them. So is an email thread's mail that only
+    its host and the bot were on (`threads.aside_turns`).
     """
-    tasks = [t for t in tasks if not in_job_mail_posture(conn, t)]
+    from ..transport.email.threads import aside_turns
+
+    tasks = [t for t in tasks if not in_job_mail_posture(conn, t)
+             and not aside_turns(conn, config, t.conversation_token, [t.id])]
     if not tasks:
         return ""
 
@@ -3305,7 +3309,8 @@ def run_channel_memory_maintenance(
     conn: "db.sqlite3.Connection", config: Config,
 ) -> list[str]:
     """Memory retention for every room in `channel_retention_tokens`, after
-    dropping what deleted rooms left in the index.
+    dropping what deleted rooms, and jobs a shared room was not shown, left in
+    the index.
 
     Returns the rooms passed. Runs daily from `scheduler.check_memory_maintenance`.
     """
@@ -3316,6 +3321,12 @@ def run_channel_memory_maintenance(
         forget_deleted_rooms(conn)
     except Exception as e:
         logger.error("Clearing the index of deleted rooms failed: %s", e)
+    _release_write_lock(conn)
+    try:
+        from .search import forget_unposted_jobs
+        forget_unposted_jobs(conn)
+    except Exception as e:
+        logger.error("Clearing unposted jobs from the index failed: %s", e)
     _release_write_lock(conn)
     for token in channel_retention_tokens(config, conn):
         try:

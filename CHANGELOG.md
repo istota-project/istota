@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When you write to the bot alone from an email thread you host, your mail and its answer now go to your private email room and are not part of the thread. `!<bot> off` and `on` sent that way still switch the thread.
 - The VPN for web reads can use a provider's newest servers. A server in `relays` that was newer than the VPN software was dropped without a word, so the VPN could leave from another country in the same list. The provider's current list is now fetched before the VPN starts, and `istota-stack vpn status` names a server the provider does not have.
 - Adding a credential asks for its site. The form called the site optional, but without one no access could be given and no task could use the credential. It stays optional for a secret that tasks may read. A credential already stored without a site has "Add a site" in its menu, which leads on to who may use it.
 - A credential's access now also decides which tasks can read it. A secret marked "Tasks may read the secret" was readable in every room, whatever its access said. One that shows "No access yet" can no longer be read until you choose its rooms.
@@ -26,6 +27,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Revoking a credential's access before your first task no longer has that task give the access back.
 - The progress list shows a private step as "🔒 Private request". It was called a relay request, without an icon, even when it was a wallet, location or room message step.
 - Watching the bot's browser in the console no longer stops it from opening pages. A mouse button or key held when the console closed stayed held, and a menu or print dialog left open stayed in the way, so every page ended on `about:blank`. Held input is now released when a console closes, and the bot clears whatever is left before it acts.
+- Mail in the bot's mailbox keeps the user it came in for, whatever changes in their account, addresses and rooms afterwards. Mail of a removed account, and mail to a plus address that names no user, is shown to nobody.
+- A question the bot asks you in private about a shared room now stays private after you approve it. The answer in the room shows other members only that approval was asked for, for earlier answers too.
+- An answer on an email thread goes to the people on the mail it answers. A mail that arrives before the answer is sent adds nobody. Somebody dropped from the thread since is still left out.
+- Istota notices within seconds when somebody is added to or removed from a Talk conversation, without anybody writing there. In a conversation that receives your alerts, log or briefings, a guest who joins through a link is noticed within about five minutes.
+- In a shared room the bot uses a scheduled job or a briefing only as far as the room was given its answer. A job whose answer goes elsewhere, or a quiet one with nothing to report, no longer counts as part of the room's conversation, search or nightly notes. Search entries made earlier are removed; text already in a room's dated notes cannot be told apart and stays, so look through those if you had such a job.
+- Recent searches are kept for each user of a browser. The list kept until now, which named no user, is deleted.
+- `!stop` with an id, sent in a shared room, answers with only the id when the task belongs to another room. The task is stopped as before.
+- `share create --type talk` follows the same rule as `talk share-file`: a task can post a file only into the conversation it was asked in, or one that nobody but the user and the bot reads.
+- A member who hides a room that is open in Talk stays a member of it. The room stays off their list, and the others still see them among its members. Rooms hidden before the update get their members back, except where the record says somebody has left.
+- An account made under the ID of a removed user no longer finds that user's purchases, relayed questions, sign-up mail or temporary files. `istota user remove` archives the first three and deletes the files. The other person in a relayed question keeps it, and replies to mail the bot sent for the removed user start no task. For users you removed earlier, run the command once more, before the ID is used again.
+- Alerts, the log, notifications and briefings no longer go to a room you have left, even when a setting still names it. A briefing for such a room does not run, and its page says why. They start again when you are back in the room, and for a default room once you have written there.
+- Chat leaves offline mode by itself once the server can be reached again. After a dropped connection the "Offline" notice could keep coming back until you reloaded the app. The notice now waits until a gap has lasted three seconds, so a weak connection no longer makes it flicker.
+- An email address that Istota takes from a user's Nextcloud account is now saved in their settings, and only if it is no other user's. This happens once, when a user from `config.toml` is first added to the database without an address, so one you remove stays removed. If two users' accounts have the same address, neither gets it and the log names both.
 
 ## [0.59.0] - 2026-12-25
 

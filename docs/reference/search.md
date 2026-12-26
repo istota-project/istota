@@ -50,7 +50,7 @@ Not searched: files of the workspace and their names, archived and hidden rooms,
 | Results | 5 from each source, 20 at a time from a chosen one |
 | Time | 1.5 or 2 seconds for each source, 8 for Transactions. One that fails shows "Couldn't search", and the others still answer |
 | Jump to a message | At most 2,000 messages back |
-| Recent searches | 8, in this browser. Only those whose result you opened |
+| Recent searches | 8, in this browser, for each user of it. Only those whose result you opened |
 
 There are no settings. Results are what you may read at that moment: whoever leaves a room no longer finds its messages.
 

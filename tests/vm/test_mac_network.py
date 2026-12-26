@@ -33,7 +33,6 @@ from . import lima
 
 pytestmark = pytest.mark.vm
 
-WEB_PORT = lima.WEB_PORT
 CLOSE_LAST = ".portForwards = [.portForwards[] | select(.ignore != true)]"
 
 
@@ -63,6 +62,11 @@ def mac_listener():
         server.close()
 
 
+def _forward_web_port(vm: lima.Vm, port: int) -> None:
+    """The Mac's side of the web port's forward; the VM has to be stopped."""
+    vm.edit(f".portForwards[0].hostPort = {port}")
+
+
 @pytest.fixture(scope="module")
 def mac(local_stack, tmp_path_factory):
     """`istota-stack` on the Mac against the tier's VM, which it has stopped,
@@ -74,6 +78,15 @@ def mac(local_stack, tmp_path_factory):
     lima.env_file_set(vm, host_env, {
         "HOST_LOOPBACK_BLOCK": "1", "HOST_GATEWAY_ADDR": lima.mac_address(vm), "HOST_LOOPBACK_ALLOW": ""})
     config = tmp_path_factory.mktemp("mac-config")
+    # `start` refuses a web port another program holds, such as the VM of an
+    # install in use, so this one's is moved to a free port for the module.
+    port = lima.WEB_PORT
+    if lima.web_port_is_taken(vm):
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            port = free.getsockname()[1]
+    state = config / "istota-stack" / f"{vm.name}.env"
+    state.parent.mkdir()
+    state.write_text(f"PORT={port}\n")
 
     def run(*argv: str) -> subprocess.CompletedProcess:
         result = subprocess.run(
@@ -85,15 +98,19 @@ def mac(local_stack, tmp_path_factory):
     try:
         if lima.control() == "mac-network-unsettled":
             vm.stop()
+            _forward_web_port(vm, port)
             vm.edit(CLOSE_LAST)
             vm.start()
         else:
             run("stop")
+            _forward_web_port(vm, port)
             run("start")
         lima.wait_healthy(vm)
+        run.web_port = port
         yield run
     finally:
         vm.stop()
+        _forward_web_port(vm, lima.WEB_PORT)
         vm.start()
         lima.env_file_set(vm, host_env, {"HOST_LOOPBACK_BLOCK": block or "0", "HOST_LOOPBACK_ALLOW": allowed})
         vm.run("systemctl restart istota-devbox-egress.service")
@@ -135,12 +152,10 @@ class TestTheMacsLocalhost:
 
 class TestTheForwardedPorts:
     def test_the_web_port_is_on_the_mac(self, local_stack, mac):
-        if lima.web_port_is_taken(local_stack):
-            pytest.skip(f"another program holds 127.0.0.1:{WEB_PORT} on this Mac and would answer instead")
         deadline = time.monotonic() + 60
         while True:
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{WEB_PORT}/istota/login", timeout=10) as answer:
+                with urllib.request.urlopen(f"http://127.0.0.1:{mac.web_port}/istota/login", timeout=10) as answer:
                     assert answer.status == 200
                     return
             except (urllib.error.URLError, OSError):

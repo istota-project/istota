@@ -295,6 +295,10 @@ def write_notification(
             )
             return None
 
+        # A late delivery receipt for mail, a text or a relay of a removed account.
+        if user_id == db.REMOVED_USER:
+            return None
+
         if severity not in sources.SEVERITIES:
             logger.warning(
                 "notification source %r used unknown severity %r", source, severity

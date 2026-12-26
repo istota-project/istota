@@ -80,11 +80,11 @@ The bot's account sees what every user has shared with it. A task sees less:
 
 | Commands | From a task | Refusal |
 |---|---|---|
-| `files`, `share create`, `share link` | Paths in the user's own files. An admin's task is not limited to them | an error that names the path |
+| `files`, `share create`, `share link` | Paths in the user's own files. An admin's task is not limited to them. With `--type talk`, only the conversations that `talk share-file` can post to, an admin's task included | an error that names the path |
 | `share list`, `get`, `update`, `revoke`, `delete` | Shares that the bot made of files in the user's own folder. An admin's, all, with those others shared with the bot (`--shared-with-me`) | `not_your_share` |
 | `files trash` | Admins only, since the bin holds what every user deleted | `admin_only` |
 | `talk rooms`, `room`, `participants`, `mentions`, `read`, `search` | The conversation the task was asked in, and those the user is a member of in Istota | `not_your_conversation` |
-| `talk send`, `share-file` | The conversation the task was asked in, and those that nobody but the user and the bot is in | `shared_room`, or `audience_unavailable` when the members cannot be read |
+| `talk send`, `talk share-file`, `share create --type talk` | The conversation the task was asked in, and those that nobody but the user and the bot is in | `shared_room`, or `audience_unavailable` when the members cannot be read |
 | `talk rename`, `describe`, `invite`, `leave`, `delete` | Conversations that nobody but the user and the bot is in | the same two |
 | `notify`, `activity` | Talk entries of those conversations and file entries of the user's own files. The rest for admins only | `not_your_notification` |
 

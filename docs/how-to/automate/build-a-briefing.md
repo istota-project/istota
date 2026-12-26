@@ -16,7 +16,7 @@ On a phone, open the list of settings with Settings at the top left.
 2. Choose New briefing, and leave "Who is it for?" on "Just me".
 3. Give it a title.
 4. Under Schedule, write when it runs, as a cron expression in your own time zone: `0 7 * * *` is every day at 7:00, and `30 6 * * 1-5` is Monday to Friday at 6:30.
-5. Under Delivery, choose where it goes. It starts at Web, which is your default room in web chat. Email, ntfy and the others are listed once they are [set up for you](../../reference/delivery-routing.md#destinations). For Talk, choose the room as well, one of your own. A briefing cannot be sent to a room that you share with others.
+5. Under Delivery, choose where it goes. It starts at Web, which is your default room in web chat. Email, ntfy and the others are listed once they are [set up for you](../../reference/delivery-routing.md#destinations). For Talk, choose the room as well, one of your own. A briefing cannot be sent to a room that you share with others. If you leave its room later, it no longer runs, and its page says so.
 6. Choose Create briefing. The page of the new briefing opens.
 
 It is off until you turn it on.

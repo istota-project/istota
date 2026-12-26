@@ -102,8 +102,8 @@ def test_cutover_cancels_queued_cached_config_and_rollback(tmp_path, monkeypatch
         content.commit()
         archive_before = [tuple(row) for row in content.execute("SELECT * FROM briefing_archive")]
     with db.get_db(config.db_path) as conn:
-        task_id = _create_briefing_task(conn, "alice", config.users["alice"].briefings[0])
-        failed_id = _create_briefing_task(conn, "alice", config.users["alice"].briefings[0])
+        task_id = _create_briefing_task(conn, config, "alice", config.users["alice"].briefings[0])
+        failed_id = _create_briefing_task(conn, config, "alice", config.users["alice"].briefings[0])
         conn.execute("UPDATE tasks SET status = 'failed' WHERE id = ?", (failed_id,))
     with db.get_db(config.db_path) as conn:
         migration.review_default(conn, config, "daily", actor_id="alice", expected_revision=1, timezone="UTC", dispositions={})
@@ -112,7 +112,7 @@ def test_cutover_cancels_queued_cached_config_and_rollback(tmp_path, monkeypatch
         assert db.get_task(conn, failed_id).status == "cancelled"
         assert store.get_definition(conn, result["definition_id"])["enabled"]
         with pytest.raises(ValueError, match="briefing_retired"):
-            _create_briefing_task(conn, "alice", config.users["alice"].briefings[0])
+            _create_briefing_task(conn, config, "alice", config.users["alice"].briefings[0])
         assert not user_briefings.get_briefing(config.db_path, "alice", "daily", conn=conn).enabled
     config = load_config(path)
     assert config.users["alice"].briefings == []

@@ -229,7 +229,8 @@ class TestTheVmsOwnAddresses:
         listener.run("systemctl restart istota-devbox-egress.service")
         listener.run("systemctl restart istota-devbox-egress.service")
         rules = listener.out("iptables -w 5 -S INPUT | grep -F 'istota-vm-reach:'").splitlines()
-        assert len(rules) == 2, rules
+        # One each for the devbox subnet, the browser and the VPN's container.
+        assert len(rules) == len(set(rules)) == 3, rules
 
 
 class TestWhatChromesUserCanReach:

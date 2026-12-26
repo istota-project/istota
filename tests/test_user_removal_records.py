@@ -259,7 +259,9 @@ def test_a_phone_room_another_member_was_added_to_goes_too(config):
         assert db.get_room(conn, token) is None
         new = _mint(conn, config, "sms", "hello")
         # Bob's own mail still matches its replies.
-        assert [r[0] for r in conn.execute("SELECT user_id FROM sent_emails")] == ["bob"]
+        assert [tuple(r) for r in conn.execute(
+            "SELECT user_id, message_id, conversation_token FROM sent_emails ORDER BY id")] == [
+                (db.REMOVED_MAIL_OWNER, "<alice@x>", None), ("bob", "<bob@x>", token)]
     assert new != token
     assert {r["user_id"] for r in _archived(report.archive, "room_members")} == {"alice", "bob"}
 

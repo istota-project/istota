@@ -24,6 +24,7 @@ from istota.skills.email import (
 )
 from istota.storage import ensure_user_directories_v2, upload_file_to_inbox_v2
 from istota.transport.email.mail_card import MAIL_META_LIST_CAP
+from istota.transport.email.threads import retried_tasks
 
 logger = logging.getLogger(__name__)
 
@@ -33,9 +34,6 @@ NAMES_LISTED = 20
 HELD_HEADER = "Attachments (still in the mailbox; saved to your inbox once this mail is approved):"
 GONE_HEADER = "Attachments (could not be retrieved: the mail is no longer in the mailbox):"
 UNREACHABLE_HEADER = "Attachments (could not be retrieved: the mailbox could not be reached):"
-
-# How far up `parent_task_id` a `!retry` copy looks for its original's mark.
-_PARENT_DEPTH = 10
 
 
 def _name_lines(names: list[str], count: int) -> str:
@@ -120,8 +118,7 @@ def _held_row(conn, task: db.Task):
     """The marked `processed_emails` row for ``task``, or for the task it is a
     `!retry` copy of: a retry is a new task, and the mark stays on the row of
     the mail, which names the original."""
-    task_id, depth = task.id, 0
-    while task_id is not None and depth <= _PARENT_DEPTH:
+    for task_id in retried_tasks(conn, task.id):
         row = conn.execute(
             "SELECT id, email_id, uidvalidity, mail_meta FROM processed_emails "
             "WHERE task_id = ? AND attachments_held = 1 ORDER BY id LIMIT 1",
@@ -129,11 +126,6 @@ def _held_row(conn, task: db.Task):
         ).fetchone()
         if row is not None:
             return row
-        parent = conn.execute(
-            "SELECT parent_task_id FROM tasks WHERE id = ?", (task_id,),
-        ).fetchone()
-        task_id = parent["parent_task_id"] if parent is not None else None
-        depth += 1
     return None
 
 

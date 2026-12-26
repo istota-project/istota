@@ -165,7 +165,9 @@ A join hides nothing from the bot: its answers, its search of the room and the s
 
 Of the time when one person alone read the room, the bot uses the messages the transcript shows and nothing else: not what it did for an answer, not the result of a job that posted nothing. `!more`, `!retry` and `!resume` do not take such a task in the room, and the memory search and the notes it writes each night leave out what the transcript does not hold. That stays so when the person has left and somebody else is alone in the room. `CHANNEL.md` is read by everyone, with what was written in it before.
 
-The same holds for people. Of the answers from that time a later member sees the text, and not the steps, the text between them, the model or the duration, in web chat, its search and `!export`. An admin in the room is a later member too, though the admin pages and `!more` in a private chat still show an admin any task. The person who was alone in the room keeps seeing all of it. If they run such a task again with Retry or Continue, the steps of the new answer are theirs alone too. Where the install did not record who read an answer, as for a job or in an old room, it goes by who was in the room when the task was made, and hides the steps when only one person is known to have been.
+The same holds for people. Of the answers from that time a later member sees the text, and not the steps, the text between them, the model or the duration, in web chat, its search and `!export`. An admin in the room is a later member too, though the admin pages and `!more` in a private chat still show an admin any task, except for the questions it asked its owner. The person who was alone in the room keeps seeing all of it. If they run such a task again with Retry or Continue, the steps of the new answer are theirs alone too. Where the install did not record who read an answer, as for a job or in an old room, it goes by who was in the room when the task was made, and hides the steps when only one person is known to have been.
+
+A scheduled job or a briefing whose room is shared is held to the transcript too, whenever it runs. The bot uses its answer if the room was given it, without the job's instructions and without what it did. An answer that went to mail, to a phone or to another room, or that a quiet job kept back, is used nowhere in that room, and `!more` and `!retry` do not take the job there. The members of the room see an answer posted there with its steps, as they do for the answer to a question. The owner of a job can look at it with `!more` in a private chat.
 
 In web chat a member is not removed while a task of theirs runs in the room or waits for an answer. Whoever leaves a Talk conversation or a WhatsApp group loses the room in web chat when Istota next reads the list of participants. In a WhatsApp group, so does anybody with an account whom that list does not show, and Istota tells them. While the list has an entry with no phone number, nobody is dropped, since it could be anyone. Nobody leaves an email thread by not being copied.
 
@@ -178,7 +180,7 @@ In web chat a member is not removed while a task of theirs runs in the room or w
 | Members of a web room | The creator. Anyone else can only take themselves out |
 | Members of a Talk or WhatsApp group | The people who manage it there. Web chat adds nobody to either |
 | `CHANNEL.md`, which web chat calls Room notes | Every member |
-| Colour, notifications, hiding a Talk room | Each for themselves |
+| Colour, notifications, hiding a Talk room | Each for themselves. Whoever hides a room is still a member and still listed |
 | Deleting a message in web chat | Its author |
 | Deleting a web room | The creator. It deletes the transcript, `CHANNEL.md`, everyone's My notes and the room's part of the search index, not backups. It is refused while a member's task runs there or waits for an answer. A Talk room can only be hidden |
 | Stopping, steering, retrying or answering a task | Whoever it belongs to. For admins see [Commands](commands.md#shared-rooms) |
@@ -194,6 +196,8 @@ What the bot has for one member alone goes to that member's own private chat wit
 3. The bell in the web UI.
 
 It is never sent by SMS or mail. A private answer and a [secret link](credentials.md#secret-links) do not go to the bell. Without a private chat they are refused.
+
+Once a question is approved, the answer in the room shows "Approval asked for in private." among its steps, and nothing of what the bot wrote before it. The question itself stays in the private chat and the bell. No other member gets it in web chat or `!export`, and `!more` in the room leaves it out for everyone.
 
 | In the private chat | |
 |---|---|
@@ -218,7 +222,7 @@ One file for each member and room, `{bot_dir}/config/rooms/<room token>.md` in t
 
 ## Deliveries
 
-A shared room is never the destination of a user's personal deliveries: alerts, briefings, the log, or notifications. The web app refuses to save one, and one that was set elsewhere is dropped. A room that becomes shared stops being anyone's default room. The answer to a message goes to the room it was asked in, and a job or briefing that a member set to run in a room they are in answers there. See [Delivery routing](delivery-routing.md).
+A shared room is never the destination of a user's personal deliveries: alerts, briefings, the log, or notifications. The web app refuses to save one, and one that was set elsewhere is dropped. A room that becomes shared stops being anyone's default room. In Talk that is within seconds of somebody being added, and [within minutes](messaging/talk.md) for a guest who comes through a link. While Istota knows that the people changed but cannot reach Talk to read who they are, the room counts as shared. A room that a user has left gets none of their deliveries either. The answer to a message goes to the room it was asked in, and a job or briefing that a member set to run in a room they are in answers there. See [Delivery routing](delivery-routing.md).
 
 What is said in a shared room is not copied into anyone's personal memory by itself. It can go into the room's `CHANNEL.md`, which every member reads.
 

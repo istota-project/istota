@@ -1,6 +1,6 @@
 import { get, writable, type Readable } from 'svelte/store';
 import { AuthError, getNavUnreadCounts, type NavUnreadCounts } from '$lib/api';
-import { online } from './connectivity';
+import { online, settledOnline } from './connectivity';
 import { latest } from '@minot/ui/ui/latest';
 
 type Counts = Omit<NavUnreadCounts, 'enabled'>;
@@ -26,6 +26,9 @@ function cancelTimer() {
   timer = null;
 }
 
+/** The wait after a request the connection lost, short since most gaps are. */
+const GAP_RETRY_MS = 5_000;
+
 function schedule(delay: number) {
   cancelTimer();
   if (!username || !available || inFlight) return;
@@ -50,6 +53,7 @@ async function refresh() {
   lastRequest = Date.now();
   const sameSession = sessions.peek();
   const unchanged = revisions.peek();
+  let gap = false;
   try {
     const next = await getNavUnreadCounts();
     if (!sameSession()) return;
@@ -67,19 +71,25 @@ async function refresh() {
       stopNavUnreadPoll();
       return;
     }
-    counts.set(empty);
-    failures += 1;
+    // A lost request says nothing about the counts. If the gap lasts, it
+    // settles and `updateAvailability` clears them.
+    gap = !get(online);
+    if (!gap) {
+      counts.set(empty);
+      failures += 1;
+    }
   } finally {
     // Keep the slot across stop/start, so an old account request cannot overlap
     // the new one's. Its answer is discarded, then the new lifecycle runs.
     inFlight = false;
     if (dirty) schedule(Math.max(0, lastRequest + 1000 - Date.now()));
+    else if (gap) schedule(GAP_RETRY_MS);
     else schedule(failures >= 5 ? 300_000 : 30_000);
   }
 }
 
 function updateAvailability() {
-  const next = get(online) && document.visibilityState === 'visible';
+  const next = get(settledOnline) && document.visibilityState === 'visible';
   if (next === available) return;
   available = next;
   revisions.invalidate();
@@ -100,7 +110,7 @@ export function startNavUnreadPoll(user: string) {
   username = user;
   dirty = true;
   document.addEventListener('visibilitychange', updateAvailability);
-  unwatch = online.subscribe(updateAvailability);
+  unwatch = settledOnline.subscribe(updateAvailability);
 }
 
 export function stopNavUnreadPoll() {

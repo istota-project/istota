@@ -367,22 +367,14 @@ class TestSharesRoomWith:
     def test_a_hidden_room_still_counts_as_shared(self, db_path):
         """Hiding a room in web is not leaving the conversation.
 
-        `room_dismissals` is a per-user display tombstone, and the Talk poll
-        re-adds a dropped `room_members` row the next time it registers the
-        room — so a `remove_room_member` on a Talk-origin room is not a durable
-        revocation, whatever the caller intended. The predicate is deliberately
-        the wider one, because it is the true one: the two people are still in
-        that Talk conversation together, seeing each other's names and presence
-        there. Pinned so the next reader finds a decision rather than a gap.
+        `room_dismissals` is a per-user display tombstone and the member row
+        stays, so the two people are still in that room together, seeing each
+        other's names there.
         """
         with db.get_db(db_path) as conn:
             db.add_room_member(conn, "rm1", "alice")
             db.add_room_member(conn, "rm1", "bob")
-            db.remove_room_member(conn, "rm1", "bob")
             db.dismiss_room(conn, "rm1", "bob")
-            assert db.shares_room_with(conn, "alice", "bob") is False
-            # What the next poll tick does.
-            db.add_room_member(conn, "rm1", "bob")
             assert db.shares_room_with(conn, "alice", "bob") is True
 
 

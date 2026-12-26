@@ -150,6 +150,76 @@ class TestTaskCommandsInASharedRoom:
             assert not _cancel_requested(conn, task_id)
             assert "Cancelling" in _run(config, conn, "alice", "!stop")
 
+    def test_a_stop_by_id_names_only_the_id_of_a_task_from_another_room(self, config):
+        """The task is stopped all the same: `!stop <id>` works from any room."""
+        with db.get_db(config.db_path) as conn:
+            _group(conn)
+            private = db.create_web_chat_room(conn, "alice", "Mine").token
+            task_id = _task(conn, token=private, source_type="web")
+            reply = _run(config, conn, "alice", f"!stop {task_id}")
+            assert f"#{task_id}" in reply and "Cancelling" in reply
+            assert "what is on today" not in reply
+            assert _cancel_requested(conn, task_id)
+
+    def test_a_queued_task_from_another_room_is_named_by_id_too(self, config):
+        with db.get_db(config.db_path) as conn:
+            _group(conn)
+            task_id = _task(conn, token=None, source_type="scheduled", status="pending")
+            reply = _run(config, conn, "alice", f"!stop {task_id}")
+            assert "Cancelled" in reply and "what is on today" not in reply
+            assert db.get_task(conn, task_id).status == "cancelled"
+
+    def test_an_admins_stop_does_not_describe_the_other_users_task(self, config):
+        with db.get_db(config.db_path) as conn:
+            _group(conn)
+            db.add_room_member(conn, "grp", "carol")
+            private = db.create_web_chat_room(conn, "bob", "Mine").token
+            task_id = _task(conn, "bob", token=private, source_type="web")
+            reply = _run(config, conn, "carol", f"!stop {task_id}")
+            assert f"#{task_id}" in reply and "what is on today" not in reply
+            assert _cancel_requested(conn, task_id)
+
+    def test_a_held_mail_is_discarded_without_its_sender_and_subject(self, config):
+        with db.get_db(config.db_path) as conn:
+            _group(conn)
+            private = db.create_web_chat_room(conn, "alice", "Mine").token
+
+            def held():
+                task_id = _task(conn, token=private, source_type="email",
+                                status="pending_confirmation")
+                db.mark_email_processed(
+                    conn, email_id=f"mail-{task_id}", sender_email="shop@example.com",
+                    subject="Your order", user_id="alice", task_id=task_id,
+                )
+                return task_id
+
+            task_id = held()
+            reply = _run(config, conn, "alice", f"!stop {task_id}")
+            assert "Discarded" in reply and f"#{task_id}" in reply
+            assert "shop@example.com" not in reply and "Your order" not in reply
+            assert db.get_task(conn, task_id).status == "cancelled"
+            # The control: her own private chat still says what it was.
+            reply = _run(config, conn, "alice", f"!stop {held()}", token=private)
+            assert "Your order" in reply
+
+    def test_a_task_from_before_the_room_was_shared_is_named_by_id(self, config):
+        with db.get_db(config.db_path) as conn:
+            token = db.create_web_chat_room(conn, "alice", "Plans").token
+            before = _task(conn, token=token, source_type="web", audience="private")
+            db.add_room_member(conn, token, "bob")
+            reply = _run(config, conn, "alice", "!stop", token=token)
+            assert f"#{before}" in reply and "what is on today" not in reply
+
+    def test_the_answer_keeps_the_description_where_the_task_may_be_shown(self, config):
+        with db.get_db(config.db_path) as conn:
+            _group(conn)
+            assert "what is on today" in _run(
+                config, conn, "alice", f"!stop {_task(conn)}")
+            private = db.create_web_chat_room(conn, "alice", "Mine").token
+            elsewhere = _task(conn, token=None, source_type="scheduled")
+            assert "what is on today" in _run(
+                config, conn, "alice", f"!stop {elsewhere}", token=private)
+
     def test_a_co_member_cannot_steer_anothers_task(self, config):
         with db.get_db(config.db_path) as conn:
             _group(conn)

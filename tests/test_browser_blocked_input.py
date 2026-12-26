@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from .support.sleep_spy import sleep_spy
+
 _BROWSER_DIR = Path(__file__).resolve().parent.parent / "docker" / "browser"
 if str(_BROWSER_DIR) not in sys.path:
     sys.path.insert(0, str(_BROWSER_DIR))
@@ -69,7 +71,7 @@ class Display:
 def display(monkeypatch):
     fake = Display()
     monkeypatch.setattr(xdotool.subprocess, "run", fake.run)
-    monkeypatch.setattr(xdotool.time, "sleep", lambda _s: None)
+    sleep_spy(monkeypatch, xdotool, record=False)
     return fake
 
 

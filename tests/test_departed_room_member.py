@@ -1,7 +1,6 @@
 """A member who leaves a group conversation leaves its room for good (#1058).
 
-`remove_room_member` alone is the per-user hide: it keeps the web handle so the
-user can un-hide the room. The WhatsApp roster used it for a member who left
+`remove_room_member` alone keeps the web handle. The WhatsApp roster used it for a member who left
 the group, so their handle survived and the routes that act through a handle
 (the transcript, the room settings) kept answering them. Talk's roster sync did
 not touch membership at all.

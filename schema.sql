@@ -333,11 +333,14 @@ CREATE TABLE IF NOT EXISTS processed_emails (
     thread_id TEXT,  -- for conversation context grouping
     message_id TEXT,  -- RFC 5322 Message-ID for reply threading
     "references" TEXT,  -- RFC 5322 References header for thread chain
+    -- Who the mail was for when it came in, which reads keep to after the room,
+    -- address or account it was found by is gone (`mail/ownership.py`).
+    -- `/removed` once the account is removed.
     user_id TEXT,
     task_id INTEGER,
     routing_method TEXT,  -- plus_address, signup, sender_match, thread_match, thread_room, discarded, quiet, read_error, throttled
     processed_at TEXT DEFAULT (datetime('now')),
-    recipients TEXT,  -- the message's To + Cc, JSON; an email thread room replies to the latest
+    recipients TEXT,  -- the message's To + Cc, JSON; an email thread room's replies are addressed from it
     host_asked INTEGER NOT NULL DEFAULT 0,  -- the host's authenticated, addressed question on a thread room (ISSUE-607)
     in_reply_to TEXT,  -- RFC 5322 In-Reply-To, so approving a held reply finds its thread
     -- The mail's card metadata, JSON (`inbound.received_mail_meta`), copied onto
@@ -1700,10 +1703,9 @@ CREATE TABLE IF NOT EXISTS room_members (
 );
 CREATE INDEX IF NOT EXISTS idx_room_members_user ON room_members (user_id);
 
--- Per-user "hide this room" tombstone. The Talk poll re-adds membership when a
--- room is first registered (and the message loop re-adds active senders), so a
--- dropped room_members row alone isn't a durable hide; list_member_rooms also
--- excludes a tombstoned room. Cleared by the user's own next inbound.
+-- Per-user "hide this room" tombstone. Hiding keeps the room_members row, since
+-- the person still reads the room; list_member_rooms excludes a tombstoned
+-- room. Cleared by the user's own next inbound.
 CREATE TABLE IF NOT EXISTS room_dismissals (
     room_token   TEXT NOT NULL REFERENCES rooms(token) ON DELETE CASCADE,
     user_id      TEXT NOT NULL,

@@ -42,6 +42,10 @@ _PREVIEW_CHARS = 60
 # The `execution_trace` entry a parked attempt ends on: the question it asked.
 GATE_TRACE_TYPE = "gate"
 
+# What a gate entry says to anyone but the task's owner, and what it stores when
+# the question was asked in private.
+PRIVATE_GATE_TEXT = "Approval asked for in private."
+
 # A declared action's cap, the `sensitive_actions ask` verb's own. The reader
 # applies it again because a model can write the marker file directly.
 ACTION_CHARS = 500
@@ -59,9 +63,50 @@ def _trace_entries(raw: str | None) -> list | None:
     return entries if isinstance(entries, list) else None
 
 
+def _without_text(entries: list) -> list:
+    """``entries`` less what the model wrote. Before a private question that can
+    be the question itself: an answer composed from the last text, or a hold's
+    preview, does not repeat it, so the two cannot be told apart by comparing."""
+    return [e for e in entries if not (isinstance(e, dict) and e.get("type") == "text")]
+
+
+def trace_for_others(raw: str | None) -> str | None:
+    """A stored trace as anyone but the task's owner may read it.
+
+    A gate entry keeps its place and outcome and loses the question and the
+    declared action; the text before it goes, and so does the label of a private
+    step. The park stores a privately asked question
+    this way already (``trace_with_gate``), so this is for the traces stored
+    whole: from before that, or in a room only the owner read then. None for a
+    trace that cannot be read.
+    """
+    from .agent.events import PRIVATE_RELAY_TOOL_DESCRIPTION, is_private_command
+
+    entries = _trace_entries(raw)
+    if entries is None:
+        return None
+    out: list = []
+    run: list = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("type") == GATE_TRACE_TYPE:
+            out += _without_text(run)
+            run = []
+            gate = {"type": GATE_TRACE_TYPE, "text": PRIVATE_GATE_TEXT}
+            if "outcome" in entry:
+                gate["outcome"] = entry["outcome"]
+            out.append(gate)
+        elif entry.get("type") == "tool" and is_private_command(str(entry.get("raw") or "")):
+            run.append({"type": "tool", "text": PRIVATE_RELAY_TOOL_DESCRIPTION})
+        else:
+            run.append(entry)
+    return json.dumps(out + run)
+
+
 def trace_with_gate(
     prior_trace: str | None, trace: str | None, *, prompt: str | None = None,
-    action: str | None = None,
+    action: str | None = None, private: bool = False,
 ) -> str | None:
     """An attempt's trace with the work of the parks before it kept in front.
 
@@ -80,6 +125,12 @@ def trace_with_gate(
     ``action`` is the one a declared ask named (#1345), kept on the gate entry
     for :func:`declared_action`. The tasks row is its only home: it is model
     content, so it never goes to `task_logs`.
+
+    ``private`` is a question asked away from the room the turn is in
+    (`private_replies.park_about`). The room reads this trace, so the entry
+    holds :data:`PRIVATE_GATE_TEXT` instead and the attempt keeps its steps
+    without the text between them; the question stays in
+    ``tasks.confirmation_prompt`` and wherever it was asked.
     """
     prior = _trace_entries(prior_trace) or []
     cut = 0
@@ -101,7 +152,9 @@ def trace_with_gate(
     if prompt is not None:
         if body and isinstance(body[-1], dict) and body[-1].get("type") == "text":
             body.pop()
-        gate = {"type": GATE_TRACE_TYPE, "text": prompt}
+        if private:
+            body = _without_text(body)
+        gate = {"type": GATE_TRACE_TYPE, "text": PRIVATE_GATE_TEXT if private else prompt}
         if action:
             gate["action"] = action
         body.append(gate)

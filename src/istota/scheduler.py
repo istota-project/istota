@@ -206,7 +206,9 @@ from .lib.timezones import is_valid_timezone
 from .lib.workspace_marker import mount_env
 from .transport.ingest import describe_attachment_only_message
 from .transport.routing import private_phone_room
-from .transport.route_checks import RouteRefused, refuse_unjoined_rooms
+from .transport.route_checks import (
+    RouteRefused, refuse_unjoined_briefing, refuse_unjoined_rooms,
+)
 from .storage import BOT_USER_BASE, ensure_user_directories_v2, ensure_workspace_roots
 
 if TYPE_CHECKING:
@@ -1430,6 +1432,19 @@ def _canonical_talk_room(conn, talk_token: str) -> str:
     equal after this.
     """
     return db.resolve_room_token(conn, "talk", talk_token) or talk_token
+
+
+def _talk_post_leaves_shared_room(
+    conn, talk_token: str, transcript_token: str | None,
+) -> bool:
+    """Whether a Talk post goes to another room than its transcript room, and
+    others read the transcript room: a row there would show them an answer
+    they were not sent."""
+    return bool(
+        transcript_token
+        and _canonical_talk_room(conn, talk_token) != transcript_token
+        and db.others_read_room(conn, transcript_token)
+    )
 
 
 def _talk_result_mirror_body(
@@ -5156,6 +5171,13 @@ def _process_one_task(
             if is_confirmation_request:
                 if authorization_question is None and guest_route is None:
                     park_action = confirmations.normalize_action(declared_ask)
+                # A task in a shared room asks its principal privately
+                # (multiplayer D4), so the trace that room reads holds no
+                # question.
+                _about = (
+                    guest_route.parent_token if guest_route is not None
+                    else private_replies.park_about(conn, task)
+                )
                 # Set task to pending confirmation instead of completing
                 db.set_task_confirmation(
                     conn, task_id, result, actions_taken=actions_taken,
@@ -5165,6 +5187,7 @@ def _process_one_task(
                                 if authorization_question and authorization_question["kind"] == "location_share"
                                 else result),
                         action=park_action,
+                        private=_about is not None,
                     ),
                 )
                 if authorization_question:
@@ -5221,10 +5244,6 @@ def _process_one_task(
                         task.source_type or ""
                     ))
                 ))
-                _about = (
-                    guest_route.parent_token if guest_route is not None
-                    else private_replies.park_about(conn, task)
-                )
                 if _about is not None:
                     if _thread_token is not None and guest_route is None:
                         # An email thread's question is the note for its mail.
@@ -5525,9 +5544,12 @@ def _process_one_task(
                         db.log_task(conn, task_id, "info", "Silent scheduled job: action taken")
                         if talk_token:
                             post_talk_message = result_to_post
-                            _store_room_turn(
-                                conn, task, transcript_token, result_to_post,
-                            )
+                            if not _talk_post_leaves_shared_room(
+                                conn, talk_token, transcript_token,
+                            ):
+                                _store_room_turn(
+                                    conn, task, transcript_token, result_to_post,
+                                )
                     else:
                         db.log_task(conn, task_id, "info", "Silent scheduled job: no action needed")
 
@@ -5584,16 +5606,15 @@ def _process_one_task(
                     # apart; now they can, and a Talk post into some other room
                     # is not evidence that the answer belongs here (ISSUE-247).
                     #
-                    # The second clause keeps the *old* rule wherever the old
-                    # rule applied — a task whose transcript room is its own
-                    # token, i.e. everything but a routed email. A scheduled job
-                    # sitting in room A with `output_target="talk:B"` stored its
-                    # answer in A, and while ISSUE-164's rule arguably says it
-                    # should not, taking that row away is a behaviour change
-                    # this issue was not asked to make and would silently drop
-                    # a job's only transcript. Tightening it is its own change.
+                    # The second clause keeps the *old* rule where one person
+                    # reads the room: a scheduled job sitting in room A with
+                    # `output_target="talk:B"` keeps its transcript in A. A room
+                    # others read holds only what was sent there.
                     _talk_lands_here = bool(
                         plan_talk and talk_token and transcript_token
+                        and not _talk_post_leaves_shared_room(
+                            conn, talk_token, transcript_token,
+                        )
                         and (
                             _canonical_talk_room(conn, talk_token)
                             == transcript_token
@@ -5948,6 +5969,17 @@ def _process_one_task(
                 # The task is finished, so its room can be deleted before this.
                 if task.conversation_token and db.room_is_deleted(conn, task.conversation_token):
                     conversations_to_index = []
+                # The room's own copy is recalled for everyone in it, so a job
+                # it was not given the answer of has none.
+                if (
+                    task.conversation_token
+                    and db.others_read_room(conn, task.conversation_token)
+                    and db.unposted_jobs(conn, task.conversation_token, [task_id])
+                ):
+                    conversations_to_index = [
+                        entry for entry in conversations_to_index
+                        if entry[0] != f"channel:{task.conversation_token}"
+                    ]
                 for namespace, indexed_body, speaker in conversations_to_index:
                     index_conversation(conn, namespace, task_id, task.prompt,
                                        indexed_body, speaker=speaker)
@@ -6853,15 +6885,28 @@ def _deferred_briefing_placeholder(briefing_name: str) -> str:
     return f"Generate the '{briefing_name}' briefing."
 
 
+def _checked_rooms(check: Callable[..., None], *args) -> None:
+    """Run one of `route_checks`' room checks; one that cannot be made refuses."""
+    try:
+        check(*args)
+    except RouteRefused:
+        raise
+    except Exception as exc:
+        raise RouteRefused(f"room check failed: {type(exc).__name__}") from None
+
+
 def _create_briefing_task(
-    conn, user_id: str, briefing: "BriefingConfig", *,
+    conn, app_config: Config, user_id: str, briefing: "BriefingConfig", *,
     parent_task_id: int | None = None,
 ) -> int:
     """Queue one run of ``briefing``: the cron tick, a trigger file, run-now.
 
     The prompt is a placeholder; the executor builds the real one off the
-    dispatch thread (ISSUE-143). Raises ``ValueError`` from ``db.create_task``.
+    dispatch thread (ISSUE-143). Raises ``ValueError`` from ``db.create_task``,
+    and `RouteRefused` (a ``ValueError``) for a room the user is not in: the
+    stored room outlives their leaving it, and the task would read its notes.
     """
+    _checked_rooms(refuse_unjoined_briefing, conn, app_config, user_id, briefing)
     return db.create_task(
         conn,
         prompt=_deferred_briefing_placeholder(briefing.name),
@@ -7139,7 +7184,14 @@ def check_briefings(db_path, app_config: Config) -> list[int]:
             # `create_task` validates before it executes any statement, so
             # nothing is half-written here.
             try:
-                task_id = _create_briefing_task(conn, user_id, briefing)
+                task_id = _create_briefing_task(conn, app_config, user_id, briefing)
+            except RouteRefused as e:
+                # Spent, as a job's slot is, so it is logged once per slot.
+                logger.warning(
+                    "Briefing '%s' (user: %s) skipped: %s", briefing.name, user_id, e,
+                )
+                db.set_briefing_last_run(conn, user_id, briefing.name)
+                continue
             except ValueError as e:
                 if str(e) in ("briefing_held", "briefing_deleted", "briefing_disabled"):
                     # Held, deleted or switched off since this config was
@@ -7691,7 +7743,7 @@ def check_briefing_triggers(db_path, config: Config) -> list[int]:
             # Queue the briefing task; the prompt is built in the executor off
             # the dispatch thread (ISSUE-143), same as the cron path.
             with db.get_db(db_path) as conn:
-                task_id = _create_briefing_task(conn, user_id, briefing)
+                task_id = _create_briefing_task(conn, config, user_id, briefing)
             created_tasks.append(task_id)
             logger.info("Triggered briefing %s for %s (task %d)", briefing_name, user_id, task_id)
         except Exception as e:
@@ -11461,15 +11513,10 @@ def _create_scheduled_job_task(
         raise ValueError("publisher_retired")
     # Again here, not only at the sync: the sync runs when the file changes,
     # and leaving a room does not change it (#979). A read failure refuses.
-    try:
-        refuse_unjoined_rooms(
-            conn, app_config, job.user_id,
-            job.conversation_token or "", job.output_target or "",
-        )
-    except RouteRefused:
-        raise
-    except Exception as exc:
-        raise RouteRefused(f"room check failed: {type(exc).__name__}") from None
+    _checked_rooms(
+        refuse_unjoined_rooms, conn, app_config, job.user_id,
+        job.conversation_token or "", job.output_target or "",
+    )
     # `TEXT` in a dynamically typed store, so coerce once and use
     # the same value for the resolution and the column:
     # `resolve_brain_kind` opens with `(override or "").strip()`,
@@ -11668,7 +11715,7 @@ def run_briefing_now(
         return None, refusal
     try:
         task_id = _create_briefing_task(
-            conn, user_id, briefing, parent_task_id=parent_task_id,
+            conn, app_config, user_id, briefing, parent_task_id=parent_task_id,
         )
     except ValueError as e:
         if str(e) == "briefing_deleted":

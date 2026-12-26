@@ -466,6 +466,8 @@ def _timed_room_terms(conn, config, room_token, owner_user_id):
     destination = private_replies._post_destination(conn, room_token, owner_user_id)
     if not db.room_is_shared(conn, room_token):
         raise RequestError("not_a_shared_room")
+    if db.roster_unknown(conn, room_token):
+        raise RequestError("audience_unavailable")
     bindings = db.list_room_bindings(conn, room_token)
     if not bindings or any(b.surface not in {"web", "talk", "whatsapp"} for b in bindings):
         raise RequestError("unsupported_room")

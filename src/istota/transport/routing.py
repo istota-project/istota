@@ -1360,17 +1360,93 @@ def _reply_origin_destination(
     return Destination("talk", channel, "push")
 
 
+def talk_delivery_rooms(
+    config: "Config", *, busy_timeout_ms: int | None = None,
+) -> set[str]:
+    """The Talk conversations a setting sends some user's own deliveries to.
+
+    What the Talk reconciliation pass re-reads the participants of, so that
+    `refuse_shared_rooms` answers from a current roster. The settings are the
+    routing table, the default destination and room, the alerts and log channels, what a
+    bare ``talk`` resolves to, briefings, scheduled jobs, HEARTBEAT.md and an
+    assignment's home room. A leaf naming a room by its own token is mapped to
+    the room's Talk conversation, and one naming no registered room is left
+    out: nothing holds a roster for it.
+
+    Reads the database and each user's HEARTBEAT.md, so never call it on the
+    event loop.
+    """
+    from .. import db
+    from ..assignments.lifecycle import TERMINAL_STATES
+    from ..heartbeat import load_heartbeat_config
+    from ..notifications.delivery import resolve_conversation_token
+
+    leaves: set[str] = set()
+
+    def add(*tokens: str | None) -> None:
+        leaves.update(token for token in tokens if token)
+
+    def add_spec(spec: str | None) -> None:
+        for dest in parse_output_target(spec):
+            if dest.surface in ("talk", "web", "room"):
+                add(dest.channel)
+
+    found: set[str] = set()
+    with db.get_db(config.db_path, busy_timeout_ms=busy_timeout_ms) as conn:
+        for user_id, uc in config.users.items():
+            add(uc.alerts_channel, uc.log_channel)
+            add(resolve_conversation_token(config, user_id, conn))
+            for spec in (*(uc.routing or {}).values(), uc.default_destination):
+                add_spec(spec)
+            for briefing in uc.briefings:
+                add(briefing.conversation_token)
+                add_spec(briefing.output)
+            try:
+                heartbeat = load_heartbeat_config(config, user_id)
+            except Exception as e:
+                logger.warning("HEARTBEAT.md for %s not read: %s", user_id, type(e).__name__)
+                heartbeat = None
+            if heartbeat is not None:
+                settings, checks = heartbeat
+                add(settings.conversation_token)
+                for check in checks:
+                    add_spec(check.channel)
+        for job in db.get_enabled_scheduled_jobs(conn):
+            add(job.conversation_token)
+            add_spec(job.output_target)
+        for row in conn.execute(
+            "SELECT home_room, state FROM assignments WHERE home_room IS NOT NULL"
+        ):
+            if row["state"] not in TERMINAL_STATES:
+                add(row["home_room"])
+        # Raw, because the readers of a default room skip one that counts as
+        # shared, and it would then never be read again.
+        for row in conn.execute(
+            "SELECT default_room FROM user_profiles WHERE default_room != ''"
+        ):
+            add(row["default_room"])
+        for token in leaves:
+            room = _canonical_room_token(conn, "talk", token, cross_surface=False)
+            if room is None:
+                continue
+            binding = db.get_room_binding(conn, room, "talk")
+            found.add(binding.surface_ref if binding else room)
+    return found
+
+
 def refuse_shared_rooms(
     config: "Config", user_id: str, dests: list[Destination], *,
     purpose: str, conversation_token: str | None = None,
 ) -> list[Destination]:
     """``dests`` without any leg that posts into a room more than one human
-    reads (multiplayer Stage 15, SG 10).
+    reads (multiplayer Stage 15, SG 10), or into one ``user_id`` is not in.
 
     A shared room is not a destination for a user's personal content, however
     it came to be named: an ``output_target``, a routing descriptor, or an
     ``alerts_channel`` / ``log_channel`` that gained a second reader after it
-    was set. Each refusal is one WARNING naming the room and the purpose, and
+    was set. Leaving a room clears no setting either, and whoever stayed is
+    then its only reader (`rooms.scopes.reads_room`). A token the registry does
+    not hold is kept: nothing says who reads it. Each refusal is one WARNING naming the room and the purpose, and
     the rest of the list survives. Nothing is redirected: the caller's own
     fallback, if it has one, decides what happens to an emptied list.
 
@@ -1387,6 +1463,7 @@ def refuse_shared_rooms(
     from pathlib import Path
 
     from .. import db
+    from ..rooms.scopes import reads_room
 
     legs = [
         d for d in dests
@@ -1395,7 +1472,7 @@ def refuse_shared_rooms(
     ]
     if not legs or not config.db_path or not Path(config.db_path).exists():
         return list(dests)
-    refused: dict[tuple[str, str | None], str] = {}
+    refused: dict[tuple[str, str | None], tuple[str, str]] = {}
     try:
         with db.get_db(config.db_path) as conn:
             if conn.execute(
@@ -1410,24 +1487,34 @@ def refuse_shared_rooms(
                 room = _canonical_room_token(
                     conn, d.surface, d.channel, cross_surface=False,
                 )
-                if room and room != own and db.room_is_shared(conn, room):
-                    refused[(d.surface, d.channel)] = room
+                if not room or room == own:
+                    continue
+                if db.room_is_shared(conn, room):
+                    why = "more than one human reads it"
+                elif not reads_room(conn, room, user_id):
+                    why = "the user is not in it"
+                else:
+                    continue
+                refused[(d.surface, d.channel)] = (room, why)
     except Exception as e:
         logger.warning(
             "could not read the room registry for %s delivery (user %s); "
             "refusing every room leg: %s", purpose, user_id, e,
         )
-        refused = {(d.surface, d.channel): d.channel for d in legs}
+        refused = {
+            (d.surface, d.channel): (d.channel, "its people could not be read")
+            for d in legs
+        }
     kept = []
     for d in dests:
-        room = refused.get((d.surface, d.channel))
-        if room is None:
+        refusal = refused.get((d.surface, d.channel))
+        if refusal is None:
             kept.append(d)
             continue
+        room, why = refusal
         logger.warning(
-            "Refusing %s delivery for user %s into shared room %s (%s:%s): "
-            "more than one human reads it",
-            purpose, user_id, room, d.surface, d.channel,
+            "Refusing %s delivery for user %s into room %s (%s:%s): %s",
+            purpose, user_id, room, d.surface, d.channel, why,
         )
     return kept
 

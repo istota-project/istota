@@ -125,7 +125,11 @@ services:
       - sh
       - -c
       - >-
-        apk add --no-cache acl >/dev/null &&
+        for try in 1 2 3 4 5; do
+        apk add --no-cache acl >/dev/null && break;
+        sleep 3;
+        done;
+        command -v setfacl >/dev/null &&
         for d in /mnt/shared/Users /mnt/shared/Channels; do
         mkdir -p "$$d";
         chown -R 33:33 "$$d";

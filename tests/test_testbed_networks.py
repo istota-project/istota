@@ -216,3 +216,9 @@ class TestTheBoot:
             self._pool(tmp_path).get(profiles.BASE)
 
         assert len(seen) == stack_support.SUBNET_ATTEMPTS
+
+
+def test_a_failed_one_shot_service_is_the_one_whose_logs_are_shown():
+    message = 'service "shared-convention" didn\'t complete successfully: exit 1'
+    assert stack_support.failed_one_shot(message) == "shared-convention"
+    assert stack_support.failed_one_shot("container daemon-1 is unhealthy") == ""

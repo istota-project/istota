@@ -89,7 +89,7 @@ The room model (defined in `schema.sql`) has one registry of rooms and one trans
 | `room_notices` | Veto replies owed to a Talk conversation or WhatsApp group by a process that cannot post there itself, posted at most once by the scheduler's `room-notices` gate (which also posts the one-time announcement, tracked on `room_policy.announced_at`) |
 | `room_epochs` | Who joined a room others already read, numbered per room. The `after_*` columns are unused. `epoch = 0` rows record a surface's first observed roster |
 | `speech_gate_decisions` | The speech gate's audit log: rung, whether it spoke, model, latency, the disposition in force, the reply kind (`reply` or `ack`) when it spoke, the kind of ack the classifier read (`ack_type`), whether an ack was answered with a reaction (`reacted`) and with which emoji (`reaction`), and a pointer to the message, never its text. Pruned after `[speech_gate] decision_retention_days` |
-| `room_dismissals` | Per-user "hide this room" tombstone, cleared by the user's own next inbound |
+| `room_dismissals` | Per-user "hide this room" tombstone. The `room_members` row stays, since the person still reads the room. Cleared by the user's own next inbound |
 | `room_read_state` | Per-surface, per-user read cursors driving unread badges |
 | `message_stars` | Per-user starred messages (Talk has no per-message star API, so this is web-only) |
 | `id_high_water` | The highest id that `messages` and `message_deletions` ever issued. Both ids are stream cursors, so an id must not be given out twice after a deletion |

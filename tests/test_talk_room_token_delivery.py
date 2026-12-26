@@ -212,7 +212,7 @@ class TestThePlan:
             ("web", token, "push"),
         ]
 
-    def test_a_token_that_is_not_the_users_room_stays_as_written_and_warns(
+    def test_a_token_that_is_not_the_users_room_is_not_repaired_and_is_refused(
         self, config, caplog,
     ):
         with db.get_db(config.db_path) as conn:
@@ -221,8 +221,10 @@ class TestThePlan:
             plan = resolve_delivery_plan(
                 config, _job_task(None, f"talk:{theirs.canonical}"), None,
             )
-        assert [(d.surface, d.channel) for d in plan] == [("talk", theirs.canonical)]
         assert "names none of their rooms" in caplog.text
+        # Not read as another conversation, and then refused as not theirs.
+        assert f"room {theirs.canonical} " in caplog.text
+        assert plan == []
 
     def test_a_native_conversation_ref_passes_through_unread(self, config):
         """A Talk ref is the address itself, registered or not. A provisioned

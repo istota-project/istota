@@ -407,6 +407,12 @@ def cmd_share_create(args):
     if share_type != shares_mod.LINK_SHARE_TYPE and not getattr(args, "with_user", None):
         raise ValueError("--with is required for user, group, email, federated and talk shares")
 
+    # A share with a conversation posts the file into it, as `talk share-file` does.
+    if share_type == shares_mod.SHARE_TYPES["talk"]:
+        refusal = _audience_refusal(args.with_user, own_room=True)
+        if refusal is not None:
+            return refusal
+
     # The legacy path stays on the historical wrappers so its call shape is
     # unchanged; anything using the new fields goes through shares.create_share.
     if has_extras:

@@ -6320,7 +6320,7 @@ def _others_read(c: "db.sqlite3.Connection", task: db.Task) -> bool:
         task.guest_participant_id is not None
         or task.is_group_chat
         or task.audience not in (None, "private")
-        or db.room_is_shared(c, task.conversation_token)
+        or db.others_read_room(c, task.conversation_token)
     )
 
 
@@ -6331,15 +6331,22 @@ def _as_the_room_shows(
     """`turns` of this task's room, for a task other people read the answer of.
 
     The room's whole history is used whoever joined since (#1395), but a turn
-    from when one person alone read the room is cut to what the transcript
-    shows: `db.turns_as_the_room_shows`. In a private room only the turns of
-    whoever was alone in it before the task's user are cut (#1418).
+    from when one person alone read the room, a job and a briefing are cut to
+    what the transcript shows: `db.turns_as_the_room_shows`. In a private room
+    the task's user keeps their own whole (#1418). An email thread leaves out
+    the host's mail to the bot alone that was stored in it, with its answer
+    (`threads.aside_turns`).
     """
     if not turns or not task.conversation_token:
         return turns
     with db.get_db_if_present(config.db_path, conn) as c:
         if c is None:
             return turns
+        from istota.transport.email import threads as email_threads
+
+        asides = email_threads.aside_turns(
+            c, config, task.conversation_token, [turn.id for turn in turns if turn.id])
+        turns = [turn for turn in turns if turn.id not in asides]
         return db.turns_as_the_room_shows(
             c, task.conversation_token, turns,
             viewer=None if _others_read(c, task) else task.user_id,
@@ -6574,13 +6581,10 @@ def _build_talk_api_context(
         with db.get_db_if_present(config.db_path, conn) as c:
             if c is not None:
                 task_metadata = db.get_task_metadata_for_context(c, task_ids)
-                if _others_read(c, task):
-                    unshown = db.turns_before_sharing(
-                        c, task.conversation_token, task_metadata)
-                else:
-                    unshown = db.turns_hidden_from(
-                        c, task.conversation_token, task.user_id, task_metadata)
-                for tid in unshown:
+                for tid in db.turns_cut_to_transcript(
+                    c, task.conversation_token, task_metadata,
+                    viewer=None if _others_read(c, task) else task.user_id,
+                ):
                     task_metadata[tid]["actions_taken"] = None
 
     # Build filtered TalkMessage list
@@ -6930,7 +6934,8 @@ def _recall_memories(
     content doesn't appear twice in the prompt.
 
     A turn of this room from before it was shared, or from when it was somebody
-    else's own, is recalled as the transcript shows it (`db.drop_unshown_turns`).
+    else's own, and a job others read along with, is recalled as the transcript
+    shows it (`db.drop_unshown_turns`).
     """
     if not config.memory_search.enabled or not config.memory_search.auto_recall:
         return None
@@ -7588,11 +7593,11 @@ def _email_room_card(
     is_email_thread_room`) and has no guest mode, so the card has no member or
     guest rule and no whisper. It says whom the bot acts for, that the message
     is untrusted input, what a correspondent's turn withholds
-    (``correspondent_line``), that the reply reaches everyone on the thread and
-    is the body written with `email output`, and, when the host was not on the
-    message, that the answer text is their note and `NO_ACTION:` means no
-    reply. No display name reaches it: the sender is "the sender", named only
-    in the request.
+    (``correspondent_line``), that the reply reaches everyone on the message it
+    answers and is the body written with `email output`, and, when the host was
+    not on the message, that the answer text is their note and `NO_ACTION:`
+    means no reply. No display name reaches it: the sender is "the sender",
+    named only in the request.
     """
     try:
         from istota.rooms import policy as room_policy
@@ -7613,11 +7618,11 @@ def _email_room_card(
         return None
     principal = _header_scalar(task.user_id)
     others = readers.guests
-    who = (f": '{principal}' and {others} other "
+    who = (f" of '{principal}' and {others} other "
            f"{'person' if others == 1 else 'people'}" if others else "")
     lines = [
-        "Email thread: anything you write in the reply reaches everyone on "
-        f"the thread{who}.",
+        f"Email thread{who}. Anything you write in the reply reaches everyone on "
+        "the message it answers.",
         f"You are acting for '{principal}' on their correspondence.",
     ]
     if task.source_type == "email":

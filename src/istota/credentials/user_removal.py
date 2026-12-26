@@ -34,6 +34,7 @@ _TABLES = (
     "web_auth_ended_sessions",
     "web_auth_step_ups",
     "web_auth_sign_ins",
+    "web_auth_tokens",
     "web_mobile_auth_requests",
     "web_mobile_pairings",
     "google_oauth_tokens",

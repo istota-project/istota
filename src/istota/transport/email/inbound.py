@@ -23,9 +23,12 @@ from istota.rooms import veto as room_veto
 from ...config import CONFIRM_SENDER_MATCH_POLICIES, Config
 from istota.mail.ownership import (
     bot_addressed_in_to,
+    answers_removed_mail,
     exact_recipient_users,
     extract_user_from_recipient,
     match_thread,
+    parse_message_ids,
+    recorded_owner,
     signup_recipient_tails,
     thread_reply_from_correspondent,
 )
@@ -1745,6 +1748,7 @@ def _record_message_failure(
                 email_id=envelope.id,
                 sender_email=envelope.sender,
                 subject=envelope.subject,
+                user_id=config.find_user_by_email(envelope.sender),
                 routing_method="read_error",
                 uidvalidity=uidvalidity,
             )
@@ -2153,20 +2157,30 @@ def poll_emails(config: Config) -> list[int]:
                     routing_method = None
                     sent_email_match = None
                     user_id = None
+                    # Parsed, so an id SQLite cannot bind is left out.
+                    ledger_id = next(iter(parse_message_ids(email.message_id)), None)
 
                     # 0. An email thread room (multiplayer D6). The room is the
                     #    container and its mail belongs to its host, whatever
                     #    the recipient line says: a member speaks as
                     #    themselves, anyone else as a guest of the host.
                     #    Read-only here; the writes come after the gate.
-                    #    `resolve_email_owner` reads the same function.
+                    #    `resolve_email_owner` reads the same function. The
+                    #    host's mail to the bot alone is no part of the thread
+                    #    it names (ISSUE-1495): it is theirs by sender, and
+                    #    the thread is kept only for the veto below.
                     thread_room = None
+                    veto_room = None
                     routed = email_threads.routed_thread_room(
                         conn, config, email, envelope.sender,
                     )
                     if routed is not None:
-                        thread_room, user_id = routed
-                        routing_method = "thread_room"
+                        veto_room, user_id = routed.room, routed.user_id
+                        if routed.aside:
+                            routing_method = "sender_match"
+                        else:
+                            thread_room = routed.room
+                            routing_method = "thread_room"
 
                     # 0b. The veto (multiplayer D8, D12). `!<bot> off|on` as a
                     #     mail's first line, from one of the thread's people,
@@ -2174,21 +2188,24 @@ def poll_emails(config: Config) -> list[int]:
                     #     attachment fetched, no participant, no transcript row
                     #     and no task. Only the ledger row that stops the mail
                     #     being read again is written, with nothing of it but
-                    #     the room and, from one of the thread's people, its
-                    #     Message-ID (`dropped_mail_link`, #1377). A
-                    #     From proves nothing: an `off` is heard anyway, since
+                    #     the room, whose it is and, from one of the thread's
+                    #     people, its Message-ID (`dropped_mail_link`, #1377).
+                    #     A From proves nothing: an `off` is heard anyway, since
                     #     a forged one only silences the bot, but an `on` is a
                     #     vetoer's agreement only, and only from a sender the
                     #     receiving MTA authenticated (DMARC pass); a member
                     #     switches the room back on from the web view, or
                     #     with `!room deleted` once the room is deleted (#1381).
-                    if thread_room is not None:
+                    #     Of an aside only the command itself is the thread's.
+                    verb = None
+                    if veto_room is not None:
                         first_line = next(
                             (line for line in (email.body or "").splitlines()
                              if line.strip()), "",
                         )
                         verb = room_veto.parse_command(first_line, config.bot_name)
-                        room_off = room_veto.is_vetoed(conn, thread_room.token)
+                    if veto_room is not None and (thread_room is not None or verb is not None):
+                        room_off = room_veto.is_vetoed(conn, veto_room.token)
                         heard = None
                         if verb == room_veto.ON and _authentication_verdict(
                             email.authentication_results_headers,
@@ -2196,13 +2213,16 @@ def poll_emails(config: Config) -> list[int]:
                             _address_domain(envelope.sender),
                         ).verdict != "pass":
                             verb = None
-                        if verb is not None and email_threads.is_present(
-                            conn, thread_room.token, envelope.sender,
+                        # The host may write from an address not on the thread.
+                        if verb is not None and (
+                            thread_room is None or email_threads.is_present(
+                                conn, veto_room.token, envelope.sender,
+                            )
                         ):
                             heard = room_veto.apply(
-                                conn, config, room_token=thread_room.token, verb=verb,
+                                conn, config, room_token=veto_room.token, verb=verb,
                                 author=email_threads.author_ref(
-                                    conn, config, thread_room.token, envelope.sender,
+                                    conn, config, veto_room.token, envelope.sender,
                                 ),
                                 authenticated=False,
                             )
@@ -2210,18 +2230,23 @@ def poll_emails(config: Config) -> list[int]:
                             db.mark_email_processed(
                                 conn, email_id=envelope.id,
                                 sender_email=envelope.sender,
-                                thread_id=thread_room.token,
+                                thread_id=veto_room.token,
                                 message_id=email_threads.dropped_mail_link(
-                                    conn, thread_room.token, envelope.sender,
+                                    conn, veto_room.token, envelope.sender,
                                     email.message_id,
                                 ),
+                                user_id=user_id,
                                 routing_method="room_veto" if heard else "room_off",
                                 uidvalidity=uidvalidity,
                             )
                             continue
 
                     # 1. Check recipient plus-address
-                    if not user_id:
+                    #    Not for a reply to a removed account's mail, unless
+                    #    the user it names wrote it.
+                    if (not user_id and exact_user
+                            and (config.find_user_by_email(envelope.sender) == exact_user
+                                 or not answers_removed_mail(conn, email))):
                         user_id = exact_user
                         if user_id:
                             routing_method = "plus_address"
@@ -2241,17 +2266,25 @@ def poll_emails(config: Config) -> list[int]:
                     sent_email_match = (
                         None if thread_room is not None else _match_thread(conn, email)
                     )
-                    if sent_email_match and not user_id:
+                    #    A row of an account that is gone routes nowhere: the
+                    #    mail is filed as that account's below.
+                    if (sent_email_match and not user_id
+                            and sent_email_match.user_id in config.users):
                         user_id = sent_email_match.user_id
                         routing_method = "thread_room"
 
-                    # 4. Discard — no route found
+                    # 4. Discard — no route found. No task, but a mail on a
+                    #    thread that was somebody's is filed as theirs, and
+                    #    its id is kept either way: the first mail filed
+                    #    under an id decides (ISSUE-1488).
                     if not user_id:
                         db.mark_email_processed(
                             conn,
                             email_id=envelope.id,
                             sender_email=envelope.sender,
                             subject=envelope.subject,
+                            message_id=ledger_id,
+                            user_id=recorded_owner(config, conn, email),
                             routing_method="discarded",
                             uidvalidity=uidvalidity,
                         )
@@ -2337,6 +2370,7 @@ def poll_emails(config: Config) -> list[int]:
                             email_id=envelope.id,
                             sender_email=envelope.sender,
                             subject=envelope.subject,
+                            message_id=ledger_id,
                             user_id=user_id,
                             task_id=None,
                             routing_method="quiet",
@@ -2371,6 +2405,7 @@ def poll_emails(config: Config) -> list[int]:
                             email_id=envelope.id,
                             sender_email=envelope.sender,
                             subject=envelope.subject,
+                            message_id=ledger_id,
                             user_id=user_id,
                             task_id=None,
                             routing_method="throttled",

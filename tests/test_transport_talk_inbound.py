@@ -815,14 +815,12 @@ class TestPollRoomRegistration:
 
     @pytest.mark.asyncio
     async def test_hidden_existing_room_not_resurfaced_by_poll(self, make_config):
-        """A polled room that already exists isn't re-seeded, so a hide (member
-        dropped + tombstone) stays hidden across polls with no message."""
+        """A hide is the tombstone alone, and stays across polls with no message."""
         config = make_config()
         config.users = {"alice": UserConfig()}
         with db.get_db(config.db_path) as conn:
             db.register_room(conn, "grp", "alice", origin="talk", name="#sysadmin")
             db.add_room_binding(conn, "grp", "talk", "grp")
-            db.remove_room_member(conn, "grp", "alice")
             db.dismiss_room(conn, "grp", "alice")
             db.set_talk_poll_state(conn, "grp", 50)
 
@@ -837,7 +835,7 @@ class TestPollRoomRegistration:
             await poll_talk_conversations(config)
 
         with db.get_db(config.db_path) as conn:
-            assert not db.is_room_member(conn, "grp", "alice")
+            assert db.is_room_member(conn, "grp", "alice")
             assert db.is_room_dismissed(conn, "grp", "alice")
             assert db.list_member_rooms(conn, "alice") == []
 
@@ -872,14 +870,13 @@ class TestPollRoomRegistration:
     async def test_non_mention_post_unhides_in_multiuser_room(self, make_config):
         """Re-engagement un-hides even when the post doesn't @mention the bot
         (so record_inbound is never reached): the poll message loop clears the
-        sender's tombstone and re-adds their membership."""
+        sender's tombstone."""
         config = make_config()
         config.users = {"alice": UserConfig(), "bob": UserConfig()}
         with db.get_db(config.db_path) as conn:
             db.register_room(conn, "grp", "alice", origin="talk", name="#sysadmin")
             db.add_room_binding(conn, "grp", "talk", "grp")
             db.add_room_member(conn, "grp", "bob")
-            db.remove_room_member(conn, "grp", "alice")
             db.dismiss_room(conn, "grp", "alice")
             db.set_talk_poll_state(conn, "grp", 50)
 

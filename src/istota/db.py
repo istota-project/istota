@@ -722,8 +722,8 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
 
     # Processed emails migrations
     _add_columns(conn, "processed_emails", {"routing_method": "TEXT"})
-    # The message's To and Cc, so an email thread room's reply-all goes to the
-    # latest message's people (multiplayer D6).
+    # The message's To and Cc, so an email thread room's reply-all can be
+    # addressed to the people of the mail it answers (multiplayer D6).
     _add_columns(conn, "processed_emails", {"recipients": "TEXT"})
     # The host's own authenticated, addressed question on an email thread
     # room, whose answer is not held by the outbound gate (ISSUE-607).
@@ -1175,11 +1175,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
             "CREATE INDEX IF NOT EXISTS idx_room_members_user "
             "ON room_members (user_id)"
         )
-        # Per-user "hide this room" tombstone. The web hide-an-imported-room
-        # action drops the `room_members` row, but the poll-time Talk-room
-        # registration backfill re-adds membership for every participant — so
-        # the dropped row alone is no longer a durable hide. This tombstone is:
-        # written on hide, consulted by `list_member_rooms` (excluded from the
+        # Per-user "hide this room" tombstone, the whole of a hide: the
+        # `room_members` row stays, since whoever hid a room still reads it.
+        # Written on hide, consulted by `list_member_rooms` (excluded from the
         # web list even while a member), and cleared on the user's own next
         # inbound (`record_inbound`) — "re-engagement un-hides".
         conn.execute("""
@@ -1603,6 +1601,7 @@ CREATE TABLE IF NOT EXISTS credential_task_grants (
     _migrate_egress_seed_open(conn)
     _migrate_egress_retire_subjects(conn)
     _migrate_departed_room_members(conn)
+    _migrate_hidden_room_members(conn)
     _migrate_assignment_home_room(conn)
     _migrate_task_completed_at(conn)
     # And then the inbox's one-shot seed, which needs that table to exist. It
@@ -4923,8 +4922,8 @@ def visible_room(
       `room_members` row alone — so the room is invisible in web and dead on
       Talk while every handle-shaped test still passes it, and `deliver` writes
       into it perfectly happily. This is the one ISSUE-478 was filed on.
-    - **A room the user hid.** `dismiss_room`, and the poll-time backfill re-adds
-      membership, so membership alone cannot keep a dismissed room hidden.
+    - **A room the user hid.** `dismiss_room` keeps the membership, so
+      membership alone cannot say a room is hidden.
     - **A room that no longer exists** has no producer, and the guard is
       defence in depth rather than a case anything reaches: `delete_room` takes
       `room_members`, `room_dismissals` and *every* participant's handle with
@@ -5666,8 +5665,9 @@ def add_room_member(
 
 
 def remove_room_member(conn: sqlite3.Connection, room_token: str, user_id: str) -> None:
-    """Drop `user_id`'s membership — the per-user "hide this room" switch. The
-    shared room, its transcript, and other members are untouched.
+    """Drop `user_id`'s membership and web presence, the roster half of
+    `drop_web_room_member`. Never a hide: `dismiss_room` is that, and keeps the
+    membership. The shared room, its transcript, and other members are untouched.
 
     Their web presence in `room_participants` ends with it: web has no roster
     to sync, so membership is the only thing saying they are still there, and a
@@ -5734,18 +5734,9 @@ def shares_room_with(conn: sqlite3.Connection, user_a: str, user_b: str) -> bool
     **Membership here, and not what the room list renders.** `room_dismissals`
     and `rooms.archived` are deliberately not subtracted, though
     `list_member_rooms` subtracts both. Hiding a room in the web UI is a
-    display decision, not leaving the conversation: the two people are still in
-    that Talk room together, and the poll re-adds a dropped `room_members` row
-    the next time it registers the room — which is what the schema comment on
-    `room_dismissals` says outright, and why the web delete and archive paths
-    pair `remove_room_member` with `dismiss_room`. So a caller must not read a
-    `remove_room_member` on a Talk-**backed** room as a durable revocation —
-    `web_app._is_talk_backed` is that predicate, and it is wider than `origin`:
-    a web-origin room promoted to Talk is one too, and takes the same hide path
-    since ISSUE-408. What is durable is a room that is gone:
-    `delete_web_chat_room` clears its members, and it is now reached only for a
-    room with no Talk conversation behind it — which is exactly the room no poll
-    re-seeds.
+    display decision, not leaving the conversation: it writes the dismissal and
+    keeps the `room_members` row, so the two people are still in that room
+    together.
 
     The consequence for the avatar endpoint is stated where the cache policy
     is: the five-minute window bounds how long a client may hold whatever this
@@ -5765,9 +5756,9 @@ def shares_room_with(conn: sqlite3.Connection, user_a: str, user_b: str) -> bool
 
 
 def dismiss_room(conn: sqlite3.Connection, room_token: str, user_id: str) -> None:
-    """Tombstone a room as hidden for `user_id` (the web hide action). Durable
-    against the poll-time membership backfill — `list_member_rooms` excludes a
-    dismissed room even while the user is still a member. Cleared by
+    """Tombstone a room as hidden for `user_id` (the web hide action). They stay
+    a member, and so one of the room's readers; `list_member_rooms` excludes a
+    dismissed room whatever the membership. Cleared by
     `undismiss_room` (the user's own next inbound)."""
     room_token = _canonical_room_token(conn, room_token, cross_surface=False)
     conn.execute(
@@ -5874,10 +5865,8 @@ def drop_web_room_member(
 ) -> None:
     """Take a user out of a web room for good: membership, presence and handle.
 
-    `remove_room_member` alone is the per-user *hide*, and a hide is undone by
-    the user's own next turn or un-archive — both reached through their
-    `web_chat_rooms` handle. So the handle goes too: with it, a removed member
-    could post once and be re-added by `record_inbound`. Their messages stay.
+    The handle goes too: with it, a removed member could read on, or post once
+    and be re-added by `record_inbound`. Their messages stay.
     """
     room_token = _canonical_room_token(conn, room_token, cross_surface=False)
     remove_room_member(conn, room_token, user_id)
@@ -6065,8 +6054,13 @@ def room_is_shared(conn: sqlite3.Connection, room_token: str) -> bool:
     is one person — and agents are not humans. The member half covers the
     istota users who read the room in the web view without being in the
     surface's roster: they are part of whoever reads an answer posted there.
+
+    A room whose roster is known to be out of date (`mark_roster_unknown`)
+    counts as shared until it is read again.
     """
     room_token = _canonical_room_token(conn, room_token, cross_surface=False)
+    if roster_unknown(conn, room_token):
+        return True
     humans = conn.execute(
         "SELECT COUNT(DISTINCT CASE WHEN user_id IS NOT NULL THEN 'u:' || user_id "
         "  ELSE surface || ':' || surface_ref END) "
@@ -6080,6 +6074,53 @@ def room_is_shared(conn: sqlite3.Connection, room_token: str) -> bool:
         "SELECT COUNT(*) FROM room_members WHERE room_token = ?", (room_token,),
     ).fetchone()[0]
     return members > 1
+
+
+def roster_unknown(conn: sqlite3.Connection, room_token: str) -> bool:
+    """Whether a surface said this room's people changed and could not then say
+    who they are."""
+    return conn.execute(
+        "SELECT 1 FROM room_epochs WHERE room_token = ? AND epoch = 0 "
+        "AND reason GLOB 'roster_unknown:*' LIMIT 1", (room_token,),
+    ).fetchone() is not None
+
+
+def mark_roster_unknown(
+    conn: sqlite3.Connection, room_token: str, surface: str,
+) -> None:
+    """Record that `surface`'s roster here changed and could not be read.
+
+    Only for a change that was announced: a failed read alone says nothing
+    about a room, and marking one would stop its deliveries in every outage.
+    Kept beside the baseline markers (`audience_baseline_pending`), so it
+    outlives a restart and goes with the room.
+    """
+    added = conn.execute(
+        "INSERT OR IGNORE INTO room_epochs (room_token, epoch, reason) "
+        "VALUES (?, 0, ?)", (room_token, f"roster_unknown:{surface}"),
+    ).rowcount
+    if added:
+        _invalidate_room_location_shares(conn, room_token)
+
+
+def clear_roster_unknown(
+    conn: sqlite3.Connection, room_token: str, surface: str,
+) -> None:
+    """`surface`'s roster for this room has been read again."""
+    conn.execute(
+        "DELETE FROM room_epochs WHERE room_token = ? AND epoch = 0 AND reason = ?",
+        (room_token, f"roster_unknown:{surface}"),
+    )
+
+
+def others_read_room(conn: sqlite3.Connection, room_token: str) -> bool:
+    """Whether what one person alone was given must stay out of this room.
+
+    `room_is_shared`, and a group's own room at any headcount, since the
+    group's later members read its history.
+    """
+    room = get_room(conn, _canonical_room_token(conn, room_token, cross_surface=False))
+    return is_group_owned_room(room) or room_is_shared(conn, room_token)
 
 
 def room_was_ever_shared(conn: sqlite3.Connection, room_token: str) -> bool:
@@ -6130,7 +6171,9 @@ def audience_persons(conn: sqlite3.Connection, room_token: str) -> set[str]:
 
 def _only_reader(conn: sqlite3.Connection, room_token: str) -> str | None:
     """The istota user who alone reads this room, or None: several people do,
-    nobody does, or the one who is left is no user here."""
+    nobody does, the one who is left is no user here, or it is a group's own."""
+    if others_read_room(conn, room_token):
+        return None
     persons = audience_persons(conn, _canonical_room_token(conn, room_token))
     if len(persons) != 1:
         return None
@@ -6263,13 +6306,24 @@ def audience_baseline_pending(
     somebody could already have been added — is compared against the room's
     audience like any other.
     """
-    rows = {
-        r[0] for r in conn.execute(
-            "SELECT reason FROM room_epochs WHERE room_token = ? AND epoch = 0",
-            (room_token,),
-        )
-    }
-    return f"pending:{surface}" in rows and f"baseline:{surface}" not in rows
+    return (
+        _has_epoch_marker(conn, room_token, f"pending:{surface}")
+        and not audience_baseline_taken(conn, room_token, surface)
+    )
+
+
+def audience_baseline_taken(
+    conn: sqlite3.Connection, room_token: str, surface: str,
+) -> bool:
+    """Whether a first `surface` roster is on record (`mark_audience_baseline`)."""
+    return _has_epoch_marker(conn, room_token, f"baseline:{surface}")
+
+
+def _has_epoch_marker(conn: sqlite3.Connection, room_token: str, reason: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM room_epochs WHERE room_token = ? AND epoch = 0 AND reason = ?",
+        (room_token, reason),
+    ).fetchone() is not None
 
 
 def mark_audience_baseline(
@@ -6374,6 +6428,91 @@ def turns_hidden_from(
     return hidden
 
 
+JOB_SOURCE_TYPES = ("scheduled", "briefing")
+
+# Has a room, and nobody in it wrote its prompt: a job's or a briefing's run,
+# and a subtask, whose prompt the task that made it wrote.
+_UNASKED_SOURCE_TYPES = (*JOB_SOURCE_TYPES, "subtask")
+
+
+def _job_turns(
+    conn: sqlite3.Connection, room_token: str, task_ids: Iterable[int],
+    viewer: str | None,
+) -> set[int]:
+    """Which of `task_ids` are jobs, briefings or subtasks, without those of
+    `viewer`.
+
+    They run at their owner's reach, and the room was asked nothing: a prompt
+    it never saw, and an answer that may have gone elsewhere. Once retention
+    deleted the row nothing names an owner, so it counts wherever others have
+    been in the room, by the source its message kept, or with no message at all.
+    """
+    ids = sorted({int(i) for i in task_ids})
+    room_token = _canonical_room_token(conn, room_token)
+    if not ids or get_room(conn, room_token) is None:
+        return set()
+    marks = ", ".join("?" for _ in ids)
+    rows = {
+        r["id"]: r for r in conn.execute(
+            f"SELECT id, source_type, user_id FROM tasks WHERE id IN ({marks})", ids,
+        )
+    }
+    jobs = {
+        i for i, r in rows.items()
+        if r["source_type"] in _UNASKED_SOURCE_TYPES and (viewer is None or r["user_id"] != viewer)
+    }
+    deleted = [i for i in ids if i not in rows]
+    if deleted and (viewer is None or room_was_ever_shared(conn, room_token)):
+        marks = ", ".join("?" for _ in deleted)
+        asked = {
+            r[0] for r in conn.execute(
+                f"SELECT task_id FROM messages WHERE room_token = ? AND task_id IN ({marks}) "
+                f"AND origin_surface NOT IN ({', '.join('?' for _ in _UNASKED_SOURCE_TYPES)})",
+                (room_token, *deleted, *_UNASKED_SOURCE_TYPES),
+            )
+        }
+        jobs.update(i for i in deleted if i not in asked)
+    return jobs
+
+
+def turns_cut_to_transcript(
+    conn: sqlite3.Connection, room_token: str, task_ids: Iterable[int],
+    *, viewer: str | None = None,
+) -> set[int]:
+    """Which of `task_ids` may be used only as the room's transcript shows them.
+
+    Turns from when one person alone read the room, and every job, briefing and
+    subtask (`_job_turns`). With `viewer`, for a reader nobody else reads along
+    with, their own are left out (`turns_hidden_from`).
+    """
+    ids = {int(i) for i in task_ids}
+    before = (
+        turns_before_sharing(conn, room_token, ids) if viewer is None
+        else turns_hidden_from(conn, room_token, viewer, ids)
+    )
+    return before | _job_turns(conn, room_token, ids, viewer)
+
+
+def unposted_jobs(
+    conn: sqlite3.Connection, room_token: str, task_ids: Iterable[int],
+    *, source_types: tuple[str, ...] = _UNASKED_SOURCE_TYPES,
+) -> set[int]:
+    """Which of `task_ids` are jobs, briefings or subtasks whose answer the
+    room's transcript does not hold. One whose task row is gone is not named."""
+    ids = sorted({int(i) for i in task_ids})
+    if not ids:
+        return set()
+    return {
+        r[0] for r in conn.execute(
+            f"SELECT id FROM tasks WHERE id IN ({', '.join('?' for _ in ids)}) "
+            f"AND source_type IN ({', '.join('?' for _ in source_types)}) "
+            "AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.room_token = ? "
+            "  AND m.task_id = tasks.id AND m.role = 'assistant')",
+            (*ids, *source_types, _canonical_room_token(conn, room_token)),
+        )
+    }
+
+
 def _audience_stays(
     conn: sqlite3.Connection, room_token: str,
 ) -> dict[str, list[tuple[str, str | None]]]:
@@ -6419,24 +6558,21 @@ def _shown_bodies(
 def turns_as_the_room_shows(
     conn: sqlite3.Connection, room_token: str, turns: list, *, viewer: str | None = None,
 ) -> list:
-    """`turns` with those from before the room was shared cut to the transcript.
+    """`turns` with those of `turns_cut_to_transcript` cut to the transcript.
 
     For a reader whose output other people see, or with `viewer` for what one
-    person sees, who keeps their own (`turns_hidden_from`). `turns` are `Task` or
-    `ConversationMessage`, both keyed on the task id; a turn with no task
-    (id 0) is a transcript row already.
+    person sees, who keeps their own. `turns` are `Task` or
+    `ConversationMessage`, both keyed on the task id; a turn with no task (id 0)
+    is a transcript row already.
     """
     ids = [t.id for t in turns if t.id]
-    before = (
-        turns_before_sharing(conn, room_token, ids) if viewer is None
-        else turns_hidden_from(conn, room_token, viewer, ids)
-    )
-    if not before:
+    cut = turns_cut_to_transcript(conn, room_token, ids, viewer=viewer)
+    if not cut:
         return turns
-    bodies = _shown_bodies(conn, room_token, before)
+    bodies = _shown_bodies(conn, room_token, cut)
     kept = []
     for turn in turns:
-        if turn.id in before:
+        if turn.id in cut:
             if turn.id not in bodies:
                 continue
             prompt, result = bodies[turn.id]
@@ -6452,15 +6588,15 @@ def drop_unshown_turns(
 ) -> list:
     """Memory-search hits `viewer` may see of this room's own turns.
 
-    In a shared room every turn from before it was shared is cut, since others
-    read the answer. In a room only `viewer` reads, those of whoever was alone
-    in it earlier are (`turns_hidden_from`).
+    In a room others read, the turns of `turns_cut_to_transcript` are cut,
+    since others read the answer. In a room only `viewer` reads, their own are
+    left whole.
 
     An indexed turn holds the task's prompt and result, which for one from
-    before the room was shared can be more than the transcript shows. Such a
-    hit is cut to what the transcript holds: whole, the answer alone (a job's
-    post, whose prompt nobody was shown), or nothing. Hits from elsewhere are
-    the reader's own reach and stay.
+    before the room was shared, or a job, can be more than the transcript
+    shows. Such a hit is cut to what the transcript holds: whole, the answer
+    alone (a job's post, whose prompt nobody was shown), or nothing. Hits from
+    elsewhere are the reader's own reach and stay.
 
     `results` are `memory.search` results. When this cannot be told, every
     conversation hit goes rather than a guess.
@@ -6474,14 +6610,13 @@ def drop_unshown_turns(
     try:
         room_token = _canonical_room_token(conn, token)
         here = _indexed_for_room(conn, room_token, {int(r.source_id) for r in turns})
-        before = (
-            turns_before_sharing(conn, room_token, here)
-            if room_is_shared(conn, room_token)
-            else turns_hidden_from(conn, room_token, viewer, here)
+        cut = turns_cut_to_transcript(
+            conn, room_token, here,
+            viewer=None if others_read_room(conn, room_token) else viewer,
         )
         shown = {
             ident: " ".join(f"User: {prompt} Bot: {result}".split())
-            for ident, (prompt, result) in _shown_bodies(conn, room_token, before).items()
+            for ident, (prompt, result) in _shown_bodies(conn, room_token, cut).items()
         }
     except Exception:  # noqa: BLE001 - fail toward hiding
         logger.debug("Could not read the room's turns for memory search", exc_info=True)
@@ -6489,7 +6624,7 @@ def drop_unshown_turns(
     turn_ids = {id(r) for r in turns}
     kept = []
     for hit in results:
-        if id(hit) in turn_ids and int(hit.source_id) in before:
+        if id(hit) in turn_ids and int(hit.source_id) in cut:
             transcript = shown.get(int(hit.source_id), "")
             text = " ".join(hit.content.split())
             if text not in transcript:
@@ -6541,8 +6676,7 @@ def list_member_rooms(
     Ties break on creation time, then token, so the order is total.
 
     A room the user has hidden (`room_dismissals` tombstone) is excluded even
-    while they remain a member — the poll-time backfill re-adds membership, so
-    membership alone can't keep a hidden room hidden.
+    while they remain a member, which hiding leaves them.
 
     `include_dismissed` lifts that last exclusion, and it exists for a caller
     asking a different question from the sidebar's: **does a room of this name
@@ -8537,6 +8671,7 @@ _CROSS_ROOM_COLUMNS = (
     "  m.attachments AS attachments, t.attachments AS task_attachments, "
     "  m.attachment_paths AS attachment_paths, "
     "  t.status AS status, t.declinable AS declinable, "
+    "  t.user_id AS task_user_id, "
     "  t.actions_taken AS actions_taken, "
     "  t.execution_trace AS execution_trace, t.started_at AS started_at, "
     "  t.completed_at AS completed_at, t.model_used AS model_used, "
@@ -9805,6 +9940,100 @@ def _migrate_departed_room_members(conn: sqlite3.Connection) -> None:
 
     conn.execute(
         "INSERT OR IGNORE INTO _migration_state (name) VALUES ('departed_room_members_v1')"
+    )
+
+
+def _migrate_hidden_room_members(conn: sqlite3.Connection) -> None:
+    """Give back the membership that hiding a Talk-backed room used to take.
+
+    Hiding keeps membership (`dismiss_room`); an earlier hide left only the
+    dismissal and the handle. Restored where all of this holds:
+
+    - they hold a handle, which every way out of a room deletes
+      (`drop_web_room_member`);
+    - they dismissed the room, or are a member again: un-hiding gave back the
+      member row and not the presence;
+    - the room is Talk-backed, since no other hide touched membership;
+    - the record does not say they left: they have no Talk or WhatsApp row that
+      is only a past one;
+    - the record says how they were in it: present on the surface the room began
+      on, or, for a room made in web, its creator, on record there, or present
+      on Talk. A Talk row counts once a roster has been read for the room; until
+      then it only says they once wrote there. Without any of these nothing
+      tells a hidden member from one who left before rosters were recorded, so
+      that hide stays as it was;
+    - a group-owned room's group still admits them.
+
+    The dismissal stays, so the room does not come back to their list. The
+    presence is a new row and the old one keeps its `left_at`, which
+    `_audience_stays` reads. After `_migrate_departed_room_members`. Once, under
+    `hidden_room_members_v1`.
+    """
+    try:
+        if conn.execute(
+            "SELECT 1 FROM _migration_state WHERE name = 'hidden_room_members_v1'"
+        ).fetchone():
+            return
+        handles = conn.execute(
+            "SELECT user_id, token FROM web_chat_rooms ORDER BY id"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return
+
+    try:
+        for handle in handles:
+            user_id = handle["user_id"]
+            token = _canonical_room_token(conn, handle["token"], cross_surface=False)
+            room = get_room(conn, token)
+            if room is None:
+                continue
+            # Asked of a group's room only: the query reads tables schema.sql
+            # adds after the migrations on an older database.
+            if is_group_owned_room(room) and not group_room_admits(conn, token, user_id):
+                continue
+            if room.origin != "talk" and get_room_binding(conn, token, "talk") is None:
+                continue
+            member = _on_room_roster(conn, token, user_id)
+            if not member and not is_room_dismissed(conn, token, user_id):
+                continue
+            # Surface -> whether they are present on it now.
+            on: dict[str, bool] = {
+                row["surface"]: bool(row["present"]) for row in conn.execute(
+                    "SELECT surface, SUM(left_at IS NULL) AS present "
+                    "FROM room_participants WHERE room_token = ? AND user_id = ? "
+                    "GROUP BY surface", (token, user_id),
+                )
+            }
+            rosters = [on[s] for s in ("talk", "whatsapp") if s in on]
+            if not all(rosters):
+                continue
+            if not member:
+                if "talk" in on and audience_baseline_pending(conn, token, "talk"):
+                    continue
+                if room.origin in ("talk", "whatsapp"):
+                    known = on.get(room.origin)
+                else:
+                    known = room.user_id == user_id or "web" in on or on.get("talk")
+                if not known:
+                    continue
+                add_room_member(conn, token, user_id, acknowledged=True)
+                # Rosters synced since the hide recorded a non-member as a guest.
+                conn.execute(
+                    "UPDATE room_participants SET kind = 'principal' "
+                    "WHERE room_token = ? AND user_id = ? AND kind = 'guest' "
+                    "AND left_at IS NULL", (token, user_id),
+                )
+            if on.get("web") is False:
+                upsert_room_participant(
+                    conn, room_token=token, surface="web", surface_ref=user_id,
+                    kind="principal", user_id=user_id, acknowledged=True,
+                )
+    except sqlite3.OperationalError as e:
+        logger.warning("hidden room member restore failed, will retry: %s", e)
+        return
+
+    conn.execute(
+        "INSERT OR IGNORE INTO _migration_state (name) VALUES ('hidden_room_members_v1')"
     )
 
 
@@ -12082,6 +12311,15 @@ def prune_signup_bodies(conn: sqlite3.Connection, retention_days: int) -> int:
     return cursor.rowcount
 
 
+#: The user id in a row that outlives its removed account: a ledger row, a usage
+#: row, the other person's half of a relay. A slash, so that no account can be
+#: created under it (`user_scope.is_scopable_user_id`).
+REMOVED_USER = "/removed"
+
+#: The same id as the owner of mail (`processed_emails`, `sent_emails`).
+REMOVED_MAIL_OWNER = REMOVED_USER
+
+
 def mark_email_processed(
     conn: sqlite3.Connection,
     email_id: str,
@@ -12288,6 +12526,7 @@ def list_thread_room_roots(
         JOIN room_bindings rb
           ON rb.room_token = pe.thread_id AND rb.surface = 'email'
         WHERE pe.user_id = ? AND rb.surface_ref NOT LIKE 'email-%'
+          AND COALESCE(pe.routing_method, '') NOT IN ('room_off', 'room_veto')
         GROUP BY rb.surface_ref
         ORDER BY last_seen DESC, rb.surface_ref DESC
         LIMIT ?
@@ -15049,10 +15288,11 @@ def get_completed_channel_tasks_since(
 
     Returns list of Task objects ordered by id ascending.
 
-    A turn from when one person alone read the room is cut to what the
-    transcript shows (`turns_as_the_room_shows`), since whoever is in the room
-    reads the notes this feeds. Only that person, alone in the room again or
-    still, keeps it whole; where nobody can be named it is cut (#1428).
+    A turn from when one person alone read the room, and every job and briefing,
+    is cut to what the transcript shows (`turns_as_the_room_shows`), since
+    whoever is in the room reads the notes this feeds. Only its own user, alone
+    in the room again or still, keeps it whole; where nobody can be named it is
+    cut (#1428).
 
     Excludes a guest's turn (multiplayer D2): a guest's words are extracted into
     nobody's memory, and `CHANNEL.md` is read by every later task in the room.
