@@ -6,6 +6,10 @@ nothing leaves the container. A site says which way it was read. Each CONNECT
 is printed, and ``ready`` first. The certificate is trusted through Chrome's
 managed policy, which Chrome reads when it starts, so this runs before the
 first browse.
+
+`/page` is a page with a script, a service worker and a WebSocket on hosts of
+their own, which says what cookies it was sent and sets one. ``wiki.internal`` is
+a site on this container's own network.
 """
 
 import base64
@@ -21,7 +25,31 @@ PROXY = ("127.0.0.1", 8888)
 RELAY = "10.124.0.102:1080"
 PLAIN_PORTS = {"default": 18180, "relay": 18181}
 TLS_PORTS = {"default": 18543, "relay": 18544}
+OWN_PORT = 18182
+SITES = ("exit.example", "plain.example", "script.example", "worker.example", "socket.example")
 POLICY = "/etc/opt/chrome/policies/managed/test-ca.json"
+
+
+PAGE = """<!doctype html><title>{said}</title><h1>{said}</h1><p>Cookies sent: {cookies}.</p>
+<script src="https://script.example/part.js"></script>
+<script>
+(async () => {{
+  const ended = (target, names) => new Promise(resolve => {{
+    names.forEach(name => target.addEventListener(name, resolve)); setTimeout(resolve, 5000);
+  }});
+  await ended(new WebSocket('wss://socket.example/'), ['open', 'error']);
+  const image = new Image();
+  const refused = ended(image, ['load', 'error']);
+  image.src = 'http://127.0.0.1:9400/asked-by-a-page';
+  await refused;
+  const worker = await navigator.serviceWorker.register('/worker.js').catch(error => String(error));
+  await navigator.serviceWorker.ready;
+  document.body.append(typeof worker === 'string' ? worker : ' Worker ready.');
+  document.body.insertAdjacentHTML('beforeend', '<i id="done"></i>');
+}})();
+</script>"""
+WORKER = """self.addEventListener('install', event => event.waitUntil(
+  fetch('https://worker.example/asked', {mode: 'no-cors'}).catch(() => null)));"""
 
 
 def make_pdf(line):
@@ -47,15 +75,29 @@ def make_pdf(line):
     return bytes(out)
 
 
-def serve_site(way, port, context=None):
+def content(path, host, way, cookies):
+    """``(content type, body)`` for a path."""
+    said = f"{host} read by the {way}"
+    if path.endswith(".pdf"):
+        return "application/pdf", make_pdf(said)
+    if path == "/part.js":
+        return "text/javascript", f"document.body.append('Script by the {way}.')".encode()
+    if path == "/worker.js":
+        return "text/javascript", WORKER.encode()
+    if path == "/page":
+        return "text/html", PAGE.format(said=said, cookies=cookies or "none").encode()
+    return "text/html", f"<h1>{said}</h1>".encode()
+
+
+def serve_site(way, port, context=None, address="127.0.0.1"):
     class Site(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             host = self.headers["Host"].split(":")[0]
-            is_pdf = self.path.endswith(".pdf")
-            said = f"{host} read by the {way}"
-            body = make_pdf(said) if is_pdf else f"<h1>{said}</h1>".encode()
+            kind, body = content(self.path, host, way, self.headers["Cookie"])
             self.send_response(200)
-            self.send_header("Content-Type", "application/pdf" if is_pdf else "text/html")
+            self.send_header("Content-Type", kind)
+            if self.path == "/page":
+                self.send_header("Set-Cookie", f"read_by={way}; Max-Age=3600; Path=/")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -63,7 +105,7 @@ def serve_site(way, port, context=None):
         def log_message(self, *args):
             pass
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Site)
+    server = http.server.ThreadingHTTPServer((address, port), Site)
     if context is not None:
         server.socket = context.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -126,11 +168,10 @@ def answer(client):
 
 
 def main():
-    names = ("exit.example", "plain.example")
     subprocess.run(
         ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-days", "2",
          "-nodes", "-subj", "/CN=exit.example",
-         "-addext", "subjectAltName=" + ",".join(f"DNS:{name}" for name in names),
+         "-addext", "subjectAltName=" + ",".join(f"DNS:{name}" for name in SITES),
          "-keyout", "/tmp/site-key.pem", "-out", "/tmp/site-cert.pem"], check=True, capture_output=True)
     with open("/tmp/site-cert.pem") as pem:
         der = ssl.PEM_cert_to_DER_cert(pem.read())
@@ -141,6 +182,11 @@ def main():
     for way in ("default", "relay"):
         serve_site(way, PLAIN_PORTS[way])
         serve_site(way, TLS_PORTS[way], context)
+
+    own = socket.gethostbyname(socket.gethostname())
+    with open("/etc/hosts", "a") as hosts:
+        hosts.write(f"{own} wiki.internal\n")
+    serve_site("own network", OWN_PORT, address=own)
 
     proxy = socket.create_server(PROXY)
     print("ready", flush=True)

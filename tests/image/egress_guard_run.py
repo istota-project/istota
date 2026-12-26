@@ -1,10 +1,11 @@
-"""Run inside the browser image: what real Chrome reaches, with and without the egress proxy (#884).
+"""Run inside the browser image: what real Chrome reaches, with and without the egress proxy (#884),
+and in a context whose proxy is an exit's listener.
 
 Listeners on loopback and on the container's own private address stand in for
 internal services. The unguarded arm is the control: the same probes must reach
 them, or a guarded run reaching nothing proves nothing. A granted name reached
-through the proxy shows the guarded path carries traffic at all. The last stdout
-line is a JSON report for the test on the host.
+through the proxy shows the guarded path carries traffic at all, and an exit's
+listener refuses it. The last stdout line is a JSON report for the test on the host.
 """
 
 import http.server
@@ -26,6 +27,7 @@ PRIVATE_PORT = 18081
 STUN_PORT = 18082
 QUIC_PORT = 18083
 GRANTED = "granted.internal"
+EXITS = json.dumps({"exits": {"warsaw": ["pl-waw-wg-101"]}, "hosts": {}})
 POLICY = "/etc/opt/chrome/policies/managed/istota.json"
 POLICY_ASIDE = "/tmp/istota-policy.json"
 
@@ -106,7 +108,7 @@ def visit(page, url):
         return str(exc).splitlines()[0]
 
 
-def arm(playwright, args, *, policy):
+def arm(playwright, args, *, policy, **context_options):
     # Chrome reads managed policy at start, from every file in the directory
     # whatever its name, so the file has to leave it for this arm.
     if not policy:
@@ -122,7 +124,7 @@ def arm(playwright, args, *, policy):
               "--disable-features=LocalNetworkAccessChecks,BlockInsecurePrivateNetworkRequests",
               *args],
     )
-    context = browser.new_context()
+    context = browser.new_context(**context_options)
     context.route("http://public.example/page", lambda r: r.fulfill(body=PAGE, content_type="text/html"))
     context.route("https://public.example/secure", lambda r: r.fulfill(body="<p>secure</p>", content_type="text/html"))
     context.route("http://public.example/redirect", lambda r: r.fulfill(
@@ -155,10 +157,9 @@ def main():
     serve_udp(PRIVATE, STUN_PORT, udp_hits)
     serve_udp(PRIVATE, QUIC_PORT, quic_hits)
 
-    proxy = subprocess.Popen(
-        [sys.executable, "egress_proxy.py"],
-        env={**os.environ, "BROWSER_PRIVATE_HOSTS": GRANTED},
-    )
+    os.environ.update(BROWSER_PRIVATE_HOSTS=GRANTED, VPN_EXITS=EXITS)
+    exit_proxy = {"server": f"http://127.0.0.1:{egress_proxy.exit_port(0, 'warsaw')}"}
+    proxy = subprocess.Popen([sys.executable, "egress_proxy.py"])
     deadline = time.monotonic() + 15
     while True:
         try:
@@ -174,6 +175,7 @@ def main():
                 "address": PRIVATE,
                 "unguarded": arm(playwright, [], policy=False),
                 "guarded": arm(playwright, egress_proxy.chrome_args(), policy=True),
+                "through_exit": arm(playwright, egress_proxy.chrome_args(), policy=True, proxy=exit_proxy),
             }
     finally:
         proxy.terminate()
