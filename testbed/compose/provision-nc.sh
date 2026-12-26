@@ -100,6 +100,10 @@ if [ -n "$MOUNT_ID" ] && [ "$MOUNT_ID" -gt 0 ] 2>/dev/null; then
     # skill's `share link` verb is dead on this deployment.
     $OCC files_external:option "${MOUNT_ID}" enable_sharing true \
         || echo "[istota-provision] Warning: could not enable sharing on mount ${MOUNT_ID}; the bot will not be able to share its own files."
+    # A mount made through occ is never checked for changes on disk, so a folder
+    # Nextcloud has scanned once would not show what the daemon writes later.
+    $OCC files_external:option "${MOUNT_ID}" filesystem_check_changes 1 \
+        || echo "[istota-provision] Warning: could not turn on change checks for mount ${MOUNT_ID}; files the bot writes may not appear."
     echo "[istota-provision] External storage mount ${MOUNT_ID} created for ${BOT_USER}"
 else
     echo "[istota-provision] Warning: could not create external storage mount for bot."
@@ -121,6 +125,8 @@ if [ -n "$USER_MOUNT_ID" ] && [ "$USER_MOUNT_ID" -gt 0 ] 2>/dev/null; then
     # share anything out of their own view of the bot workspace.
     $OCC files_external:option "${USER_MOUNT_ID}" enable_sharing true \
         || echo "[istota-provision] Warning: could not enable sharing on mount ${USER_MOUNT_ID}; ${USER_NAME} will not be able to share out of the workspace."
+    $OCC files_external:option "${USER_MOUNT_ID}" filesystem_check_changes 1 \
+        || echo "[istota-provision] Warning: could not turn on change checks for mount ${USER_MOUNT_ID}; files the bot writes may not appear."
     echo "[istota-provision] External storage mount ${USER_MOUNT_ID} created for ${USER_NAME}"
 fi
 

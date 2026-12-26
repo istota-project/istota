@@ -592,6 +592,19 @@ def test_the_provisioning_enables_sharing_on_both_mounts():
     assert options == ["MOUNT_ID", "USER_MOUNT_ID"], options
 
 
+def test_the_provisioning_checks_both_mounts_for_changes_on_disk():
+    """The daemon writes these mounts on disk, and Nextcloud's default for a
+    mount made through `occ` is never to look again once a folder is scanned.
+    """
+    script = (REPO / "testbed" / "compose" / "provision-nc.sh").read_text()
+
+    options = re.findall(
+        r'files_external:option\s+"\$\{(\w+)\}"\s+filesystem_check_changes\s+1', script
+    )
+
+    assert options == ["MOUNT_ID", "USER_MOUNT_ID"], options
+
+
 def test_the_dav_prefix_is_documented_where_an_operator_looks():
     example = (REPO / "config" / "config.example.toml").read_text()
     reference = (REPO / "docs" / "reference" / "configuration" / "integrations.md").read_text()
