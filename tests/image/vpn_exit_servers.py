@@ -23,11 +23,13 @@ import threading
 
 PROXY = ("127.0.0.1", 8888)
 RELAY = "10.124.0.102:1080"
+# `http.example.com`, which has no https.
+PLAIN_ONLY = "93.184.216.41"
 PLAIN_PORTS = {"default": 18180, "relay": 18181}
 TLS_PORTS = {"default": 18543, "relay": 18544}
 OWN_PORT = 18182
 SITES = ("exit.example", "plain.example", "script.example", "worker.example", "socket.example",
-         "challenges.cloudflare.com")
+         "challenges.cloudflare.com", "both.example.com")
 POLICY = "/etc/opt/chrome/policies/managed/test-ca.json"
 
 
@@ -185,6 +187,9 @@ def answer(client):
             client.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
             client.close()
             return
+        if target == f"{PLAIN_ONLY}:443":
+            client.close()
+            return
         client.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
         if target != RELAY:
             tunnel(client, "default", int(port))
@@ -194,6 +199,10 @@ def answer(client):
         assert exactly(client, 4) == b"\x05\x01\x00\x01"
         site, port = ipaddress.ip_address(exactly(client, 4)), int.from_bytes(exactly(client, 2), "big")
         print("RELAY", f"{site}:{port}", flush=True)
+        if (str(site), port) == (PLAIN_ONLY, 443):
+            client.sendall(b"\x05\x05\x00\x01" + bytes(6))
+            client.close()
+            return
         client.sendall(b"\x05\x00\x00\x01" + bytes(6))
         tunnel(client, "relay", port)
     except (OSError, AssertionError):

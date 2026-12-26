@@ -50,3 +50,10 @@ def test_the_image_tier_moves_the_file_the_image_installs():
     # path; a stale path there would leave the policy in place for both arms.
     script = (REPO / "tests" / "image" / "egress_guard_run.py").read_text()
     assert f'POLICY = "{_installed_path()}"' in script
+
+
+def test_a_site_asked_for_by_http_is_read_by_http():
+    """In a temporary context, which an exit read is, Chrome otherwise refuses a
+    site that has no https."""
+    policy = _policy()
+    assert (policy["HttpsOnlyMode"], policy["HttpsUpgradesEnabled"]) == ("disallowed", False)
