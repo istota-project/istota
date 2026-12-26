@@ -148,7 +148,7 @@ def normalize_feed_url(raw: object, *, private_hosts) -> str:
     host = net_guard.normal_host(parts.hostname)
     if not host:
         raise FeedError("invalid_url")
-    if scheme == "http" and host not in net_guard.host_set(private_hosts):
+    if scheme == "http" and not net_guard.is_listed(host, private_hosts):
         raise FeedError("host_refused")
     name = f"[{host}]" if ":" in host else host
     netloc = name if port is None or port == guarded_http.default_port(scheme) else f"{name}:{port}"

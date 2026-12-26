@@ -53,7 +53,7 @@ from istota.mail.outbound_policy import (
     VALID_POLICIES as OUTBOUND_APPROVAL_POLICIES,
     below_floor as below_outbound_floor,
 )
-from istota.sandbox.net_guard import normal_host
+from istota.sandbox.net_guard import is_listed, is_wildcard_host, normal_host
 from istota.sandbox.user_scope import paths_overlap, scoped_user_dir
 from istota.sandbox.vpn_route import ALL_HOSTS, DIRECT_MARK, VpnRoute
 from istota.webui.map_basemap import provider_names as map_provider_names
@@ -591,10 +591,10 @@ class I18nConfig:
 
 
 # What a host in `[private_hosts]` may look like: a host name (with an optional
-# trailing dot) or an IP literal. The consumers match by exact name, so a URL, a
-# port or a wildcard matches nothing. `mail/accounts.py` validates with this
-# string, and `host/istota-stack`'s `browser_private_hosts` carries a copy a
-# test holds equal.
+# trailing dot) or an IP literal. A URL or a port matches nothing. The one other
+# form is `net_guard.is_wildcard_host`'s, kept apart because `mail/accounts.py`
+# validates a host a user typed with this string. `host/istota-stack`'s
+# `browser_private_hosts` carries a copy a test holds equal.
 PRIVATE_HOST_PATTERN = (
     r"^([A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?|[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)$"
 )
@@ -607,6 +607,10 @@ PRIVATE_HOST_CONSUMERS: tuple[str, ...] = (
     "browser", "wordpress", "mail_accounts", "sharing", "servarr", "feeds", "heartbeat",
     "egress", "ntfy", "bookmarks",
 )
+
+# The consumers that take no wildcard. A task writes the host these two reach, so
+# with one it could name any host below it.
+PRIVATE_HOST_EXACT_CONSUMERS: tuple[str, ...] = ("heartbeat", "egress")
 
 
 # The WireGuard providers gluetun has a server list for, at the version
@@ -6850,12 +6854,19 @@ def _settle_private_hosts(config: Config, data: dict) -> None:
                     "[private_hosts] %r names %r, which is not a consumer (%s); it is ignored",
                     host, consumer, ", ".join(PRIVATE_HOST_CONSUMERS),
                 )
+            elif consumer in PRIVATE_HOST_EXACT_CONSUMERS and is_wildcard_host(host):
+                report_problem(
+                    "discarded", ("private_hosts", host),
+                    "[private_hosts] %r names %r, which takes exact names only; that grant is "
+                    "ignored (write each host on its own line)", host, consumer,
+                )
             elif consumer not in named:
                 named.append(consumer)
         grants[host] = named
 
     config.private_hosts = grants
     _warn_malformed_private_hosts(grants)
+    _warn_browser_wildcards(grants)
     for consumer in PRIVATE_HOST_CONSUMERS:
         hosts: list[str] = []
         for host, named in grants.items():
@@ -6905,19 +6916,19 @@ def _is_vpn_place(value: str) -> bool:
     )
 
 
+# A leading `*.` is taken off before this is asked: an entry covers its subdomains anyway.
+_VPN_HOST_RULE = (
+    lambda value: re.fullmatch(PRIVATE_HOST_PATTERN, value),
+    "a host name alone, with no scheme, port or path; a wildcard is only *. at the start",
+)
+
 _VPN_ENTRY_RULES: dict[str, tuple[Callable[[str], object], str]] = {
     "uses": (
         lambda value: value in VPN_PARTS,
         f"{', '.join(VPN_PARTS[:-1])} or {VPN_PARTS[-1]}",
     ),
-    "hosts": (
-        lambda value: re.fullmatch(PRIVATE_HOST_PATTERN, value),
-        "a host name alone, with no scheme, port, path or wildcard",
-    ),
-    "direct_hosts": (
-        lambda value: re.fullmatch(PRIVATE_HOST_PATTERN, value),
-        "a host name alone, with no scheme, port, path or wildcard",
-    ),
+    "hosts": _VPN_HOST_RULE,
+    "direct_hosts": _VPN_HOST_RULE,
     "countries": (_is_vpn_place, "letters, spaces, hyphens, apostrophes and full stops"),
     "cities": (_is_vpn_place, "letters, spaces, hyphens, apostrophes and full stops"),
     "relays": (
@@ -6946,7 +6957,9 @@ def _settle_vpn(config: Config, data: dict) -> None:
         kept: list[str] = []
         dropped: list[str] = []
         for entry in getattr(vpn, name):
-            value = normal_host(entry) if name in ("hosts", "direct_hosts") else entry.strip()
+            value = entry.strip()
+            if name in ("hosts", "direct_hosts"):
+                value = normal_host(entry).removeprefix("*.")
             if not is_valid(value):
                 dropped.append(entry)
             elif value not in kept:
@@ -8462,16 +8475,41 @@ def _warn_malformed_private_hosts(hosts) -> None:
     """
     malformed = [
         host for host in hosts
-        if not re.match(PRIVATE_HOST_PATTERN, host.strip())
+        if not re.match(PRIVATE_HOST_PATTERN, host.strip()) and not is_wildcard_host(host)
     ]
     if malformed:
         report_problem(
             "warning", ("private_hosts",),
-            "[private_hosts] host %s is not a bare host name or IP address; "
-            "hosts are matched by exact name, so it lifts the private-address "
-            "refusal for nothing (write the host alone, with no scheme, port, "
-            "path or wildcard)",
+            "[private_hosts] host %s is not a bare host name, an IP address or a "
+            "wildcard, so it lifts the private-address refusal for nothing (write "
+            "the host alone, with no scheme, port or path; a wildcard is *. and a "
+            "domain of at least two labels, as in *.example.internal)",
             ", ".join(repr(host) for host in malformed),
+        )
+
+
+def _warn_browser_wildcards(grants: dict[str, list[str]]) -> None:
+    """Warn about a browser wildcard that the firewall opens nothing for.
+
+    The browser's proxy reads the wildcard. The firewall outside it opens only
+    addresses, which it cannot look up from a wildcard, so an address or a name
+    below the wildcard has to be granted as well.
+    """
+    browser = [host.strip() for host, consumers in grants.items() if "browser" in consumers]
+    exact = [host for host in browser if not is_wildcard_host(host)]
+    if any("/" not in host and _ipv4_interface(host) for host in exact):
+        return
+    closed = [
+        host for host in browser
+        if is_wildcard_host(host) and not any(is_listed(name, [host]) for name in exact)
+    ]
+    if closed:
+        report_problem(
+            "warning", ("private_hosts",),
+            "[private_hosts] %s is granted to the browser with no address beside it, so the "
+            "firewall still blocks the sites; add the IPv4 address of each server they are "
+            'on, as in "10.0.0.5" = ["browser"]',
+            ", ".join(repr(host) for host in closed),
         )
 
 

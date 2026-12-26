@@ -30,7 +30,7 @@ BAD = [
     "https://wp.internal.example.com",
     "wp.internal.example.com/",
     "wp.internal.example.com:8443",
-    "*.example.com",
+    "*.com",
     "user@wp.internal.example.com",
     "two words",
 ]

@@ -16,10 +16,10 @@ reach directly, since Chrome sends loopback past a proxy unless told otherwise
 managed policy in `chrome-policy.json` turns it off.
 
 `BROWSER_PRIVATE_HOSTS` is the operator's grant, `[browser] private_hosts` in
-istota's config: exact names that may resolve to a private address. No grant
-reaches loopback. A granted name that resolves to the
-container's own network address would reach the API, which is why a grant is
-exact names chosen by the operator.
+istota's config: names that may resolve to a private address, or `*.corp.example`
+for every name below one. No grant reaches loopback. A granted name that resolves
+to the container's own network address would reach the API, which wants a token no
+page has.
 
 `BROWSER_OWN_HOSTS` is the install's own names (`webui.origin.own_hosts`), which
 `istota-stack` reads from `[site]`. A request to one is refused by name, on any

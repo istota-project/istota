@@ -150,7 +150,7 @@ def mbid(value) -> str:
 
 
 def private_set(hosts) -> frozenset:
-    """The hosts granted to ``servarr`` as the exact, lowercased names guard 2 matches."""
+    """The grants to ``servarr``, lowercased, as guard 2 reads them."""
     return net_guard.host_set(hosts)
 
 
@@ -172,7 +172,7 @@ def url_problem(base_url: str) -> str:
 
 def plain_http_refused(scheme: str, host: str, private: frozenset) -> bool:
     """Plain HTTP goes only to a host the operator granted to ``servarr``."""
-    return scheme == "http" and net_guard.normal_host(host) not in private
+    return scheme == "http" and not net_guard.is_listed(host, private)
 
 
 def config_problem(app: str, base_url: str, private_hosts) -> str:
@@ -194,7 +194,7 @@ def config_problem(app: str, base_url: str, private_hosts) -> str:
         literal = ipaddress.ip_address(host)
     except ValueError:
         literal = None
-    if literal is not None and host not in private and not ip_is_public(literal):
+    if literal is not None and not net_guard.is_listed(host, private) and not ip_is_public(literal):
         return (f"[servarr.apps.{app}] url is {host}, a private address, which needs "
                 f"[private_hosts] \"{host}\" = [\"servarr\"]")
     return ""

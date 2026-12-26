@@ -251,11 +251,20 @@ class TestAllowed:
         assert _ask(port, _connect_request("wiki.corp:443")).startswith(b"HTTP/1.1 200")
         assert connected == [("10.0.0.5", 443)]
 
+    def test_a_wildcard_reaches_the_names_below_it(self, run_proxy):
+        names = {"a.b.corp.example": ["10.0.0.5"], "corp.example": ["10.0.0.6"]}
+        port, connected = run_proxy(names, private_hosts=["*.corp.example"])
+        assert _ask(port, _connect_request("a.b.corp.example:443")).startswith(b"HTTP/1.1 200")
+        assert _ask(port, _connect_request("corp.example:443")).startswith(b"HTTP/1.1 403")
+        assert connected == [("10.0.0.5", 443)]
+
+    @pytest.mark.parametrize("granted", ["odd.corp", "*.odd.corp"])
     @pytest.mark.parametrize("address", ["127.0.0.1", "::1", "::ffff:127.0.0.1", "0.0.0.0"])
-    def test_listing_a_name_never_reaches_this_container(self, run_proxy, address):
+    def test_listing_a_name_never_reaches_this_container(self, run_proxy, address, granted):
         """The API and the debugging ports stay out of reach of a grant."""
-        port, connected = run_proxy({"odd.corp": [address]}, private_hosts=["odd.corp"])
-        assert _ask(port, _connect_request("odd.corp:9223")).startswith(b"HTTP/1.1 403")
+        name = granted.replace("*", "api")
+        port, connected = run_proxy({name: [address]}, private_hosts=[granted])
+        assert _ask(port, _connect_request(f"{name}:9223")).startswith(b"HTTP/1.1 403")
         assert connected == []
 
 

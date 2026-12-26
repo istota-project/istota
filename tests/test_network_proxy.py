@@ -433,6 +433,19 @@ class TestNetworkProxyAddressPolicy:
             upstream.close()
         assert upstream.received == [hello]
 
+    def test_a_wildcard_opens_nothing_here(self, proxy_sock, monkeypatch):
+        """The task allowlist is exact, so a wildcard in ``extra_hosts`` is no grant."""
+        _resolve_to_loopback(monkeypatch, "git.corp.example")
+        with patch("istota.sandbox.network_proxy.socket.create_connection") as connect:
+            with NetworkProxy(
+                proxy_sock, {"git.corp.example:443"}, trusted_roots={os.getpid()},
+                private_hosts=["*.corp.example"],
+            ):
+                client, response = _connect(proxy_sock, "git.corp.example:443")
+                client.close()
+        assert b"403 Forbidden" in response
+        connect.assert_not_called()
+
     def test_connects_to_the_checked_address_not_the_name(self, proxy_sock, monkeypatch):
         """Pinned: one resolution decides, and the connect uses its answer."""
         calls = []

@@ -208,6 +208,11 @@ class TestTheSsrfGuard:
         assert err.value.reason == "host_refused"
         assert recorder.requests == []
 
+    def test_a_wildcard_covers_the_names_below_it(self):
+        recorder = Recorder()
+        make_client(recorder, ips=("10.0.0.5",), private_hosts=("*.example.test",)).get("wp/v2/posts")
+        assert [request.url.host for request in recorder.requests] == ["10.0.0.5"]
+
     def test_an_unresolvable_host_sends_nothing(self):
         recorder = Recorder()
         client = make_client(recorder, ips=())
