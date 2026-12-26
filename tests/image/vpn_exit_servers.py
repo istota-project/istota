@@ -54,13 +54,16 @@ WORKER = """self.addEventListener('install', event => event.waitUntil(
 
 
 # A challenge as Cloudflare lays one out: its title, and a 300x65 frame of its
-# host's with the checkbox at the left. A real press on the box clears it.
+# host's with the checkbox at the left. A real press on the box clears it, or
+# leads to another host, or changes nothing, by the page's name.
 CHALLENGE = """<!doctype html><title>Just a moment...</title>
 <body style="margin:0"><iframe src="https://challenges.cloudflare.com/widget" width="300" height="65"
   style="border:0;position:absolute;left:300px;top:200px"></iframe>
 <script>
 addEventListener('message', async event => {
   await fetch('/pressed');
+  if (location.pathname === '/challenge-stays') return;
+  if (location.pathname === '/challenge-moves') return location.assign('https://exit.example/');
   document.cookie = 'cleared=1; path=/';
   location.reload();
 });
@@ -109,7 +112,8 @@ def content(path, host, way, cookies):
         return "text/html", WIDGET.encode()
     if path == "/own-page":
         return "text/html", OWN_PAGE.encode()
-    if path == "/challenge" and "cleared=1" not in (cookies or ""):
+    if path in ("/challenge-stays", "/challenge-moves") or (
+            path == "/challenge" and "cleared=1" not in (cookies or "")):
         return "text/html", CHALLENGE.encode()
     if path == "/page":
         return "text/html", PAGE.format(said=said, cookies=cookies or "none").encode()

@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The bot's browser gets through a Cloudflare challenge page a few seconds sooner. It recognises the page by its title, presses the checkbox before doing anything else there, and waits less for a challenge that might clear by itself. If the press leads to a page on another host, the read fails with `navigation_mismatch` and no longer returns that page.
 - A file posted in Talk is found by its Nextcloud id. A posted file from the bot's own workspace, such as an export it shared with you, is now the one the bot reads; it was looked up by name in the folder of all Talk files, and could be missing or a different file with that name. The bot can also read files posted in Talk where its workspace is one folder of its Nextcloud files.
 - When you write to the bot alone from an email thread you host, your mail and its answer now go to your private email room and are not part of the thread. `!<bot> off` and `on` sent that way still switch the thread.
 - The VPN for web reads can use a provider's newest servers. A server in `relays` that was newer than the VPN software was dropped without a word, so the VPN could leave from another country in the same list. The provider's current list is now fetched before the VPN starts, and `istota-stack vpn status` names a server the provider does not have.

@@ -186,6 +186,8 @@ Cloudflare challenge page ("Just a moment...") would spin forever when navigated
 
 **Fix:** Added 3-5 second passive wait (no CDP evaluate calls) after navigation. DataDome and captcha checks moved to after this window. `page.wait_for_timeout()` is a pure timer that doesn't send CDP commands.
 
+A page whose window title is a challenge's first gets 8 seconds to clear by itself (`CHALLENGE_SELF_CLEAR_S`), while only the title is read, over X11. The 3-5 second wait follows, and then the press described below.
+
 ### Cloudflare Interstitial Checkbox (visual mode) — Fixed
 
 The "Verify you are human" checkbox on a Cloudflare managed challenge cannot be
@@ -244,6 +246,20 @@ the coordinate frame, then the `click_challenge` arm, then the title wait and a
 `detect_captcha` re-check. One press per request, since pressing while a
 challenge works starts it over; a `captcha` answer after it carries
 `challenge_press` saying what the press did.
+
+**When the press comes** (measured 2026-12-26 on an arm64 Mac, Chrome
+158.0.8127.107, `nopecha.com/demo/cloudflare`, a fresh profile per run). The
+widget showed its spinner for about two seconds and drew the checkbox three
+seconds after the title came up, and changed no more until it was pressed. With a 15-second title wait and the
+page's own reads ahead of the press, the press came 24 to 30 seconds after the
+title and `/browse` took 34 to 41 seconds. With the 8-second wait and the press
+ahead of those reads, it came 17 to 18 seconds after the title and `/browse`
+took 31 to 36. Three runs of each cleared, and so did three with a 6-second
+wait. One that clears by itself was not among them. The rest of the time is the settle pauses, the press itself, and the
+simulated reading of the page behind the challenge. The 8 seconds leave room
+for a slow host, where a press on the spinner would be wasted and there is only
+one. A challenge with no widget to press gets the 15-second wait that follows a
+press as well, since it can only clear by itself.
 
 **A page read through a VPN exit is pressed in its own window.** Its fresh
 context opens a second window of the same size over the profile's, and with no
@@ -326,8 +342,10 @@ by whichever tab is asked, and a caller reading it as a foreground test gets a
 `True` that means nothing.
 
 What does track the foreground tab is the **X11 window title**, which is the
-one signal outside the page. That is also what `xdotool.wait_for_challenges`
-already polls, so there is no second mechanism to build — a question about
+one signal outside the page. Chrome ends it with ` - Google Chrome` in every
+window, and `xdotool.window_title` takes that off, so what its readers compare
+is the page's own title. That is also what `xdotool.wait_for_challenges`
+polls, so there is no second mechanism to build — a question about
 which tab is in front is asked of the window, never of the document.
 
 ### The frame arm cannot corroborate a challenge verdict

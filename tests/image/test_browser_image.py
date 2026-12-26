@@ -631,7 +631,19 @@ EXIT_CHALLENGE_CONTROLS = {
                   "    return True\n    try:\n        subprocess.run(\n")],
     "profile-window": [("browse_api.py", "xdotool.new_window(before, display=inst.display) if profile else None",
                         "profile")],
+    "title-suffix": [("xdotool.py", ".removesuffix(CHROME_TITLE_SUFFIX)", "")],
 }
+
+
+def _exit_control(tmp_path):
+    """The mounts that put the control named by `VPN_EXIT_CONTROL` into the service."""
+    run_args = ()
+    for name, shipped, broken in EXIT_CHALLENGE_CONTROLS.get(os.environ.get("VPN_EXIT_CONTROL"), []):
+        source = (REPO / "docker" / "browser" / name).read_text()
+        assert source.count(shipped) == 1
+        (tmp_path / name).write_text(source.replace(shipped, broken))
+        run_args += ("-v", f"{tmp_path / name}:/app/{name}:ro")
+    return run_args
 
 
 def test_a_challenge_on_an_exit_read_is_pressed_in_its_own_window(native_browser_image, tmp_path):
@@ -641,12 +653,7 @@ def test_a_challenge_on_an_exit_read_is_pressed_in_its_own_window(native_browser
     they are and says the exit's is on top, so the press reaches the user's own
     page, and `profile-window` hands the solver the profile's, which is refused.
     """
-    run_args = ()
-    for name, shipped, broken in EXIT_CHALLENGE_CONTROLS.get(os.environ.get("VPN_EXIT_CONTROL"), []):
-        source = (REPO / "docker" / "browser" / name).read_text()
-        assert source.count(shipped) == 1
-        (tmp_path / name).write_text(source.replace(shipped, broken))
-        run_args += ("-v", f"{tmp_path / name}:/app/{name}:ro")
+    run_args = _exit_control(tmp_path)
     page, used = "https://plain.example/challenge", {"name": "warsaw", "relay": LIVE_RELAY}
 
     with _exits_service(native_browser_image.tag, json.dumps({"exits": {"warsaw": [LIVE_RELAY]}, "hosts": {}}),
@@ -689,6 +696,30 @@ def test_a_challenge_on_an_exit_read_is_pressed_in_its_own_window(native_browser
     assert (by_profile["text"], by_profile["challenge_solved"]) == (
         "plain.example read by the default", True), by_profile
     assert "Navigation mismatch" not in log and "Navigation failed on attempt" not in log, log[-3000:]
+
+
+@pytest.mark.parametrize("read", [{}, {"exit": "warsaw"}], ids=["profile", "exit"])
+def test_a_challenge_is_known_by_its_real_window_title(native_browser_image, tmp_path, read):
+    """#1503: the title is read off the X server, where Chrome has put its suffix on it.
+
+    Negative control: `VPN_EXIT_CONTROL=title-suffix` leaves the suffix on, and
+    the challenge is then found only on the page, with no name in the answer.
+    """
+    with _exits_service(native_browser_image.tag, json.dumps({"exits": {"warsaw": [LIVE_RELAY]}, "hosts": {}}),
+                        {"VPN_HOSTS": "exit.example,plain.example,challenges.cloudflare.com"},
+                        _exit_control(tmp_path)) as (ask, container, asked):
+        stays = ask("browse", "https://plain.example/challenge-stays", **read)[1]
+        moves = ask("browse", "https://plain.example/challenge-moves", **read)[1]
+        cleared = ask("browse", "https://plain.example/challenge", **read)[1]
+        log = _container_log(container)
+
+    assert (stays["status"], stays["challenge"], stays["challenge_press"]) == (
+        "captcha", "just a moment", "still_challenged"), (stays, log[-3000:])
+    assert (moves["error"], moves["landed"]) == ("navigation_mismatch", "https://exit.example/"), (moves, log[-3000:])
+    assert (cleared["status"], cleared["challenge_solved"]) == ("ok", True), (cleared, log[-3000:])
+    # Each was met by its title, and none on the page.
+    assert log.count("Challenge did not resolve within 8s (title='Just a moment...')") == 3, log[-3000:]
+    assert "Captcha detected" not in log, log[-3000:]
 
 
 @pytest.fixture(scope="module")
