@@ -2591,10 +2591,10 @@ class TestVpn:
 
         return run
 
-    def test_named_exits_that_work_are_named_with_their_relay(self, check_exits):
+    def test_named_exits_that_work_are_named(self, check_exits):
         result = check_exits()
         assert result.status == OK
-        assert result.detail.endswith("; named exits: warsaw by pl-waw-wg-101, new_york by us-nyc-wg-301")
+        assert result.detail.endswith("; named exits that work: warsaw, new_york")
 
     def test_an_exit_on_a_later_relay_works_and_the_ones_before_it_are_named(self, check_exits):
         result = check_exits(warsaw=self._left_by("pl-waw-wg-103"))
@@ -2609,7 +2609,7 @@ class TestVpn:
     def test_an_exit_that_leaves_from_elsewhere(self, check_exits, relay, said):
         result = check_exits(warsaw=self._left_by(relay))
         assert result.status == WARN and said in result.detail
-        assert "named exits: new_york by" in result.detail and "[vpn.exits]" in result.remedy
+        assert "named exits that work: new_york;" in result.detail and "[vpn.exits]" in result.remedy
 
     def test_an_exit_with_no_relay_that_answers(self, check_exits):
         result = check_exits(warsaw=Reading(None, "no_relay"))
@@ -2678,7 +2678,7 @@ class TestVpn:
 
     def test_exits_are_asked_whichever_part_uses_the_vpn(self, check_exits):
         result = check_exits(uses=["feeds"], host_exits={"pl": "warsaw"})
-        assert result.status == OK and "warsaw by pl-waw-wg-101" in result.detail
+        assert result.status == OK and "named exits that work: warsaw" in result.detail
 
     def test_the_same_remedy_is_given_once(self, check_exits):
         result = check_exits(warsaw=self._left_by("se-mma-wg-101"), new_york=self._left_by("se-mma-wg-102"))
@@ -2709,7 +2709,7 @@ class TestVpn:
     def test_a_place_is_checked_against_the_relays_the_list_gives_it(self, check_places):
         result = check_places({"malmo": self.MALMO}, {"malmo": "se-mma-wg-002"})
         assert result.status == OK
-        assert result.detail.endswith("named exits: malmo by se-mma-wg-002 (no answer from se-mma-wg-001)")
+        assert result.detail.endswith("named exits that work: malmo by se-mma-wg-002 (no answer from se-mma-wg-001)")
         result = check_places({"malmo": self.MALMO}, {"malmo": "se-sto-wg-001"})
         assert result.status == WARN
         assert "malmo left by se-sto-wg-001, which is not one of its relays" in result.detail
@@ -2722,7 +2722,7 @@ class TestVpn:
         result = check_places(exits, left_by, owned_only=True)
         assert result.status == WARN
         assert "malmo left by se-mma-wg-101, which is not one of its relays" in result.detail
-        assert "named exits: warsaw by pl-waw-wg-001" in result.detail and "no answer" not in result.detail
+        assert "named exits that work: warsaw;" in result.detail and "no answer" not in result.detail
 
     def test_a_list_replaced_while_the_exit_was_asked(self, check_places, servers, monkeypatch):
         """The exit may have used the list from before or the one from after."""
@@ -2809,7 +2809,7 @@ class TestVpn:
             result = check_places(left_by=left_by, probe=probe, **settings)
             assert result.status == WARN and "the list of mullvad's servers is 9 days old" in result.detail
             assert "`istota-stack up` on the VM" in result.remedy
-            assert "malmo by se-mma-wg-001" in result.detail or not probe
+            assert "named exits that work: malmo;" in result.detail or not probe
 
     def test_a_list_ahead_of_the_clock_has_no_known_age(self, check_places, servers):
         """A clock that was set back. `istota-stack vpn watch` fetches a new one."""

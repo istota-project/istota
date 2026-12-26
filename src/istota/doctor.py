@@ -2000,7 +2000,7 @@ def _vpn_exit_settings_concerns(vpn, route, known) -> list[tuple[str, str]]:
 
 def _vpn_exit_findings(route, chosen, readings) -> tuple[list[str], list[tuple[str, str]]]:
     """What each named exit's `vpn_exit.Reading` says: the ones that work, with the
-    relay each left by, and the concerns. Exits that failed alike share one.
+    relay of one that is not its first, and the concerns. Exits that failed alike share one.
     ``chosen`` is the relays each had before it was asked."""
     from istota.sandbox import vpn_exit
     from istota.sandbox.vpn_route import Place
@@ -2019,7 +2019,7 @@ def _vpn_exit_findings(route, chosen, readings) -> tuple[list[str], list[tuple[s
         elif found.relay in relays:
             # `relay_order` comes to a relay only after those before it failed.
             silent = relays[:relays.index(found.relay)]
-            working.append(f"{name} by {found.relay}" + (f" (no answer from {', '.join(silent)})" if silent else ""))
+            working.append(name + (f" by {found.relay} (no answer from {', '.join(silent)})" if silent else ""))
         else:
             left = (
                 f"left by {found.relay}, which is not one of its relays" if found.relay
@@ -2211,7 +2211,7 @@ def check_vpn(config: "Config", probe: bool) -> CheckResult:
             ))
     working, failing = _vpn_exit_findings(route, chosen, readings)
     if working:
-        detail += f"; named exits: {', '.join(working)}"
+        detail += f"; named exits that work: {', '.join(working)}"
     concerns += failing
     return answer(detail)
 
