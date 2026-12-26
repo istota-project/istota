@@ -85,6 +85,18 @@ def test_the_location_cap_is_the_receivers():
     assert _cap(_locations(_template())["^~ /webhooks/location"]) == MAX_LOCATION_BODY
 
 
+def test_a_relics_address_is_logged_nowhere_and_its_saved_data_fits():
+    from istota.relics.routes import MAX_BODY_BYTES
+
+    body = _locations(_template())["^~ /istota/relics/"]
+    assert "access_log off;" in body
+    assert "error_log stderr crit;" in body
+    # Over the app's cap the app answers, in the shape the viewer reads.
+    assert MAX_BODY_BYTES < _cap(body) <= 2 * MAX_BODY_BYTES
+    # nginx itself adds a missing last slash, and would name the wrong port.
+    assert "absolute_redirect off;" in body
+
+
 def _location_blocks(path: Path) -> dict[str, str]:
     text = _directives(path.read_text())
     if path == TEMPLATE:

@@ -69,9 +69,17 @@ def test_viewer_headers_are_exact():
     }
 
 
+def test_a_page_with_only_a_message_may_frame_nothing():
+    framed, plain = policy.viewer_headers(ORIGIN, PATH), policy.message_headers()
+    directives = _directives(framed)
+    del directives["frame-src"]
+    assert directives == _directives(plain)
+    assert {**framed, "Content-Security-Policy": ""} == {**plain, "Content-Security-Policy": ""}
+
+
 def test_the_frame_never_gets_its_origin_back():
     values = [policy.FRAME_SANDBOX, *policy.document_headers().values(),
-              *policy.viewer_headers(ORIGIN, PATH).values()]
+              *policy.viewer_headers(ORIGIN, PATH).values(), *policy.message_headers().values()]
     assert not [value for value in values if "allow-same-origin" in value]
     # The attribute and the header are one value, so neither can be loosened alone.
     assert f"sandbox {policy.FRAME_SANDBOX};" in policy.document_headers()["Content-Security-Policy"]

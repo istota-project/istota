@@ -70,6 +70,15 @@ def viewer_headers(origin: str, document_path: str) -> dict[str, str]:
         raise ValueError("not an origin")
     if not _PATH.fullmatch(document_path):
         raise ValueError("not a document path")
+    return _page_headers(f"frame-src {origin}{document_path}")
+
+
+def message_headers() -> dict[str, str]:
+    """The viewer's headers for a page with nothing to frame: a refusal, or why a relic does not open."""
+    return _page_headers()
+
+
+def _page_headers(*frames: str) -> dict[str, str]:
     policy = (
         "default-src 'none'",
         "script-src 'self'",
@@ -77,7 +86,7 @@ def viewer_headers(origin: str, document_path: str) -> dict[str, str]:
         "img-src 'self'",
         "connect-src 'self'",
         "manifest-src 'self'",
-        f"frame-src {origin}{document_path}",
+        *frames,
         "base-uri 'none'",
         "form-action 'none'",
         "frame-ancestors 'none'",

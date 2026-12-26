@@ -779,17 +779,38 @@ def _verify_origin(request: Request) -> None:
         raise _ForbiddenException("missing origin")
     if not _config or not _config.site.hostname:
         raise _ForbiddenException("site.hostname not configured")
-    hostname, scheme = _request_origin(request)
-    expected_scheme: str | None = scheme
-    if not is_public_request(_config, request.headers.get("host")) and (scheme == "http" or not _https_only):
-        hostname = published_authority(hostname, request.headers.get("host") or "")
-        if scheme == "https":
-            # Insecure cookies on a public name say the front may be plain
-            # http, not that it is, so the scheme is left open there.
-            expected_scheme = None
-    refusal = origin_refusal(request.headers, hostname, expected_scheme)
+    refusal = origin_refusal(request.headers, *_browser_authority(request))
     if refusal:
         raise _ForbiddenException(refusal)
+
+
+def _browser_authority(request: Request) -> tuple[str, str | None]:
+    """The authority and scheme of the page a browser sent ``request`` from, the port included.
+
+    ``None`` for the scheme where it is not known: insecure cookies on a
+    public name say the front may be plain http, not that it is.
+    """
+    hostname, scheme = _request_origin(request)
+    if is_public_request(_config, request.headers.get("host")) or (scheme == "https" and _https_only):
+        return hostname, scheme
+    authority = published_authority(hostname, request.headers.get("host") or "")
+    return authority, None if scheme == "https" else scheme
+
+
+def _page_origin(request: Request) -> str | None:
+    """The origin of a page answering ``request``, as its content policy has to name it, or None.
+
+    Plain http where the scheme is not known, since a policy's ``http:``
+    matches the same address over https as well.
+    """
+    if _no_auth_mode():
+        host = (request.headers.get("host") or "").strip().lower()
+        return f"http://{host}" if host in no_auth_hosts(_no_auth_port(_config)) else None
+    try:
+        authority, scheme = _browser_authority(request)
+    except ValueError:
+        return None
+    return f"{scheme or 'http'}://{authority}"
 
 
 def _request_origin(request: Request) -> tuple[str, str]:
@@ -1143,7 +1164,7 @@ async def login(request: Request):
 def _requested_post_login_key(request: Request) -> str | None:
     """The `?next=` key of a login entry, or ``None`` unless the table has it."""
     key = request.query_params.get("next")
-    return key if key in _POST_LOGIN_TARGETS else None
+    return key if _is_post_login_key(key) else None
 
 
 def _landing_after_login(request: Request) -> str:
@@ -2512,7 +2533,7 @@ async def public_context(request: Request):
         if code_request is not None:
             fields["code_csrf"] = _csrf_token(request, code_request)
             key = request.session.get(_POST_LOGIN_KEY)
-            fields["next"] = key if key in _POST_LOGIN_TARGETS else None
+            fields["next"] = key if _is_post_login_key(key) else None
     return _public_answer("ok", mark=await _public_mark(), **fields)
 
 
@@ -3215,11 +3236,23 @@ _DEFAULT_POST_LOGIN_TARGET = "/istota/"
 _POST_LOGIN_KEY = "post_login_redirect"
 
 
+# A relic's viewer sends its reader here and back. The key has the id alone, in
+# the one form an id has, so it can name nothing but a relic's page.
+_RELIC_LOGIN_KEY = re.compile(r"relic-([0-9a-f]{16})")
+
+
 def _post_login_target(key: object) -> str:
     """Resolve a post-login landing page from an allowlisted key."""
-    if isinstance(key, str):
-        return _POST_LOGIN_TARGETS.get(key, _DEFAULT_POST_LOGIN_TARGET)
-    return _DEFAULT_POST_LOGIN_TARGET
+    if not isinstance(key, str):
+        return _DEFAULT_POST_LOGIN_TARGET
+    relic = _RELIC_LOGIN_KEY.fullmatch(key)
+    if relic:
+        return f"/istota/relics/{relic[1]}/"
+    return _POST_LOGIN_TARGETS.get(key, _DEFAULT_POST_LOGIN_TARGET)
+
+
+def _is_post_login_key(key: object) -> bool:
+    return _post_login_target(key) != _DEFAULT_POST_LOGIN_TARGET
 
 
 @auth_router.get("/reconnect")
@@ -23506,8 +23539,8 @@ app.include_router(_ocm_routes.router)
 app.dependency_overrides[_ocm_routes.current_config] = lambda: _config
 app.dependency_overrides[_ocm_routes.client_address] = _client_ip
 
-# Relics: a page's HTML and its saved data, outside `/istota/api/` because the
-# viewer's policy names the path. No session is a 404 there, not a 401.
+# Relics: the viewer, the page's HTML and its saved data, outside `/istota/api/`
+# because the viewer's policy names the path. No session is a 404 there, not a 401.
 from istota.relics import routes as _relic_routes
 
 
@@ -23521,6 +23554,7 @@ def _relic_user(request: Request) -> str | None:
 app.include_router(_relic_routes.router)
 app.dependency_overrides[_relic_routes.current_config] = lambda: _config
 app.dependency_overrides[_relic_routes.signed_in_user] = _relic_user
+app.dependency_overrides[_relic_routes.page_origin] = _page_origin
 
 # Serve SvelteKit build as static files (catch-all for SPA routing)
 if _STATIC_DIR.is_dir():

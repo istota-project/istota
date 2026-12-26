@@ -152,7 +152,7 @@ With `[site] public_hostname`, an install with `local` ingress answers at that n
 | Another `Host` | 421 from the listener for the tunnel. At the local address, the web app answers 403 when `[web] auth` has `local_code` |
 | A visitor who came over plain HTTP | Through the stack's tunnel, sent on to `https`. A front of your own has to do that itself |
 | The local sign-in codes | Refused at the public name |
-| Not in nginx's access log | `/webhooks/location`, `/webhooks/whatsapp`, `/istota/calendar/`, `/istota/secret`, `/istota/auth/set-password` and `/istota/public/api/`, at any name |
+| Not in nginx's access log | `/webhooks/location`, `/webhooks/whatsapp`, `/istota/calendar/`, `/istota/relics/`, `/istota/secret`, `/istota/auth/set-password` and `/istota/public/api/`, at any name |
 
 ### The tunnel container
 
