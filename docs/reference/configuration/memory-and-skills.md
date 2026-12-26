@@ -57,6 +57,18 @@ The same for rooms.
 | `auto_recall_limit` | `5` | Most results put in |
 | `recency_half_life_days` | `180.0` | Age at which a result counts half. `0` ignores age |
 
+## `[transcription]`
+
+The model that turns voice messages and recordings into text. See [speech transcription](../transcription.md) for the models and their limits.
+
+| Setting | Default | Description |
+|---|---|---|
+| `model` | `"cohere-2b"` | `cohere-2b` (1.4 GB to download, 2 GB of memory while it runs), `cohere-nano` (0.5 GB and 1.1 GB, less accurate), or a GGUF file on Hugging Face as `<owner>/<repository>/<file>.gguf`, with `@<commit>` after it for one version. Empty turns transcription off |
+
+The built-in models know 14 languages: Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. Speech in another language is usually refused by name, and [sometimes comes back as wrong text](../transcription.md#languages).
+
+A value that names no model is refused by `istota apply` and the Configuration page. Written into the file by hand, it leaves the install with no transcription, and `istota doctor` fails `runtime.speech_model`.
+
 ## `[playbooks]`
 
 Procedures learned from tasks that went well. See [learned playbooks](../memory.md#what-is-kept).
@@ -72,4 +84,6 @@ Procedures learned from tasks that went well. See [learned playbooks](../memory.
 ## Used by
 
 - [Memory](../memory.md)
+- [Speech transcription](../transcription.md)
+- [How to choose or turn off speech transcription](../../how-to/operate/choose-a-speech-model.md)
 - [Skills](../skills.md)

@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect, afterEach } from 'vitest';
 import { render, cleanup } from '@testing-library/svelte';
 import UserAvatar from './UserAvatar.svelte';
@@ -34,15 +36,26 @@ describe('UserAvatar: the URL it asks for', () => {
     expect(picture(container)?.getAttribute('src')).toBe('/api/avatars/bot?v=cd34');
   });
 
-  it('asks for nothing at all when the payload said there is no picture', () => {
+  it('asks for nothing at all when the payload said a user has no picture', () => {
     // `null` is not "unknown": it is `/me` saying the hash is absent, which is
-    // every deployment that has never had an avatar. A request there would be a
-    // 404 per identity per page load.
-    const { container } = render(UserAvatar, { kind: 'bot', version: null, label: 'Istota' });
+    // every user who has never had an avatar. A request there would be a 404
+    // per identity per page load.
+    const { container } = render(UserAvatar, {
+      kind: 'user',
+      userId: 'alice',
+      version: null,
+      label: 'Alice',
+    });
 
     expect(picture(container)).toBeNull();
-    expect(chip(container)?.textContent?.trim()).toBe('I');
-    expect(chip(container)?.classList.contains('bot')).toBe(true);
+    expect(chip(container)?.textContent?.trim()).toBe('A');
+  });
+
+  it('draws the Istota logo for a bot with no icon set', () => {
+    const { container } = render(UserAvatar, { kind: 'bot', version: null, label: 'Istota' });
+
+    expect(picture(container)?.getAttribute('src')).toBe('/logo-192.png');
+    expect(existsSync(resolve('static/logo-192.png'))).toBe(true);
   });
 
   it('renders the chip rather than an unbuildable URL when a user avatar has no id', () => {

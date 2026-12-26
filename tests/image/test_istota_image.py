@@ -106,7 +106,7 @@ EXTRA_WITNESSES = {
     "yfinance": "markets",
     "pytesseract": "transcribe",
     "sqlite_vec": "memory-search",
-    "faster_whisper": "whisper",
+    "transcribe_cpp": "whisper",
     "geopy": "location",
     "fastapi": "web",
     "weasyprint": "money",
@@ -529,15 +529,27 @@ class TestGroupBTheRuntime:
         # Its wheel brings a Vulkan backend that needs a library the image has
         # not got; the CPU one must load without it, and say no more than that.
         result = sh(istota_image, (
-            "python -c \"import av; from istota.skills.whisper import cohere; "
-            "print(cohere.load_runtime().backend_available('cpu'))\""
+            "python -c \"import av; from istota.skills.whisper import engine; "
+            "print(engine.load_runtime().backend_available('cpu'))\""
         ))
         assert_ok(result, "loading transcribe-cpp in the image")
         assert result.stdout.strip() == "True", result.stdout
         (line,) = result.stderr.splitlines()
         assert line.startswith("load_backend: loaded CPU backend from "), result.stderr
 
-    @pytest.mark.parametrize("module", ["torch", "transformers", "sentence_transformers"])
+    def test_a_voice_message_before_the_model_is_there(self, istota_image):
+        # The daemon's own child, and an answer it can put in the prompt.
+        result = sh(istota_image, (
+            "touch /tmp/voice.ogg && python -c \"import json; "
+            "from istota.skills.whisper.out_of_process import transcribe_audio_out_of_process as transcribe; "
+            "print(json.dumps(transcribe('/tmp/voice.ogg', 'cohere-2b', deferred_dir='/tmp')))\""
+        ))
+        assert_ok(result, "running the transcription child in the image")
+        assert json.loads(result.stdout)["reason"] == "not_downloaded", result.stdout
+
+    @pytest.mark.parametrize(
+        "module", ["torch", "transformers", "sentence_transformers", "faster_whisper", "ctranslate2"],
+    )
     def test_the_torch_stack_is_not_in_the_image(self, istota_image, module):
         result = sh(istota_image, f"python -c 'import {module}'")
         assert result.returncode != 0

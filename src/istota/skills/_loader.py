@@ -19,6 +19,7 @@ import copy
 import errno
 import hashlib
 import importlib
+import importlib.util
 import json
 import logging
 import os
@@ -623,16 +624,22 @@ def _get_attachment_extensions(attachments: list[str] | None) -> set[str]:
 
 
 def _check_dependencies(meta: SkillMeta) -> bool:
-    """Check if a skill's Python dependencies are importable."""
+    """Whether a skill's Python dependencies are installed.
+
+    Looks and does not import: the daemon asks for every task, and one import
+    of a speech engine is hundreds of megabytes it never gives back.
+    """
     if not meta.dependencies:
         return True
     for dep in meta.dependencies:
-        # Extract package name from requirement string (e.g. "faster-whisper>=1.1.0" -> "faster_whisper")
+        # Extract package name from requirement string (e.g. "imap-tools>=1.0" -> "imap_tools")
         pkg_name = dep.split(">=")[0].split("==")[0].split("<")[0].split(">")[0].strip()
         pkg_name = pkg_name.replace("-", "_")
         try:
-            importlib.import_module(pkg_name)
-        except ImportError:
+            installed = importlib.util.find_spec(pkg_name) is not None
+        except (ImportError, ValueError):
+            installed = False
+        if not installed:
             logger.debug("Skill %s skipped: dependency %s not installed", meta.name, dep)
             return False
     return True
@@ -669,7 +676,7 @@ def effective_disabled_skills(
 
     Unions ``config.disabled_skills``, the user's per-user ``disabled_skills``,
     any skill whose ``requires_capability`` isn't in
-    ``config.available_capabilities()``, and the skills a restricted task withholds
+    ``config.available_capabilities(user_id)``, and the skills a restricted task withholds
     (``room_scopes.withheld_for_task``; the synthetic scopes name no skill
     and fall out of the intersection). This is the single place the executor
     and the ``skills`` CLI both call so their view of "disabled" can't drift;
@@ -683,7 +690,9 @@ def effective_disabled_skills(
     user_config = config.get_user(user_id)
     if user_config and include_user:
         disabled |= set(user_config.disabled_skills)
-    disabled |= capability_disabled_skills(skill_index, config.available_capabilities())
+    disabled |= capability_disabled_skills(
+        skill_index, config.available_capabilities(user_id)
+    )
     if "contacts" in skill_index and not config.carddav_url:
         from istota import db
         from istota.credentials.google_scopes import levels_from_scopes
@@ -972,7 +981,7 @@ def advertised_cli_skills(
     ``skill_<name>`` feature is unset and anything failing
     ``_check_dependencies``. Three shipped ``cli: true`` skills declare
     dependencies — ``markets`` (yfinance), ``transcribe`` (pytesseract) and
-    ``whisper`` (faster-whisper) — so on an install without those extras this
+    ``whisper`` (transcribe-cpp) — so on an install without those extras this
     list still names ``istota-skill whisper`` in a prompt whose menu omits it.
     That is the ISSUE-513 symptom surviving for a class the issue's chosen
     option did not cover; folding the two gates in needs

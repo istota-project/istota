@@ -49,6 +49,7 @@ from istota.llm.types import (
     REASONING_REPLAY_MODES,
     STRICT_TOOL_SCHEMA_MODES,
 )
+from istota.lib.local_models import SPEECH_MODELS, parse_speech_model
 from istota.lib.timezones import is_valid_timezone
 from istota.mail.outbound_policy import (
     VALID_POLICIES as OUTBOUND_APPROVAL_POLICIES,
@@ -498,6 +499,22 @@ class VpnConfig:
 
 
 @dataclass
+class TranscriptionConfig:
+    """The speech-to-text model of the install (``[transcription]``)."""
+    # A name in `local_models.SPEECH_MODELS`, a file on the Hugging Face Hub, or
+    # "" for no transcription. An invalid value is kept, and is a `problem`.
+    model: str = next(iter(SPEECH_MODELS))
+
+    def problem(self) -> str | None:
+        """Why the setting names no model, or None. None as well while it is off."""
+        try:
+            parse_speech_model(self.model)
+        except ValueError as e:
+            return f"[transcription] model: {e}"
+        return None
+
+
+@dataclass
 class WordPressConfig:
     """Operator settings for the `wordpress` skill.
 
@@ -771,9 +788,7 @@ class DevboxConfig:
     running inside ``devbox-<user_id>``, over the per-user socket at
     ``{exec_socket_dir}/{user_id}/exec.sock``. In the stack, the containers
     themselves come from ``istota devbox compose-file``, which renders one
-    service per entry in ``users`` (``devbox/compose_file.py``); the bare-metal
-    role renders its own from ``istota_devbox_users`` and leaves ``users``
-    empty.
+    service per entry in ``users`` (``devbox/compose_file.py``).
 
     **Nothing here reaches the Docker API, from a sandbox or from the daemon.**
     ``reset`` used to be the one verb spoken in Docker; it is a ``restart``
@@ -784,7 +799,8 @@ class DevboxConfig:
 
     **``enabled`` is one switch doing two jobs, on purpose.** It offers the
     devbox skill *and* it is what :func:`devbox_container_backend` derives the
-    developer skill's execution target from. They used to be separate, and the
+    developer skill's execution target from, both for the users in ``users``
+    alone (:func:`user_has_devbox`). They used to be separate, and the
     separation only ever produced states nobody wanted: ``enabled = true`` with
     ``[developer.container] backend = "none"`` gave the model a devbox skill
     whose every verb but ``reset`` refused, and the reverse asked the developer
@@ -794,9 +810,8 @@ class DevboxConfig:
     enabled: bool = False
     container_prefix: str = "devbox-"           # container name = f"{prefix}{user_id}"
     max_output_bytes: int = 102_400             # stdout/stderr cap per stream in the JSON envelope
-    # The users who get a devbox in the stack: one compose service each, and
-    # one credential-proxy listener each in the daemon. Empty on bare metal,
-    # where the role runs its own containers and proxy units.
+    # The users who get a devbox: one compose service each, and one
+    # credential-proxy listener each in the daemon. Empty means nobody.
     users: list[str] = field(default_factory=list)
     # The users whose devbox may fetch the operator's [developer] forge tokens
     # over the credential socket. Code in such a box can read and export them.
@@ -3209,6 +3224,7 @@ class Config:
     scheduler: SchedulerConfig = field(default_factory=SchedulerConfig)
     browser: BrowserConfig = field(default_factory=BrowserConfig)
     vpn: VpnConfig = field(default_factory=VpnConfig)
+    transcription: TranscriptionConfig = field(default_factory=TranscriptionConfig)
     devbox: DevboxConfig = field(default_factory=DevboxConfig)
     wordpress: WordPressConfig = field(default_factory=WordPressConfig)
     mail_accounts: MailAccountsConfig = field(default_factory=MailAccountsConfig)
@@ -3832,8 +3848,8 @@ class Config:
             return False
 
 
-    def available_capabilities(self) -> set[str]:
-        """Backing-service capabilities currently available in this deployment.
+    def available_capabilities(self, user_id: str | None = None) -> set[str]:
+        """Backing-service capabilities currently available to this user.
 
         The single map from a capability name to the config flag that enables
         it. A skill declaring ``requires_capability: [name]`` in its frontmatter
@@ -3843,11 +3859,14 @@ class Config:
         nor the devbox container their skills drop out of selection and the
         on-demand menu automatically. Adding a new
         service-backed skill = declare the capability here + in its frontmatter.
+
+        ``devbox`` is per user, so it is absent when no user is named. The rest
+        are the deployment's.
         """
         caps: set[str] = set()
         if self.browser.enabled:
             caps.add("browser")
-        if self.devbox.enabled:
+        if user_has_devbox(self, user_id):
             caps.add("devbox")
         if self.whatsapp.enabled:
             caps.add("whatsapp")
@@ -4404,6 +4423,27 @@ def container_backend(config: "Config") -> str:
     )
 
 
+def devbox_users(config: "Config") -> list[str]:
+    """``[devbox] users`` as written, or nobody while the devbox is off.
+
+    The one reader of the list. An empty list is nobody, never everybody.
+    """
+    devbox = getattr(config, "devbox", None)
+    if not getattr(devbox, "enabled", False):
+        return []
+    return list(getattr(devbox, "users", None) or [])
+
+
+def user_has_devbox(config: "Config", user_id: str | None) -> bool:
+    """Did the operator give this user a devbox?
+
+    Configuration, never availability, for the reason in
+    :func:`devbox_container_backend`: a listed user whose container is stopped
+    has to get the transport's error.
+    """
+    return bool(user_id) and user_id in devbox_users(config)
+
+
 def devbox_container_backend(config: "Config") -> bool:
     """Is this deployment routing development work into the devbox?
 
@@ -4412,6 +4452,9 @@ def devbox_container_backend(config: "Config") -> bool:
     reroute builds onto the host — the same commands, a different containment
     posture, and no error anywhere. A configured-but-unreachable transport has
     to fail loudly instead, which it does: the shims exit 120 and say why.
+
+    It speaks for the deployment and not for a user: whether *this* user's work
+    goes there also takes :func:`user_has_devbox`.
 
     It also says nothing about whether a *task* may reach the container. That
     is ``"developer" in authorized_skills``, decided in the executor, which is
@@ -6843,6 +6886,7 @@ def _map_document(data: dict, config: Config) -> list[str]:
         config.providers = _providers(data["providers"], "providers")
     _settle_private_hosts(config, data)
     _settle_vpn(config, data)
+    _settle_transcription(config)
     _migrate_workspace_fields(data, config, old_mount_spelling=old_mount_spelling)
     if config.workspace_path is None:
         config.workspace_path = config.workspace_mount_path
@@ -7007,6 +7051,15 @@ def _vpn_exit_place(written: dict) -> dict[str, str] | None:
     if not _is_vpn_exit_place(country) or (city and not _is_vpn_exit_place(city)):
         return None
     return {"country": country, "city": city}
+
+
+def _settle_transcription(config: Config) -> None:
+    """Report a model nothing can load. The value stays, so that doctor and the
+    admin page show what was written; no recording is transcribed with it."""
+    config.transcription.model = config.transcription.model.strip()
+    problem = config.transcription.problem()
+    if problem:
+        report_problem("discarded", ("transcription", "model"), "%s", problem)
 
 
 def _settle_vpn_exits(vpn: VpnConfig) -> None:

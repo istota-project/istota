@@ -62,6 +62,23 @@ def _skill(name, *specs, cli=True):
     return SkillMeta(name=name, description="x", cli=cli, env_specs=list(specs))
 
 
+class TestTheDevboxVariables:
+    def _env(self, tmp_path, runtime_inputs, monkeypatch, users):
+        monkeypatch.setattr(executor, "_bwrap_available", lambda: True)
+        config = _config(tmp_path)
+        config.devbox = DevboxConfig(enabled=True, users=users)
+        return task_env.build_task_runtime(config, **runtime_inputs).env
+
+    def test_a_listed_user_has_them(self, tmp_path, runtime_inputs, monkeypatch):
+        env = self._env(tmp_path, runtime_inputs, monkeypatch, ["testuser"])
+        assert env["ISTOTA_DEVBOX_CONTAINER"] == "devbox-testuser"
+        assert "ISTOTA_DEVBOX_MAX_OUTPUT_BYTES" in env
+
+    def test_a_user_with_no_devbox_does_not(self, tmp_path, runtime_inputs, monkeypatch):
+        env = self._env(tmp_path, runtime_inputs, monkeypatch, ["bob"])
+        assert not [name for name in env if name.startswith("ISTOTA_DEVBOX_")]
+
+
 class TestTheServarrKeys:
     """The arr keys arrive in the daemon's environment from stack secret files,
     and `build_clean_env` is an allowlist that carries none of them. They reach

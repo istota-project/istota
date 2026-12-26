@@ -6087,7 +6087,7 @@ export async function uploadBotAvatar(file: File): Promise<AvatarUpload> {
 }
 
 /**
- * Clear the bot icon, reverting to the amber initial chip.
+ * Clear the bot icon, reverting to the Istota logo.
  *
  * `{deleted: false}` when there was none — idempotent, not a 404.
  */
@@ -7987,13 +7987,25 @@ export interface SetupState {
   /** The module toggles this image can offer; `field` is the answer's name. */
   modules_available?: { field: string; module: string }[];
   memory_total_mib?: number;
+  /** The built-in speech models, the default first, and the languages they know. */
+  speech_models?: SetupSpeechModel[];
+  speech_languages?: string[];
   defaults?: {
     bot_name: string;
     storage: string;
     profiles: string[];
+    /** The speech model this machine's memory suggests. */
+    speech_model?: string;
     /** Each API-key service's address and default model. */
     models?: SetupModelDefaults;
   };
+}
+
+export interface SetupSpeechModel {
+  name: string;
+  download_mb: number;
+  /** While it transcribes; none of it between recordings. */
+  memory_gb: number;
 }
 
 export interface SetupModelService {

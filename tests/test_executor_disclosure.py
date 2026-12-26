@@ -130,6 +130,7 @@ def _base_config(tmp_path, *, devbox_enabled=True) -> Config:
         users={"alice": UserConfig()},
     )
     config.devbox.enabled = devbox_enabled
+    config.devbox.users = ["alice"]
     return config
 
 
@@ -194,6 +195,7 @@ def _ingest_config(tmp_path) -> Config:
         users={"alice": UserConfig()},
     )
     config.devbox.enabled = True
+    config.devbox.users = ["alice"]
     return config
 
 
@@ -253,6 +255,7 @@ class TestDevboxDisabledGate:
             users={"alice": UserConfig()},
         )
         config.devbox.enabled = True
+        config.devbox.users = ["alice"]
         prompt = _run_dry(config)
         # devbox not selected, not excluded, devbox enabled → menu entry.
         assert "  - devbox:" in prompt

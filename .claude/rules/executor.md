@@ -103,7 +103,7 @@ Only this task's directory is bound, never `.control/{user_id}`, so no task read
 | `ISTOTA_SKILL_PROXY_SOCK` | proxy socket |
 | `NC_*`, `CALDAV_*`, `BROWSER_*`, `SMTP_*`, `IMAP_*` | config (`SMTP_FROM` is `bot+user_id@domain`) |
 | `ISTOTA_WORKSPACE_PATH`, `NEXTCLOUD_MOUNT_PATH` | `workspace_path`; old name is an alias |
-| `ISTOTA_DEVBOX_CONTAINER`, `_DOCKER_CLI`, `_MAX_OUTPUT_BYTES` | `config.devbox.*` when enabled. No socket path is exported and no Docker socket bound; `docker` in `/usr` fails at connect. `ISTOTA_DEVBOX_EXEC_SOCKET` must never exist (ISSUE-284): a path in the model's env can be swapped for a fake answering exit 0. The skill CLI reads it from config. |
+| `ISTOTA_DEVBOX_CONTAINER`, `_DOCKER_CLI`, `_MAX_OUTPUT_BYTES` | `config.devbox.*` for a user in `[devbox] users` (`config.user_has_devbox`). No socket path is exported and no Docker socket bound; `docker` in `/usr` fails at connect. `ISTOTA_DEVBOX_EXEC_SOCKET` must never exist (ISSUE-284): a path in the model's env can be swapped for a fake answering exit 0. The skill CLI reads it from config. |
 | `KARAKEEP_*` | resource `extra` |
 | `MONARCH_SESSION_ID`, `MONARCH_CSRFTOKEN` | `secrets` table, the only stored credential; the login route takes email/password transiently. |
 | `MONEY_USER`, `FEEDS_USER` | user id / feeds resource |

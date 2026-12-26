@@ -101,6 +101,16 @@ The credential broker is on by default on the stack. On the first task of each u
 
 Scripts that read a value with `istota-credential get`, `run` or `env` stop working. Move them to [a placeholder](../../reference/credentials.md#using-a-stored-credential) or a skill. To find them, you can set `enforce_reveal = false` under [`[security.credential_broker]`](../../reference/configuration/security.md#securitycredential_broker) for a while: tasks can then read values again wherever the credential has access, and each read is logged as `credential_reveal`. Set it back afterwards.
 
+## If people send voice messages
+
+Older releases transcribed recordings with Whisper. Istota now uses [another model](../../reference/transcription.md), which is much more accurate in 14 languages and does not know the others.
+
+1. If somebody speaks a language that is not [one of the 14](../../reference/transcription.md#languages), [choose another model](choose-a-speech-model.md).
+2. On a machine with 4 GB of memory, set `[transcription] model = "cohere-nano"`. The default model needs 2 GB while it transcribes.
+3. Take `WHISPER_MAX_MODEL` out of your environment, if you set it. It does nothing any more, and `[transcription] model` is the setting that chooses the model.
+4. Wait for the download after the first start, 1.4 GB for the default model. Recordings are not transcribed until it is there.
+5. Delete the old Whisper files: `sudo istota local-models prune` lists them, and `--yes` deletes them.
+
 ## Compare an old config
 
 If your `config.toml` was written by a release that made it from environment variables, two things may differ from a new install. `[security.network] enabled` may be `false`, which gives tasks the whole network. Set it to `true`, or delete the line. For the rest, `docker/istota/config-diff.py` in the checkout compares two config files by key.

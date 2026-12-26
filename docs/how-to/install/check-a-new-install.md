@@ -25,7 +25,7 @@ Run the commands on the machine, as root. On a Mac, run them as yourself: the Ma
    istota doctor
    ```
 
-   Every `FAIL` or `WARN` line says what to do. The [doctor checks](../../reference/doctor-checks.md) page lists them all.
+   Every `FAIL` or `WARN` line says what to do. Soon after the first start, `runtime.speech_model` can still warn that the model is not downloaded. The [doctor checks](../../reference/doctor-checks.md) page lists them all.
 
 3. Run a task from the command line, with your own user id in place of `alice`:
 

@@ -92,8 +92,7 @@
     userId?: string;
     // Content hashes for the two identities `/me` names, passed straight
     // through to `UserAvatar`: a string builds an immutable URL, `null` says there
-    // is no picture and suppresses the request. `null` by default, so a caller
-    // that knows nothing about avatars renders what it rendered before.
+    // is no picture, which draws the chip for a user and the logo for the bot.
     userAvatar?: string | null;
     botName?: string;
     botAvatar?: string | null;

@@ -60,14 +60,14 @@ COPY pyproject.toml uv.lock ./
 # makes it importable. See that step for why pythonpath is not enough.
 #
 # Extras: `all` minus the two heavy ones. `memory-search` pulls
-# onnxruntime and tokenizers and `whisper` pulls faster-whisper and av as well
+# onnxruntime and tokenizers and `whisper` pulls transcribe-cpp and av
 # — together about 180 MB for an image whose job is mount namespaces.
 # Nothing imports either at module scope; every heavy import in src/ is inside a
 # function, deliberately, so the suite collects and runs clean without them.
 #
 # The tests that need a heavy extra carry the `ml` marker and are
 # deselected by both pyproject's addopts and scripts/test-linux.sh. If a future
-# test imports onnxruntime or faster-whisper at module scope, collection fails loudly
+# test imports onnxruntime or transcribe-cpp at module scope, collection fails loudly
 # here rather than quietly passing on a developer host that happens to have
 # them; the fix is the marker, not a bigger install.
 #

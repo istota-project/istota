@@ -18,15 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The bot can open one page through a named VPN exit, for a site that differs by country or refuses the server. Ask for the exit by its name, or let the bot choose. The page opens signed out and closes after the read, and challenge pages are solved there too.
 - `istota doctor` reads through each named VPN exit and names one that does not work. `istota-stack vpn status` lists the exits with their servers and sites, and the VPN card shows where each website is read from.
 - `istota local-models` lists the speech and memory-search models that run on the machine, with their size, the memory they need and whether they are in use. It also downloads and removes them, and `prune` finds files that nothing uses.
-- `istota-skill whisper transcribe --model cohere-2b` and `--model cohere-nano` transcribe with Cohere Transcribe 2, which makes far fewer mistakes than Whisper `small` in the 14 languages it knows. An operator downloads the model first with `istota local-models download cohere-2b` (1.4 GB) or `cohere-nano` (0.5 GB). They give text without segments or subtitles.
-- Voice messages in 14 languages are transcribed by Cohere Transcribe 2 once an operator has downloaded `cohere-2b` (or `cohere-nano`) and `language-detector` with `istota local-models`. Whisper keeps every other language, and any message where the language is unclear or something fails. An install with `WHISPER_MAX_MODEL=small` stays on Whisper.
-
-### Deprecated
-
-- `istota-skill whisper download NAME` still works. `istota local-models download whisper-NAME` replaces it.
+- `[transcription] model` chooses the model that turns voice messages into text: `cohere-2b` (the default), `cohere-nano` for machines with little memory, a GGUF file on Hugging Face, or an empty value to turn transcription off. `istota setup` asks for it, in the terminal, in the browser and with `--speech-model`. `istota doctor` says whether the model is there.
+- A voice message in a language the model does not know is usually refused, and the bot says which language it heard and asks for the text. Some still get through, mostly very short ones, and come back as wrong text.
+- When a recording gives no text, the bot says why: the model is still downloading, memory was short, the recording was too long, or no speech was heard.
 
 ### Changed
 
+- `istota` commands show only warnings and errors beside their own output, no longer log lines such as `alias overrides`. `-v` brings them back, the log file still gets them, and `istota run` and `istota serve` log as before.
+- Voice messages and recordings are transcribed by Cohere Transcribe 2 in place of Whisper. It makes far fewer mistakes in the 14 languages it knows: Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. **Other languages, such as Ukrainian, Czech and Swedish, are no longer transcribed.** The documentation page "How to choose or turn off speech transcription" names two models that know more, a fast one for European languages and a slow one for about 100.
+- After the update, the first start downloads the new model in the background (1.4 GB from Hugging Face). Recordings are not transcribed until it is there. Transcribing takes up to 2 GB of memory, where it took under 1 GB; on a machine with 4 GB, set `[transcription] model = "cohere-nano"`.
+- The bot has the Istota logo as its picture in the web UI until an admin sets another one. It was the first letter of its name before.
 - The browser opens an address that starts with `http://` as `http`. Chrome no longer tries `https` first, in the bot's own browser too, so a link to an `http` address stays on `http` unless the site redirects or has told Chrome to use `https`.
 - Memory search answers faster and the installation is about 900 MB smaller, because its embedding model now runs without PyTorch. Your memories need no reindex. The first search after the update downloads the model again in its new format (90 MB from Hugging Face), and an install that cannot reach Hugging Face searches by keyword only until it has the file.
 - Admins can confirm a configuration change, a backup, a browser console or a changed login address with their password again, and a mailed code stays the alternative. 0.59.0 took only the code where mail is set up. Exporting stored credentials still takes the code.
@@ -34,8 +35,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pictures and GIFs that people send, upload or that the bot finds on the web are now opened in a separate process with no network and no access to your files or credentials. A profile picture or bot icon upload is processed by the daemon, so it needs the daemon running.
 - Skill commands start faster. Each one used to load the calendar and email code before its own, whichever skill it was.
 
+### Removed
+
+- `WHISPER_MAX_MODEL` does nothing any more, and `istota-skill whisper transcribe --model` is refused. Set `[transcription] model`, which holds for the whole install.
+- `istota-skill whisper download` is gone. Istota downloads the configured model by itself, and `istota local-models download` does it by hand. `sudo istota local-models prune --yes` deletes the Whisper files that an earlier release downloaded.
+
 ### Fixed
 
+- Only the users in `[devbox] users` are offered the devbox, and only their builds run in it. Where some users had one, everyone else's tasks were offered it too, and their `npm`, `node`, `uv` and similar commands failed. Those now run in the task's sandbox. An empty list is nobody.
 - The bot's browser gets through a Cloudflare challenge page a few seconds sooner. It recognises the page by its title, presses the checkbox before doing anything else there, and waits less for a challenge that might clear by itself. If the press leads to a page on another host, the read fails with `navigation_mismatch` and no longer returns that page.
 - The Talk rooms `general`, `logs` and `alerts` are made even when Nextcloud is slow or down at the first start. They used to wait for the next restart, and alerts sent until then were lost. The daemon now tries again until the rooms are there, and a request that timed out is reported as one.
 - When a table edited in Admin > Configuration lacks its first line, such as `[exits]`, the message names the line to add.

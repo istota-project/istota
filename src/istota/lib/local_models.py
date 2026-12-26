@@ -4,6 +4,10 @@ A record pins a Hugging Face repository, a commit and the SHA-256 of each file, 
 a download is the file that was tested or it is not used. The Hub's own client
 checks a download's size and not its digest.
 
+An operator can configure a speech model that is not in the registry. Its record
+is made from what the Hub says when the id is first used (`resolve`), and kept,
+so it is pinned from then on.
+
 Stdlib only at import. `huggingface_hub` is imported in the fetch, and no runtime
 (onnxruntime and the like) is imported here at all, so listing or downloading a
 model never loads one.
@@ -12,8 +16,11 @@ model never loads one.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
+import re
+import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +29,8 @@ logger = logging.getLogger("istota.local_models")
 
 _REACH_TIMEOUT_SECONDS = 5
 _RETRY_AFTER_SECONDS = 300
+#: What a download leaves free on the disk.
+_DISK_SPARE_BYTES = 500_000_000
 #: (repo, revision) -> when a download last failed, on the monotonic clock.
 _failed_downloads: dict[tuple[str, str], float] = {}
 
@@ -72,65 +81,13 @@ EMBEDDING = LocalModel(
     superseded=("model.safetensors", "pytorch_model.bin"),
 )
 
-_WHISPER_TOKENIZER = ModelFile(
-    "tokenizer.json",
-    "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
-    2_203_239,
-)
-_WHISPER_VOCABULARY = ModelFile(
-    "vocabulary.txt",
-    "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
-    459_861,
-)
-
-
-def _whisper(
-    size: str, memory_gb: float, revision: str, config: ModelFile, weights: ModelFile,
-    rest: tuple[ModelFile, ...] = (_WHISPER_TOKENIZER, _WHISPER_VOCABULARY),
-) -> LocalModel:
-    return LocalModel(
-        name=f"whisper-{size}",
-        repo=f"Systran/faster-whisper-{size}",
-        revision=revision,
-        files=(config, weights, *rest),
-        use="transcription, any language",
-        memory_gb=memory_gb,
-    )
-
-
-#: Smallest first, which is the order transcription steps down through.
-WHISPER = (
-    _whisper(
-        "tiny", 1.0, "d90ca5fe260221311c53c58e660288d3deb8d356",
-        ModelFile("config.json", "a73a28cdfe1c43ccc7202fa333d1f89c202477271407ae9a7f19afa52039cac8", 2_249),
-        ModelFile("model.bin", "dcb76c6586fc06cbdac6dd21f14cfd129cc4cdd9dce19bf4ffa62e59cbe6e6d1", 75_538_270),
-    ),
-    _whisper(
-        "base", 1.5, "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66",
-        ModelFile("config.json", "56a6d8110d311f19c8f0471e562832c7527f146b567275bfca59fcf7c184da9a", 2_309),
-        ModelFile("model.bin", "d01c3014881c9c6f3133c182f3d2887eb6ca1c789a7538c5c007196857a0a6a9", 145_217_532),
-    ),
-    _whisper(
-        "small", 2.5, "536b0662742c02347bc0e980a01041f333bce120",
-        ModelFile("config.json", "b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828", 2_370),
-        ModelFile("model.bin", "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671", 483_546_902),
-    ),
-    _whisper(
-        "medium", 5.0, "08e178d48790749d25932bbc082711ddcfdfbc4f",
-        ModelFile("config.json", "3622a2ddc41ec0e0fd4e68c13c6830f03b90c38d89aaad184de02c8c642cf807", 2_257),
-        ModelFile("model.bin", "9b45e1009dcc4ab601eff815b61d80e60ce3fd8c74c1a14f4a282258286b51ae", 1_527_906_378),
-    ),
-    _whisper(
-        "large-v3", 10.0, "edaa852ec7e145841d8ffdb056a99866b5f0a478",
-        ModelFile("config.json", "a9306624f5ec14270a014b647e5c316b6e03a662c369758d1b90697a7b0655b9", 2_394),
-        ModelFile("model.bin", "69f74147e3334731bc3a76048724833325d2ec74642fb52620eda87352e3d4f1", 3_087_284_237),
-        (
-            ModelFile("preprocessor_config.json", "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711", 340),
-            ModelFile("tokenizer.json", "6d8cbd7cd0d8d5815e478dac67b85a26bbe77c1f5e0c6d76d1ce2abc0e5f21ca", 2_480_617),
-            ModelFile("vocabulary.json", "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1", 1_068_114),
-        ),
-    ),
-)
+#: What both Cohere models know, by code and by name. The runtime reports the
+#: codes itself; this is for text shown before a model is there.
+COHERE_LANGUAGES: dict[str, str] = {
+    "ar": "Arabic", "zh": "Chinese", "nl": "Dutch", "en": "English", "fr": "French", "de": "German", "el": "Greek",
+    "it": "Italian", "ja": "Japanese", "ko": "Korean", "pl": "Polish", "pt": "Portuguese", "es": "Spanish",
+    "vi": "Vietnamese",
+}
 
 COHERE_2B = LocalModel(
     name="cohere-2b",
@@ -141,7 +98,7 @@ COHERE_2B = LocalModel(
         "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890",
         1_404_711_296,
     ),),
-    use="transcription, 14 languages; voice messages with language-detector",
+    use="speech to text, 14 languages",
     memory_gb=2.0,
 )
 COHERE_NANO = LocalModel(
@@ -153,11 +110,11 @@ COHERE_NANO = LocalModel(
         "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
         527_797_280,
     ),),
-    use="transcription, 14 languages; voice messages with language-detector",
+    use="speech to text, 14 languages",
     memory_gb=1.1,
 )
-#: VoxLingua107: which of 107 languages is spoken. Says when a voice message is
-#: in a language the Cohere models know.
+#: VoxLingua107: which of 107 languages is spoken. Heard before the speech model,
+#: so that a language it does not know is refused by name.
 LANGUAGE_DETECTOR = LocalModel(
     name="language-detector",
     repo="handy-computer/lang-id-voxlingua107-ecapa-gguf",
@@ -167,18 +124,156 @@ LANGUAGE_DETECTOR = LocalModel(
         "1f4f1a8279a3bf6eef63ff1fe2b6e5328adb184d43cacab55557592b6197530e",
         45_299_872,
     ),),
-    use="spoken language, for the cohere models",
+    use="which language is spoken, before speech to text",
     memory_gb=0.3,
 )
 
+#: What `[transcription] model` can name without a repository, the default first.
+SPEECH_MODELS: dict[str, LocalModel] = {model.name: model for model in (COHERE_2B, COHERE_NANO)}
+
 LOCAL_MODELS: dict[str, LocalModel] = {
-    model.name: model
-    for model in (EMBEDDING, *WHISPER, COHERE_2B, COHERE_NANO, LANGUAGE_DETECTOR)
+    model.name: model for model in (EMBEDDING, *SPEECH_MODELS.values(), LANGUAGE_DETECTOR)
 }
+
+
+@dataclass(frozen=True)
+class RetiredModel:
+    """A model an earlier release downloaded and no release will load again."""
+
+    name: str
+    repo: str
+
+
+RETIRED_MODELS: tuple[RetiredModel, ...] = tuple(
+    RetiredModel(f"whisper-{size}", f"Systran/faster-whisper-{size}")
+    for size in ("tiny", "base", "small", "medium", "large-v3")
+)
 
 
 class ModelFileError(RuntimeError):
     """A model file is missing, or is not the pinned one."""
+
+
+@dataclass(frozen=True)
+class HubFile:
+    """One GGUF file on the Hugging Face Hub, as an operator names it."""
+
+    id: str  # as configured
+    repo: str
+    path: str
+    commit: str | None
+
+
+_NAME = r"[A-Za-z0-9][A-Za-z0-9._-]*"
+_HUB_FILE = re.compile(
+    rf"(?P<repo>{_NAME}/{_NAME})/(?P<path>(?:{_NAME}/)*{_NAME}\.gguf)(?:@(?P<commit>[0-9a-f]{{40}}))?"
+)
+
+#: Memory a model outside the registry needs beside its weights. The two in the
+#: documentation peaked at 0.2 and 0.7 GB over the size of their files.
+_MEMORY_OVER_WEIGHTS_GB = 0.7
+
+
+def parse_speech_model(value: str) -> LocalModel | HubFile | None:
+    """What `[transcription] model` names: a model of `SPEECH_MODELS`, a file on
+    the Hub, or None for an empty value, which turns transcription off. Raises
+    ValueError on anything else. Asks nobody whether the file exists."""
+    if not value:
+        return None
+    if value in SPEECH_MODELS:
+        return SPEECH_MODELS[value]
+    match = _HUB_FILE.fullmatch(value)
+    if match is None:
+        raise ValueError(
+            f"{value!r} is not a speech model. Use {', '.join(SPEECH_MODELS)}, or a file on Hugging Face "
+            "written <owner>/<repository>/<file>.gguf, with @ and a full 40-character commit after it if "
+            "you want one version. An empty value turns transcription off"
+        )
+    return HubFile(value, match["repo"], match["path"], match["commit"])
+
+
+def _memory_path() -> Path:
+    # Beside the cache and not in it: it has to outlive a deleted repository,
+    # and the client's own scan warns about a file it does not know.
+    from huggingface_hub import constants
+
+    return Path(constants.HF_HOME) / "istota-models.json"
+
+
+def resolved_models() -> dict[str, LocalModel]:
+    """The files outside the registry that were resolved here, by their id.
+
+    The commit an id stood for when it was first used stays the one it means, so
+    a repository's owner cannot change what runs by pushing. A record that does
+    not parse counts as absent.
+    """
+    try:
+        records = json.loads(_memory_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    found = {}
+    for name, record in records.items() if isinstance(records, dict) else ():
+        try:
+            ref = parse_speech_model(name)
+            size, sha256, commit = record["size"], record["sha256"], record["commit"]
+            if not isinstance(ref, HubFile) or not isinstance(size, int) or size <= 0:
+                continue
+            if not re.fullmatch(r"[0-9a-f]{64}", sha256) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+                continue
+        except (ValueError, KeyError, TypeError):
+            continue
+        found[name] = _hub_model(ref, commit, sha256, size)
+    return found
+
+
+def _hub_model(ref: HubFile, commit: str, sha256: str, size: int) -> LocalModel:
+    return LocalModel(
+        name=ref.id, repo=ref.repo, revision=commit, files=(ModelFile(ref.path, sha256, size),),
+        use="speech to text", memory_gb=round(size / 1024**3 + _MEMORY_OVER_WEIGHTS_GB, 1),
+    )
+
+
+def resolve(ref: HubFile) -> LocalModel:
+    """The file an id stands for, from the record or, once, from the Hub."""
+    known = resolved_models().get(ref.id)
+    if known is not None:
+        return known
+    from huggingface_hub import get_hf_file_metadata, hf_hub_url
+
+    metadata = get_hf_file_metadata(
+        hf_hub_url(ref.repo, ref.path, revision=ref.commit or "main"), timeout=_REACH_TIMEOUT_SECONDS,
+    )
+    # The Hub's etag is the SHA-256 for a file in its large-file storage, and a
+    # git hash for a small one.
+    if not re.fullmatch(r"[0-9a-f]{64}", metadata.etag or "") or not metadata.size:
+        raise ModelFileError(f"Hugging Face lists no SHA-256 for {ref.id}, so a download cannot be checked")
+    if ref.commit and metadata.commit_hash != ref.commit:
+        raise ModelFileError(f"Hugging Face answered with another commit for {ref.id}")
+    if not re.fullmatch(r"[0-9a-f]{40}", metadata.commit_hash or ""):
+        raise ModelFileError(f"Hugging Face names no commit for {ref.id}")
+    model = _hub_model(ref, metadata.commit_hash, metadata.etag, metadata.size)
+    _write_records({**resolved_models(), ref.id: model})
+    logger.info("%s is commit %s from now on", ref.id, metadata.commit_hash)
+    return model
+
+
+def forget_resolved(name: str) -> None:
+    """Drop the record of an id, so its next download takes the newest commit."""
+    models = resolved_models()
+    if models.pop(name, None) is not None:
+        _write_records(models)
+
+
+def _write_records(models: dict[str, LocalModel]) -> None:
+    records = {
+        name: {"commit": model.revision, "sha256": model.files[0].sha256, "size": model.files[0].size}
+        for name, model in models.items()
+    }
+    path = _memory_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}")
+    temporary.write_text(json.dumps(records, indent=2) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
 
 
 def local_copy(model: LocalModel) -> dict[str, Path] | None:
@@ -275,6 +370,7 @@ def _download(
 ) -> Path:
     from huggingface_hub import get_hf_file_metadata, hf_hub_download, hf_hub_url
 
+    _check_disk_space(file, label)
     logger.info("%s %s, downloading %d MB", label, problem, file.size // 1_000_000)
     # One short request first. The download itself retries a silent server for
     # over six minutes, and the caller may be holding up a reply.
@@ -293,6 +389,20 @@ def _download(
         fetched.unlink(missing_ok=True)
         raise ModelFileError(f"{label} was downloaded and does not match its pinned SHA-256")
     return fetched
+
+
+def _check_disk_space(file: ModelFile, label: str) -> None:
+    from huggingface_hub import constants
+
+    folder = Path(constants.HF_HUB_CACHE)
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    free = shutil.disk_usage(folder).free
+    if free < file.size + _DISK_SPARE_BYTES:
+        raise ModelFileError(
+            f"{label} is {file.size / 1e9:.1f} GB and the disk under {folder} has {free / 1e9:.1f} GB free. "
+            f"It needs {_DISK_SPARE_BYTES / 1e9:.1f} GB more than the file"
+        )
 
 
 def _is_pinned(path: Path, file: ModelFile) -> bool:

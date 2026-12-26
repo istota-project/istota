@@ -23,7 +23,7 @@ A change does not close on the full suite, which takes about eight minutes. The 
 uv sync --extra test
 ```
 
-The `test` extra is every feature except the two with heavy machine learning packages, `memory-search` (onnxruntime, tokenizers) and `whisper` (faster-whisper). It takes about 390 MB, against about 570 MB for `uv sync --all-extras`. Use it wherever there is one environment per worktree or container. Use `--all-extras` on a machine you keep, if you want to run the `ml` tests or try those features by hand. The `test` extra is not a way to install the bot.
+The `test` extra is every feature except the two with heavy machine learning packages, `memory-search` (onnxruntime, tokenizers) and `whisper` (transcribe-cpp). It takes about 390 MB, against about 570 MB for `uv sync --all-extras`. Use it wherever there is one environment per worktree or container. Use `--all-extras` on a machine you keep, if you want to run the `ml` tests or try those features by hand. The `test` extra is not a way to install the bot.
 
 A bare `uv sync` leaves out what the suite needs, such as `fastapi` and `click`, and pytest then reports several hundred collection errors. That looks like a serious regression in your change. When a run comes back with hundreds of failures, read one traceback before you look at the diff.
 

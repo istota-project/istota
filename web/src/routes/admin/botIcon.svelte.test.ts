@@ -170,9 +170,9 @@ describe('the bot icon card', () => {
     expect(card(container).querySelector('img')).toBeTruthy();
   });
 
-  it('falls back to the chip with no icon, and asks for no image', async () => {
+  it('shows the Istota logo with no icon set, and asks the endpoint for nothing', async () => {
     const { container } = await show(null);
-    expect(card(container).querySelector('img')).toBeNull();
+    expect(card(container).querySelector('img')?.getAttribute('src')).toBe('/logo-192.png');
     expect(vi.mocked(avatarUrl)).not.toHaveBeenCalled();
   });
 });

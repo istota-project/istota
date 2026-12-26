@@ -1,37 +1,100 @@
-"""Model selection and RAM guard for transcription."""
+"""The speech model this install runs, and whether it can run now."""
 
 import importlib.util
 import os
 from pathlib import Path
 
 from istota.lib import local_models
-from istota.lib.local_models import LocalModel
+from istota.lib.local_models import HubFile, LocalModel
 
-_WHISPER = {model.name.removeprefix("whisper-"): model for model in local_models.WHISPER}
+#: The configured `[transcription] model`. Set for the skill by its `setup_env`
+#: hook and for the daemon's child by `out_of_process`, never by a task.
+MODEL_VAR = "ISTOTA_TRANSCRIPTION_MODEL"
 
-# Best first. Picked by name, or for a voice message by `voice_model`.
-_COHERE = {model.name: model for model in (local_models.COHERE_2B, local_models.COHERE_NANO)}
+DEFAULT_MODEL = next(iter(local_models.SPEECH_MODELS))
 
-# Approximate RAM requirements per Whisper model (GB), smallest first
-MODEL_REQUIREMENTS = {name: model.memory_gb for name, model in _WHISPER.items()}
-
-# Default headroom: 0.3 GB. Override via RAM_HEADROOM_MB env var.
+# Memory left free beside the model. Override via the RAM_HEADROOM_MB env var.
 _DEFAULT_HEADROOM_GB = 0.3
 
-# Default max model for auto-selection. Override via WHISPER_MAX_MODEL env var.
-_DEFAULT_MAX_MODEL = "small"
 
-_MODEL_ORDER = list(MODEL_REQUIREMENTS.keys())
+class ModelUnavailable(RuntimeError):
+    """No recording can be transcribed now. The message says what to do, and
+    `reason` is a word for the caller."""
 
-# What WHISPER_MAX_MODEL can name, smallest first. The Cohere models come after
-# `small`, so an install that set `small` never loads one.
-_LIMIT_ORDER = ["tiny", "base", "small", "cohere-nano", "cohere-2b", "medium", "large-v3"]
+    def __init__(self, message: str, reason: str):
+        super().__init__(message)
+        self.reason = reason
 
 
-def _get_headroom_gb(override: float | None = None) -> float:
-    """Return headroom in GB, checking env var RAM_HEADROOM_MB if no override."""
-    if override is not None:
-        return override
+def configured_id() -> str:
+    """The id for this process. A process nothing told uses the default."""
+    return os.environ.get(MODEL_VAR, DEFAULT_MODEL)
+
+
+def configured_model(model_id: str) -> LocalModel:
+    """The configured model's record. Raises `ModelUnavailable`. No request: an
+    id outside the registry is known once `fetch_configured` has resolved it."""
+    try:
+        parsed = local_models.parse_speech_model(model_id)
+    except ValueError as e:
+        raise ModelUnavailable(f"[transcription] model: {e}", "bad_setting") from e
+    if parsed is None:
+        raise ModelUnavailable(
+            "Speech transcription is turned off on this server. An operator turns it on with "
+            "[transcription] model in config.toml", "off",
+        )
+    if isinstance(parsed, HubFile):
+        parsed = local_models.resolved_models().get(parsed.id)
+        if parsed is None:
+            raise ModelUnavailable(_not_downloaded(model_id), "not_downloaded")
+    return parsed
+
+
+def fetch_configured(model_id: str) -> LocalModel:
+    """Download the configured model and the language detector when they are not
+    here. Raises what the Hub client raises, `ModelFileError` and
+    `ModelUnavailable`."""
+    parsed = local_models.parse_speech_model(model_id)
+    model = local_models.resolve(parsed) if isinstance(parsed, HubFile) else configured_model(model_id)
+    for wanted in (model, local_models.LANGUAGE_DETECTOR):
+        if local_models.local_copy(wanted) is None:
+            local_models.fetch_model(wanted)
+    return model
+
+
+def detector_weights() -> Path | None:
+    files = local_models.local_copy(local_models.LANGUAGE_DETECTOR)
+    return next(iter(files.values())) if files else None
+
+
+def ready_weights(model_id: str) -> tuple[LocalModel, Path]:
+    """The configured model and its file, if it is downloaded and fits in the
+    memory that is free. Raises `ModelUnavailable`, never downloads, and never
+    settles for another model."""
+    model = configured_model(model_id)
+    files = local_models.local_copy(model)
+    if files is None:
+        raise ModelUnavailable(_not_downloaded(model.name), "not_downloaded")
+    headroom = _get_headroom_gb()
+    available = get_available_memory_gb()
+    if model.memory_gb + headroom > available:
+        raise ModelUnavailable(
+            f"Not enough memory for {model.name}: it needs {model.memory_gb:g} GB and {headroom:.1f} GB to spare, "
+            f"and {available:.1f} GB is free. An operator can set a smaller model in [transcription] model"
+            + (f", such as {local_models.COHERE_NANO.name}" if model is not local_models.COHERE_NANO else ""),
+            "no_memory",
+        )
+    return model, next(iter(files.values()))
+
+
+def _not_downloaded(name: str) -> str:
+    return (
+        f"The speech model {name} is not downloaded yet. Istota downloads it in the background after it starts, and "
+        f"an operator can run `istota local-models download {name}` on the server"
+    )
+
+
+def _get_headroom_gb() -> float:
     env_val = os.environ.get("RAM_HEADROOM_MB")
     if env_val:
         try:
@@ -51,7 +114,7 @@ def get_available_memory_gb() -> float:
     ``available + cached + buffers``. ISSUE-101 saw the scheduler eat
     memory until ``available`` dropped to ~0.2 GB on an 8 GB host even
     though several GB of cache were sitting there ready to be reclaimed
-    — that wrongly disqualified even the ``tiny`` whisper model.
+    — that wrongly disqualified even the smallest model.
     """
     import psutil
 
@@ -66,179 +129,50 @@ def get_total_memory_gb() -> float:
     return psutil.virtual_memory().total / (1024**3)
 
 
-def engine_installed(module: str) -> bool:
-    return importlib.util.find_spec(module) is not None
-
-
-def is_cohere(name: str) -> bool:
-    return name in _COHERE
-
-
-def _get_max_model() -> str:
-    """Return the max Whisper model for auto-selection, from env or default."""
-    limit = _get_limit()
-    if limit is None:
-        return _DEFAULT_MAX_MODEL
-    allowed = _LIMIT_ORDER[: _LIMIT_ORDER.index(limit) + 1]
-    return [name for name in allowed if name in MODEL_REQUIREMENTS][-1]
-
-
-def _get_limit() -> str | None:
-    """The model WHISPER_MAX_MODEL names, or None when it is unset or unknown."""
-    env_val = os.environ.get("WHISPER_MAX_MODEL", "").strip()
-    return env_val if env_val in _LIMIT_ORDER else None
-
-
-def voice_model(available_gb: float | None = None) -> str | None:
-    """The Cohere model for a voice message, or None when Whisper does it.
-
-    It has to be downloaded already, with the language detector, to fit in
-    memory, and to be within WHISPER_MAX_MODEL. Nothing is downloaded for it.
-    """
-    if not engine_installed("transcribe_cpp") or not _is_downloaded(local_models.LANGUAGE_DETECTOR):
-        return None
-    limit = _get_limit()
-    allowed = _LIMIT_ORDER if limit is None else _LIMIT_ORDER[: _LIMIT_ORDER.index(limit) + 1]
-    for name, model in _COHERE.items():
-        if name not in allowed or not _is_downloaded(model):
-            continue
-        try:
-            return select_model(name, available_gb=available_gb)
-        except ValueError:
-            continue
-    return None
-
-
-def select_model(
-    preferred: str | None = None,
-    headroom_gb: float | None = None,
-    available_gb: float | None = None,
-) -> str:
-    """Select the best model that fits in available RAM.
-
-    If preferred is given and fits, use it. Otherwise pick the largest
-    model up to max_model that leaves at least headroom_gb free.
-
-    Max model defaults to 'small'. Override via WHISPER_MAX_MODEL env var.
-    Headroom defaults to 0.3 GB. Override via headroom_gb param or
-    RAM_HEADROOM_MB env var.
-
-    Raises ValueError if no model fits or preferred model doesn't fit.
-    """
-    headroom = _get_headroom_gb(headroom_gb)
-    available = get_available_memory_gb() if available_gb is None else available_gb
-
-    if preferred and preferred != "auto":
-        known = {**_WHISPER, **_COHERE}
-        if preferred not in known:
-            raise ValueError(f"Unknown model '{preferred}'. Available: {', '.join(known)}")
-        needed = known[preferred].memory_gb
-        if needed + headroom > available:
-            raise ValueError(
-                f"Model '{preferred}' needs ~{needed:.1f} GB but only "
-                f"{available:.1f} GB available (with {headroom:.1f} GB headroom)"
-            )
-        return preferred
-
-    # Auto-select: pick largest that fits, capped at max_model
-    max_model = _get_max_model()
-    max_idx = _MODEL_ORDER.index(max_model)
-    candidates = _MODEL_ORDER[: max_idx + 1]
-
-    for name in reversed(candidates):
-        needed = MODEL_REQUIREMENTS[name]
-        if needed + headroom <= available:
-            return name
-
-    raise ValueError(
-        f"No model fits in available memory ({available:.1f} GB "
-        f"with {headroom:.1f} GB headroom). "
-        f"Smallest model (tiny) needs ~{MODEL_REQUIREMENTS['tiny']:.1f} GB."
-    )
-
-
-def usage() -> tuple[frozenset[str], dict[str, str]]:
-    """The registry names transcription picks by itself on this machine, and
-    those that cannot run on it at all with the reason."""
-    if not engine_installed("faster_whisper"):
-        return frozenset(), {}
-    total = get_total_memory_gb()
-    usable = total - _get_headroom_gb()
-    never = {
-        model.name: f"needs {model.memory_gb:g} GB of memory, and this machine has {total:.1f} GB"
-        for model in (*_WHISPER.values(), *_COHERE.values()) if model.memory_gb > usable
-    }
-    in_use = set()
-    if (voice := voice_model(total)) is not None:
-        in_use |= {voice, local_models.LANGUAGE_DETECTOR.name}
+def engine_installed() -> bool:
+    """Whether the runtime is here. Never imports it: the daemon asks too."""
     try:
-        in_use.add(_WHISPER[select_model(available_gb=total)].name)
-    except ValueError:
-        pass
-    return frozenset(in_use), never
-
-
-def takeover(name: str) -> str:
-    """What happens to transcription without this model's files."""
-    if name == local_models.COHERE_2B.name and _is_downloaded(local_models.COHERE_NANO):
-        return "Voice messages go to cohere-nano, if WHISPER_MAX_MODEL allows it, or to Whisper."
-    if name in _COHERE or name == local_models.LANGUAGE_DETECTOR.name:
-        return "Voice messages go to Whisper."
-    return "The next recording that needs Whisper downloads it again."
-
-
-def list_models() -> list[dict]:
-    """List available models with download status and RAM requirements."""
-    return [
-        {"name": name, "ram_gb": model.memory_gb, "downloaded": _is_downloaded(model)}
-        for name, model in {**_WHISPER, **_COHERE}.items()
-    ]
-
-
-def _is_downloaded(model: LocalModel) -> bool:
-    try:
-        return local_models.local_copy(model) is not None
-    except ImportError:
+        return all(
+            importlib.util.find_spec(module) is not None
+            for module in ("transcribe_cpp", "av", "numpy", "huggingface_hub")
+        )
+    except (ImportError, ValueError):
         return False
 
 
-def model_directory(name: str) -> Path:
-    """The directory of a Whisper model's files, downloading them when missing."""
-    model = _WHISPER[name]
-    files = local_models.local_copy(model)
-    if files is None:
-        local_models.quiet_hub()
-        files = local_models.fetch_model(model)
-    return files["model.bin"].parent
+def turned_off(config) -> str | None:
+    """Which setting turns transcription off, or None."""
+    if not config.transcription.model:
+        return '[transcription] model is ""'
+    if "whisper" in config.disabled_skills:
+        return "the whisper skill is in disabled_skills"
+    return None
 
 
-def cohere_file(name: str) -> Path:
-    """A Cohere model's file. Never downloads it: 1.4 GB would come out of the
-    time the caller has for the recording."""
-    files = local_models.local_copy(_COHERE[name])
-    if files is None:
-        raise local_models.ModelFileError(
-            f"'{name}' is not downloaded. An operator runs `istota local-models download {name}` on the server"
-        )
-    return next(iter(files.values()))
+def wanted_id(config) -> str:
+    """The id a recording is transcribed with, empty while transcription is off."""
+    return "" if turned_off(config) else config.transcription.model
 
 
-def download_model(name: str) -> dict:
-    """Deprecated: `istota local-models download` is the command for this."""
-    known = {**_WHISPER, **_COHERE, local_models.LANGUAGE_DETECTOR.name: local_models.LANGUAGE_DETECTOR}
-    if name not in known:
-        return {
-            "status": "error",
-            "error": f"Unknown model '{name}'. Available: {', '.join(known)}",
-        }
-    model = known[name]
-    deprecated = f"An operator runs `istota local-models download {model.name}` instead."
+def why_not_wanted(config) -> str | None:
+    """Why this install transcribes nothing, or None when it does."""
+    if (off := turned_off(config)) is not None:
+        return off
+    if not engine_installed():
+        return "the `whisper` extra is not installed"
+    return None
+
+
+def describe(model_id: str) -> dict:
+    """The configured model as `istota-skill whisper models` prints it."""
+    row = {"model": model_id or None, "downloaded": False, "available_memory_gb": round(get_available_memory_gb(), 1)}
     try:
-        local_models.quiet_hub()
-        local_models.fetch_model(model)
-    except Exception as e:
-        return {"status": "error", "error": str(e), "deprecated": deprecated}
-    return {
-        "status": "ok", "model": name, "message": f"Model '{name}' downloaded",
-        "deprecated": deprecated,
-    }
+        model = configured_model(model_id)
+        row |= {"memory_gb": model.memory_gb, "use": model.use}
+        row["downloaded"] = local_models.local_copy(model) is not None
+        ready_weights(model_id)
+    except ModelUnavailable as e:
+        row["problem"] = str(e)
+    except ImportError as e:
+        row["problem"] = f"The whisper extra is not installed ({e})"
+    return row

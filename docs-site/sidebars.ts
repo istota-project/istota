@@ -145,12 +145,13 @@ const sidebars: SidebarsConfig = {
               link: {
                 type: 'generated-index',
                 title: 'Optional parts',
-                description: 'The browser, the development containers, folder shares and the paired WhatsApp session.',
+                description: 'The browser, speech transcription, the development containers, folder shares and the paired WhatsApp session.',
                 slug: '/how-to/operate/optional-parts',
               },
               items: [
                 'how-to/operate/run-the-browser-container',
                 'how-to/operate/send-web-reads-through-a-vpn',
+                'how-to/operate/choose-a-speech-model',
                 'how-to/operate/run-devboxes',
                 'how-to/operate/turn-on-folder-shares',
                 'how-to/operate/fix-a-whatsapp-session',
@@ -554,6 +555,7 @@ const sidebars: SidebarsConfig = {
           items: [
             'reference/models',
             'reference/usage',
+            'reference/transcription',
             'reference/memory',
             'reference/skills',
             'reference/plugin-packages',

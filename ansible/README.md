@@ -189,6 +189,20 @@ istota_plan:
       native: {model: general}
 ```
 
+### Choosing the speech model
+
+The model that turns voice messages into text is a config setting like any other, and the role has no variable of its own for it:
+
+```yaml
+istota_plan:
+  config:
+    transcription: {model: cohere-nano}   # "" turns transcription off
+```
+
+Left out, it is `cohere-2b`, which takes 2 GB of memory while it transcribes. Use `cohere-nano` on a VM with 4 GB. The apply refuses a name that is no model and names `transcription.model`. [Speech transcription](../docs/reference/transcription.md) has the models, their languages and their limits.
+
+A full role run applies the whole saved plan. If the model was changed on the VM after the last snapshot, the run puts the older one back, so take a new snapshot first or change the plan too.
+
 ### Moving from the old role
 
 An estate that ran `deploy/ansible/` keeps its settings as flat `istota_*` variables in a vault. After the bare-metal import, `istota migrate role-vars` writes this role's variables from that vault and the migrated VM's own files, so the first `--check` reports no drift:

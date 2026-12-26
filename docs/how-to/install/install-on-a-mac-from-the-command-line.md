@@ -38,6 +38,8 @@ Choose a folder for Istota's files. The default is `~/Istota`. It cannot be in i
 
 4. Let `create` finish. It starts the stack, copies the master key into your login Keychain and prints a link for setting your password, which you do not need after a browser setup.
 
+After Istota first starts, it downloads the model for [voice messages](../../reference/transcription.md) in the background, up to 1.5 GB, and voice messages are transcribed once it is there. Setup asks which model to use and suggests the smaller one on a machine with less than 6 GB of memory. To use the larger one, [give the VM more memory](../operate/manage-the-mac-vm.md) and [choose it](../operate/choose-a-speech-model.md).
+
 If a step fails, `create` prints the step and the last lines of its output. Correct the cause and run `istota-stack create` with no arguments. It continues from the first step that is missing, with the options you gave the first time.
 
 If the setup page was closed, Ctrl-C was pressed, nobody entered the code within an hour or the page was idle for an hour, nothing was set up. `istota-stack create` starts it again with a new code. `istota-stack setup-cancel` from another shell ends a setup that has no terminal to press Ctrl-C in.

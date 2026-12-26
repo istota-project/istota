@@ -23,6 +23,7 @@ import {
   type SetupModelDefaults,
   type SetupModelInfo,
   type SetupSenderCheck,
+  type SetupSpeechModel,
 } from '$lib/api';
 import { formatUsdPrice } from '$lib/format';
 
@@ -181,9 +182,33 @@ export const BROWSER_MEMORY_WARN_MIB = 4096;
 export function applyFeatureDefaults(
   draft: SetupDraftStore,
   modules: { field: string; module: string }[],
+  speechModel?: string,
 ): void {
   for (const { field } of modules) draft.setDefault(field, true);
   draft.setDefault('profiles', [BROWSER_PROFILE]);
+  if (speechModel) draft.setDefault('speech_model', speechModel);
+}
+
+/**
+ * The speech model's four answers. `speech_model` is empty for off, and for a
+ * model file nobody has typed yet it is `SPEECH_OTHER`, which the server
+ * refuses with the message that belongs on that field.
+ */
+export const SPEECH_OFF = 'off';
+export const SPEECH_OTHER = 'other';
+
+const SPEECH_TITLES: Record<string, string> = {
+  'cohere-2b': 'Cohere Transcribe 2B',
+  'cohere-nano': 'Cohere Transcribe Nano',
+};
+
+export function speechModelTitle(name: string): string {
+  return SPEECH_TITLES[name] ?? name;
+}
+
+export function speechChoice(answer: string, models: SetupSpeechModel[]): string {
+  if (!answer) return SPEECH_OFF;
+  return models.some((m) => m.name === answer) ? answer : SPEECH_OTHER;
 }
 
 /** A module's row title, falling back to its name for one this page does not know. */

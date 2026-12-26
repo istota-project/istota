@@ -60,7 +60,7 @@ def sandbox(tmp_path):
         container=ContainerConfig(exec_socket_dir=str(exec_root)),
     )
     # The backend is derived, so this is what turns the transport on.
-    config.devbox = DevboxConfig(enabled=True)
+    config.devbox = DevboxConfig(enabled=True, users=["alice"])
     task = db.Task(
         id=1, prompt="p", user_id="alice", source_type="talk", status="running",
     )
@@ -125,6 +125,16 @@ class TestTheGate:
         """
         config, task, exec_root = sandbox
         config.devbox.enabled = False
+
+        argv = _argv(config, task, {"developer"})
+
+        assert str((exec_root / "alice").resolve()) not in _bind_sources(argv)
+
+    def test_a_user_with_no_devbox_binds_nothing(self, sandbox):
+        """The directory can outlive the devbox: it is where the volume was
+        mounted, and stays when the user is taken off the list (#1512)."""
+        config, task, exec_root = sandbox
+        config.devbox.users = ["bob"]
 
         argv = _argv(config, task, {"developer"})
 
@@ -220,7 +230,7 @@ class TestTheDockerProxySocket:
         config, task, _ = sandbox
         cli = tmp_path / "docker"
         cli.write_text("#!/bin/sh\n")
-        config.devbox = DevboxConfig(enabled=True)
+        config.devbox = DevboxConfig(enabled=True, users=["alice"])
 
         for authorized in ({"developer"}, {"email"}):
             argv = _argv(config, task, authorized)

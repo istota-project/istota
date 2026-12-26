@@ -1389,6 +1389,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # from — with it on (plus [developer] enabled and a repos_dir) project code
 # builds and runs in the user's container instead of on the host. They used to
 # be separate keys and the separation only produced states nobody wanted.
+# Both are for the users in `users` alone; an empty list is nobody.
 #
 # What this does NOT bound is what the model may do inside the container: `dev`
 # has passwordless sudo there, so a task with access is already root in it. The
@@ -1541,6 +1542,22 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 #                                 #   config, e.g. "10.64.0.2/32"
 # endpoint = ""                   # custom only: the server, as IPv4:port
 # public_key = ""                 # custom only: the server's public key
+
+# ============================================================================
+# Speech transcription (docs/reference/transcription.md)
+# ============================================================================
+# The model that turns voice messages and recordings into text, on this server.
+# The two built-in models know 14 languages: Arabic, Chinese, Dutch, English,
+# French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish
+# and Vietnamese. Another language is usually refused by name, and sometimes
+# comes back as fluent, wrong text. The page above names a model for other
+# languages. The files are downloaded in the background after Istota starts.
+# [transcription]
+# model = "cohere-2b"             # "cohere-2b": 1.4 GB to download, 2 GB of memory
+#                                 #   while it runs. "cohere-nano": 0.5 GB and 1.1 GB,
+#                                 #   less accurate. Or a GGUF file on Hugging Face as
+#                                 #   "<owner>/<repository>/<file>.gguf". "" turns
+#                                 #   transcription off, and nothing is downloaded
 
 # ============================================================================
 # Private hosts (docs/reference/configuration/core.md)

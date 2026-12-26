@@ -150,6 +150,7 @@ from .executor import (
     is_transient_api_error,
     parse_api_error,
     sandbox_cache_is_derived,
+    without_transcript_notes,
 )
 from .async_runtime import reset_async_runtime, run_coro
 from .nextcloud import avatars as nc_avatars
@@ -6006,7 +6007,7 @@ def _process_one_task(
                         if entry[0] != f"channel:{task.conversation_token}"
                     ]
                 for namespace, indexed_body, speaker in conversations_to_index:
-                    index_conversation(conn, namespace, task_id, task.prompt,
+                    index_conversation(conn, namespace, task_id, without_transcript_notes(task.prompt),
                                        indexed_body, speaker=speaker)
         except Exception as e:
             logger.debug("Memory search indexing failed for task %s: %s", task_id, e)
@@ -8452,7 +8453,7 @@ def sandbox_cache_sweep_targets(
     * `(repos_dir, every user in config.users)`, whenever the developer branch
       is on. **Every user, not only the derived ones**: the devbox sets
       `UV_CACHE_DIR` to `{repos_dir}/{user}/.package-caches` for each user in
-      `istota_devbox_users`, with no admin gate, so a non-admin can have a
+      `[devbox] users`, with no admin gate, so a non-admin can have a
       cache there that no task wrote. **The list is passed rather than
       enumerated**, because `repos_dir` is bound read-write into every admin
       developer task and a directory name found there is not evidence of a user
@@ -13670,9 +13671,10 @@ def run_daemon(
     if istota_config.devbox_container_backend(config):
         logger.info(
             "SECURITY Development container: %s — %s command(s) route into the "
-            "user's devbox over the exec transport",
+            "devbox over the exec transport, for %d user(s) in [devbox] users",
             _container_backend,
             len(config.developer.container.shim_commands),
+            len(istota_config.devbox_users(config)),
         )
     else:
         logger.info(
@@ -13868,6 +13870,11 @@ def run_daemon(
             config, talk_rooms_for, should_stop=lambda: _shutdown_requested,
         )
 
+    # The speech model, in a child process: messages are answered while it
+    # downloads, and get no transcript until it is there.
+    from .skills.whisper import background_fetch
+    stop_speech_model_fetch = background_fetch.start(config)
+
     # Create worker pool for per-user concurrent task processing
     pool = WorkerPool(config)
 
@@ -13973,6 +13980,7 @@ def run_daemon(
 
     # Stop the stall watchdog before tearing the rest down.
     watchdog.stop()
+    stop_speech_model_fetch()
 
     # Shutdown workers before releasing lock
     pool.shutdown()
