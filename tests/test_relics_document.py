@@ -236,3 +236,52 @@ def test_a_long_address_is_shortened():
 def test_unfinished_css_is_read_in_one_pass(piece):
     # A pattern that rescans from each start would not finish.
     document.unloadable_refs(f"<style>{piece * 300_000}</style>")
+
+
+# --- ways out that no policy closes everywhere (decision 11) -------------------
+
+
+@pytest.mark.parametrize("html, found", [
+    ("<script>const p = new RTCPeerConnection()</script>", ["<script> RTCPeerConnection"]),
+    ("<script>window.webkitRTCPeerConnection || window.mozRTCPeerConnection</script>",
+     ["<script> webkitRTCPeerConnection", "<script> mozRTCPeerConnection"]),
+    ("<script type=module>new WebTransport(u); x instanceof RTCDataChannel</script>",
+     ["<script> WebTransport", "<script> RTCDataChannel"]),
+    ("<script type='text/javascript'>window['RTCPeerConnection']; self?.[`WebTransport`]</script>",
+     ["<script> RTCPeerConnection", "<script> WebTransport"]),
+    ('<button onclick="new RTCPeerConnection()">x</button>', ["<button onclick> RTCPeerConnection"]),
+    ("<script>const a = 'it\\'s', b = /[\"]/;\nnew RTCPeerConnection()</script>", ["<script> RTCPeerConnection"]),
+    ('<link rel="preconnect" href="//example.org">', ["<link rel> preconnect", "<link href> //example.org"]),
+    ('<link rel="PREFETCH dns-prefetch">', ["<link rel> prefetch dns-prefetch"]),
+    ('<link rel=prerender href="#a"><link rel=modulepreload href="#a">',
+     ["<link rel> prerender", "<link rel> modulepreload"]),
+])
+def test_an_open_way_out_is_listed(html, found):
+    assert document.unloadable_refs(html) == found
+
+
+@pytest.mark.parametrize("html", [
+    "<h1>How RTCPeerConnection works</h1><p title='WebTransport'>preconnect, prefetch</p>",
+    "<pre>new RTCPeerConnection()</pre><!-- new WebTransport() -->",
+    "<a rel=preconnect href='https://example.org'>a</a>",
+    "<script>const quiz = [{q: 'What is RTCPeerConnection?', a: \"WebTransport\"}, `RTCDataChannel`]</script>",
+    "<script>// no RTCPeerConnection here\n/* nor WebTransport */ let MyWebTransport, WebTransports</script>",
+    '<script type="application/json">{"topic": RTCPeerConnection}</script>',
+    "<script>new RTCPeerConnection()",  # never closed, so a browser does not run it
+    '<style>.WebTransport { content: "RTCPeerConnection" }</style>',
+])
+def test_a_page_about_one_is_not(html):
+    assert document.unloadable_refs(html) == []
+
+
+@pytest.mark.parametrize("piece", ["/*", "`", "'", '"', "a[", "a['", "\\"])
+def test_an_unfinished_script_is_read_in_one_pass(piece):
+    document.unloadable_refs(f"<script>WebTransport;{piece * 300_000}</script>")
+
+
+@pytest.mark.parametrize("html, is_page", [
+    (" \n<!doctype html>", True), ("\ufeff<h1>x", True), ("<?xml version='1.0'?><html>", True), ("<!-- a --><p>", True),
+    ("", False), ("# Trip", False), ('{"a": 1}', False), ("< 5", False), ("<", False),
+])
+def test_what_counts_as_html(html, is_page):
+    assert document.is_html(html) is is_page

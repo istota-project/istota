@@ -70,6 +70,14 @@ def _script_position(html: str) -> int:
     return top
 
 
+_HTML_START = re.compile(r"\ufeff?\s*<[a-zA-Z!?]")
+
+
+def is_html(text: str) -> bool:
+    """Whether ``text`` starts as a page does: with a tag, a comment, a doctype or an XML declaration."""
+    return _HTML_START.match(text) is not None
+
+
 # --- what will not load ------------------------------------------------------
 
 _FRAMES = frozenset({"iframe", "frame", "embed"})
@@ -85,18 +93,41 @@ _CSS = re.compile(
 )
 _SRCSET_ENTRY = re.compile(r"[\s,]*(\S+)([^,]*)")
 
+# These and the script interfaces below can carry data out of a page in every
+# browser but Chromium, where no header closes them, and a relic has no use for
+# them (decision 11).
+_CONNECTION_HINTS = frozenset({"preconnect", "dns-prefetch", "prefetch", "prerender", "modulepreload"})
+_CHANNEL = r"(?:webkit|moz)?RTCPeerConnection|RTCDataChannel|WebTransport"
+_CHANNEL_NAME = re.compile(_CHANNEL)
+# Comments and strings are matched to be passed over, so that a page about one
+# of these is not taken for a page that uses it. `window["WebTransport"]` counts.
+_JS_CHANNEL = re.compile(
+    r"""//[^\n]*|/\*.*?(?:\*/|\Z)"""
+    rf"""|(?<=[\w$)\].])\[\s*["'`](?P<key>{_CHANNEL})["'`]\s*\]"""
+    r"""|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|`(?:\\.|[^`\\])*`?"""
+    rf"""|(?<![\w$])(?P<name>{_CHANNEL})(?![\w$])""",
+    re.S,
+)
+
 
 def unloadable_refs(html: str) -> list[str]:
     """Everything ``html`` asks a browser for that the document's policy refuses.
 
     A relic loads what is inside it: `data:` and `blob:` addresses, and a
     script or a stylesheet only as an element's text. Links to other sites are
-    not listed. A script that fetches is not found, since scripts are not read.
+    not listed. A script that fetches is not found.
+
+    Connection hints and scripts that openly use WebRTC or WebTransport are
+    listed as well. That is a help and not a boundary: a script that hides the
+    name passes. What confines a relic is `policy`.
+
+    The time this takes can grow with the square of ``html``'s length. For a
+    file nobody has vetted, use `check.unloadable`.
     """
     finder = _RefFinder()
     finder.feed(html)
     finder.close()
-    finder.finish_style()
+    finder.finish_text()
     return list(dict.fromkeys(finder.found))
 
 
@@ -130,6 +161,20 @@ def _srcset_refs(value: str) -> Iterator[str]:
         yield address.rstrip(",")
 
 
+def _channels(script: str) -> Iterator[str]:
+    if _CHANNEL_NAME.search(script) is None:
+        return
+    for match in _JS_CHANNEL.finditer(script):
+        if match["name"] or match["key"]:
+            yield match["name"] or match["key"]
+
+
+def _is_script_type(value: str) -> bool:
+    """Whether a browser runs a `<script>` of this type, rather than keeping it as data."""
+    value = value.strip().lower()
+    return value in ("", "module") or "javascript" in value or "ecmascript" in value
+
+
 def _loads(tag: str, name: str, value: str, rel: str) -> bool:
     """Whether the document's policy lets this attribute's address load."""
     if name == "src" and tag in _FRAMES or name == "data":
@@ -143,17 +188,25 @@ class _RefFinder(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.found: list[str] = []
-        self.style: list[str] | None = None
+        # The text of the `<style>` or `<script>` being read, and which it is.
+        self.text: list[str] | None = None
+        self.text_tag = ""
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "style":
-            self.style = []
+        kind = next((value or "" for name, value in attrs if name == "type"), "")
+        if tag == "style" or (tag == "script" and _is_script_type(kind)):
+            self.text, self.text_tag = [], tag
         rel = next((value or "" for name, value in attrs if name == "rel"), "").lower()
+        hints = [word for word in rel.split() if word in _CONNECTION_HINTS]
+        if tag == "link" and hints:
+            self.found.append(_described("<link rel>", " ".join(hints)))
         for name, value in attrs:
             value = (value or "").strip()
             if not value:
                 continue
-            if name == "style":
+            if name.startswith("on"):
+                self.found += [_described(f"<{tag} {name}>", channel) for channel in _channels(value)]
+            elif name == "style":
                 self.found += _css_refs(value)
             elif name == "srcset":
                 self.found += [_described(f"<{tag} srcset>", address)
@@ -166,14 +219,18 @@ class _RefFinder(HTMLParser):
                 self.found.append(_described(f"<{tag} {name}>", value))
 
     def handle_data(self, data: str) -> None:
-        if self.style is not None:
-            self.style.append(data)
+        if self.text is not None:
+            self.text.append(data)
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "style":
-            self.finish_style()
+        if tag == self.text_tag:
+            self.finish_text()
 
-    def finish_style(self) -> None:
-        if self.style is not None:
-            self.found += _css_refs("".join(self.style))
-            self.style = None
+    def finish_text(self) -> None:
+        if self.text is None:
+            return
+        text, self.text = "".join(self.text), None
+        if self.text_tag == "style":
+            self.found += _css_refs(text)
+        else:
+            self.found += [_described("<script>", channel) for channel in _channels(text)]

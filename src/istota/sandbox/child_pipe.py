@@ -1,7 +1,7 @@
 """One request into a child's stdin and one bounded answer out of its stdout.
 
-For the disposable parsers: `credentials/kdbx_worker` (a KeePass file) and
-`decode_worker` (an image). The child gets an environment its caller built, its
+For the disposable parsers: `credentials/kdbx_worker` (a KeePass file),
+`decode_worker` (an image) and `relics/check` (a page). The child gets an environment its caller built, its
 own session, and no stderr, so nothing it says about a stranger's file reaches
 a log. It is killed with its group and reaped before `exchange` returns, on
 every path.
