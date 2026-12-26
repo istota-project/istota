@@ -6,6 +6,7 @@ import json
 import socket
 import ssl
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
@@ -15,6 +16,7 @@ from istota.sandbox import net_guard, vpn_exit, vpn_route
 from istota.sandbox.vpn_exit import Exit, Reading, parse_answer, read_exit
 from testbed import certs
 from tests.support.connect_proxy import UNAVAILABLE, ConnectProxy
+from tests.support.vpn_proxies import DEAD, REFUSED_SITE, SILENT_SITE, WORKS, VpnProxies, forget_relays
 from tests.support.vpn_state import StateFile
 
 PUBLIC = "93.184.216.34"
@@ -184,3 +186,123 @@ def test_the_verdict_during_a_suspension_is_the_proxys(service, proxy, monkeypat
     monkeypatch.setattr(vpn_exit, "VpnRoute", lambda *args, **kw: vpn_route.VpnRoute(
         *(args or ((),)), **({"proxy": stub.address} if not args else kw)))
     assert vpn_exit.watch_verdict() == "up"
+
+
+class TestANamedExit:
+    """`read_exit` by a route of `through_exit`: both hops are real sockets."""
+
+    RELAYS = ("pl-waw-wg-101", "pl-waw-wg-102")
+
+    @pytest.fixture
+    def exits(self, service, monkeypatch):
+        """``exits(does)`` is a route to an exit whose relays do that, and its stub."""
+        forget_relays(monkeypatch)
+        monkeypatch.setattr(vpn_exit, "TIMEOUT_SECONDS", 1.0)
+        # A relay's proxy calls itself by its own name.
+        service.body = json.dumps({**ANSWER, "mullvad_exit_ip_hostname": "pl-waw-wg-socks5-101"}).encode()
+        running = []
+
+        def start(*does, names=None):
+            stub = VpnProxies(service.port, dict(zip(self.RELAYS, does)))
+            running.append(stub)
+
+            def resolve(host, port):
+                if host == vpn_exit.EXIT_HOST:
+                    return [PUBLIC]
+                return stub.resolve(host, port) if names is None else names(host)
+
+            monkeypatch.setattr(net_guard, "resolve_host", resolve)
+            route = vpn_route.VpnRoute(
+                (vpn_route.DIRECT_MARK + vpn_exit.EXIT_HOST,), stub.address,
+                exits=(("warsaw", self.RELAYS[:len(does)]),),
+            )
+            return vpn_route.through_exit(route, "warsaw"), stub
+
+        yield start
+        for stub in running:
+            stub.close()
+
+    def test_the_relay_is_named_as_the_settings_name_it(self, exits):
+        route, stub = exits(WORKS, WORKS)
+        assert read_exit(route=route) == Reading(WARSAW)
+        assert stub.asked == [stub.relay_target("pl-waw-wg-101")]
+        assert stub.sites == [("pl-waw-wg-101", f"{PUBLIC}:443")]
+
+    def test_the_next_relay_is_asked_after_a_dead_one(self, exits):
+        route, stub = exits(DEAD, WORKS)
+        assert read_exit(route=route).exit is not None
+        assert [relay for relay, _site in stub.sites] == ["pl-waw-wg-102"]
+
+    def test_no_relay_answers(self, exits):
+        route, _stub = exits(DEAD, DEAD)
+        assert read_exit(route=route) == Reading(None, "no_relay")
+
+    @pytest.mark.parametrize("found", [[], ["93.184.216.35"], ["127.0.0.1"]])
+    def test_no_relay_has_an_address(self, exits, found):
+        route, stub = exits(WORKS, WORKS, names=lambda host: found)
+        assert read_exit(route=route) == Reading(None, "relays_not_found")
+        assert stub.asked == []
+
+    def test_one_address_is_enough_to_clear_the_resolver(self, exits):
+        first = vpn_route.relay_proxy_host(self.RELAYS[0])
+        route, _stub = exits(DEAD, DEAD, names=lambda host: ["10.124.0.1"] if host == first else [])
+        assert read_exit(route=route) == Reading(None, "no_relay")
+        # And from the addresses kept, without a lookup that says so again.
+        assert read_exit(route=route) == Reading(None, "no_relay")
+
+    @pytest.mark.parametrize("does", [REFUSED_SITE, SILENT_SITE])
+    def test_a_relay_that_does_not_reach_the_service(self, exits, does):
+        route, stub = exits(does, WORKS)
+        assert read_exit(route=route) == Reading(None, "no_tunnel")
+        assert [relay for relay, _site in stub.sites] == ["pl-waw-wg-101"]
+
+    def test_a_service_that_answers_badly_through_a_relay(self, exits, service):
+        """The trace says the connection was open, which is httpcore's word for it."""
+        service.status = 503
+        route, _stub = exits(WORKS)
+        assert read_exit(route=route) == Reading(None, "no_answer")
+
+    def test_no_proxy_there(self, exits):
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            address = free.getsockname()[:2]
+        route = vpn_route.through_exit(vpn_route.VpnRoute((), address, exits=(("a", self.RELAYS),)), "a")
+        assert read_exit(route=route) == Reading(None, "unreachable")
+
+
+class TestReadingSeveralAtOnce:
+    def _reads(self, monkeypatch, read):
+        monkeypatch.setattr(vpn_exit, "read_exit", lambda *, route: read(route))
+
+    def test_they_run_at_the_same_time(self, monkeypatch):
+        together = threading.Barrier(17, timeout=5)
+
+        def read(route):
+            together.wait()
+            return Reading(Exit(route or "direct"))
+
+        self._reads(monkeypatch, read)
+        routes = {"": None, **{f"e{n}": f"r{n}" for n in range(16)}}
+        readings = vpn_exit.read_at_once(routes)
+        assert list(readings) == list(routes)
+        assert readings[""].exit.address == "direct" and readings["e15"].exit.address == "r15"
+
+    def test_one_that_never_ends_is_left_behind(self, monkeypatch):
+        """As a resolver that blocks, which no socket timeout ends."""
+        monkeypatch.setattr(vpn_exit, "DEADLINE_SECONDS", 0.3)
+        never = threading.Event()
+        self._reads(monkeypatch, lambda route: Reading(WARSAW) if route else never.wait())
+        started = time.monotonic()
+        readings = vpn_exit.read_at_once({"slow": None, "stuck": None, "good": "route"})
+        assert time.monotonic() - started < 2
+        never.set()
+        assert readings == {
+            "slow": Reading(None, "too_slow"), "stuck": Reading(None, "too_slow"), "good": Reading(WARSAW),
+        }
+
+    def test_a_defect_is_raised_and_not_called_slow(self, monkeypatch):
+        self._reads(monkeypatch, lambda route: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            vpn_exit.read_at_once({"a": None})
+
+    def test_nothing_to_read(self):
+        assert vpn_exit.read_at_once({}) == {}
