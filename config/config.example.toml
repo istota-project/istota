@@ -1514,7 +1514,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 #                                 #   directly, the ones in hosts included
 # all_sites = false               # read every website through it
 # hosts = []                      # or only these and their subdomains, e.g.
-#                                 #   ["example.com"]
+#                                 #   ["example.com"]; "*.pl" is all of .pl
 # direct_hosts = []               # never through it, whatever is set above
 # when_down = "direct"            # its sites while the VPN stays down: "direct"
 #                                 #   reads them from this server's own address

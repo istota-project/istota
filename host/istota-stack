@@ -1468,7 +1468,9 @@ def is_place(value):
     return any(c.isalpha() for c in value) and all(c.isalpha() or c in " -'." for c in value)
 
 def host_names(name):
-    return entries(name, lambda v: v.strip().lower().rstrip("."), lambda v: re.fullmatch(HOST, v))
+    return entries(
+        name, lambda v: v.strip().lower().rstrip(".").removeprefix("*."), lambda v: re.fullmatch(HOST, v),
+    )
 
 # As `VpnConfig.sites()` gives them: "*" is every site, "!" one read directly.
 sites = ["*"] if table.get("all_sites") is True else host_names("hosts")

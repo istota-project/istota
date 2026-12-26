@@ -5306,6 +5306,10 @@ class TestTheVpnReader:
             f'[vpn]\n{BASE}hosts = ["https://a.example", "b.example:80", "*.example", "c.example,d.example", '
             '"e.example\\nX=1", "", "ok.example", "10.0.0.5", "2001:db8::1"]\n'
         ),
+        "hosts-with-wildcards": (
+            f'[vpn]\n{BASE}hosts = [" *.PL. ", "pl", "*.example.com", "*.", "*.*.example.org", "a.*.example.org", "*b.example"]\n'
+            'direct_hosts = ["*.gov.pl"]\n'
+        ),
         "hosts-of-other-types": f'[vpn]\n{BASE}hosts = ["a.example", 7, 1.5, true, ["b.example"], {{c = 1}}]\n',
         "hosts-a-string": f'[vpn]\n{BASE}hosts = "a.example"\n',
         "all-sites": f'[vpn]\n{BASE}all_sites = true\nhosts = ["a.example"]\ndirect_hosts = [" B.Example. ", "*", "!c.example"]\n',
@@ -5418,6 +5422,7 @@ class TestTheVpnReader:
             "hosts": "example.com", "provider": "mullvad",
             "address": "10.64.0.2/32", "countries": "Poland", "cities": "",
         }
+        assert answers["hosts-with-wildcards"]["sites"] == "pl,example.com,!gov.pl"
         assert answers["custom"]["endpoint_ip"] == "192.0.2.10"
         assert answers["countries-all-bad"]["problem"]
         assert answers["uses-none"]["uses"] == answers["uses-none"]["hosts"] == ""

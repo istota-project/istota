@@ -248,9 +248,9 @@ address = "10.64.0.2/32"
 | `enabled` | `false` | Use the VPN. Only `true` without quotes turns it on. The other settings are kept while it is off |
 | `provider` | `""` | `"airvpn"`, `"fastestvpn"`, `"ivpn"`, `"mullvad"`, `"nordvpn"`, `"protonvpn"`, `"surfshark"` or `"windscribe"`, or `"custom"` for any other WireGuard server. An enabled VPN needs one |
 | `uses` | `["browser", "web_fetch", "feeds"]` | What reads through the VPN. `browser` is the bot's browser, PDFs included. `web_fetch` is pages read without the browser. `feeds` is RSS and Atom feeds, Tumblr and Are.na. What is left out reads every site directly, also one in `hosts`. `[]` is nothing |
-| `hosts` | `[]` | Sites to read through the VPN. Each entry covers its subdomains too. An IP address covers only itself |
+| `hosts` | `[]` | Sites to read through the VPN. Each entry covers its subdomains too, and a whole top-level domain works: `"pl"` covers every `.pl` site. `"*.pl"` means the same as `"pl"`. An IP address covers only itself |
 | `all_sites` | `false` | Read every website through the VPN, whatever `hosts` says. A host on a private address is still reached directly |
-| `direct_hosts` | `[]` | Sites never read through the VPN, with their subdomains. Wins over `hosts` and `all_sites` |
+| `direct_hosts` | `[]` | Sites never read through the VPN, with their subdomains, written as in `hosts`. Wins over `hosts` and `all_sites` |
 | `when_down` | `"direct"` | What reads of the VPN's sites do while the VPN is suspended. `"direct"` reads them from the server's own address (fail open). `"block"` refuses them (fail closed) |
 | `countries` | `[]` | Countries the VPN may leave from, by their English names. Not possible with `windscribe`, whose servers are listed by city |
 | `cities` | `[]` | Cities it may leave from. With `countries` set, a server must match both |

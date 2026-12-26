@@ -6905,19 +6905,19 @@ def _is_vpn_place(value: str) -> bool:
     )
 
 
+# A leading `*.` is taken off before this is asked: an entry covers its subdomains anyway.
+_VPN_HOST_RULE = (
+    lambda value: re.fullmatch(PRIVATE_HOST_PATTERN, value),
+    "a host name alone, with no scheme, port or path; a wildcard is only *. at the start",
+)
+
 _VPN_ENTRY_RULES: dict[str, tuple[Callable[[str], object], str]] = {
     "uses": (
         lambda value: value in VPN_PARTS,
         f"{', '.join(VPN_PARTS[:-1])} or {VPN_PARTS[-1]}",
     ),
-    "hosts": (
-        lambda value: re.fullmatch(PRIVATE_HOST_PATTERN, value),
-        "a host name alone, with no scheme, port, path or wildcard",
-    ),
-    "direct_hosts": (
-        lambda value: re.fullmatch(PRIVATE_HOST_PATTERN, value),
-        "a host name alone, with no scheme, port, path or wildcard",
-    ),
+    "hosts": _VPN_HOST_RULE,
+    "direct_hosts": _VPN_HOST_RULE,
     "countries": (_is_vpn_place, "letters, spaces, hyphens, apostrophes and full stops"),
     "cities": (_is_vpn_place, "letters, spaces, hyphens, apostrophes and full stops"),
     "relays": (
@@ -6946,7 +6946,9 @@ def _settle_vpn(config: Config, data: dict) -> None:
         kept: list[str] = []
         dropped: list[str] = []
         for entry in getattr(vpn, name):
-            value = normal_host(entry) if name in ("hosts", "direct_hosts") else entry.strip()
+            value = entry.strip()
+            if name in ("hosts", "direct_hosts"):
+                value = normal_host(entry).removeprefix("*.")
             if not is_valid(value):
                 dropped.append(entry)
             elif value not in kept:
