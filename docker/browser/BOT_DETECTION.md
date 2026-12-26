@@ -253,13 +253,15 @@ widget showed its spinner for about two seconds and drew the checkbox three
 seconds after the title came up, and changed no more until it was pressed. With a 15-second title wait and the
 page's own reads ahead of the press, the press came 24 to 30 seconds after the
 title and `/browse` took 34 to 41 seconds. With the 8-second wait and the press
-ahead of those reads, it came 17 to 18 seconds after the title and `/browse`
-took 31 to 36. Three runs of each cleared, and so did three with a 6-second
-wait. One that clears by itself was not among them. The rest of the time is the settle pauses, the press itself, and the
+ahead of those reads, it came 15 to 18 seconds after the title and `/browse`
+took 29 to 36. Every run cleared: three of the first, six of the second, and
+three with a 6-second wait. A challenge that clears by itself was not among
+them. The rest of the time is the settle pauses, the press itself, and the
 simulated reading of the page behind the challenge. The 8 seconds leave room
 for a slow host, where a press on the spinner would be wasted and there is only
 one. A challenge with no widget to press gets the 15-second wait that follows a
-press as well, since it can only clear by itself.
+press as well, since it can only clear by itself. The title is read once the
+new document has arrived, since a used tab shows the last page's until then.
 
 **A page read through a VPN exit is pressed in its own window.** Its fresh
 context opens a second window of the same size over the profile's, and with no
