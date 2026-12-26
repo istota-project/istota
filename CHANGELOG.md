@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An account made under the ID of a removed user no longer finds that user's purchases, relayed questions, sign-up mail or temporary files. `istota user remove` archives the first three and deletes the files. The other person in a relayed question keeps it, and replies to mail the bot sent for the removed user start no task. For users you removed earlier, run the command once more, before the ID is used again.
 - Alerts, the log, notifications and briefings no longer go to a room you have left, even when a setting still names it. A briefing for such a room does not run, and its page says why. They start again when you are back in the room, and for a default room once you have written there.
 - Chat leaves offline mode by itself once the server can be reached again. After a dropped connection the "Offline" notice could keep coming back until you reloaded the app. The notice now waits until a gap has lasted three seconds, so a weak connection no longer makes it flicker.
+- An email address that Istota takes from a user's Nextcloud account is now saved in their settings, and only if it is no other user's. This happens once, when a user from `config.toml` is first added to the database without an address, so one you remove stays removed. If two users' accounts have the same address, neither gets it and the log names both.
 
 ## [0.59.0] - 2026-12-25
 

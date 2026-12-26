@@ -30,6 +30,8 @@ The first line that applies decides:
 6. A reply to a mail the bot sent belongs to the user it was sent for.
 7. Anything else is ignored. It stays in the mailbox until it is deleted there.
 
+**An address can come from the user's Nextcloud account.** This happens once, when Istota starts and finds a user in `config.toml` who is not in its database yet and has no address there. The address of the Nextcloud account with the same ID is then saved in the user's settings. The bot's account can read it only where it may see other accounts' addresses, and nothing is saved while Nextcloud gives no answer about a user who has no address in Istota either. An address that is another user's, or that two of these Nextcloud accounts have, is saved for nobody. The log then has a warning that names the users, and the address can be added in the settings of the user it belongs to. After that the settings alone count: a new address in Nextcloud changes nothing, and one the user removes stays removed.
+
 When a user asks the bot about its mailbox, it finds that user's mail and the mail that belongs to nobody. That is mail from a stranger to the bot's plain address. Newsletters in a briefing are taken from it too.
 
 Mail keeps the user it came in for. It stays theirs in the mailbox when they change their address or delete the thread's room, and so do later replies on that thread. Three kinds of mail are shown to nobody: mail of an account that was removed, also to an account made later with the same ID, mail to a plus address that names no user, and some delivery reports.

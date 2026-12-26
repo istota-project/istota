@@ -1486,6 +1486,83 @@ def import_from_user_configs(
     return written
 
 
+def seed_nextcloud_addresses(
+    db_path: Path,
+    user_configs: dict[str, "object"],
+    reported: dict[str, str],
+) -> dict[str, str]:
+    """Store each new user's Nextcloud address; ``{user_id: address}`` stored.
+
+    ``reported`` has the address of each account Nextcloud answered for, ``""``
+    for one without. A user missing from it who has no address here either may
+    be the owner of any of them, so nothing is stored for anyone then. A user is new
+    while they have no row, and this makes the row for all who have none. One
+    who has a row keeps its list: an empty list there is one the user emptied
+    (`merge_into_user_config`), so an address they removed stays removed.
+
+    An address another user holds, or that two accounts report, goes to nobody,
+    with a warning. Both are read before anything is written, so the order of
+    the users decides nothing.
+    """
+    from istota.db import database_present  # noqa: PLC0415
+    from istota.webui.auth import normalize_email  # noqa: PLC0415
+
+    if not database_present(db_path):
+        return {}
+    new = [user_id for user_id in user_configs if get_profile(db_path, user_id) is None]
+    if not new:
+        return {}
+    # First, so that the addresses in config.toml are rows the check reads.
+    import_from_user_configs(db_path, user_configs)
+
+    claims: dict[str, set[str]] = {}
+    for user_id, user_config in user_configs.items():
+        for address in (*(_attr(user_config, "email_addresses") or ()), reported.get(user_id)):
+            if address:
+                claims.setdefault(normalize_email(address), set()).add(user_id)
+
+    no_answer_for: list[str] = []
+    stored: dict[str, str] = {}
+    warned: set[tuple[str, ...]] = set()
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        known = set().union(*email_address_holders(conn).values())
+        unanswered = sorted(set(user_configs) - set(reported) - known)
+        for user_id in new:
+            address = (reported.get(user_id) or "").strip()
+            profile = get_profile(db_path, user_id, conn=conn)
+            if not address or profile is None or profile.email_addresses:
+                continue
+            others = claims[normalize_email(address)] - {user_id}
+            others |= set(find_identity_conflicts(
+                conn, user_id, email_addresses=[address],
+            ).values())
+            if not others and unanswered:
+                no_answer_for.append(user_id)
+                continue
+            if not others:
+                update_profile(db_path, user_id, conn=conn, email_addresses=[address])
+                stored[user_id] = address
+                continue
+            users = tuple(sorted({user_id, *others}))
+            if users not in warned:
+                warned.add(users)
+                logger.warning(
+                    "The Nextcloud accounts of users %s have an address in common, "
+                    "or one has an address that is another user's. It was not "
+                    "added for anyone; add it in the settings of the user it "
+                    "belongs to", ", ".join(users),
+                )
+    if no_answer_for:
+        logger.warning(
+            "Nextcloud gave no answer about users %s, so it is not known whose the "
+            "addresses of the accounts of %s are. They were not added; add them "
+            "in those users' settings",
+            ", ".join(unanswered), ", ".join(no_answer_for),
+        )
+    return stored
+
+
 def merge_into_user_config(profile: UserProfile, user_config: "object") -> "object":
     """Apply DB profile fields onto a TOML-loaded ``UserConfig`` in place.
 

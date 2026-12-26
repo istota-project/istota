@@ -8,8 +8,16 @@ user hasn't set one (the default "UTC", or empty).
 
 from __future__ import annotations
 
+import pytest
+
 from istota.nextcloud import user_metadata as nextcloud_api
 from istota.config import Config, NextcloudConfig, UserConfig
+
+
+@pytest.fixture(autouse=True)
+def _no_database_of_the_checkout(tmp_path, monkeypatch):
+    """`Config.db_path` defaults to a path relative to the working directory."""
+    monkeypatch.chdir(tmp_path)
 
 
 def _make_config(user_id: str, tz: str) -> Config:
