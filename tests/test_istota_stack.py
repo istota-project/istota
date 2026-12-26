@@ -4280,13 +4280,29 @@ class _VpnStack:
         path.write_text(value)
 
     @staticmethod
-    def server_list(path: Path, names: list[str], *, age: int = 0, provider: str = "mullvad") -> Path:
+    def server_list(path: Path, names: list, *, age: int = 0, provider: str = "mullvad") -> Path:
+        """A list as gluetun writes it. A name stands for a server with nothing but that."""
         path.parent.mkdir(exist_ok=True)
         path.write_text(json.dumps({"version": 1, provider: {
             "version": 4, "timestamp": int(time.time()) - age,
-            "servers": [{"vpn": "wireguard", "hostname": name} for name in names],
+            "servers": [
+                {"vpn": "wireguard", **(name if isinstance(name, dict) else {"hostname": name})} for name in names
+            ],
         }}))
         return path
+
+    @property
+    def relays(self) -> Path:
+        return self.fx.stack / "vpn" / "relays.json"
+
+    def published(self):
+        """What the script published, as the readers in the containers take it: None for a refused file."""
+        from istota.sandbox.vpn_route import read_relays
+
+        return read_relays(str(self.relays))
+
+    def updates(self) -> list[str]:
+        return [call for call in self.fx.docker_calls() if " update -enduser " in call]
 
     def up(self, **env: str) -> tuple[subprocess.CompletedProcess, str, dict[str, str]]:
         """The run, the `compose up` it made and that call's environment."""
@@ -4984,6 +5000,106 @@ class TestTheVpnWatch:
         os.utime(watched.fx.stack / "secrets" / watched.KEY, ns=(0, 1_700_000_000_000_000_000))
         assert _source(watched.fx, 'vpn_state settings "$(vpn_settings)"').stdout.strip() == digest
 
+    EXITS = 'exits = { malmo = { country = "Sweden", city = "Malmö" } }\n'
+
+    @pytest.fixture
+    def listed(self, watched):
+        """A VPN that works, with a named exit and a list two days old."""
+        watched.config(watched.CONFIG + self.EXITS)
+        watched.now(watched.HEALTHY)
+        watched.server_list(watched.servers, ["se-mma-wg-001"], age=2 * 86400)
+        result = _source(watched.fx, 'vpn_publish_relays "$(vpn_settings)"')
+        assert (result.returncode, result.stdout + result.stderr) == (0, "")
+        assert watched.published()
+        fetched = watched.server_list(watched.fx.stack / "fetched.json", ["se-mma-wg-001", "se-mma-wg-002"])
+        watched.fx.env["STUB_SERVERS"] = str(fetched)
+        watched.tried = watched.servers.parent / ".tried"
+        return watched
+
+    def test_a_list_that_is_a_day_old_is_fetched_and_the_vpn_left_alone(self, listed):
+        assert listed.watch() == ""
+        assert len(listed.updates()) == 1
+        assert [relay.name for relay in listed.published().relays] == ["se-mma-wg-001", "se-mma-wg-002"]
+        assert listed.acts() == [] and not listed.path.exists()
+        assert listed.watch(2) == "" and listed.updates() == []
+
+    def test_a_failed_fetch_is_tried_again_after_an_hour(self, listed):
+        output = listed.watch(3, STUB_UPDATE_FAILS="1", STUB_SERVERS="")
+        assert output.count("WARNING") == 1 and len(listed.updates()) == 1
+        assert len(listed.published().relays) == 1
+        an_hour_ago = time.time() - 3601
+        os.utime(listed.tried, (an_hour_ago, an_hour_ago))
+        assert listed.watch() == "" and len(listed.updates()) == 2
+        assert len(listed.published().relays) == 2
+
+    def test_an_attempt_from_a_clock_that_was_set_back_does_not_put_a_fetch_off(self, listed):
+        listed.tried.touch()
+        os.utime(listed.tried, (time.time() + 86400,) * 2)
+        listed.watch()
+        assert len(listed.updates()) == 1
+
+    def test_a_list_that_was_never_published_costs_no_request_when_it_is_fresh(self, listed):
+        listed.server_list(listed.servers, ["se-mma-wg-001"], age=3600)
+        listed.relays.unlink()
+        assert listed.watch() == ""
+        assert listed.published() and listed.updates() == []
+
+    @pytest.mark.parametrize("why", ["written lists", "no exits", "another provider", "no directory"])
+    def test_with_nothing_to_fetch_a_working_vpn_costs_no_lock_and_no_container(self, listed, why):
+        if why == "written lists":
+            listed.config(listed.CONFIG + 'exits = { malmo = ["se-mma-wg-001"] }\n')
+            os.utime(listed.relays, (time.time() - 80000,) * 2)
+        elif why == "no exits":
+            listed.config(listed.CONFIG + 'host_exits = { pl = "default" }\n')
+        elif why == "another provider":
+            listed.config(listed.CONFIG.replace("mullvad", "nordvpn") + self.EXITS)
+        else:
+            shutil.rmtree(listed.relays.parent)
+        # A lock that was asked for has the watch's name in its file.
+        (listed.fx.stack / ".stack.lock").unlink(missing_ok=True)
+        assert listed.watch() == ""
+        assert not (listed.fx.stack / ".stack.lock").exists() and not listed.tried.exists()
+        assert not any(call.startswith("run ") or "exec" in call for call in listed.fx.docker_calls())
+
+    @pytest.mark.parametrize("why", ["held", "lock", "no daemon", "failing", "suspended"])
+    def test_what_puts_a_fetch_off(self, listed, why):
+        env, held = {}, None
+        if why == "held":
+            (listed.fx.stack / ".egress-hold").write_text("1\n")
+            env["ISTOTA_EGRESS_HOLD_BIN"] = str(listed.fx.root / "nowhere")
+        elif why == "lock":
+            held = HeldLock(listed.fx.stack / ".stack.lock", "update")
+        elif why == "no daemon":
+            env["STUB_DAEMON"] = ""
+        else:
+            listed.now(listed.DEAD)
+        try:
+            listed.watch(1 if why == "failing" else 5, **env)
+        finally:
+            if held:
+                held.release()
+        if why in ("failing", "suspended"):
+            assert listed.state()["phase"] == why
+        assert listed.updates() == [] and not listed.tried.exists()
+        if why == "lock":
+            listed.watch()
+            assert len(listed.updates()) == 1
+
+    def test_a_fetch_follows_an_outage_that_is_over(self, listed):
+        listed.now(listed.DEAD)
+        listed.watch()
+        listed.now(listed.HEALTHY)
+        assert "the VPN is up" in listed.watch()
+        assert len(listed.updates()) == 1
+
+    def test_without_a_place_to_note_the_attempt_nothing_is_fetched(self, listed):
+        """Or a full disk would ask the provider every minute."""
+        shutil.rmtree(listed.servers.parent)
+        listed.servers.parent.write_text("")
+        output = listed.watch()
+        assert len(output.splitlines()) == 1 and "WARNING" in output
+        assert listed.updates() == []
+
     @pytest.mark.parametrize("log", [
         "ERROR wireguard: SENTINEL-KEY is refused", "ERROR settings: Private key: xL4...ps=",
         "ERROR \\033[31mred\\u202e " + "x" * 2000,
@@ -5494,7 +5610,7 @@ class TestTheVpnServerList:
         return str(vpn.server_list(vpn.fx.stack / "fetched.json", names, **kwargs))
 
     def updates(self, vpn) -> list[str]:
-        return [call for call in vpn.fx.docker_calls() if " update -enduser " in call]
+        return vpn.updates()
 
     def test_a_missing_list_is_fetched_before_the_up(self, listed):
         fetched = self.fetched(listed, self.OWNED)
@@ -5583,6 +5699,136 @@ class TestTheVpnServerList:
             "vpn", "status", STUB_VPN_CONTAINER="vpn1", STUB_VPN_STATE="running unhealthy 0", STUB_VPN_LOGS=logs,
         )
         assert "failed writing" not in result.stdout
+
+    MALMO = {"hostname": "se-mma-wg-001", "country": "Sweden", "city": "Malmö", "owned": True}
+    WARSAW = {"hostname": "pl-waw-wg-101", "country": "Poland", "city": "Warsaw"}
+
+    @pytest.fixture
+    def publishing(self, vpn):
+        """A stack whose `vpn/` exists, as provision.sh makes it."""
+        vpn.relays.parent.mkdir()
+        return vpn
+
+    @staticmethod
+    def refresh(vpn, **env) -> str:
+        """What the step of an `up` that brings the list up to date prints."""
+        result = _source(vpn.fx, 'vpn_refresh_servers "$(vpn_settings)"; echo "went on"', LC_ALL="C", **env)
+        assert result.returncode == 0 and result.stdout.endswith("went on\n"), result.stderr
+        return result.stdout.removesuffix("went on\n") + result.stderr
+
+    def test_a_fetched_list_is_published(self, publishing):
+        from istota.sandbox.vpn_route import Relay
+
+        publishing.servers.unlink()
+        openvpn = {**self.WARSAW, "vpn": "openvpn", "hostname": "pl-waw-ovpn-101"}
+        fetched = self.fetched(publishing, [self.WARSAW, openvpn, self.MALMO])
+        result, _call, _env = publishing.up(STUB_SERVERS=fetched, LC_ALL="C")
+        assert "WARNING" not in result.stdout + result.stderr
+        known = publishing.published()
+        assert known.relays == (
+            Relay("pl-waw-wg-101", "Poland", "Warsaw", False), Relay("se-mma-wg-001", "Sweden", "Malmö", True),
+        )
+        # The file is as old as its list, which is how the watch and a person see its age.
+        assert known.fetched_at == json.loads(Path(fetched).read_text())["mullvad"]["timestamp"]
+        assert publishing.relays.stat().st_mtime == known.fetched_at
+        assert stat.S_IMODE(publishing.relays.stat().st_mode) == 0o644
+        assert [p.name for p in publishing.relays.parent.iterdir()] == ["relays.json"]
+
+    def test_a_list_that_is_fresh_is_published_once_and_not_fetched(self, publishing):
+        """How a stack that updates to this gets its first file."""
+        publishing.server_list(publishing.servers, [self.MALMO], age=3600)
+        publishing.up()
+        assert self.updates(publishing) == []
+        assert [relay.name for relay in publishing.published().relays] == ["se-mma-wg-001"]
+        before = publishing.relays.stat()
+        assert self.refresh(publishing) == ""
+        after = publishing.relays.stat()
+        assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+    def test_a_failed_fetch_publishes_the_list_there_is(self, publishing):
+        publishing.server_list(publishing.servers, [self.MALMO], age=2 * 86400)
+        output = self.refresh(publishing, STUB_UPDATE_FAILS="1")
+        assert output.count("WARNING") == 1 and "could not be updated" in output
+        assert publishing.published().fetched_at < time.time() - 86400
+
+    def test_a_held_stack_publishes_and_fetches_nothing(self, publishing):
+        publishing.server_list(publishing.servers, [self.MALMO], age=2 * 86400)
+        (publishing.fx.stack / ".egress-hold").write_text("1\n")
+        assert self.refresh(publishing, ISTOTA_EGRESS_HOLD_BIN=str(publishing.fx.root / "nowhere")) == ""
+        assert self.updates(publishing) == [] and publishing.published()
+
+    @pytest.mark.parametrize("why", ["no directory", "another provider", "no list"])
+    def test_what_publishes_nothing_and_says_nothing_of_it(self, vpn, why):
+        if why != "no directory":
+            vpn.relays.parent.mkdir()
+        if why == "another provider":
+            vpn.config(vpn.CONFIG.replace("mullvad", "nordvpn"))
+            vpn.server_list(vpn.servers, ["pl-waw-wg-101"], provider="nordvpn")
+        elif why == "no list":
+            vpn.servers.unlink()
+        assert "relays.json" not in self.refresh(vpn)
+        assert not vpn.relays.exists()
+
+    ODD = {
+        "another name": {"hostname": "pl-waw-wg-1001"},
+        "a name in capitals": {"hostname": "PL-WAW-WG-001"},
+        "a name with a line break": {"hostname": "pl-waw-wg-001\n"},
+        "no name": {"hostname": None},
+        "listed twice": {"hostname": "se-mma-wg-001"},
+        "a long city": {"city": "x" * 65},
+        "a long country": {"country": "x" * 65},
+        "an unprintable city": {"city": "Mal\x1bmo"},
+        "half a character": {"country": "\ud800"},
+        "a number for a city": {"city": 7},
+    }
+
+    @pytest.mark.parametrize("odd", ODD.values(), ids=ODD.keys())
+    def test_a_server_the_reader_would_refuse_is_left_out(self, publishing, odd):
+        """gluetun's list is not ours, and the reader refuses a whole file for one entry."""
+        entry = {"hostname": "pl-waw-wg-001", "country": "Poland", "city": "Warsaw", **odd}
+        publishing.server_list(publishing.servers, [self.MALMO, entry, self.WARSAW])
+        assert self.refresh(publishing) == ""
+        assert [relay.name for relay in publishing.published().relays] == ["se-mma-wg-001", "pl-waw-wg-101"]
+
+    @pytest.mark.parametrize("owned", ["true", 1, None])
+    def test_only_a_real_true_is_owned(self, publishing, owned):
+        publishing.server_list(publishing.servers, [{**self.MALMO, "owned": owned}])
+        self.refresh(publishing)
+        assert [relay.owned for relay in publishing.published().relays] == [False]
+
+    @pytest.mark.parametrize("why", ["nothing usable", "damaged", "no time", "too large", "not writable"])
+    def test_a_list_that_cannot_be_published_leaves_the_file_there_is(self, publishing, why):
+        self.refresh(publishing)
+        before = publishing.published()
+        assert before is not None
+        servers = json.loads(publishing.servers.read_text())
+        if why == "nothing usable":
+            servers["mullvad"]["servers"] = [{"vpn": "wireguard", "hostname": "pl128"}]
+        elif why == "no time":
+            servers["mullvad"]["timestamp"] = 1.5
+        elif why == "too large":
+            servers["mullvad"]["servers"] = [
+                {**self.WARSAW, "vpn": "wireguard", "hostname": f"pl-w{chr(97 + n // 1000)}w-wg-{n % 1000:03}"}
+                for n in range(15000)
+            ]
+        elif why == "not writable":
+            publishing.relays.unlink()
+            publishing.relays.mkdir()
+        publishing.servers.write_text("{" if why == "damaged" else json.dumps(servers))
+        result, call, _env = publishing.up()
+        output = result.stdout + result.stderr
+        assert len([line for line in output.splitlines() if "WARNING" in line and "relays.json" in line]) == 1, output
+        assert "Traceback" not in output and publishing.OVERLAY in call
+        assert [p.name for p in publishing.relays.parent.iterdir()] == ["relays.json"]
+        if why != "not writable":
+            assert publishing.published() == before
+
+    def test_a_link_in_place_of_the_file_is_replaced(self, publishing, tmp_path):
+        target = tmp_path / "elsewhere"
+        target.write_text("kept")
+        publishing.relays.symlink_to(target)
+        self.refresh(publishing)
+        assert target.read_text() == "kept" and publishing.published() is not None
 
 
 class TestTheVpnReader:

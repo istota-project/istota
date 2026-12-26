@@ -95,7 +95,8 @@
 #                               nothing when the settings leave only one server
 #   istota-stack vpn watch      one check of the VPN (istota-vpn-watch.timer, every minute):
 #                               restart it when it is down, suspend it when that does not
-#                               help, and retry it with a growing delay
+#                               help, and retry it with a growing delay; and bring
+#                               the named exits' server list up to date once a day
 #   istota-stack vpn resume     retry a suspended VPN now; exits 1 when it stays down
 #   istota-stack public-address [status] [--json] [--no-check]
 #                               the name a local install also answers at, what is in
@@ -138,7 +139,9 @@
 #   secrets/          one file per credential, 0400, owned by uid 10001
 #   requests/         the web config editor's trigger, uid 10001's, bound into web alone
 #   vpn/state.json    how long the VPN has been down, and whether its sites are read directly
-#   vpn-servers/      the VPN provider's servers, fetched before the VPN starts
+#   vpn/relays.json   Mullvad's relays, out of vpn-servers/, for what reads through a named exit
+#   vpn-servers/      the VPN provider's servers, fetched before the VPN starts and, with
+#                     named exits, once a day; .tried is when the watch last asked
 #   .stack.lock       held by every verb that writes; names the verb holding it
 #   certs/ letsencrypt/ acme/   nginx's certificate sources and the ACME webroot
 #
@@ -1678,6 +1681,9 @@ vpn_containers() { service_containers vpn; }
 # container reads and cannot change. Apart from `vpn/`, which other services see.
 VPN_SERVERS_DIR="${STACK}/vpn-servers"
 VPN_SERVERS_TIMEOUT=60
+# Mullvad's part of it, where the daemon, web and the browser choose a named exit's
+# relays from it (`vpn_route.read_relays`).
+VPN_RELAYS="${STACK}/vpn/relays.json"
 
 # What a server list (the stored one unless $2 names a file) says about
 # vpn_settings' lines: `fresh=1` when the provider's part is under a day old, and
@@ -1704,11 +1710,17 @@ print(f"left={len(relays) - len(unlisted)}")
 PY
 }
 
-# Bring the stored list up to date when it is old or lacks a relay in use. It never
-# fails its caller: without a new list the VPN starts with the one it has. Asks the
-# provider directly, since the VPN is not up. Mullvad now has under 80% of the
-# servers the image was built with, which is the least the updater takes unasked.
+# Bring the stored list up to date, and publish what there is of it then. It never
+# fails its caller: without a new list the VPN and its exits use the one there is.
 vpn_refresh_servers() {
+    vpn_fetch_servers "$1"
+    vpn_publish_relays "$1"
+}
+
+# Fetch a list when the stored one is old or lacks a relay in use. Asks the provider
+# directly, since the VPN need not be up. Mullvad now has under 80% of the servers
+# the image was built with, which is the least the updater takes unasked.
+vpn_fetch_servers() {
     local settings="$1" provider known work answer
     provider="$(vpn_field "$settings" provider)"
     # `custom` has no list, and Proton's needs the account's password.
@@ -1731,6 +1743,109 @@ vpn_refresh_servers() {
         log "WARNING: ${provider}'s server list could not be updated (${answer:-no answer}). The VPN uses the list it has."
     fi
     rm -rf "$work"
+}
+
+# Write VPN_RELAYS from the stored list, and say why when that cannot be done. The
+# reader refuses a whole file for one entry it does not take, and the list is
+# gluetun's, so such an entry is left out here. The rules are `vpn_route._relays_from`,
+# and a test reads what this writes with it.
+vpn_write_relays() {
+    python3 -I -X utf8 - "${VPN_SERVERS_DIR}/servers.json" "$VPN_RELAYS" <<'PY'
+import json, os, re, stat, sys, tempfile
+source, path = sys.argv[1:]
+NAME = re.compile(r"[a-z]{2}-[a-z]{3}-wg-[0-9]{3}")
+MAX_BYTES, MAX_CHARS, LAST_MOMENT = 512 * 1024, 64, 253402300799
+
+def regular_file(name, limit):
+    """Its bytes and status, no link followed; None for anything else."""
+    with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+        status = os.fstat(f.fileno())
+        return (f.read(limit), status) if stat.S_ISREG(status.st_mode) else None
+
+def is_name(value):
+    return isinstance(value, str) and NAME.fullmatch(value)
+
+def is_place(value):
+    return isinstance(value, str) and len(value) <= MAX_CHARS and value.isprintable()
+
+def relays_of(servers):
+    relays = {}
+    for server in servers:
+        if not isinstance(server, dict) or server.get("vpn") != "wireguard":
+            continue
+        # gluetun leaves out a key that has no value, `owned` of a rented server with them.
+        name, country, city = server.get("hostname"), server.get("country", ""), server.get("city", "")
+        if is_name(name) and is_place(country) and is_place(city) and name not in relays:
+            relays[name] = [name, country, city, server.get("owned") is True]
+    return list(relays.values())
+
+try:
+    known = json.loads(regular_file(source, 64 << 20)[0])
+    if "mullvad" not in known:
+        sys.exit(0)
+    fetched_at, relays = known["mullvad"]["timestamp"], relays_of(known["mullvad"]["servers"])
+except FileNotFoundError:
+    sys.exit(0)
+except OSError as exc:
+    sys.exit(f"the stored list: {exc.strerror}")
+except (ValueError, KeyError, TypeError, RecursionError):
+    sys.exit("the stored list is damaged")
+if type(fetched_at) is not int or not 0 <= fetched_at <= LAST_MOMENT:
+    sys.exit("the stored list has no time")
+if not relays:
+    sys.exit("the stored list has no server that an exit can use")
+body = json.dumps({"version": 1, "fetched_at": fetched_at, "relays": relays}).encode("ascii")
+if len(body) > MAX_BYTES:
+    sys.exit("the stored list is too long")
+try:
+    found = regular_file(path, MAX_BYTES + 1)
+except OSError:
+    found = None
+if found and found[0] == body and found[1].st_mtime == fetched_at:
+    sys.exit(0)
+# A name of its own, since `compose up` by hand comes here without the stack lock.
+new = None
+try:
+    fd, new = tempfile.mkstemp(prefix=".relays.", dir=os.path.dirname(path))
+    with open(fd, "wb") as f:
+        f.write(body)
+        f.flush()
+        os.fchmod(f.fileno(), 0o644)
+        os.utime(f.fileno(), (fetched_at, fetched_at))
+    os.replace(new, path)
+except OSError as exc:
+    if new:
+        os.unlink(new)
+    sys.exit(exc.strerror)
+PY
+}
+
+# Publish the stored list as VPN_RELAYS, as old as the list is. A list that cannot be
+# published leaves the file there is, and nothing fails for it.
+vpn_publish_relays() {
+    local reason
+    [ "$(vpn_field "$1" provider)" = mullvad ] && [ -d "${VPN_RELAYS%/*}" ] || return 0
+    reason="$(vpn_write_relays 2>&1)" \
+        || log "WARNING: ${VPN_RELAYS} could not be written ($(tail -n 1 <<<"${reason:-no reason given}")). The VPN's named exits use the server list they have."
+}
+
+# Whether `vpn watch` is to bring the list up to date for the named exits: they are
+# Mullvad's, the published file is a day old or missing, and the last attempt was over
+# an hour ago. A time ahead of now is a clock that was set back, and counts as old.
+vpn_relays_due() {
+    [ "$(vpn_field "$1" provider)" = mullvad ] && [ -n "$(vpn_field "$1" exit_names)" ] \
+        && [ -d "${VPN_RELAYS%/*}" ] || return 1
+    python3 -I - "$VPN_RELAYS" "${VPN_SERVERS_DIR}/.tried" <<'PY'
+import os, sys, time
+
+def younger(path, seconds):
+    try:
+        return 0 <= time.time() - os.lstat(path).st_mtime < seconds
+    except OSError:
+        return False
+
+sys.exit(1 if younger(sys.argv[1], 86400) or younger(sys.argv[2], 3600) else 0)
+PY
 }
 
 # One line for the relays the stored list does not have, or nothing.
@@ -2846,7 +2961,8 @@ vpn_retry_due() {
 }
 
 # Whether there is anything to do about the VPN: used, on a stack that runs and is
-# not held, and not healthy or with a state left from when it was not.
+# not held, and not healthy, with a state left from when it was not, or with a list of
+# relays to fetch.
 vpn_watch_needed() {
     local settings daemon id state health _restarts
     settings="$(vpn_settings)"
@@ -2865,18 +2981,32 @@ vpn_watch_needed() {
     id="$(vpn_containers | head -n 1)"
     [ -n "$id" ] || return 0
     read -r state health _restarts <<<"$(vpn_container_state "$id")"
-    [ "$state" != running ] || [ "$health" != healthy ]
+    [ "$state" != running ] || [ "$health" != healthy ] || vpn_relays_due "$settings"
 }
 
 # One check, from istota-vpn-watch.timer. Quiet unless something changes, and it
 # exits 0 whatever it finds: a failed unit means the check itself did not work.
 cmd_vpn_watch() {
-    local settings id state health _restarts outage reason misses attempts
+    local settings
     vpn_watch_needed || return 0
     take_stack_lock "vpn watch" --try || return 0
     # The verb that held the lock until now may have changed any of it.
     vpn_watch_needed || return 0
     settings="$(vpn_settings)"
+    vpn_watch_tunnel "$settings"
+    # A suspended VPN's own retries fetch a list.
+    if vpn_state_there || ! vpn_relays_due "$settings"; then return 0; fi
+    # Noted first, so that a run that is killed does not ask again every minute.
+    if { mkdir -p "$VPN_SERVERS_DIR" && touch "${VPN_SERVERS_DIR}/.tried"; } 2>/dev/null; then
+        vpn_refresh_servers "$settings"
+    else
+        log "WARNING: ${VPN_SERVERS_DIR} cannot be written, so the VPN's server list was not updated."
+    fi
+}
+
+# What the watch does about the tunnel itself.
+vpn_watch_tunnel() {
+    local settings="$1" id state health _restarts outage reason misses attempts
     vpn_state_settle "$settings"
     outage="$(vpn_state read)"
     id="$(vpn_containers | head -n 1)"
