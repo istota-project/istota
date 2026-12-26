@@ -37,7 +37,7 @@ Endpoint = 192.0.2.10:51820
    | `enabled` | On |
    | `provider` | Your provider's name, such as `mullvad` |
    | `address` | The IPv4 address on the `Address` line, such as `10.64.0.2/32`. Leave out the one with colons |
-   | `hosts` | The websites, one per entry, such as `example.com`. Their subdomains are included |
+   | `hosts` | The websites, one per entry, such as `example.com`. Their subdomains are included. `*.pl` is every site under `.pl` |
    | `countries` | The country to leave from, by its English name, such as `Poland` |
 
 3. At the end of the section, set the WireGuard private key to the `PrivateKey` value. Do not take `PublicKey`, which looks the same.

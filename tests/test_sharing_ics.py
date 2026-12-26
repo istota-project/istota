@@ -218,6 +218,9 @@ class TestNormalizeFeedUrl:
         assert ics.normalize_feed_url(
             "http://cal.example.org/a.ics", private_hosts=["cal.example.org"],
         ) == "http://cal.example.org/a.ics"
+        assert ics.normalize_feed_url(
+            "http://cal.example.org/a.ics", private_hosts=["*.example.org"],
+        ) == "http://cal.example.org/a.ics"
 
     def test_the_refusal_names_no_part_of_the_address(self):
         with pytest.raises(ics.FeedError) as exc:

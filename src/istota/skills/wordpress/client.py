@@ -10,7 +10,7 @@ request passes, in order:
    password somewhere else.
 2. **The SSRF guard.** The host is resolved, and the request is refused if *any*
    address is non-public (`istota.sandbox.net_guard.ip_is_public`, the rule the native
-   WebFetch tool uses), unless the operator granted the exact host to
+   WebFetch tool uses), unless the operator granted the host to
    ``wordpress`` in ``[private_hosts]``. The connection is then made to the address
    that was checked, with the Host header and TLS SNI on the name, so DNS cannot
    change its answer between the check and the connect.

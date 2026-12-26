@@ -2256,6 +2256,12 @@ class TestTheVpn:
         a.vpn_enabled = False
         assert setup_wizard.validate_container_answers(a) == []
 
+    def test_a_wildcard_is_a_website_name(self):
+        a = ContainerAnswers(user_id="alice", **{**_MULLVAD, "vpn_hosts": ("*.example.com", "*.pl")})
+        assert setup_wizard.validate_container_answers(a) == []
+        a.vpn_hosts = ("*",)
+        assert [e.field for e in setup_wizard.validate_container_answers(a)] == ["vpn_hosts"]
+
     def test_a_yes_run_refuses_what_the_validator_refuses(self, tmp_path, monkeypatch):
         monkeypatch.setenv("ISTOTA_VPN_WIREGUARD_PRIVATE_KEY", _VPN_KEY)
         for change, match in (

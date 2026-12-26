@@ -27,7 +27,7 @@ States: `pending` (an offer), `active`, `error` (reachable, last use failed), `d
 
 ## Fetching
 
-Every daemon-side fetch to a host a user or a remote server chose goes through `sandbox/guarded_http.guarded_send` (`.claude/rules/sandbox.md`) with the `sharing` grants in `[private_hosts]` (exact names, `config._warn_malformed_private_hosts`). Failures become one fixed code in `last_reason` (`host_refused`, `too_large`, `redirect_refused`, `connection_failed`, `timeout`, `bad_encoding`, `http_<status>`, `not_a_calendar`, `share_revoked`, `secret_missing`, `secret_unreadable`); response text, a URL's path or query and any secret never reach a log, a row or an exception.
+Every daemon-side fetch to a host a user or a remote server chose goes through `sandbox/guarded_http.guarded_send` (`.claude/rules/sandbox.md`) with the `sharing` grants in `[private_hosts]` (exact names or a wildcard, `net_guard.is_listed`). Failures become one fixed code in `last_reason` (`host_refused`, `too_large`, `redirect_refused`, `connection_failed`, `timeout`, `bad_encoding`, `http_<status>`, `not_a_calendar`, `share_revoked`, `secret_missing`, `secret_unreadable`); response text, a URL's path or query and any secret never reach a log, a row or an exception.
 
 ## ICS feeds
 

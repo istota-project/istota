@@ -247,7 +247,7 @@ class TestTheAddressCheck:
         create.assert_not_called()
 
     @pytest.mark.parametrize("opener,kind", _openers())
-    @pytest.mark.parametrize("listed", [TYPED, TYPED.upper(), TYPED + "."])
+    @pytest.mark.parametrize("listed", [TYPED, TYPED.upper(), TYPED + ".", "*.example.test"])
     def test_a_host_the_operator_listed_may_be_private(self, opener, kind, listed):
         with patch("socket.getaddrinfo", side_effect=_resolves_to("10.0.0.5")), \
                 patch("socket.create_connection", side_effect=ConnectionRefusedError) as create:
@@ -256,11 +256,11 @@ class TestTheAddressCheck:
         assert create.call_args.args[0][0] == "10.0.0.5"
 
     @pytest.mark.parametrize("opener,kind", _openers())
-    def test_a_listed_host_is_matched_exactly(self, opener, kind):
+    def test_a_grant_for_another_name_is_no_grant(self, opener, kind):
         with patch("socket.getaddrinfo", side_effect=_resolves_to("10.0.0.5")), \
                 patch("socket.create_connection") as create:
             with pytest.raises(connect.ConnectRefused):
-                opener(_cfg(), check_public=True, private_hosts=["example.test", "*.example.test"])
+                opener(_cfg(), check_public=True, private_hosts=["example.test", "*.mail.example.test"])
         create.assert_not_called()
 
     @pytest.mark.parametrize("opener,kind", _openers())

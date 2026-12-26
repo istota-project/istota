@@ -324,7 +324,7 @@ When a page cannot be loaded, the answer is `navigation_failed` with a `reason`:
 
 The container's log has a line for each connection the proxy could not make: `egress_proxy failed CONNECT host:port: cause`.
 
-`[private_hosts]` with `"browser"` in a host's list opens that host in both. The machine resolves each granted name when the stack starts and every five minutes after, and opens the addresses it gets. A name that does not resolve opens nothing and logs a warning in the journal of `istota-browser-grants.service`. A granted name still cannot reach:
+`[private_hosts]` with `"browser"` in a host's list opens that host in both. The machine resolves each granted name when the stack starts and every five minutes after, and opens the addresses it gets. A name that does not resolve opens nothing and logs a warning in the journal of `istota-browser-grants.service`. A [wildcard](configuration/core.md#wildcards) opens the proxy alone, so the addresses of its servers are listed beside it. A granted name still cannot reach:
 
 - Istota's own address, `hostname` and `public_hostname` in `[site]`. The proxy takes these names from the config when `istota-stack` starts the stack, so a change needs `istota-stack up`
 - the browser container's own loopback, where its API and debugging ports are
