@@ -414,7 +414,8 @@ async def test_a_talk_room_is_never_deleted_so_its_switch_stays(tmp_path):
         _delete(cfg, user, "group1")
     with db.get_db(cfg.db_path) as conn:
         assert db.get_room(conn, "group1") is not None
-        assert db.list_room_members(conn, "group1") == []
+        assert db.list_room_members(conn, "group1") == ["alice", "bob"]
+        assert all(db.is_room_dismissed(conn, "group1", u) for u in ("alice", "bob"))
     created, _ = await _poll(cfg, _talk_msg(102, "alice", "@istota what is on today?"))
     with db.get_db(cfg.db_path) as conn:
         assert created == [] and veto.is_vetoed(conn, "group1")

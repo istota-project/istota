@@ -514,10 +514,8 @@ def _talk_room_with_guest(db_path, ref="talkref1"):
 
 
 class TestAHiddenMemberIsNotTheHost:
-    """ISSUE-1242. Hiding a Talk-backed room drops the member's membership, so
-    the room counts one human and read as private, where `settings_refusal`
-    let anyone through. Only the room's current member, or its host, may
-    change a room that reads as private."""
+    """ISSUE-1242. Hiding a Talk-backed room changes nobody's standing in it:
+    the member stays one, and the host stays the host."""
 
     async def _patch(self, client, cookies, room_id, body):
         return await client.patch(f"/istota/api/chat/rooms/{room_id}", json=body,
@@ -550,9 +548,7 @@ class TestAHiddenMemberIsNotTheHost:
     def test_the_rule_refuses_a_hidden_member(self, db_path):
         room = self._talk_backed_shared_room(db_path)
         with db.get_db(db_path) as conn:
-            db.remove_room_member(conn, room.token, "bob")
             db.dismiss_room(conn, room.token, "bob")
-            assert not db.room_is_shared(conn, room.token)
             assert room_policy.settings_refusal(conn, room.token, "bob")
             assert room_policy.settings_refusal(conn, room.token, "alice") is None
 
@@ -562,10 +558,16 @@ class TestAHiddenMemberIsNotTheHost:
         take its settings."""
         room = self._talk_backed_shared_room(db_path)
         with db.get_db(db_path) as conn:
-            db.remove_room_member(conn, room.token, "alice")
             db.dismiss_room(conn, room.token, "alice")
-            assert not db.room_is_shared(conn, room.token)
             assert "alice" in room_policy.settings_refusal(conn, room.token, "bob")
+            assert room_policy.settings_refusal(conn, room.token, "alice") is None
+
+    def test_an_earlier_hide_with_no_member_row_changes_no_standing(self, db_path):
+        room = self._talk_backed_shared_room(db_path)
+        with db.get_db(db_path) as conn:
+            db.remove_room_member(conn, room.token, "bob")
+            db.dismiss_room(conn, room.token, "bob")
+            assert room_policy.settings_refusal(conn, room.token, "bob")
             assert room_policy.settings_refusal(conn, room.token, "alice") is None
 
     def test_a_private_room_is_its_one_members_and_nobody_elses(self, db_path):

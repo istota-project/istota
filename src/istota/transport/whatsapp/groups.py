@@ -498,8 +498,8 @@ def apply_roster(conn, config: "Config", roster: WhatsAppGroupRoster) -> "WhatsA
         # Membership came from the group, so it goes with the group: a member
         # who left keeps neither the room's transcript as context in their
         # private chat nor a way to post into it from there. Handle and all:
-        # `remove_room_member` alone is the per-user hide, which keeps the
-        # handle the web routes answer through (#1058).
+        # `remove_room_member` alone keeps the handle the web routes answer
+        # through (#1058).
         db.drop_web_room_member(conn, room.token, user_id)
     _drop_unlisted(conn, room, people, everyone_named)
     return WhatsAppEventResult("roster_synced")
