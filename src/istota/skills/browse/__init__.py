@@ -41,7 +41,6 @@ from istota.browser.admission import BrowserQueueTimeout, browser_request
 import httpx
 
 from istota.lib.egress_log import EGRESS_LOG_VAR, append_refusal
-from istota.lib.image_formats import IMAGE_FORMATS
 from istota.lib.image_sniff import SNIFF_BYTES, sniff_raster
 from istota.sandbox.host_paths import (
     resolve_host_path,
@@ -731,40 +730,26 @@ def _foreground_note_from_response(headers):
 def _resize_capture(content, media_type, target):
     """The capture resized to `target` pixels: `(bytes, error)`.
 
-    Pillow is imported here rather than at module scope for the reason
-    `envelope_scale`'s import states. A palette or bilevel image is resampled
-    nearest-neighbour instead of Lanczos, since Lanczos on an indexed mode
-    either loses the palette or refuses, and keeping the mode is what lets the
-    result be saved back in its own format.
+    In the confined decode child: the picture is of a page somebody else wrote.
+    It keeps its own format.
     """
-    from io import BytesIO
-
-    from PIL import Image
+    from istota.sandbox import decode_worker
 
     try:
-        with Image.open(BytesIO(content), formats=IMAGE_FORMATS) as image:
-            fmt = image.format or _PIL_FORMAT_FOR_MEDIA_TYPE.get(media_type, "PNG")
-            resample = (
-                Image.Resampling.NEAREST
-                if image.mode in ("P", "1")
-                else Image.Resampling.LANCZOS
-            )
-            resized = image.resize(target, resample)
-            buffer = BytesIO()
-            resized.save(buffer, format=fmt)
-        return buffer.getvalue(), None
-    except Exception as e:
-        return None, f"{type(e).__name__}: {e}"
+        answer = decode_worker.decode(
+            "resize", content, {"size": list(target)},
+            timeout=RESIZE_SECONDS, max_output=RESIZE_MAX_BYTES,
+        )
+        return decode_worker.image_blob(answer, 0, media_type, tuple(target)), None
+    except decode_worker.DecodeError as exc:
+        if exc.code == "unidentified":
+            return None, "UnidentifiedImageError: cannot identify image file"
+        return None, exc.name or exc.code
 
 
-#: The Pillow format name for each media type the capture sniff admits, for the
-#: case where the opened image carries no `format` of its own.
-_PIL_FORMAT_FOR_MEDIA_TYPE = {
-    "image/png": "PNG",
-    "image/jpeg": "JPEG",
-    "image/gif": "GIF",
-    "image/webp": "WEBP",
-}
+#: One capture's decode, and what it may come back as.
+RESIZE_SECONDS = 60.0
+RESIZE_MAX_BYTES = 32 * 1024 * 1024
 
 
 def cmd_screenshot(args):

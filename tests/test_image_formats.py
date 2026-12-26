@@ -1,8 +1,9 @@
 """Which formats the call sites that open an image offer to Pillow.
 
 Pillow tries every decoder it has unless it is given a list. `lib.image_formats`
-is that list. The sweep holds each `Image.open` under `src/` to naming one, and
-the rest drives each call site with a format it does not take.
+is that list. The sweeps hold each `Image.open` to naming one and, under
+`src/istota`, to being in the confined child (ISSUE-1506). The rest drives each
+caller with a format it does not take.
 """
 
 import ast
@@ -17,13 +18,20 @@ from PIL import Image
 
 from istota import image_attachments
 from istota.health import ocr as health_ocr
-from istota.lib import image_formats, ocr_leaf
+from istota.lib import image_formats
 from istota.skills import browse
+from istota.skills.transcribe.out_of_process import ocr_image_out_of_process
 from istota.transport.whatsapp import outbound_media
 from istota.webui import avatars
 
+from .support.decode import decode_in_process
+
 REPO = Path(__file__).resolve().parent.parent
 SWEPT = [REPO / "src" / "istota", REPO / "docker" / "browser"]
+
+
+#: The one module that may open an image or a clip. It is only ever a child process.
+CHILD = REPO / "src" / "istota" / "sandbox" / "decode_child.py"
 
 
 def _opens(source: str) -> list[tuple[int, bool]]:
@@ -65,7 +73,7 @@ class TestEveryCallNamesItsFormats:
             for line, named in _opens(path.read_text(encoding="utf-8"))
         }
 
-        assert len(calls) >= 8
+        assert len(calls) >= 4
         assert [where for where, named in calls.items() if not named] == []
 
     @pytest.mark.parametrize("source, named", [
@@ -82,6 +90,58 @@ class TestEveryCallNamesItsFormats:
 
     def test_the_sweep_leaves_other_opens_alone(self):
         assert _opens("import os\nos.open(p, 0)\nopen(p)\npath.open()") == []
+
+
+def _decoder_uses(source: str) -> list[int]:
+    """Lines that open an image or a clip, or could: any import of PyAV, a
+    codec's own module, or Pillow's `ImageFile` parser."""
+    found = [line for line, _ in _opens(source)]
+    for node in ast.walk(ast.parse(source)):
+        names = []
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            names = [f"{node.module}.{alias.name}" for alias in node.names]
+        for name in names:
+            parts = name.split(".")
+            if parts[0] in ("av", "cv2", "imageio", "pyheif") or "ImageFile" in parts:
+                found.append(node.lineno)
+    return found
+
+
+class TestOnlyTheChildDecodes:
+    def test_nothing_else_opens_an_image_or_a_clip(self):
+        root = REPO / "src" / "istota"
+        found = {
+            str(path.relative_to(root)): lines
+            for path in root.rglob("*.py") if path != CHILD
+            if (lines := _decoder_uses(path.read_text(encoding="utf-8")))
+        }
+        assert found == {}
+
+    def test_the_child_is_where_they_are(self):
+        assert len(_decoder_uses(CHILD.read_text(encoding="utf-8"))) >= 4
+
+    @pytest.mark.parametrize("source", [
+        "from PIL import Image\nImage.open(f, formats=IMAGE_FORMATS)",
+        "import av\nav.open(f)", "from av import open", "from PIL import ImageFile",
+        "def f():\n    import av.container\n",
+    ])
+    def test_the_sweep_sees_each_spelling(self, source):
+        assert _decoder_uses(source)
+
+    def test_only_the_worker_names_the_child(self):
+        """Running an operation of the child in this process would be a decode here."""
+        named = [
+            str(path.relative_to(REPO)) for path in (REPO / "src").rglob("*.py")
+            if path != CHILD and "decode_child" in path.read_text(encoding="utf-8")
+            and any(
+                isinstance(node, (ast.Import, ast.ImportFrom))
+                and "decode_child" in ast.unparse(node)
+                for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            )
+        ]
+        assert named == ["src/istota/sandbox/decode_worker.py"]
 
 
 class TestTheList:
@@ -105,10 +165,6 @@ class TestTheList:
 
     def test_the_avatar_formats_are_in_it(self):
         assert avatars.ACCEPTED_FORMATS <= set(image_formats.openable_formats())
-
-    def test_the_ocr_child_carries_the_same_list(self):
-        # A copy, because nothing in lib/ imports from istota.
-        assert ocr_leaf.IMAGE_FORMATS == image_formats.IMAGE_FORMATS
 
     def test_heif_is_left_out_when_its_plugin_is_missing(self, monkeypatch):
         # Pillow raises KeyError for a name it has no decoder registered under.
@@ -151,15 +207,11 @@ class TestAFormatOutsideTheList:
     def test_outbound_media(self, psd):
         assert outbound_media.reencode_bytes(psd.read_bytes()) is None
 
-    def test_health_ocr(self, psd, monkeypatch):
-        monkeypatch.setattr("pytesseract.image_to_string", lambda image: "text")
+    def test_health_ocr(self, psd):
         assert health_ocr._ocr_image(psd) is None
 
-    def test_ocr_child(self, psd, monkeypatch):
-        monkeypatch.setattr(
-            "pytesseract.image_to_data", lambda image, **kw: {"text": ["text"], "conf": [90]},
-        )
-        assert "cannot identify" in ocr_leaf.ocr_image(psd)["error"]
+    def test_ocr(self, psd):
+        assert "cannot identify" in ocr_image_out_of_process(str(psd))["error"]
 
     def test_capture_resize(self, psd):
         content, error = browse._resize_capture(psd.read_bytes(), "image/png", (4, 4))
@@ -178,6 +230,7 @@ def test_health_ocr_hands_tesseract_a_format_it_takes(tmp_path, monkeypatch, nam
     extra = {"save_all": True, "append_images": [picture]} if name == "MPO" else {}
     picture.save(path, name, **extra)
     monkeypatch.setattr("pytesseract.image_to_string", lambda image: tesseract.prepare(image)[1])
+    decode_in_process(monkeypatch)
 
     assert health_ocr._ocr_image(path) == "PNG"
 
@@ -193,7 +246,10 @@ def test_health_ocr_leaves_the_pixels_to_tesseract(tmp_path, monkeypatch, mode, 
     path = tmp_path / "scan"
     Image.new(mode, (32, 24)).save(path, name, **options)
     seen = []
-    monkeypatch.setattr("pytesseract.image_to_string", lambda image: seen.append(image.mode))
+    monkeypatch.setattr(
+        "pytesseract.image_to_string", lambda image: seen.append(image.mode) or "",
+    )
+    decode_in_process(monkeypatch)
 
     health_ocr._ocr_image(path)
 

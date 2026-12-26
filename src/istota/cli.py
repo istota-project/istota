@@ -4828,6 +4828,7 @@ def cmd_bot_icon_set(args):
     try:
         image, digest = avatars.normalize(
             raw, declared_format=None, max_bytes=_bot_icon_max_bytes(config),
+            config=config,
         )
     except avatars.AvatarError as e:
         print(f"Error: {e.message}", file=sys.stderr)

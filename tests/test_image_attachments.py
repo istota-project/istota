@@ -28,6 +28,8 @@ from PIL import Image, ImageDraw, ImageOps  # noqa: E402
 
 from istota import image_attachments  # noqa: E402
 from istota.brain._types import ImageInput  # noqa: E402
+from istota.sandbox import decode_child, decode_worker  # noqa: E402
+from .support.decode import decode_in_process  # noqa: E402
 from istota.image_attachments import (  # noqa: E402
     IMAGE_EXTENSIONS,
     KIND_BUDGET,
@@ -135,7 +137,7 @@ def ocr_calls(monkeypatch):
         }
     }
 
-    def fake(path, timeout=60.0):
+    def fake(path, timeout=60.0, *, config=None):
         calls.append((path, timeout))
         return calls.state["reply"](path)
 
@@ -146,7 +148,7 @@ def ocr_calls(monkeypatch):
 @pytest.fixture
 def no_ocr(monkeypatch):
     """Refuse to let a test spawn Tesseract without saying so."""
-    def fake(path, timeout=60.0):
+    def fake(path, timeout=60.0, *, config=None):
         return {"status": "ok", "text": "", "confidence": 0, "word_count": 0}
 
     monkeypatch.setattr(image_attachments, "ocr_image_out_of_process", fake)
@@ -210,6 +212,7 @@ class TestLimits:
         "source",
         [
             Path(image_attachments.__file__),
+            Path(decode_child.__file__),
             Path(__file__),
         ],
     )
@@ -255,6 +258,7 @@ class TestScreening:
             return real_import(name, *args, **kwargs)
 
         monkeypatch.setattr(builtins, "__import__", no_pillow)
+        decode_in_process(monkeypatch)
 
         prep = _prep([src, doc], tmp_path)
 
@@ -344,9 +348,9 @@ class TestPreDecodeGates:
         monkeypatch.setattr(image_attachments, "MAX_SOURCE_BYTES", 16)
 
         def boom(*a, **k):
-            raise AssertionError("Image.open ran on a file refused by the size gate")
+            raise AssertionError("a file refused by the size gate reached the decoder")
 
-        monkeypatch.setattr("PIL.Image.open", boom)
+        monkeypatch.setattr(decode_worker, "decode", boom)
 
         prep = _prep([big], tmp_path)
 
@@ -364,6 +368,8 @@ class TestPreDecodeGates:
         def boom(*a, **k):
             raise AssertionError("the image was decoded despite the pixel gate")
 
+        decode_in_process(monkeypatch)
+
         monkeypatch.setattr(ImageOps, "exif_transpose", boom)
 
         prep = _prep([img], tmp_path)
@@ -378,6 +384,8 @@ class TestPreDecodeGates:
 
         def raise_bomb(*a, **k):
             raise Image.DecompressionBombError("too many pixels")
+
+        decode_in_process(monkeypatch)
 
         monkeypatch.setattr("PIL.Image.open", raise_bomb)
 
@@ -792,7 +800,7 @@ class TestOutputFormat:
         prep = _prep([src], tmp_path)
 
         out = prep.images[0].path
-        assert image_attachments._webp_is_lossless(out) is False
+        assert decode_child._webp_is_lossless(out.read_bytes()) is False
         with Image.open(out) as rendition:
             same_pixels = rendition.convert("RGB")
         lossless_equivalent = tmp_path / "control.webp"
@@ -810,7 +818,7 @@ class TestOutputFormat:
 
         prep = _prep([src], tmp_path)
 
-        assert image_attachments._webp_is_lossless(prep.images[0].path) is True
+        assert decode_child._webp_is_lossless(prep.images[0].path.read_bytes()) is True
 
     @pytest.mark.parametrize("lossless", [True, False])
     def test_the_webp_probe_reads_the_container_not_pillows_info(self, tmp_path, lossless):
@@ -819,15 +827,12 @@ class TestOutputFormat:
         _noise((200, 160)).save(src, "WEBP", **({"lossless": True} if lossless else
                                                {"quality": 80}))
 
-        assert image_attachments._webp_is_lossless(src) is lossless
+        assert decode_child._webp_is_lossless(src.read_bytes()) is lossless
 
-    def test_an_unreadable_or_non_webp_file_probes_as_lossy(self, tmp_path):
+    def test_a_non_webp_file_probes_as_lossy(self):
         """The safe default: guessing lossy costs quality, lossless costs the budget."""
-        junk = tmp_path / "junk.webp"
-        junk.write_bytes(b"not a riff container")
-
-        assert image_attachments._webp_is_lossless(junk) is False
-        assert image_attachments._webp_is_lossless(tmp_path / "absent.webp") is False
+        assert decode_child._webp_is_lossless(b"not a riff container") is False
+        assert decode_child._webp_is_lossless(b"") is False
 
     def test_a_grayscale_scan_stays_grayscale(self, tmp_path, ocr_calls):
         """What the pre-shrink this replaces already did.
@@ -1138,7 +1143,7 @@ class TestBudgets:
         def boom(*a, **k):
             raise AssertionError("decoded despite an exhausted time budget")
 
-        monkeypatch.setattr(ImageOps, "exif_transpose", boom)
+        monkeypatch.setattr(decode_worker, "decode", boom)
 
         prep = _prep([src], tmp_path)
 
@@ -1182,27 +1187,27 @@ class TestBudgets:
         detail = _block(prep, "big.png").detail
         assert "2 MiB, limit 1 MiB" in detail
 
-    def test_a_failure_between_the_two_saves_leaves_no_orphan_on_disk(
+    def test_a_failure_between_the_two_writes_leaves_no_orphan_on_disk(
         self, tmp_path, monkeypatch, no_ocr
     ):
         """`_discard` only ever sees `rendered.written`.
 
         A fresh `_Rendered(error=...)` built in the handler would forget the
-        file the first save already wrote, and nothing else references it —
+        file the first write already made, and nothing else references it —
         `cleanup_old_temp_files` would carry it for its whole retention window.
         """
         # An A4 scan, so the area cap binds and a second rendition is written.
         src = _jpeg(tmp_path / "scan.jpg", size=(2480, 3508))
         calls = {"n": 0}
-        real_save = Image.Image.save
+        real_create = image_attachments._create
 
-        def flaky_save(self, fp, *args, **kwargs):
+        def flaky_create(out_path):
             calls["n"] += 1
             if calls["n"] == 2:
                 raise OSError("no space left on device")
-            return real_save(self, fp, *args, **kwargs)
+            return real_create(out_path)
 
-        monkeypatch.setattr(Image.Image, "save", flaky_save)
+        monkeypatch.setattr(image_attachments, "_create", flaky_create)
 
         prep = _prep([src], tmp_path)
 
@@ -1682,7 +1687,7 @@ class TestOcrConcurrency:
         live = {"now": 0, "peak": 0}
         lock = threading.Lock()
 
-        def fake(path, timeout=60.0):
+        def fake(path, timeout=60.0, *, config=None):
             with lock:
                 live["now"] += 1
                 live["peak"] = max(live["peak"], live["now"])
@@ -1709,7 +1714,7 @@ class TestOcrConcurrency:
         live = {"now": 0, "peak": 0}
         lock = threading.Lock()
 
-        def fake(path, timeout=60.0):
+        def fake(path, timeout=60.0, *, config=None):
             with lock:
                 live["now"] += 1
                 live["peak"] = max(live["peak"], live["now"])
@@ -1730,7 +1735,7 @@ class TestOcrConcurrency:
         """A late first child must not reorder the rendered blocks."""
         srcs = [_png(tmp_path / f"n{n}.png") for n in range(4)]
 
-        def fake(path, timeout=60.0):
+        def fake(path, timeout=60.0, *, config=None):
             # The first image's child is the slowest to answer.
             time.sleep(0.2 if path.endswith("_n0.png") or "n0" in Path(path).name else 0.01)
             return {
@@ -1770,7 +1775,7 @@ class TestOcrConcurrency:
         """
         srcs = [_png(tmp_path / f"n{n}.png") for n in range(5)]
 
-        def fake(path, timeout=60.0):
+        def fake(path, timeout=60.0, *, config=None):
             return {
                 "status": "ok",
                 "text": "w " * image_attachments.OCR_MAX_CHARS_TOTAL,
@@ -1841,7 +1846,7 @@ class TestOcrConcurrency:
         lock = threading.Lock()
         cancelled = threading.Event()
 
-        def fake(path, timeout=60.0):
+        def fake(path, timeout=60.0, *, config=None):
             with lock:
                 started.append(path)
             cancelled.set()

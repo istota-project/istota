@@ -1544,7 +1544,7 @@ def stage_inbound_media(
         if kind == "gif":
             # The MP4 becomes one still of its frames (ISSUE-647), placed as
             # an image; a GIF that cannot be shown is unsupported, not failed.
-            staged = media_rules.gif_to_still(staged)
+            staged = media_rules.gif_to_still(staged, config)
             if staged is None:
                 return dataclasses.replace(event, media=None)
             placed_as = "image"

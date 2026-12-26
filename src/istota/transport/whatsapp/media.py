@@ -484,7 +484,7 @@ def sniff_staged(path: Path, kind: str = "image") -> str | None:
     return None
 
 
-def gif_to_still(staged: Path) -> Path | None:
+def gif_to_still(staged: Path, config: "Config | None" = None) -> Path | None:
     """The staged GIF-as-MP4 as one staged JPEG of its frames, or None.
 
     ISSUE-647. The MP4 is always unlinked: the inbox gets the still and never
@@ -506,7 +506,7 @@ def gif_to_still(staged: Path) -> Path | None:
             return None
         if sniff_staged(staged, "gif") is None:
             return None
-        code = gif_frames.extract_frames(str(staged), str(still))
+        code = gif_frames.extract_frames(str(staged), str(still), config=config)
         if code is not None:
             logger.info(
                 "whatsapp.media.gif_refused reason=%s file=%s", code, staged.stem,
