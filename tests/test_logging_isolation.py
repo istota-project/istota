@@ -68,3 +68,45 @@ class TestTheAutouseFixture:
         assert istota.handlers == []
         assert istota.level == logging.NOTSET
         assert logging_setup._initialized is False
+
+
+class TestQuietConsole:
+    @pytest.mark.parametrize("argv, shown", [
+        (["list"], False),
+        (["-v", "list"], True),
+        (["briefings", "x"], False),
+        (["money", "list"], False),
+        (["run"], True),
+        (["serve"], True),
+    ])
+    def test_a_one_off_command_shows_warnings_only_and_the_file_gets_all(
+        self, argv, shown, tmp_path, monkeypatch, capsys,
+    ):
+        from istota import cli, cli_briefings, cli_money
+
+        log = logging.getLogger("istota.quiet_console_test")
+
+        def handler(*_args):
+            log.info("an info line")
+            log.warning("a warning line")
+
+        config = Config()
+        config.logging.output = "both"
+        config.logging.file = str(tmp_path / "istota.log")
+        monkeypatch.setattr(cli, "load_config", lambda *_: config)
+        for name in ("cmd_list", "cmd_run", "cmd_serve"):
+            monkeypatch.setattr(cli, name, handler)
+        monkeypatch.setattr(cli_briefings, "dispatch", handler)
+        monkeypatch.setattr(cli_money, "dispatch_operational", handler)
+        monkeypatch.setattr("sys.argv", ["istota", *argv])
+        logging_setup.reset_logging()
+
+        try:
+            cli.main()
+        except SystemExit as e:
+            assert not e.code
+
+        stderr = capsys.readouterr().err
+        assert ("an info line" in stderr) is shown
+        assert "a warning line" in stderr
+        assert "an info line" in (tmp_path / "istota.log").read_text()

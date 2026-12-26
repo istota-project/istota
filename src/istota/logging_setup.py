@@ -16,6 +16,7 @@ def setup_logging(
     verbose: bool = False,
     daemon_mode: bool = False,
     console_only: bool = False,
+    quiet_console: bool = False,
 ) -> None:
     """
     Configure logging for the istota application.
@@ -27,6 +28,9 @@ def setup_logging(
         console_only: If True, log to stderr whatever `output` says. For the
             stack's web process: the configured file is the daemon's, and two
             processes rotating one file corrupt it.
+        quiet_console: If True, the console shows warnings and errors only, and
+            the file still gets the configured level. For a one-off command,
+            whose own output is the answer. `verbose` wins.
     """
     global _initialized
     if _initialized:
@@ -55,7 +59,7 @@ def setup_logging(
     # Add console handler if output includes console
     if console_only or log_config.output in ("console", "both"):
         console_handler = logging.StreamHandler(sys.stderr)
-        console_handler.setLevel(level)
+        console_handler.setLevel(max(level, logging.WARNING) if quiet_console and not verbose else level)
         console_handler.setFormatter(logging.Formatter(console_format, datefmt=date_format))
         logger.addHandler(console_handler)
 

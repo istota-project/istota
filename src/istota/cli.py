@@ -6926,7 +6926,7 @@ def main():
     _rest = [] if _unknown else _known.rest
     if len(_rest) >= 2 and _rest[0] == "money" and cli_money.is_operational(_rest[1]):
         config = load_config(Path(_known.config) if _known.config else None)
-        setup_logging(config, verbose=_known.verbose)
+        setup_logging(config, verbose=_known.verbose, quiet_console=True)
         rc = cli_money.dispatch_operational(_rest[1], _rest[2:], config)
         sys.exit(rc or 0)
 
@@ -6936,7 +6936,7 @@ def main():
     if len(_rest) >= 1 and _rest[0] == "briefings":
         from istota import cli_briefings
         config = load_config(Path(_known.config) if _known.config else None)
-        setup_logging(config, verbose=_known.verbose)
+        setup_logging(config, verbose=_known.verbose, quiet_console=True)
         rc = cli_briefings.dispatch(_rest[1:], config)
         sys.exit(rc or 0)
 
@@ -6962,7 +6962,8 @@ def main():
     pre_init = args.command == "devbox" and getattr(args, "devbox_action", None) == "compose-file"
     if args.command not in ("init", "setup", "apply", "snapshot", "migrate") and not pre_init:
         config = load_config(Path(args.config) if args.config else None)
-        setup_logging(config, verbose=args.verbose)
+        # These two run tasks, so their console is a log.
+        setup_logging(config, verbose=args.verbose, quiet_console=args.command not in ("serve", "run"))
 
     commands = {
         "push": cmd_push,

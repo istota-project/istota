@@ -25,7 +25,7 @@ istota [-c PATH] [-v] [--version] [-h] COMMAND …
 | Option | Effect |
 |---|---|
 | `-c PATH`, `--config PATH` | The configuration file. On an install it is set already |
-| `-v`, `--verbose` | Debug messages in the log |
+| `-v`, `--verbose` | Debug messages on the terminal and in the log file. Without it, a command shows only warnings and errors on the terminal; `run` and `serve` follow [`[logging] level`](../configuration/core.md#logging) |
 | `--version` | The release and its commit |
 | `-h`, `--help` | After a command, that command's options |
 

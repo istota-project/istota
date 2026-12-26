@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `istota` commands show only warnings and errors beside their own output, no longer log lines such as `alias overrides`. `-v` brings them back, the log file still gets them, and `istota run` and `istota serve` log as before.
 - Voice messages and recordings are transcribed by Cohere Transcribe 2 in place of Whisper. It makes far fewer mistakes in the 14 languages it knows: Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. **Other languages, such as Ukrainian, Czech and Swedish, are no longer transcribed.** The documentation page "How to choose or turn off speech transcription" names two models that know more, a fast one for European languages and a slow one for about 100.
 - After the update, the first start downloads the new model in the background (1.4 GB from Hugging Face). Recordings are not transcribed until it is there. Transcribing takes up to 2 GB of memory, where it took under 1 GB; on a machine with 4 GB, set `[transcription] model = "cohere-nano"`.
 - The bot has the Istota logo as its picture in the web UI until an admin sets another one. It was the first letter of its name before.
