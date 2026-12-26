@@ -396,6 +396,170 @@ class TestTheReplyIsAReplyAll:
         assert not mail.cc
 
 
+async def _answer(config, task_id):
+    """Deliver the task's answer; its (To, Cc) as mailed, and any drafts."""
+    with db.get_db(config.db_path) as conn:
+        task = db.get_task(conn, task_id)
+    with capture_sends(message_id="<out@test.com>") as sent:
+        assert await deliver_email_result(config, task, _structured()) is True
+    drafts = _rows(config.db_path, "SELECT to_addrs, cc_addrs FROM outbound_drafts")
+    mailed = [(c.mail.to, tuple(c.mail.cc or ())) for c in sent.calls]
+    held = [(tuple(json.loads(d["to_addrs"])), tuple(json.loads(d["cc_addrs"])))
+            for d in drafts]
+    return mailed, held
+
+
+class TestTheReplyAnswersItsOwnMail:
+    """The people of the mail that started the task, less anyone dropped since."""
+
+    def _ask(self, config, *, sender=HOST_ADDR, to=(BOT,), cc=(), body="hello"):
+        [task_id] = _poll(config, sender=sender, to=to, cc=cc, body=body,
+                          message_id="<ask@test.com>", references=ROOT)
+        return task_id
+
+    def _later(self, config, *, sender, to, cc=(), message_id="<later@ext.example>"):
+        _poll(config, sender=sender, to=to, cc=cc, message_id=message_id,
+              references=ROOT)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("trusted", [True, False])
+    async def test_a_later_mail_adds_nobody(self, config, trusted):
+        _start_thread(config)
+        task_id = self._ask(config)
+        self._later(config, sender=ALICE, to=(HOST_ADDR, DAVE), cc=(BOT,))
+        if not trusted:
+            config.users[HOST].trusted_email_senders = []
+
+        # The outbound check judges the host alone, so nothing waits either.
+        assert await _answer(config, task_id) == ([((HOST_ADDR,), ())], [])
+
+    @pytest.mark.asyncio
+    async def test_the_deferred_output_file_goes_to_the_same_people(self, config):
+        _start_thread(config)
+        task_id = self._ask(config)
+        self._later(config, sender=ALICE, to=(HOST_ADDR,), cc=(BOT,))
+        out = config.temp_dir / HOST
+        out.mkdir(parents=True, exist_ok=True)
+        (out / f"task_{task_id}_email_output.json").write_text(_structured("From the file."))
+
+        assert await _answer(config, task_id) == ([((HOST_ADDR,), ())], [])
+
+    @pytest.mark.asyncio
+    async def test_a_person_dropped_since_is_left_out_and_nobody_joins(self, config):
+        _start_thread(config)
+        task_id = self._ask(config, to=(BOT, ALICE), cc=(BOB,))
+        self._later(config, sender=ALICE, to=(HOST_ADDR, DAVE), cc=(BOT,))
+
+        assert await _answer(config, task_id) == ([((HOST_ADDR,), (ALICE,))], [])
+
+    @pytest.mark.asyncio
+    async def test_a_held_answer_names_the_same_people(self, config):
+        _start_thread(config)
+        task_id = self._ask(config, to=(BOT, ALICE), cc=(BOB,))
+        self._later(config, sender=ALICE, to=(HOST_ADDR, DAVE), cc=(BOT,))
+        config.users[HOST].trusted_email_senders = []
+
+        assert await _answer(config, task_id) == ([], [((HOST_ADDR,), (ALICE,))])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("sender", "to"), [
+        (BOB, (BOT,)),
+        (HOST_ADDR, (BOT,)),
+        (HOST_ADDR, (BOT, "carol@work.test")),
+        (BOB, (BOT, DAVE)),
+    ], ids=["to-the-bot", "host-to-the-bot", "host-and-own-address", "between-others"])
+    async def test_an_aside_drops_nobody(self, config, sender, to):
+        config.users[HOST].email_addresses.append("carol@work.test")
+        _start_thread(config)
+        task_id = self._ask(config, to=(BOT, ALICE), cc=(BOB,))
+        self._later(config, sender=sender, to=to)
+
+        assert await _answer(config, task_id) == ([((HOST_ADDR,), (ALICE, BOB))], [])
+
+    @pytest.mark.asyncio
+    async def test_an_aside_does_not_hide_an_earlier_drop(self, config):
+        _start_thread(config)
+        task_id = self._ask(config, to=(BOT, ALICE), cc=(BOB,))
+        self._later(config, sender=ALICE, to=(HOST_ADDR,), cc=(BOT,))
+        self._later(config, sender=BOB, to=(BOT,), message_id="<aside@ext.example>")
+
+        assert await _answer(config, task_id) == ([((HOST_ADDR,), (ALICE,))], [])
+
+    @pytest.mark.asyncio
+    async def test_the_asker_is_answered_though_the_host_left_them_out(self, config):
+        _start_thread(config)
+        task_id = self._ask(config, sender=ALICE, to=(BOT, HOST_ADDR), cc=(BOB, DAVE),
+                            body="Zorg, is Thursday free?")
+        self._later(config, sender=HOST_ADDR, to=(BOB,), cc=(BOT,))
+
+        assert await _answer(config, task_id) == ([((ALICE,), (HOST_ADDR, BOB))], [])
+
+    @pytest.mark.asyncio
+    async def test_a_mail_between_others_does_not_leave_the_host_out(self, config):
+        _start_thread(config)
+        task_id = self._ask(config, sender=ALICE, to=(BOT, HOST_ADDR), cc=(BOB, DAVE),
+                            body="Zorg, is Thursday free?")
+        self._later(config, sender=BOB, to=(ALICE,), cc=(BOT,))
+
+        assert await _answer(config, task_id) == (
+            [((ALICE,), (HOST_ADDR, BOB, DAVE))], [])
+
+    @pytest.mark.asyncio
+    async def test_without_the_host_the_askers_later_mail_decides(self, config):
+        _start_thread(config)
+        task_id = self._ask(config, sender=ALICE, to=(BOT,), cc=(BOB, DAVE))
+        self._later(config, sender=ALICE, to=(BOT, BOB))
+
+        assert await _answer(config, task_id) == ([((ALICE,), (BOB,))], [])
+
+    @pytest.mark.asyncio
+    async def test_the_host_stays_when_a_later_mail_uses_their_other_address(self, config):
+        config.users[HOST].email_addresses.append("carol@work.test")
+        _start_thread(config)
+        task_id = self._ask(config, sender=ALICE, to=(BOT, HOST_ADDR), cc=(BOB,),
+                            body="Zorg, is Thursday free?")
+        self._later(config, sender=BOB, to=("carol@work.test",), cc=(ALICE, BOT))
+
+        assert await _answer(config, task_id) == ([((ALICE,), (HOST_ADDR, BOB))], [])
+
+    @pytest.mark.asyncio
+    async def test_a_retry_copy_answers_the_original_mail(self, config):
+        from istota.commands import _create_retry_task
+
+        _start_thread(config)
+        task_id = self._ask(config)
+        self._later(config, sender=ALICE, to=(HOST_ADDR,), cc=(BOT,))
+        with db.get_db(config.db_path) as conn:
+            first = _create_retry_task(conn, db.get_task(conn, task_id), "hello")
+            copy = _create_retry_task(conn, db.get_task(conn, first), "hello")
+
+        assert await _answer(config, copy) == ([((HOST_ADDR,), ())], [])
+
+    @pytest.mark.asyncio
+    async def test_a_mail_that_waited_for_approval_is_still_the_one_answered(self, config):
+        _start_thread(config)
+        config.email.confirm_sender_match = "gate"
+        task_id = self._ask(config, to=(BOT, ALICE))
+        self._later(config, sender=ALICE, to=(HOST_ADDR, DAVE), cc=(BOT,))
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, task_id)
+            assert task.status == "pending_confirmation"
+            confirmations.approve(conn, task, config=config)
+
+        assert await _answer(config, task_id) == ([((HOST_ADDR,), (ALICE,))], [])
+
+    @pytest.mark.asyncio
+    async def test_a_task_no_mail_started_answers_the_latest(self, config):
+        _start_thread(config)
+        self._later(config, sender=ALICE, to=(HOST_ADDR,), cc=(BOT,))
+        with db.get_db(config.db_path) as conn:
+            task_id = db.create_task(
+                conn, prompt="p", user_id=HOST, source_type="email",
+                conversation_token=_room_token(config), output_target="email")
+
+        assert await _answer(config, task_id) == ([((ALICE,), (HOST_ADDR,))], [])
+
+
 # ---------------------------------------------------------------------------
 # Stage 15's obligation: no mirror into a shared origin room
 # ---------------------------------------------------------------------------
@@ -1074,7 +1238,7 @@ class TestTheChainFindsTheRoom:
 
 class TestTheReplyIsThreadedToItsTrigger:
     @pytest.mark.asyncio
-    async def test_a_later_message_moves_the_recipients_not_the_threading(
+    async def test_a_later_message_moves_neither_the_recipients_nor_the_threading(
         self, config, db_path,
     ):
         task_ids = _poll(config, sender=HOST_ADDR, to=(BOT, ALICE), cc=(BOB,),
@@ -1090,8 +1254,8 @@ class TestTheReplyIsThreadedToItsTrigger:
 
         mail = sent.mail
         assert mail.in_reply_to == ROOT
-        assert mail.to == (ALICE,)
-        assert mail.cc == (HOST_ADDR,)
+        assert mail.to == (HOST_ADDR,)
+        assert mail.cc == (ALICE,)
 
 
 class TestAQuestionInAThreadRoomParks:

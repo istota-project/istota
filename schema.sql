@@ -340,7 +340,7 @@ CREATE TABLE IF NOT EXISTS processed_emails (
     task_id INTEGER,
     routing_method TEXT,  -- plus_address, signup, sender_match, thread_match, thread_room, discarded, quiet, read_error, throttled
     processed_at TEXT DEFAULT (datetime('now')),
-    recipients TEXT,  -- the message's To + Cc, JSON; an email thread room replies to the latest
+    recipients TEXT,  -- the message's To + Cc, JSON; an email thread room's replies are addressed from it
     host_asked INTEGER NOT NULL DEFAULT 0,  -- the host's authenticated, addressed question on a thread room (ISSUE-607)
     in_reply_to TEXT,  -- RFC 5322 In-Reply-To, so approving a held reply finds its thread
     -- The mail's card metadata, JSON (`inbound.received_mail_meta`), copied onto

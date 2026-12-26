@@ -46,8 +46,9 @@ a task on a thread hash, mirrored into a room only by the existing routing.
   named in the new text (ISSUE-607). Anyone else's: named, or the host not on
   the message, which also marks the task `host_absent`. A correspondent's
   reply-all the host is on and that does not name the bot is recorded only.
-- **The reply** is a reply-all to the latest message's participants, not the
-  union, so somebody removed from Cc is respected (`reply_all`). The host's
+- **The reply** is a reply-all to the mail that started the task, less anyone
+  a later mail on the thread dropped (`reply_all`), so neither a mail that
+  arrives meanwhile nor the union adds a reader. The host's
   own addressed question, from a mail that authenticated, is answered with no
   outbound hold while those people are the ones it was asked in front of
   (`host_asked`).
@@ -928,7 +929,7 @@ def _admit_approved_mail(conn, config: "Config", task) -> str | None:
     )
     if result.message_id is None:
         return None
-    # `reply_all` reads the thread's latest stored mail by room token.
+    # `reply_all` finds the mail this task answers by room token.
     conn.execute("UPDATE processed_emails SET thread_id = ? WHERE task_id = ?",
                  (room.token, task.id))
     # The user's yes is a human act on this thread: Istota may answer the
@@ -999,6 +1000,24 @@ def thread_room_for_task(conn, task) -> str | None:
     return task.conversation_token
 
 
+#: How far up `parent_task_id` a `!retry` copy looks for its original's mail.
+_RETRY_DEPTH = 10
+
+
+def retried_tasks(conn, task_id: int):
+    """``task_id``, then the tasks it is a `!retry` copy of, nearest first: a
+    retry is a new task, and the row of the mail names the original."""
+    current: int | None = task_id
+    for _ in range(_RETRY_DEPTH + 1):
+        if current is None:
+            return
+        yield current
+        parent = conn.execute(
+            "SELECT parent_task_id FROM tasks WHERE id = ?", (current,),
+        ).fetchone()
+        current = parent["parent_task_id"] if parent is not None else None
+
+
 def _reply_recipients(config: "Config", row) -> tuple[str, list[str]] | None:
     """A stored message's reply-all: its sender in To, its other recipients in
     Cc, the bot's addresses dropped. None without a usable sender."""
@@ -1028,7 +1047,7 @@ def host_asked(conn, config: "Config", room_token: str | None, task, plan) -> bo
     address, a DMARC pass, the bot addressed), it is no guest's turn and runs
     as the room's host, and ``plan``'s recipients are exactly that mail's
     reply-all. Anything else (a forged or unauthenticated mail, a scheduled
-    job, a subtask, a thread that gained a recipient since) is gated as usual.
+    job, a subtask, an answer somebody was dropped from since) is gated as usual.
     """
     if not room_token or task is None or getattr(task, "guest_participant_id", None):
         return False
@@ -1063,44 +1082,93 @@ def find_host(conn, room_token: str) -> str | None:
     return room.user_id if db.is_room_member(conn, room_token, room.user_id) else None
 
 
+#: Stands for the host in `_still_on_thread`; not an address.
+_HOST = "host"
+_MAIL_COLUMNS = 'id, sender_email, recipients, message_id, "references", subject'
+
+
+def _trigger_mail(conn, room_token: str, task_id: int):
+    """The mail on this thread that started ``task_id``, or the task it is a
+    `!retry` copy of; None when no mail did."""
+    for link in retried_tasks(conn, task_id):
+        row = conn.execute(
+            f"SELECT {_MAIL_COLUMNS} FROM processed_emails "
+            "WHERE task_id = ? AND thread_id = ? ORDER BY id LIMIT 1",
+            (link, room_token),
+        ).fetchone()
+        if row is not None:
+            return row
+    return None
+
+
+def _still_on_thread(
+    conn, config: "Config", room_token: str, trigger, to: str, cc: list[str],
+) -> list[str]:
+    """``cc`` without the people a later mail on the thread left out.
+
+    The newest later mail that says who is on the thread decides. An aside
+    does not: a mail with one person on it, or one without the host. Where
+    the host was not on the mail being answered either, one with the asker
+    (``to``) on it counts too. So the host is never left out, and counts as
+    one person under any of their addresses.
+    """
+    if not cc:
+        return cc
+    from istota.mail.support import own_addresses
+
+    host = find_host(conn, room_token)
+    host_addresses = {fold(a) for a in own_addresses(config, host)} if host else set()
+
+    def person(address: str) -> str:
+        return _HOST if address in host_addresses else address
+
+    asked = {person(address) for address in (to, *cc)}
+    deciding = {_HOST} if _HOST in asked else {_HOST, person(to)}
+    later = conn.execute(
+        "SELECT sender_email, recipients FROM processed_emails "
+        "WHERE thread_id = ? AND id > ? AND recipients IS NOT NULL ORDER BY id DESC",
+        (room_token, trigger["id"]),
+    ).fetchall()
+    for row in later:
+        people = _reply_recipients(config, row)
+        if people is None:
+            continue
+        present = {person(address) for address in (people[0], *people[1])}
+        if len(present) > 1 and present & deciding:
+            return [address for address in cc if person(address) in present]
+    return cc
+
+
 def reply_all(
     conn, config: "Config", room_token: str, *, task_id: int | None = None,
 ) -> ReplyAll | None:
     """Reply-all on the thread, or None with no message stored for it.
 
-    The recipients are the latest message's: To is its sender, Cc its other
-    recipients, the bot dropped. The latest rather than the union, so a
-    person removed from Cc is not written to again. The threading headers
-    answer the message that triggered ``task_id`` when it is on this thread
-    (D5: a reply is threaded to what it answers), else the latest. Only mail
-    admitted to the room is stored under its token, so a held message never
-    decides either.
+    A task answers the mail that started it (`_trigger_mail`): To is that
+    mail's sender, Cc its other recipients less anyone dropped from the thread
+    since (`_still_on_thread`), and the threading headers are its own (D5). A
+    mail that arrives while the task runs adds nobody. A task no mail on this
+    thread started answers the latest message. Only mail admitted to the room
+    is stored under its token, so a held message never decides either.
     """
-    row = conn.execute(
-        'SELECT sender_email, recipients, message_id, "references", subject '
-        "FROM processed_emails WHERE thread_id = ? AND recipients IS NOT NULL "
-        "ORDER BY id DESC LIMIT 1",
-        (room_token,),
-    ).fetchone()
-    if row is None:
-        return None
-    people = _reply_recipients(config, row)
+    row = _trigger_mail(conn, room_token, task_id) if task_id is not None else None
+    if row is not None:
+        people = _reply_recipients(config, row)
+        if people is not None:
+            people = (people[0], _still_on_thread(conn, config, room_token, row, *people))
+    else:
+        row = conn.execute(
+            f"SELECT {_MAIL_COLUMNS} FROM processed_emails "
+            "WHERE thread_id = ? AND recipients IS NOT NULL ORDER BY id DESC LIMIT 1",
+            (room_token,),
+        ).fetchone()
+        people = _reply_recipients(config, row) if row is not None else None
     if people is None:
         return None
     to, cc = people
     message_id = row["message_id"]
     references = row["references"]
     subject = row["subject"] or ""
-    if task_id is not None:
-        trigger = conn.execute(
-            'SELECT message_id, "references", subject FROM processed_emails '
-            "WHERE task_id = ? AND thread_id = ? ORDER BY id DESC LIMIT 1",
-            (task_id, room_token),
-        ).fetchone()
-        if trigger is not None and trigger["message_id"]:
-            message_id = trigger["message_id"]
-            references = trigger["references"]
-            subject = trigger["subject"] or subject
     if references and message_id:
         references = f"{references} {message_id}"
     elif message_id:
@@ -1137,6 +1205,7 @@ __all__ = [
     "register_sent_thread",
     "reply_all",
     "resolve_thread",
+    "retried_tasks",
     "speaking_user",
     "switched_off_threads",
     "thread_message_ids",

@@ -324,16 +324,27 @@ class TestTheHostsOwnQuestion:
         assert len(reply) == 0
         assert _drafts(strict) == 1
 
-    def test_a_thread_that_gained_a_recipient_since_is_held(self, strict):
+    def _asked_then(self, strict, cc):
+        """The host's question to Alice and Bob, then a recorded reply of
+        Alice's that copies ``cc``."""
         self._seed(strict)
         (task_id,) = _poll(strict, sender=HOST_ADDR, to=(ALICE,), cc=(BOB, BOT),
                            message_id="<c2@test.com>", body="Zorg, Thursday?",
                            auth=PASS)
-        # Recorded only (bot in Cc, not named), but it moves the reply-all.
         strict.users[HOST].trusted_email_senders = ["*@ext.example"]
-        assert _poll(strict, sender=ALICE, to=(HOST_ADDR,), cc=(BOB, BOT, "eve@other.example"),
-                     message_id="<a3@ext.example>", body="Adding Eve.") == []
+        assert _poll(strict, sender=ALICE, to=(HOST_ADDR,), cc=(BOT, *cc),
+                     message_id="<a3@ext.example>", body="Noted.") == []
         strict.users[HOST].trusted_email_senders = []
+        return task_id
+
+    def test_a_person_added_since_is_not_answered_and_holds_nothing(self, strict):
+        task_id = self._asked_then(strict, (BOB, "eve@other.example"))
+        reply = _deliver(strict, task_id)
+        assert (reply.mail.to, reply.mail.cc) == ((HOST_ADDR,), (ALICE, BOB))
+        assert _drafts(strict) == 0
+
+    def test_an_answer_somebody_was_dropped_from_since_is_held(self, strict):
+        task_id = self._asked_then(strict, ())
         reply = _deliver(strict, task_id)
         assert len(reply) == 0
         assert _drafts(strict) == 1

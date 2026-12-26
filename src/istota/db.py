@@ -722,8 +722,8 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
 
     # Processed emails migrations
     _add_columns(conn, "processed_emails", {"routing_method": "TEXT"})
-    # The message's To and Cc, so an email thread room's reply-all goes to the
-    # latest message's people (multiplayer D6).
+    # The message's To and Cc, so an email thread room's reply-all can be
+    # addressed to the people of the mail it answers (multiplayer D6).
     _add_columns(conn, "processed_emails", {"recipients": "TEXT"})
     # The host's own authenticated, addressed question on an email thread
     # room, whose answer is not held by the outbound gate (ISSUE-607).

@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Watching the bot's browser in the console no longer stops it from opening pages. A mouse button or key held when the console closed stayed held, and a menu or print dialog left open stayed in the way, so every page ended on `about:blank`. Held input is now released when a console closes, and the bot clears whatever is left before it acts.
 - Mail in the bot's mailbox keeps the user it came in for, whatever changes in their account, addresses and rooms afterwards. Mail of a removed account, and mail to a plus address that names no user, is shown to nobody.
 - A question the bot asks you in private about a shared room now stays private after you approve it. The answer in the room shows other members only that approval was asked for, for earlier answers too.
+- An answer on an email thread goes to the people on the mail it answers. A mail that arrives before the answer is sent adds nobody. Somebody dropped from the thread since is still left out.
 
 ## [0.59.0] - 2026-12-25
 

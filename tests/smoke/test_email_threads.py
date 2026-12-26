@@ -208,7 +208,7 @@ class TestMinting:
         the owned-address arm); the host is its principal and the
         correspondent a guest. Asked, with the bot in To (`thread_addressed`),
         and `host_asked`, since the mail authenticated (`inbound.poll_emails`).
-        Reply-all to the latest mail: the host in To, the correspondent in Cc.
+        Reply-all to the mail being answered: the host in To, the correspondent in Cc.
         The host was on the mail and the reply went out, so no note
         (`private_replies.email_note_due`).
         """
