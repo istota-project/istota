@@ -22,6 +22,7 @@ from istota.skills._hostpath import READ, host_path, write_roots
 from istota.skills.whisper.models import (
     download_model,
     get_available_memory_gb,
+    is_cohere,
     list_models,
 )
 from istota.skills.whisper.transcribe import (
@@ -131,6 +132,9 @@ def _save_beside(dest: Path, text: str) -> str:
 
 def cmd_transcribe(args) -> dict:
     """Transcribe an audio file."""
+    if args.output in ("srt", "vtt") and is_cohere(args.model):
+        return error_envelope(f"{args.model} gives no subtitles. Use a Whisper model for --output {args.output}")
+
     save_to = None
     if args.save:
         save_to, refusal = _save_destination(args.audio_path, args.output)
@@ -143,6 +147,7 @@ def cmd_transcribe(args) -> dict:
                 str(source),
                 model=args.model,
                 language=args.language,
+                voice_seconds=args.voice_message if args.output == "json" and args.no_segments else None,
             )
     except OSError:
         return error_envelope("Audio file not found or unsafe", reason="host_path_refused")
@@ -243,6 +248,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-segments",
         action="store_true",
         help="Omit per-word segments from json/text output (transcript text only)",
+    )
+
+    tr.add_argument(
+        "--voice-message",
+        type=float,
+        metavar="SECONDS",
+        help="With --no-segments, for a voice message to be done in SECONDS: use Cohere Transcribe when it is installed and knows the "
+             "language, and leave out fillers. Whisper otherwise",
     )
 
     # models command

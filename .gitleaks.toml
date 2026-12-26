@@ -30,6 +30,13 @@ regexes = [
 ]
 
 [[allowlists]]
+description = "Published SHA-256 digests of the model files pinned in lib/local_models.py"
+condition = "AND"
+regexTarget = "line"
+paths = ['''^src/istota/lib/local_models\.py$''']
+regexes = ['''ModelFile\("tokenizer\.json", "[0-9a-f]{64}", [0-9_]+\)''']
+
+[[allowlists]]
 description = "Paths that never carry real credentials"
 paths = [
   '''^\.ruff_cache/''',

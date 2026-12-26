@@ -72,6 +72,7 @@ STATE: created|updated|noop
 | `istota kv` | Values that jobs store | [Key-value store](#key-value-store) |
 | `istota chat` | Old Talk messages in web chat | [Web chat maintenance](#web-chat-maintenance) |
 | `istota memory` | The search index | [Memory index](#memory-index) |
+| `istota local-models` | Speech and memory-search models that run on the machine | [Local models](#local-models) |
 | `istota bot-icon` | The bot's picture in the web UI | [Bot icon](#bot-icon) |
 | `istota experimental` | Feature flags | [Experimental features](#experimental-features) |
 | `istota money` | Accounting | [Money](#money) |
@@ -552,6 +553,43 @@ istota memory purge-program-output --apply                 # delete
 ```
 
 Older releases put the output of skill and command jobs into the memory search. This finds it. Read the counts and the samples before `--apply`, which cannot be undone. Output that is older than the kept tasks and does not come from the feeds job is not found.
+
+## Local models
+
+```bash
+istota local-models list [--json]            # each model: installed or in use, size, memory
+istota local-models download NAME            # download it and check its checksum
+istota local-models remove NAME [--force]    # delete its files
+istota local-models prune [--json]           # what nothing uses, with sizes
+istota local-models prune --yes              # delete it
+```
+
+These are the models that the machine runs itself: the Whisper sizes and the two Cohere Transcribe models for transcription, a detector of the spoken language, and the model for memory search. `list` gives the names. Istota pins the exact files of each model, and `download` refuses a file with another checksum.
+
+| State | Meaning |
+|---|---|
+| `in use` | The settings and the machine's memory pick it |
+| `installed, not in use` | It is there, and a task can still ask for it by name |
+| `not installed` | With "fetched on first use", Istota downloads it when it is first needed |
+
+`remove` refuses a model in use without `--force`, and says what happens without it.
+
+`prune` marks as unused the files of a model that the machine has too little memory to run, the memory search model when `[memory_search]` is off, other revisions of a model's repository, and files that an earlier release used. A model that is only not in use is listed as kept, and only `remove` deletes it.
+
+### More accurate voice messages
+
+```bash
+sudo istota local-models download cohere-2b
+sudo istota local-models download language-detector
+```
+
+Whisper `small` transcribes voice messages at first. With these two files (1.4 GB and 45 MB), Cohere Transcribe 2 does it for messages in Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. No restart is needed. It makes far fewer mistakes, and leaves out "um" and repetitions. It needs 2 GB of free memory while it runs. `cohere-nano` (0.5 GB) needs 1.1 GB, is less accurate, and is used when the larger one is not there or does not fit.
+
+Whisper still takes a message in any other language, one whose language the detector is not sure of, one longer than 10 minutes, and every message that Cohere fails on. Subtitles and transcriptions with timings are always Whisper's. [`WHISPER_MAX_MODEL`](../environment-variables.md) set to `small` keeps it to Whisper.
+
+### Where the files are
+
+The files are in the Hugging Face cache: `/data/home/.cache/huggingface` in the stack's containers, and `HF_HOME` or `~/.cache/huggingface` in a checkout. The daemon uses the same one. Other programs on a developer's machine may share it. `remove` and `prune` touch only the repositories in the list, but another program that uses the same repository may have to download its files again.
 
 ## Bot icon
 

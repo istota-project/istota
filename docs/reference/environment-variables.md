@@ -49,7 +49,7 @@ The daemon's own transcription of voice messages takes two more from here:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `WHISPER_MAX_MODEL` | `small` | The largest speech model it picks by itself. An unknown name counts as the default |
+| `WHISPER_MAX_MODEL` | `small`, and both `cohere` models | The largest speech model it picks by itself, in this order: `tiny`, `base`, `small`, `cohere-nano`, `cohere-2b`, `medium`, `large-v3`. With `small` it uses neither `cohere` model. An unknown name counts as the default |
 | `RAM_HEADROOM_MB` | 300 MB | The memory to leave free when it picks one |
 
 The `whisper` skill in a task gets them only if `[security] passthrough_env_vars` names them.

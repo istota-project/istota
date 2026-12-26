@@ -12,7 +12,11 @@ import subprocess
 import sys
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from istota.skills.whisper import out_of_process
 from istota.skills.whisper.out_of_process import (
+    STARTED,
     _parse_cli_json,
     transcribe_audio_out_of_process,
 )
@@ -155,6 +159,54 @@ class TestArgv:
             transcribe_audio_out_of_process("/tmp/voice.mp3")
 
         assert popen.call_args.kwargs["env"]["WHISPER_MAX_MODEL"] == "tiny"
+
+
+class TestCohereMayTakeAVoiceMessage:
+    def test_the_child_is_told_it_is_one(self):
+        with patch(_POPEN) as popen:
+            popen.return_value = _fake_proc(stdout=_ok_payload())
+            transcribe_audio_out_of_process("/tmp/voice.mp3")
+
+        assert "--voice-message" in popen.call_args[0][0]
+
+    def test_a_child_its_runtime_killed_is_run_again_without(self, monkeypatch):
+        """The native runtime can abort, or the kernel can kill the child for
+        its memory. The fallback to Whisper inside the child dies with it."""
+        with patch(_POPEN) as popen:
+            procs = [
+                _fake_proc(stdout="", returncode=-6, stderr=STARTED + "\nabort"),
+                _fake_proc(stdout=_ok_payload("by whisper")),
+            ]
+            popen.side_effect = procs
+            monkeypatch.setattr(out_of_process.time, "monotonic", iter([0.0, 40.0, 40.0]).__next__)
+            result = transcribe_audio_out_of_process(
+                "/tmp/voice.mp3", timeout=100, user_id="alice", mount_path="/mnt", deferred_dir="/tmp/d",
+            )
+
+        assert result["text"] == "by whisper"
+        first, second = popen.call_args_list
+        argv = first[0][0]
+        at = argv.index("--voice-message")
+        assert argv[at + 1] == "100"
+        assert second[0][0] == argv[:at] + argv[at + 2:]
+        assert [proc.communicate.call_args.kwargs["timeout"] for proc in procs] == [100, 60]
+        assert second.kwargs["env"] == first.kwargs["env"]
+        assert popen.call_count == 2
+
+    def test_it_is_run_again_once_only(self):
+        with patch(_POPEN) as popen:
+            popen.side_effect = [_fake_proc(stdout="", returncode=-9, stderr=STARTED) for _ in range(2)]
+            result = transcribe_audio_out_of_process("/tmp/voice.mp3")
+
+        assert result["status"] == "error" and popen.call_count == 2
+
+    @pytest.mark.parametrize(("returncode", "stderr"), [(1, STARTED), (-9, "")])
+    def test_nor_an_ordinary_failure_or_one_of_whisper_alone(self, returncode, stderr):
+        with patch(_POPEN) as popen:
+            popen.return_value = _fake_proc(stdout="", returncode=returncode, stderr=stderr)
+            transcribe_audio_out_of_process("/tmp/voice.mp3")
+
+        assert popen.call_count == 1
 
 
 class TestTheTaskIdentityReachesTheChild:
@@ -446,7 +498,7 @@ class TestTheHeavyModulesNeverEnterTheDaemon:
     def test_importing_the_executor_pulls_in_no_model_runtime(self):
         probe = (
             "import sys; import istota.executor; "
-            "print(repr(sorted(m for m in ('faster_whisper', 'onnxruntime', "
+            "print(repr(sorted(m for m in ('faster_whisper', 'transcribe_cpp', 'av', 'onnxruntime', "
             "'tokenizers', 'huggingface_hub', 'ctranslate2') if m in sys.modules)))"
         )
         proc = subprocess.run(
