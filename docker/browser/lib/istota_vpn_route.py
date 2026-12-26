@@ -2,22 +2,22 @@
 
 The VPN container has an HTTP proxy whose connections leave through the tunnel.
 A caller resolves and checks a host with `net_guard` as before, then asks
-`VpnRoute.applies` about that one connection. When it applies, the caller sends
-the proxy `connect_request` for the address it checked, never for the name: the
-proxy would resolve a name again, to an address nobody checked. A connection the
-VPN cannot carry fails; no caller goes out directly instead. The host may
-suspend a VPN that stays down and let its sites be read directly, which it says
-in `STATE_FILE`; `applies` reads that at each connection, so nothing restarts.
+`VpnRoute.way` about that one connection. With a `Way` it tries the site's
+addresses with `openings`, each through `open_connection`, which names the
+address it checked and never the host: the proxy would resolve a name again, to
+an address nobody checked. A connection the VPN cannot carry fails; no caller
+goes out directly instead. The host may suspend a VPN that stays down and let
+its sites be read directly, which it says in `STATE_FILE`; `way` reads that at
+each connection, so nothing restarts.
 
-A host can have an exit of its own, a list of Mullvad relays. `VpnRoute.way` is
-`applies` with that answer, and `handshake` is what to say to the proxy for it:
-each relay has a SOCKS5 proxy that the tunnel reaches, and a connection made
-through that one leaves from the relay. An exit that does not work fails the
-read, which never leaves from another one.
+A host can have an exit of its own, a list of Mullvad relays: each relay has a
+SOCKS5 proxy that the tunnel reaches, and a connection made through that one
+leaves from the relay. An exit that does not work fails the read, which never
+leaves from another one.
 
 Two images hold this file, so it imports nothing from istota, and the callers
 pass in what `net_guard` worked out, which has another import name in each. Each
-caller does its own socket I/O.
+caller brings its own connection to the proxy.
 
 stdlib-only leaf. Vendored byte for byte into
 ``docker/browser/lib/istota_vpn_route.py`` by ``scripts/sync-devbox-lib.sh``;
@@ -26,14 +26,18 @@ edit this copy and run the script.
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
+import logging
 import os
 import re
 import stat
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass
+
+log = logging.getLogger(__name__)
 
 # The service and port in `docker/docker-compose.vpn.yml`.
 VPN_PROXY = ("vpn", 8888)
@@ -164,6 +168,12 @@ class VpnRoute:
     follows_state: bool = True
     exits: tuple[tuple[str, tuple[str, ...]], ...] = ()
     host_exits: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def reads_any(self) -> bool:
+        """Whether any host is read through the VPN, so that a caller's client has
+        to know the route."""
+        return bool(self.hosts or self.host_exits)
 
     def applies(self, host: str, public: bool) -> bool:
         """Whether a connection to ``host`` goes through the VPN: `way`, for a
@@ -394,3 +404,208 @@ def handshake(address: str, port: int, relay_address: str = "") -> Handshake:
     the None of a relay that was not found included.
     """
     return Handshake(address, port, relay_address)
+
+
+class ExitUnavailable(ConnectionError):
+    """No relay of a named exit answered, or it has none. The read fails: another of
+    the site's addresses would go by the same exit."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"no relay of the VPN exit {name!r} answered")
+        self.exit = name
+
+
+class Opening:
+    """One attempt at one of a site's addresses, by one `Way`: which relay is next,
+    how long each step may take, and whose fault a failure is.
+
+    `openings` makes them, and `open_connection` or `open_connection_async` uses
+    one. Afterwards ``relay`` is the relay the connection leaves from, or ``""``.
+    """
+
+    def __init__(
+        self, way: Way, address: str, port: int, *, resolve: Callable[[str, int], Iterable],
+        deadline: float, addresses_left: int, clock: Callable[[], float],
+    ) -> None:
+        self.way = way
+        self.address = address
+        self.port = port
+        self.relay = ""
+        self._resolve = resolve
+        self._clock = clock
+        self._deadline = deadline
+        self._addresses_left = addresses_left
+        self._relays_left = 0
+        self._until = clock() + self.share_seconds
+        self._waits_for_relay = False
+
+    @property
+    def share_seconds(self) -> float:
+        """An equal share of the time left for this and the addresses after it."""
+        return max(0.0, self._deadline - self._clock()) / self._addresses_left
+
+    def relays(self) -> Iterator[str]:
+        """The relays to try, or ``""`` alone for the tunnel's own exit."""
+        if self.way.exit == DEFAULT_EXIT:
+            yield ""
+            return
+        order = relay_order(self.way.relays, clock=self._clock)
+        for index, relay in enumerate(order):
+            if self._clock() >= self._deadline:
+                return
+            self._relays_left = len(order) - index
+            yield relay
+
+    @property
+    def relay_seconds(self) -> float:
+        """The most to wait for this relay. It leaves an equal part to each relay
+        after it and to the site, where that is less than ``RELAY_ANSWER_SECONDS``."""
+        left = max(0.0, self._deadline - self._clock())
+        return min(RELAY_ANSWER_SECONDS, left / (self._relays_left + 1))
+
+    def look_up(self, relay: str) -> str | None:
+        """`relay_address`, which may block, and ``""`` for no relay."""
+        return relay and relay_address(relay, self._resolve, clock=self._clock)
+
+    def start(self, relay: str, found: str | None) -> Handshake | None:
+        """What to say to the proxy, or None when the relay was not found."""
+        if found is None:
+            self._relay_is_down(relay, "its address was not found")
+            return None
+        self.relay = relay
+        self._steps = handshake(self.address, self.port, found)
+        if relay:
+            self._until = self._clock() + self.relay_seconds
+            self._waits_for_relay = True
+        return self._steps
+
+    def seconds_left(self) -> float:
+        """The timeout of the next connect, read or write; ``TimeoutError`` for none."""
+        if self._waits_for_relay and self._steps.relay_answered:
+            self._waits_for_relay = False
+            self._until = self._clock() + self.share_seconds
+        left = self._until - self._clock()
+        if left <= 0:
+            raise TimeoutError("the VPN took too long")
+        return left
+
+    def failed(self, error: Exception) -> None:
+        """Say that the exchange ended with ``error``. Returns when the next relay is
+        to be tried, and raises for a failure that another one would not change."""
+        if not self.relay:
+            raise error
+        if not isinstance(error, (RelayFailed, SiteFailed)):
+            error = self._steps.failure(type(error).__name__)
+        if isinstance(error, RelayFailed):
+            self._relay_is_down(self.relay, str(error))
+            return
+        log.info("VPN exit %s: no site through relay %s: %s", self.way.exit, self.relay, error)
+        raise error
+
+    def _relay_is_down(self, relay: str, reason: str) -> None:
+        relay_failed(relay, clock=self._clock)
+        log.info("VPN exit %s: no answer from relay %s: %s", self.way.exit, relay, reason)
+
+
+def openings(
+    way: Way, addresses: Iterable[str], port: int, seconds: float, resolve: Callable[[str, int], Iterable],
+    *, clock: Callable[[], float] = time.monotonic,
+) -> Iterator[Opening]:
+    """An `Opening` for each of a site's addresses, which share ``seconds`` to connect.
+
+    ``addresses`` have been through `vpn_addresses`. A relay's answer is waited for
+    first, and the site's addresses share what is left then: the proxy is silent
+    while an address does not answer, so without shares the first would use up the
+    time of the rest. ``resolve`` finds a relay, as for `relay_address`.
+    """
+    addresses = list(addresses)
+    deadline = clock() + seconds
+    for index, address in enumerate(addresses):
+        if index and clock() >= deadline:
+            return
+        yield Opening(
+            way, address, port, resolve=resolve, deadline=deadline,
+            addresses_left=len(addresses) - index, clock=clock,
+        )
+
+
+def open_connection(opening: Opening, connect: Callable[[float], object]):
+    """A connection to the opening's site, on a stream to the VPN's proxy.
+
+    ``connect`` takes a timeout and returns the stream: ``read(count, timeout=)``,
+    ``write(data, timeout=)`` and ``close()``, as httpcore's have. What it raises is
+    the VPN's failure and is passed on, since no other relay would answer either.
+    Raises `ExitUnavailable` when no relay answered, `SiteFailed` when one did and
+    the site did not, and for the tunnel's own exit whatever ended the exchange.
+    """
+    for relay in opening.relays():
+        steps = opening.start(relay, opening.look_up(relay))
+        if steps is None:
+            continue
+        stream = connect(opening.seconds_left())
+        try:
+            answer = None
+            while True:
+                try:
+                    step = steps.send(answer)
+                except StopIteration:
+                    return stream
+                if isinstance(step, bytes):
+                    stream.write(step, timeout=opening.seconds_left())
+                    answer = None
+                    continue
+                answer = b""
+                while len(answer) < step:
+                    piece = stream.read(step - len(answer), timeout=opening.seconds_left())
+                    if not piece:
+                        break
+                    answer += piece
+        except Exception as error:
+            stream.close()
+            opening.failed(error)
+        except BaseException:
+            stream.close()
+            raise
+    raise ExitUnavailable(opening.way.exit)
+
+
+async def open_connection_async(opening: Opening, connect: Callable[[float], Awaitable]):
+    """`open_connection` on asyncio, with the stream's ``aclose()``. A relay is looked
+    up in the loop's executor, for as long as its answer is waited for."""
+    loop = asyncio.get_running_loop()
+    for relay in opening.relays():
+        found = "" if not relay else None
+        if relay:
+            try:
+                found = await asyncio.wait_for(
+                    loop.run_in_executor(None, opening.look_up, relay), opening.relay_seconds)
+            except TimeoutError:
+                pass
+        steps = opening.start(relay, found)
+        if steps is None:
+            continue
+        stream = await connect(opening.seconds_left())
+        try:
+            answer = None
+            while True:
+                try:
+                    step = steps.send(answer)
+                except StopIteration:
+                    return stream
+                if isinstance(step, bytes):
+                    await stream.write(step, timeout=opening.seconds_left())
+                    answer = None
+                    continue
+                answer = b""
+                while len(answer) < step:
+                    piece = await stream.read(step - len(answer), timeout=opening.seconds_left())
+                    if not piece:
+                        break
+                    answer += piece
+        except Exception as error:
+            await stream.aclose()
+            opening.failed(error)
+        except BaseException:
+            await stream.aclose()
+            raise
+    raise ExitUnavailable(opening.way.exit)

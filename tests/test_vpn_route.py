@@ -4,6 +4,7 @@ import ast
 import asyncio
 import ipaddress
 import json
+import logging
 import os
 import socket
 import sys
@@ -25,6 +26,7 @@ from istota.sandbox.vpn_route import (
     connect_accepted,
     connect_request,
     handshake,
+    openings,
     reads_go_direct,
     relay_address,
     relay_failed,
@@ -525,6 +527,95 @@ class TestTheTwoHops:
         sock = self._open(stub, self._steps(stub))
         time.sleep(0.5)
         assert self._echoes(sock, far)
+
+
+@pytest.mark.usefixtures("fresh_relays")
+class TestOpenings:
+    """The time each step gets, on a clock the test holds. What an opening does over
+    sockets is `test_vpn_transport.py`'s."""
+
+    WAY = Way("warsaw", ("one", "two"))
+    SITES = ["192.0.2.9", "192.0.2.10"]
+
+    @pytest.fixture
+    def now(self):
+        return [100.0]
+
+    def _openings(self, now, way, seconds, addresses=SITES):
+        return openings(
+            way, addresses, 443, seconds, lambda host, port: ["10.124.0.1"], clock=lambda: now[0])
+
+    def test_the_sites_addresses_share_what_is_left(self, now):
+        shares = self._openings(now, Way(), 9.0, ["192.0.2.1", "192.0.2.2", "192.0.2.3"])
+        first = next(shares)
+        assert (first.address, first.share_seconds) == ("192.0.2.1", 3.0)
+        now[0] += 1.0  # refused early: the rest goes to the others
+        assert next(shares).share_seconds == 4.0
+        now[0] += 4.0
+        assert next(shares).share_seconds == 4.0
+        assert next(shares, None) is None
+
+    def test_no_time_left_ends_them(self, now):
+        attempts = self._openings(now, Way(), 9.0)
+        next(attempts)
+        now[0] += 9.0
+        assert next(attempts, None) is None
+
+    def test_the_site_gets_its_share_of_what_the_relay_left(self, now):
+        opening = next(self._openings(now, self.WAY, 30.0))
+        relay = next(opening.relays())
+        steps = opening.start(relay, opening.look_up(relay))
+        assert opening.seconds_left() == vpn_route.RELAY_ANSWER_SECONDS == 5.0
+        now[0] += 3.0
+        assert opening.seconds_left() == 2.0
+        assert steps.send(None).startswith(b"CONNECT 10.124.0.1:1080 ")
+        assert steps.send(None) == 1
+        for byte in b"HTTP/1.1 200 OK\r\n\r\n":
+            step = steps.send(bytes([byte]))
+        assert step == b"\x05\x01\x00" and steps.send(None) == 2
+        steps.send(b"\x05\x00")
+        assert opening.seconds_left() == 13.5
+        now[0] += 13.5
+        with pytest.raises(TimeoutError):
+            opening.seconds_left()
+
+    def test_little_time_is_divided_over_the_relays_and_the_site(self, now):
+        opening = next(self._openings(now, self.WAY, 3.0))
+        waits = []
+        for relay in opening.relays():
+            opening.start(relay, opening.look_up(relay))
+            waits.append(opening.seconds_left())
+            now[0] += waits[-1]
+            opening.failed(TimeoutError())
+        assert waits == [1.0, 1.0]
+
+    def test_no_relay_is_tried_once_the_time_is_up(self, now):
+        opening = next(self._openings(now, self.WAY, 3.0))
+        relays = opening.relays()
+        assert next(relays) == "one"
+        now[0] += 3.0
+        assert next(relays, None) is None
+
+    def test_the_log_names_the_relay_and_the_leg(self, now, caplog):
+        opening = next(self._openings(now, self.WAY, 30.0))
+        with caplog.at_level(logging.INFO, logger=vpn_route.__name__):
+            opening.start("one", None)
+            steps = opening.start("two", "10.124.0.1")
+            steps.relay_answered = True
+            with pytest.raises(SiteFailed):
+                opening.failed(TimeoutError("x"))
+        relay, site = [record.getMessage() for record in caplog.records]
+        assert "warsaw" in relay and "relay one" in relay and "not found" in relay
+        assert "warsaw" in site and "relay two" in site and "site" in site and "TimeoutError" in site
+        assert {record.levelno for record in caplog.records} == {logging.INFO}
+        assert relay_order(self.WAY.relays, clock=lambda: now[0]) == ["two", "one"]
+
+    @pytest.mark.parametrize("route,any_read", [
+        (VpnRoute(), False), (VpnRoute(("example.gov",)), True),
+        (VpnRoute(host_exits=(("example.gov", "warsaw"),)), True),
+    ], ids=["none", "hosts", "exits alone"])
+    def test_a_client_needs_the_route_when_any_host_is_read_by_it(self, route, any_read):
+        assert route.reads_any is any_read
 
 
 class TestReadsGoDirect:
