@@ -193,7 +193,7 @@ class TestFirstInstallProvisioning:
         assert user_mount is not None, f"no {user_path} mount among {sorted(by_path)}"
         assert user_mount.get("applicable_users") == ["testuser"], user_mount
 
-    def test_both_external_mounts_permit_sharing(self, provisioned):
+    def test_both_external_mounts_permit_sharing_and_check_for_changes(self, provisioned):
         """`enable_sharing` defaults to *false* on a `files_external` mount.
 
         Left at the default it refuses every share of everything under
@@ -221,6 +221,9 @@ class TestFirstInstallProvisioning:
                 f"mount row is {mount}"
             )
             assert options["enable_sharing"] is True, (path, options)
+            # Unset means never, and a folder scanned once would then hide
+            # everything the daemon writes to it afterwards.
+            assert int(options.get("filesystem_check_changes", 0)) == 1, (path, options)
 
     def test_the_boot_does_not_try_to_share_the_bot_dir_back(self, provisioned):
         """`[nextcloud] auto_share_bot_dir = false`, witnessed on a real boot.

@@ -77,48 +77,53 @@ def menu():
     return xdotool._menu_open(xdotool.chrome_wid(display=DISPLAY), display=DISPLAY)
 
 
-out = {"idle": [held(), dialogs(), menu()]}
+def main():
+    out = {"idle": [held(), dialogs(), menu()]}
 
-viewer = Viewer()
-viewer.key(SUPER, 1)
-viewer.pointer(700, 500)
-viewer.pointer(700, 500, 1)
-time.sleep(1)
-keys, button = held()
-out["holding"] = [len(keys), button]
-viewer.drop()
-out["dropped"] = wait_for(held, [[], False])
+    viewer = Viewer()
+    viewer.key(SUPER, 1)
+    viewer.pointer(700, 500)
+    viewer.pointer(700, 500, 1)
+    time.sleep(1)
+    keys, button = held()
+    out["holding"] = [len(keys), button]
+    viewer.drop()
+    out["dropped"] = wait_for(held, [[], False])
 
-subprocess.run(["xdotool", "mousedown", "1"], env={"DISPLAY": DISPLAY, "PATH": "/usr/bin"}, check=True)
-out["held_again"] = held()
-xdotool.clear_blocked_input(display=DISPLAY)
-out["cleared"] = held()
+    subprocess.run(["xdotool", "mousedown", "1"], env={"DISPLAY": DISPLAY, "PATH": "/usr/bin"}, check=True)
+    out["held_again"] = held()
+    xdotool.clear_blocked_input(display=DISPLAY)
+    out["cleared"] = held()
 
-viewer = Viewer()
-viewer.pointer(700, 500)
-viewer.pointer(700, 500, 4)
-viewer.pointer(700, 500)
-out["menu"] = wait_for(menu, True)
-viewer.drop()
-xdotool.clear_blocked_input(display=DISPLAY)
-out["menu_kept"] = menu()
-xdotool.clear_blocked_input(menus=True, display=DISPLAY)
-out["menu_cleared"] = wait_for(menu, False)
+    viewer = Viewer()
+    viewer.pointer(700, 500)
+    viewer.pointer(700, 500, 4)
+    viewer.pointer(700, 500)
+    out["menu"] = wait_for(menu, True)
+    viewer.drop()
+    xdotool.clear_blocked_input(display=DISPLAY)
+    out["menu_kept"] = menu()
+    xdotool.clear_blocked_input(menus=True, display=DISPLAY)
+    out["menu_cleared"] = wait_for(menu, False)
 
-viewer = Viewer()
-viewer.pointer(700, 500, 1)
-viewer.pointer(700, 500)
-for keysym, down in ((CTRL, 1), (ord("o"), 1), (ord("o"), 0), (CTRL, 0)):
-    viewer.key(keysym, down)
-out["dialog"] = wait_for(dialogs, 1)
-viewer.drop()
-xdotool.clear_blocked_input(display=DISPLAY)
-out["dialog_cleared"] = wait_for(dialogs, 0)
+    viewer = Viewer()
+    viewer.pointer(700, 500, 1)
+    viewer.pointer(700, 500)
+    for keysym, down in ((CTRL, 1), (ord("o"), 1), (ord("o"), 0), (CTRL, 0)):
+        viewer.key(keysym, down)
+    out["dialog"] = wait_for(dialogs, 1)
+    viewer.drop()
+    xdotool.clear_blocked_input(display=DISPLAY)
+    out["dialog_cleared"] = wait_for(dialogs, 0)
 
-viewer = Viewer()
-for keysym, down in ((CTRL, 1), (ord("p"), 1), (ord("p"), 0), (CTRL, 0)):
-    viewer.key(keysym, down)
-time.sleep(3)
-out["print_dialog"] = dialogs()
-viewer.drop()
-print(json.dumps(out))
+    viewer = Viewer()
+    for keysym, down in ((CTRL, 1), (ord("p"), 1), (ord("p"), 0), (CTRL, 0)):
+        viewer.key(keysym, down)
+    time.sleep(3)
+    out["print_dialog"] = dialogs()
+    viewer.drop()
+    print(json.dumps(out))
+
+
+if __name__ == "__main__":
+    main()
