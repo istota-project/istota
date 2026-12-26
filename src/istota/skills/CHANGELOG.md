@@ -1,5 +1,8 @@
 # Skills Changelog
 
+## 2026-12-26
+- `istota-skill browse` reads one page through a named VPN exit with `--exit NAME` on `get`, `render`, `screenshot`, `extract` and `links`; `browse exits` lists the names. Use it for a site that differs by country or refuses this server. The page opens signed out and keeps no session. When an exit is refused too, do not try the others one by one
+
 ## 2026-12-25
 - `istota-skill email read <id> --headers` shows every header of a message and what the receiving mail provider recorded about its sender, and `--raw` shows the source, on the bot mailbox, connected accounts and Gmail. Use them when the user doubts that a message is genuine. A `pass` proves the domain, not the person, and `verdict: null` means there is no verdict to report
 - `istota-skill nextcloud talk read` shows a message that carries a one-use link for the user (a secret link, held mail, a job approval) as a fixed text such as `the job approval notice`, and `talk search` leaves it out. Point the user to the message in Talk; the link is theirs to open
