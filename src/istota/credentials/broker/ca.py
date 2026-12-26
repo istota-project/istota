@@ -99,7 +99,7 @@ def load_or_create_ca(state_dir: Path) -> Authority:
                 .add_extension(x509.KeyUsage(
                     digital_signature=True, content_commitment=False, key_encipherment=False,
                     data_encipherment=False, key_agreement=False, key_cert_sign=True,
-                    crl_sign=True, encipher_only=None, decipher_only=None,
+                    crl_sign=True, encipher_only=False, decipher_only=False,
                 ), critical=True)
                 .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
                 .sign(key, hashes.SHA256())
@@ -126,7 +126,9 @@ def _authority_from_record(state_dir: Path, record: bytes) -> Authority:
     cert = x509.load_pem_x509_certificate(record)
     if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(key.curve, ec.SECP256R1):
         raise ValueError("credential broker CA requires a P-256 key")
-    if key.public_key().public_numbers() != cert.public_key().public_numbers():
+    certified = cert.public_key()
+    if (not isinstance(certified, ec.EllipticCurvePublicKey)
+            or key.public_key().public_numbers() != certified.public_numbers()):
         raise ValueError("credential broker CA key and certificate differ")
     cert.verify_directly_issued_by(cert)
     now = datetime.now(timezone.utc)
@@ -152,7 +154,7 @@ def mint_leaf(authority: Authority, host: str, *, validity_hours: int = 24,
             for label in host.split(".")
         ):
             raise ValueError("invalid certificate hostname")
-        san = x509.DNSName(host)
+        san: x509.GeneralName = x509.DNSName(host)
     else:
         host = str(address)
         san = x509.IPAddress(address)

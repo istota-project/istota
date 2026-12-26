@@ -359,6 +359,13 @@ class TestStopWake:
         # from under it. The loop must reach its own `return False`.
         assert not thread_exceptions, thread_exceptions
 
+    def test_a_loop_first_scheduled_after_stop_ends_quietly(self, sock_path):
+        """On a loaded machine stop() can give up on the join and clear the
+        sockets before the thread has run at all."""
+        server = UnixSocketServer(sock_path, _echo, name="t", socket_mode=0o600)
+        assert server._server_sock is None
+        server._accept_loop()
+
     def test_shutdown_wins_over_a_pending_connection(self, sock_path):
         """A connection that becomes ready in the same select() as the stop must
         not get a handler thread with a lifetime past stop()."""

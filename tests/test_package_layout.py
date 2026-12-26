@@ -281,7 +281,9 @@ def _defined_twice(body: list[ast.stmt], scope: str = "") -> list[str]:
             continue
         if node.name in seen and not node.decorator_list:
             twice.append(f"{scope}{node.name}, line {node.lineno}")
-        seen.add(node.name)
+        # The implementation under its `@overload` signatures carries no decorator.
+        if not any(isinstance(d, ast.Name) and d.id == "overload" for d in node.decorator_list):
+            seen.add(node.name)
         if isinstance(node, ast.ClassDef):
             twice += _defined_twice(node.body, f"{scope}{node.name}.")
     return twice
@@ -289,6 +291,7 @@ def _defined_twice(body: list[ast.stmt], scope: str = "") -> list[str]:
 
 def test_no_name_is_defined_twice_in_one_scope():
     assert _defined_twice(ast.parse("def a(): ...\nx = a\ndef a(b): ...").body) == ["a, line 3"]
+    assert _defined_twice(ast.parse("@overload\ndef a(): ...\ndef a(b): ...\ndef a(c): ...").body) == ["a, line 4"]
     found = {
         str(path.relative_to(SRC)): twice
         for path in sorted(PACKAGE.rglob("*.py"))

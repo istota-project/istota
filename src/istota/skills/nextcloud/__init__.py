@@ -24,7 +24,9 @@ import os
 import posixpath
 import re
 import sys
+from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import Any
 
 from istota.config import (
     Config,
@@ -57,6 +59,13 @@ from istota.nextcloud.compat import (
 from istota.skills._cli import error_envelope, parse_and_resolve, run_skill_cli
 from istota.skills._hostpath import EGRESS, WRITE, host_path
 from istota.lib.untrusted import frame_untrusted
+from istota.rooms.conversations import (
+    AskedConversation,
+    PostableConversation,
+    PrivateConversation,
+    postable_token,
+    private_token,
+)
 
 _SHARE_TYPE_MAP = shares_mod.SHARE_TYPES
 _DEFAULT_EXPIRE_DAYS = 14
@@ -368,11 +377,12 @@ def cmd_share_list(args):
             shared_with_me=bool(getattr(args, "shared_with_me", False)),
         )
     else:
-        shares = ocs_list_shares(config, path=path)
-        if shares is None:
+        listed = ocs_list_shares(config, path=path)
+        if listed is None:
             raise OcsError(
                 "Failed to list shares", None, None, "/apps/files_sharing/api/v1/shares"
             )
+        shares = listed
     admin = _caller_is_admin(config, _caller())
     return [s for s in shares if _share_reachable(config, s, admin=admin)]
 
@@ -397,21 +407,25 @@ def cmd_share_create(args):
         )
 
     path = _scoped(config, args.path, whole_tree=True)
-    extras = {
-        "note": getattr(args, "note", None),
-        "send_mail": True if getattr(args, "send_mail", False) else None,
-        "attributes": getattr(args, "attributes", None),
-    }
-    has_extras = any(v is not None for v in extras.values())
+    note = getattr(args, "note", None)
+    send_mail = True if getattr(args, "send_mail", False) else None
+    attributes = getattr(args, "attributes", None)
+    has_extras = any(v is not None for v in (note, send_mail, attributes))
 
     if share_type != shares_mod.LINK_SHARE_TYPE and not getattr(args, "with_user", None):
         raise ValueError("--with is required for user, group, email, federated and talk shares")
 
     # A share with a conversation posts the file into it, as `talk share-file` does.
-    if share_type == shares_mod.SHARE_TYPES["talk"]:
-        refusal = _audience_refusal(args.with_user, own_room=True)
-        if refusal is not None:
-            return refusal
+    if share_type == shares_mod.TALK_SHARE_TYPE:
+        conversation = _postable_conversation(args.with_user)
+        if isinstance(conversation, dict):
+            return conversation
+        return shares_mod.create_talk_share(
+            config, conversation, path=path,
+            permissions=args.permissions, password=args.password,
+            expire_date=args.expire, label=args.label,
+            note=note, send_mail=send_mail, attributes=attributes,
+        )
 
     # The legacy path stays on the historical wrappers so its call shape is
     # unchanged; anything using the new fields goes through shares.create_share.
@@ -426,7 +440,9 @@ def cmd_share_create(args):
             password=args.password,
             expire_date=args.expire,
             label=args.label,
-            **extras,
+            note=note,
+            send_mail=send_mail,
+            attributes=attributes,
         )
 
     if share_type == shares_mod.LINK_SHARE_TYPE:
@@ -751,7 +767,7 @@ def _is_own_room(token: str) -> bool:
     try:
         from istota import db
 
-        with db.get_db(db_path) as conn:
+        with db.get_db(Path(db_path)) as conn:
             def canonical(ref):
                 if db.get_room(conn, ref) is not None:
                     return ref
@@ -763,27 +779,24 @@ def _is_own_room(token: str) -> bool:
         return False
 
 
-def _audience_refusal(token: str, *, own_room: bool) -> dict | None:
-    """Refuse a write into a conversation someone besides the caller reads.
+def _private_conversation(token: str) -> PrivateConversation | dict:
+    """The conversation, when nobody but the caller and the bot reads it, else the refusal.
 
     A task's own answer reaches a shared room only through delivery, which a
     room's reach gate and the linked-room pin bound; this verb posts with the
     bot's credentials wherever the bot is, so without the check a private,
     full-reach task could put anything it read into a room other people read
     (multiplayer Stage 16). The rule is the live Talk roster: every
-    participant must be the calling user or the bot. ``own_room`` lets a post
-    into the room the task was asked in through, since that task already runs
-    at that room's reach; changing a shared room (rename, invite, delete) is
-    its host's, from the room's settings, and never exempt.
+    participant must be the calling user or the bot. Changing a shared room
+    (rename, invite, delete) is its host's, from the room's settings, so those
+    verbs take this alone; a post takes `_postable_conversation`.
 
     Outside a task (an operator's shell, a heartbeat command) there is no
     reach to protect and nothing is checked. A roster that cannot be fetched
     refuses: this is a boundary, not a convenience.
     """
     if not os.environ.get("ISTOTA_TASK_ID", "").strip():
-        return None
-    if own_room and _is_own_room(token):
-        return None
+        return PrivateConversation(token)
     caller = _caller()
     try:
         people = _talk_run(lambda c: c.get_participants(token))
@@ -803,7 +816,31 @@ def _audience_refusal(token: str, *, own_room: bool) -> dict | None:
                 "with `istota-skill room post`, which holds the text for your approval.",
                 reason="shared_room", token=token,
             )
-    return None
+    return PrivateConversation(token)
+
+
+def _postable_conversation(token: str) -> PostableConversation | dict:
+    """`_private_conversation`, and the room the task was asked in: that task
+    already runs at that room's reach."""
+    if os.environ.get("ISTOTA_TASK_ID", "").strip() and _is_own_room(token):
+        return AskedConversation(token)
+    return _private_conversation(token)
+
+
+def _post_into(
+    conversation: PostableConversation, post: Callable[[Any, str], Awaitable[Any]],
+) -> Any:
+    """Run ``post(client, token)``, a write other readers of the conversation see."""
+    token = postable_token(conversation)
+    return _talk_run(lambda client: post(client, token))
+
+
+def _change_conversation(
+    conversation: PrivateConversation, change: Callable[[Any, str], Awaitable[Any]],
+) -> Any:
+    """Run ``change(client, token)``, a write to the conversation itself."""
+    token = private_token(conversation)
+    return _talk_run(lambda client: change(client, token))
 
 
 def _readable_conversations(tokens) -> set[str] | None:
@@ -1008,7 +1045,7 @@ def _registry_room_named(name: str) -> dict | None:
             private_phone_rooms, room_target_descriptor,
         )
 
-        with db.get_db(db_path) as conn:
+        with db.get_db(Path(db_path)) as conn:
             found = resolve_room(
                 conn, user_id, name, shared_only=False,
                 include_dismissed=True, names_only=True,
@@ -1096,26 +1133,36 @@ def cmd_talk_create(args):
 
 
 def cmd_talk_rename(args):
-    refusal = _audience_refusal(args.token, own_room=False)
-    if refusal is not None:
-        return refusal
-    _talk_run(lambda c: c.rename_conversation(args.token, args.name))
+    conversation = _private_conversation(args.token)
+    if isinstance(conversation, dict):
+        return conversation
+    _change_conversation(
+        conversation, lambda c, token: c.rename_conversation(token, args.name),
+    )
     return {"status": "ok", "token": args.token, "name": args.name}
 
 
 def cmd_talk_describe(args):
-    refusal = _audience_refusal(args.token, own_room=False)
-    if refusal is not None:
-        return refusal
-    _talk_run(lambda c: c.set_conversation_description(args.token, args.description))
+    conversation = _private_conversation(args.token)
+    if isinstance(conversation, dict):
+        return conversation
+    _change_conversation(
+        conversation,
+        lambda c, token: c.set_conversation_description(token, args.description),
+    )
     return {"status": "ok", "token": args.token, "description": args.description}
 
 
 def cmd_talk_invite(args):
-    refusal = _invite_refusal([args.uid]) or _audience_refusal(args.token, own_room=False)
+    refusal = _invite_refusal([args.uid])
     if refusal is not None:
         return refusal
-    _talk_run(lambda c: c.add_participant(args.token, args.uid, source=args.source))
+    conversation = _private_conversation(args.token)
+    if isinstance(conversation, dict):
+        return conversation
+    _change_conversation(
+        conversation, lambda c, token: c.add_participant(token, args.uid, source=args.source),
+    )
     return {"status": "ok", "token": args.token, "invited": args.uid, "source": args.source}
 
 
@@ -1207,11 +1254,12 @@ def cmd_talk_read(args):
 
 
 def cmd_talk_send(args):
-    refusal = _audience_refusal(args.token, own_room=True)
-    if refusal is not None:
-        return refusal
-    posted = _talk_run(
-        lambda c: c.send_message(args.token, args.message, reply_to=args.reply_to)
+    conversation = _postable_conversation(args.token)
+    if isinstance(conversation, dict):
+        return conversation
+    posted = _post_into(
+        conversation,
+        lambda c, token: c.send_message(token, args.message, reply_to=args.reply_to),
     )
     return {
         "status": "ok",
@@ -1221,22 +1269,24 @@ def cmd_talk_send(args):
 
 
 def cmd_talk_share_file(args):
-    refusal = _audience_refusal(args.token, own_room=True)
-    if refusal is not None:
-        return refusal
+    conversation = _postable_conversation(args.token)
+    if isinstance(conversation, dict):
+        return conversation
     config = _config_from_env()
     path = _scoped(config, args.path, whole_tree=True)
     if not _workspace_is_nextcloud():
-        return _share_local_file(config, args.token, path)
+        return _share_local_file(config, conversation, path)
     # A Talk attachment is share type 10 on the same OCS endpoint `share
     # create` uses, so it needs the same mapping — `TalkClient` holds a base
     # URL rather than a Config, so it is applied here. The reply keeps the
     # logical path, which is the one the caller asked about.
-    result = _talk_run(lambda c: c.share_file(args.token, to_remote_path(config, path)))
+    result = _post_into(
+        conversation, lambda c, token: c.share_file(token, to_remote_path(config, path)),
+    )
     return {"status": "ok", "token": args.token, "path": path, "share_id": result.get("id")}
 
 
-def _share_local_file(config: Config, token: str, path: str):
+def _share_local_file(config: Config, conversation: PostableConversation, path: str):
     """Upload a workspace file into the bot's ``Talk/<token>/<day>/``, then share it.
 
     On a local workspace the file is not in Nextcloud, so posting it means
@@ -1251,6 +1301,7 @@ def _share_local_file(config: Config, token: str, path: str):
     from istota.skills._hostpath import egress_roots
     from istota.storage import validate_conversation_token
 
+    token = postable_token(conversation)
     try:
         validate_conversation_token(token)
     except ValueError:
@@ -1290,7 +1341,7 @@ def _share_local_file(config: Config, token: str, path: str):
             reason="name_exhausted", path=path,
         )
 
-    result = _talk_run(lambda c: c.share_file(token, remote))
+    result = _post_into(conversation, lambda c, to: c.share_file(to, remote))
     return {
         "status": "ok",
         "token": token,
@@ -1347,23 +1398,23 @@ def cmd_talk_search(args):
 
 
 def cmd_talk_leave(args):
-    refusal = _audience_refusal(args.token, own_room=False)
-    if refusal is not None:
-        return refusal
-    _talk_run(lambda c: c.leave_conversation(args.token))
+    conversation = _private_conversation(args.token)
+    if isinstance(conversation, dict):
+        return conversation
+    _change_conversation(conversation, lambda c, token: c.leave_conversation(token))
     return {"status": "ok", "left": args.token}
 
 
 def cmd_talk_delete(args):
-    refusal = _audience_refusal(args.token, own_room=False)
-    if refusal is not None:
-        return refusal
+    conversation = _private_conversation(args.token)
+    if isinstance(conversation, dict):
+        return conversation
     if not args.confirmed:
         return _confirmation_required(
             "talk delete", f"conversation {args.token}",
             "deleting the conversation for everyone in it",
         )
-    _talk_run(lambda c: c.delete_conversation(args.token))
+    _change_conversation(conversation, lambda c, token: c.delete_conversation(token))
     return {"status": "ok", "deleted": args.token}
 
 
@@ -1535,7 +1586,7 @@ def cmd_notify_dismiss_all(args):
         visible = _visible_feed_entries(
             config, notify_mod.list_notifications(config, limit=0), messages=False,
         ) or []
-        ids = [e.get("notification_id") for e in visible if e.get("notification_id") is not None]
+        ids = [nid for e in visible if (nid := e.get("notification_id")) is not None]
         for nid in ids:
             notify_mod.dismiss(config, nid)
         return {"status": "ok", "dismissed": ids}
@@ -1876,7 +1927,7 @@ def build_parser():
     return parser
 
 
-_COMMANDS = {
+_COMMANDS: dict[tuple[str | None, str | None], Callable] = {
     ("capabilities", None): cmd_capabilities,
     ("user", "whoami"): cmd_user_whoami,
     ("user", "search"): cmd_user_search,

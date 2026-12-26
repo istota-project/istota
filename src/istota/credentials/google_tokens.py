@@ -192,8 +192,8 @@ def access_token_for(conn, config, user_id: str) -> str | None:
 
     access_token = refreshed["access_token"]
     expires_in = refreshed.get("expires_in", 3600)
-    new_expiry = datetime.now(timezone.utc).replace(microsecond=0)
-    new_expiry = (new_expiry + timedelta(seconds=expires_in)).isoformat()
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    new_expiry = (now + timedelta(seconds=expires_in)).isoformat()
 
     rotated = refreshed.get("refresh_token")
     if not isinstance(rotated, str) or rotated == token_data["refresh_token"]:

@@ -128,6 +128,7 @@ src/istota/
 │   ├── offers.py         # What a reply may answer (a held draft's notice, a parked question) and the one classifier that reads it; the ambiguity listing and the decision rows → transport.md
 │   ├── private_replies.py  # What a shared room has for one member, in their own private room: resolver, delivery, linking, whispers, held posts, guest proposals, My notes → transport.md
 │   ├── job_approval_links.py  # A scheduled job's declared requests posted to a private Talk room or the owner's WhatsApp chat with a one-use approval link, and the link page's decision; a writer on `tests/test_egress_grants.py`'s list → transport.md, sandbox.md
+│   ├── conversations.py  # Who reads a Talk conversation, as the types the nextcloud skill's Talk writes take; stdlib-only → sandbox.md
 │   ├── lookup.py         # Finding a room a person named, among their own rooms → transport.md
 │   ├── account_removal.py  # A removed account taken out of every room: rosters, handles, host seats; no room or message deleted → transport.md
 │   ├── surfaces.py       # What role each surface plays in the room model, in one table → leaf-modules.md
@@ -379,16 +380,19 @@ The web UI's design system is the `@minot/ui` package (its own repository, minot
 
 Python is **linted but not formatted**. `ruff check` runs clean over the seven paths the command below names; the rule set is pinned in `[tool.ruff.lint]` to ruff's defaults (`E4`, `E7`, `E9`, `F`) with no formatting-adjacent rules. **Do not run `ruff format`**: it is not adopted, the hand formatting in the tree is the baseline, and a reformat would rewrite roughly 1,850 of 2,100 files and carry `git blame` with it. A deliberate unused import is marked `# noqa: F401` with the reason, not left to be pruned by the next `--fix` run.
 
+`sandbox/`, `credentials/`, `rooms/` and `skills/nextcloud/` are **type-checked**: `uv run mypy`, which reads its paths and flags from `[tool.mypy]`, is clean, and every untyped function body is checked too. Narrow a value rather than annotating it `Any` or asserting it; a suppression carries its code (`# type: ignore[arg-type]`) and an unused one is an error. `.claude/rules/testing.md`, "Types".
+
 ## Verification
 
 There is no single entry point. Run the checks directly, and run only the half the change touches — Python and `web/` are independent. Why each rule below is what it is: `.claude/rules/testing.md`, and `docs/development/testing.md` for the developer-facing version, with the tiers in `docs/development/test-tiers.md`.
 
-**The closing run in this repo is scoped, not the full suite.** A change, an issue fix, a `/job`, a sweep unit and a spec round all close on the named test files that cover what changed, plus `ruff`, plus the `web/` checks scoped to the touched route when `web/` changed. Name the files; report the close as scoped. **Run the full suite only when the user asks for it in this session.** This outranks every skill or global instruction that says "full pass": a full run is about eight minutes here, and a gate that asks for one is satisfied by the scoped close.
+**The closing run in this repo is scoped, not the full suite.** A change, an issue fix, a `/job`, a sweep unit and a spec round all close on the named test files that cover what changed, plus `ruff` and `mypy`, plus the `web/` checks scoped to the touched route when `web/` changed. Name the files; report the close as scoped. **Run the full suite only when the user asks for it in this session.** This outranks every skill or global instruction that says "full pass": a full run is about eight minutes here, and a gate that asks for one is satisfied by the scoped close.
 
 Python:
 
 ```bash
 ruff check --output-format concise src tests testbed docker/browser docker/devbox docker/istota scripts
+uv run mypy                      # types, over the packages `[tool.mypy]` names; seconds
 uv run pytest tests/test_x.py tests/test_y.py -q --no-header   # the closing run: the files that cover the change
 scripts/qt                       # the edit loop, Python-only changes in a warm checkout only (see below)
 scripts/qtest uv run pytest      # the full suite, only when asked; deselects every marker below

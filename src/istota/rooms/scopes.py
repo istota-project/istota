@@ -505,7 +505,7 @@ def reach_for_task(
             _public_withheld(skill_index, kept=PUBLIC_JOB_KEPT_SKILLS) | {ROOM_NOTES_WITHHELD},
             "own", public=True,
         )
-    if posture == "unknown" and _is_descendant(conn, task):
+    if posture == "unknown" and (conn is None or _is_descendant(conn, task)):
         return Reach(all_scopes(skill_index), "own", egress_hosts=frozenset())
     withheld = _withheld_from_own_task(conn, task, skill_index)
     egress_hosts, granted_skills, subject = _egress_for(conn, task)
@@ -604,7 +604,7 @@ def _mail_posture_reach(
     )
     withheld = (every - allowance.scopes) | _MAIL_POSTURE_WITHHELD
     egress_hosts, granted_skills, subject = _egress_for(conn, task)
-    egress_withheld = frozenset()
+    egress_withheld: frozenset[str] = frozenset()
     send_mail_policy = False
     if egress_hosts is not None:
         egress_withheld = _external_skills(skill_index) - granted_skills - withheld
@@ -1307,9 +1307,17 @@ def task_group_ids(
         return []
     if job_posture(conn, task) != "private":
         return []
-    groups = db.list_user_groups(conn, task.user_id)
-    automatic = {g for g in groups if db.get_group(conn, g)["system_key"] == "all_users"}
-    groups = [g for g in groups if g not in automatic]
+    groups: list[str] = []
+    automatic: set[str] = set()
+    for group_id in db.list_user_groups(conn, task.user_id):
+        group = db.get_group(conn, group_id)
+        if group is None:
+            # Archived or deleted since the listing.
+            continue
+        if group["system_key"] == "all_users":
+            automatic.add(group_id)
+        else:
+            groups.append(group_id)
     if not task.conversation_token:
         return groups
 

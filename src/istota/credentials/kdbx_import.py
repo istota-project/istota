@@ -75,7 +75,7 @@ def _recovery_copy(copy):
 
 
 def _entries(read):
-    entries = {}
+    entries: dict[str, dict[str, tuple[str, dict]]] = {}
     for name, value in read.services.items():
         binding = read.bindings[name]
         owner = binding.get("credential", name)
@@ -114,7 +114,7 @@ def _overlay(conn, user_id, read, owner, members, current):
     produce the field and none of them can say which sites it belongs to. A
     kept value never becomes readable by tasks: the file says nothing about it.
     """
-    kept = {}
+    kept: dict[str, dict | None] = {}
     for name in _kept_names(read, owner, current, members):
         policy = (read.generated_bindings.get(owner) if owner in read.generated
                   else read.bindings.get(name))
@@ -288,14 +288,15 @@ def apply(db_path, user_id, data: bytes, passphrase: str, *, selected: Sequence[
             if item.origin == "generated":
                 copy = read.generated[owner]
                 if item.status == "new":
-                    generated.create(conn, user_id, name=owner, username=copy.get("username", ""),
-                                     password=copy["password"], url=copy.get("url", ""),
+                    generated.create(conn, user_id, name=owner, username=copy.get("username") or "",
+                                     password=copy["password"] or "", url=copy.get("url") or "",
                                      actor=actor)
                 else:
                     generated._write_rows(conn, user_id, owner, {
                         k: v for k, v in copy.items() if k in ("password", "username", "url")}, actor=actor)
-                if copy.get("otp"):
-                    generated.set_otp(conn, user_id, owner, copy["otp"], replace=True, actor=actor)
+                otp = copy.get("otp")
+                if otp:
+                    generated.set_otp(conn, user_id, owner, otp, replace=True, actor=actor)
                 if copy.get("recovery"):
                     text, fmt, spent = _recovery_copy(copy)
                     generated.set_recovery(conn, user_id, owner, text, fmt=fmt, actor=actor)
@@ -519,7 +520,7 @@ def is_installation_backup(kp) -> bool:
     return False
 
 
-def parse_vault(data: bytes, passphrase: str, *, keyfile: bytes | None = None) -> VaultRead:
+def parse_vault(data: bytes, passphrase: str | None, *, keyfile: bytes | None = None) -> VaultRead:
     """``data`` opened with ``passphrase``, mapped, or a mapped ``VaultError``.
 
     An installation backup is refused before anything is mapped, so its
@@ -568,7 +569,7 @@ class _Walk:
     #: Two-factor names whose source could not be read, so no value was produced.
     unreadable_otp: set[str] = dataclass_field(default_factory=set)
     #: Mirror copies under `generated/`; a name produced twice is dropped.
-    generated: dict[str, dict[str, str]] = dataclass_field(default_factory=dict)
+    generated: dict[str, dict[str, str | None]] = dataclass_field(default_factory=dict)
     generated_bindings: dict[str, dict] = dataclass_field(default_factory=dict)
     generated_duplicates: set[str] = dataclass_field(default_factory=set)
     skipped: list[tuple[str, str]] = dataclass_field(default_factory=list)
@@ -782,7 +783,8 @@ def _take_entry(walk: _Walk, entry, group_path: tuple[str, ...]) -> None:
         return
 
     path = (*group_path, title)
-    if slug_name(path) is None:
+    entry_name = slug_name(path)
+    if entry_name is None:
         walk.skipped.append((_original(path), SKIP_UNUSABLE_NAME))
         logger.warning(
             "vault: %s does not produce a usable name (letter first, at most "
@@ -799,7 +801,7 @@ def _take_entry(walk: _Walk, entry, group_path: tuple[str, ...]) -> None:
     # are meant to need a grant the user gave, so the sync never gives one.
     if (VAULT_NO_GRANT_TAG in (entry.tags or [])
             or (group_path and str(group_path[0]).strip().casefold() == VAULT_WRITE_GROUP)):
-        walk.no_auto_grant.add(slug_name(path))
+        walk.no_auto_grant.add(entry_name)
     fields: list[tuple[tuple[str, ...] | None, object]] = [
         (path, entry.password),
         ((*path, _USERNAME_SEGMENT), entry.username),
@@ -842,7 +844,7 @@ def _take_entry(walk: _Walk, entry, group_path: tuple[str, ...]) -> None:
         # A mirror copy of a credential Istota generated (ISSUE-686): kept
         # apart so the apply can neither write it over the table nor sweep
         # the table's row when the copy is missing.
-        _take_generated_copy(walk, slug_name(path), entry, "" if otp_unreadable and otp_value is None else otp_value)
+        _take_generated_copy(walk, entry_name, entry, "" if otp_unreadable and otp_value is None else otp_value)
         return
 
     otp_name = slug_name((*path, "totp"))

@@ -21,13 +21,13 @@ import hashlib
 import logging
 import json
 import secrets
-from contextlib import closing, nullcontext
+from contextlib import AbstractContextManager, closing, nullcontext
 import os
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, Literal, overload
 
 from istota.lib import sqlite_util
 
@@ -193,13 +193,16 @@ class SecretRef:
 
 
 @contextmanager
-def _connect(db_path: Path) -> Iterator[sqlite3.Connection]:
+def _connect(db_path: Path | None) -> Iterator[sqlite3.Connection]:
     """Open a sqlite3 connection with the same timeout settings as ``db.get_db``.
 
     ``timeout=30.0`` keeps ``get_secret``'s SELECT-then-UPDATE pattern
     coexistent with the main DB connection pool. No row factory: every query in
-    this module indexes positionally.
+    this module indexes positionally. None is a caller that passed neither a
+    path nor its own connection.
     """
+    if db_path is None:
+        raise ValueError("a database path or a connection is required")
     with sqlite_util.open_db(
         db_path, row_factory=False, busy_timeout_ms=None, foreign_keys=False,
         commit=True,
@@ -241,7 +244,7 @@ def upsert_secret(
 
 
 def set_secret(
-    db_path: Path, user_id: str, service: str, key: str, value: str,
+    db_path: Path | None, user_id: str, service: str, key: str, value: str,
     *, binding: dict | None = None, connection=None, actor: str = "system",
 ) -> None:
     """Encrypt and upsert a secret.
@@ -288,8 +291,18 @@ def set_secret(
             put_binding(conn, user_id, key, binding)
 
 
+@overload
 def get_secret(
-    db_path: Path, user_id: str, service: str, key: str,
+    db_path: Path | None, user_id: str, service: str, key: str,
+    *, binding: Literal[False] = False, connection=None, touch: bool = True, strict: bool = False,
+) -> str | None: ...
+@overload
+def get_secret(
+    db_path: Path | None, user_id: str, service: str, key: str,
+    *, binding: Literal[True], connection=None, touch: bool = True, strict: bool = False,
+) -> dict | None: ...
+def get_secret(
+    db_path: Path | None, user_id: str, service: str, key: str,
     *, binding: bool = False, connection=None, touch: bool = True, strict: bool = False,
 ) -> str | dict | None:
     """Decrypt and return a stored secret, or None if missing.
@@ -310,8 +323,13 @@ def get_secret(
             raise
         return None
 
-    manager = (nullcontext(connection) if connection is not None else
-               _connect(db_path) if touch else closing(sqlite_util.connect_read_only(db_path)))
+    manager: AbstractContextManager
+    if connection is not None:
+        manager = nullcontext(connection)
+    elif touch or db_path is None:
+        manager = _connect(db_path)
+    else:
+        manager = closing(sqlite_util.connect_read_only(db_path))
     with manager as conn:
         if binding and not conn.in_transaction:
             # Hold a consistent value/binding view through the access-time write.
@@ -358,7 +376,7 @@ def get_secret(
 
 
 def delete_secret(
-    db_path: Path, user_id: str, service: str, key: str, *, all_fields=False, connection=None, actor: str = "system",
+    db_path: Path | None, user_id: str, service: str, key: str, *, all_fields=False, connection=None, actor: str = "system",
 ) -> bool:
     """Delete a stored secret. Returns True if a row was removed.
 
@@ -442,7 +460,7 @@ def list_deleted(db_path, user_id) -> list[dict]:
     from istota.credentials.broker.bindings import credential_groups
     with _connect(db_path) as conn:
         owners = credential_groups(conn, user_id)
-        result = {}
+        result: dict[str, dict] = {}
         for row in _history_listing(conn, user_id, None):
             if row["op"] == "delete" and row["name"] not in owners:
                 result.setdefault(row["name"], row)
@@ -469,7 +487,7 @@ def restore_history(db_path, user_id, history_id, *, actor, connection=None) -> 
             owner = binding.get("credential", key)
             for candidate in {key, owner}:
                 current = get_binding(conn, user_id, candidate)
-                if current and (effective_source(current.get("source")) != effective_source(binding.get("source"))
+                if current and (effective_source(current["source"]) != effective_source(binding.get("source", ""))
                                 or credential_name(conn, user_id, candidate) != owner):
                     raise ValueError("history_name_taken")
             restored.append((key, _get_fernet().decrypt(ciphertext).decode("utf-8"), binding))

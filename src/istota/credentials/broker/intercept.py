@@ -21,6 +21,7 @@ import logging
 import re
 import ssl
 import time
+from typing import TYPE_CHECKING, cast
 
 import h11
 
@@ -34,6 +35,9 @@ from . import ca
 from .bindings import get_entry_binding, https_host, credential_host, daemon_only_refusal
 from .grants import check_credential_grant
 
+if TYPE_CHECKING:
+    from istota.config import Config
+
 logger = logging.getLogger("istota.credentials.broker")
 PLACEHOLDER = re.compile(rb"\{\{cred:([A-Za-z0-9_.-]+)\}\}")
 STRUCTURAL = {b"host", b"content-length", b"transfer-encoding", b"connection",
@@ -46,7 +50,7 @@ class Refused(Exception):
 
 @dataclass
 class Broker:
-    config: object
+    config: "Config"
     task_id: int
     user_id: str
     authority: ca.Authority
@@ -322,7 +326,7 @@ def _requests(broker, tls, host, port, target, *, plain_http=False, initial_data
         downstream.receive_data(initial_data)
     cap = broker.config.security.credential_broker.scan_max_bytes
     response_started = False
-    sent_names = set()
+    sent_names: set[str] = set()
     method = b""
     complete = small = False
     status = 502
@@ -370,7 +374,7 @@ def _requests(broker, tls, host, port, target, *, plain_http=False, initial_data
                 with (nullcontext(raw) if plain_http else
                       ca.upstream_context().wrap_socket(raw, server_hostname=host)) as upstream:
                     upstream.settimeout(30)
-                    if not plain_http and upstream.selected_alpn_protocol() not in (None, "http/1.1"):
+                    if not plain_http and cast(ssl.SSLSocket, upstream).selected_alpn_protocol() not in (None, "http/1.1"):
                         raise Refused("upstream_requires_h2")
                     outbound = h11.Connection(h11.CLIENT, max_incomplete_event_size=65536)
                     headers = [(k, v) for k, v in headers if k not in (b"expect", b"accept-encoding")]
