@@ -18030,31 +18030,9 @@ async def chat_download_file(
 # Multipart envelope allowance on top of the byte cap: a boundary, one part's
 # headers and the trailing CRLFs. Generous, because it only decides when the
 # stream is cut off — the cap that decides what is *stored* is checked again on
-# the file part itself, inside `avatars.normalize`. `_avatar_upload_part` holds
+# the file part itself, by the daemon. `_avatar_upload_part` holds
 # the parser to one file and two fields so the envelope cannot outgrow it.
 _AVATAR_MULTIPART_ALLOWANCE = 8192
-
-# **A per-request memory budget, enforced as a one-at-a-time decode.**
-#
-# `avatars.normalize` bounds the decode on the declared pixel count, but that
-# is not the whole peak: Pillow decompresses a PNG's text chunks inside
-# `Image.open`, before any ceiling this app can see, bounded only by Pillow's
-# own `MAX_TEXT_MEMORY` (64 MiB). Measured, a 67 KB PNG of nothing but text
-# chunks peaks near 67 MB and is then accepted as an ordinary avatar. So one
-# upload can cost far more than its 4 MB cap suggests, and the only knobs that
-# would fix it at the source are Pillow module globals shared with the
-# executor's attachment pre-shrink running in another thread — which is exactly
-# why `avatars.py` writes none of them.
-#
-# What the route can bound is how many uploads pay that peak at once. One
-# worker of its own, following the doctor deep-check executor above: an avatar
-# upload is a rare, ~50ms interactive action, so serializing costs nothing
-# worth measuring, and on the default executor a burst would both multiply the
-# peak and pin workers shared with every other `to_thread` caller in a
-# single-process uvicorn.
-_avatar_decode_executor = ThreadPoolExecutor(
-    max_workers=1, thread_name_prefix="avatar-decode",
-)
 
 
 def _avatar_not_found() -> JSONResponse:
@@ -18266,18 +18244,19 @@ async def _secret_multipart(request: Request, *, limit: int, fields: set[str]):
         del raw
 
 
-async def _read_avatar_upload(request: Request) -> tuple[bytes, str]:
-    """A multipart request body → normalized WebP bytes and their sha256.
+async def _store_avatar_upload(request: Request, user_id: str, target: str) -> dict:
+    """A multipart request body, handed to the daemon to normalize and store.
 
-    Raises `BodyError` (an `AvatarError` for the image); every route renders
-    that the same way. One caller today, the user's own upload; separated from it so the admin bot-icon
-    upload (Stage 5) takes the two size checks and the decode budget by
-    calling this rather than by reproducing them.
+    Answers `{"hash", "mime", "bytes"}` of the stored picture. This process
+    decodes no image: it cannot confine the decoder (`avatar_requests`).
+    Raises `BodyError` (an `AvatarError` for the image); both routes render
+    that the same way.
     """
-    from . import avatars
+    from . import avatar_requests, avatars
     from .avatars import AvatarError
 
-    max_bytes = (_config.web.max_avatar_kb * 1024) if _config else 0
+    config = _config
+    max_bytes = (config.web.max_avatar_kb * 1024) if config else 0
     if max_bytes <= 0:
         # `max_avatar_kb = 0` switches uploads off, which is the useful reading
         # of a zero byte cap and is what the four documentation sites say. The
@@ -18291,14 +18270,12 @@ async def _read_avatar_upload(request: Request) -> tuple[bytes, str]:
     raw = await read_bounded_body(request, max_bytes + _AVATAR_MULTIPART_ALLOWANCE)
     part, declared = await _avatar_upload_part(request, raw)
 
-    loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(
-        _avatar_decode_executor,
-        # Resolved at call time so the module attribute is what runs.
-        lambda: avatars.normalize(
-            part, declared_format=declared, max_bytes=max_bytes,
-        ),
-    )
+    if len(part) > max_bytes:
+        raise AvatarError(413, "that image is too large")
+    stored = await avatar_requests.store_upload(config, user_id, target, part, declared)
+    return {
+        "hash": stored["hash"], "mime": avatars.NORMALIZED_MIME, "bytes": stored["bytes"],
+    }
 
 
 @api_router.get("/avatars/bot")
@@ -18358,25 +18335,6 @@ async def avatar_user(
     )
 
 
-# The four helpers below take `db_path` rather than reading `_config` for
-# themselves, and that is not tidiness: each runs on a worker thread while the
-# route's `_config is None` check ran on the event loop, so a SIGHUP
-# `_reload_config` rebinding the global in between is an `AttributeError` in
-# the worker and a 500 on a request that had already been validated. Resolving
-# the path where the check happens closes the window.
-def _store_user_avatar(
-    db_path: Path, username: str, image: bytes, content_hash: str,
-) -> None:
-    from istota import db
-    from istota.webui import avatars
-
-    with db.get_db(db_path) as conn:
-        avatars.put_user_avatar(
-            conn, username, source=avatars.SOURCE_UPLOAD,
-            image=image, content_hash=content_hash,
-        )
-
-
 @api_router.put("/settings/avatar")
 async def settings_upload_avatar(
     request: Request,
@@ -18390,28 +18348,26 @@ async def settings_upload_avatar(
     declared-length check written as a dependency would run after the thing it
     is meant to bound had already been spooled.
     """
-    from . import avatars
-
     if _config is None:
         raise HTTPException(status_code=503, detail="config not loaded")
-    db_path = _config.db_path
     try:
-        image, digest = await _read_avatar_upload(request)
+        stored = await _store_avatar_upload(request, user["username"], "user")
     except BodyError as e:
         # `ChatFileError`'s shape, not FastAPI's `HTTPException`: the frontend
         # upload helpers read `body.error`.
         return JSONResponse({"error": e.message}, status_code=e.status)
-
-    await asyncio.to_thread(
-        _store_user_avatar, db_path, user["username"], image, digest,
-    )
     logger.info(
         "avatar uploaded user=%s bytes=%d hash=%s",
-        user["username"], len(image), digest[:12],
+        user["username"], stored["bytes"], stored["hash"][:12],
     )
-    return {"hash": digest, "mime": avatars.NORMALIZED_MIME, "bytes": len(image)}
+    return stored
 
 
+# This helper and `_drop_bot_avatar` take `db_path` rather than reading `_config`
+# for themselves: each runs on a worker thread while the route's `_config is
+# None` check ran on the event loop, so a SIGHUP `_reload_config` rebinding the
+# global in between is an `AttributeError` in the worker and a 500 on a request
+# that had already been validated.
 def _drop_user_avatar(db_path: Path, username: str) -> bool:
     from istota import db
     from istota.webui import avatars
@@ -18443,9 +18399,9 @@ async def settings_delete_avatar(
 # These are the first mutating admin routes in this file, and deliberately not
 # a new shape: `briefings/routes.py` already ships three under the same
 # `require_admin` + `verify_origin` pair, and these copy them. The upload takes
-# `_read_avatar_upload` whole rather than reproducing the two size checks and
-# the one-at-a-time decode budget — a second copy of a bound is a second thing
-# to get wrong, and this endpoint's body is as untrusted as the user's own.
+# `_store_avatar_upload` whole rather than reproducing the size checks — a
+# second copy of a bound is a second thing to get wrong, and this endpoint's
+# body is as untrusted as the user's own.
 #
 # The icon is deployment-wide and there is one row, so two admins setting it at
 # once resolve as last writer wins. Nothing to merge, so nothing to merge
@@ -18456,14 +18412,6 @@ async def settings_delete_avatar(
 # session-and-CSRF-guarded web route rather than OCS, while the daemon holds an
 # app password used as HTTP Basic. The admin page says so in a sentence rather
 # than implying the two are linked.
-
-
-def _store_bot_avatar(db_path: Path, image: bytes, content_hash: str) -> None:
-    from istota import db
-    from istota.webui import avatars
-
-    with db.get_db(db_path) as conn:
-        avatars.put_bot_avatar(conn, image=image, content_hash=content_hash)
 
 
 @api_router.put("/admin/avatar")
@@ -18479,22 +18427,17 @@ async def admin_upload_bot_avatar(
     solves dependencies, so a declared-length check written as a dependency
     would run after the thing it is meant to bound had already been spooled.
     """
-    from . import avatars
-
     if _config is None:
         raise HTTPException(status_code=503, detail="config not loaded")
-    db_path = _config.db_path
     try:
-        image, digest = await _read_avatar_upload(request)
+        stored = await _store_avatar_upload(request, _admin["username"], "bot")
     except BodyError as e:
         return JSONResponse({"error": e.message}, status_code=e.status)
-
-    await asyncio.to_thread(_store_bot_avatar, db_path, image, digest)
     logger.info(
         "bot icon set by %s bytes=%d hash=%s",
-        _admin["username"], len(image), digest[:12],
+        _admin["username"], stored["bytes"], stored["hash"][:12],
     )
-    return {"hash": digest, "mime": avatars.NORMALIZED_MIME, "bytes": len(image)}
+    return stored
 
 
 def _drop_bot_avatar(db_path: Path) -> bool:

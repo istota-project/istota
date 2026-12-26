@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .brain._types import ImageInput
+from istota.lib import image_sniff
 from istota.lib.filenames import filename_parts
 from istota.lib.untrusted import redact_markers
 from .skills.transcribe.out_of_process import ocr_image_out_of_process
@@ -149,16 +150,8 @@ OCR_TOTAL_TIMEOUT_SECONDS = 60.0
 # the daemon's other tasks beside it, so an unbounded fan-out would let one
 # twenty-image send claim the host.
 #
-# **This bounds one call, not the host**, and the difference is worth stating
-# rather than implying. `SchedulerConfig` ships `max_foreground_workers = 5`
-# and `max_background_workers = 3`, so eight tasks can be inside `_run_ocr` at
-# once and the real ceiling is 32 concurrent children, each a fresh interpreter
-# with Pillow and pytesseract resident. Those children are in the daemon's own
-# cgroup rather than a per-task one, so `scheduler.task_pids_max` does not see
-# them and the scheduler unit's `MemoryHigh` is what absorbs the worst case.
-# Four is chosen against that number, not against a core count. A module-level
-# semaphore shared across tasks would bound it properly and is the change to
-# make if the ceiling is ever observed to bite.
+# This bounds one call. What bounds the process is
+# `decode_worker.MAX_CHILDREN`, whose slots every image of every task shares.
 OCR_MAX_CONCURRENCY = 4
 
 # A flat per-image cap against the task total would let four dense pages
@@ -398,7 +391,7 @@ def prepare_image_attachments(
             )
         )
 
-    _run_ocr(prepared, blocks, cancel_check, task_id)
+    _run_ocr(prepared, blocks, cancel_check, task_id, config)
 
     return ImagePreparation(
         attachments=result,
@@ -573,6 +566,8 @@ def _write_renditions(
     ):
         raise decode_worker.DecodeError("protocol")
     media_type = _MEDIA_TYPE[output_format]
+    if verbatim and not _is_already(source_fd, media_type, vision_size):
+        raise decode_worker.DecodeError("protocol")
     images = [
         decode_worker.image_blob(answer, position, media_type, wanted)
         for position, wanted in enumerate(
@@ -646,6 +641,15 @@ def _write_renditions(
         media_type=media_type,
         vision_bytes=vision_bytes,
         written=written,
+    )
+
+
+def _is_already(source_fd: int, media_type: str, size: tuple[int, int]) -> bool:
+    """Whether the file's own header agrees that it can go out untouched."""
+    data = os.pread(source_fd, MAX_SOURCE_BYTES, 0)
+    return (
+        image_sniff.sniff_raster(data[: image_sniff.SNIFF_BYTES]) == media_type
+        and image_sniff.image_dimensions(data) in (None, size)
     )
 
 
@@ -735,6 +739,7 @@ def _run_ocr(
     blocks: dict[int, OcrBlock],
     cancel_check: Callable[[], bool] | None,
     task_id: int,
+    config: "Config | None" = None,
 ) -> None:
     """One OCR pass per prepared image, inside one shared deadline.
 
@@ -780,7 +785,9 @@ def _run_ocr(
         if remaining_time <= 0:
             return _OCR_DEADLINE
         try:
-            return ocr_image_out_of_process(str(ocr_path), timeout=remaining_time)
+            return ocr_image_out_of_process(
+                str(ocr_path), timeout=remaining_time, config=config,
+            )
         except Exception as exc:
             # The runner's own contract is never to raise; this covers a caller
             # that replaced it and a failure on the way in.

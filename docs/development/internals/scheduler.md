@@ -43,7 +43,7 @@ Each periodic check is one `IntervalGate` row in `build_interval_gates` (`schedu
 |---|---|---|
 | `briefings` (personal and group) | `briefing_check_interval` (60s) | loop |
 | `shared-blocks` | `briefing_check_interval` | loop; generation on worker threads |
-| `shared-block-request`, `health-extract-request`, `money-classify-request`, `money-convert-request`, `mail-account-test-request`, `notification-handoff` | 1s | loop; each hands real work to a thread |
+| `shared-block-request`, `health-extract-request`, `avatar-upload`, `money-classify-request`, `money-convert-request`, `mail-account-test-request`, `notification-handoff` | 1s | loop; each hands real work to a thread |
 | `briefing-triggers` (NC-app trigger files) | `tasks_file_poll_interval` (30s) | loop |
 | `tree-watch` | `tree_watch_interval` (30s); Nextcloud mount only | loop |
 | `module-job-sync` (the `_module.*` rows) | 600s | loop |

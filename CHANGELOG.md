@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Admins can confirm a configuration change, a backup, a browser console or a changed login address with their password again, and a mailed code stays the alternative. 0.59.0 took only the code where mail is set up. Exporting stored credentials still takes the code.
 - The bot's browser now reports Central European time (`Europe/Berlin`) to the sites it opens. It reported New York time before.
+- Pictures and GIFs that people send, upload or that the bot finds on the web are now opened in a separate process with no network and no access to your files or credentials. A profile picture or bot icon upload is processed by the daemon, so it needs the daemon running.
 
 ### Fixed
 

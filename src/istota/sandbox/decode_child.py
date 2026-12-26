@@ -27,7 +27,8 @@ import sys
 #: What an answer's `error` may be.
 ERRORS = frozenset({
     "request", "decoder_missing", "unidentified", "too_many_pixels", "bomb",
-    "memory", "failed",
+    "memory", "failed", "over_cap", "unsupported_format", "clip",
+    "ocr_missing", "tesseract_missing", "tesseract_failed",
 })
 
 MIB = 1024 * 1024
@@ -35,9 +36,22 @@ MIB = 1024 * 1024
 #: 200 MB decoded, and turning, converting and flattening it hold copies.
 MEMORY_BYTES = {
     "render": 2048 * MIB,
+    "outbound": 2048 * MIB,
+    "avatar": 1024 * MIB,
+    "resize": 1024 * MIB,
+    "clip": 1024 * MIB,
+    "ocr": 3072 * MIB,
 }
 #: The variables an operation takes from the parent's environment.
-ENVIRONMENT: dict[str, tuple[str, ...]] = {}
+ENVIRONMENT = {
+    # Where Tesseract and its language data are, its thread limits, and
+    # `TMPDIR`, because leptonica rewrites a `/tmp` path on macOS. In the
+    # namespace a `TMPDIR` that is not there leaves Python on `/tmp`.
+    "ocr": ("PATH", "TESSDATA_PREFIX", "OMP_THREAD_LIMIT", "OMP_NUM_THREADS", "TMPDIR"),
+}
+#: Set for every operation. glibc reserves address space per thread arena, which
+#: `RLIMIT_AS` counts, and a decoder may start a thread per core.
+FIXED_ENVIRONMENT = {"MALLOC_ARENA_MAX": "2"}
 #: The largest file the child writes, where a decoder or Tesseract spools.
 FILE_BYTES = 512 * MIB
 
@@ -241,9 +255,7 @@ def _save(decoded, output_format: str, size, *, flatten, icc, lossless, quality)
             kwargs["lossless"] = True
         else:
             kwargs["quality"] = quality
-    out = io.BytesIO()
-    prepared.save(out, output_format, **kwargs)
-    return out.getvalue()
+    return _encode(prepared, output_format, **kwargs)
 
 
 def _target_mode(decoded, output_format: str, *, flatten: bool) -> str:
@@ -368,10 +380,166 @@ def _frame_count(image) -> int:
 
 
 # --------------------------------------------------------------------------
+# the other pictures
+# --------------------------------------------------------------------------
+
+
+def outbound(data: bytes, params: dict) -> tuple[dict, list[bytes]]:
+    """A metadata-free copy for a WhatsApp send (`transport/whatsapp/outbound_media`).
+
+    A PNG stays a PNG, since a screenshot or a chart takes JPEG ringing on every
+    edge; anything else becomes a JPEG unless it carries transparency.
+    """
+    from PIL import Image, ImageOps
+
+    from istota.lib.image_formats import IMAGE_FORMATS
+
+    edge, cap = params["max_edge"], params["max_bytes"]
+    with Image.open(io.BytesIO(data), formats=IMAGE_FORMATS) as opened:
+        _check_pixels(opened.size, params["max_pixels"])
+        # Scaled before anything else touches the pixels: `thumbnail` decodes a
+        # JPEG at a reduced scale, so a 50 MP photo is never held whole. The
+        # transpose after it still reads the orientation, which the resize
+        # leaves in `info`.
+        opened.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+        picture = ImageOps.exif_transpose(opened)
+    alpha = picture.mode in ("RGBA", "LA", "PA") or (
+        picture.mode == "P" and "transparency" in picture.info
+    )
+    picture = picture.convert("RGBA" if alpha else "RGB")
+    # Cleared rather than trusted to stay behind: some Pillow writers fall back
+    # to `info` (PNG takes its EXIF and ICC from there), and nothing from the
+    # source's metadata is meant to reach the copy.
+    picture.info = {}
+    fields = {"size": list(picture.size), "output_format": "PNG"}
+    if params["png"] or alpha:
+        encoded = _encode(picture, "PNG", optimize=True)
+        if len(encoded) <= cap:
+            return fields, [encoded]
+        if alpha:
+            raise Refused("over_cap")
+    encoded = _encode(picture, "JPEG", optimize=True, quality=params["jpeg_quality"])
+    if len(encoded) > cap:
+        raise Refused("over_cap")
+    return {**fields, "output_format": "JPEG"}, [encoded]
+
+
+def avatar(data: bytes, params: dict) -> tuple[dict, list[bytes]]:
+    """A square WebP profile picture (`webui/avatars`)."""
+    from PIL import Image, ImageOps
+
+    edge = params["edge"]
+    with _open(data) as img:
+        _check_pixels(img.size, params["max_pixels"])
+        fmt = (img.format or "").upper()
+        if fmt not in params["formats"]:
+            raise Refused("unsupported_format", format=fmt)
+        if fmt == "JPEG":
+            # Ask libjpeg to downsample at decode time, so a large photograph
+            # does not fully decode into RAM before being thumbnailed.
+            img.draft("RGB", (edge, edge))
+        img = ImageOps.exif_transpose(img)
+
+        # The mode is normalized before the resize for `_to_output_mode`'s
+        # reason, and it puts the alpha flatten at full resolution, which is
+        # where it belongs: downscaling RGBA first bleeds the colour under
+        # transparent pixels into the edges, since Pillow does not premultiply.
+        if img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info:
+            # Flatten onto white. WebP transparency over the two themes'
+            # different surfaces reads as a hole.
+            img = img.convert("RGBA")
+            flat = Image.new("RGB", img.size, (255, 255, 255))
+            flat.paste(img, mask=img.split()[3])
+            img = flat
+        elif img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+
+        # A centre crop to square, not a letterbox: every render site is a
+        # square box, and a letterboxed portrait in a 33px chip is unreadable.
+        img = ImageOps.fit(
+            img, (edge, edge), Image.Resampling.LANCZOS, centering=(0.5, 0.5),
+        )
+
+        # `exif_transpose` writes the source EXIF back onto its result and
+        # `resize` copies `info` forward. Whether the WebP writer reads them
+        # from `info` is Pillow's to change, and the failure mode of trusting it
+        # is a photograph's GPS coordinates served to every co-member.
+        for key in ("exif", "icc_profile", "xmp", "XML:com.adobe.xmp"):
+            img.info.pop(key, None)
+        return {}, [_encode(img, "WEBP", quality=params["quality"], method=params["method"])]
+
+
+def resize(data: bytes, params: dict) -> tuple[dict, list[bytes]]:
+    """A browser capture at another size, in its own format (`skills/browse`).
+
+    A palette or bilevel image is resampled nearest-neighbour instead of
+    Lanczos, since Lanczos on an indexed mode either loses the palette or
+    refuses, and keeping the mode is what lets the result be saved back in its
+    own format.
+    """
+    from PIL import Image
+
+    from istota.lib.image_formats import IMAGE_FORMATS
+
+    with Image.open(io.BytesIO(data), formats=IMAGE_FORMATS) as image:
+        resample = (
+            Image.Resampling.NEAREST
+            if image.mode in ("P", "1")
+            else Image.Resampling.LANCZOS
+        )
+        return {}, [_encode(image.resize(tuple(params["size"]), resample), image.format)]
+
+
+def clip(data: bytes, params: dict) -> tuple[dict, list[bytes]]:
+    """Frames of a GIF-as-MP4 tiled into one JPEG (`lib/gif_frames`)."""
+    try:
+        import av
+    except ImportError:
+        raise Refused("decoder_missing") from None
+    from istota.lib import gif_frames
+
+    try:
+        sheet = gif_frames.tile(lambda: av.open(io.BytesIO(data), mode="r"))
+    except gif_frames.ClipRefused as exc:
+        raise Refused("clip", reason=exc.code) from None
+    return {"size": list(sheet.size)}, [_encode(sheet, "JPEG", quality=85)]
+
+
+def ocr(data: bytes, params: dict) -> tuple[dict, list[bytes]]:
+    """What Tesseract reads: the word table's text and confidence, or the plain text."""
+    from istota.lib import ocr_leaf
+
+    if ocr_leaf.pytesseract is None:
+        raise Refused("ocr_missing")
+    with _open(data) as opened:
+        # pytesseract saves the image under its own format and refuses these
+        # two. A copy has no `format`, so it is saved as PNG, with its mode and
+        # transparency kept.
+        image = opened.copy() if opened.format in ("HEIF", "MPO") else opened
+        try:
+            if params["words"]:
+                return ocr_leaf.read_words(image, preprocess=params["preprocess"]), []
+            return {"text": ocr_leaf.read_text(image)}, []
+        except ocr_leaf.pytesseract.TesseractNotFoundError:
+            raise Refused("tesseract_missing") from None
+        except ocr_leaf.pytesseract.TesseractError:
+            raise Refused("tesseract_failed") from None
+
+
+def _encode(picture, output_format: str, **options) -> bytes:
+    out = io.BytesIO()
+    picture.save(out, output_format, **options)
+    return out.getvalue()
+
+
+# --------------------------------------------------------------------------
 # the protocol
 # --------------------------------------------------------------------------
 
-OPERATIONS = {"render": render}
+OPERATIONS = {
+    "render": render, "outbound": outbound, "avatar": avatar, "resize": resize,
+    "clip": clip, "ocr": ocr,
+}
 
 
 def pack(header: dict, *blobs: bytes) -> bytes:

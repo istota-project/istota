@@ -35,7 +35,6 @@ import subprocess
 from pathlib import Path
 
 from istota.lib import pdf_text
-from istota.lib.image_formats import openable_formats
 from istota.lib.llm_json import candidate_json_blocks
 from istota.health._brain_call import call_health_brain
 from istota.health import db as health_db
@@ -53,6 +52,9 @@ PANEL_SOURCE_CEILING_BYTES = 100 * 1024 * 1024
 # Below this many extracted chars from text-native PDF parsing we assume
 # the PDF is a scan and fall back to OCR.
 _TEXT_NATIVE_MIN_CHARS = 200
+
+#: One image, or one page of a scanned PDF.
+OCR_PAGE_SECONDS = 120.0
 
 
 @contextlib.contextmanager
@@ -105,30 +107,19 @@ def _pdftotext(path: Path) -> str | None:
     return read.text
 
 
-def _ocr_image(path: Path) -> str | None:
+def _ocr_image(path: Path, config=None) -> str | None:
+    from istota.sandbox.decode_worker import DecodeError  # noqa: PLC0415
+    from istota.skills.transcribe.out_of_process import ocr_text  # noqa: PLC0415
+
     try:
-        import pytesseract  # noqa: PLC0415
-        from PIL import Image  # noqa: PLC0415
-    except ImportError:
-        return None
-    try:
-        with Image.open(path, formats=openable_formats()) as img:
-            # pytesseract refuses these two formats. A copy has no `format`, so
-            # it is saved as PNG, with its mode and transparency kept.
-            picture = img.copy() if img.format in ("HEIF", "MPO") else img
-            return pytesseract.image_to_string(picture)
-    except Exception as e:  # noqa: BLE001
+        return ocr_text(str(path), OCR_PAGE_SECONDS, config=config)
+    except (DecodeError, OSError) as e:
         logger.warning("health_ocr_image_failed path=%s error=%s", path, e)
         return None
 
 
-def _ocr_pdf_via_pdftoppm(path: Path) -> str | None:
+def _ocr_pdf_via_pdftoppm(path: Path, config=None) -> str | None:
     if not shutil.which("pdftoppm"):
-        return None
-    try:
-        import pytesseract  # noqa: PLC0415
-        from PIL import Image  # noqa: PLC0415
-    except ImportError:
         return None
     import tempfile
 
@@ -144,37 +135,35 @@ def _ocr_pdf_via_pdftoppm(path: Path) -> str | None:
             return None
         pages: list[str] = []
         for image_path in sorted(Path(tmp).glob("page-*.png")):
-            try:
-                with Image.open(image_path, formats=("PNG",)) as img:
-                    pages.append(pytesseract.image_to_string(img))
-            except Exception:  # noqa: BLE001
-                continue
+            text = _ocr_image(image_path, config)
+            if text is not None:
+                pages.append(text)
         return "\n\f\n".join(pages) if pages else None
 
 
-def extract_text(ctx: HealthContext, panel: Panel) -> str:
+def extract_text(ctx: HealthContext, panel: Panel, *, config=None) -> str:
     """Return the best-effort extracted text for ``panel.source_file``.
 
     Empty string when nothing usable could be extracted. Caller should
     decide whether to surface a warning to the user.
     """
-    with _staged_source(ctx, panel) as source:
+    with _staged_source(ctx, panel, config) as source:
         if source is None:
             return ""
-        return _extract_text_from(source, panel)
+        return _extract_text_from(source, panel, config)
 
 
-def _extract_text_from(source: Path, panel: Panel) -> str:
+def _extract_text_from(source: Path, panel: Panel, config=None) -> str:
     mime = (panel.source_mime or "").lower()
 
     if mime.startswith("image/"):
-        return _ocr_image(source) or ""
+        return _ocr_image(source, config) or ""
 
     if mime == "application/pdf" or source.suffix.lower() == ".pdf":
         text = _pdftotext(source) or ""
         if len(text.strip()) >= _TEXT_NATIVE_MIN_CHARS:
             return text
-        fallback = _ocr_pdf_via_pdftoppm(source)
+        fallback = _ocr_pdf_via_pdftoppm(source, config)
         return fallback or text
 
     return ""

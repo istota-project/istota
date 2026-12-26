@@ -9,10 +9,9 @@ import sys
 
 import pytest
 
+from istota.sandbox import decode_child, decode_worker
 from istota.sandbox.child_env import clean_env
-from istota.skills.transcribe import out_of_process as ocr
 from istota.skills.whisper import out_of_process as whisper
-from istota.transport.whatsapp import gif_frames as gif
 
 #: Stand-ins for what `istota-secrets` exports, one per naming habit.
 SECRETS = {
@@ -65,19 +64,16 @@ class TestTheSpawnedChildren:
         }
         assert extra == set()
 
-    def test_the_ocr_child(self, tmp_path, monkeypatch, daemon_env):
-        argv, out = _report(tmp_path, {"status": "ok", "text": ""})
-        monkeypatch.setattr(ocr, "child_argv", lambda path: argv)
+    @pytest.mark.parametrize("op", sorted(decode_child.OPERATIONS))
+    def test_the_decode_child(self, op, tmp_path, monkeypatch, daemon_env):
+        argv, out = _report(tmp_path, {})
+        monkeypatch.setattr(decode_worker, "_command", lambda *args: argv)
 
-        assert ocr.ocr_image_out_of_process("x.png")["status"] == "ok"
-        self._assert_clean(out, ocr.CHILD_ENV)
-
-    def test_the_gif_child(self, tmp_path, monkeypatch, daemon_env):
-        argv, out = _report(tmp_path, {"status": "ok"})
-        monkeypatch.setattr(gif, "child_argv", lambda src, dest: argv)
-
-        assert gif.extract_frames("a", "b") is None
-        self._assert_clean(out, ())
+        with pytest.raises(decode_worker.DecodeError):
+            decode_worker.decode(op, b"", {}, timeout=60, max_output=1 << 16)
+        self._assert_clean(
+            out, (*decode_child.ENVIRONMENT.get(op, ()), *decode_child.FIXED_ENVIRONMENT),
+        )
 
     def test_the_whisper_child(self, tmp_path, monkeypatch, daemon_env):
         argv, out = _report(tmp_path, {"status": "ok", "text": ""})
@@ -99,7 +95,7 @@ class TestTheSpawnedChildren:
         assert seen["https_proxy"] == "http://proxy.example:3128"
 
 
-@pytest.mark.parametrize("allow", [ocr.CHILD_ENV, whisper.CHILD_ENV])
+@pytest.mark.parametrize("allow", [*decode_child.ENVIRONMENT.values(), whisper.CHILD_ENV])
 def test_no_allowlist_names_a_credential(allow):
     words = ("TOKEN", "SECRET", "PASSWORD", "KEY", "CREDENTIAL")
     assert [name for name in allow if any(word in name.upper() for word in words)] == []

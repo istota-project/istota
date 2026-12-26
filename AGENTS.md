@@ -153,6 +153,11 @@ src/istota/
 │   ├── network_proxy.py  # CONNECT proxy for network isolation
 │   ├── kv_namespaces.py  # Which `istota_kv` namespaces the model may not touch → sandbox.md
 │   ├── git_hardening.py  # The `-c` overrides that stop a repository's own config running a program → sandbox.md
+│   ├── decode_worker.py  # Every image and GIF somebody else made, decoded in a child with no network, no data and no secrets → sandbox.md
+│   ├── decode_child.py   # That child: the operations and the pipe protocol, the only `Image.open` in `src/istota` → sandbox.md
+│   ├── child_pipe.py     # Bytes to a child on stdin and its answer back, under a cap and a deadline: the decode and KeePass workers → sandbox.md
+│   ├── child_env.py      # `clean_env`: the environment of a child that needs none of the daemon's → sandbox.md
+│   ├── system_namespace.py  # A bwrap namespace of system directories and the binds a caller names: the decoder, daemon-side git → sandbox.md
 │   ├── git_namespace.py  # Daemon-side git in a namespace holding one user's repositories: the code review, the reaper, the repos migrator → sandbox.md
 │   ├── git_remote_scrub.py  # Strips credentials out of the git configs under `developer.repos_dir` → sandbox.md
 │   ├── user_scope.py     # Scoping a user id under a root, in one place → sandbox.md
@@ -210,6 +215,8 @@ src/istota/
 │   ├── known_browser.py  # The signed cookie naming the users who signed in from a browser: picks a budget and decides the new-browser notice, authenticates nothing → web-ui.md
 │   ├── common_passwords.py  # The passwords `password_policy_error` refuses as common ones
 │   ├── webhook_receiver.py  # FastAPI: Overland GPS, etc.
+│   ├── daemon_requests.py  # Work the web process leaves for the daemon with a staged upload, and the answer: health extraction, avatar uploads → sandbox.md
+│   ├── avatar_requests.py  # A profile picture or bot icon handed to the daemon, which can confine the decoder → web-ui.md
 │   ├── garmin_routes.py  # Module-agnostic Garmin auth router (/api/garmin/*), shared by Health + Location
 │   ├── setup_app.py      # The first-run setup server (`istota setup --web`): runs with no config, one-use setup code, in-memory draft → install.md
 │   ├── setup_checks.py   # Its connection checks (model, Nextcloud, email, calendar, address) against the config setup would write, plain messages only → install.md
@@ -260,7 +267,7 @@ src/istota/
 │   ├── image_formats.py  # The formats an `Image.open` offers its bytes to, and the one HEIF registration → leaf-modules.md
 │   ├── audio_sniff.py    # Which bytes are audio the transcription pipeline decodes, and `AUDIO_EXTENSIONS` → leaf-modules.md
 │   ├── video_sniff.py    # Which bytes are an MP4 the GIF frame extractor opens → leaf-modules.md
-│   ├── gif_frames.py     # The child that tiles a GIF-as-MP4's frames into one JPEG; stdlib, PyAV and Pillow → leaf-modules.md
+│   ├── gif_frames.py     # A GIF-as-MP4's frames tiled into one sheet, in the decode child → leaf-modules.md
 │   ├── pdf_text.py       # The one caller of `pdftotext`: a page range, a hard timeout, and why no text came back; health's extractors and money's PDF statements → leaf-modules.md
 │   ├── untrusted.py      # One fence around content somebody else wrote, markers redacted from the content → leaf-modules.md
 │   ├── toml_fence.py     # Where a TOML fence starts and ends, for the four markdown-config parsers → leaf-modules.md

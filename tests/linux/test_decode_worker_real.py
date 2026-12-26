@@ -7,12 +7,13 @@ line runs with a probe in the decoder's place, and then with the decoder.
 import io
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from istota.config import Config
 from istota.executor import _bwrap_available
@@ -114,6 +115,60 @@ def test_it_decodes_in_there(config):
     )
     assert answer.fields["vision_size"] == [1567, 104]
     decode_worker.image_blob(answer, 0, "image/png", (1567, 104))
+
+
+def test_the_other_operations_work_in_there(config, monkeypatch):
+    """Each with what it needs from the environment and under its own memory cap."""
+    photo = io.BytesIO()
+    Image.effect_noise((4000, 3000), 40).convert("RGB").save(photo, "JPEG")
+
+    def run(op, **params):
+        return decode_worker.decode(
+            op, photo.getvalue(), params, timeout=90, max_output=1 << 24, config=config,
+        )
+
+    sent = run(
+        "outbound", max_pixels=50_000_000, max_edge=2048, max_bytes=8 << 20, png=False,
+        jpeg_quality=85,
+    )
+    decode_worker.image_blob(sent, 0, "image/jpeg", (2048, 1536))
+    face = run(
+        "avatar", edge=192, max_pixels=50_000_000, formats=["JPEG"], quality=85, method=4,
+    )
+    decode_worker.image_blob(face, 0, "image/webp", (192, 192))
+    decode_worker.image_blob(run("resize", size=[400, 300]), 0, "image/jpeg", (400, 300))
+
+
+def test_a_large_heic_photo_fits_the_memory_caps(config):
+    """libheif decodes on threads, whose arenas count against the cap."""
+    pillow_heif = pytest.importorskip("pillow_heif")
+    for op, size, params in (
+        ("render", (8000, 6000), LIMITS),
+        ("avatar", (3200, 2400), {
+            "edge": 192, "max_pixels": 8_000_000, "formats": ["HEIF"], "quality": 82, "method": 4,
+        }),
+    ):
+        photo = io.BytesIO()
+        noise = Image.effect_noise((size[0] // 8, size[1] // 8), 40).convert("RGB").resize(size)
+        pillow_heif.from_pillow(noise).save(photo, quality=60)
+        answer = decode_worker.decode(
+            op, photo.getvalue(), params, timeout=90, max_output=1 << 24, config=config,
+        )
+        assert answer.blobs
+
+
+@pytest.mark.skipif(shutil.which("tesseract") is None, reason="tesseract is not installed")
+def test_tesseract_runs_in_there(config, tmp_path):
+    from istota.skills.transcribe.out_of_process import ocr_image_out_of_process
+
+    picture = Image.new("RGB", (900, 120), "white")
+    ImageDraw.Draw(picture).text(
+        (30, 20), "Account 12345", fill="black", font=ImageFont.load_default(size=60),
+    )
+    picture.save(tmp_path / "shot.png")
+
+    result = ocr_image_out_of_process(str(tmp_path / "shot.png"), config=config)
+    assert result["text"] == "Account 12345", result
 
 
 def test_the_largest_accepted_picture_fits_the_memory_cap(config):

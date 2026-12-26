@@ -16,14 +16,15 @@ same child without the namespace.
 
 **The answer is untrusted.** A caller gets blobs whose signature and header
 size were checked against what the child claimed and against the caller's own
-limits, with no decode here. A field is used only after `field` or `size` has
+limits, with no decode here. A field is used only after `field` or `size_field` has
 checked its type.
 
 **Bounds.** One deadline covers waiting for a slot and the child, which is
 killed at it and has an alarm of its own. An answer over the caller's cap is
 refused. On Linux each operation has an address-space cap
 (`decode_child.MEMORY_BYTES`), which macOS does not honour. `MAX_CHILDREN` run
-at once in one process, whatever the number of tasks and images.
+at once in one process, whatever the number of tasks and images, and OCR leaves
+one of those slots to the rest.
 """
 
 from __future__ import annotations
@@ -35,7 +36,6 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -59,6 +59,15 @@ __all__ = [
 #: pictures, and a full-size one takes a few hundred MB while it is decoded.
 MAX_CHILDREN = 4
 _slots = threading.BoundedSemaphore(MAX_CHILDREN)
+#: Tesseract may take a minute, so one slot is always left to the operations
+#: that take a second.
+_ocr_slots = threading.BoundedSemaphore(MAX_CHILDREN - 1)
+#: The longest wait after which a child that ran out of time is still its
+#: file's fault, as a share of the caller's deadline.
+_FAIR_WAIT = 0.1
+
+#: A source is held in memory while it waits for a slot.
+MAX_SOURCE_BYTES = 512 * 1024 * 1024
 
 #: What the loader needs under `/etc`, and Debian's alternatives links.
 _ETC = ("/etc/ld.so.cache", "/etc/alternatives")
@@ -127,27 +136,45 @@ def decode(
     """Run `decode_child`'s `op` on `source`, bytes or an open descriptor.
 
     A descriptor is read from its start up to the size it has now, and is
-    neither moved nor closed. Raises `DecodeError`.
+    neither moved nor closed. It is read before a slot is taken, since a file
+    on a stalled mount must not hold one. Raises `DecodeError`, and `OSError`
+    where the descriptor cannot be read.
     """
-    deadline = time.monotonic() + timeout
-    env = clean_env(decode_child.ENVIRONMENT.get(op, ()))
+    data = _read(source) if isinstance(source, int) else source
+    started = time.monotonic()
+    deadline = started + timeout
+    env = clean_env(decode_child.ENVIRONMENT.get(op, ()), **decode_child.FIXED_ENVIRONMENT)
     argv = _command(op, timeout, must_confine(config), env)
-    if not _slots.acquire(timeout=max(0.0, timeout)):
-        logger.warning("decode.busy op=%s", op)
-        raise DecodeError("busy")
+    held = _take_slots(op, deadline)
+    waited = time.monotonic() - started
     try:
         raw = child_pipe.exchange(
-            argv, _feed(decode_child.pack(params), source),
+            argv, iter((decode_child.pack(params), data)),
             env=env, cap=max_output, timeout=max(0.0, deadline - time.monotonic()),
         )
     except child_pipe.ChildError as exc:
         code = _PIPE_CODES[type(exc)]
+        if code == "timeout" and waited > timeout * _FAIR_WAIT:
+            code = "busy"
         # How the decoder ended is the interesting half of a crash.
         logger.warning("decode.%s op=%s detail=%s", code, op, exc)
         raise DecodeError(code) from None
     finally:
-        _slots.release()
+        for slots in held:
+            slots.release()
     return _parse(raw)
+
+
+def _take_slots(op: str, deadline: float) -> list[threading.BoundedSemaphore]:
+    held: list[threading.BoundedSemaphore] = []
+    for slots in (_ocr_slots, _slots) if op == "ocr" else (_slots,):
+        if not slots.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            for taken in held:
+                taken.release()
+            logger.warning("decode.busy op=%s", op)
+            raise DecodeError("busy")
+        held.append(slots)
+    return held
 
 
 _PIPE_CODES = {
@@ -184,19 +211,17 @@ def _command(op: str, timeout: float, confine: bool, env: dict[str, str]) -> lis
     return wrapped
 
 
-def _feed(request: bytes, source: bytes | int) -> Iterator[bytes]:
-    yield request
-    if not isinstance(source, int):
-        yield source
-        return
-    size = os.fstat(source).st_size
-    offset = 0
-    while offset < size:
-        chunk = os.pread(source, min(_CHUNK, size - offset), offset)
+def _read(fd: int) -> bytes:
+    size = os.fstat(fd).st_size
+    if size > MAX_SOURCE_BYTES:
+        raise DecodeError("too_large")
+    data = bytearray()
+    while len(data) < size:
+        chunk = os.pread(fd, min(_CHUNK, size - len(data)), len(data))
         if not chunk:
-            return
-        offset += len(chunk)
-        yield chunk
+            break
+        data += chunk
+    return bytes(data)
 
 
 # --------------------------------------------------------------------------
@@ -214,7 +239,7 @@ def _parse(raw: bytes) -> Answer:
         raise DecodeError("protocol")
     if header.get("ok") is not True:
         error, name = header.get("error"), header.get("name")
-        if error not in decode_child.ERRORS:
+        if not isinstance(error, str) or error not in decode_child.ERRORS:
             raise DecodeError("protocol")
         raise DecodeError(error, name if _is_builtin_exception(name) else "", fields)
     lengths = header.get("blobs")
@@ -238,7 +263,7 @@ def _is_builtin_exception(name: object) -> bool:
     return isinstance(kind, type) and issubclass(kind, BaseException)
 
 
-def field(fields: dict, name: str, kind: type):
+def field(fields: dict, name: str, kind: "type | tuple[type, ...]"):
     """`fields[name]`, which has to be a `kind`. An int is never a bool."""
     value = fields.get(name)
     if not isinstance(value, kind) or (kind is not bool and isinstance(value, bool)):

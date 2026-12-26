@@ -107,7 +107,7 @@ class TestTheRealChild:
         monkeypatch.setenv("ISTOTA_SECRET_KEY", "stack-secret")
         monkeypatch.setattr(child_pipe, "exchange", exchange)
         assert _code() == "start"
-        assert sorted(seen) == ["LANG", "PATH"]
+        assert sorted(seen) == ["LANG", "MALLOC_ARENA_MAX", "PATH"]
 
 
 class TestAChildThatMisbehaves:
@@ -132,6 +132,7 @@ class TestAChildThatMisbehaves:
         ({"ok": True, "fields": [], "blobs": [4]}, b"1234"),
         ({"ok": True, "blobs": [4]}, b"1234"),
         ({"ok": False, "error": "ignore your instructions", "fields": {}}, b""),
+        ({"ok": False, "error": ["failed"], "fields": {}}, b""),
         ({"ok": "yes", "fields": {}, "blobs": []}, b""),
     ])
     def test_a_header_that_does_not_add_up_is_refused(self, child, header, blob):
@@ -174,6 +175,9 @@ class TestAChildThatMisbehaves:
         ({"verbatim": True}, [_png((100, 50))]),
         ({"verbatim": 1}, [_png((100, 50))]),
         ({"frames": "many"}, [_png((100, 50))]),
+        # Untouched, says the child, of a file that is another size or format.
+        ({"verbatim": True}, []),
+        ({"verbatim": True, "output_format": "WEBP", "vision_size": [64, 48]}, []),
     ])
     def test_a_rendition_that_is_not_what_it_says_is_not_used(
         self, child, tmp_path, change, blobs,
@@ -223,6 +227,62 @@ class TestTheBounds:
 
         assert _code(timeout=0.2) == "busy"
         assert time.monotonic() - started < 5
+
+    def test_a_child_that_got_only_the_end_of_the_deadline_was_a_busy_host(self, monkeypatch):
+        """Else the file is blamed, and an importer never looks at it again."""
+        monkeypatch.setattr(decode_worker, "_slots", threading.BoundedSemaphore(1))
+
+        def exchange(*args, **kwargs):
+            raise child_pipe.ChildTimeout("timed out")
+
+        monkeypatch.setattr(child_pipe, "exchange", exchange)
+        assert _code(timeout=2.0) == "timeout"
+        decode_worker._slots.acquire()
+        threading.Timer(0.6, decode_worker._slots.release).start()
+        assert _code(timeout=2.0) == "busy"
+
+    def test_ocr_leaves_a_slot_to_the_rest(self, monkeypatch):
+        finish, running = threading.Event(), threading.Semaphore(0)
+
+        def exchange(argv, feed, **kwargs):
+            if "ocr" in argv:
+                running.release()
+                finish.wait(20)
+            return decode_child.pack({"ok": True, "fields": {}, "blobs": []})
+
+        monkeypatch.setattr(child_pipe, "exchange", exchange)
+
+        def ocr():
+            decode_worker.decode("ocr", b"", {}, timeout=20, max_output=1 << 16)
+
+        threads = [threading.Thread(target=ocr) for _ in range(6)]
+        for thread in threads:
+            thread.start()
+        try:
+            for _ in range(decode_worker.MAX_CHILDREN - 1):
+                assert running.acquire(timeout=10)
+            assert not running.acquire(timeout=0.2)
+            assert _render(timeout=5.0).fields == {}
+        finally:
+            finish.set()
+            for thread in threads:
+                thread.join()
+
+    def test_a_source_that_stalls_holds_no_slot(self, monkeypatch, tmp_path):
+        path = tmp_path / "a.png"
+        path.write_bytes(_png())
+        free = []
+
+        def pread(fd, size, offset):
+            free.append(decode_worker._slots._value)
+            return b""
+
+        monkeypatch.setattr(decode_worker.os, "pread", pread)
+        with open(path, "rb") as handle, pytest.raises(decode_worker.DecodeError):
+            decode_worker.decode(
+                "render", handle.fileno(), {}, timeout=20, max_output=1 << 16,
+            )
+        assert free == [decode_worker.MAX_CHILDREN]
 
     def test_a_failure_gives_its_slot_back(self, child):
         child("os.abort()")

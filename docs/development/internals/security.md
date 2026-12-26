@@ -25,6 +25,7 @@ Where the security behaviour that the published pages describe is written, and w
 | Containers cannot reach the Mac's loopback, and what the folder lets through | `host/istota-devbox-egress.sh`, `host/lima/istota.yaml` | `tests/vm/test_host_folder.py` |
 | The VM reaches nothing on the Mac's loopback, and only two of its ports are on the Mac | `host/lima/istota.yaml`, `host/mac/istota-stack` | `tests/vm/test_mac_network.py` |
 | An uploaded backup or KeePass file is decrypted in a bounded child, one at a time | `src/istota/credentials/kdbx_worker.py` | `tests/test_kdbx_worker.py`, `tests/linux/test_kdbx_worker_address_space.py` |
+| An image or GIF somebody sent is decoded in a child with no network, no data and no secrets, and nowhere else | `src/istota/sandbox/decode_worker.py` | `tests/test_image_formats.py`, `tests/linux/test_decode_worker_real.py`, `tests/image/test_decode_worker_image.py` |
 | A task writes the store of All users only for an admin | `src/istota/groups/system.py` | `tests/test_all_users_task_writes.py` |
 | A page of the web app runs only the bundle's scripts, and another site cannot frame it | `web/csp.js`, `src/istota/webui/response_headers.py` | `web/scripts/check-csp.mjs` in every build, `web/scripts/csp.test.ts`, `tests/test_response_headers.py` |
 | Release tags, rotation records, retired keys | `host/istota-stack`, `scripts/rotate-release-key.sh` | `tests/test_release_signing.py`, `tests/test_host_units.py` |
