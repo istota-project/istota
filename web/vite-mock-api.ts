@@ -5329,8 +5329,8 @@ const MOCK_CONNECTIONS_EMPTY = process.env.VITE_MOCK_CONNECTIONS === 'empty';
 /**
  * `VITE_MOCK_VPN` picks the VPN card's state: `working` (the default), `off`,
  * `incomplete`, `unchecked` (Check now then finds it working), `stale`,
- * `failed`, `warning`, `nohosts`, `all`, `custom`, `feedsonly`, `unused`, named
- * exits (`exits`, `exits-broken` with an empty and a missing one, `exits-provider`
+ * `failed`, `warning`, `nohosts`, `all`, `cities` (many to leave from), `custom`,
+ * `feedsonly`, `unused`, named exits (`exits`, `exits-broken` with an empty and a missing one, `exits-provider`
  * with a provider that has none), exits that are places (`exits-places`: a city with
  * ten relays, a whole country and a written list; `exits-owned`: the same with
  * `owned_only` on; `exits-places-broken`: places with no relay, each for another
@@ -5449,7 +5449,10 @@ const MOCK_VPN_SETTINGS = {
   direct_hosts: MOCK_VPN_STATE === 'all' ? ['shop.example.com'] : ([] as string[]),
   when_down: MOCK_VPN_STATE === 'suspended-block' ? 'block' : 'direct',
   countries: ['off', 'custom'].includes(MOCK_VPN_STATE) ? [] : ['Poland'],
-  cities: [] as string[],
+  cities:
+    MOCK_VPN_STATE === 'cities'
+      ? ['Warsaw', 'Berlin', 'Frankfurt', 'Amsterdam', 'Brussels', 'Copenhagen', 'Stockholm']
+      : ([] as string[]),
   relays: [] as string[],
   owned_only: MOCK_VPN_OWNED_ONLY,
   exits: Object.fromEntries(

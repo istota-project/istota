@@ -161,6 +161,7 @@ describe('the VPN card', () => {
   it.each([
     [{ cities: ['Warsaw', 'Gdansk'] }, 'Warsaw or Gdansk, Poland'],
     [{ relays: ['pl-waw-wg-101'] }, 'pl-waw-wg-101'],
+    [{ relays: ['pl-waw-wg-101', 'pl-waw-wg-102', 'pl-waw-wg-103'] }, 'pl-waw-wg-101 and 2 more'],
     [{ countries: [] }, 'Any country'],
     [{ provider: 'custom', endpoint: '192.0.2.10:51820' }, '192.0.2.10:51820'],
   ])('says where %j leaves from', async (over, place) => {

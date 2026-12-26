@@ -77,6 +77,12 @@ type VpnReads = Pick<
 > &
   VpnExit;
 
+/** The first relay of a list and how many more there are: a list can be long. */
+function relayList(relays: string[]): string {
+  const [first = '', ...others] = relays;
+  return others.length > 0 ? `${first} and ${others.length} more` : first;
+}
+
 /** Each way a website can be read, with the websites that take it: the VPN's own exit
  *  if one does, the named exits, the names that are no exit, then the websites read
  *  without the VPN. */
@@ -90,19 +96,17 @@ export function vpnWays(vpn: VpnReads): VpnWay[] {
     ways.push({
       name: DEFAULT_EXIT,
       kind: 'default',
-      place: vpnExit(vpn),
+      place: (vpn.provider !== 'custom' && relayList(vpn.relays)) || vpnExit(vpn),
       hosts: [...new Set([...(vpn.all_sites ? [] : vpn.hosts), ...hosts(DEFAULT_EXIT)])],
       problem: '',
     });
   }
   for (const [name, exit] of Object.entries(vpn.exits)) {
     assigned.delete(name);
-    const [first = '', ...others] = exit.relays;
-    const relays = others.length > 0 ? `${first} and ${others.length} more` : first;
     ways.push({
       name,
       kind: 'named',
-      place: exit.place || relays,
+      place: exit.place || relayList(exit.relays),
       hosts: hosts(name),
       problem: exit.problem,
     });

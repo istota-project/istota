@@ -288,7 +288,7 @@
   /* A line for each exit: its name, its place and its websites. */
   .ways {
     display: grid;
-    grid-template-columns: minmax(5rem, max-content) max-content minmax(0, 1fr);
+    grid-template-columns: minmax(5rem, max-content) fit-content(18rem) minmax(0, 1fr);
     align-items: baseline;
     gap: var(--space-2) var(--space-4);
     margin: 0;
