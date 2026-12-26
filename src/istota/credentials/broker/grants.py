@@ -62,7 +62,10 @@ def put_grant(conn, user_id, name, *, scope_mode="all",
     # survives grant deletion and task retention, so revisions never repeat.
     conn.execute("INSERT OR IGNORE INTO istota_kv (user_id, namespace, key, value) "
                  "VALUES (?, ?, ?, '0')", (user_id, NAMESPACE, "revision:" + name))
-    revision = int(db.kv_get(conn, user_id, NAMESPACE, "revision:" + name)["value"]) + 1
+    stored = db.kv_get(conn, user_id, NAMESPACE, "revision:" + name)
+    if stored is None:
+        raise RuntimeError("the credential grant revision was not stored")
+    revision = int(stored["value"]) + 1
     db.kv_set(conn, user_id, NAMESPACE, "revision:" + name, str(revision))
     conn.execute("""
         INSERT INTO credential_grants
@@ -322,7 +325,8 @@ def needs_approval(conn, task_id, user_id):
 
 def _approved(conn, task_id):
     from istota.rooms import egress
-    return egress.task_credentials(conn, db.get_task(conn, task_id))
+    task = db.get_task(conn, task_id)
+    return egress.task_credentials(conn, task) if task is not None else frozenset()
 
 
 def _withheld(binding, withheld_scopes):

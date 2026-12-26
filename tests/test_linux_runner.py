@@ -857,6 +857,8 @@ class TestNativeModeKeepsTheTierHonest:
         assert ruff, f"{branch} does not run ruff"
         assert run, f"{branch} does not exec pytest"
         assert ruff.start() < run.start(), f"{branch} runs pytest before ruff"
+        types = re.search(r"\bmypy\b", body)
+        assert types and types.start() < run.start(), f"{branch} does not run mypy first"
 
 
 class TestTheDriverHeaderDescribesBothModes:

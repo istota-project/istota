@@ -25,6 +25,7 @@ def directory(path: Path, *, create: bool = False):
     path = path.absolute()
     root = Path(path.anchor)
     parts = path.parts[1:]
+    fd: int | None
     if create:
         fd = open_or_create_dirs(root, parts)
     else:

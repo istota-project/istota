@@ -498,6 +498,8 @@ class _McpServer:
         os.close(fd)
 
     def _on_gate_readable(self) -> None:
+        if self._gate_fd is None:
+            return
         try:
             data = os.read(self._gate_fd, 1)
         except (BlockingIOError, InterruptedError):

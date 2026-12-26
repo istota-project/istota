@@ -82,7 +82,7 @@ Evaluations of the two brains, such as tool use and prompt comparisons, are in a
 
 ## `linux`
 
-`scripts/test-linux.sh` runs `ruff` and then the suite with the Linux tests. It passes its arguments to pytest, so `scripts/test-linux.sh -m linux` runs the Linux tests alone. Run the whole tier under `scripts/qtest`, because it uses every core.
+`scripts/test-linux.sh` runs `ruff`, `mypy` and then the suite with the Linux tests. It passes its arguments to pytest, so `scripts/test-linux.sh -m linux` runs the Linux tests alone. Run the whole tier under `scripts/qtest`, because it uses every core.
 
 | Variable | Effect |
 | --- | --- |

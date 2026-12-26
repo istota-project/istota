@@ -478,7 +478,7 @@ def build_task_runtime(
     proxy_only_env, env = _split_credential_env(
         env, derive_proxy_only_set(skill_index),
     )
-    credential_env = {}
+    credential_env: dict[str, str] = {}
     if config.security.skill_proxy_enabled:
         from .skill_proxy import SkillProxy, effective_client_wait
         # Phase 3: credential set is derived from the loaded skill
@@ -780,6 +780,8 @@ def build_task_runtime(
         # A caller holding a write transaction (execute_task_interactive) would
         # deadlock a second connection's BEGIN IMMEDIATE, so join it instead.
         with db.get_db_if_present(config.db_path, conn) as c:
+            if c is None:
+                raise RuntimeError("the framework database went away")
             began = not c.in_transaction
             if began:
                 c.execute("BEGIN IMMEDIATE")
@@ -787,7 +789,7 @@ def build_task_runtime(
             # the identity gate the settings page uses. A task whose room
             # withholds `developer` is kept out by the snapshot (`_withheld`),
             # not by deleting the rows a concurrent task of this user reads.
-            available = None if config.is_admin(task.user_id) and config.developer.enabled else set()
+            available: set[str] | None = None if config.is_admin(task.user_id) and config.developer.enabled else set()
             sync_forge_bindings(c, task.user_id, config.developer, available_names=available)
             # Grants were never consulted with the broker off, so an install
             # turning it on has none. Granting what exists once, as the
@@ -863,14 +865,14 @@ def build_task_runtime(
                 config, authorized_skills, egress_hosts=grants_in_force,
             )
         else:
-            open_grants: frozenset[str] = frozenset()
+            open_grants: frozenset[str] | None = None
             private_grants = frozenset()
             if granted_hosts:
                 open_grants, private_grants = _egress_grants_in_force(
                     config, task.user_id, granted_hosts, conn,
                 )
             allowed_hosts = _build_network_allowlist(
-                config, authorized_skills, granted_hosts=open_grants,
+                config, authorized_skills, granted_hosts=open_grants or frozenset(),
             )
 
         # Write bridge script to .developer/ (RO inside sandbox)

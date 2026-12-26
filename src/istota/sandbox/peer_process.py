@@ -180,7 +180,7 @@ def descends_from(
     refusal rather than a pass. Stops at pid 1: init is everybody's ancestor,
     and a root of 1 would authorize the whole host.
     """
-    current = pid
+    current: int | None = pid
     for _ in range(max_depth):
         if current is None or current <= 1:
             return False

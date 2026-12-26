@@ -264,7 +264,7 @@ def plugin_service_schemas(skill_index: dict) -> dict[str, dict]:
             sensitive.add((spec.service, spec.key))
     schemas: dict[str, dict] = {}
     for service, keys in plugin_service_keys(skill_index).items():
-        fields = []
+        fields: list[dict[str, object]] = []
         for key in keys:
             if (service, key) in sensitive:
                 fields.append({"key": key, "label": key, "type": "password"})

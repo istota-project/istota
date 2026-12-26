@@ -126,6 +126,8 @@ def retire_user(config, user_id, *, now: float | None = None) -> RetireResult:
                     continue
                 selected.append(item.name)
             if selected:
+                if data is None or passphrase is None:
+                    raise RuntimeError("a preview without the file it read")
                 imported = kdbx_import.apply(config.db_path, user_id, data, passphrase,
                     selected=selected, expected_digest=preview.digest, actor="migration",
                     migration=True, connection=conn).imported

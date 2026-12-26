@@ -500,9 +500,10 @@ class TestTheTestOnlyDependenciesAreDeclared:
 
     # A pytest plugin is registered through an entry point and a linter is run
     # as a binary, so neither is ever named in an `import` statement. Both have
-    # their own coverage: `ruff` in the class below, `pytest-asyncio` in the
+    # their own coverage: `ruff` in the class below, `mypy` in
+    # tests/test_type_gate.py, `pytest-asyncio` in the
     # asyncio_mode setting every async test depends on.
-    NOT_IMPORTED = frozenset({"pytest_asyncio", "ruff"})
+    NOT_IMPORTED = frozenset({"pytest_asyncio", "ruff", "mypy"})
 
     def test_every_dev_group_declaration_is_still_used(self):
         unused = []

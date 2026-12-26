@@ -71,7 +71,7 @@ fi
 # See docs/development/testing.md.
 #
 # No --group flag: uv installs the default groups, so `dev` — pytest, its
-# plugins, jinja2, psutil and ruff — arrives with this. That is why ruff belongs
+# plugins, jinja2, psutil, ruff and mypy — arrives with this. That is why ruff belongs
 # in the group rather than in an extra: `ruff check` is a documented
 # verification step and until ISSUE-301 this command installed no linter at all.
 echo "Installing dependencies..."
@@ -122,6 +122,7 @@ echo "  scripts/qt                    # the edit loop, Python only; the first ru
 echo "  uv run pytest tests/test_x.py -q   # before a commit: the files that cover the change"
 echo "  ruff check --output-format concise src tests testbed \\"
 echo "      docker/browser docker/devbox docker/istota scripts"
+echo "  uv run mypy                   # types"
 echo ""
 echo "Frontend, if you touched web/ (needs npm --prefix web ci first):"
 echo ""

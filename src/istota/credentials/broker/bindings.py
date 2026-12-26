@@ -209,7 +209,7 @@ def credential_name(conn, user_id, name):
 
 def credential_groups(conn, user_id):
     """Entry membership comes from the vault parser, never name suffixes."""
-    groups = {}
+    groups: dict[str, list[str]] = {}
     for row in conn.execute("SELECT key FROM secrets WHERE user_id=? AND service='vault_entries'",
                             (user_id,)):
         name = row[0]
