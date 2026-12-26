@@ -1243,9 +1243,9 @@ describe('chat store — cache write-through from the room stream', () => {
     api.getChatRooms.mockResolvedValue({ rooms: [room(1), room(2)] });
     api.getRoomMessages.mockResolvedValue(emptyHistory);
     await vi.advanceTimersByTimeAsync(1600);
-    expect(api.getRoomEvents).toHaveBeenCalledWith(0, 1);
+    expect(api.getRoomEvents).toHaveBeenCalledWith(0, 1, expect.any(Number));
     await vi.advanceTimersByTimeAsync(1600);
-    expect(api.getRoomEvents).toHaveBeenCalledWith(900, 0, 0, 7);
+    expect(api.getRoomEvents).toHaveBeenCalledWith(900, 0, expect.any(Number), 7);
     s.teardown();
   });
 
@@ -1260,7 +1260,7 @@ describe('chat store — cache write-through from the room stream', () => {
     const s = await freshSession();
     await s.init();
     await vi.advanceTimersByTimeAsync(1600);
-    expect(api.getRoomEvents).toHaveBeenCalledWith(100, 0, 0, 0);
+    expect(api.getRoomEvents).toHaveBeenCalledWith(100, 0, expect.any(Number), 0);
 
     // The recovery's seed (limit=1) answers with a cursor well ahead; the
     // ordinary tail read keeps reporting where the client actually is, so an
@@ -1283,8 +1283,8 @@ describe('chat store — cache write-through from the room stream', () => {
     await vi.advanceTimersByTimeAsync(1600);
 
     // Still asking from where it actually got to.
-    expect(api.getRoomEvents).toHaveBeenCalledWith(100, 0, 0, 0);
-    expect(api.getRoomEvents).not.toHaveBeenCalledWith(500, 0, 0, 0);
+    expect(api.getRoomEvents).toHaveBeenCalledWith(100, 0, expect.any(Number), 0);
+    expect(api.getRoomEvents).not.toHaveBeenCalledWith(500, 0, expect.any(Number), 0);
     s.teardown();
   });
 

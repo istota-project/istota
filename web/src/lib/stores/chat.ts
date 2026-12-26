@@ -25,6 +25,7 @@ import {
   ChatRoomBusyError,
   getChatConfig,
   getChatMessagesView,
+  LOAD_TIMEOUT_MS,
   getRoomMessages,
   getChatRooms,
   getRoomEvents,
@@ -619,7 +620,7 @@ function createSession(): ChatSession {
   // client-side filter; background rooms get real content, not just a count.
   // Cursor is `messages.id` — one monotonic integer over user turns, assistant
   // turns and system rows.
-  let roomStream: { stop: () => void } | null = null;
+  let roomStream: { stop: () => void; reopen: () => void } | null = null;
   // True only while an EventSource is actually open. Positive evidence that no
   // `messages` row can have been missed, which is what lets a recovery skip the
   // history reload (see `recoverStream`'s `metadataOnly`).
@@ -670,6 +671,11 @@ function createSession(): ChatSession {
   // forever and the `recovering` guard would refuse every future attempt.
   // `fetch` has no timeout of its own, so bound these three explicitly.
   const RECOVERY_FETCH_TIMEOUT_MS = 15000;
+  // The least time from the end of one recovery run because the connection
+  // returned to the start of the next. From the end, because a recovery whose
+  // own request times out reports a gap as it ends, and would otherwise start
+  // the next one at once (ISSUE-1502).
+  const RECOVERY_SPACING_MS = 10000;
   // Frames for the room we are mid-send into. The canonical `messages` user row
   // is written by the POST before it returns — and, with user-scoped OAuth on,
   // before a bounded ~5s Talk mirror — so our own echo can arrive while the
@@ -1695,14 +1701,19 @@ function createSession(): ChatSession {
       if (kind === 'done' || kind === 'cancelled' || kind === 'error') settle(kind);
     };
 
+    // One request at a time, for the reason the room stream's poll gives.
+    let polling = false;
     const poll = async (): Promise<boolean> => {
-      if (finished) return false;
+      if (finished || polling) return false;
+      polling = true;
       try {
         const { events } = await getTaskEvents(taskId, lastSeq);
         for (const ev of events) handle(ev.kind, JSON.stringify(ev.payload), ev.seq);
       } catch {
         /* transient; try again next tick */
         return false;
+      } finally {
+        polling = false;
       }
       // A snapshot landed. If SSE is still live beside a running poll timer,
       // the timer was only the hydration retry below — the stream carries the
@@ -2071,7 +2082,7 @@ function createSession(): ChatSession {
     keepOnly(cacheUserId(), [...new Set([...list, ...get(rooms)].map((r) => r.token))]);
   }
 
-  async function refreshRooms(timeoutMs = 0) {
+  async function refreshRooms(timeoutMs = RECOVERY_FETCH_TIMEOUT_MS) {
     let list: ChatRoom[];
     try {
       ({ rooms: list } = await getChatRooms(timeoutMs));
@@ -2918,15 +2929,29 @@ function createSession(): ChatSession {
 
     // Polling fallback over the snapshot endpoint — the same shape streamTask
     // already uses when SSE is unavailable (mock dev backend, buffering proxy).
+    // One at a time: ticks a second apart would stack up behind a request the
+    // connection has dropped, and hold every connection the browser allows.
+    let outstanding: object | null = null;
     const poll = async () => {
-      if (stopped) return;
+      if (stopped || outstanding) return;
+      const mine = {};
+      outstanding = mine;
+      try {
+        await pollOnce();
+      } finally {
+        if (outstanding === mine) outstanding = null;
+      }
+    };
+    const pollOnce = async () => {
       // A tick spent buying a cursor rather than a backlog. `init()` could not
       // reach the server, so this is the first contact that can — and asking
       // for the tail from zero here is what would replay the whole history.
       // limit=1 is the same MAX(id) gate `init()` uses.
       if (!roomCursorSeeded) {
         try {
-          const seed = await getRoomEvents(0, 1);
+          const seed = await getRoomEvents(0, 1, RECOVERY_FETCH_TIMEOUT_MS);
+          // `reopen` lets a second seed start beside a hung one.
+          if (roomCursorSeeded) return;
           roomCursor = seed.cursor;
           roomDeletionCursor = Number(seed.deletion_cursor) || 0;
           roomCursorSeeded = true;
@@ -2942,7 +2967,12 @@ function createSession(): ChatSession {
         return;
       }
       try {
-        const page = await getRoomEvents(roomCursor, 0, 0, roomDeletionCursor);
+        const page = await getRoomEvents(
+          roomCursor,
+          0,
+          RECOVERY_FETCH_TIMEOUT_MS,
+          roomDeletionCursor,
+        );
         lastRoomEventAt = Date.now();
         // Deletions first, and before the gap bail-out: a gap reloads the open
         // room from the server, which already omits the deleted rows, but the
@@ -3129,9 +3159,22 @@ function createSession(): ChatSession {
       };
     }
 
+    // For a connection that has been away. A stream or a poll whose connection
+    // died under it reports nothing, so it is replaced rather than asked.
+    const reopen = () => {
+      if (stopped) return;
+      closeEs();
+      sseFailures = 0;
+      outstanding = null;
+      connect();
+      if (es) return;
+      if (pollTimer) void poll();
+      else startPolling();
+    };
+
     connect();
     if (!es) startPolling();
-    roomStream = { stop: halt };
+    roomStream = { stop: halt, reopen };
   }
 
   /**
@@ -3172,10 +3215,11 @@ function createSession(): ChatSession {
     // its expiry out on a read nobody asked for.
     let repainted = false;
     if (userIdFromPointer) {
-      const live = await getChatConfig().catch(() => null);
+      const live = await getChatConfig(RECOVERY_FETCH_TIMEOUT_MS).catch(() => null);
       if (superseded()) return;
       if (live) repainted = settleSeededUser(live);
     }
+    roomStream?.reopen();
     await recoverStream(null);
     if (superseded()) return;
     if (repainted) {
@@ -3208,6 +3252,47 @@ function createSession(): ChatSession {
     if (rid != null) await drainSendQueue(rid);
   }
 
+  let backOnlineEndedAt = -Infinity;
+  let backOnlineRunning = false;
+  let backOnlineOwed = false;
+  let backOnlineTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** Run now, or once when the spacing allows. A return is never dropped. */
+  function backOnlineSpaced() {
+    if (!initFinished) return; // `onBackOnline` would refuse; do not spend the spacing on it
+    if (backOnlineRunning) {
+      backOnlineOwed = true;
+      return;
+    }
+    const wait = backOnlineEndedAt + RECOVERY_SPACING_MS - Date.now();
+    if (wait <= 0 && backOnlineTimer === null) {
+      void runBackOnline();
+      return;
+    }
+    // Only the reload waits. What the user wrote goes now, ahead of anything
+    // they write next.
+    const rid = get(activeRoomId);
+    if (rid != null && !recovering) void drainSendQueue(rid);
+    if (backOnlineTimer !== null) return;
+    backOnlineTimer = setTimeout(() => {
+      backOnlineTimer = null;
+      // Offline again: the next return asks for its own.
+      if (get(online)) backOnlineSpaced();
+    }, wait);
+  }
+
+  async function runBackOnline() {
+    backOnlineRunning = true;
+    backOnlineOwed = false;
+    try {
+      await onBackOnline();
+    } finally {
+      backOnlineRunning = false;
+      backOnlineEndedAt = Date.now();
+      if (backOnlineOwed && unwatchOnline && get(online)) backOnlineSpaced();
+    }
+  }
+
   /**
    * Watch the connectivity store for the transition *into* online.
    *
@@ -3226,13 +3311,17 @@ function createSession(): ChatSession {
     unwatchOnline = online.subscribe((now) => {
       const transitioned = now && !was;
       was = now;
-      if (transitioned) void onBackOnline();
+      if (transitioned) backOnlineSpaced();
     });
   }
 
   function stopConnectivityWatch() {
     if (unwatchOnline) unwatchOnline();
     unwatchOnline = null;
+    if (backOnlineTimer !== null) clearTimeout(backOnlineTimer);
+    backOnlineTimer = null;
+    backOnlineOwed = false;
+    backOnlineEndedAt = -Infinity;
   }
 
   function stopRoomStream() {
@@ -3508,7 +3597,7 @@ function createSession(): ChatSession {
    */
   function loadHistory(
     roomId: number,
-    timeoutMs = 0,
+    timeoutMs = LOAD_TIMEOUT_MS,
     opts: { request?: Promise<ChatHistory>; quiet?: boolean } = {},
   ): Promise<boolean> {
     const load = runLoad(roomId, timeoutMs, opts);
@@ -3978,7 +4067,7 @@ function createSession(): ChatSession {
   async function askCursors() {
     try {
       // limit=1 → the server answers from its MAX(id) gate, not a page.
-      const seed = await getRoomEvents(0, 1);
+      const seed = await getRoomEvents(0, 1, LOAD_TIMEOUT_MS);
       noteCursors(seed.cursor, Number(seed.deletion_cursor) || 0);
     } catch {
       /* left unseeded; see `seedRoomStream` */
@@ -4123,7 +4212,11 @@ function createSession(): ChatSession {
     ) => {
       show('room', room.id);
       setRoomUnread(room.id, 0);
-      opened = { id: room.id, token: room.token, load: loadHistory(room.id, 0, opts) };
+      opened = {
+        id: room.id,
+        token: room.token,
+        load: loadHistory(room.id, LOAD_TIMEOUT_MS, opts),
+      };
       opened.load.catch(() => {}); // awaited below, or left behind
     };
 
@@ -4150,7 +4243,7 @@ function createSession(): ChatSession {
       readOnView.set(from?.chat_read_on_view === true);
     };
     const configure = async () => {
-      live = await getChatConfig().catch(() => null);
+      live = await getChatConfig(LOAD_TIMEOUT_MS).catch(() => null);
       if (superseded()) return;
       if (live && confirmedId && (live.user_id ?? confirmedId) !== confirmedId) {
         // The account changed since the layout asked. Nothing asked for or
@@ -4201,7 +4294,7 @@ function createSession(): ChatSession {
 
     try {
       const configured = configure();
-      const listing = getChatRooms();
+      const listing = getChatRooms(LOAD_TIMEOUT_MS);
       // Each is awaited later than it can fail.
       configured.catch(() => {});
       listing.catch(() => {});
@@ -4221,7 +4314,7 @@ function createSession(): ChatSession {
         } else {
           const id = known?.id ?? (open.room ? null : savedRoomId);
           if (id != null) {
-            held = { id, request: getRoomMessages(id) };
+            held = { id, request: getRoomMessages(id, { timeoutMs: LOAD_TIMEOUT_MS }) };
             held.request.catch(() => {});
           }
         }

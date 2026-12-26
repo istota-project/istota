@@ -230,6 +230,45 @@ describe('sendChatMessage', () => {
   });
 });
 
+describe('a read that never answers', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it.each([
+    ['notification counts', () => api.getNotificationCounts()],
+    ['held drafts', () => api.listOutboundDrafts()],
+    ['network requests', () => api.listNetworkRequests()],
+    ['task events', () => api.getTaskEvents(1)],
+    ['commands', () => api.fetchChatCommands()],
+    ['a page of a room', () => api.getRoomMessages(1)],
+    ['a page of every room', () => api.getChatMessagesView('all')],
+  ])('is given up on: %s', async (_name, read) => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(
+      (_url: string, init: RequestInit) =>
+        new Promise((_, reject) =>
+          init.signal?.addEventListener('abort', () => reject(new Error('aborted'))),
+        ),
+    );
+    const failed = read().then(
+      () => false,
+      () => true,
+    );
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await Promise.race([failed, Promise.resolve('hanging')])).toBe(true);
+  });
+});
+
+describe('the browser cache', () => {
+  // Chrome lets one request per URL through its cache at a time. A read left
+  // hanging by a dead connection then held back every later one to the same
+  // address, whether the server was back or not (ISSUE-1502).
+  it('is bypassed, so a hanging read cannot hold back the next one', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { rooms: [] }));
+    await api.getChatRooms();
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ cache: 'no-store' });
+  });
+});
+
 describe('the probe', () => {
   it('asks the server and resolves the store', async () => {
     connectivity.noteTransport(false, 'unreachable');
