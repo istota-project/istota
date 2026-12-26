@@ -33,6 +33,14 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/** Report a transport result and let it settle. */
+async function report(reachable: boolean) {
+  connectivity.noteTransport(reachable, 'unreachable');
+  await vi.advanceTimersByTimeAsync(
+    reachable ? connectivity.SETTLE_ONLINE_MS : connectivity.SETTLE_OFFLINE_MS,
+  );
+}
+
 describe('navigation unread polling', () => {
   it('starts unknown, runs once per interval, and has one owner', async () => {
     expect(get(store.navUnreadCounts)).toEqual(empty);
@@ -80,13 +88,13 @@ describe('navigation unread polling', () => {
     store.startNavUnreadPoll('alice');
     await vi.advanceTimersByTimeAsync(0);
     if (pause === 'hidden') visibility('hidden');
-    else connectivity.noteTransport(false, 'unreachable');
+    else await report(false);
     expect(get(store.navUnreadCounts)).toEqual(empty);
     store.invalidateNavUnreadCounts();
     await vi.advanceTimersByTimeAsync(90_000);
     expect(api.getNavUnreadCounts).toHaveBeenCalledTimes(1);
     if (pause === 'hidden') visibility('visible');
-    else connectivity.noteTransport(true);
+    else await report(true);
     window.dispatchEvent(new Event('focus'));
     visibility('visible');
     await vi.advanceTimersByTimeAsync(0);
@@ -95,14 +103,29 @@ describe('navigation unread polling', () => {
 
   it.each(['hidden', 'offline'])('waits to fetch when started %s', async (pause) => {
     if (pause === 'hidden') visibility('hidden');
-    else connectivity.noteTransport(false, 'unreachable');
+    else await report(false);
     store.startNavUnreadPoll('alice');
     await vi.advanceTimersByTimeAsync(60_000);
     expect(api.getNavUnreadCounts).not.toHaveBeenCalled();
     if (pause === 'hidden') visibility('visible');
-    else connectivity.noteTransport(true);
+    else await report(true);
     await vi.advanceTimersByTimeAsync(0);
     expect(api.getNavUnreadCounts).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the counts over a lost request and asks again soon', async () => {
+    store.startNavUnreadPoll('alice');
+    await vi.advanceTimersByTimeAsync(0);
+    api.getNavUnreadCounts.mockImplementationOnce(async () => {
+      connectivity.noteTransport(false, 'unreachable');
+      throw new Error('unreachable');
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    connectivity.noteTransport(true);
+    expect(get(store.navUnreadCounts).chat).toBe(4);
+    api.getNavUnreadCounts.mockResolvedValue({ ...summary, chat: 9 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(get(store.navUnreadCounts).chat).toBe(9);
   });
 
   it('does not publish a response from before hiding, even after returning', async () => {

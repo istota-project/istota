@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `!stop` with an id, sent in a shared room, answers with only the id when the task belongs to another room. The task is stopped as before.
 - `share create --type talk` follows the same rule as `talk share-file`: a task can post a file only into the conversation it was asked in, or one that nobody but the user and the bot reads.
 - A member who hides a room that is open in Talk stays a member of it. The room stays off their list, and the others still see them among its members. Rooms hidden before the update get their members back, except where the record says somebody has left.
+- Chat leaves offline mode by itself once the server can be reached again. After a dropped connection the "Offline" notice could keep coming back until you reloaded the app. The notice now waits until a gap has lasted three seconds, so a weak connection no longer makes it flicker.
 
 ## [0.59.0] - 2026-12-25
 

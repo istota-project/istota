@@ -107,6 +107,55 @@ describe('noteTransport', () => {
   });
 });
 
+describe('the settled state', () => {
+  it('ignores a gap that closes before it has settled', async () => {
+    stop = store.startConnectivity();
+    store.noteTransport(false, 'unreachable');
+    expect(get(store.online)).toBe(false);
+    // The first probe answers well inside the settling time.
+    await vi.advanceTimersByTimeAsync(store.SETTLE_OFFLINE_MS * 2);
+    expect(get(store.online)).toBe(true);
+    expect(get(store.settledOnline)).toBe(true);
+  });
+
+  it('never moves while requests are failing and answering in turn', async () => {
+    api.getChatConfig.mockRejectedValue(new Error('unreachable'));
+    stop = store.startConnectivity();
+    const seen: boolean[] = [];
+    const unsubscribe = store.settledOnline.subscribe((v) => seen.push(v));
+    for (let i = 0; i < 40; i++) {
+      store.noteTransport(i % 2 === 1, 'unreachable');
+      await vi.advanceTimersByTimeAsync(300);
+    }
+    unsubscribe();
+    expect(seen).toEqual([true]);
+  });
+
+  it('goes offline once a gap has lasted, and back only once the answers have', async () => {
+    api.getChatConfig.mockRejectedValue(new Error('unreachable'));
+    stop = store.startConnectivity();
+    store.noteTransport(false, 'unreachable');
+    await vi.advanceTimersByTimeAsync(store.SETTLE_OFFLINE_MS - 1);
+    expect(get(store.settledOnline)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(get(store.settledOnline)).toBe(false);
+
+    store.noteTransport(true);
+    await vi.advanceTimersByTimeAsync(store.SETTLE_ONLINE_MS - 1);
+    expect(get(store.settledOnline)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(get(store.settledOnline)).toBe(true);
+  });
+
+  it('takes the interface going down at once, even over a gap already noticed', () => {
+    stop = store.startConnectivity();
+    store.noteTransport(false, 'unreachable');
+    expect(get(store.settledOnline)).toBe(true);
+    window.dispatchEvent(new Event('offline'));
+    expect(get(store.settledOnline)).toBe(false);
+  });
+});
+
 describe('navigator.onLine', () => {
   it('forces offline immediately when the interface is already down at start', () => {
     setNavigatorOnLine(false);
@@ -172,12 +221,12 @@ describe('navigator.onLine', () => {
 });
 
 describe('the probe backoff', () => {
-  it('runs 5/10/20/40/60 and then holds at a minute', async () => {
+  it('runs 1/5/10/20 and then holds at 20 seconds', async () => {
     api.getChatConfig.mockRejectedValue(new Error('unreachable'));
     stop = store.startConnectivity();
     store.noteTransport(false, 'unreachable');
 
-    const expected = [5_000, 10_000, 20_000, 40_000, 60_000, 60_000];
+    const expected = [1_000, 5_000, 10_000, 20_000, 20_000, 20_000];
     for (const [i, delay] of expected.entries()) {
       await vi.advanceTimersByTimeAsync(delay - 1);
       expect(api.getChatConfig).toHaveBeenCalledTimes(i);
@@ -199,19 +248,19 @@ describe('the probe backoff', () => {
     stop = store.startConnectivity();
     store.noteTransport(false, 'unreachable');
 
-    // Four failures in, the schedule is out at 60s.
-    await vi.advanceTimersByTimeAsync(5_000 + 10_000 + 20_000 + 40_000);
+    // Four failures in, the schedule is out at 20s.
+    await vi.advanceTimersByTimeAsync(1_000 + 5_000 + 10_000 + 20_000);
     expect(api.getChatConfig).toHaveBeenCalledTimes(4);
 
     api.getChatConfig.mockResolvedValue({});
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(20_000);
     expect(get(store.online)).toBe(true);
 
-    // Offline again: the next probe is 5s away, not 60.
+    // Offline again: the next probe is 1s away, not 20.
     api.getChatConfig.mockRejectedValue(new Error('unreachable'));
     api.getChatConfig.mockClear();
     store.noteTransport(false, 'unreachable');
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(api.getChatConfig).toHaveBeenCalledTimes(1);
   });
 
@@ -234,7 +283,7 @@ describe('the probe backoff', () => {
   it('does not spend a backoff step per trigger that lands during one probe', async () => {
     // Each trigger used to join the running probe and then re-arm on its own
     // when that probe failed, so three triggers took three steps off the
-    // schedule for one attempt: the next probe was 40s out rather than 10s.
+    // schedule for one attempt, and the next probe was far later than it should be.
     // A phone waking in and out of signal produces exactly that overlap.
     let reject: (e: unknown) => void = () => {};
     api.getChatConfig.mockReturnValue(new Promise((_resolve, r) => (reject = r)));
