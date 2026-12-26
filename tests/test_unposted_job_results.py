@@ -357,6 +357,16 @@ class TestIndexEntriesFromBefore:
             assert forget_unposted_jobs(conn) == 1
             assert self._left(conn) == {("alice", ident), (f"channel:{room}", ident)}
 
+    def test_a_room_whose_people_are_not_known_loses_nothing(self, config):
+        """It counts as shared until its roster is read, and can turn out private."""
+        room = _room(config)
+        with db.get_db(config.db_path) as conn:
+            ident = self._entry(conn, room, "scheduled", posted=False)
+            db.mark_roster_unknown(conn, room, "talk")
+            assert db.others_read_room(conn, room)
+            assert forget_unposted_jobs(conn) == 0
+            assert self._left(conn) == {("alice", ident), (f"channel:{room}", ident)}
+
     def test_the_daily_maintenance_runs_it(self, config):
         room = _room(config, "bob")
         with db.get_db(config.db_path) as conn:

@@ -1120,7 +1120,8 @@ def forget_unposted_jobs(conn: sqlite3.Connection) -> int:
 
     chunk_ids: list[int] = []
     for token in channel_chunk_tokens(conn):
-        if not db.others_read_room(conn, token):
+        # A room whose people could not be read counts as shared, and may not be.
+        if db.roster_unknown(conn, token) or not db.others_read_room(conn, token):
             continue
         by_task: dict[int, list[int]] = {}
         for chunk_id, source_id in conn.execute(
