@@ -410,7 +410,7 @@ class TestReprovisioningIsIdempotent:
 
         provisioned.restart()
         provisioned.wait_healthy()
-        wait_for_default_rooms(provisioned)
+        wait_for_default_rooms(provisioned, seeded=False)
 
         after_rooms = {
             room["token"]: room.get("displayName", "") for room in nextcloud.rooms()

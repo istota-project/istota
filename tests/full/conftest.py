@@ -70,12 +70,13 @@ def _refuse_keep_for_the_full_tier():
 DEFAULT_ROOMS_TIMEOUT = 300
 
 
-def wait_for_default_rooms(stack) -> None:
+def wait_for_default_rooms(stack, *, seeded: bool = True) -> None:
     """Block until testuser's default Talk rooms are recorded and seeded.
 
     The entrypoint tries once and the daemon tries again after it
     (`rooms/provision.py`), so on a loaded machine a healthy stack may not have
-    them yet.
+    them yet. ``seeded=False`` waits for the record alone: a room found by name
+    with the user already in it leaves an empty channel column empty.
     """
     deadline = time.monotonic() + DEFAULT_ROOMS_TIMEOUT
     while True:
@@ -84,7 +85,9 @@ def wait_for_default_rooms(stack) -> None:
             "AND namespace = '_provisioned_rooms') AS rooms, log_channel, alerts_channel "
             "FROM user_profiles p WHERE user_id = ?", ["testuser"],
         )
-        if rows and rows[0]["rooms"] == 3 and rows[0]["log_channel"] and rows[0]["alerts_channel"]:
+        if rows and rows[0]["rooms"] == 3 and (
+            not seeded or (rows[0]["log_channel"] and rows[0]["alerts_channel"])
+        ):
             return
         if time.monotonic() >= deadline:
             raise stack_support.StackError(
