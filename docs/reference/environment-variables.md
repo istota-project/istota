@@ -128,7 +128,8 @@ These set the [browser watchdog](stack.md#the-health-verdict-and-the-watchdog). 
 | `ISTOTA_PUBLIC_HOSTNAME` | [`[site] public_hostname`](configuration/core.md#site), for nginx, which then listens for that name on a port that is not published. Empty unless ingress is `local` and the name is valid |
 | `BROWSER_PRIVATE_HOSTS` | The private hosts that `[private_hosts]` opens to the browser. Empty means none |
 | `BROWSER_OWN_HOSTS` | The install's own names from [`[site]`](configuration/core.md#site), without port, which the browser refuses. A loopback name is left out, since the browser refuses every loopback address. Empty means none |
-| `VPN_HOSTS` | The sites of [`[vpn]`](configuration/core.md#vpn), for the browser: its `hosts`, or `*` for `all_sites`, then each of its `direct_hosts` after a `!`. Set while the VPN is enabled, even if it could not start. Empty means none, also when `uses` leaves out the browser |
+| `VPN_HOSTS` | The sites of [`[vpn]`](configuration/core.md#vpn), for the browser: its `hosts` and the sites in `host_exits`, or `*` for `all_sites`, then each of its `direct_hosts` after a `!`. Set while the VPN is enabled, even if it could not start. Empty means none, also when `uses` leaves out the browser |
+| `VPN_EXITS` | The `exits` and `host_exits` of [`[vpn]`](configuration/core.md#vpn), for the browser, as JSON: `{"exits": {name: [relay]}, "hosts": {site: name}}`. Set and empty as `VPN_HOSTS` is, and empty without either table |
 | `ISTOTA_VPN_KEY_SET`, `ISTOTA_VPN_PRESHARED_KEY_SET` | `1` when that VPN key's [credential file](stack.md#credential-files) holds a key, else `0` |
 | `ISTOTA_VPN_ADDR` | The VPN container's address on the browser network, its `.3` |
 | `ISTOTA_VPN_PROVIDER`, `ISTOTA_VPN_ADDRESS`, `ISTOTA_VPN_RELAYS`, `ISTOTA_VPN_COUNTRIES`, `ISTOTA_VPN_CITIES`, `ISTOTA_VPN_ENDPOINT_IP`, `ISTOTA_VPN_ENDPOINT_PORT`, `ISTOTA_VPN_PUBLIC_KEY` | The settings of `[vpn]`, for the VPN container. One that does not apply is empty, and all are when the settings have an error |
@@ -154,7 +155,7 @@ What the compose file and the images set. Do not set these yourself.
 | `ISTOTA_WORKSPACE_FSTYPE`, `ISTOTA_WORKSPACE_MARKER_REQUIRED` | `daemon`, `web` | From `istota-stack`, above |
 | `ISTOTA_EGRESS_HOLD`, `ISTOTA_EGRESS_RULES` | `daemon` | From `istota-stack`, above |
 | `ISTOTA_VPN_KEY_SET`, `ISTOTA_VPN_PRESHARED_KEY_SET` | `daemon`, `web` | From `istota-stack`, above. Neither container has the keys |
-| `VPN_HOSTS` | `browser` | From `istota-stack`, above |
+| `VPN_HOSTS`, `VPN_EXITS` | `browser` | From `istota-stack`, above |
 | `ISTOTA_TASK_CGROUP_ROOT` | `daemon` | `/sys/fs/cgroup`, where each task gets a group of its own |
 | `ISTOTA_RCLONE_RC` | `daemon` | `1` when the mount's control socket is there ([Storage](stack.md#storage)) |
 | `ISTOTA_CONFIG_APPLIER` | `web` | `host` where the machine applies config changes, which turns the [config editor](config-editor.md) on |

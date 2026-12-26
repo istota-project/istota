@@ -25,6 +25,7 @@ from istota.sandbox.vpn_route import VpnRoute
 PROVIDER_NAME = "tumblr"
 TUMBLR_HOST = "api.tumblr.com"
 TUMBLR_API_BASE = f"https://{TUMBLR_HOST}/v2/blog"
+TIMEOUT_SECONDS = 30.0
 
 
 def _without_url(exc: requests.RequestException) -> requests.RequestException:
@@ -72,7 +73,7 @@ def fetch(
 
     try:
         with vpn_session.new_session(vpn) as session:
-            resp = session.get(url, params=params, timeout=30.0)
+            resp = session.get(url, params=params, timeout=TIMEOUT_SECONDS)
     except requests.RequestException as exc:
         raise _without_url(exc) from None
     # Same treatment as Are.na: a 429 carries the server's own answer in a

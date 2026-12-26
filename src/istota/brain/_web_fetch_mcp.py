@@ -45,12 +45,24 @@ def config_document(policy, *, cwd, url_corpus, gate) -> dict[str, Any]:
     values = {}
     for f in fields(policy):
         value = getattr(policy, f.name)
+        if f.name == "vpn":
+            value = _route_document(value)
         values[f.name] = list(value) if isinstance(value, tuple) else value
     return {
         "cwd": str(cwd),
         "policy": values,
         "url_corpus": sorted(url_corpus) if url_corpus is not None else None,
         "gate": str(gate) if gate is not None else None,
+    }
+
+
+def _route_document(route) -> dict[str, Any]:
+    return {
+        "hosts": list(route.hosts),
+        "proxy": list(route.proxy),
+        "follows_state": route.follows_state,
+        "exits": [[name, list(relays)] for name, relays in route.exits],
+        "host_exits": [[host, name] for host, name in route.host_exits],
     }
 
 
@@ -87,6 +99,46 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _is_strings(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _is_pairs(value: Any) -> bool:
+    return isinstance(value, list) and all(
+        isinstance(item, list) and len(item) == 2 and isinstance(item[0], str) for item in value
+    )
+
+
+def _route_from(raw: Any):
+    """The policy's ``VpnRoute``. A field that is missing, unknown or of the wrong
+    shape is refused, since a default would send its host out by another way."""
+    from istota.sandbox.vpn_route import VpnRoute
+
+    names = {f.name for f in fields(VpnRoute)}
+    if not isinstance(raw, dict) or set(raw) != names:
+        raise ConfigError(f"config field 'policy.vpn' must be an object with {sorted(names)}")
+    proxy = raw["proxy"]
+    ok = {
+        "hosts": _is_strings(raw["hosts"]),
+        "proxy": isinstance(proxy, list) and len(proxy) == 2 and isinstance(proxy[0], str)
+        and isinstance(proxy[1], int) and not isinstance(proxy[1], bool),
+        "follows_state": isinstance(raw["follows_state"], bool),
+        "exits": _is_pairs(raw["exits"]) and all(_is_strings(relays) for _, relays in raw["exits"]),
+        "host_exits": _is_pairs(raw["host_exits"])
+        and all(isinstance(name, str) for _, name in raw["host_exits"]),
+    }
+    for name in sorted(names):
+        if not ok[name]:
+            raise ConfigError(f"config field 'policy.vpn.{name}' has the wrong type")
+    return VpnRoute(
+        hosts=tuple(raw["hosts"]),
+        proxy=tuple(proxy),
+        follows_state=raw["follows_state"],
+        exits=tuple((name, tuple(relays)) for name, relays in raw["exits"]),
+        host_exits=tuple((host, name) for host, name in raw["host_exits"]),
+    )
+
+
 def policy_from_document(document: dict[str, Any]):
     """The ``WebFetchPolicy`` in ``document``, every field checked against the
     type of its default. A field of the wrong shape or one the policy does not
@@ -104,6 +156,9 @@ def policy_from_document(document: dict[str, Any]):
     values = {}
     for name, value in raw.items():
         default = getattr(defaults, name)
+        if name == "vpn":
+            values[name] = _route_from(value)
+            continue
         if name == "exact_hosts":
             # None and empty differ: no limit, and every host refused.
             ok = value is None or (

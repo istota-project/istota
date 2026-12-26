@@ -484,6 +484,8 @@ services:
       BROWSER_OWN_HOSTS: ${BROWSER_OWN_HOSTS:-}
       # `[vpn] hosts`, from the same reader. Empty when the VPN is off.
       VPN_HOSTS: ${VPN_HOSTS:-}
+      # `[vpn] exits` and `host_exits` as JSON, from the same reader.
+      VPN_EXITS: ${VPN_EXITS:-}
       BROWSER_MAX_INSTANCES: ${BROWSER_MAX_INSTANCES:-2}
       BROWSER_INSTANCE_IDLE_S: ${BROWSER_INSTANCE_IDLE_S:-900}
       BROWSER_MAX_TOTAL_SESSIONS: ${BROWSER_MAX_TOTAL_SESSIONS:-4}
