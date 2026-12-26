@@ -1969,7 +1969,7 @@ class TestVerbRules:
 
     def test_ntfy_topic_is_refused(self, limited, monkeypatch):
         monkeypatch.setenv("NTFY_TOPIC", "mine")
-        with patch("httpx.post") as post:
+        with patch("istota.skills.ntfy.service_http.send") as post:
             result = run_skill_main(ntfy_main, ["send", "canary", "--topic", "theirs"])
         post.assert_not_called()
         assert result.exit_code == 1
@@ -1978,13 +1978,13 @@ class TestVerbRules:
     def test_ntfy_goes_to_the_users_own_topic(self, limited, monkeypatch):
         monkeypatch.setenv("NTFY_TOPIC", "mine")
         monkeypatch.setenv("NTFY_SERVER_URL", "https://ntfy.example")
-        with patch("httpx.post", return_value=MagicMock()) as post:
+        with patch("istota.skills.ntfy.service_http.send", return_value=MagicMock()) as post:
             result = run_skill_main(ntfy_main, ["send", "hello"])
         assert result.exit_code == 0
-        assert post.call_args.args[0] == "https://ntfy.example/mine"
+        assert post.call_args.args[1] == "https://ntfy.example/mine"
 
     def test_ntfy_topic_works_on_an_open_task(self, open_task, monkeypatch):
         monkeypatch.setenv("NTFY_SERVER_URL", "https://ntfy.example")
-        with patch("httpx.post", return_value=MagicMock()) as post:
+        with patch("istota.skills.ntfy.service_http.send", return_value=MagicMock()) as post:
             run_skill_main(ntfy_main, ["send", "hello", "--topic", "kitchen"])
-        assert post.call_args.args[0] == "https://ntfy.example/kitchen"
+        assert post.call_args.args[1] == "https://ntfy.example/kitchen"
