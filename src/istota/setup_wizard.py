@@ -775,8 +775,9 @@ class ContainerAnswers:
 
 
 #: Under this much memory a first run starts from the smaller speech model. The
-#: large one needs 2.3 GiB free while it runs, beside a stack that takes about
-#: 1.5 GiB, and a machine sold as 4 GiB reports a little less.
+#: large one runs only with 2.3 GiB free, and on a 4 GiB machine that leaves 1.7
+#: for the system, the stack and the tasks. A machine sold as 6 GiB reports a
+#: little less, and gets the large one.
 SPEECH_SMALL_MACHINE_GIB = 5.5
 
 
