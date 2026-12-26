@@ -230,7 +230,7 @@ describe('chat store — live room stream', () => {
     const s = await freshSession();
     await s.init();
     // limit=1 → a cursor, not the backlog the session just rendered.
-    expect(api.getRoomEvents).toHaveBeenCalledWith(0, 1);
+    expect(api.getRoomEvents).toHaveBeenCalledWith(0, 1, expect.any(Number));
     s.teardown();
   });
 

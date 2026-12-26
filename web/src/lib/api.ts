@@ -59,6 +59,15 @@ async function errorMessage(resp: Response, body?: unknown): Promise<string> {
   return fallback;
 }
 
+/**
+ * The limit on a small read the app repeats by itself. Without one, a read left
+ * hanging by a dead connection stops its own poll for good (ISSUE-1502).
+ */
+const POLL_TIMEOUT_MS = 10_000;
+
+/** The limit on a chat read the user is waiting for. The one `getMe()` has. */
+export const LOAD_TIMEOUT_MS = 20_000;
+
 async function apiFetch<T>(path: string, init?: RequestInit, timeoutMs = 0): Promise<T> {
   // `fetch` has no timeout of its own: a stalled connection (a mobile handover,
   // a proxy holding the socket) hangs until the OS gives up, which can be
@@ -80,6 +89,10 @@ async function apiFetch<T>(path: string, init?: RequestInit, timeoutMs = 0): Pro
     let resp: Response;
     try {
       resp = await fetch(`${base}/api${path}`, {
+        // Nothing here is cacheable, and Chrome queues a second read of a URL
+        // behind one that is still waiting: a read hung on a dead connection
+        // would block the retries of it (ISSUE-1502).
+        cache: 'no-store',
         ...init,
         credentials: 'same-origin',
         ...(controller ? { signal: controller.signal } : {}),
@@ -1907,7 +1920,7 @@ export interface NavUnreadCounts {
 }
 
 export function getNavUnreadCounts(): Promise<NavUnreadCounts> {
-  return apiFetch<NavUnreadCounts>('/nav/unread', undefined, 10_000);
+  return apiFetch<NavUnreadCounts>('/nav/unread', undefined, POLL_TIMEOUT_MS);
 }
 
 export async function getMe(timeoutMs = ME_TIMEOUT_MS): Promise<User> {
@@ -4744,7 +4757,7 @@ export function getChatConfig(timeoutMs = 0): Promise<ChatConfig> {
 let chatConfigInFlight: Promise<ChatConfig> | null = null;
 
 export function chatConfigOnce(): Promise<ChatConfig> {
-  chatConfigInFlight ??= getChatConfig().catch((e) => {
+  chatConfigInFlight ??= getChatConfig(LOAD_TIMEOUT_MS).catch((e) => {
     chatConfigInFlight = null;
     throw e;
   });
@@ -4912,7 +4925,7 @@ export function fetchChatCommands(roomId?: number, brain?: string): Promise<Chat
   // non-admin or a kind the operator has not listed.
   if (brain) params.set('brain', brain);
   const q = params.toString();
-  return apiFetch<ChatCommands>(`/chat/commands${q ? `?${q}` : ''}`);
+  return apiFetch<ChatCommands>(`/chat/commands${q ? `?${q}` : ''}`, undefined, LOAD_TIMEOUT_MS);
 }
 
 export function getChatRooms(timeoutMs = 0): Promise<{ rooms: ChatRoom[] }> {
@@ -5303,7 +5316,8 @@ export function getRoomMessages(
   return apiFetch<ChatHistory>(
     `/chat/rooms/${id}/messages?${params.toString()}`,
     undefined,
-    opts.timeoutMs ?? 0,
+    // A jump far back can ask for thousands of rows, so it takes what it takes.
+    opts.timeoutMs ?? (opts.until ? 0 : LOAD_TIMEOUT_MS),
   );
 }
 
@@ -5319,7 +5333,7 @@ export function getChatMessagesView(
     params.set('before_ts', opts.before.ts);
     params.set('before_id', String(opts.before.id));
   }
-  return apiFetch<ChatHistory>(`/chat/messages?${params.toString()}`);
+  return apiFetch<ChatHistory>(`/chat/messages?${params.toString()}`, undefined, LOAD_TIMEOUT_MS);
 }
 
 /** Star / unstar a durable message for the current user. */
@@ -5575,7 +5589,11 @@ export async function sendChatMessage(
 }
 
 export function getTaskEvents(taskId: number, sinceSeq = 0): Promise<{ events: TaskEventDTO[] }> {
-  return apiFetch<{ events: TaskEventDTO[] }>(`/chat/tasks/${taskId}/events?since_seq=${sinceSeq}`);
+  return apiFetch<{ events: TaskEventDTO[] }>(
+    `/chat/tasks/${taskId}/events?since_seq=${sinceSeq}`,
+    undefined,
+    POLL_TIMEOUT_MS,
+  );
 }
 
 /**
@@ -5639,7 +5657,7 @@ export interface OutboundDraft {
 }
 
 export function listOutboundDrafts(): Promise<{ drafts: OutboundDraft[] }> {
-  return apiFetch<{ drafts: OutboundDraft[] }>('/chat/drafts');
+  return apiFetch<{ drafts: OutboundDraft[] }>('/chat/drafts', undefined, POLL_TIMEOUT_MS);
 }
 
 /**
@@ -6612,7 +6630,7 @@ export function chatRoomLink(token: unknown): string | null {
 }
 
 export function getNotificationCounts(): Promise<NotificationCounts> {
-  return apiFetch<NotificationCounts>('/notifications/count');
+  return apiFetch<NotificationCounts>('/notifications/count', undefined, POLL_TIMEOUT_MS);
 }
 
 export function listNotifications(
@@ -7091,7 +7109,11 @@ export interface SettledNetworkRequest {
   denied: string[];
 }
 export function listNetworkRequests(): Promise<{ network_requests: NetworkRequest[] }> {
-  return apiFetch<{ network_requests: NetworkRequest[] }>('/chat/network-requests');
+  return apiFetch<{ network_requests: NetworkRequest[] }>(
+    '/chat/network-requests',
+    undefined,
+    POLL_TIMEOUT_MS,
+  );
 }
 
 export interface ScheduledJobDefinition {

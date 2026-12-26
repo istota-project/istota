@@ -60,7 +60,7 @@
   import type { RoomPatch } from '$lib/api';
   import { REPLY_EXCERPT_CHARS, isClientOnly, type MessageReply } from '$lib/stores/segments';
   import { notifyError, notifyWarning, dismissNotice } from '@minot/ui/stores/notices';
-  import { online } from '$lib/stores/connectivity';
+  import { online, settledOnline } from '$lib/stores/connectivity';
   import { dropDraft } from '$lib/stores/drafts';
   import { dropQueue, MAX_QUEUED_PER_ROOM } from '$lib/stores/sendQueue';
   import { isImeComposing } from '$lib/platform/input';
@@ -809,11 +809,13 @@
   // notice is exempt from all three and still steps aside for events, so a
   // failed send is not stuck behind it.
   //
-  // The effect is the whole lifecycle: `$online` going true is what takes it
-  // down, so nothing can leave it up over a working connection.
+  // The effect is the whole lifecycle: `$settledOnline` going true is what takes
+  // it down, so nothing can leave it up over a working connection. The settled
+  // reading, because the plain one turns over with every request on a weak
+  // connection and the notice came and went with it (ISSUE-1502).
   let offlineNoticeId: number | null = null;
   $effect(() => {
-    if (!$online) {
+    if (!$settledOnline) {
       offlineNoticeId = notifyWarning('Offline — messages will send when you’re back.', {
         duration: 0,
         sticky: true,
