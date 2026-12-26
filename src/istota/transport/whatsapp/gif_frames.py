@@ -16,10 +16,10 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import subprocess
 import sys
 
+from istota.sandbox.child_env import clean_env
 from istota.sandbox.process_group import kill_group_if_live
 
 __all__ = ["DEFAULT_TIMEOUT_SECONDS", "ERROR_CODES", "child_argv", "extract_frames"]
@@ -58,7 +58,7 @@ def extract_frames(src: str, dest: str, *, timeout: float = DEFAULT_TIMEOUT_SECO
             stdin=subprocess.DEVNULL,
             encoding="utf-8",
             errors="replace",
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            env=clean_env(PYTHONIOENCODING="utf-8"),
             start_new_session=True,
         )
     except Exception as e:  # noqa: BLE001 — a spawn failure is a failed decode

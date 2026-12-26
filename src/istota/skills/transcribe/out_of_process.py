@@ -39,10 +39,10 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import subprocess
 import sys
 
+from istota.sandbox.child_env import clean_env
 from istota.sandbox.process_group import kill_group_if_live
 
 __all__ = ["ocr_image_out_of_process", "child_argv", "DEFAULT_TIMEOUT_SECONDS"]
@@ -62,6 +62,13 @@ _REAP_TIMEOUT_SECONDS = 10.0
 # Enough of a traceback to name the failure without pasting a screenful of it
 # into the task log.
 _ERROR_DETAIL_MAX_CHARS = 500
+
+
+#: What Tesseract needs of the parent's environment: where the binary and its
+#: language data are, where `pytesseract` may write, and the thread limits.
+CHILD_ENV = (
+    "PATH", "TMPDIR", "TESSDATA_PREFIX", "OMP_THREAD_LIMIT", "OMP_NUM_THREADS",
+)
 
 
 def child_argv(path: str) -> list[str]:
@@ -129,7 +136,7 @@ def ocr_image_out_of_process(path: str, timeout: float = DEFAULT_TIMEOUT_SECONDS
             # German scan on a host where an English one works.
             encoding="utf-8",
             errors="replace",
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            env=clean_env(CHILD_ENV, PYTHONIOENCODING="utf-8"),
             # Never the daemon's stdin. Under systemd that is /dev/null and
             # this changes nothing, but `istota serve` in a terminal would hand
             # the child the operator's tty.

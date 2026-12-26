@@ -45,6 +45,8 @@ import time
 from pathlib import Path
 from typing import NoReturn
 
+from istota.sandbox.child_env import clean_env
+
 TIMEOUT_SECONDS = 30.0
 #: Shorter for a user's own file: with the web app's limit on imports, one user
 #: holds the shared slot for at most a third of the time.
@@ -138,12 +140,6 @@ def default_command(timeout: float = TIMEOUT_SECONDS) -> list[str]:
     ]
 
 
-def _child_env() -> dict[str, str]:
-    # The web process's environment holds the stack's credentials; the child
-    # needs none of them.
-    return {"PATH": os.defpath, "LANG": "C.UTF-8"}
-
-
 def _request(data: bytes, password: str | None, keyfile: bytes | None, group: str,
              limits: WorkerLimits) -> bytes:
     return json.dumps({
@@ -205,7 +201,7 @@ def _run(argv: list[str], request: bytes, lock_fd: int, cap: int, timeout: float
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             pass_fds=(lock_fd,),
-            env=_child_env(),
+            env=clean_env(),
             close_fds=True,
         )
     except (OSError, ValueError):
