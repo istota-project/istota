@@ -143,7 +143,7 @@ it('keeps search typing and source-control shortcuts away from the feeds listene
   await open();
   api.updateEntriesStatus.mockClear();
   api.updateEntryStarred.mockClear();
-  render(SearchDialog, { open: true });
+  render(SearchDialog, { open: true, userId: 'alice' });
   const input = screen.getByRole('combobox');
   input.focus();
   expect(input).toHaveFocus();

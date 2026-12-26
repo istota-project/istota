@@ -124,6 +124,7 @@ function useAgent(ua: string) {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   vi.clearAllMocks();
   navUnreadCounts.set({ chat: null, briefings: null, feeds: null });
   online.set(true);
@@ -394,6 +395,23 @@ describe('global search shortcuts', () => {
     await fireEvent.keyDown(window, { key: '/', ctrlKey: true });
     expect(screen.queryByRole('dialog', { name: 'Search' })).toBeNull();
   });
+});
+
+it('shows the recent searches of whoever the server names, not of the cached user', async () => {
+  localStorage.setItem('istota.search.recent:bob', JSON.stringify(['recipes']));
+  localStorage.setItem('istota.search.recent:alice', JSON.stringify(['mortgage']));
+  online.set(false);
+  getMe.mockRejectedValue(new TypeError('Failed to fetch'));
+  readUser.mockResolvedValue(person('bob', 'Bob'));
+  render(Layout, { children });
+  await screen.findByText('Bob');
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+  expect(await screen.findByRole('option', { name: 'recipes' })).toBeInTheDocument();
+
+  getMe.mockResolvedValue(person('alice', 'Alice'));
+  online.set(true);
+  expect(await screen.findByRole('option', { name: 'mortgage' })).toBeInTheDocument();
+  expect(screen.queryByRole('option', { name: 'recipes' })).toBeNull();
 });
 
 it('populates search from the signed-in user’s enabled modules before any query', async () => {

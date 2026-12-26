@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Revoking a credential's access before your first task no longer has that task give the access back.
 - The progress list shows a private step as "🔒 Private request". It was called a relay request, without an icon, even when it was a wallet, location or room message step.
 - Watching the bot's browser in the console no longer stops it from opening pages. A mouse button or key held when the console closed stayed held, and a menu or print dialog left open stayed in the way, so every page ended on `about:blank`. Held input is now released when a console closes, and the bot clears whatever is left before it acts.
+- Recent searches are kept for each user of a browser. The list kept until now, which named no user, is deleted.
 - `!stop` with an id, sent in a shared room, answers with only the id when the task belongs to another room. The task is stopped as before.
 - `share create --type talk` follows the same rule as `talk share-file`: a task can post a file only into the conversation it was asked in, or one that nobody but the user and the bot reads.
 
