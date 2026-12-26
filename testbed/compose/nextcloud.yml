@@ -143,9 +143,6 @@ services:
         condition: service_completed_successfully
     volumes:
       - shared_files:/mnt/shared
-      # Talk attachments, which the scheduler's nc-data fallback reads out of
-      # the fixture's data directory.
-      - nextcloud_data:/mnt/nc-data:ro
     environment:
       # The entrypoint refuses a full-integration workspace that is not the
       # VM's rclone mount. This one is the shared Docker volume above, so the

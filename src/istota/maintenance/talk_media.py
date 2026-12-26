@@ -1,7 +1,8 @@
 """Retention for Talk attachments fetched into the room folders.
 
-On a local workspace `scheduler._fetch_talk_attachment` writes each Talk
-attachment to `Channels/<token>/media/<message id>/<name>`. A Talk room is
+Where the workspace does not show a Talk attachment,
+`scheduler._fetch_talk_attachment` writes it to
+`Channels/<token>/media/<message id>/<name>`. A Talk room is
 never deleted, so nothing else would ever remove them. This sweep removes a
 message directory once its newest file is older than
 `[talk] attachment_retention_days`.

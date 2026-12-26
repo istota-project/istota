@@ -28,6 +28,7 @@ import pytest
 from istota.config import Config, NextcloudConfig
 from istota.scheduler import download_talk_attachments
 from istota.skills.nextcloud import main as nextcloud_cli
+from istota.transport.talk.inbound import extract_attachments
 
 pytestmark = pytest.mark.full
 
@@ -93,13 +94,14 @@ class TestTalkFilesOnALocalWorkspace:
             talk_message_id=int(message["id"]),
         )
 
-        [path] = download_talk_attachments(config, task, [f"Talk/{posted['name']}"])
+        attachments = extract_attachments(message)
+        [path] = download_talk_attachments(config, task, attachments)
 
         expected = workspace.resolve() / "Channels" / "lwroom" / "media" / str(message["id"])
         assert Path(path) == expected / posted["name"], path
         assert Path(path).read_bytes() == b"posted in talk\n"
         # A retry finds the first copy rather than writing a second.
-        assert download_talk_attachments(config, task, [f"Talk/{posted['name']}"]) == [path]
+        assert download_talk_attachments(config, task, attachments) == [path]
         assert [p.name for p in expected.iterdir()] == [posted["name"]]
 
     def test_share_file_uploads_a_numbered_copy_and_posts_it(

@@ -10,7 +10,6 @@ matter and asserted on the branch it takes. A new caller is not caught by this.
 """
 
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -24,7 +23,6 @@ from istota.config import (
     _validate_nextcloud_workspace,
 )
 from istota.doctor import SKIP, run_checks
-from istota.sandbox import attachment_source
 
 URL = "https://cloud.example.test"
 
@@ -170,27 +168,3 @@ class TestTheBootTimeShare:
         with patch.object(storage, "share_folder_with_user") as share:
             assert storage.ensure_user_directories_v2(config, "alice")
         assert share.called is shared
-
-
-class TestTheNextcloudDataFallback:
-    """`NC_DATA_ROOT` is Nextcloud's own data directory; it is searched for a
-    Talk attachment only when the workspace is the mount."""
-
-    @pytest.mark.parametrize("shape, found", [(LOCAL, False), (MOUNT, True), (BESIDE, False)])
-    def test_the_senders_tree_is_searched_only_beside_the_mount(
-        self, tmp_path, monkeypatch, shape, found,
-    ):
-        nc_data = tmp_path / "nc-data"
-        sent = nc_data / "bob" / "files" / "Talk" / "photo.jpg"
-        sent.parent.mkdir(parents=True)
-        sent.write_bytes(b"jpeg")
-        monkeypatch.setattr(attachment_source, "NC_DATA_ROOT", nc_data)
-
-        # No token: beside the mount the WebDAV fetch has nowhere to write, so
-        # the only way to find the file would be the sender's tree.
-        task = SimpleNamespace(id=1, conversation_token=None, talk_message_id=None)
-        result = scheduler.download_talk_attachments(
-            _config(tmp_path, shape), task, ["Talk/photo.jpg"],
-        )
-
-        assert result == ([str(sent)] if found else ["Talk/photo.jpg"])

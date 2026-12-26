@@ -27,7 +27,6 @@ pytest.importorskip("PIL", reason="Pillow not installed")
 from PIL import Image, ImageDraw, ImageOps  # noqa: E402
 
 from istota import image_attachments  # noqa: E402
-from istota.sandbox import attachment_source  # noqa: E402
 from istota.brain._types import ImageInput  # noqa: E402
 from istota.image_attachments import (  # noqa: E402
     IMAGE_EXTENSIONS,
@@ -497,43 +496,21 @@ class TestBindRoots:
     """Under a sandbox every image becomes a daemon-owned copy.
 
     `build_bwrap_cmd` binds the task temp dir, `{mount}/Users/{user}`,
-    `{mount}/Talk` and `{mount}/Channels/{token}` and nothing else, while the
-    nc-data fallback in the scheduler hands out `/mnt/nc-data/<user>/files/…`
-    paths that are bound by nothing. A small in-limits screenshot arriving that
-    way would be named in the Claude Code directive and be unreadable.
+    and `{mount}/Channels/{token}` and nothing else, while a WhatsApp or email
+    copy whose inbox upload failed stays in a `temp_dir` folder that is bound by
+    nothing. A small in-limits screenshot arriving that way would be named in
+    the Claude Code directive and be unreadable.
 
     An image *under* a bind is copied too (ISSUE-610): the OCR child and the
     native brain both read the prepared path by name in the daemon, and a path
     in the workspace is one a task can swap for a link after preparation.
     """
 
-    @pytest.fixture(autouse=True)
-    def _nc_data(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(attachment_source, "NC_DATA_ROOT", tmp_path / "nc-data")
-
     @staticmethod
-    def _talk_fallback(tmp_path, name="shot.png") -> Path:
-        outside = tmp_path / "nc-data" / "alice" / "files" / "Talk"
-        outside.mkdir(parents=True, exist_ok=True)
-        return outside / name
-
-    def test_an_image_outside_every_bind_is_copied_into_the_task_temp_dir(
-        self, tmp_path, ocr_calls
-    ):
-        src = _png(self._talk_fallback(tmp_path))
-        bound = tmp_path / "bound"
-        bound.mkdir()
-
-        prep = prepare_image_attachments(
-            [str(src)], tmp_path / "usertmp", 3, bind_roots=[bound],
-        )
-
-        out = prep.images[0].path
-        assert out != src.resolve()
-        assert out.is_relative_to((tmp_path / "usertmp").resolve())
-        assert prep.attachments == [str(out)]
-        # Copied, not degraded: a PNG stays a PNG.
-        assert prep.images[0].media_type == "image/png"
+    def _daemon_copy(tmp_path, name="shot.png") -> Path:
+        kept = tmp_path / "temp" / "whatsapp-media"
+        kept.mkdir(parents=True, exist_ok=True)
+        return kept / name
 
     def test_a_file_loose_in_the_temp_dir_is_not_a_daemon_location(self, tmp_path, ocr_calls):
         temp = tmp_path / "temp"
@@ -560,7 +537,11 @@ class TestBindRoots:
             bind_roots=[tmp_path / "bound"], temp_dir=temp,
         )
 
-        assert prep.images[0].path.is_relative_to((tmp_path / "usertmp").resolve())
+        out = prep.images[0].path
+        assert out.is_relative_to((tmp_path / "usertmp").resolve())
+        assert prep.attachments == [str(out)]
+        # Copied, not degraded: a PNG stays a PNG.
+        assert prep.images[0].media_type == "image/png"
 
     def test_a_missing_file_is_reported_as_missing(self, tmp_path, ocr_calls):
         bound = tmp_path / "bound"
@@ -656,12 +637,13 @@ class TestBindRoots:
         to produce a file that has to hold the same picture — and OCR reads the
         result.
         """
-        src = _jpeg(self._talk_fallback(tmp_path, "scan.jpg"), size=(400, 300))
+        src = _jpeg(self._daemon_copy(tmp_path, "scan.jpg"), size=(400, 300))
         bound = tmp_path / "bound"
         bound.mkdir()
 
         prep = prepare_image_attachments(
             [str(src)], tmp_path / "usertmp", 3, bind_roots=[bound],
+            temp_dir=tmp_path / "temp",
         )
 
         out = prep.images[0].path
@@ -680,10 +662,11 @@ class TestBindRoots:
         real.mkdir()
         link = tmp_path / "tmplink"
         link.symlink_to(real)
-        src = _png(self._talk_fallback(tmp_path))
+        src = _png(self._daemon_copy(tmp_path))
 
         prep = prepare_image_attachments(
             [str(src)], link / "alice", 3, bind_roots=[tmp_path / "bound"],
+            temp_dir=tmp_path / "temp",
         )
 
         out = prep.images[0].path

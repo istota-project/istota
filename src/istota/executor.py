@@ -338,15 +338,11 @@ def _audio_in_reach(
     """`audio_path`, or a copy of it the child will be allowed to open.
 
     The transcription child is a skill CLI and resolves its path argument
-    against the allowlist its own environment names (ISSUE-447). One shape a
-    Talk attachment arrives in is outside that allowlist:
-    `download_talk_attachments` falls back to
-    `/mnt/nc-data/<user>/files/Talk/<name>` when the bot's own `Talk/` view
-    does not hold the file (Nextcloud keeps a shared file in the *sender's*
-    data dir). That fallback, the WhatsApp and email copies kept in `temp_dir`
-    when an inbox upload fails, and the task's own
-    `{control_dir}/room-attachments` copy are copied into the task's own temp
-    dir, which is a root because the caller passes it as
+    against the allowlist its own environment names (ISSUE-447). Two places
+    are outside that allowlist: the WhatsApp and email copies kept in
+    `temp_dir` when an inbox upload fails, and the task's own
+    `{control_dir}/room-attachments`. A file there is copied into the task's
+    own temp dir, which is a root because the caller passes it as
     `ISTOTA_DEFERRED_DIR`. `cleanup_old_temp_files` owns the copy afterwards.
 
     **Nothing else is copied, and no link is followed** (ISSUE-610). The
@@ -640,17 +636,17 @@ def image_bind_roots(
     `build_bwrap_cmd` binds the user temp dir plus `{mount}/Users/{user}` and
     `{mount}/Channels/{token}`, and re-binds the task control directory
     read-only after all of them — and nothing else. A Talk attachment is in
-    the control directory by now (`stage_attachments`, ISSUE-880). The
-    scheduler's nc-data fallback hands out `/mnt/nc-data/<user>/files/Talk/...`,
-    which is under none of them, so a small in-limits screenshot arriving that
-    way would be named in the Claude Code directive and be unreadable. Naming
-    the roots here is what lets `prepare_image_attachments` copy such a file in
-    even when it needs no resize and no conversion.
+    the control directory by now (`stage_attachments`, ISSUE-880). A WhatsApp
+    or email copy kept in `temp_dir` after a failed inbox upload is under none
+    of them, so a small in-limits screenshot arriving that way would be named
+    in the Claude Code directive and be unreadable. Naming the roots here is
+    what lets `prepare_image_attachments` copy such a file in even when it
+    needs no resize and no conversion.
 
     The list is also where a source may be read from at all
     (`sandbox.attachment_source`, ISSUE-610): an image under one of these roots
     is opened with no link followed below it, and one under none is accepted
-    only in a Talk fallback shape.
+    only where the daemon keeps such a copy.
 
     `control_dir` is where the prepared renditions are *written*, and it is in
     this list to keep an invariant rather than to decide a copy. The output
@@ -834,8 +830,7 @@ def stage_attachments(
     No sandbox binds ``{mount}/Talk``, since that directory is flat and holds
     the attachments of every conversation the bot is in (ISSUE-880). The files
     this task was sent are copied into ``dest_dir`` and the list names the
-    copies; a skill CLI reaches them through ``ISTOTA_ATTACHMENTS_DIR``. So is
-    the nc-data fallback `download_talk_attachments` hands out. With
+    copies; a skill CLI reaches them through ``ISTOTA_ATTACHMENTS_DIR``. With
     ``files_withheld`` the same goes for files
     under ``{mount}/Users/{user_id}``: the scheduler maps an email or WhatsApp
     inbox attachment there, and that tree is not bound once ``files`` is

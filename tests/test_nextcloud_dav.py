@@ -249,6 +249,12 @@ class TestSearchBody:
         body = dav.build_search_body(nc_config, scope="/Users/alice/docs")
         assert "<d:href>/files/istota/Users/alice/docs</d:href>" in body
 
+    def test_file_id_filter(self, nc_config):
+        body = dav.build_search_body(nc_config, scope="/", file_id=4711)
+        assert (
+            "<d:eq><d:prop><oc:fileid/></d:prop><d:literal>4711</d:literal></d:eq>" in body
+        )
+
     def test_limit_included(self, nc_config):
         body = dav.build_search_body(nc_config, scope="/Users/alice", limit=7)
         assert "<d:nresults>7</d:nresults>" in body

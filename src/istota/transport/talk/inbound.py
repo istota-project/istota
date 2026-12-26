@@ -21,6 +21,7 @@ from istota.rooms import veto as room_veto
 from istota.rooms import speech_gate
 from ...async_runtime import get_talk_client
 from ...config import Config
+from istota.nextcloud import posted_files
 from istota.nextcloud.talk import TalkClient, clean_message_content
 from .._types import WEBMIRROR_REF_PREFIX, IncomingMessage, ParticipantRef
 from ..ingest import classifier_refs, classify_ahead, ingest
@@ -175,11 +176,9 @@ def extract_attachments(message: dict) -> list[str]:
     """
     Extract file attachment paths from a Talk message.
 
-    When files are shared in Talk, they appear in the bot user's Talk folder.
-    The message contains {file0}, {file1} placeholders that we replace with
-    actual filenames from the message parameters.
-
-    Returns list of relative paths like "Talk/filename.jpg".
+    Returns one reference per file, ``Talk/id:<file id>/<name>``
+    (`nextcloud.posted_files`). The id says which file was posted; the name is
+    for people, since files of other conversations can carry the same one.
     """
     attachments = []
 
@@ -196,8 +195,7 @@ def extract_attachments(message: dict) -> list[str]:
                 # Strip directory components to prevent path traversal
                 safe_name = Path(filename).name
                 if safe_name and safe_name != ".." and safe_name != ".":
-                    # Files shared in Talk are accessible in the bot's Talk folder
-                    attachments.append(f"Talk/{safe_name}")
+                    attachments.append(posted_files.ref(value.get("id"), safe_name))
 
     return attachments
 

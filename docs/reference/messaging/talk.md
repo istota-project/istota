@@ -51,8 +51,10 @@ A file that is posted where the bot reads is attached to the request. Voice mess
 
 | Workspace | |
 |---|---|
-| In Nextcloud | The file is read where Talk put it, in the bot's `Talk/` folder |
-| On the machine | It is fetched into `Channels/<token>/media/<message id>/` in the workspace. A file over `attachment_max_mb` (50) is skipped, and the bot answers without it. It is deleted after `attachment_retention_days` (30) |
+| In Nextcloud | The file is read where Talk put it, in the bot's `Talk/` folder. If it does not show there yet, it is fetched as below |
+| In Nextcloud, in a folder of its own (`dav_prefix`), or on the machine | It is fetched into `Channels/<token>/media/<message id>/` in the workspace. A file over `attachment_max_mb` (50) is skipped, and the bot answers without it. It is deleted after `attachment_retention_days` (30) |
+
+A file from your own folder in the bot's workspace is read from there. Any other file that the bot owns, such as one from a group's folder or from another user's, is not opened, and neither is a file while Nextcloud does not answer. The bot then answers without it.
 
 ## Rooms in web chat
 
