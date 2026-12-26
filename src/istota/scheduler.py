@@ -5156,6 +5156,13 @@ def _process_one_task(
             if is_confirmation_request:
                 if authorization_question is None and guest_route is None:
                     park_action = confirmations.normalize_action(declared_ask)
+                # A task in a shared room asks its principal privately
+                # (multiplayer D4), so the trace that room reads holds no
+                # question.
+                _about = (
+                    guest_route.parent_token if guest_route is not None
+                    else private_replies.park_about(conn, task)
+                )
                 # Set task to pending confirmation instead of completing
                 db.set_task_confirmation(
                     conn, task_id, result, actions_taken=actions_taken,
@@ -5165,6 +5172,7 @@ def _process_one_task(
                                 if authorization_question and authorization_question["kind"] == "location_share"
                                 else result),
                         action=park_action,
+                        private=_about is not None,
                     ),
                 )
                 if authorization_question:
@@ -5221,10 +5229,6 @@ def _process_one_task(
                         task.source_type or ""
                     ))
                 ))
-                _about = (
-                    guest_route.parent_token if guest_route is not None
-                    else private_replies.park_about(conn, task)
-                )
                 if _about is not None:
                     if _thread_token is not None and guest_route is None:
                         # An email thread's question is the note for its mail.

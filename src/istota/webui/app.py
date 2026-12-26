@@ -6256,10 +6256,31 @@ def _confirmation_cards(conn, task_ids) -> dict[int, dict]:
     return cards
 
 
-def _load_task_events(task_id: int, since_seq: int) -> list[dict]:
-    from istota import db
+def _load_task_events(
+    task_id: int, since_seq: int, viewer: str, *, admin_view: bool = False,
+) -> list[dict]:
+    """A task's events after ``since_seq`` as ``viewer`` may read them.
+
+    An admin who is not the owner gets the steps and the answer. The question a
+    turn parks on is the owner's alone, and its text streams before anybody
+    knows it is one, so no text or reasoning streams to them. ``admin_view``
+    (the admin dashboard's snapshot) keeps that text for a task that never asked.
+    """
+    from istota import confirmations, db
     with db.get_db(_config.db_path) as conn:
         events = db.get_task_events(conn, task_id, since_seq)
+        task = db.get_task(conn, task_id)
+        if task is None or task.user_id != viewer:
+            if not admin_view or task is None or task.confirmation_prompt is not None:
+                hidden = {"text_delta", "thinking"}
+                if _config.scheduler.progress_show_text:
+                    # The kind then carries the model's text beside the notices.
+                    hidden.add("progress_text")
+                events = [ev for ev in events if ev["kind"] not in hidden]
+            for ev in events:
+                if ev["kind"] in ("confirmation", "confirmed"):
+                    ev["payload"] = {"prompt": confirmations.PRIVATE_GATE_TEXT}
+            return events
         # The stored frame says nothing about who answers; that is decided
         # when it is served, since the room or the hold can change after.
         if any(ev["kind"] == "confirmation" for ev in events):
@@ -6370,7 +6391,7 @@ async def chat_task_events(
 ):
     """Snapshot of a task's events (web chat reconnect / late connect)."""
     await _authorize_task_access(task_id, user)
-    events = await asyncio.to_thread(_load_task_events, task_id, since_seq)
+    events = await asyncio.to_thread(_load_task_events, task_id, since_seq, user["username"])
     # Polling-fallback backstop: a terminal task whose `done` the client can't
     # reach (a crash that skipped finish()) gets a synthesized terminal frame so
     # the poll loop settles instead of spinning forever. Retries no longer reach
@@ -6413,7 +6434,8 @@ async def chat_task_stream(
             # stream at the next read, whether or not the cancel has landed.
             if await asyncio.to_thread(_task_delivery_refused, task_id, user["username"]):
                 return
-            events = await asyncio.to_thread(_load_task_events, task_id, last)
+            events = await asyncio.to_thread(
+                _load_task_events, task_id, last, user["username"])
             for ev in events:
                 last = ev["seq"]
                 payload = json.dumps(ev["payload"])
@@ -7143,7 +7165,9 @@ async def admin_task_events(
     if owner is None or await asyncio.to_thread(
             _task_delivery_refused, task_id, user["username"]):
         raise HTTPException(status_code=404, detail="task not found")
-    events = await asyncio.to_thread(_load_task_events, task_id, since_seq)
+    events = await asyncio.to_thread(
+        _load_task_events, task_id, since_seq, user["username"], admin_view=True,
+    )
     return {"events": events}
 
 
@@ -11893,7 +11917,8 @@ def _answer_turns(rows) -> list[tuple[str, int]]:
 
 
 def _assistant_message_dict(
-    row, text: str, status: str, *, confirmation: bool = False, trace_hidden: bool = False,
+    row, text: str, status: str, *, viewer: str | None, confirmation: bool = False,
+    trace_hidden: bool = False,
 ) -> dict:
     """Build a transcript assistant-message dict from a row that carries the
     enrichment columns (status / actions_taken / execution_trace / started_at /
@@ -11902,11 +11927,15 @@ def _assistant_message_dict(
     degrades to a plain `text` bubble. `_row_get` tolerates either source.
 
     ``trace_hidden`` (`_traces_hidden`) gives that same plain bubble while the
-    task is still there."""
+    task is still there. ``viewer`` reads the questions the turn asked only when
+    the task is theirs (`confirmations.trace_for_others`)."""
+    from istota import confirmations
     if trace_hidden:
         status = "completed"
     created_at = _turn_created_at(row)
     trace = None if trace_hidden else _row_get(row, "execution_trace")
+    if trace and (viewer is None or _row_get(row, "task_user_id") != viewer):
+        trace = confirmations.trace_for_others(trace)
     actions = None if trace_hidden else _row_get(row, "actions_taken")
     if confirmation:
         out = {
@@ -11918,6 +11947,10 @@ def _assistant_message_dict(
         # renders the prompt alone as it always did.
         if trace:
             out["segments"] = _trace_segments(trace, actions, "", status=status)
+            # The card below it approves, so the open question reads whole here
+            # even where the stored entry only says that one was asked.
+            if out["segments"] and out["segments"][-1]["kind"] == "gate":
+                out["segments"][-1]["text"] = text
         return out
     out = {
         "role": "assistant", "text": text,
@@ -12239,6 +12272,7 @@ _SPINE_COLUMNS = (
     "SELECT m.role AS role, m.body AS body, m.task_id AS task_id, "
     "  m.id AS msg_id, m.created_at AS created_at, t.status AS status, "
     "  t.actions_taken AS actions_taken, t.execution_trace AS execution_trace, "
+    "  t.user_id AS task_user_id, "
     "  t.started_at AS started_at, t.completed_at AS completed_at, "
     "  t.model_used AS model_used, (s.message_id IS NOT NULL) AS starred, "
     "  m.attachments AS attachments, t.attachments AS task_attachments, "
@@ -12313,6 +12347,7 @@ _AUX_TS_ABOVE = "tasks.created_at >= datetime(?, '-1 hour')"
 # as the COALESCE fallback source and for `_task_duration_seconds`.
 _AUX_COLUMNS = (
     "SELECT id, prompt, result, status, error, confirmation_prompt, declinable, "
+    "user_id AS task_user_id, "
     "(private_park = 1 AND EXISTS (SELECT 1 FROM whatsapp_skill_requests r "
     "WHERE r.id = tasks.whatsapp_confirmation_request_id AND r.kind = 'location_share')) "
     "AS location_private_park, "
@@ -13021,7 +13056,7 @@ def _chat_room_messages(
             d.update(_row_attachment_fields(r, username, access=attachment_access))
         else:  # assistant — a stored assistant row is by definition a completed turn
             d = _assistant_message_dict(
-                r, r["body"], r["status"] or "completed",
+                r, r["body"], r["status"] or "completed", viewer=username,
                 trace_hidden=(token, tid) in hidden_traces,
             )
             _decorate_outgoing_mail(d, mail_view)
@@ -13070,7 +13105,8 @@ def _chat_room_messages(
             continue
         if status == "completed":
             messages.append({
-                **_assistant_message_dict(r, r["result"] or "", status), "unstored": True,
+                **_assistant_message_dict(r, r["result"] or "", status, viewer=username),
+                "unstored": True,
             })
         elif status == "pending_confirmation":
             # An email thread room records the mail; its task's question is
@@ -13079,13 +13115,15 @@ def _chat_room_messages(
                 continue
             parked_turn = _assistant_message_dict(
                 r, r["confirmation_prompt"] or r["result"] or "", status, confirmation=True,
+                viewer=username,
             )
             parked_turn.update(confirm_cards.get(tid, {}))
             messages.append(parked_turn)
             active_tasks.append({"id": tid, "status": status})
         elif status in ("failed", "cancelled"):
             messages.append({
-                **_assistant_message_dict(r, r["result"] or r["error"] or "", status),
+                **_assistant_message_dict(
+                    r, r["result"] or r["error"] or "", status, viewer=username),
                 "unstored": True,
             })
         else:  # pending / locked / running — placeholder slot to stream into
@@ -15514,7 +15552,7 @@ def _cross_room_message_dict(
         d.update(_row_attachment_fields(r, username, access=attachment_access))
     elif r["role"] == "assistant":
         d = _assistant_message_dict(
-            r, r["body"], r["status"] or "completed",
+            r, r["body"], r["status"] or "completed", viewer=username,
             trace_hidden=(r["room_token"], r["task_id"]) in hidden_traces,
         )
         _decorate_outgoing_mail(d, (mail_views or {}).get(r["room_token"]))

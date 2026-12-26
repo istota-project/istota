@@ -2196,7 +2196,7 @@ class TestChatTaskActions:
         assert resp.status_code == 200
         # What a replaying client would be served, straight off the stream's
         # own loader rather than a hand-built query.
-        replayed = mod._load_task_events(tid, 0)
+        replayed = mod._load_task_events(tid, 0, "alice")
         assert [e["kind"] for e in replayed] == [
             "task_started", "tool_start", "tool_end", "confirmed",
         ]
@@ -2257,7 +2257,7 @@ class TestChatTaskActions:
         assert resp.json() == {"status": "cancelled"}
         with db.get_db(mod._config.db_path) as c:
             assert db.get_task(c, tid).status == "cancelled"
-        assert [e["kind"] for e in mod._load_task_events(tid, 0)] == ["cancelled", "done"]
+        assert [e["kind"] for e in mod._load_task_events(tid, 0, "alice")] == ["cancelled", "done"]
 
     async def test_cancel_running_sets_flag(self, chat_client):
         cookies = await _login(chat_client, "alice")

@@ -3540,6 +3540,8 @@ async def cmd_export(ctx: CommandContext):
 
 @command("more", "Show execution trace for a task: `!more #31875` or `!more 31875`", weak="checked")
 async def cmd_more(ctx: CommandContext):
+    from . import confirmations
+
     config, conn, user_id, args = ctx.config, ctx.conn, ctx.user_id, ctx.args
     task_id = parse_task_id(args)
     if task_id is None:
@@ -3559,13 +3561,17 @@ async def cmd_more(ctx: CommandContext):
     if refusal is not None:
         return refusal
 
+    raw_trace = task.execution_trace
+    if raw_trace and (task.user_id != user_id or _in_shared_room(ctx)):
+        raw_trace = confirmations.trace_for_others(raw_trace)
+
     if not task.execution_trace:
         if task.status in ("pending", "locked", "running"):
             return f"Task #{task_id} is still {task.status} — trace available after completion."
         return f"Task #{task_id} has no execution trace (pre-trace task or non-streaming execution)."
 
     try:
-        trace = json.loads(task.execution_trace)
+        trace = json.loads(raw_trace)
     except (json.JSONDecodeError, TypeError):
         return f"Task #{task_id} has a corrupted execution trace."
 

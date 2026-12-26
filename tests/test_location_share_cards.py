@@ -372,7 +372,7 @@ def test_field_builder_passes_listed_keys_and_omits_bad_json():
     assert app._location_shares_field("{not json") is None
     assert app._location_shares_field(json.dumps({"a": 1})) is None
     assert app._location_shares_field(None) is None
-    assert "location_shares" not in app._assistant_message_dict({"body": "x"}, "x", "completed")
+    assert "location_shares" not in app._assistant_message_dict({"body": "x"}, "x", "completed", viewer="alice")
 
 
 # --- the --map option -------------------------------------------------------

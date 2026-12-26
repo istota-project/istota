@@ -165,7 +165,7 @@ A join hides nothing from the bot: its answers, its search of the room and the s
 
 Of the time when one person alone read the room, the bot uses the messages the transcript shows and nothing else: not what it did for an answer, not the result of a job that posted nothing. `!more`, `!retry` and `!resume` do not take such a task in the room, and the memory search and the notes it writes each night leave out what the transcript does not hold. That stays so when the person has left and somebody else is alone in the room. `CHANNEL.md` is read by everyone, with what was written in it before.
 
-The same holds for people. Of the answers from that time a later member sees the text, and not the steps, the text between them, the model or the duration, in web chat, its search and `!export`. An admin in the room is a later member too, though the admin pages and `!more` in a private chat still show an admin any task. The person who was alone in the room keeps seeing all of it. If they run such a task again with Retry or Continue, the steps of the new answer are theirs alone too. Where the install did not record who read an answer, as for a job or in an old room, it goes by who was in the room when the task was made, and hides the steps when only one person is known to have been.
+The same holds for people. Of the answers from that time a later member sees the text, and not the steps, the text between them, the model or the duration, in web chat, its search and `!export`. An admin in the room is a later member too, though the admin pages and `!more` in a private chat still show an admin any task, except for the questions it asked its owner. The person who was alone in the room keeps seeing all of it. If they run such a task again with Retry or Continue, the steps of the new answer are theirs alone too. Where the install did not record who read an answer, as for a job or in an old room, it goes by who was in the room when the task was made, and hides the steps when only one person is known to have been.
 
 In web chat a member is not removed while a task of theirs runs in the room or waits for an answer. Whoever leaves a Talk conversation or a WhatsApp group loses the room in web chat when Istota next reads the list of participants. In a WhatsApp group, so does anybody with an account whom that list does not show, and Istota tells them. While the list has an entry with no phone number, nobody is dropped, since it could be anyone. Nobody leaves an email thread by not being copied.
 
@@ -194,6 +194,8 @@ What the bot has for one member alone goes to that member's own private chat wit
 3. The bell in the web UI.
 
 It is never sent by SMS or mail. A private answer and a [secret link](credentials.md#secret-links) do not go to the bell. Without a private chat they are refused.
+
+Once a question is approved, the answer in the room shows "Approval asked for in private." among its steps, and nothing of what the bot wrote before it. The question itself stays in the private chat and the bell. No other member gets it in web chat or `!export`, and `!more` in the room leaves it out for everyone.
 
 | In the private chat | |
 |---|---|

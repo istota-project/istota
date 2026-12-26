@@ -8537,6 +8537,7 @@ _CROSS_ROOM_COLUMNS = (
     "  m.attachments AS attachments, t.attachments AS task_attachments, "
     "  m.attachment_paths AS attachment_paths, "
     "  t.status AS status, t.declinable AS declinable, "
+    "  t.user_id AS task_user_id, "
     "  t.actions_taken AS actions_taken, "
     "  t.execution_trace AS execution_trace, t.started_at AS started_at, "
     "  t.completed_at AS completed_at, t.model_used AS model_used, "

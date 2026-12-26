@@ -84,7 +84,7 @@ Web returns write the canonical message with a unique `delivery_reference` and s
 
 ## Progress events
 
-`agent/events._private_relay_tool` matches `relay ask` and the old `whatsapp ask`, so a stale instruction still cannot put a question into a trace. The shared renderer suppresses those arguments and model-authored descriptions before Claude Code and native events reach traces or progress subscribers, and the stream adapter suppresses the tool's output, whose JSON carries the preview. A shared log destination sees only the fixed "🔒 Private request" label. Talk origin verification reuses the transport's configured bot actor identities and requires exactly the asker and one bot participant.
+`agent/events._private_relay_tool` (over `is_private_command`, which also reads a stored `raw`) matches `relay ask` and the old `whatsapp ask`, so a stale instruction still cannot put a question into a trace. The shared renderer suppresses those arguments and model-authored descriptions before Claude Code and native events reach traces or progress subscribers, and the stream adapter suppresses the tool's output, whose JSON carries the preview. A shared log destination sees only the fixed "🔒 Private request" label. Talk origin verification reuses the transport's configured bot actor identities and requires exactly the asker and one bot participant.
 
 ## Schema
 
