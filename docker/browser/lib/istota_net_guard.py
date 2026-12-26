@@ -133,6 +133,7 @@ def is_listed(host, hosts) -> bool:
 
     A bare entry is that exact name or address. ``*.corp.example`` is every name
     below ``corp.example``, at any depth, and not ``corp.example`` itself.
+    The web config editor's ``isGranted`` (``servarrApps.ts``) follows this.
     """
     name = normal_host(host)
     listed = host_set(hosts)

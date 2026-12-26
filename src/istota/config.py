@@ -333,7 +333,7 @@ class EmailConfig:
 class BrowserConfig:
     """Browser container configuration.
 
-    ``private_hosts`` is set by the loader from ``[private_hosts]``: exact names
+    ``private_hosts`` is set by the loader from ``[private_hosts]``: the names
     Chrome may reach on a non-public address. The container mounts no config,
     since it runs hostile pages, so `istota-stack` hands it this list alone.
     A change restarts the stack. No entry reaches the container's own loopback.
@@ -465,7 +465,7 @@ class VpnConfig:
 class WordPressConfig:
     """Operator settings for the `wordpress` skill.
 
-    ``private_hosts`` is set by the loader from ``[private_hosts]``: exact host
+    ``private_hosts`` is set by the loader from ``[private_hosts]``: the host
     names a site may resolve to a non-public address (a ddev or wp-env site on
     loopback). Operator-only on purpose: it is exactly what the skill's SSRF
     rule protects, so no user file reaches it.
@@ -486,7 +486,7 @@ class MailAccountsConfig:
 
     ``enabled`` off keeps the rows but makes every account unreachable.
     ``allow_send`` off makes every account behave as ``read``.
-    ``private_hosts`` is set by the loader from ``[private_hosts]``: exact names
+    ``private_hosts`` is set by the loader from ``[private_hosts]``: the names
     a user's account may reach on a private address, where the daemon sends that
     user's mail password. Operator-only for the reason WordPressConfig gives.
     """
@@ -514,7 +514,7 @@ class SharingOcmConfig:
 class SharingConfig:
     """What users share with Istota through open protocols (`[sharing]`).
 
-    ``private_hosts`` is set by the loader from ``[private_hosts]``: exact names
+    ``private_hosts`` is set by the loader from ``[private_hosts]``: the names
     a feed or a sharing server may reach on a private address, and the only
     hosts plain http may reach. ``ics_poll_interval`` is clamped to at least
     300 seconds. ``events_per_task`` caps the creates, updates and cancels on
@@ -689,7 +689,7 @@ class ServarrConfig:
     ``requesters``: user ids, besides admins, who get the requester tier.
     Admins never need listing. Empty means only admins can use the skill.
 
-    ``private_hosts``: set by the loader from ``[private_hosts]``. Exact host
+    ``private_hosts``: set by the loader from ``[private_hosts]``. The host
     names or IP literals an app may resolve to a non-public address.
     Operator-only, same reasoning as WordPressConfig. Plain HTTP is allowed only
     to a host in this list.
@@ -2804,7 +2804,7 @@ class HeartbeatConfig:
     """HEARTBEAT.md's daemon-side checks (``[private_hosts]`` only, no section).
 
     ``private_hosts`` is set by the loader from ``[private_hosts]``: the only
-    names a ``url-health`` check may fetch, public or private. Unlike every
+    names, exact ones, a ``url-health`` check may fetch, public or private. Unlike every
     other consumer a grant is needed for a public host too, because a task can
     write the file and a GET carries data in its name, path and query.
     """
@@ -2815,7 +2815,7 @@ class HeartbeatConfig:
 class EgressConfig:
     """A job's or assignment's network grants (``[private_hosts]`` only, no section).
 
-    ``private_hosts`` is set by the loader from ``[private_hosts]``: the names an
+    ``private_hosts`` is set by the loader from ``[private_hosts]``: the exact names an
     owner's grant may name at any port, and may reach on a private address. The
     grant is still per job: this alone opens nothing to any task.
     """
@@ -2826,7 +2826,7 @@ class EgressConfig:
 class NtfyConfig:
     """The servers ntfy pushes go to (``[private_hosts]`` only, no section).
 
-    ``private_hosts`` is set by the loader from ``[private_hosts]``: exact names
+    ``private_hosts`` is set by the loader from ``[private_hosts]``: the names
     a user's ntfy server may have on a private address. Everything else about
     ntfy is per user, in the ``secrets`` table.
     """
@@ -2837,7 +2837,7 @@ class NtfyConfig:
 class BookmarksConfig:
     """The `bookmarks` skill's servers (``[private_hosts]`` only, no section).
 
-    ``private_hosts`` is set by the loader from ``[private_hosts]``: exact names
+    ``private_hosts`` is set by the loader from ``[private_hosts]``: the names
     a user's Karakeep may have on a private address.
     """
     private_hosts: list[str] = field(default_factory=list)
@@ -2847,7 +2847,7 @@ class BookmarksConfig:
 class FeedsModuleConfig:
     """Module-level config for the feeds module (``[feeds]``).
 
-    ``private_hosts`` is set by the loader from ``[private_hosts]``: exact names
+    ``private_hosts`` is set by the loader from ``[private_hosts]``: the names
     an RSS or Atom feed may reach on a private address. Unlike ``[sharing]``,
     plain http to a public host is allowed: the user chose the scheme, and the
     request carries nothing the daemon adds.
