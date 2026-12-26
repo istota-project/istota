@@ -564,28 +564,17 @@ istota local-models prune [--json]           # what nothing uses, with sizes
 istota local-models prune --yes              # delete it
 ```
 
-These are the models that the machine runs itself: the Whisper sizes and the two Cohere Transcribe models for transcription, a detector of the spoken language, and the model for memory search. `list` gives the names. Istota pins the exact files of each model, and `download` refuses a file with another checksum.
+These are the models that the machine runs itself: the two built-in models for [speech transcription](../transcription.md) and the one in `[transcription] model` when it is another, a detector of the spoken language, and the model for memory search. `list` gives the names. Istota pins the exact files of each model, and `download` refuses a file with another checksum. The daemon downloads the speech model it is set to, and the detector, by itself.
 
 | State | Meaning |
 |---|---|
-| `in use` | The settings and the machine's memory pick it |
-| `installed, not in use` | It is there, and a task can still ask for it by name |
-| `not installed` | With "fetched on first use", Istota downloads it when it is first needed |
+| `in use` | The settings pick it. `not downloaded yet` after it means that the daemon still has to get it, or memory search on its first use |
+| `installed, not in use` | It is there, and nothing uses it |
+| `not installed` | Nothing uses it |
 
 `remove` refuses a model in use without `--force`, and says what happens without it.
 
-`prune` marks as unused the files of a model that the machine has too little memory to run, the memory search model when `[memory_search]` is off, other revisions of a model's repository, and files that an earlier release used. A model that is only not in use is listed as kept, and only `remove` deletes it.
-
-### More accurate voice messages
-
-```bash
-sudo istota local-models download cohere-2b
-sudo istota local-models download language-detector
-```
-
-Whisper `small` transcribes voice messages at first. With these two files (1.4 GB and 45 MB), Cohere Transcribe 2 does it for messages in Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. No restart is needed. It makes far fewer mistakes, and leaves out "um" and repetitions. It needs 2 GB of free memory while it runs. `cohere-nano` (0.5 GB) needs 1.1 GB, is less accurate, and is used when the larger one is not there or does not fit.
-
-Whisper still takes a message in any other language, one whose language the detector is not sure of, one longer than 10 minutes, and every message that Cohere fails on. Subtitles and transcriptions with timings are always Whisper's. [`WHISPER_MAX_MODEL`](../environment-variables.md) set to `small` keeps it to Whisper.
+`prune` marks as unused the speech models and the detector when transcription is off, the memory search model when `[memory_search]` is off, other revisions of a model's repository, and files that an earlier release used. A model that is only not in use is listed as kept, and only `remove` deletes it.
 
 ### Where the files are
 
@@ -905,7 +894,7 @@ istota setup --restore DIR --vm-dir DIR
 
 **On an install, run [`istota-stack setup`](istota-stack.md#setup) instead.** It runs this command in the image and does what has to follow. Outside the image, `istota setup` refuses and writes nothing.
 
-[Setup questions](../setup-questions.md#in-the-terminal) lists the options that answer a question: `--bot-name`, `--user`, `--display-name`, `--timezone`, `--user-email`, `--hostname`, `--ingress`, `--upstream-proxy`, `--listen-addr`, `--listen-port`, `--tls-cert-source`, `--nextcloud-url`, `--nextcloud-public-url`, `--nextcloud-user`, `--nextcloud-dav-prefix`, `--no-nextcloud-auto-share`, `--no-talk`, `--oauth-client-id`, `--brain`, `--native-provider`, `--native-provider-kind`, `--native-base-url`, `--native-model`, `--native-model-fast`, `--native-model-general`, `--native-model-smart`, `--anthropic-model-listing-key-file`, `--email`, `--imap-host`, `--imap-user`, `--smtp-host`, `--bot-email`, `--authserv-id`, `--caldav-url`, `--caldav-username`, `--location`, `--no-money`, `--no-health`, `--no-feeds`, `--no-briefings`, `--developer`, `--profile`, `--vpn-provider`, `--vpn-address`, `--vpn-use`, `--vpn-host`, `--vpn-direct-host`, `--vpn-when-down`, `--vpn-country`, `--vpn-city`, `--vpn-relay`, `--vpn-endpoint`, `--vpn-public-key` and `--no-vpn`. The others:
+[Setup questions](../setup-questions.md#in-the-terminal) lists the options that answer a question: `--bot-name`, `--user`, `--display-name`, `--timezone`, `--user-email`, `--hostname`, `--ingress`, `--upstream-proxy`, `--listen-addr`, `--listen-port`, `--tls-cert-source`, `--nextcloud-url`, `--nextcloud-public-url`, `--nextcloud-user`, `--nextcloud-dav-prefix`, `--no-nextcloud-auto-share`, `--no-talk`, `--oauth-client-id`, `--brain`, `--native-provider`, `--native-provider-kind`, `--native-base-url`, `--native-model`, `--native-model-fast`, `--native-model-general`, `--native-model-smart`, `--anthropic-model-listing-key-file`, `--email`, `--imap-host`, `--imap-user`, `--smtp-host`, `--bot-email`, `--authserv-id`, `--caldav-url`, `--caldav-username`, `--location`, `--no-money`, `--no-health`, `--no-feeds`, `--no-briefings`, `--developer`, `--speech-model`, `--profile`, `--vpn-provider`, `--vpn-address`, `--vpn-use`, `--vpn-host`, `--vpn-direct-host`, `--vpn-when-down`, `--vpn-country`, `--vpn-city`, `--vpn-relay`, `--vpn-endpoint`, `--vpn-public-key` and `--no-vpn`. The others:
 
 | Option | Effect |
 |---|---|
