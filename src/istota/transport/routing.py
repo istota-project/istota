@@ -1360,6 +1360,80 @@ def _reply_origin_destination(
     return Destination("talk", channel, "push")
 
 
+def talk_delivery_users(
+    config: "Config", *, busy_timeout_ms: int | None = None,
+) -> dict[str, frozenset[str]]:
+    """Talk conversation -> the users whose own deliveries a setting sends there.
+
+    What the Talk reconciliation pass re-reads the participants of, so that
+    `refuse_shared_rooms` answers from a current roster. The settings are the
+    routing table, the default destination and room, the alerts and log channels, what a
+    bare ``talk`` resolves to, briefings, scheduled jobs, HEARTBEAT.md and an
+    assignment's home room. A leaf naming a room by its own token is mapped to
+    the room's Talk conversation, and one naming no registered room is left
+    out: nothing holds a roster for it.
+
+    Reads the database and each user's HEARTBEAT.md, so never call it on the
+    event loop.
+    """
+    from .. import db
+    from ..assignments.lifecycle import TERMINAL_STATES
+    from ..heartbeat import load_heartbeat_config
+    from ..notifications.delivery import resolve_conversation_token
+
+    leaves: list[tuple[str, str]] = []
+
+    def add(user_id: str, *tokens: str | None) -> None:
+        leaves.extend((user_id, token) for token in tokens if token)
+
+    def add_spec(user_id: str, spec: str | None) -> None:
+        for dest in parse_output_target(spec):
+            if dest.surface in ("talk", "web", "room"):
+                add(user_id, dest.channel)
+
+    found: dict[str, set[str]] = {}
+    with db.get_db(config.db_path, busy_timeout_ms=busy_timeout_ms) as conn:
+        for user_id, uc in config.users.items():
+            add(user_id, uc.alerts_channel, uc.log_channel)
+            add(user_id, resolve_conversation_token(config, user_id, conn))
+            for spec in (*(uc.routing or {}).values(), uc.default_destination):
+                add_spec(user_id, spec)
+            for briefing in uc.briefings:
+                add(user_id, briefing.conversation_token)
+                add_spec(user_id, briefing.output)
+            try:
+                heartbeat = load_heartbeat_config(config, user_id)
+            except Exception as e:
+                logger.warning("HEARTBEAT.md for %s not read: %s", user_id, type(e).__name__)
+                heartbeat = None
+            if heartbeat is not None:
+                settings, checks = heartbeat
+                add(user_id, settings.conversation_token)
+                for check in checks:
+                    add_spec(user_id, check.channel)
+        for job in db.get_enabled_scheduled_jobs(conn):
+            add(job.user_id, job.conversation_token)
+            add_spec(job.user_id, job.output_target)
+        for row in conn.execute(
+            "SELECT user_id, home_room, state FROM assignments WHERE home_room IS NOT NULL"
+        ):
+            if row["state"] not in TERMINAL_STATES:
+                add(row["user_id"], row["home_room"])
+        # Raw, because the readers of a default room skip one that counts as
+        # shared, and it would then never be read again.
+        for row in conn.execute(
+            "SELECT user_id, default_room FROM user_profiles WHERE default_room != ''"
+        ):
+            add(row["user_id"], row["default_room"])
+        for user_id, token in leaves:
+            room = _canonical_room_token(conn, "talk", token, cross_surface=False)
+            if room is None:
+                continue
+            binding = db.get_room_binding(conn, room, "talk")
+            found.setdefault(binding.surface_ref if binding else room, set()).add(user_id)
+    return {ref: frozenset(users) for ref, users in found.items()}
+
+
 def refuse_shared_rooms(
     config: "Config", user_id: str, dests: list[Destination], *,
     purpose: str, conversation_token: str | None = None,
