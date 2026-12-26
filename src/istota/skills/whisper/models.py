@@ -9,7 +9,7 @@ from istota.lib.local_models import LocalModel
 
 _WHISPER = {model.name.removeprefix("whisper-"): model for model in local_models.WHISPER}
 
-# The Cohere models are picked by name, never by `auto`.
+# Best first. Picked by name, or for a voice message by `voice_model`.
 _COHERE = {model.name: model for model in (local_models.COHERE_2B, local_models.COHERE_NANO)}
 
 # Approximate RAM requirements per Whisper model (GB), smallest first
@@ -22,6 +22,10 @@ _DEFAULT_HEADROOM_GB = 0.3
 _DEFAULT_MAX_MODEL = "small"
 
 _MODEL_ORDER = list(MODEL_REQUIREMENTS.keys())
+
+# What WHISPER_MAX_MODEL can name, smallest first. The Cohere models come after
+# `small`, so an install that set `small` never loads one.
+_LIMIT_ORDER = ["tiny", "base", "small", "cohere-nano", "cohere-2b", "medium", "large-v3"]
 
 
 def _get_headroom_gb(override: float | None = None) -> float:
@@ -71,11 +75,38 @@ def is_cohere(name: str) -> bool:
 
 
 def _get_max_model() -> str:
-    """Return the max model for auto-selection, from env or default."""
+    """Return the max Whisper model for auto-selection, from env or default."""
+    limit = _get_limit()
+    if limit is None:
+        return _DEFAULT_MAX_MODEL
+    allowed = _LIMIT_ORDER[: _LIMIT_ORDER.index(limit) + 1]
+    return [name for name in allowed if name in MODEL_REQUIREMENTS][-1]
+
+
+def _get_limit() -> str | None:
+    """The model WHISPER_MAX_MODEL names, or None when it is unset or unknown."""
     env_val = os.environ.get("WHISPER_MAX_MODEL", "").strip()
-    if env_val and env_val in MODEL_REQUIREMENTS:
-        return env_val
-    return _DEFAULT_MAX_MODEL
+    return env_val if env_val in _LIMIT_ORDER else None
+
+
+def voice_model(available_gb: float | None = None) -> str | None:
+    """The Cohere model for a voice message, or None when Whisper does it.
+
+    It has to be downloaded already, with the language detector, to fit in
+    memory, and to be within WHISPER_MAX_MODEL. Nothing is downloaded for it.
+    """
+    if not engine_installed("transcribe_cpp") or not _is_downloaded(local_models.LANGUAGE_DETECTOR):
+        return None
+    limit = _get_limit()
+    allowed = _LIMIT_ORDER if limit is None else _LIMIT_ORDER[: _LIMIT_ORDER.index(limit) + 1]
+    for name, model in _COHERE.items():
+        if name not in allowed or not _is_downloaded(model):
+            continue
+        try:
+            return select_model(name, available_gb=available_gb)
+        except ValueError:
+            continue
+    return None
 
 
 def select_model(
@@ -137,16 +168,23 @@ def usage() -> tuple[frozenset[str], dict[str, str]]:
         model.name: f"needs {model.memory_gb:g} GB of memory, and this machine has {total:.1f} GB"
         for model in (*_WHISPER.values(), *_COHERE.values()) if model.memory_gb > usable
     }
+    in_use = set()
+    if (voice := voice_model(total)) is not None:
+        in_use |= {voice, local_models.LANGUAGE_DETECTOR.name}
     try:
-        picked = select_model(available_gb=total)
+        in_use.add(_WHISPER[select_model(available_gb=total)].name)
     except ValueError:
-        return frozenset(), never
-    return frozenset({_WHISPER[picked].name}), never
+        pass
+    return frozenset(in_use), never
 
 
 def takeover(name: str) -> str:
     """What happens to transcription without this model's files."""
-    return "The next recording downloads it again."
+    if name == local_models.COHERE_2B.name and _is_downloaded(local_models.COHERE_NANO):
+        return "Voice messages go to cohere-nano, if WHISPER_MAX_MODEL allows it, or to Whisper."
+    if name in _COHERE or name == local_models.LANGUAGE_DETECTOR.name:
+        return "Voice messages go to Whisper."
+    return "The next recording that needs Whisper downloads it again."
 
 
 def list_models() -> list[dict]:
@@ -187,7 +225,7 @@ def cohere_file(name: str) -> Path:
 
 def download_model(name: str) -> dict:
     """Deprecated: `istota local-models download` is the command for this."""
-    known = {**_WHISPER, **_COHERE}
+    known = {**_WHISPER, **_COHERE, local_models.LANGUAGE_DETECTOR.name: local_models.LANGUAGE_DETECTOR}
     if name not in known:
         return {
             "status": "error",

@@ -34,6 +34,7 @@ import logging
 import os
 import subprocess
 import sys
+import time
 
 from istota.sandbox.child_env import clean_env
 from istota.sandbox.process_group import kill_group_if_live
@@ -42,8 +43,12 @@ __all__ = ["transcribe_audio_out_of_process", "DEFAULT_TIMEOUT_SECONDS"]
 
 logger = logging.getLogger("istota.whisper_out_of_process")
 
+#: `voice.py` writes it to the child's stderr before it loads the native runtime.
+#: A child killed by a signal after that may do better on Whisper alone.
+STARTED = "istota-voice: trying cohere"
+
 # A voice message is normally seconds of audio and `WHISPER_MAX_MODEL` caps the
-# model at `small`, so this is a backstop against a wedged child rather than a
+# model, so this is a backstop against a wedged child rather than a
 # budget anyone should hit. The in-process version had no bound at all: a hung
 # transcription held the worker thread until the daemon restarted, and having a
 # separate process is what makes a bound enforceable in the first place.
@@ -142,6 +147,7 @@ def transcribe_audio_out_of_process(
     user_id: str | None = None,
     mount_path: str | os.PathLike[str] | None = None,
     deferred_dir: str | os.PathLike[str] | None = None,
+    voice_message: bool = True,
 ) -> dict:
     """Transcribe `path` in a child process and return the CLI's result dict.
 
@@ -153,6 +159,10 @@ def transcribe_audio_out_of_process(
     see `_identity_env`. They are keyword-only and default to absent, so a
     caller that has no task — a script, a test — gets the honest answer that
     nothing is allowed rather than a widened allowlist.
+
+    `voice_message` lets the child use Cohere Transcribe (`voice.py`). A child a
+    signal killed after it tried to is run once more without: its native runtime
+    can abort, and takes the child's own fallback to Whisper with it.
 
     Never raises. Every failure — a child that cannot be spawned, one that
     times out, one that writes nothing parseable — comes back as an error dict,
@@ -190,6 +200,8 @@ def transcribe_audio_out_of_process(
         # same mechanism on the same allocator in the same process.
         "--no-segments",
     ]
+    if voice_message:
+        argv += ["--voice-message", f"{timeout:.0f}"]
     if language:
         argv += ["--language", language]
     # Last, behind `--`. The path is built from a sender-supplied attachment
@@ -199,6 +211,7 @@ def transcribe_audio_out_of_process(
     # the file.
     argv += ["--", path]
 
+    started = time.monotonic()
     try:
         proc = subprocess.Popen(
             argv,
@@ -278,6 +291,12 @@ def transcribe_audio_out_of_process(
         proc.returncode,
         _tail(detail),
     )
+    if voice_message and STARTED in (stderr or "") and (proc.returncode or 0) < 0:
+        return transcribe_audio_out_of_process(
+            path, model, language, max(timeout - (time.monotonic() - started), 1.0),
+            user_id=user_id, mount_path=mount_path, deferred_dir=deferred_dir,
+            voice_message=False,
+        )
     error = f"transcription process exited {proc.returncode} without a usable result"
     if detail:
         error = f"{error}: {_tail(detail)}"

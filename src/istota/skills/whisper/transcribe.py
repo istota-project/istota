@@ -10,8 +10,14 @@ def transcribe_audio(
     path: str,
     model: str = "auto",
     language: str | None = None,
+    voice_seconds: float | None = None,
 ) -> dict:
-    """Transcribe an audio file using faster-whisper.
+    """Transcribe an audio file.
+
+    faster-whisper does it, unless `model` names a Cohere model, or this is a
+    voice message, with `voice_seconds` to do it in and the model left to us, and
+    `voice.transcribe` takes it.
+    A result from Cohere has no `segments`.
 
     Returns a result dict with status, model used, detected language,
     duration, processing time, text, and segments.
@@ -33,6 +39,22 @@ def transcribe_audio(
     # `memory_search index file` carry, for the first reason.
     if not audio_path.is_file():
         return {"status": "error", "error": f"Not a regular file: {path}"}
+
+    if voice_seconds is not None and model == "auto":
+        from istota.skills.whisper import voice
+
+        start = time.monotonic()
+        heard = voice.transcribe(audio_path, language, voice_seconds)
+        if heard is not None:
+            return {
+                "status": "ok",
+                "model": heard.model,
+                "language": heard.language,
+                "language_probability": None if heard.probability is None else round(heard.probability, 4),
+                "duration_seconds": round(heard.seconds, 2),
+                "processing_seconds": round(time.monotonic() - start, 2),
+                "text": heard.text,
+            }
 
     if is_cohere(model):
         return _transcribe_with_cohere(audio_path, model, language)

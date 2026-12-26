@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `istota doctor` reads through each named VPN exit and names one that does not work. The VPN card and `istota-stack vpn status` list the exits with their servers and sites.
 - `istota local-models` lists the speech and memory-search models that run on the machine, with their size, the memory they need and whether they are in use. It also downloads and removes them, and `prune` finds files that nothing uses.
 - `istota-skill whisper transcribe --model cohere-2b` and `--model cohere-nano` transcribe with Cohere Transcribe 2, which makes far fewer mistakes than Whisper `small` in the 14 languages it knows. An operator downloads the model first with `istota local-models download cohere-2b` (1.4 GB) or `cohere-nano` (0.5 GB). They give text without segments or subtitles.
+- Voice messages in 14 languages are transcribed by Cohere Transcribe 2 once an operator has downloaded `cohere-2b` (or `cohere-nano`) and `language-detector` with `istota local-models`. Whisper keeps every other language, and any message where the language is unclear or something fails. An install with `WHISPER_MAX_MODEL=small` stays on Whisper.
 
 ### Deprecated
 

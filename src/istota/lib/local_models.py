@@ -141,7 +141,7 @@ COHERE_2B = LocalModel(
         "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890",
         1_404_711_296,
     ),),
-    use="transcription, 14 languages",
+    use="transcription, 14 languages; voice messages with language-detector",
     memory_gb=2.0,
 )
 COHERE_NANO = LocalModel(
@@ -153,12 +153,27 @@ COHERE_NANO = LocalModel(
         "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
         527_797_280,
     ),),
-    use="transcription, 14 languages",
+    use="transcription, 14 languages; voice messages with language-detector",
     memory_gb=1.1,
+)
+#: VoxLingua107: which of 107 languages is spoken. Says when a voice message is
+#: in a language the Cohere models know.
+LANGUAGE_DETECTOR = LocalModel(
+    name="language-detector",
+    repo="handy-computer/lang-id-voxlingua107-ecapa-gguf",
+    revision="e59f0f3847e77723b7d58447ef9456fa0c7e9436",
+    files=(ModelFile(
+        "lang-id-voxlingua107-ecapa-F16.gguf",
+        "1f4f1a8279a3bf6eef63ff1fe2b6e5328adb184d43cacab55557592b6197530e",
+        45_299_872,
+    ),),
+    use="spoken language, for the cohere models",
+    memory_gb=0.3,
 )
 
 LOCAL_MODELS: dict[str, LocalModel] = {
-    model.name: model for model in (EMBEDDING, *WHISPER, COHERE_2B, COHERE_NANO)
+    model.name: model
+    for model in (EMBEDDING, *WHISPER, COHERE_2B, COHERE_NANO, LANGUAGE_DETECTOR)
 }
 
 

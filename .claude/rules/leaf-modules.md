@@ -127,7 +127,7 @@ Which bytes are images, asked of the bytes and never of a name. Two predicates, 
 
 ## lib/image_formats.py
 
-Which decoders an image is offered to: `Image.open` tries every one Pillow has unless it is given `formats=`, so every call names a list. `tests/test_image_formats.py` sweeps `src/istota` and `docker/browser` and fails on a call that does not, and on any call in `src/istota` outside `sandbox/decode_child.py` (`sandbox.md`, "sandbox/decode_worker.py").
+Which decoders an image is offered to: `Image.open` tries every one Pillow has unless it is given `formats=`, so every call names a list. `tests/test_image_formats.py` sweeps `src/istota` and `docker/browser` and fails on a call that does not, and on any call in `src/istota` outside `sandbox/decode_child.py` (`sandbox.md`, "sandbox/decode_worker.py"). `skills/whisper/cohere.py` is the one exception: it decodes speech with PyAV in the whisper CLI's process, as faster-whisper does.
 
 - `IMAGE_FORMATS`: JPEG, PNG, GIF, WebP, BMP and TIFF, what Pillow decodes itself. For bytes that are never HEIF, such as a browser capture or the outbound WhatsApp copy.
 - `openable_formats()`: the same plus HEIF, for anything a person sends (attachments, avatars, lab reports). It registers pillow-heif's opener and leaves HEIF out when the plugin is missing, since Pillow raises `KeyError` for a name nothing is registered under. It is the one place that registers it.
@@ -420,7 +420,7 @@ The marker a host folder's workspace carries at its root (`MARKER_NAME`, `.istot
 
 ## lib/local_models.py
 
-The model files Istota runs itself. `LocalModel` pins a Hugging Face repository, a commit and each file's path, SHA-256 and size; `LOCAL_MODELS` is the registry by name; `fetch_model(model, *, download=True)` returns each file's path on disk, keyed by its path in the repository. Memory search's embedding model is `EMBEDDING` and the Whisper sizes are `WHISPER`, smallest first, beside `COHERE_2B` and `COHERE_NANO`; `skills/whisper/models.MODEL_REQUIREMENTS` is derived from their `memory_gb`. `istota local-models` is the operator's command over it (`maintenance/model_cache.py`).
+The model files Istota runs itself. `LocalModel` pins a Hugging Face repository, a commit and each file's path, SHA-256 and size; `LOCAL_MODELS` is the registry by name; `fetch_model(model, *, download=True)` returns each file's path on disk, keyed by its path in the repository. Memory search's embedding model is `EMBEDDING` and the Whisper sizes are `WHISPER`, smallest first, beside `COHERE_2B`, `COHERE_NANO` and `LANGUAGE_DETECTOR`; `skills/whisper/models.MODEL_REQUIREMENTS` is derived from their `memory_gb`. `istota local-models` is the operator's command over it (`maintenance/model_cache.py`).
 
 - **Every file is hashed on every fetch, cached or not.** The Hub client checks a download's size and not its digest. The 90 MB embedding model costs about 45 ms.
 - **The cached copy first, with no request.** A missing file is downloaded; one with another digest is downloaded again with `force_download`, since the client would otherwise hand back the altered copy. A download with the wrong digest raises `ModelFileError` and is never returned.

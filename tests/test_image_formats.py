@@ -8,6 +8,7 @@ caller with a format it does not take.
 
 import ast
 import io
+import re
 import struct
 import subprocess
 import sys
@@ -109,12 +110,31 @@ def _decoder_uses(source: str) -> list[int]:
     return found
 
 
+#: The one other decoder: speech for Cohere Transcribe, which takes samples and
+#: not files. It is audio, and runs where faster-whisper decodes the same files
+#: with the same library: the whisper CLI's own process, which the daemon starts
+#: with a clean environment (`skills/whisper/out_of_process.py`). Samples of ten
+#: minutes are 38 MB, so a second child would only pass them back.
+SPEECH = "skills/whisper/cohere.py"
+
+
 class TestOnlyTheChildDecodes:
+    def test_only_the_whisper_skill_reaches_the_speech_decoder(self):
+        root = REPO / "src" / "istota"
+        importers = {
+            str(path.relative_to(root)) for path in root.rglob("*.py")
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, (ast.Import, ast.ImportFrom))
+            and re.search(r"whisper(\.| import .*\b)(cohere|voice)\b", ast.unparse(node))
+        }
+        assert importers == {"skills/whisper/transcribe.py", "skills/whisper/voice.py"}
+        assert len(_decoder_uses((root / SPEECH).read_text(encoding="utf-8"))) == 1
+
     def test_nothing_else_opens_an_image_or_a_clip(self):
         root = REPO / "src" / "istota"
         found = {
             str(path.relative_to(root)): lines
-            for path in root.rglob("*.py") if path != CHILD
+            for path in root.rglob("*.py") if path not in (CHILD, root / SPEECH)
             if (lines := _decoder_uses(path.read_text(encoding="utf-8")))
         }
         assert found == {}

@@ -147,6 +147,7 @@ def cmd_transcribe(args) -> dict:
                 str(source),
                 model=args.model,
                 language=args.language,
+                voice_seconds=args.voice_message if args.output == "json" and args.no_segments else None,
             )
     except OSError:
         return error_envelope("Audio file not found or unsafe", reason="host_path_refused")
@@ -247,6 +248,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-segments",
         action="store_true",
         help="Omit per-word segments from json/text output (transcript text only)",
+    )
+
+    tr.add_argument(
+        "--voice-message",
+        type=float,
+        metavar="SECONDS",
+        help="With --no-segments, for a voice message to be done in SECONDS: use Cohere Transcribe when it is installed and knows the "
+             "language, and leave out fillers. Whisper otherwise",
     )
 
     # models command
