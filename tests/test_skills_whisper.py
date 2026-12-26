@@ -2,10 +2,12 @@
 
 import json
 import os
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from istota.lib import local_models
 from istota.skills.whisper.cli import (
     build_parser,
     cmd_models,
@@ -17,9 +19,9 @@ from istota.skills.whisper.models import (
     _DEFAULT_MAX_MODEL,
     _get_headroom_gb,
     _get_max_model,
-    _is_model_downloaded,
     download_model,
     list_models,
+    model_directory,
     select_model,
 )
 from istota.skills.whisper.transcribe import (
@@ -153,17 +155,39 @@ class TestListModels:
             assert "ram_gb" in m
             assert "downloaded" in m
 
-    def test_downloaded_status_with_no_cache(self, tmp_path):
-        with patch("istota.skills.whisper.models.Path.home", return_value=tmp_path):
-            assert _is_model_downloaded("tiny") is False
+    def test_downloaded_means_every_file_is_there(self, monkeypatch):
+        monkeypatch.setattr(
+            local_models, "local_copy", lambda model: {} if model.name == "whisper-small" else None,
+        )
+        assert {m["name"]: m["downloaded"] for m in list_models()} == {
+            "tiny": False, "base": False, "small": True, "medium": False, "large-v3": False,
+        }
 
-    def test_downloaded_status_with_matching_dir(self, tmp_path):
-        cache = tmp_path / ".cache" / "huggingface" / "hub"
-        cache.mkdir(parents=True)
-        (cache / "models--Systran--faster-whisper-small").mkdir()
-        with patch("istota.skills.whisper.models.Path.home", return_value=tmp_path):
-            assert _is_model_downloaded("small") is True
-            assert _is_model_downloaded("tiny") is False
+    def test_without_the_hub_client_nothing_is_downloaded(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "huggingface_hub", None)
+        assert not any(m["downloaded"] for m in list_models())
+
+
+class TestModelDirectory:
+    """What `WhisperModel` is given: the pinned files, not a name it resolves
+    against a branch of the repository."""
+
+    def _files(self, tmp_path):
+        return {"model.bin": tmp_path / "model.bin", "config.json": tmp_path / "config.json"}
+
+    def test_a_local_copy_is_used_without_a_fetch(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(local_models, "local_copy", lambda model: self._files(tmp_path))
+        monkeypatch.setattr(local_models, "fetch_model", None)
+        assert model_directory("small") == tmp_path
+
+    def test_a_missing_one_is_fetched(self, monkeypatch, tmp_path):
+        fetched = []
+        monkeypatch.setattr(local_models, "local_copy", lambda model: None)
+        monkeypatch.setattr(
+            local_models, "fetch_model", lambda model: fetched.append(model.name) or self._files(tmp_path),
+        )
+        assert model_directory("base") == tmp_path
+        assert fetched == ["whisper-base"]
 
 
 class TestDownloadModel:
@@ -172,24 +196,20 @@ class TestDownloadModel:
         assert result["status"] == "error"
         assert "Unknown model" in result["error"]
 
-    def test_success(self):
-        """The real function, with `faster_whisper` supplied as a stand-in.
+    def test_it_is_the_operators_fetch_and_says_so(self, monkeypatch):
+        fetched = []
+        monkeypatch.setattr(local_models, "fetch_model", lambda model: fetched.append(model.name))
+        result = download_model("tiny")
+        assert (result["status"], result["model"]) == ("ok", "tiny")
+        assert fetched == ["whisper-tiny"]
+        assert "istota local-models download whisper-tiny" in result["deprecated"]
 
-        `download_model` imports `WhisperModel` inside its body, so a module in
-        `sys.modules` is what it gets, and the model it loads is the one named.
-        """
-        mock_cls = MagicMock()
-        with patch.dict("sys.modules", {"faster_whisper": MagicMock(WhisperModel=mock_cls)}):
-            result = download_model("tiny")
-        assert result["status"] == "ok"
-        assert result["model"] == "tiny"
-        mock_cls.assert_called_once_with("tiny", device="cpu", compute_type="int8")
-
-    def test_a_load_failure_is_an_error(self):
-        mock_cls = MagicMock(side_effect=RuntimeError("network down"))
-        with patch.dict("sys.modules", {"faster_whisper": MagicMock(WhisperModel=mock_cls)}):
-            result = download_model("tiny")
-        assert result == {"status": "error", "error": "network down"}
+    def test_a_fetch_failure_is_an_error(self, monkeypatch):
+        def fail(model):
+            raise RuntimeError("network down")
+        monkeypatch.setattr(local_models, "fetch_model", fail)
+        result = download_model("tiny")
+        assert (result["status"], result["error"]) == ("error", "network down")
 
 
 # --- Transcription tests ---
@@ -223,6 +243,13 @@ def _make_mock_info(language="en", language_probability=0.98, duration=10.0):
     return info
 
 
+@pytest.fixture
+def model_files(tmp_path):
+    with patch("istota.skills.whisper.transcribe.model_directory", return_value=tmp_path / "model") as directory:
+        yield directory
+
+
+@pytest.mark.usefixtures("model_files")
 class TestTranscribeAudio:
     def test_file_not_found(self):
         result = transcribe_audio("/nonexistent/audio.wav")
@@ -277,6 +304,7 @@ class TestTranscribeAudio:
         with patch.dict("sys.modules", {"faster_whisper": mock_fw}):
             result = transcribe_audio(str(audio))
 
+        mock_wm_cls.assert_called_once_with(str(tmp_path / "model"), device="cpu", compute_type="int8")
         assert result["status"] == "ok"
         assert result["model"] == "tiny"
         assert result["language"] == "en"

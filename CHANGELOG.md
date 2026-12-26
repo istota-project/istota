@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With Mullvad, the VPN for web reads can leave from several places. `[vpn] exits` gives a list of servers a name, and `host_exits` says which site uses which. Named exits need `provider = "mullvad"`; the other providers keep their one exit.
 - The bot can open one page through a named VPN exit, for a site that differs by country or refuses the server. Ask for the exit by its name, or let the bot choose. The page opens signed out and closes after the read, and challenge pages are solved there too.
 - `istota doctor` reads through each named VPN exit and names one that does not work. The VPN card and `istota-stack vpn status` list the exits with their servers and sites.
+- `istota local-models` lists the speech and memory-search models that run on the machine, with their size, the memory they need and whether they are in use. It also downloads and removes them, and `prune` finds files that nothing uses.
+
+### Deprecated
+
+- `istota-skill whisper download NAME` still works. `istota local-models download whisper-NAME` replaces it.
 
 ### Changed
 

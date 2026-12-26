@@ -58,7 +58,7 @@ def clock(monkeypatch):
 @pytest.fixture
 def model():
     return LocalModel(
-        name="m", repo="org/model", revision="a" * 40,
+        name="m", repo="org/model", revision="a" * 40, use="testing", memory_gb=1.0,
         files=(ModelFile("model.bin", hashlib.sha256(GOOD).hexdigest(), len(GOOD)),),
     )
 
@@ -101,6 +101,14 @@ class TestFetch:
         hub(remote=b"not what was pinned")
         with pytest.raises(ModelFileError, match="SHA-256"):
             fetch_model(model)
+
+    def test_a_download_with_another_digest_is_not_left_behind(self, hub, model):
+        """`local_copy` goes by size, so a wrong file of the right size would
+        be loaded by the next process."""
+        fake = hub(remote=GOOD[::-1])
+        with pytest.raises(ModelFileError):
+            fetch_model(model)
+        assert not fake.path.exists()
 
     def test_a_silent_server_fails_before_the_download_starts_retrying(self, hub, model):
         fake = hub(unreachable=True)
@@ -172,7 +180,7 @@ class TestTheRecords:
         for name, model in local_models.LOCAL_MODELS.items():
             assert name == model.name
             assert re.fullmatch(r"[0-9a-f]{40}", model.revision), "a branch can move"
-            assert model.files
+            assert model.files and model.use and model.memory_gb > 0
             for file in model.files:
                 assert re.fullmatch(r"[0-9a-f]{64}", file.sha256)
                 assert file.size > 0

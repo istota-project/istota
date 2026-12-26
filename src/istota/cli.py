@@ -171,6 +171,83 @@ def _init_retire_user_personas(config) -> None:
             print(f"user persona {outcome.user_id}: {outcome.action}{detail}", file=sys.stderr)
 
 
+def cmd_local_models(args) -> int:
+    """The model files Istota runs itself; see `maintenance/model_cache.py`."""
+    from istota.lib import local_models
+    from istota.maintenance import model_cache
+
+    def refuse(reason) -> int:
+        print(f"istota local-models {args.local_models_action}: {reason}", file=sys.stderr)
+        return 1
+
+    name = getattr(args, "name", None)
+    if name is not None and name not in local_models.LOCAL_MODELS:
+        return refuse(f"no model is called {name!r}. The names are: {', '.join(sorted(local_models.LOCAL_MODELS))}")
+    config = load_config(Path(args.config) if args.config else None)
+    try:
+        if args.local_models_action == "list":
+            return _print_local_models(model_cache.list_models(model_cache.usage(config)), args.json)
+        if args.local_models_action == "download":
+            model = local_models.LOCAL_MODELS[name]
+            files = local_models.fetch_model(model)
+            print(f"{name} is installed and its checksum is right ({_megabytes(model.size)})")
+            for path in files.values():
+                print(f"  {path}")
+            return 0
+        if args.local_models_action == "remove":
+            result = model_cache.remove_model(name, model_cache.usage(config), force=args.force)
+            if not result["removed"]:
+                print(f"{name} is not installed, so there is nothing to remove")
+                return 0
+            print(f"removed {name}, {_megabytes(result['freed'])}. {result['takeover']}".rstrip())
+            return 0
+        return _print_pruned(model_cache.prune(model_cache.usage(config), apply=args.yes), args)
+    except model_cache.InUseError as e:
+        return refuse(f"{e} Pass --force to remove it anyway")
+    except ImportError as e:
+        return refuse(f"a package is missing ({e}). Install the `whisper` or `memory-search` extra")
+    except Exception as e:
+        # The Hub client raises many kinds, and each says what went wrong.
+        return refuse(str(e) or type(e).__name__)
+
+
+def _megabytes(size: int) -> str:
+    return f"{size / 1e6:,.0f} MB" if size >= 1e6 else f"{size / 1e3:,.0f} kB"
+
+
+def _print_local_models(rows: list[dict], as_json: bool) -> int:
+    if as_json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    print(f"{'NAME':<20} {'STATE':<36} {'SIZE':>9} {'MEMORY':>8}  FOR")
+    for row in rows:
+        state = row["state"]
+        if row["wanted"] and not row["installed"]:
+            state += ", fetched on first use"
+        memory = f"{row['memory_gb']:g} GB"
+        print(f"{row['name']:<20} {state:<36} {_megabytes(row['size']):>9} {memory:>8}  {row['use']}")
+    return 0
+
+
+def _print_pruned(items: list[dict], args) -> int:
+    if args.json:
+        print(json.dumps(items, indent=2))
+    else:
+        for item in items:
+            verdict = "kept" if not item["deletable"] else "unused"
+            if "deleted" in item:
+                verdict = "deleted" if item["deleted"] else "NOT DELETED"
+            print(f"{verdict:<12} {item['name']:<20} {_megabytes(item['size']):>9}  {item['why']}")
+        doomed = sum(item["size"] for item in items if item["deletable"])
+        if not any(item["deletable"] for item in items):
+            print("nothing to delete")
+        elif not args.yes:
+            print(f"{_megabytes(doomed)} can go. Run it again with --yes to delete what is marked unused")
+        if any(not item["deletable"] for item in items):
+            print("A model marked kept is deleted by name: istota local-models remove NAME")
+    return 1 if any(item.get("deleted") is False for item in items) else 0
+
+
 def cmd_doctor(args):
     """Run the runtime self-check and report.
 
@@ -5812,6 +5889,22 @@ def build_parser() -> argparse.ArgumentParser:
              "remove it otherwise",
     )
 
+    # local-models
+    local_models_parser = subparsers.add_parser(
+        "local-models", help="Speech and memory-search models this install runs itself",
+    )
+    local_models_commands = local_models_parser.add_subparsers(dest="local_models_action", required=True)
+    lm_list = local_models_commands.add_parser("list", help="Each model, whether it is installed, its size and memory")
+    lm_list.add_argument("--json", action="store_true", help="Print JSON")
+    lm_download = local_models_commands.add_parser("download", help="Download a model and check its checksum")
+    lm_download.add_argument("name", metavar="NAME", help="A name from `list`")
+    lm_remove = local_models_commands.add_parser("remove", help="Delete a model's files")
+    lm_remove.add_argument("name", metavar="NAME", help="A name from `list`")
+    lm_remove.add_argument("--force", action="store_true", help="Also when the model is in use")
+    lm_prune = local_models_commands.add_parser("prune", help="List model files nothing uses, with their size")
+    lm_prune.add_argument("--yes", action="store_true", help="Delete them")
+    lm_prune.add_argument("--json", action="store_true", help="Print JSON")
+
     # doctor
     doctor_parser = subparsers.add_parser(
         "doctor", help="Check the runtime this deployment actually has"
@@ -6865,6 +6958,7 @@ def main():
         "migrate": cmd_migrate,
         "init": cmd_init,
         "doctor": cmd_doctor,
+        "local-models": cmd_local_models,
         "cli-auth": cmd_cli_auth,
         "task": cmd_task,
         "run": cmd_run,

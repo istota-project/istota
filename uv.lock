@@ -1690,6 +1690,7 @@ whisper = [
 dev = [
     { name = "argon2-cffi" },
     { name = "flask" },
+    { name = "huggingface-hub" },
     { name = "jinja2" },
     { name = "psutil" },
     { name = "pypdf" },
@@ -1811,6 +1812,7 @@ provides-extras = ["push", "dev", "calendar", "contacts", "email", "markets", "t
 dev = [
     { name = "argon2-cffi", specifier = ">=23.1.0" },
     { name = "flask", specifier = ">=3.1.0" },
+    { name = "huggingface-hub", specifier = ">=1.0" },
     { name = "jinja2", specifier = ">=3.1.0" },
     { name = "psutil", specifier = ">=5.9.0" },
     { name = "pypdf", specifier = "==6.20.1" },

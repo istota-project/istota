@@ -109,11 +109,8 @@ def _quiet_model_libraries():
     """
     try:
         import onnxruntime
-        from huggingface_hub.utils import disable_progress_bars
-        from huggingface_hub.utils import logging as hub_logging
 
-        disable_progress_bars()
-        hub_logging.set_verbosity_error()
+        local_models.quiet_hub()
         onnxruntime.set_default_logger_severity(3)  # errors only
     except Exception as e:
         logger.debug("Could not quiet the embedding model's libraries: %s", e)

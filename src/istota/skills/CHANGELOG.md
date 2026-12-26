@@ -1,6 +1,7 @@
 # Skills Changelog
 
 ## 2026-12-26
+- `istota-skill whisper download` is deprecated. An operator downloads and deletes speech models on the server with `istota local-models`; tell the user that when they ask for one
 - `istota-skill browse` reads one page through a named VPN exit with `--exit NAME` on `get`, `render`, `screenshot`, `extract` and `links`; `browse exits` lists the names. Use it for a site that differs by country or refuses this server. The page opens signed out and keeps no session. When an exit is refused too, do not try the others one by one
 - `istota-skill nextcloud share create --type talk` posts a file into a conversation under the same limits as `talk share-file`: only the one the task was asked in, or one nobody but the user and you reads. Anything else is refused with `shared_room`, or `audience_unavailable` when the members cannot be read
 

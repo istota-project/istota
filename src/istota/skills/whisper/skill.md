@@ -32,9 +32,6 @@ istota-skill whisper transcribe /path/to/audio.wav --output text
 
 # List available models and RAM requirements
 istota-skill whisper models
-
-# Pre-download a model
-istota-skill whisper download small
 ```
 
 ## Output (JSON format)
@@ -82,7 +79,7 @@ With `--model auto` (default), the largest model that fits in available RAM is s
 - **Use `--save`** when the user wants to keep the transcription as a file. It writes beside the audio, so it only works where you could write yourself: a recording in the user's workspace, in this room's directory or in the task's own deferred directory saves; an attachment you were sent is a read-only copy, and `--save` is refused for it. Copy the audio into the workspace and transcribe that, or take the transcript out of the output and write it where you want it.
 - **SRT/VTT** formats are useful when the user wants subtitles or time-aligned text.
 - **Voice memos**: Commonly found in `/Users/{user_id}/inbox/` or shared files.
-- Models must be pre-downloaded before use inside sandboxed environments.
+- A Whisper model that is not there is downloaded on first use. To have one ahead of time, or to delete one, an operator runs `istota local-models` on the server.
 
 ## When to Use
 

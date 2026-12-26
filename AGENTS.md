@@ -242,6 +242,7 @@ src/istota/
 │   ├── room_relocate.py, room_mount_reconcile.py  # The room-identity migration and its mount sweep
 │   ├── persona_retire.py # Deletes or retires the old per-user PERSONA.md copies, from `istota init` → maintenance.md
 │   ├── worktree_reaper.py   # Removes a developer worktree once its work has landed → maintenance.md
+│   ├── model_cache.py    # `istota local-models list|remove|prune`: what the registry's repositories hold in the Hugging Face cache, and deleting it → maintenance.md
 │   ├── talk_media.py     # Retention for Talk attachments fetched into `Channels/<token>/media/` on a local workspace → maintenance.md
 │   ├── sandbox_cache_sweeper.py  # Bounds the on-disk package caches the sandbox keeps per user → maintenance.md
 │   ├── log_redact.py     # The filter `istota-stack logs` puts every line through: secret-file values, then web addresses; fails closed, runs with the VM host's python3 → maintenance.md
@@ -285,7 +286,7 @@ src/istota/
 │   ├── fixed_get.py      # One credentialed GET to a fixed URL, no redirect, no proxy: the usage poll, Anthropic's model list and doctor's check of the public address → leaf-modules.md
 │   ├── rate_limit.py     # A sliding-window hit counter per key, in bounded memory, for public routes with no table behind them → leaf-modules.md
 │   ├── browser_console.py  # A user's browser console socket name, shared by the browser pool and the web relay; vendored into the browser image → leaf-modules.md
-│   ├── local_models.py   # The model files Istota runs itself: a pinned record each, and `fetch_model`, the one checked download → leaf-modules.md
+│   ├── local_models.py   # The model files Istota runs itself: a pinned record each, and `fetch_model`, the one checked download, and `local_copy` → leaf-modules.md
 │   ├── capped_decode.py  # A gzip or deflate response body decoded in bounded pieces, for a caller with a cap; vendored into the browser image → leaf-modules.md
 │   ├── egress_log.py     # `egress-refused.jsonl`: what a task was refused, on its way from a seam with no database to the table → leaf-modules.md
 │   ├── skill_module.py   # A skill plugin's name and value rules, which package runs a skill with no index, and the tree check `istota-stack plugins sync` runs → leaf-modules.md

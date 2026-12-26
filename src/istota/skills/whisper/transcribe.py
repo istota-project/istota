@@ -3,7 +3,7 @@
 import time
 from pathlib import Path
 
-from istota.skills.whisper.models import select_model
+from istota.skills.whisper.models import model_directory, select_model
 
 
 def transcribe_audio(
@@ -48,7 +48,7 @@ def transcribe_audio(
         return {"status": "error", "error": str(e)}
 
     start = time.monotonic()
-    whisper_model = WhisperModel(model_name, device="cpu", compute_type="int8")
+    whisper_model = WhisperModel(str(model_directory(model_name)), device="cpu", compute_type="int8")
     segments_iter, info = whisper_model.transcribe(
         str(audio_path),
         language=language,

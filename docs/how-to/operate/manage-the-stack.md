@@ -157,6 +157,8 @@ sudo istota-stack reclaim --apply root-caches   # remove the items you name
 
 Removing an item cannot be undone. Read [what each one is](../../reference/cli/istota-stack.md#what-reclaim-lists) first: the old state volume can hold the only copy of old data. Do not run `docker system prune -a`. It removes the previous release's images, which `rollback` needs.
 
+Speech and memory-search models have their own command: `sudo istota local-models prune` lists files of theirs that nothing uses, and `--yes` deletes them ([local models](../../reference/cli/istota.md#local-models)).
+
 ## Check that it worked
 
 `sudo istota-stack compose ps` shows the services you expect as running and healthy, and `sudo istota doctor` ends with no `FAIL` line. After a change of credential or model, send the bot a message.

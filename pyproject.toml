@@ -377,6 +377,9 @@ dev = [
     #   the venv only as a pykeepass transitive.
     # werkzeug: `tests/test_group_briefing_research.py` serves its article
     #   through `werkzeug.serving`. It reached the venv only as a flask one.
+    # huggingface-hub: `tests/test_model_cache.py` deletes from a real cache
+    #   layout through the client's own scan. The client alone, no runtime.
+    "huggingface-hub>=1.0",
     "jinja2>=3.1.0",
     "psutil>=5.9.0",
     "python-dotenv>=1.0.0",

@@ -1,16 +1,16 @@
-"""Model selection and RAM guard for faster-whisper."""
+"""Model selection and RAM guard for transcription."""
 
+import importlib.util
 import os
 from pathlib import Path
 
-# Approximate RAM requirements per model (GB)
-MODEL_REQUIREMENTS = {
-    "tiny": 1.0,
-    "base": 1.5,
-    "small": 2.5,
-    "medium": 5.0,
-    "large-v3": 10.0,
-}
+from istota.lib import local_models
+from istota.lib.local_models import LocalModel
+
+_WHISPER = {model.name.removeprefix("whisper-"): model for model in local_models.WHISPER}
+
+# Approximate RAM requirements per model (GB), smallest first
+MODEL_REQUIREMENTS = {name: model.memory_gb for name, model in _WHISPER.items()}
 
 # Default headroom: 0.3 GB. Override via RAM_HEADROOM_MB env var.
 _DEFAULT_HEADROOM_GB = 0.3
@@ -53,6 +53,16 @@ def get_available_memory_gb() -> float:
     return (vm.available + reclaimable) / (1024**3)
 
 
+def get_total_memory_gb() -> float:
+    import psutil
+
+    return psutil.virtual_memory().total / (1024**3)
+
+
+def engine_installed(module: str) -> bool:
+    return importlib.util.find_spec(module) is not None
+
+
 def _get_max_model() -> str:
     """Return the max model for auto-selection, from env or default."""
     env_val = os.environ.get("WHISPER_MAX_MODEL", "").strip()
@@ -61,7 +71,11 @@ def _get_max_model() -> str:
     return _DEFAULT_MAX_MODEL
 
 
-def select_model(preferred: str | None = None, headroom_gb: float | None = None) -> str:
+def select_model(
+    preferred: str | None = None,
+    headroom_gb: float | None = None,
+    available_gb: float | None = None,
+) -> str:
     """Select the best model that fits in available RAM.
 
     If preferred is given and fits, use it. Otherwise pick the largest
@@ -74,7 +88,7 @@ def select_model(preferred: str | None = None, headroom_gb: float | None = None)
     Raises ValueError if no model fits or preferred model doesn't fit.
     """
     headroom = _get_headroom_gb(headroom_gb)
-    available = get_available_memory_gb()
+    available = get_available_memory_gb() if available_gb is None else available_gb
 
     if preferred and preferred != "auto":
         if preferred not in MODEL_REQUIREMENTS:
@@ -107,40 +121,69 @@ def select_model(preferred: str | None = None, headroom_gb: float | None = None)
     )
 
 
+def usage() -> tuple[frozenset[str], dict[str, str]]:
+    """The registry names transcription picks by itself on this machine, and
+    those that cannot run on it at all with the reason."""
+    if not engine_installed("faster_whisper"):
+        return frozenset(), {}
+    total = get_total_memory_gb()
+    usable = total - _get_headroom_gb()
+    never = {
+        model.name: f"needs {model.memory_gb:g} GB of memory, and this machine has {total:.1f} GB"
+        for model in _WHISPER.values() if model.memory_gb > usable
+    }
+    try:
+        picked = select_model(available_gb=total)
+    except ValueError:
+        return frozenset(), never
+    return frozenset({_WHISPER[picked].name}), never
+
+
+def takeover(name: str) -> str:
+    """What happens to transcription without this model's files."""
+    return "The next recording downloads it again."
+
+
 def list_models() -> list[dict]:
     """List available models with download status and RAM requirements."""
-    models = []
-    for name, ram_gb in MODEL_REQUIREMENTS.items():
-        models.append({
-            "name": name,
-            "ram_gb": ram_gb,
-            "downloaded": _is_model_downloaded(name),
-        })
-    return models
+    return [
+        {"name": name, "ram_gb": model.memory_gb, "downloaded": _is_downloaded(model)}
+        for name, model in _WHISPER.items()
+    ]
+
+
+def _is_downloaded(model: LocalModel) -> bool:
+    try:
+        return local_models.local_copy(model) is not None
+    except ImportError:
+        return False
+
+
+def model_directory(name: str) -> Path:
+    """The directory of a Whisper model's files, downloading them when missing."""
+    model = _WHISPER[name]
+    files = local_models.local_copy(model)
+    if files is None:
+        local_models.quiet_hub()
+        files = local_models.fetch_model(model)
+    return files["model.bin"].parent
 
 
 def download_model(name: str) -> dict:
-    """Pre-download a model by loading it once."""
-    if name not in MODEL_REQUIREMENTS:
+    """Deprecated: `istota local-models download` is the command for this."""
+    if name not in _WHISPER:
         return {
             "status": "error",
-            "error": f"Unknown model '{name}'. Available: {', '.join(MODEL_REQUIREMENTS)}",
+            "error": f"Unknown model '{name}'. Available: {', '.join(_WHISPER)}",
         }
-
+    model = _WHISPER[name]
+    deprecated = f"An operator runs `istota local-models download {model.name}` instead."
     try:
-        from faster_whisper import WhisperModel
-
-        WhisperModel(name, device="cpu", compute_type="int8")
-        return {"status": "ok", "model": name, "message": f"Model '{name}' downloaded"}
+        local_models.quiet_hub()
+        local_models.fetch_model(model)
     except Exception as e:
-        return {"status": "error", "error": str(e)}
-
-
-def _is_model_downloaded(name: str) -> bool:
-    """Check if a model exists in the huggingface cache."""
-    cache_dir = Path.home() / ".cache" / "huggingface" / "hub"
-    if not cache_dir.exists():
-        return False
-    # faster-whisper models are stored under Systran organization
-    model_dir_prefix = f"models--Systran--faster-whisper-{name}"
-    return any(d.name == model_dir_prefix for d in cache_dir.iterdir() if d.is_dir())
+        return {"status": "error", "error": str(e), "deprecated": deprecated}
+    return {
+        "status": "ok", "model": name, "message": f"Model '{name}' downloaded",
+        "deprecated": deprecated,
+    }

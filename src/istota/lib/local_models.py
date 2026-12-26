@@ -1,4 +1,4 @@
-"""Model files Istota runs itself: which bytes, and the one way to fetch them.
+"""Model files Istota runs itself: which bytes, how to find them, and the one way to fetch them.
 
 A record pins a Hugging Face repository, a commit and the SHA-256 of each file, so
 a download is the file that was tested or it is not used. The Hub's own client
@@ -38,6 +38,14 @@ class LocalModel:
     repo: str
     revision: str  # a commit, never a branch
     files: tuple[ModelFile, ...]
+    use: str  # what it does, for a list a person reads
+    memory_gb: float  # what loading and running it needs, rounded up
+    #: Files of this revision an earlier release loaded and nothing loads now.
+    superseded: tuple[str, ...] = ()
+
+    @property
+    def size(self) -> int:
+        return sum(file.size for file in self.files)
 
 
 EMBEDDING = LocalModel(
@@ -58,13 +66,109 @@ EMBEDDING = LocalModel(
             466_247,
         ),
     ),
+    use="memory search",
+    memory_gb=0.5,
+    superseded=("model.safetensors", "pytorch_model.bin"),
 )
 
-LOCAL_MODELS: dict[str, LocalModel] = {model.name: model for model in (EMBEDDING,)}
+_WHISPER_TOKENIZER = ModelFile(
+    "tokenizer.json",
+    "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+    2_203_239,
+)
+_WHISPER_VOCABULARY = ModelFile(
+    "vocabulary.txt",
+    "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
+    459_861,
+)
+
+
+def _whisper(
+    size: str, memory_gb: float, revision: str, config: ModelFile, weights: ModelFile,
+    rest: tuple[ModelFile, ...] = (_WHISPER_TOKENIZER, _WHISPER_VOCABULARY),
+) -> LocalModel:
+    return LocalModel(
+        name=f"whisper-{size}",
+        repo=f"Systran/faster-whisper-{size}",
+        revision=revision,
+        files=(config, weights, *rest),
+        use="transcription, any language",
+        memory_gb=memory_gb,
+    )
+
+
+#: Smallest first, which is the order transcription steps down through.
+WHISPER = (
+    _whisper(
+        "tiny", 1.0, "d90ca5fe260221311c53c58e660288d3deb8d356",
+        ModelFile("config.json", "a73a28cdfe1c43ccc7202fa333d1f89c202477271407ae9a7f19afa52039cac8", 2_249),
+        ModelFile("model.bin", "dcb76c6586fc06cbdac6dd21f14cfd129cc4cdd9dce19bf4ffa62e59cbe6e6d1", 75_538_270),
+    ),
+    _whisper(
+        "base", 1.5, "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66",
+        ModelFile("config.json", "56a6d8110d311f19c8f0471e562832c7527f146b567275bfca59fcf7c184da9a", 2_309),
+        ModelFile("model.bin", "d01c3014881c9c6f3133c182f3d2887eb6ca1c789a7538c5c007196857a0a6a9", 145_217_532),
+    ),
+    _whisper(
+        "small", 2.5, "536b0662742c02347bc0e980a01041f333bce120",
+        ModelFile("config.json", "b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828", 2_370),
+        ModelFile("model.bin", "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671", 483_546_902),
+    ),
+    _whisper(
+        "medium", 5.0, "08e178d48790749d25932bbc082711ddcfdfbc4f",
+        ModelFile("config.json", "3622a2ddc41ec0e0fd4e68c13c6830f03b90c38d89aaad184de02c8c642cf807", 2_257),
+        ModelFile("model.bin", "9b45e1009dcc4ab601eff815b61d80e60ce3fd8c74c1a14f4a282258286b51ae", 1_527_906_378),
+    ),
+    _whisper(
+        "large-v3", 10.0, "edaa852ec7e145841d8ffdb056a99866b5f0a478",
+        ModelFile("config.json", "a9306624f5ec14270a014b647e5c316b6e03a662c369758d1b90697a7b0655b9", 2_394),
+        ModelFile("model.bin", "69f74147e3334731bc3a76048724833325d2ec74642fb52620eda87352e3d4f1", 3_087_284_237),
+        (
+            ModelFile("preprocessor_config.json", "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711", 340),
+            ModelFile("tokenizer.json", "6d8cbd7cd0d8d5815e478dac67b85a26bbe77c1f5e0c6d76d1ce2abc0e5f21ca", 2_480_617),
+            ModelFile("vocabulary.json", "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1", 1_068_114),
+        ),
+    ),
+)
+
+LOCAL_MODELS: dict[str, LocalModel] = {model.name: model for model in (EMBEDDING, *WHISPER)}
 
 
 class ModelFileError(RuntimeError):
     """A model file is missing, or is not the pinned one."""
+
+
+def local_copy(model: LocalModel) -> dict[str, Path] | None:
+    """The model's files already on disk, or None when any is missing.
+
+    Presence and size only, never a digest: hashing 1.4 GB costs seconds on
+    each voice message, and `fetch_model` hashed the file when it arrived and
+    keeps none that failed. Makes no request. Raises ImportError without
+    `huggingface_hub`.
+    """
+    from huggingface_hub import try_to_load_from_cache
+
+    found = {}
+    for file in model.files:
+        cached = try_to_load_from_cache(model.repo, file.path, revision=model.revision)
+        # A cached "no such file" answer is a sentinel object, not a path.
+        if not isinstance(cached, str):
+            return None
+        path = Path(cached)
+        if not path.is_file() or path.stat().st_size != file.size:
+            return None
+        found[file.path] = path
+    return found
+
+
+def quiet_hub() -> None:
+    """Turn off the Hub client's progress bars and warnings in this process,
+    for a command whose stderr reaches the model."""
+    from huggingface_hub.utils import disable_progress_bars
+    from huggingface_hub.utils import logging as hub_logging
+
+    disable_progress_bars()
+    hub_logging.set_verbosity_error()
 
 
 def fetch_model(model: LocalModel, *, download: bool = True) -> dict[str, Path]:
@@ -129,6 +233,10 @@ def _download(
         model.repo, file.path, revision=model.revision, force_download=replace,
     ))
     if not _is_pinned(fetched, file):
+        # Left in the cache it would have the right name, and `local_copy` does
+        # not hash.
+        fetched.resolve().unlink(missing_ok=True)
+        fetched.unlink(missing_ok=True)
         raise ModelFileError(f"{label} was downloaded and does not match its pinned SHA-256")
     return fetched
 
