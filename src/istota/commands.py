@@ -766,11 +766,15 @@ def _cancel_one(ctx: CommandContext, task_id: int) -> str:
     A `pending_confirmation` task is **declined**, not flagged, through the same
     verb as the web's cancel: `cancel_requested` is read for a live attempt
     alone, so a flagged park would wait out its two hours.
+
+    Where `_task_refusal` would keep the task from being shown, the line carries
+    the id alone, for the reason `_stop_listing` gives.
     """
     from . import confirmations
 
     conn = ctx.conn
     task = db.get_task(conn, task_id)
+    id_only = task is not None and _task_refusal(ctx, task) is not None
     if task is not None and task.status == "pending_confirmation":
         # `describe`, never the prompt: for a gated email `tasks.prompt` is the
         # withheld body, and this is the label rule `.claude/rules/notifications.md`
@@ -778,7 +782,7 @@ def _cancel_one(ctx: CommandContext, task_id: int) -> str:
         label = confirmations.describe(conn, task)
         confirmations.decline(conn, task, by=ctx.surface)
         conn.commit()
-        return f"Discarded task #{task_id}: {label}"
+        return f"Discarded task #{task_id}." if id_only else f"Discarded task #{task_id}: {label}"
 
     outcome = stop_task(conn, ctx.config, task_id) if task is not None else None
     if outcome is None:
@@ -787,9 +791,10 @@ def _cancel_one(ctx: CommandContext, task_id: int) -> str:
         # cancellation that did not happen, the rule `cmd_confirm` states for
         # its own acks: key the reply on what happened, not on what was asked.
         return f"Task #{task_id} is no longer active."
-    label = confirmations.describe_prompt(task.prompt)
     verb = "Cancelled" if outcome == "cancelled" else "Cancelling"
-    return f"{verb} task #{task_id}: {label}"
+    if id_only:
+        return f"{verb} task #{task_id}."
+    return f"{verb} task #{task_id}: {confirmations.describe_prompt(task.prompt)}"
 
 
 @command(
