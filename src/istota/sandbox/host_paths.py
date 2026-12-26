@@ -453,7 +453,10 @@ def open_resolved(path: str | Path) -> int:
     otherwise.
     """
     anchor, parts = _absolute_parts(path)
-    return open_regular(anchor, parts, raise_errors=True)
+    fd = open_regular(anchor, parts, raise_errors=True)
+    if fd is None:
+        raise OSError(errno.EINVAL, "could not open the file")
+    return fd
 
 
 def read_resolved(path: str | Path) -> bytes:

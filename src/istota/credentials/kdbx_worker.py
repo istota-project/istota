@@ -230,7 +230,8 @@ def _run(argv: list[str], request: bytes, lock_fd: int, cap: int, timeout: float
         process.wait()
         writer.join()
         with contextlib.suppress(OSError):
-            process.stdout.close()
+            if process.stdout is not None:
+                process.stdout.close()
 
 
 def _answer(output: bytes) -> dict:
@@ -453,6 +454,8 @@ def _serve(raw: bytes) -> dict:
         if group_name is None:
             read = kdbx_import.parse_vault(data, password, keyfile=keyfile)
             return {"ok": True, "vault": kdbx_import.vault_read_to_json(read)}
+        if limits is None:
+            return {"ok": False, "error": "request"}
         kp = kdbx_import.open_database(data, password, keyfile=keyfile)
     except kdbx_import.VaultLocked:
         return {"ok": False, "error": "locked"}

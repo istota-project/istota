@@ -256,7 +256,7 @@ def current_host(conn: sqlite3.Connection, policy: RoomPolicy | None) -> str | N
         return policy.host_user_id
     lose_host(conn, policy.room_token, policy.host_user_id)
     room = db.get_room(conn, policy.room_token)
-    if db.is_group_owned_room(room) and room.group_id:
+    if room is not None and db.is_group_owned_room(room) and room.group_id:
         from istota.groups.rooms import succeed_host
 
         return succeed_host(conn, room.token, room.group_id)
@@ -285,7 +285,7 @@ def claim_host(conn: sqlite3.Connection, room_token: str, user_id: str) -> str:
     if not host_present(conn, room_token, user_id):
         return "not_a_member"
     room = db.get_room(conn, room_token)
-    if db.is_group_owned_room(room) and not (
+    if room is not None and db.is_group_owned_room(room) and not (
         room.group_id and db.is_group_owner(conn, room.group_id, user_id)
     ):
         return "group_managed"
@@ -324,7 +324,7 @@ def settings_refusal(conn: sqlite3.Connection, room_token: str, user_id: str) ->
     """
     room_token = db._canonical_room_token(conn, room_token, cross_surface=False)
     room = db.get_room(conn, room_token)
-    if db.is_group_owned_room(room):
+    if room is not None and db.is_group_owned_room(room):
         return _group_owner_refusal(conn, room, user_id)
     if room is None:
         return None
@@ -368,7 +368,7 @@ def guest_reply_refusal(conn: sqlite3.Connection, room_token: str, user_id: str)
     """
     room_token = db._canonical_room_token(conn, room_token, cross_surface=False)
     room = db.get_room(conn, room_token)
-    if db.is_group_owned_room(room):
+    if room is not None and db.is_group_owned_room(room):
         return _group_owner_refusal(conn, room, user_id)
     policy = ensure_policy(conn, room_token)
     if policy is None:
@@ -417,6 +417,13 @@ def group_link_refusal(
     return None
 
 
+def _stored_policy(conn: sqlite3.Connection, room_token: str) -> RoomPolicy:
+    policy = get_policy(conn, room_token)
+    if policy is None:
+        raise ValueError("no such room")
+    return policy
+
+
 def set_guest_reply(conn: sqlite3.Connection, room_token: str, value: str) -> RoomPolicy:
     room_token = db._canonical_room_token(conn, room_token, cross_surface=False)
     if value not in GUEST_REPLY_VALUES:
@@ -427,7 +434,7 @@ def set_guest_reply(conn: sqlite3.Connection, room_token: str, value: str) -> Ro
     conn.execute(
         "UPDATE room_policy SET guest_reply = ? WHERE room_token = ?", (value, room_token),
     )
-    return get_policy(conn, room_token)
+    return _stored_policy(conn, room_token)
 
 
 def speech_mode_refusal(conn: sqlite3.Connection, room_token: str, user_id: str) -> str | None:
@@ -448,7 +455,7 @@ def speech_mode_refusal(conn: sqlite3.Connection, room_token: str, user_id: str)
             "addressed to me, and that is not a setting."
         )
     room = db.get_room(conn, room_token)
-    if db.is_group_owned_room(room):
+    if room is not None and db.is_group_owned_room(room):
         return _group_owner_refusal(conn, room, user_id)
     policy = ensure_policy(conn, room_token)
     if policy is None:
@@ -471,7 +478,7 @@ def set_speech_mode(conn: sqlite3.Connection, room_token: str, value: str) -> Ro
         "UPDATE room_policy SET speech_mode = ? WHERE room_token = ?",
         (None if value == DEFAULT_SPEECH_MODE else value, room_token),
     )
-    return get_policy(conn, room_token)
+    return _stored_policy(conn, room_token)
 
 
 def set_disposition(conn: sqlite3.Connection, room_token: str, value: str) -> RoomPolicy:
@@ -487,7 +494,7 @@ def set_disposition(conn: sqlite3.Connection, room_token: str, value: str) -> Ro
         "UPDATE room_policy SET disposition = ? WHERE room_token = ?",
         (None if value == DEFAULT_DISPOSITION else value, room_token),
     )
-    return get_policy(conn, room_token)
+    return _stored_policy(conn, room_token)
 
 
 def audience_class(

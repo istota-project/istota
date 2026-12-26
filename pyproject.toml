@@ -320,6 +320,31 @@ select = ["E4", "E7", "E9", "F"]
 # Tests legitimately import after a sys.path tweak or a pytest.importorskip.
 "tests/**" = ["E402"]
 
+[tool.mypy]
+# The packages where a wrong value has security consequences, as directories so a
+# module added to one is checked. Everything they import is followed for its
+# types only. Run it bare (`uv run mypy`): the paths are here and nowhere else.
+files = [
+    "src/istota/sandbox", "src/istota/credentials", "src/istota/rooms",
+    # Posts into Talk conversations with the bot's credentials: `rooms.conversations`.
+    "src/istota/skills/nextcloud",
+]
+mypy_path = "src"
+follow_imports = "silent"
+# The floor in `requires-python`, and the only supported platform, so a Mac and
+# the Linux tier read the same branches.
+python_version = "3.11"
+platform = "linux"
+check_untyped_defs = true
+warn_unused_ignores = true
+enable_error_code = ["ignore-without-code"]
+
+[[tool.mypy.overrides]]
+# Installed, with no types of their own. Named, so a misspelled import of
+# anything else is still an error.
+module = ["lxml.*", "pykeepass.*", "pyrage.*", "requests.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 # `.` alongside `src`, so `from testbed.stack import Stack` resolves
 # without installing the testbed package. It sits beside `src/` rather
@@ -403,6 +428,11 @@ dev = [
     # psutil, and now ruff — about 10 MB more. Adding `--no-dev` there is the
     # real answer and is a deployment change, not this one.
     "ruff==0.16.4",
+    # mypy: the type gate over the packages `[tool.mypy]` names. Pinned exactly
+    #   for ruff's reason: a release that infers more turns the tree red. Here
+    #   rather than a tool install in the Linux runner, because it reads the
+    #   types of the installed dependencies.
+    "mypy==2.5.0",
     "flask>=3.1.0",
     # pypdf: `tests/test_browser_pdf_text.py` runs the browser image's PDF
     #   child for real. Pinned to `docker/browser/requirements.txt`'s version,

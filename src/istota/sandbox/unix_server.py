@@ -284,6 +284,9 @@ class UnixSocketServer:
         # the clean exit the wake is there to produce.
         server_sock = self._server_sock
         wake_r = self._wake_r
+        if server_sock is None or wake_r is None:
+            # stop() gave up on the join before this thread first ran.
+            return
         with selectors.DefaultSelector() as sel:
             sel.register(server_sock, selectors.EVENT_READ)
             sel.register(wake_r, selectors.EVENT_READ)

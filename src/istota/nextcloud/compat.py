@@ -44,6 +44,7 @@ from istota.nextcloud._http import (
 )
 from istota.nextcloud.shares import (
     create_share as _create_share,
+    refuse_talk_type,
     relabel as _relabel_share,
     search_sharees as _search_sharees,
 )
@@ -190,9 +191,11 @@ def ocs_create_share(
 ) -> dict | None:
     """Create a share via the OCS Sharing API. None on error.
 
-    share_type: 0=user, 1=group, 3=public link, 4=email, 6=federated, 10=Talk.
+    share_type: 0=user, 1=group, 3=public link, 4=email, 6=federated. A share with
+    a conversation is `shares.create_talk_share`'s.
     permissions: bitmask (1=read, 2=update, 4=create, 8=delete, 16=share, 31=all).
     """
+    refuse_talk_type(share_type)
     data: dict[str, Any] = {"path": _to_remote_path(config, path), "shareType": share_type}
     if share_with is not None:
         data["shareWith"] = share_with

@@ -230,8 +230,8 @@ def stored_fields(conn, user_id: str, name: str) -> dict:
     return {
         "url": url,
         "extra_hosts": ", ".join(extra_hosts),
-        "username_set": bool(username_name) and _owned_field(conn, user_id, name, username_name),
-        "otp_set": bool(otp_name) and _owned_field(conn, user_id, name, otp_name)
+        "username_set": username_name is not None and _owned_field(conn, user_id, name, username_name),
+        "otp_set": otp_name is not None and _owned_field(conn, user_id, name, otp_name)
         and _bindings.is_otp_seed(conn, user_id, otp_name),
     }
 

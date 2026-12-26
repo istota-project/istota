@@ -43,6 +43,7 @@ import selectors
 import signal
 import subprocess
 import time
+from typing import IO
 
 __all__ = [
     "OutputLimitExceeded",
@@ -166,51 +167,59 @@ class OutputLimitExceeded(subprocess.SubprocessError):
         self.limit = limit
 
 
+def _pipes(proc: subprocess.Popen) -> tuple[IO[bytes], IO[bytes]]:
+    if proc.stdout is None or proc.stderr is None:
+        raise ValueError("the process was not started with both pipes")
+    return proc.stdout, proc.stderr
+
+
 def _read_bounded(proc: subprocess.Popen, timeout: float, limit: int) -> tuple[bytes, bytes]:
     """Drain both pipes and reap ``proc``, under one deadline and one byte cap."""
     deadline = time.monotonic() + timeout
-    chunks: dict = {proc.stdout: [], proc.stderr: []}
+    stdout, stderr = _pipes(proc)
+    chunks: dict[IO[bytes], list[bytes]] = {stdout: [], stderr: []}
     total = 0
     with selectors.DefaultSelector() as selector:
         for stream in chunks:
-            selector.register(stream, selectors.EVENT_READ)
+            selector.register(stream, selectors.EVENT_READ, stream)
         while selector.get_map():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(proc.args, timeout)
             for key, _ in selector.select(remaining):
-                chunk = os.read(key.fileobj.fileno(), 65536)
+                chunk = os.read(key.fd, 65536)
                 if not chunk:
                     selector.unregister(key.fileobj)
                     continue
                 total += len(chunk)
                 if total > limit:
                     raise OutputLimitExceeded(limit)
-                chunks[key.fileobj].append(chunk)
+                chunks[key.data].append(chunk)
     try:
         proc.wait(timeout=max(0.0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         raise subprocess.TimeoutExpired(proc.args, timeout) from None
-    return b"".join(chunks[proc.stdout]), b"".join(chunks[proc.stderr])
+    return b"".join(chunks[stdout]), b"".join(chunks[stderr])
 
 
 def _run_capture_bounded(
     proc: subprocess.Popen, timeout: float, limit: int,
 ) -> subprocess.CompletedProcess:
+    stdout, stderr = _pipes(proc)
     try:
         out, err = _read_bounded(proc, timeout, limit)
     except subprocess.SubprocessError:
         kill_group_if_live(proc)
         # Not a drain: a descendant that left the group can still feed these.
-        proc.stdout.close()
-        proc.stderr.close()
+        stdout.close()
+        stderr.close()
         try:
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             pass
         raise
-    proc.stdout.close()
-    proc.stderr.close()
+    stdout.close()
+    stderr.close()
     return subprocess.CompletedProcess(
         proc.args, proc.returncode,
         out.decode("utf-8", errors="replace"), err.decode("utf-8", errors="replace"),
