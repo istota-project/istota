@@ -27,6 +27,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from tests.support.connect_proxy import ACCEPTED, UNAVAILABLE, ConnectProxy
+from tests.support.vpn_proxies import DEAD, REFUSED_SITE, SILENT_SITE, STALLED, WORKS, VpnProxies
 from tests.support.vpn_state import StateFile
 from tests.test_browser_user_scope import api, post  # noqa: F401 - the Flask fixture
 
@@ -660,6 +661,132 @@ class TestTheVpn:
             "http://www.listed.example/a.pdf", deadline=_later(), vpn=route, **self._names(self.PUBLIC),
         )
         assert failure is None and body == data
+
+
+class TestANamedExit:
+    """The PDF of a host with an exit of its own comes by a relay of that exit, or not at all."""
+
+    PUBLIC = "93.184.216.34"
+    OTHER = "93.184.216.35"
+    FIRST, SECOND = "pl-waw-wg-101", "pl-waw-wg-102"
+    URL = "http://www.news.example/a.pdf"
+
+    @pytest.fixture
+    def vpn(self, pdf_text):
+        running = []
+
+        def start(far_port=None, first=WORKS, second=WORKS, exit_name="warsaw", **options):
+            stub = VpnProxies(far_port, {self.FIRST: first, self.SECOND: second}, **options)
+            running.append(stub)
+            route = pdf_text.VpnRoute(
+                (), stub.address, exits=(("warsaw", (self.FIRST, self.SECOND)), ("empty", ())),
+                host_exits=(("news.example", exit_name),),
+            )
+            return stub, route
+
+        yield start
+        for stub in running:
+            stub.close()
+
+    @pytest.fixture
+    def opened(self, pdf_text, monkeypatch):
+        """Every connection the reader opens, by where it went."""
+        opened = []
+        real = socket.create_connection
+
+        def create_connection(address, *args, **kwargs):
+            opened.append(address)
+            return real(address, *args, **kwargs)
+
+        monkeypatch.setattr(pdf_text.socket, "create_connection", create_connection)
+        return opened
+
+    def _fetch(self, pdf_text, stub, route, *addresses, url=None):
+        def resolve(host, port):
+            return list(addresses or (self.PUBLIC,)) if host == "www.news.example" else stub.resolve(host, port)
+
+        return pdf_text.fetch(url or self.URL, deadline=_later(), vpn=route, resolve=resolve)
+
+    def test_its_first_relay_is_asked_for_the_checked_address(self, pdf_text, server, vpn, opened):
+        data = make_pdf(["by a relay"])
+        server.routes["/a.pdf"] = _send(data)
+        stub, route = vpn(server.port)
+        body, failure = self._fetch(pdf_text, stub, route)
+        assert failure is None and body == data
+        assert stub.sites == [(self.FIRST, f"{self.PUBLIC}:80")]
+        assert opened == [stub.address]
+        assert server.seen[0][1]["Host"] == "www.news.example"
+
+    @pytest.mark.parametrize("does", [DEAD, STALLED])
+    def test_the_second_relay_follows_one_that_is_down(self, pdf_text, server, vpn, monkeypatch, does):
+        monkeypatch.setattr(pdf_text, "FETCH_TIMEOUT_S", 3)
+        data = make_pdf(["by the second"])
+        server.routes["/a.pdf"] = _send(data)
+        stub, route = vpn(server.port, first=does)
+        body, failure = self._fetch(pdf_text, stub, route)
+        assert failure is None and body == data
+        assert stub.sites == [(self.SECOND, f"{self.PUBLIC}:80")]
+
+    def test_no_relay_left_names_the_exit(self, pdf_text, vpn, opened):
+        stub, route = vpn(first=DEAD, second=DEAD)
+        _body, failure = self._fetch(pdf_text, stub, route, self.PUBLIC, self.OTHER)
+        assert (failure.reason, failure.detail) == ("pdf_vpn_exit_unavailable", {"vpn_exit": "warsaw"})
+        assert "'warsaw'" in failure.message
+        assert "10.124." not in str(pdf_text.failure_response(failure))
+        assert stub.asked == [stub.relay_target(self.FIRST), stub.relay_target(self.SECOND)]
+        assert opened == [stub.address, stub.address]
+
+    @pytest.mark.parametrize("does", [REFUSED_SITE, SILENT_SITE])
+    def test_the_sites_failure_tries_no_second_relay(self, pdf_text, vpn, opened, monkeypatch, does):
+        monkeypatch.setattr(pdf_text, "FETCH_TIMEOUT_S", 1)
+        stub, route = vpn(first=does)
+        _body, failure = self._fetch(pdf_text, stub, route, self.PUBLIC, self.OTHER)
+        assert failure.reason == "pdf_vpn_unavailable"
+        assert stub.sites == [(self.FIRST, f"{self.PUBLIC}:80"), (self.FIRST, f"{self.OTHER}:80")]
+        assert opened == [stub.address, stub.address]
+
+    @pytest.mark.parametrize("exit_name", ["empty", "unknown", ""])
+    def test_an_exit_with_no_relays_reads_nothing(self, pdf_text, vpn, opened, exit_name):
+        stub, route = vpn(exit_name=exit_name)
+        _body, failure = self._fetch(pdf_text, stub, route)
+        assert failure.reason == "pdf_vpn_exit_unavailable"
+        assert failure.message.startswith(pdf_text.MESSAGES["pdf_vpn_exit_unavailable"])
+        assert opened == []
+
+    def test_a_relay_is_looked_up_before_the_proxy_is_connected_to(self, pdf_text, server, vpn):
+        server.routes["/a.pdf"] = _send(make_pdf(["x"]))
+        stub, route = vpn(server.port, silence=0.2, lookup_seconds=0.5)
+        _body, failure = self._fetch(pdf_text, stub, route)
+        assert failure is None and stub.dropped == 0
+        assert stub.sites == [(self.FIRST, f"{self.PUBLIC}:80")]
+
+    def test_a_redirect_to_such_a_host_leaves_by_its_exit(self, pdf_text, server, vpn):
+        data = make_pdf(["moved"])
+        server.routes["/old.pdf"] = _send(status=302, headers={"Location": self.URL})
+        server.routes["/a.pdf"] = _send(data)
+        stub, route = vpn(server.port)
+        names = {"pdf.test": ["127.0.0.1"], "www.news.example": [self.PUBLIC]}
+        body, failure = pdf_text.fetch(
+            server.url("/old.pdf"), deadline=_later(), vpn=route, private_hosts=("pdf.test",),
+            resolve=lambda host, port: names.get(host) or stub.resolve(host, port),
+        )
+        assert failure is None and body == data
+        assert stub.sites == [(self.FIRST, f"{self.PUBLIC}:80")]
+
+    def test_a_suspended_vpn_reads_it_directly(self, pdf_text, vpn, monkeypatch, tmp_path):
+        host = StateFile(tmp_path / "state.json")
+        host.write()
+        monkeypatch.setattr(sys.modules["lib.istota_vpn_route"], "STATE_FILE", str(host.path))
+        stub, route = vpn()
+        opened = []
+
+        def refuse(address, *args, **kwargs):
+            opened.append(address)
+            raise ConnectionRefusedError
+
+        monkeypatch.setattr(pdf_text.socket, "create_connection", refuse)
+        _body, failure = self._fetch(pdf_text, stub, route)
+        assert failure.reason == "pdf_fetch_failed" and opened == [(self.PUBLIC, 80)]
 
 
 # --------------------------------------------------------------------------- #

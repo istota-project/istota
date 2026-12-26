@@ -135,6 +135,9 @@ async def test_the_configured_facts_and_the_exact_shape(index):
         "countries": ["Poland"],
         "cities": ["Warsaw"],
         "relays": [],
+        "exits": {},
+        "host_exits": {},
+        "exits_supported": True,
         "endpoint": "",
         "problem": None,
         "missing_keys": [],
@@ -155,6 +158,19 @@ async def test_off_is_disabled_and_keeps_the_settings(config, index):
 async def test_the_parts_that_use_it(config, index):
     config.vpn.uses = ["feeds"]
     assert vpn_entry(await index())["uses"] == ["feeds"]
+
+
+@pytest.mark.parametrize("provider,supported", [("mullvad", True), ("airvpn", False)])
+async def test_the_named_exits_as_they_were_loaded(config, index, provider, supported):
+    """Broken ones included, since what is read through them fails."""
+    config.vpn.provider = provider
+    config.vpn.exits = {"warsaw": ["pl-waw-wg-102", "pl-waw-wg-101"], "new_york": []}
+    config.vpn.host_exits = {"pl": "warsaw", "shop.example.pl": "default", "example.net": "malmo", "example.com": ""}
+    entry = vpn_entry(await index())
+    assert entry["exits"] == config.vpn.exits
+    assert list(entry["exits"]) == ["warsaw", "new_york"]
+    assert entry["host_exits"] == config.vpn.host_exits
+    assert entry["exits_supported"] is supported
 
 
 async def test_a_problem_is_incomplete(config, index):

@@ -16,9 +16,9 @@ enforceable because there is a process group to kill.
 
 This module's own body is stdlib-only, and that is all it is. **It does not
 keep Pillow or pytesseract out of the caller's import graph**, and saying it
-did would be false: importing it runs `istota/skills/__init__.py`, which
-star-imports several skills, and then `skills/transcribe/__init__.py`, whose
-module scope is `import pytesseract; from PIL import Image, ImageEnhance`.
+did would be false: importing it runs `skills/transcribe/__init__.py`, which
+imports `istota.lib.ocr_leaf`, and that imports Pillow and `pytesseract` at
+module scope.
 Measured in this checkout, `import istota.image_attachments` leaves both
 resident. The boundary here is about what *runs* — a wedged Tesseract and its
 page dictionary die with a process — not about what is imported.
@@ -69,10 +69,8 @@ def child_argv(path: str) -> list[str]:
 
     Split out so the module it names can be asserted without a subprocess. The
     entry point is `istota.lib.ocr_leaf`, a top-level stdlib+Pillow+pytesseract
-    leaf, and deliberately **not** `istota.skills.transcribe`: importing that
-    runs `istota/skills/__init__.py`, which star-imports every skill and pulled
-    `caldav` and `niquests` into this process — 0.22s of the 0.41s each spawn
-    cost, paid once per image.
+    leaf, and deliberately **not** `istota.skills.transcribe`: the child is
+    paid for once per image, so it loads none of the skill CLI's imports.
     """
     return [
         sys.executable,

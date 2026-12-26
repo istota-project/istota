@@ -139,7 +139,7 @@ Without `--force`, both refuse when a `config.toml` exists.
 | | |
 |---|---|
 | Credentials | One that is not retyped is kept, unless the server it belongs to changes: a new Nextcloud address drops the app password, a new IMAP server the email password, and a new CalDAV address the calendar password. Another VPN provider drops the VPN's keys, address and servers. |
-| The VPN | Its settings and keys are kept, on or off. |
+| The VPN | Its settings and keys are kept, on or off. Setup does not ask about `exits` and `host_exits` in [`[vpn]`](configuration/core.md#vpn), and keeps them. While either is set, it takes no provider but `mullvad`. |
 | Signing in with Nextcloud | A new Nextcloud address turns it off. The terminal setup can turn it on again. |
 | Not changed | The user, their name, email, time zone and features. The browser shows them and has no password screen. |
 | Set back to the default | Every setting in `config.toml` that no question covers. A browser run keeps the ones listed under [In the browser](#in-the-browser) that it does not ask about. |

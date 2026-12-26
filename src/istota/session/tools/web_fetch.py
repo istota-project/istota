@@ -41,8 +41,13 @@ from istota.lib.capped_decode import ACCEPT_ENCODING, BadEncoding, BodyDecoder
 from istota.lib.egress_log import append_refusal
 from istota.llm.types import TextContent, ToolParameter, ToolSchema
 from istota.sandbox import vpn_transport
-from istota.sandbox.net_guard import ip_is_public as _ip_is_public, is_own_host, normal_host
-from istota.sandbox.vpn_route import VpnRoute, host_suffix_match, vpn_addresses
+from istota.sandbox.net_guard import (
+    ip_is_public as _ip_is_public,
+    is_own_host,
+    normal_host,
+    resolve_host,
+)
+from istota.sandbox.vpn_route import host_suffix_match, openings, vpn_addresses
 from istota.lib.untrusted import frame_untrusted
 
 from .env import ToolEnv, WebFetchPolicy
@@ -514,8 +519,8 @@ async def _read_capped(resp, policy, deadline, abort, loop):
     return bytes(buf), False
 
 
-async def _send_through_vpn(client, target, ips, policy, deadline, loop):
-    """The answer, open, from the first IPv4 address the VPN connects to.
+async def _send_through_vpn(client, target, way, ips, policy, deadline, loop):
+    """The answer, open, from the first IPv4 address the VPN connects to by ``way``.
 
     The addresses share the time left, and there is no direct fallback.
     """
@@ -526,23 +531,28 @@ async def _send_through_vpn(client, target, ips, policy, deadline, loop):
         raise WebFetchNetworkError(
             f"{shown} is reached through the VPN, which carries IPv4 only, "
             "and it has no IPv4 address.")
-    for ip, share in vpn_transport.connect_shares(addresses, deadline - loop.time()):
+    for opening in openings(way, addresses, target[2], deadline - loop.time(), resolve_host):
         remaining = deadline - loop.time()
         if remaining <= 0:
             break
-        request = _build_pinned_request(*target, ip, policy, remaining)
-        vpn_transport.route_request(request, connect_timeout=share)
+        request = _build_pinned_request(*target, opening.address, policy, remaining)
+        vpn_transport.route_request(request, opening)
         try:
             return await client.send(request, stream=True)
-        except (httpx.ConnectError, httpx.ConnectTimeout):
+        except httpx.ConnectTimeout:
             continue
+        except httpx.ConnectError as exc:
+            name = vpn_transport.failed_exit(exc)
+            if name is not None:
+                raise WebFetchNetworkError(
+                    f"could not reach {shown} through the VPN exit {name}." if name else
+                    f"could not reach {shown}: the VPN exit it is read by is not set up.") from None
     raise WebFetchNetworkError(f"could not reach {shown} through the VPN.")
 
 
 async def _fetch(url, policy, corpus, abort, client):
     loop = asyncio.get_running_loop()
     deadline = loop.time() + policy.timeout_seconds
-    route = VpnRoute(policy.vpn_hosts)
     current = url
 
     for hop in range(policy.max_redirects + 1):
@@ -557,9 +567,10 @@ async def _fetch(url, policy, corpus, abort, client):
         if remaining <= 0:
             raise WebFetchTimeout()
         # Every address here is public: `_resolve_public_ips` refuses the rest.
-        if route.applies(normal_host(host), True):
+        way = policy.vpn.way(normal_host(host), True)
+        if way is not None:
             resp = await _send_through_vpn(
-                client, (scheme, host, port, current), ips, policy, deadline, loop)
+                client, (scheme, host, port, current), way, ips, policy, deadline, loop)
         else:
             request = _build_pinned_request(
                 scheme, host, port, current, ips[0], policy, remaining)
@@ -634,8 +645,8 @@ def make_web_fetch_tool(env: ToolEnv) -> AgentTool:
             return _err("WebFetch: no URL provided.")
 
         transport = None
-        if policy.vpn_hosts:
-            transport = vpn_transport.async_transport(VpnRoute(policy.vpn_hosts))
+        if policy.vpn.reads_any:
+            transport = vpn_transport.async_transport(policy.vpn)
         client = httpx.AsyncClient(
             trust_env=False,
             follow_redirects=False,

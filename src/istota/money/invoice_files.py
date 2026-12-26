@@ -202,7 +202,7 @@ def read_file_below(user_root: Path, path: Path, *, max_bytes: int) -> bytes | N
     a link or missing, the leaf is not a regular file, or it exceeds
     ``max_bytes``. One open and one read, so there is no check to race.
     """
-    from istota.skills._loader import read_overlay_bytes  # noqa: PLC0415 - import cost
+    from istota.skills._loader import read_overlay_bytes  # noqa: PLC0415 - only needed here
 
     parts = parts_below(Path(path), Path(user_root))
     if not parts:

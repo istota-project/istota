@@ -119,11 +119,13 @@ def test_chrome_reports_the_documents_own_http_status(browser_image):
 
 
 def test_chrome_reaches_nothing_private_through_the_egress_proxy(browser_image):
-    """#884: direct, redirected, subresource, WebSocket and WebRTC, on real Chrome.
+    """#884: direct, redirected, subresource, WebSocket and WebRTC, on real Chrome, in
+    the profile's kind of context and in one whose proxy is an exit's listener.
 
     The unguarded arm is the control, run in the same container: it must reach
     the same listeners, and the granted name proves the guarded path carries
-    traffic, so a Chrome that merely failed to start cannot pass.
+    traffic, so a Chrome that merely failed to start cannot pass. An exit's
+    listener has no grants, so there the granted name gets no request either.
     """
     script = Path(__file__).with_name("egress_guard_run.py").read_text()
     result = run_in(browser_image, ["-c", script], entrypoint="python", timeout=300)
@@ -142,6 +144,10 @@ def test_chrome_reaches_nothing_private_through_the_egress_proxy(browser_image):
     assert guarded["quic"] == 0, report
     assert guarded["visits"]["granted"] == "loaded", report
     assert "ERR_TUNNEL_CONNECTION_FAILED" in guarded["visits"]["https_refused"], report
+
+    through_exit = report["through_exit"]
+    assert (through_exit["hits"], through_exit["udp"], through_exit["quic"]) == ([], 0, 0), report
+    assert "ERR_TUNNEL_CONNECTION_FAILED" in through_exit["visits"]["https_refused"], report
 
 
 # --- the console socket -------------------------------------------------------
@@ -436,6 +442,253 @@ def test_a_page_that_did_not_load_says_why(native_browser_image):
     # None of these is worth waiting out twice.
     assert "Navigation failed on attempt 1" in log
     assert "Navigation failed on attempt 2" not in log
+
+
+DEAD_RELAY, LIVE_RELAY, OTHER_RELAY = "pl-waw-wg-101", "pl-waw-wg-102", "se-mma-wg-101"
+EXIT_ADDRESSES = {
+    "vpn": "127.0.0.1", "exit.example": "93.184.216.34", "plain.example": "93.184.216.35",
+    "dead.example": "93.184.216.36", "script.example": "93.184.216.37", "worker.example": "93.184.216.38",
+    "socket.example": "93.184.216.39", "challenges.cloudflare.com": "93.184.216.40",
+    "pl-waw-wg-socks5-101.relays.mullvad.net": "10.124.0.101",
+    "pl-waw-wg-socks5-102.relays.mullvad.net": "10.124.0.102",
+    "se-mma-wg-socks5-101.relays.mullvad.net": "10.124.0.103",
+}
+
+
+@contextmanager
+def _exits_service(image: str, exits: str, env: dict[str, str] | None = None, run_args: tuple[str, ...] = ()):
+    """The service with `VPN_EXITS`, beside a stand-in for gluetun, its relays and the sites.
+
+    Yields ``(ask, container, asked)``: a POST to the API, answering its headers and
+    body, and the list what the stand-in was asked for is in once the block ends.
+    """
+    hosts = [flag for name, address in EXIT_ADDRESSES.items() for flag in ("--add-host", f"{name}:{address}")]
+    script = Path(__file__).with_name("vpn_exit_servers.py").read_text()
+    env = {"VPN_HOSTS": "exit.example,plain.example,dead.example", "VPN_EXITS": exits, **(env or {})}
+    asked = []
+    with _browser_service(image, env, run_args=("--dns", "127.0.0.1", *hosts, *run_args)) as container:
+        servers = subprocess.Popen(["docker", "exec", container, "python", "-u", "-c", script],
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+        def ask(verb, url, **more):
+            done = subprocess.run(
+                ["docker", "exec", container, "curl", "-s", "-i", "-X", "POST", f"http://localhost:9223/{verb}",
+                 "-H", "Content-Type: application/json", "-H", "X-Istota-User: exit-witness",
+                 "-H", API_AUTH, "-d", json.dumps({"url": url, "timeout": 30, **more})],
+                capture_output=True, timeout=240)
+            head, _, body = done.stdout.partition(b"\r\n\r\n")
+            headers = dict(line.split(": ", 1) for line in head.decode().split("\r\n")[1:])
+            return headers, json.loads(body) if headers["Content-Type"] == "application/json" else body
+
+        try:
+            ready = servers.stdout.readline().strip()
+            assert ready == "ready", ready + servers.stdout.read()
+            yield ask, container, asked
+        finally:
+            servers.kill()
+            asked.extend(servers.communicate(timeout=10)[0].splitlines())
+
+
+def _container_log(container: str) -> str:
+    logs = _docker("logs", container)
+    return logs.stdout + logs.stderr
+
+
+def test_a_host_with_an_exit_of_its_own_is_read_by_its_relay(native_browser_image):
+    """`VPN_EXITS` as compose passes it, through the service's own proxy, API and
+    PDF reader, to a stand-in for gluetun and a relay in the same container.
+
+    Negative control: `VPN_EXIT_CONTROL=empty` starts it with no exits. Every
+    site is then read by the default exit, and the first assertion goes red.
+    """
+    exits = json.dumps({
+        "exits": {"warsaw": [DEAD_RELAY, LIVE_RELAY], "malmo": [OTHER_RELAY]},
+        "hosts": {"exit.example": "warsaw", "dead.example": "malmo"},
+    })
+    if os.environ.get("VPN_EXIT_CONTROL") == "empty":
+        exits = ""
+    with _exits_service(native_browser_image.tag, exits) as (ask, container, asked):
+        _, by_exit = ask("browse", "https://exit.example/")
+        assert by_exit.get("text") == "exit.example read by the relay", by_exit
+        _, by_default = ask("browse", "https://plain.example/")
+        assert by_default.get("text") == "plain.example read by the default", by_default
+        _, pdf = ask("browse", "http://exit.example/a.pdf")
+        assert "exit.example read by the relay" in pdf.get("text", ""), pdf
+
+        _, failed = ask("browse", "https://dead.example/")
+        assert (failed["error"], failed["reason"], failed["vpn_exit"]) == (
+            "navigation_failed", "vpn_exit_unavailable", "malmo"), failed
+        log = _container_log(container)
+    # The site's address reached the proxy by the relay alone, which was asked after the dead one.
+    assert "RELAY 93.184.216.34:443" in asked, asked
+    # Chrome's own read of the PDF, and the reader's.
+    assert asked.count("RELAY 93.184.216.34:80") >= 2, asked
+    assert not [line for line in asked if line.startswith(("CONNECT 93.184.216.34:", "CONNECT 93.184.216.36:"))]
+    assert not [line for line in asked if line.startswith("RELAY 93.184.216.35:")]
+    assert asked[0] == "CONNECT 10.124.0.101:1080", asked
+    assert "CONNECT 10.124.0.103:1080" in asked, asked
+    # The log names the relay and the leg that failed.
+    assert f"no answer from relay {DEAD_RELAY}" in log, log[-3000:]
+    assert "egress_proxy failed CONNECT dead.example:443: vpn_exit_unavailable" in log, log[-3000:]
+
+
+def test_a_page_asked_for_through_an_exit_is_read_by_its_relay(native_browser_image, tmp_path):
+    """`exit` on the four page endpoints, whose hosts have no exit in the settings.
+
+    Negative control: `VPN_EXIT_CONTROL=slot-port` gives the page's context the
+    profile's own proxy. The page is then read by the default exit, and the
+    first assertion on a page goes red.
+    """
+    exits = json.dumps({"exits": {"warsaw": [DEAD_RELAY, LIVE_RELAY], "malmo": [OTHER_RELAY]},
+                        "hosts": {"exit.example": "warsaw"}})
+    run_args = ()
+    if os.environ.get("VPN_EXIT_CONTROL") == "slot-port":
+        source = (REPO / "docker" / "browser" / "browse_api.py").read_text()
+        broken = source.replace("egress_proxy.exit_port(inst.slot, name)", "egress_proxy.PROXY_PORT + inst.slot")
+        assert broken != source
+        (tmp_path / "browse_api.py").write_text(broken)
+        run_args = ("-v", f"{tmp_path / 'browse_api.py'}:/app/browse_api.py:ro")
+    env = {"BROWSER_PRIVATE_HOSTS": "wiki.internal"}
+    warsaw = {"name": "warsaw", "relay": LIVE_RELAY}
+    page = "https://plain.example/page"
+
+    with _exits_service(native_browser_image.tag, exits, env, run_args) as (ask, container, asked):
+        # The profile's own visits, which leave it a cookie and send it back.
+        assert "read by the default" in ask("browse", page, wait_for="#done")[1]["text"]
+        assert "Cookies sent: read_by=default." in ask("browse", page, wait_for="#done")[1]["text"]
+
+        for _ in range(2):
+            _, read = ask("browse", page, exit="warsaw", wait_for="#done")
+            for said in ("plain.example read by the relay", "Script by the relay.", "Worker ready.",
+                         # Neither the profile's, nor the one the last read was given.
+                         "Cookies sent: none."):
+                assert said in read["text"], read
+            assert read["exit"] == warsaw, read
+
+        _, rendered = ask("render", page, exit="warsaw", wait_for="#done")
+        assert "# plain.example read by the relay" in rendered["markdown"], rendered
+        _, extracted = ask("extract", page, exit="warsaw", selector="h1")
+        assert [entry["text"] for entry in extracted["elements"]] == ["plain.example read by the relay"], extracted
+        headers, png = ask("screenshot", page, exit="warsaw")
+        assert png.startswith(b"\x89PNG"), png[:500]
+        assert json.loads(headers["X-Browse-Exit"]) == warsaw
+        _, pdf = ask("browse", "http://plain.example/a.pdf", exit="warsaw")
+        assert "plain.example read by the relay" in pdf.get("text", ""), pdf
+        assert pdf["exit"] == warsaw
+
+        # A host with an exit of its own, read by the tunnel's.
+        _, own = ask("browse", "https://exit.example/", exit="default")
+        assert (own["text"], own["exit"]) == (
+            "exit.example read by the default", {"name": "default", "relay": None}), own
+        _, failed = ask("browse", "https://plain.example/", exit="malmo")
+        assert (failed["reason"], failed["vpn_exit"], failed["exit"]) == (
+            "vpn_exit_unavailable", "malmo", {"name": "malmo", "relay": None}), failed
+
+        # The grant works for the profile, and an exit has none.
+        wiki = "http://wiki.internal:18182/"
+        assert ask("browse", wiki)[1]["text"] == "wiki.internal read by the own network"
+        for private in (wiki, "http://127.0.0.1:9400/"):
+            _, refused = ask("browse", private, exit="warsaw")
+            assert (refused["error"], refused["url"]) == ("private_address_refused", private), refused
+
+        # The address bar still works, with the profile's cookies as they were.
+        assert "Cookies sent: read_by=default." in ask("browse", page, wait_for="#done")[1]["text"]
+        log = _container_log(container)
+
+    assert "Navigation mismatch" not in log and "Navigation failed on attempt" not in log, log[-3000:]
+    assert "egress_proxy refused GET 127.0.0.1:9400, which resolves to 127.0.0.1" in log, log[-3000:]
+    # Chrome's own read of the PDF, and the reader's.
+    assert asked.count("RELAY 93.184.216.35:80") >= 2, asked
+    # What the page itself connected to went by the relay too.
+    by_relay = {line for line in asked if line.startswith("RELAY")}
+    for name in ("plain.example", "script.example", "worker.example", "socket.example"):
+        assert f"RELAY {EXIT_ADDRESSES[name]}:443" in by_relay, (name, asked)
+
+
+# Puts the profile's window over each exit read's while its challenge is waited
+# out, as a person at the console can. Says so once the server shows it on top.
+COVER_THE_EXIT = """
+import sys, time
+sys.path.insert(0, "/app")
+import xdotool
+D = ":100"
+profile, = xdotool.chrome_windows(display=D)
+print("watching", flush=True)
+covered = set()
+while True:
+    for wid in set(xdotool.chrome_windows(display=D)) - {profile} - covered:
+        time.sleep(4)
+        xdotool.xdo("windowraise", profile, "windowfocus", "--sync", profile, display=D)
+        covered.add(wid)
+        print("covered" if xdotool.chrome_windows(display=D) == [wid, profile] else "not covered", flush=True)
+    time.sleep(0.1)
+"""
+# (file, what is shipped, what the control puts there)
+EXIT_CHALLENGE_CONTROLS = {
+    # Chrome raises the window for `Page.bringToFront` as well, so both go.
+    "no-raise": [("visual.py", "        page.bring_to_front()\n", "        pass\n"),
+                 ("xdotool.py", "    deadline = time.time() + timeout_s\n    try:\n        subprocess.run(\n",
+                  "    return True\n    try:\n        subprocess.run(\n")],
+    "profile-window": [("browse_api.py", "xdotool.new_window(before, display=inst.display) if profile else None",
+                        "profile")],
+}
+
+
+def test_a_challenge_on_an_exit_read_is_pressed_in_its_own_window(native_browser_image, tmp_path):
+    """The real X server, Chrome's own windows and a stand-in for Cloudflare's page.
+
+    Negative controls, by `VPN_EXIT_CONTROL`: `no-raise` leaves the windows as
+    they are and says the exit's is on top, so the press reaches the user's own
+    page, and `profile-window` hands the solver the profile's, which is refused.
+    """
+    run_args = ()
+    for name, shipped, broken in EXIT_CHALLENGE_CONTROLS.get(os.environ.get("VPN_EXIT_CONTROL"), []):
+        source = (REPO / "docker" / "browser" / name).read_text()
+        assert source.count(shipped) == 1
+        (tmp_path / name).write_text(source.replace(shipped, broken))
+        run_args += ("-v", f"{tmp_path / name}:/app/{name}:ro")
+    page, used = "https://plain.example/challenge", {"name": "warsaw", "relay": LIVE_RELAY}
+
+    with _exits_service(native_browser_image.tag, json.dumps({"exits": {"warsaw": [LIVE_RELAY]}, "hosts": {}}),
+                        {"VPN_HOSTS": "exit.example,plain.example,challenges.cloudflare.com"}, run_args) as (ask, container, asked):
+        assert ask("browse", "https://plain.example/own-page", keep_session=True)[1]["text"] == "Signed in."
+        cover = subprocess.Popen(["docker", "exec", container, "python", "-u", "-c", COVER_THE_EXIT],
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            assert cover.stdout.readline().strip() == "watching"
+            answers = {verb: ask(verb, page, exit="warsaw", **more) for verb, more in (
+                ("browse", {}), ("render", {}), ("extract", {"selector": "h1"}), ("screenshot", {}))}
+        finally:
+            _docker("exec", container, "pkill", "-f", "covered = set")
+            covers = cover.communicate(timeout=10)[0].split("\n")[:-1]
+        # What was pressed until here, before the profile meets a challenge of its own.
+        counted = json.loads(_docker("exec", container, "curl", "-s", "-H", API_AUTH,
+                                     "http://localhost:9223/health").stdout)["challenge_presses"]
+        after = ask("browse", "https://exit.example/")[1]
+        by_profile = ask("browse", page)[1]
+        log = _container_log(container)
+
+    assert "PRESS /own-page-pressed default" not in asked, asked
+    said = "plain.example read by the relay"
+    assert answers["browse"][1].get("text") == said, (answers["browse"], asked, log[-3000:])
+    assert said in answers["render"][1]["markdown"], answers["render"]
+    assert [entry["text"] for entry in answers["extract"][1]["elements"]] == [said], answers["extract"]
+    for verb in ("browse", "render", "extract"):
+        assert (answers[verb][1]["challenge_solved"], answers[verb][1]["exit"]) == (True, used), answers[verb]
+    headers, png = answers["screenshot"]
+    assert png.startswith(b"\x89PNG") and json.loads(headers["X-Browse-Exit"]) == used, png[:500]
+
+    assert covers == ["covered"] * 4, covers
+    assert [line for line in asked if line.startswith("PRESS")] == [
+        "PRESS /pressed relay"] * 4 + ["PRESS /pressed default"], asked
+    assert (counted["cleared"], counted["failed"]) == (4, 0), counted
+    assert f"RELAY {EXIT_ADDRESSES['challenges.cloudflare.com']}:443" in asked, asked
+
+    # The profile's window takes a typed address again, and a press of its own.
+    assert after["text"] == "exit.example read by the default", after
+    assert (by_profile["text"], by_profile["challenge_solved"]) == (
+        "plain.example read by the default", True), by_profile
+    assert "Navigation mismatch" not in log and "Navigation failed on attempt" not in log, log[-3000:]
 
 
 @pytest.fixture(scope="module")

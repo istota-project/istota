@@ -177,8 +177,8 @@ class Finding:
 # --------------------------------------------------------------------------
 
 # The list lives in `istota.sandbox.git_hardening` so `worktree_reaper` can have it
-# too: it runs `git status` inside the same model-writable checkouts, and it
-# cannot import from `istota.skills` (whose __init__ star-imports every skill).
+# too: it runs `git status` inside the same model-writable checkouts, and
+# should not load this skill for a list of flags.
 # Re-exported here because this module's call sites and tests use the name.
 from istota.sandbox.git_hardening import (  # noqa: E402,F401 - GIT_HARDENING is re-exported
     GIT_HARDENING,

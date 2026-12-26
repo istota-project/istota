@@ -5,9 +5,8 @@ Provides a CLI for extracting text from images:
     python -m istota.skills.transcribe ocr /path/to/image.png --preprocess
 
 The OCR itself lives in `istota.lib.ocr_leaf` and is re-exported here. The daemon's
-automatic attachment OCR spawns that leaf directly, because importing this
-package runs `istota/skills/__init__.py` and star-imports every skill —
-measured at 0.22s per spawn, on a pass that runs once per image. Keeping the
+automatic attachment OCR spawns that leaf directly, because the child
+runs once per image and needs none of the skill CLI's imports. Keeping the
 implementation in one place is what stops the hand-typed CLI and the spawned
 child drifting apart; see the leaf's own docstring for the rule it keeps.
 """

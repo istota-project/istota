@@ -943,9 +943,8 @@ def reindex_skill_overlays(
     `skill_overlay` is outside EPHEMERAL_SOURCE_TYPES, so `cleanup_old_chunks`
     will never reclaim those rows and they would stay searchable forever.
 
-    The import is function-local because `istota.skills` star-imports every
-    skill on the way to `_loader`, and this module is on the executor's recall
-    path.
+    The import is function-local because only this function needs the skill
+    loader, and this module is on the executor's recall path.
     """
     from istota.skills._loader import (
         OVERLAY_MAX_BYTES,

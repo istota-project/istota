@@ -1499,8 +1499,8 @@ def _load_skill_overlay_inventory(
                     else "could not be opened as a chain of plain directories",
                 )
             return []
-        # Function-local: `istota.skills` star-imports every skill on the way
-        # to `_loader`, and this module is imported by the scheduler.
+        # Function-local: only this step needs the skill loader, and the
+        # scheduler imports this module.
         from ..skills._loader import (
             OVERLAY_MAX_BYTES,
             effective_disabled_skills,

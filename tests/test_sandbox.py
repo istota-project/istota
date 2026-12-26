@@ -2420,8 +2420,8 @@ class TestDerivedSandboxCacheDir:
             assert not hasattr(executor_mod, name), f"{name} survived the demolition"
 
     def test_the_two_spellings_of_the_cache_name_agree(self):
-        """The developer skill restates the constant because it cannot import
-        the executor that imports it — `istota.skills` star-imports every skill.
+        """The developer skill restates the constant because it does not
+        import the executor that loads it, whose import graph is large.
         Two spellings drifting apart would leave the credential scrub walking
         the cache it means to skip, one wheel directory at a time, on every
         task."""

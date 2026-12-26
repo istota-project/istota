@@ -183,19 +183,14 @@ class TestMergeProxyEnv:
 
 
 class TestTheServerDoesNotImportTheSkillsPackage:
-    """`istota.skills.__init__` star-imports three skills; the server may not.
+    """The tool server loads no `istota.skills` module at all.
 
-    Measured at the time of writing: `import istota.sandbox.tool_server` is ~31ms and
-    loads no `istota.skills` module at all, while `import istota.skills.anything`
-    is ~195ms, because importing any submodule executes the package `__init__`
-    and that star-imports `calendar`, `email` and `files`. The server is spawned
-    once per **task attempt**, inside the sandbox, so that is a sevenfold import
-    cost on a path that pays it every time.
+    The server is spawned once per **task attempt**, inside the sandbox, so
+    whatever it imports is paid for every time. Loading no skill module is what
+    keeps a skill's client libraries out of it.
 
-    This is the reason `git_hardening.py` and `forge_bin.py` were lifted out of
-    `skills/` (`.claude/rules/sandbox.md`), and the reason ISSUE-512 lifted the
-    shared untrusted fence to `istota.lib.untrusted` rather than having
-    `session/tools/web_fetch.py` import `istota.skills._untrusted`.
+    This is why `git_hardening.py`, `forge_bin.py` and `lib/untrusted.py` live
+    outside `skills/` (`.claude/rules/sandbox.md`).
 
     Asserted as a module set rather than a duration: membership is
     deterministic where a timing bound is flaky, and a function-scope import
@@ -237,6 +232,37 @@ class TestTheServerDoesNotImportTheSkillsPackage:
         tail = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else ""
         loaded = [m for m in tail.split(",") if m]
         assert loaded == [], (
-            "the tool server now imports the skills package, which star-imports "
-            "every library-only skill: " + ", ".join(loaded)
+            "the tool server now imports the skills package: " + ", ".join(loaded)
         )
+
+
+class TestTheSkillsPackageImportsNoSkill:
+    """Every skill CLI runs `istota/skills/__init__.py` before its own module.
+
+    So an import there is paid for by every `istota-skill` call, whichever
+    skill it names. A module set rather than a duration, and invisible to
+    `scripts/qt`, for the reasons given on the class above.
+    """
+
+    @staticmethod
+    def _loaded_by(module: str) -> set[str]:
+        probe = f"import sys\nimport {module}\nprint(','.join(sorted(sys.modules)))\n"
+        proc = subprocess.run(
+            [sys.executable, "-c", probe],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert proc.returncode == 0, proc.stderr
+        loaded = set(proc.stdout.strip().splitlines()[-1].split(","))
+        assert module in loaded
+        return loaded
+
+    def test_the_package_loads_no_submodule(self):
+        loaded = self._loaded_by("istota.skills")
+        assert sorted(m for m in loaded if m.startswith("istota.skills.")) == []
+        assert "caldav" not in loaded
+
+    def test_a_skill_does_not_load_the_calendar_or_email_skill(self):
+        loaded = self._loaded_by("istota.skills.kv")
+        assert not loaded & {"caldav", "istota.skills.calendar", "istota.skills.email"}

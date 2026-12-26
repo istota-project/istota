@@ -194,6 +194,11 @@ def is_secret_field(key: str, name: str) -> bool:
     return is_secret_name(name)
 
 
+#: Tables keyed by a host or another name the operator chose, which hold no
+#: credential and which the name patterns would misread (`compass.lan` holds `PASS`).
+_NAMED_TABLES = (("private_hosts",), ("vpn", "exits"), ("vpn", "host_exits"))
+
+
 def is_secret_path(path: tuple[str, ...] | list[str]) -> bool:
     """Whether the value at ``path`` in a config document must be redacted.
 
@@ -204,13 +209,12 @@ def is_secret_path(path: tuple[str, ...] | list[str]) -> bool:
     ``[security.credential_broker]`` is not secret for being there. From the
     first non-section segment on, the path is secret when any prefix is.
 
-    ``[private_hosts]`` holds no credentials and its keys are host names, which
-    the name patterns would misread (`compass.lan` holds `PASS`).
+    Nothing in one of ``_NAMED_TABLES`` is.
     """
     from istota.config import Config
 
     segments = [str(segment) for segment in path]
-    if segments[:1] == ["private_hosts"]:
+    if any(tuple(segments[:len(table)]) == table for table in _NAMED_TABLES):
         return False
     section: Any = Config
     for index, name in enumerate(segments):
@@ -302,13 +306,13 @@ def _field_entry(prefix: str, name: str, value: Any) -> dict:
             "secret": False,
             "set": size > 0,
         }
-    if key == "private_hosts":
+    if tuple(key.split(".")) in _NAMED_TABLES:
         # Not `_render_value`: its per-key name check reads a host name as a
-        # credential's and would hide that host's consumers.
+        # credential's and would hide that host's value.
         return {
             "key": key,
             "name": name,
-            "value": {str(host): list(consumers) for host, consumers in value.items()},
+            "value": {str(name): _render_value(held)[0] for name, held in value.items()},
             "type": "dict",
             "secret": False,
             "set": _is_set(value),
