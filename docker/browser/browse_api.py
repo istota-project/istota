@@ -885,9 +885,10 @@ class NavigationFailed(RuntimeError):
     ``reason`` is a cause from egress_proxy.CAUSES, ``http_error`` (with
     ``http_status``), Chrome's own ``ERR_*`` code, or ``unknown``. ``url`` is
     the address that failed, which after a redirect is not the requested one.
+    ``vpn_exit`` names the exit that ``vpn_exit_unavailable`` is about.
     """
 
-    def __init__(self, requested, landed, url, reason, net_error=None, http_status=None):
+    def __init__(self, requested, landed, url, reason, net_error=None, http_status=None, vpn_exit=None):
         super().__init__("navigation_failed")
         self.requested = requested
         self.landed = landed
@@ -895,6 +896,7 @@ class NavigationFailed(RuntimeError):
         self.reason = reason
         self.net_error = net_error
         self.http_status = http_status
+        self.vpn_exit = vpn_exit
 
 
 class AddressRefused(RuntimeError):
@@ -991,6 +993,8 @@ def _navigation_error_response(error, secrets=(), mask_secrets=False):
             answer["net_error"] = error.net_error
         if error.http_status is not None:
             answer["http_status"] = error.http_status
+        if error.vpn_exit:
+            answer["vpn_exit"] = error.vpn_exit
         return jsonify(answer), 502
     if isinstance(error, AddressRefused):
         return jsonify(_scrub_extracted({
@@ -1018,6 +1022,12 @@ def _connect_cause(url, since):
     return egress_proxy.failure_cause(_request_instance().slot, parts[1], port, since)
 
 
+def _vpn_exit(url):
+    """The name of the exit a url's host is read through, or None."""
+    way = egress_proxy.vpn_route().way(_document_url(url)[1], True)
+    return way.exit if way is not None else None
+
+
 # What Chrome calls a connection it could not get through a proxy. The timeouts
 # are its own, for a tunnel the proxy is still trying addresses for.
 CONNECT_CODES = (None, "ERR_TUNNEL_CONNECTION_FAILED", "ERR_TIMED_OUT", "ERR_CONNECTION_TIMED_OUT")
@@ -1031,7 +1041,8 @@ def _load_failure(requested, landed, nav, since):
     if code in CONNECT_CODES or (status == 502 and urlsplit(url).scheme == "http"):
         cause = _connect_cause(url, since)
     if cause:
-        return NavigationFailed(requested, landed, url, cause, code)
+        vpn_exit = _vpn_exit(url) if cause == egress_proxy.VPN_EXIT_UNAVAILABLE else None
+        return NavigationFailed(requested, landed, url, cause, code, vpn_exit=vpn_exit)
     if code == "ERR_UNEXPECTED_PROXY_AUTH":
         # A 407 from a site on https. The proxy never sends one.
         status = 407

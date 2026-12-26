@@ -17,7 +17,7 @@ leaves from another one.
 
 Two images hold this file, so it imports nothing from istota, and the callers
 pass in what `net_guard` worked out, which has another import name in each. Each
-caller brings its own connection to the proxy.
+caller brings its own connection to the proxy, `ProxySocket` for a plain socket.
 
 stdlib-only leaf. Vendored byte for byte into
 ``docker/browser/lib/istota_vpn_route.py`` by ``scripts/sync-devbox-lib.sh``;
@@ -32,9 +32,11 @@ import json
 import logging
 import os
 import re
+import socket
 import stat
 import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator
+from concurrent.futures import Executor
 from dataclasses import dataclass
 
 log = logging.getLogger(__name__)
@@ -175,11 +177,6 @@ class VpnRoute:
         to know the route."""
         return bool(self.hosts or self.host_exits)
 
-    def applies(self, host: str, public: bool) -> bool:
-        """Whether a connection to ``host`` goes through the VPN: `way`, for a
-        caller that does not know of exits yet."""
-        return self.way(host, public) is not None
-
     def way(self, host: str, public: bool) -> Way | None:
         """How a connection to ``host`` goes through the VPN, or None when it is
         a direct one.
@@ -240,13 +237,13 @@ def vpn_addresses(addresses) -> list[str]:
     return kept
 
 
-def connect_request(address: str, port: int) -> bytes:
+def _connect_request(address: str, port: int) -> bytes:
     """The CONNECT for a checked address. ``ValueError`` for a name or IPv6."""
     target = f"{ipaddress.IPv4Address(str(address))}:{int(port)}"
     return f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode("ascii")
 
 
-def connect_accepted(head: bytes) -> bool:
+def _connect_accepted(head: bytes) -> bool:
     """Whether the proxy's reply opened the tunnel: a complete 200 status line."""
     return _ACCEPTED.match(head) is not None
 
@@ -330,13 +327,13 @@ class Handshake:
         site = ipaddress.IPv4Address(str(address))
         self._through_relay = relay_address != ""
         if not self._through_relay:
-            self._steps = self._open_tunnel(connect_request(site, port))
+            self._steps = self._open_tunnel(_connect_request(site, port))
             return
         relay = ipaddress.IPv4Address(str(relay_address))
         if relay not in RELAY_PROXY_NETWORK:
             raise ValueError("not a relay's address")
         self._steps = self._ask_relay(
-            connect_request(relay, RELAY_PROXY_PORT),
+            _connect_request(relay, RELAY_PROXY_PORT),
             b"\x05\x01\x00\x01" + site.packed + int(port).to_bytes(2, "big"),
         )
 
@@ -368,7 +365,7 @@ class Handshake:
             if len(head) >= MAX_REPLY_HEAD_BYTES:
                 raise self.failure("the VPN proxy's answer is too long")
             head += yield from self._read(1)
-        if not connect_accepted(head):
+        if not _connect_accepted(head):
             raise self.failure("the VPN proxy opened no tunnel")
 
     def _ask_relay(self, request: bytes, site: bytes) -> Iterator[bytes | int]:
@@ -569,16 +566,36 @@ def open_connection(opening: Opening, connect: Callable[[float], object]):
     raise ExitUnavailable(opening.way.exit)
 
 
-async def open_connection_async(opening: Opening, connect: Callable[[float], Awaitable]):
+class ProxySocket:
+    """A socket to the VPN's proxy, as the stream `open_connection` asks for."""
+
+    def __init__(self, proxy: tuple[str, int], seconds: float) -> None:
+        self.sock = socket.create_connection(proxy, timeout=seconds)
+
+    def read(self, count: int, timeout: float) -> bytes:
+        self.sock.settimeout(timeout)
+        return self.sock.recv(count)
+
+    def write(self, data: bytes, timeout: float) -> None:
+        self.sock.settimeout(timeout)
+        self.sock.sendall(data)
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+async def open_connection_async(
+    opening: Opening, connect: Callable[[float], Awaitable], *, executor: Executor | None = None,
+):
     """`open_connection` on asyncio, with the stream's ``aclose()``. A relay is looked
-    up in the loop's executor, for as long as its answer is waited for."""
+    up in ``executor``, or the loop's own, for as long as its answer is waited for."""
     loop = asyncio.get_running_loop()
     for relay in opening.relays():
         found = "" if not relay else None
         if relay:
             try:
                 found = await asyncio.wait_for(
-                    loop.run_in_executor(None, opening.look_up, relay), opening.relay_seconds)
+                    loop.run_in_executor(executor, opening.look_up, relay), opening.relay_seconds)
             except TimeoutError:
                 pass
         steps = opening.start(relay, found)

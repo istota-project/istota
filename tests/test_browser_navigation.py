@@ -380,6 +380,7 @@ def _failed(page, url=REQUESTED):
     (REQUESTED, "ERR_TUNNEL_CONNECTION_FAILED", None, "own_address_refused", "own_address_refused", None, 1),
     (REQUESTED, "ERR_TUNNEL_CONNECTION_FAILED", None, "vpn_unavailable", "vpn_unavailable", None, 1),
     ("http://news.example/a", "ERR_HTTP_RESPONSE_CODE_FAILURE", 502, "vpn_no_ipv4", "vpn_no_ipv4", None, 1),
+    (REQUESTED, "ERR_TUNNEL_CONNECTION_FAILED", None, "vpn_exit_unavailable", "vpn_exit_unavailable", None, 1),
     # The proxy answers plain http itself, so its 502 is not the site's.
     ("http://news.example/a", "ERR_HTTP_RESPONSE_CODE_FAILURE", 502, "connection_refused",
      "connection_refused", None, 1),
@@ -403,6 +404,19 @@ def test_the_reason_a_page_did_not_load(
     failed = _failed(page, url)
     assert (failed.reason, failed.http_status, failed.net_error) == (reason, http_status, code)
     assert navigate.call_count == tries
+
+
+def test_an_exits_failure_names_it(navigation, causes, monkeypatch):
+    monkeypatch.setenv("VPN_EXITS", '{"exits": {"warsaw": []}, "hosts": {"news.example": "warsaw"}}')
+    monkeypatch.setattr(browse_api, "jsonify", lambda value: value)
+    page, navigate = navigation
+    navigate.side_effect = _fails(page, REQUESTED, "ERR_TUNNEL_CONNECTION_FAILED")
+    causes["news.example", 443] = "vpn_exit_unavailable"
+    answer, _status = browse_api._navigation_error_response(_failed(page))
+    assert (answer["reason"], answer["vpn_exit"]) == ("vpn_exit_unavailable", "warsaw")
+    causes["news.example", 443] = "vpn_unavailable"
+    answer, _status = browse_api._navigation_error_response(_failed(page))
+    assert "vpn_exit" not in answer
 
 
 def test_a_passing_failure_is_still_retried(navigation, causes):

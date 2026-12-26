@@ -23,8 +23,6 @@ from istota.sandbox.vpn_route import (
     SiteFailed,
     VpnRoute,
     Way,
-    connect_accepted,
-    connect_request,
     handshake,
     openings,
     reads_go_direct,
@@ -49,40 +47,40 @@ from tests.support.vpn_state import StateFile, state
 ROUTE = VpnRoute(("example.gov", "example.org", "192.0.2.7", "2.8"))
 
 
-class TestApplies:
+class TestWhichHosts:
     @pytest.mark.parametrize("host", ["www.ex\xadample.gov", "www.ex\xaample.gov", "www.example\u3002gov"])
     def test_a_spelling_the_resolver_folds_into_a_listed_name(self, host):
         assert host.encode("idna") == b"www.example.gov"
-        assert ROUTE.applies(host, True) is True
+        assert ROUTE.way(host, True) is not None
 
     def test_a_listed_punycode_name_written_out(self):
-        assert VpnRoute(("xn--bcher-kva.example",)).applies("b\xfccher.example", True) is True
+        assert VpnRoute(("xn--bcher-kva.example",)).way("b\xfccher.example", True) is not None
 
     def test_a_name_the_resolver_refuses_is_no_error(self):
-        assert ROUTE.applies("\xfc" * 80 + ".example", True) is False
+        assert ROUTE.way("\xfc" * 80 + ".example", True) is None
 
     @pytest.mark.parametrize("host", [
         "example.gov", "www.example.gov", "a.b.example.gov", "example.org", "192.0.2.7",
     ])
     def test_a_listed_host_and_its_subdomains(self, host):
-        assert ROUTE.applies(host, True) is True
+        assert ROUTE.way(host, True) is not None
 
     @pytest.mark.parametrize("host", [
         "example.com", "notexample.gov", "example.gov.example.com", "gov", "192.0.2.70", "",
     ])
     def test_any_other_host_is_direct(self, host):
-        assert ROUTE.applies(host, True) is False
+        assert ROUTE.way(host, True) is None
 
     def test_an_address_matches_only_an_equal_entry(self):
         """"2.8" is an entry, and no address is a subdomain of it."""
-        assert ROUTE.applies("192.0.2.8", True) is False
+        assert ROUTE.way("192.0.2.8", True) is None
 
     @pytest.mark.parametrize("host", ["example.gov", "www.example.gov", "192.0.2.7"])
     def test_a_private_address_is_never_routed(self, host):
-        assert ROUTE.applies(host, False) is False
+        assert ROUTE.way(host, False) is None
 
     def test_no_hosts_routes_nothing(self):
-        assert VpnRoute().applies("example.gov", True) is False
+        assert VpnRoute().way("example.gov", True) is None
 
     @pytest.mark.parametrize("host,public,through", [
         ("example.com", True, True),
@@ -95,12 +93,13 @@ class TestApplies:
         ("wiki.example.internal", False, False),
     ])
     def test_every_host_but_the_direct_ones(self, host, public, through):
-        assert VpnRoute(("*", "!bank.example", "!192.0.2.7")).applies(host, public) is through
+        route = VpnRoute(("*", "!bank.example", "!192.0.2.7"))
+        assert (route.way(host, public) is not None) is through
 
     def test_a_direct_host_wins_over_a_listed_parent(self):
         route = VpnRoute(("example.gov", "!cdn.example.gov"))
-        assert route.applies("www.example.gov", True) is True
-        assert route.applies("a.cdn.example.gov", True) is False
+        assert route.way("www.example.gov", True) is not None
+        assert route.way("a.cdn.example.gov", True) is None
 
     def test_the_proxy_is_the_vpn_container(self):
         assert ROUTE.proxy == VPN_PROXY == ("vpn", 8888)
@@ -277,6 +276,8 @@ class TestRelays:
 
 SITE = "192.0.2.9"
 RELAY_ADDRESS = "10.124.1.219"
+CONNECT_SITE = b"CONNECT 192.0.2.9:443 HTTP/1.1\r\nHost: 192.0.2.9:443\r\n\r\n"
+CONNECT_RELAY = b"CONNECT 10.124.1.219:1080 HTTP/1.1\r\nHost: 10.124.1.219:1080\r\n\r\n"
 OPENED = b"HTTP/1.1 200 OK\r\n\r\n"
 SOCKS = b"\x05\x00"
 UNSET = b"\x01" + bytes(6)
@@ -301,7 +302,7 @@ class TestHandshake:
 
     def test_the_default_exit_is_one_connect(self):
         sent, left = self._drive(handshake(SITE, 443), OPENED + b"the site speaks first")
-        assert sent == [connect_request(SITE, 443)]
+        assert sent == [CONNECT_SITE]
         assert left == b"the site speaks first"
 
     @pytest.mark.parametrize("bound", [
@@ -312,7 +313,7 @@ class TestHandshake:
         steps = handshake(SITE, 443, RELAY_ADDRESS)
         sent, left = self._drive(steps, OPENED + SOCKS + b"\x05\x00\x00" + bound + b"site")
         assert sent == [
-            connect_request(RELAY_ADDRESS, 1080), b"\x05\x01\x00",
+            CONNECT_RELAY, b"\x05\x01\x00",
             b"\x05\x01\x00\x01" + bytes([192, 0, 2, 9]) + b"\x01\xbb",
         ]
         assert left == b"site"
@@ -694,32 +695,32 @@ class TestFollowingTheState:
         return file
 
     def test_one_route_changes_its_answer_when_the_file_does(self, host):
-        assert ROUTE.applies("example.gov", True) is True
+        assert ROUTE.way("example.gov", True) is not None
         host.write(phase="failing", direct=False)
-        assert ROUTE.applies("example.gov", True) is True
+        assert ROUTE.way("example.gov", True) is not None
         host.write()
-        assert ROUTE.applies("example.gov", True) is False
+        assert ROUTE.way("example.gov", True) is None
         host.write(direct=False)
-        assert ROUTE.applies("example.gov", True) is True
+        assert ROUTE.way("example.gov", True) is not None
         host.write()
-        assert ROUTE.applies("example.gov", True) is False
+        assert ROUTE.way("example.gov", True) is None
         host.remove()
-        assert ROUTE.applies("example.gov", True) is True
+        assert ROUTE.way("example.gov", True) is not None
 
     def test_every_site_follows_it(self, host):
         host.write()
-        assert VpnRoute(("*",)).applies("example.com", True) is False
+        assert VpnRoute(("*",)).way("example.com", True) is None
 
     def test_a_route_may_ignore_it(self, host):
         host.write()
-        assert VpnRoute(("example.gov",), follows_state=False).applies("example.gov", True) is True
+        assert VpnRoute(("example.gov",), follows_state=False).way("example.gov", True) is not None
 
     def test_it_never_sends_a_host_through(self, host, monkeypatch):
         """The file is read only for a connection the VPN would otherwise take."""
         monkeypatch.setattr(vpn_route, "reads_go_direct", lambda path: pytest.fail("read"))
-        assert ROUTE.applies("example.com", True) is False
-        assert ROUTE.applies("example.gov", False) is False
-        assert VpnRoute(("*", "!example.gov")).applies("example.gov", True) is False
+        assert ROUTE.way("example.com", True) is None
+        assert ROUTE.way("example.gov", False) is None
+        assert VpnRoute(("*", "!example.gov")).way("example.gov", True) is None
 
 
 class TestConfigRoute:
@@ -744,18 +745,18 @@ class TestConfigRoute:
         """They must fail at the missing VPN, not go out directly."""
         vpn = VpnConfig(enabled=True, hosts=["example.gov"])
         assert vpn.problem() is not None
-        assert vpn.route("browser").applies("www.example.gov", True) is True
+        assert vpn.route("browser").way("www.example.gov", True) is not None
 
     @pytest.mark.parametrize("part", VPN_PARTS)
     @pytest.mark.parametrize("sites", [{"hosts": ["example.gov"]}, {"all_sites": True}], ids=["listed", "all"])
     def test_each_part_is_turned_on_and_off_by_itself(self, part, sites):
         others = [name for name in VPN_PARTS if name != part]
         only = VpnConfig(enabled=True, uses=[part], **sites)
-        assert only.route(part).applies("www.example.gov", True) is True
+        assert only.route(part).way("www.example.gov", True) is not None
         assert all(only.route(name) == VpnRoute() for name in others)
         without = VpnConfig(enabled=True, uses=others, **sites)
         assert without.route(part) == VpnRoute()
-        assert all(without.route(name).applies("www.example.gov", True) for name in others)
+        assert all(without.route(name).way("www.example.gov", True) is not None for name in others)
 
     def test_every_part_uses_it_unless_told_otherwise(self):
         vpn = VpnConfig(enabled=True, all_sites=True)
@@ -816,7 +817,7 @@ class TestVpnAddresses:
 
 class TestConnect:
     def test_the_request_names_the_address(self):
-        assert connect_request("192.0.2.9", 443) == (
+        assert vpn_route._connect_request("192.0.2.9", 443) == (
             b"CONNECT 192.0.2.9:443 HTTP/1.1\r\nHost: 192.0.2.9:443\r\n\r\n"
         )
 
@@ -825,7 +826,7 @@ class TestConnect:
     ])
     def test_a_request_for_anything_but_an_ipv4_address_is_refused(self, address):
         with pytest.raises(ValueError):
-            connect_request(address, 443)
+            vpn_route._connect_request(address, 443)
 
     @pytest.mark.parametrize("head", [
         b"HTTP/1.1 200 OK\r\n\r\n",
@@ -834,7 +835,7 @@ class TestConnect:
         b"HTTP/1.1 200 \r\n\r\n",
     ])
     def test_a_200_is_accepted(self, head):
-        assert connect_accepted(head) is True
+        assert vpn_route._connect_accepted(head) is True
 
     @pytest.mark.parametrize("head", [
         b"HTTP/1.1 503 Service Unavailable\r\n\r\n",
@@ -849,7 +850,7 @@ class TestConnect:
         b"",
     ])
     def test_anything_else_is_not(self, head):
-        assert connect_accepted(head) is False
+        assert vpn_route._connect_accepted(head) is False
 
 
 def test_the_module_imports_the_standard_library_alone():

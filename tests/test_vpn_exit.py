@@ -82,7 +82,7 @@ def test_a_suspended_vpn_is_still_asked_about_itself(service, proxy, monkeypatch
     host = StateFile(tmp_path / "state.json")
     host.write()
     monkeypatch.setattr(vpn_route, "STATE_FILE", str(host.path))
-    assert vpn_route.VpnRoute((vpn_exit.EXIT_HOST,)).applies(vpn_exit.EXIT_HOST, True) is False
+    assert vpn_route.VpnRoute((vpn_exit.EXIT_HOST,)).way(vpn_exit.EXIT_HOST, True) is None
     stub = proxy(service.port)
     assert read_exit(stub.address) == Reading(WARSAW)
     assert stub.asked == [f"{PUBLIC}:443"]

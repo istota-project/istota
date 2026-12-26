@@ -27,6 +27,7 @@ from istota.sandbox import net_guard
 from istota.sandbox.guarded_http import GuardRefused, default_port
 from istota.sandbox.vpn_route import (
     ExitUnavailable,
+    ProxySocket,
     VpnRoute,
     Way,
     open_connection,
@@ -131,7 +132,7 @@ def _open_tunnel(connection, route: VpnRoute, way: Way, addresses: list[str]) ->
     seconds = connection.timeout or _CONNECT_SECONDS
     for opening in openings(way, addresses, connection.port, seconds, net_guard.resolve_host):
         try:
-            sock = open_connection(opening, lambda left: _ProxySocket(route.proxy, left)).sock
+            sock = open_connection(opening, lambda left: ProxySocket(route.proxy, left)).sock
         except ExitUnavailable as exc:
             raise GuardRefused("vpn_exit_unavailable", nothing_sent=True, vpn_exit=exc.exit) from None
         except OSError:
@@ -139,21 +140,3 @@ def _open_tunnel(connection, route: VpnRoute, way: Way, addresses: list[str]) ->
         sock.settimeout(connection.timeout)
         return sock
     raise NewConnectionError(connection, "the VPN opened no connection")
-
-
-class _ProxySocket:
-    """A socket to the VPN's proxy, as the stream `open_connection` asks for."""
-
-    def __init__(self, proxy: tuple[str, int], seconds: float) -> None:
-        self.sock = socket.create_connection(proxy, timeout=seconds)
-
-    def read(self, count: int, timeout: float) -> bytes:
-        self.sock.settimeout(timeout)
-        return self.sock.recv(count)
-
-    def write(self, data: bytes, timeout: float) -> None:
-        self.sock.settimeout(timeout)
-        self.sock.sendall(data)
-
-    def close(self) -> None:
-        self.sock.close()
