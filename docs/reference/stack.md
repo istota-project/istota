@@ -315,6 +315,7 @@ When a page cannot be loaded, the answer is `navigation_failed` with a `reason`:
 | `dns_failure` | The name did not resolve |
 | `connect_timeout`, `connection_refused`, `unreachable` | No connection to the host. A site that drops this server's traffic looks the same as one that is down |
 | `vpn_unavailable` | The host is read through the [VPN](configuration/core.md#vpn), and no connection could be made through it: it is down, or the site did not accept. It is not tried directly. While the VPN is suspended this comes with `when_down = "block"` only |
+| `vpn_exit_unavailable` | The host, or this one page, is read through a [named exit](configuration/core.md#vpn), whose name is in `vpn_exit`. None of its relays answered, or it has none. It is not tried directly or through another exit |
 | `vpn_no_ipv4` | The host is read through the VPN and has no IPv4 address. The VPN carries IPv4 only |
 | `private_address_refused` | An https address on a private network that no grant opens. Over plain http the error itself is `private_address_refused` |
 | `own_address_refused` | Istota's own address over https, which no grant opens. Over plain http the error itself is `own_address_refused` |
@@ -333,9 +334,28 @@ The container's log has a line for each connection the proxy could not make: `eg
 
 The browser has the fixed address `172.29.0.2`. `ISTOTA_BROWSER_SUBNET` in `host.env` moves its network to another `x.y.z.0/24`. The rules for that address come from `istota-devbox-egress.service`, and `istota-stack up` does not start the browser while that unit is not active.
 
+### Reads through a named exit
+
+With [`[vpn] exits`](configuration/core.md#vpn) set and `browser` in `uses`, `/browse`, `/render`, `/screenshot` and `/extract` take an `exit`, the name of one. `--exit NAME` of `istota-skill browse get`, `render`, `screenshot`, `extract` and `links` sends it. `default` is the VPN's own exit. `/health` lists the names in `vpn_exits`, and `istota-skill browse exits` prints them. The list is empty when there are none.
+
+The page opens in a context of its own, with no cookies or sign-ins, which closes after the read. While it is open it counts against `MAX_BROWSER_SESSIONS` and `BROWSER_MAX_TOTAL_SESSIONS`, and it closes no other session: with none free the answer is a capacity error. A challenge is solved as on any page. Every public address is read by the exit, `direct_hosts` included, and while the VPN is suspended the read fails whatever `when_down` says. A private address is refused, also one that `[private_hosts]` grants.
+
+The answer has `exit`, with the `name` and the `relay` that was used. `relay` is null when it is not known, and for `default`. A screenshot has the same in its `X-Browse-Exit` header. A request that cannot be served is a 400 with one of these in `error`:
+
+| `error` | Meaning |
+|---|---|
+| `exits_not_configured` | There are no exits, or the browser is not in `uses` |
+| `unknown_exit` | No exit has this name. `exits` lists the names there are |
+| `exit_with_session` | `exit` goes with neither `session_id` nor `keep_session` |
+| `exit_needs_url` | The request names no page |
+
+The skill has two more, and reads nothing after either: `exit_not_supported` when the browser image is too old for exits, and `exit_check_failed` when the browser did not list its exits.
+
+In the container, each exit of each Chrome process has a listener of the egress proxy on loopback, at port `9400 + 32 * process + exit`, with `default` first. There are none without exits. The browser API asks a listener's `/relay-used` for the relay. Pages cannot reach these ports.
+
 ### The VPN container
 
-With [`[vpn]`](configuration/core.md#vpn) on, one more container, `vpn`, holds the WireGuard connection. The browser and the daemon reach the listed sites through it, for what `uses` names. It has the address `172.29.0.3`, or the `.3` of `ISTOTA_BROWSER_SUBNET`. Turned off, it is removed.
+With [`[vpn]`](configuration/core.md#vpn) on, one more container, `vpn`, holds the WireGuard connection. The browser and the daemon reach the listed sites through it, for what `uses` names. For a [named exit](configuration/core.md#vpn), they ask it for a connection to the relay's own proxy, on port 1080, and that proxy for the site. It has the address `172.29.0.3`, or the `.3` of `ISTOTA_BROWSER_SUBNET`. Turned off, it is removed.
 
 `istota-stack vpn status` shows its state and the current exit, and `istota-stack vpn rotate` [moves to another server](cli/istota-stack.md#the-vpn-for-web-reads). `istota doctor --only runtime.vpn` checks the connection, as the daemon does every hour.
 

@@ -709,7 +709,7 @@ class TestTheEndpoint:
         monkeypatch.setattr(endpoint, "MAX_SESSIONS", 1)
         for _ in range(3):
             assert post(endpoint, "/render-document", **_envelope()).status_code == 200
-        assert not endpoint._document_renders
+        assert not endpoint._temporary_contexts
 
     def test_the_isolated_profile_cannot_render(self, endpoint):
         response = endpoint.app.test_client().post(

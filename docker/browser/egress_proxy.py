@@ -31,6 +31,14 @@ container's proxy (`lib/istota_vpn_route.py`), decided after the address check a
 once per connection. The proxy is given the checked address. When it cannot
 connect, the request fails; nothing here goes out directly instead, unless the
 host has suspended the VPN and lets its sites be read so (`reads_go_direct` there).
+`VPN_EXITS` is the same route's named exits and the hosts that have one, as JSON. An
+exit none of whose relays answers fails the request; it leaves by no other exit.
+
+A task can ask to read a page by an exit, whatever the settings say of its host.
+browse_api then gives that page's context a port of its own (`exit_port`), one per
+Chrome and exit, whose listener sends every host by that exit and has no private
+grants. The port is what picks the exit, and a page can reach none of them. The
+listener also keeps which relay each connection left by (`relay_used`).
 
 This is not a sandbox. Code that escapes Chrome's sandbox could open its own
 sockets; only a firewall outside the container stops that.
@@ -49,6 +57,7 @@ import asyncio
 from collections import OrderedDict
 import http.client
 import ipaddress
+import json
 from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
@@ -56,14 +65,19 @@ import socket
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from lib.istota_net_guard import checked_addresses, first_non_public, is_own_host, normal_host
+from lib.istota_net_guard import (
+    checked_addresses, first_non_public, is_own_host, normal_host, resolve_host,
+)
 from lib.istota_vpn_route import (
-    MAX_REPLY_HEAD_BYTES, VpnRoute, connect_accepted, connect_request, vpn_addresses,
+    ALL_HOSTS, DEFAULT_EXIT, ExitUnavailable, VpnRoute, open_connection_async, openings, through_exit,
+    vpn_addresses,
 )
 
 log = logging.getLogger("egress_proxy")
 
 PROXY_PORT = 9225  # the first instance's; slot N listens on PROXY_PORT + N
+EXIT_PORT = 9400  # the first instance's first exit; `exit_port` has the rest
+EXITS_PER_SLOT = 32
 MAX_HEAD_BYTES = 64 * 1024
 MAX_CONNECTIONS = 1024
 HEAD_TIMEOUT_S = 30
@@ -94,17 +108,20 @@ PRIVATE_ADDRESS = "private_address_refused"
 OWN_ADDRESS = "own_address_refused"
 VPN_UNAVAILABLE = "vpn_unavailable"
 VPN_NO_IPV4 = "vpn_no_ipv4"
+VPN_EXIT_UNAVAILABLE = "vpn_exit_unavailable"
 # With several addresses, the first of these any of them gave is the answer.
 # `failure_cause` drops a word that is not here, and browse_api then repeats the
 # navigation for nothing.
 CAUSES = (
     CONNECT_TIMEOUT, CONNECTION_REFUSED, UNREACHABLE, DNS_FAILURE, PRIVATE_ADDRESS,
-    OWN_ADDRESS, VPN_UNAVAILABLE, VPN_NO_IPV4,
+    OWN_ADDRESS, VPN_UNAVAILABLE, VPN_NO_IPV4, VPN_EXIT_UNAVAILABLE,
 )
 
 # Origin-form, which Chrome never sends a proxy, so no page can ask it.
 CAUSE_PATH = "/failure-cause"
+RELAY_PATH = "/relay-used"
 FAILURES_KEPT = 64
+RELAYS_KEPT = 512  # above the hosts one page connects to, which come after its own
 FAILURE_TTL_S = 120
 
 
@@ -133,7 +150,34 @@ def own_hosts():
 
 
 def vpn_route():
-    return VpnRoute(tuple(hosts_from(os.environ.get("VPN_HOSTS", ""))))
+    """The route of `VPN_HOSTS` and `VPN_EXITS`.
+
+    With exits it cannot read, every host is one with an exit that has no relays,
+    and fails: which of them must not use the default exit is not known.
+    """
+    try:
+        exits, host_exits = _named_exits(os.environ.get("VPN_EXITS", ""))
+    except (ValueError, RecursionError):
+        log.error("VPN_EXITS cannot be read, so every public site is refused")
+        return VpnRoute((ALL_HOSTS,), follows_state=False, host_exits=((ALL_HOSTS, ""),))
+    return VpnRoute(tuple(hosts_from(os.environ.get("VPN_HOSTS", ""))), exits=exits, host_exits=host_exits)
+
+
+def _named_exits(text):
+    """`VpnRoute`'s ``exits`` and ``host_exits`` out of `VPN_EXITS`, or ValueError."""
+    if not text.strip():
+        return (), ()
+    settings = json.loads(text)
+    exits = settings.get("exits") if isinstance(settings, dict) else None
+    hosts = settings.get("hosts") if isinstance(settings, dict) else None
+    if not isinstance(exits, dict) or not isinstance(hosts, dict):
+        raise ValueError("not the two tables")
+    for relays in exits.values():
+        if not isinstance(relays, list) or not all(isinstance(relay, str) for relay in relays):
+            raise ValueError("an exit that is no list of relays")
+    if not all(isinstance(name, str) for name in hosts.values()):
+        raise ValueError("a host with no exit's name")
+    return tuple((name, tuple(relays)) for name, relays in exits.items()), tuple(hosts.items())
 
 
 def is_up(timeout=1):
@@ -145,47 +189,96 @@ def is_up(timeout=1):
         return False
 
 
-def failure_cause(slot, host, port, since):
-    """Why this proxy last failed to connect that slot's Chrome to host:port, or None.
+def exit_names(route=None):
+    """The exits a page can be read by: the tunnel's own first, or none when none is configured."""
+    exits = (route or vpn_route()).exits
+    return (DEFAULT_EXIT, *(name for name, _ in exits))[:EXITS_PER_SLOT] if exits else ()
 
-    ``since`` is a ``time.monotonic()`` reading, one clock for every process here:
-    nothing older is answered. Never raises, since it only words an error.
-    """
-    query = urlencode({"host": host, "port": port, "since": since})
-    connection = http.client.HTTPConnection("127.0.0.1", PROXY_PORT + slot, timeout=2)
+
+def exit_port(slot, name, route=None):
+    """The port that reads for that slot's Chrome by the exit ``name``, or ValueError."""
+    return EXIT_PORT + EXITS_PER_SLOT * slot + exit_names(route).index(name)
+
+
+def listeners(instances, private_hosts, route=None):
+    """``(port, private grants, route)`` for every port this process listens on."""
+    route = route or vpn_route()
+    found = [(PROXY_PORT + slot, private_hosts, route) for slot in range(instances)]
+    for slot in range(instances):
+        for name in exit_names(route):
+            found.append((exit_port(slot, name, route), (), through_exit(route, name)))
+    return found
+
+
+def _asked_of(port, path, host, host_port, since):
+    """What the listener on ``port`` has at ``path`` for host:host_port, or "". Never raises."""
+    query = urlencode({"host": host, "port": host_port, "since": since})
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
     try:
-        connection.request("GET", f"{CAUSE_PATH}?{query}", headers={REFUSED_HEADER: refusal_mark()})
+        connection.request("GET", f"{path}?{query}", headers={REFUSED_HEADER: refusal_mark()})
         response = connection.getresponse()
-        cause = response.read(64).decode("ascii", "replace")
-        return cause if response.status == 200 and cause in CAUSES else None
+        answer = response.read(64).decode("ascii", "replace")
+        return answer if response.status == 200 else ""
     except (OSError, http.client.HTTPException, ValueError):
-        return None
+        return ""
     finally:
         connection.close()
 
 
-def _remember(failures, host, port, cause):
-    failures.pop((host, port), None)
-    failures[(host, port)] = (time.monotonic(), cause)
-    while len(failures) > FAILURES_KEPT:
-        failures.popitem(last=False)
-    _expire(failures)
+def failure_cause(slot, host, port, since, exit_name=None):
+    """Why this proxy last failed to connect that slot's Chrome to host:port, or None.
+
+    ``exit_name`` is the exit a task asked for, whose listener keeps its own.
+    ``since`` is a ``time.monotonic()`` reading, one clock for every process here:
+    nothing older is answered. Never raises, since it only words an error.
+    """
+    if exit_name is None:
+        asked = PROXY_PORT + slot
+    elif exit_name in exit_names():
+        asked = exit_port(slot, exit_name)
+    else:
+        return None
+    cause = _asked_of(asked, CAUSE_PATH, host, port, since)
+    return cause if cause in CAUSES else None
 
 
-def _expire(failures):
+def relay_used(slot, exit_name, host, port, since):
+    """The relay that slot's Chrome last reached host:port by, on the exit's listener.
+
+    None when nothing is known, as for the tunnel's own exit. ``since`` is
+    `failure_cause`'s, and this never raises either.
+    """
+    relays = dict(vpn_route().exits).get(exit_name, ())
+    if not relays:
+        return None
+    relay = _asked_of(exit_port(slot, exit_name), RELAY_PATH, host, port, since)
+    return relay if relay in relays else None
+
+
+def _remember(record, host, port, value, kept):
+    record.pop((host, port), None)
+    record[(host, port)] = (time.monotonic(), value)
+    while len(record) > kept:
+        record.popitem(last=False)
+    _expire(record)
+
+
+def _expire(record):
     oldest = time.monotonic() - FAILURE_TTL_S
-    while failures and next(iter(failures.values()))[0] < oldest:
-        failures.popitem(last=False)
+    while record and next(iter(record.values()))[0] < oldest:
+        record.popitem(last=False)
 
 
-def _asked_cause(head, failures):
-    """The answer to `failure_cause`: a cause, "" for none, or None if this is not that.
+def _asked(head, records):
+    """The answer to `_asked_of` out of ``records``, by path: a value, "" for none, or
+    None if this is not that.
 
     Behind the per-start value as well, which nothing outside this container's
     own processes is given.
     """
     lines = head.decode("latin-1").split("\r\n")
-    if not lines[0].startswith(f"GET {CAUSE_PATH}?"):
+    path = next((path for path in records if lines[0].startswith(f"GET {path}?")), None)
+    if path is None:
         return None
     sent = [line.split(":", 1)[1].strip() for line in lines[1:]
             if line.lower().startswith(f"{REFUSED_HEADER.lower()}:")]
@@ -197,9 +290,9 @@ def _asked_cause(head, failures):
         since = float(query["since"][0])
     except (KeyError, ValueError):
         return None
-    _expire(failures)
-    at, cause = failures.get(wanted, (0.0, ""))
-    return cause if at >= since else ""
+    _expire(records[path])
+    at, value = records[path].get(wanted, (0.0, ""))
+    return value if at >= since else ""
 
 
 def is_loopback(address):
@@ -364,45 +457,54 @@ async def _open_checked(addresses, port, connect, remember):
     return None, cause
 
 
-async def _open_via_vpn(proxy, address, port):
-    """Streams to ``address:port`` through the VPN's proxy, or an OSError."""
-    reader, writer = await asyncio.open_connection(*proxy)
-    try:
-        writer.write(connect_request(address, port))
-        await writer.drain()
-        # Leaves what follows the head, which is the site's, in the reader.
-        head = await reader.readuntil(b"\r\n\r\n")
-        if len(head) > MAX_REPLY_HEAD_BYTES or not connect_accepted(head):
-            raise ConnectionError("the VPN proxy opened no tunnel")
-    except (asyncio.IncompleteReadError, asyncio.LimitOverrunError) as error:
-        writer.close()
-        raise ConnectionError("the VPN proxy gave no answer") from error
-    except BaseException:
-        writer.close()
-        raise
-    return reader, writer
+class _ProxyStream:
+    """A connection to the VPN's proxy, as the stream `open_connection_async` asks for.
+
+    What the site sends early stays in the reader.
+    """
+
+    def __init__(self, reader, writer):
+        self.reader = reader
+        self.writer = writer
+
+    async def read(self, count, timeout):
+        return await asyncio.wait_for(self.reader.read(count), timeout)
+
+    async def write(self, data, timeout):
+        self.writer.write(data)
+        await asyncio.wait_for(self.writer.drain(), timeout)
+
+    async def aclose(self):
+        self.writer.close()
 
 
-async def _open_checked_via_vpn(addresses, port, proxy, remember):
+async def _open_checked_via_vpn(way, addresses, port, proxy, resolve, remember, left_by):
     """`_open_checked` through the VPN's proxy, one CONNECT_TIMEOUT_S for them all.
 
-    Each address gets an equal share of the time left, so one that never answers
-    does not use up the next one's.
+    ``left_by`` is told the relay of a connection that has one.
     """
     addresses = vpn_addresses(addresses)
     if not addresses:
         return None, VPN_NO_IPV4
-    deadline = time.monotonic() + CONNECT_TIMEOUT_S
-    for index, address in enumerate(addresses):
-        share = (deadline - time.monotonic()) / (len(addresses) - index)
+
+    async def connect(seconds):
+        return _ProxyStream(*await asyncio.wait_for(asyncio.open_connection(*proxy), seconds))
+
+    for opening in openings(way, addresses, port, CONNECT_TIMEOUT_S, resolve):
         try:
-            return await asyncio.wait_for(_open_via_vpn(proxy, address, port), share), None
-        except (OSError, asyncio.TimeoutError):
+            stream = await open_connection_async(opening, connect, executor=_dns_pool)
+            if opening.relay:
+                left_by(opening.relay)
+            return (stream.reader, stream.writer), None
+        except ExitUnavailable as error:
+            log.info("%s", error)
+            return None, VPN_EXIT_UNAVAILABLE
+        except OSError:
             remember(VPN_UNAVAILABLE)
     return None, VPN_UNAVAILABLE
 
 
-async def _handle(reader, writer, *, private_hosts, own_hosts, resolve, connect, slots, failures, vpn):
+async def _handle(reader, writer, *, private_hosts, own_hosts, resolve, connect, slots, failures, relays, vpn):
     upstream_writer = None
     try:
         if slots.locked():
@@ -416,9 +518,9 @@ async def _handle(reader, writer, *, private_hosts, own_hosts, resolve, connect,
                 return
             except (asyncio.IncompleteReadError, asyncio.TimeoutError):
                 return
-            cause = _asked_cause(head, failures)
-            if cause is not None:
-                await _answer(writer, 200, "OK", cause.encode())
+            answer = _asked(head, {CAUSE_PATH: failures, RELAY_PATH: relays})
+            if answer is not None:
+                await _answer(writer, 200, "OK", answer.encode())
                 return
             parsed = _parse_head(head)
             if parsed is None:
@@ -427,7 +529,10 @@ async def _handle(reader, writer, *, private_hosts, own_hosts, resolve, connect,
             method, host, port, outgoing = parsed
 
             def remember(cause):
-                _remember(failures, host, port, cause)
+                _remember(failures, host, port, cause, FAILURES_KEPT)
+
+            def left_by(relay):
+                _remember(relays, host, port, relay, RELAYS_KEPT)
 
             async def bad_gateway(cause):
                 # Host and port only: a plain-http target's path can hold a secret.
@@ -465,10 +570,12 @@ async def _handle(reader, writer, *, private_hosts, own_hosts, resolve, connect,
             if not addresses:
                 await bad_gateway(DNS_FAILURE)
                 return
-            if vpn.applies(normal_host(host), first_non_public(map(ipaddress.ip_address, addresses)) is None):
-                opened, cause = await _open_checked_via_vpn(addresses, port, vpn.proxy, remember)
-            else:
+            way = vpn.way(normal_host(host), first_non_public(map(ipaddress.ip_address, addresses)) is None)
+            if way is None:
                 opened, cause = await _open_checked(addresses, port, connect, remember)
+            else:
+                opened, cause = await _open_checked_via_vpn(
+                    way, addresses, port, vpn.proxy, resolve or resolve_host, remember, left_by)
             if opened is None:
                 await bad_gateway(cause)
                 return
@@ -497,11 +604,12 @@ async def _open_connection(address, port):
 async def serve(host, port, *, private_hosts=(), own_hosts=(), resolve=None, connect=_open_connection, slots=None,
                 vpn=VpnRoute()):
     slots = slots or asyncio.Semaphore(MAX_CONNECTIONS)
-    failures = OrderedDict()  # (host, port) -> (when, cause), oldest first
+    # Both (host, port) -> (when, what), oldest first.
+    failures, relays = OrderedDict(), OrderedDict()
 
     async def handler(reader, writer):
         await _handle(reader, writer, private_hosts=private_hosts, own_hosts=own_hosts, resolve=resolve,
-                      connect=connect, slots=slots, failures=failures, vpn=vpn)
+                      connect=connect, slots=slots, failures=failures, relays=relays, vpn=vpn)
 
     return await asyncio.start_server(handler, host, port, limit=MAX_HEAD_BYTES)
 
@@ -513,14 +621,18 @@ async def _main():
     vpn = vpn_route()
     # One limit over every instance, as when they shared a port.
     slots = asyncio.Semaphore(MAX_CONNECTIONS)
-    ports = range(PROXY_PORT, PROXY_PORT + max(1, int(os.environ.get("BROWSER_MAX_INSTANCES", "2"))))
+    instances = max(1, int(os.environ.get("BROWSER_MAX_INSTANCES", "2")))
     servers = [
-        await serve("127.0.0.1", port, private_hosts=private_hosts, own_hosts=own, slots=slots, vpn=vpn)
-        for port in ports
+        await serve("127.0.0.1", port, private_hosts=grants, own_hosts=own, slots=slots, vpn=route)
+        for port, grants, route in listeners(instances, private_hosts, vpn)
     ]
     log.info(
-        "listening on 127.0.0.1:%d-%d, %d private host(s) granted, own names: %s, through the VPN: %s",
-        ports[0], ports[-1], len(private_hosts), ", ".join(own) or "none", ", ".join(vpn.hosts) or "none",
+        "listening on 127.0.0.1:%d-%d, %d private host(s) granted, own names: %s, through the VPN: %s, "
+        "by an exit of their own: %s, exits a page can be read by: %s",
+        PROXY_PORT, PROXY_PORT + instances - 1, len(private_hosts), ", ".join(own) or "none",
+        ", ".join(vpn.hosts) or "none",
+        ", ".join(f"{name} ({exit_name})" for name, exit_name in vpn.host_exits) or "none",
+        ", ".join(exit_names(vpn)) or "none",
     )
     await asyncio.gather(*(server.serve_forever() for server in servers))
 

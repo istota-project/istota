@@ -113,6 +113,8 @@ class TestVpn:
         ("countries", list[str], [], "list"),
         ("cities", list[str], [], "list"),
         ("relays", list[str], [], "list"),
+        ("exits", dict[str, list[str]], {}, "table"),
+        ("host_exits", dict[str, str], {}, "table"),
         ("address", str, "", "str"),
         ("endpoint", str, "", "str"),
         ("public_key", str, "", "str"),

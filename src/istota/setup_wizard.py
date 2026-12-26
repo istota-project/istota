@@ -696,6 +696,8 @@ class ContainerAnswers:
     vpn_countries: tuple[str, ...] = ()
     vpn_cities: tuple[str, ...] = ()
     vpn_relays: tuple[str, ...] = ()
+    vpn_exits: dict[str, list[str]] = field(default_factory=dict)
+    vpn_host_exits: dict[str, str] = field(default_factory=dict)
     vpn_address: str = ""
     #: "custom" only: the server as IPv4:port, and its public key.
     vpn_endpoint: str = ""
@@ -772,6 +774,8 @@ VPN_SETTINGS = (
     "provider", "uses", "all_sites", "hosts", "direct_hosts", "when_down",
     "countries", "cities", "relays", "address", "endpoint", "public_key",
 )
+#: `[vpn]`'s tables. Nothing asks for them: a re-run writes them back as they were.
+VPN_TABLES = ("exits", "host_exits")
 #: The answers field that holds each key, by its secret file.
 VPN_KEY_FIELDS = {
     "istota_vpn_wireguard_private_key": "vpn_private_key",
@@ -801,6 +805,9 @@ def vpn_table(a: ContainerAnswers) -> dict:
             written = bool(value)
         if written:
             table[name] = list(value) if isinstance(value, tuple) else value
+    for name in VPN_TABLES:
+        if getattr(a, f"vpn_{name}"):
+            table[name] = getattr(a, f"vpn_{name}")
     if not (a.vpn_enabled or table):
         return {}
     return {"enabled": a.vpn_enabled, **table}
@@ -1608,13 +1615,22 @@ def prior_answers(data_dir: Path, vm_dir: Path | None) -> ContainerAnswers | Non
         a.imap_password = credential("istota_email_imap_password", email, "imap_password")
 
     vpn = table("vpn")
-    for name in ("enabled", *VPN_SETTINGS):
+    for name in ("enabled", *VPN_SETTINGS, *VPN_TABLES):
         if name not in vpn:
             continue
         value, blank = vpn[name], getattr(a, f"vpn_{name}")
         if isinstance(blank, tuple):
             readable = isinstance(value, list) and all(isinstance(entry, str) for entry in value)
             wants = "a list of strings"
+        elif name == "exits":
+            readable = isinstance(value, dict) and all(
+                isinstance(relays, list) and all(isinstance(relay, str) for relay in relays)
+                for relays in value.values()
+            )
+            wants = "a table of lists of strings"
+        elif name == "host_exits":
+            readable = isinstance(value, dict) and all(isinstance(entry, str) for entry in value.values())
+            wants = "a table of strings"
         else:
             readable = isinstance(value, type(blank))
             wants = "true or false, without quotes" if isinstance(blank, bool) else "a string"
@@ -1772,7 +1788,7 @@ def _vpn_errors(a: ContainerAnswers) -> list[FieldError]:
     """
     if not a.vpn_enabled:
         return []
-    from .config import config_from_document, without_wireguard_keys  # noqa: PLC0415 - keep the import graph lean
+    from .config import VPN_EXITS_PROVIDER, config_from_document, without_wireguard_keys  # noqa: PLC0415 - keep the import graph lean
     from .config_mapper import collect_problems  # noqa: PLC0415
     from .doctor import vpn_needed_keys  # noqa: PLC0415
 
@@ -1785,6 +1801,11 @@ def _vpn_errors(a: ContainerAnswers) -> list[FieldError]:
     found = vpn.problem_and_key()
     if found:
         messages.setdefault(*found)
+    if (a.vpn_exits or a.vpn_host_exits) and vpn.provider != VPN_EXITS_PROVIDER:
+        messages.setdefault("provider", (
+            f"The config names other exits for some websites, which only {VPN_EXITS_PROVIDER} has. "
+            f"Remove [vpn] exits and host_exits on the admin Configuration page or in config.toml first"
+        ))
     errors = [
         FieldError(f"vpn_{key}", without_wireguard_keys(messages[key]))
         for key in VPN_SETTINGS if key in messages
@@ -2328,7 +2349,7 @@ def _set_vpn_exit(a: ContainerAnswers, *, countries=None, cities=None, relays=No
 
 def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noqa: ANN001
     """The VPN step on the terminal. Off leaves the other settings and the keys."""
-    from .config import VPN_PROVIDERS  # noqa: PLC0415 - keep the import graph lean
+    from .config import VPN_PROVIDERS, VpnConfig  # noqa: PLC0415 - keep the import graph lean
 
     provider = flag("vpn_provider")
     texts = {name: flag(f"vpn_{name}") for name in ("address", "endpoint", "public_key", "when_down")}
@@ -2464,7 +2485,7 @@ def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noq
     _refuse_on(a, *(f"vpn_{name}" for name in VPN_SETTINGS), *VPN_KEY_FIELDS.values())
     if not a.vpn_uses:
         out("  Nothing uses the VPN, so every website is read directly.")
-    elif not (a.vpn_all_sites or a.vpn_hosts):
+    elif not VpnConfig(**vpn_table(a)).in_use():
         out("  No website is listed, so nothing uses the VPN until you add one.")
     if not custom and not (a.vpn_countries or a.vpn_cities or a.vpn_relays):
         out("  With no country chosen, the VPN can leave from any country.")
