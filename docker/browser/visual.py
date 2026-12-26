@@ -90,18 +90,20 @@ def page_state(page):
     }
 
 
-def build_capture(png_bytes, page=None, full_page=False, measure=True, *, display):
+def build_capture(png_bytes, page=None, full_page=False, measure=True, *, wid=None, display):
     """The record a later coordinate action is interpreted against.
 
     `measure=False` skips the CDP evaluate entirely, for a caller that wants
     the look-and-click loop to send no CDP commands beyond the capture itself.
     The record is still usable: the coordinate frame comes from the X11 window
     and the PNG, and only the staleness check is weaker for it.
+
+    `wid` is the window the page is in, when that is not the main one.
     """
     size = png_size(png_bytes)
     if not size:
         return None, "capture is not a PNG"
-    window = xdotool.window_geometry(display=display)
+    window = xdotool.window_geometry(wid, display=display)
     if not window:
         return None, "Chrome window not found on the X11 display"
 
@@ -140,7 +142,7 @@ def build_capture(png_bytes, page=None, full_page=False, measure=True, *, displa
     }, None
 
 
-def staleness(record, page, *, display):
+def staleness(record, page, *, wid=None, display):
     """Why this capture no longer describes the page, or None if it still does.
 
     Returns (code, detail). The codes are distinguished because the remedy is
@@ -165,7 +167,7 @@ def staleness(record, page, *, display):
             "converted to a screen position"
         )
 
-    window = xdotool.window_geometry(display=display)
+    window = xdotool.window_geometry(wid, display=display)
     if not window:
         return "window_gone", "the Chrome window is no longer on the X11 display"
     if window != record["window"]:
@@ -344,7 +346,7 @@ def titles_agree(window_title, doc_title):
     return shown[:n] == wanted[:n]
 
 
-def bring_to_front(page, others=(), owned=(), *, display):
+def bring_to_front(page, others=(), owned=(), *, wid=None, display):
     """Switch to this page's tab and report whether that is confirmed.
 
     `others` is the rest of the open pages. It is consulted only to weaken the
@@ -362,6 +364,10 @@ def bring_to_front(page, others=(), owned=(), *, display):
     colliding tab is, not which one the window is showing, and excluding an
     owned tab would report `confirmed` in exactly the case the probe cannot
     settle. So the verdict stands and the detail says whose the tab is.
+
+    `wid` is the page's window when it has one of its own. That window is then
+    raised as well, and one that does not come to the top is refused: the input
+    would reach the window over it.
     """
     try:
         page.bring_to_front()
@@ -369,6 +375,11 @@ def bring_to_front(page, others=(), owned=(), *, display):
         return Foreground(
             False, False, "tab_unavailable",
             f"could not bring this session's tab to the front: {e}",
+        )
+    if wid is not None and not xdotool.raise_window(wid, display=display):
+        return Foreground(
+            False, False, "window_not_raised",
+            "the page's window could not be put on top of the others",
         )
 
     try:
@@ -383,7 +394,7 @@ def bring_to_front(page, others=(), owned=(), *, display):
     deadline = time.time() + FOREGROUND_SETTLE_S
     window_title = ""
     while True:
-        window_title = xdotool.window_title(display=display)
+        window_title = xdotool.window_title(wid, display=display)
         agree = titles_agree(window_title, doc_title)
         if agree is not False or time.time() >= deadline:
             break

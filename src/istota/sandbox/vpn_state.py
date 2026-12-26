@@ -51,20 +51,25 @@ class VpnState:
         return self.phase == "suspended"
 
 
+_REFUSED = "not a state istota-stack writes"
+
+
 def _require(condition: bool) -> None:
     if not condition:
-        raise ValueError("not a state istota-stack writes")
+        raise ValueError(_REFUSED)
 
 
 def _moment(value: object, *, empty: bool = False) -> str:
-    _require(isinstance(value, str))
+    if not isinstance(value, str):
+        raise ValueError(_REFUSED)
     if not (empty and value == ""):
         datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
     return value
 
 
 def _count(value: object) -> int:
-    _require(type(value) is int and 0 <= value < 10**6)
+    if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value < 10**6:
+        raise ValueError(_REFUSED)
     return value
 
 

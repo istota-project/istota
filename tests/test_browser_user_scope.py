@@ -74,6 +74,9 @@ def api(monkeypatch, tmp_path):
     monkeypatch.setattr(module.browsing, "challenge_boxes", lambda page: [])
     monkeypatch.setattr(module.browsing, "cloudflare_checkbox_target", lambda page: (None, "no_challenge"))
     monkeypatch.setattr(module.render, "to_markdown", lambda *a, **kw: {"markdown": "Example"})
+    # For a test that wants the real ones back.
+    module.real_capture_foreground = module._capture_foreground
+    module.real_build_capture = module.visual.build_capture
     monkeypatch.setattr(module, "_capture_foreground", lambda page: {})
     monkeypatch.setattr(module, "_foreground_headers", lambda verdict: {})
     monkeypatch.setattr(module.visual, "build_capture", lambda *a, **kw: (None, "unmeasured"))
@@ -1053,7 +1056,7 @@ def challenge(api, monkeypatch):
     monkeypatch.setattr(api.visual, "page_to_screen", lambda rec, x, y: (x, y + 87))
     front = types.SimpleNamespace(ok=True, confirmed=True, code="confirmed", detail="")
     monkeypatch.setattr(api.visual, "bring_to_front", lambda *a, **kw: front)
-    monkeypatch.setattr(api, "_capture_foreground", lambda page: front)
+    monkeypatch.setattr(api, "_capture_foreground", lambda page, **kw: front)
     monkeypatch.setattr(api.xdotool, "clamp_to_screen", lambda x, y, **kw: (x, y))
     monkeypatch.setattr(api, "_settle", lambda page, ms: None)
     monkeypatch.setattr(api, "_challenge_settle_pause", lambda: None)

@@ -8989,7 +8989,7 @@ def _vpn_connection_payload(config: Config) -> dict:
     stack did not say.
     """
     from istota import doctor
-    from istota.config import without_wireguard_keys
+    from istota.config import VPN_EXITS_PROVIDER, without_wireguard_keys
     from istota.sandbox import vpn_state
     from istota.webui.admin_config_view import _vpn_secret
 
@@ -9029,6 +9029,9 @@ def _vpn_connection_payload(config: Config) -> dict:
         "countries": list(vpn.countries),
         "cities": list(vpn.cities),
         "relays": list(vpn.relays),
+        "exits": {name: list(relays) for name, relays in vpn.exits.items()},
+        "host_exits": dict(vpn.host_exits),
+        "exits_supported": vpn.provider == VPN_EXITS_PROVIDER,
         "endpoint": without_wireguard_keys(vpn.endpoint) if vpn.provider == "custom" else "",
         "problem": problem,
         "missing_keys": missing,

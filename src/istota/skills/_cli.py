@@ -205,7 +205,7 @@ def run_skill_cli(
     commands: dict,
     args: Any,
     *,
-    command: str | None = None,
+    command: object = None,
     indent: int | None = 2,
     ensure_ascii: bool = False,
     default: Callable[[Any], Any] | None = None,

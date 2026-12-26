@@ -71,13 +71,14 @@ def _translations(conn: sqlite3.Connection, language: str) -> dict[str, str]:
     return found
 
 
-def render(conn: sqlite3.Connection, language: str, template_id: str, /, **values: object) -> str:
+def render(conn: sqlite3.Connection | None, language: str, template_id: str, /, **values: object) -> str:
     """The template ``template_id`` in ``language`` with ``values`` filled in.
+    Without a ``conn``, in English.
 
     KeyError for an unknown id or a missing value. Never raises for a database reason.
     """
     template = registry.get(template_id)
-    if language == ENGLISH:
+    if conn is None or language == ENGLISH:
         return safe_format(template.english, values)
     text = _translations(conn, language).get(template_id, template.english)
     return safe_format(text, values)

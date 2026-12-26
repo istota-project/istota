@@ -202,8 +202,8 @@ class TestTheCacheIsRamBacked:
     def test_bytes_written_to_the_cache_stay_on_that_tmpfs(self, layout, task, user_temp):
         """The mechanism, not just the mount: a write there is a write to RAM.
 
-        Small (4 MiB) because the size is not the point — `uv sync
-        --all-extras` unpacking torch is the real case, and it is the same
+        Small (4 MiB) because the size is not the point — a large
+        `uv sync` unpacking its wheels is the real case, and it is the same
         mount.
         """
         result = run_probe(

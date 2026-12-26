@@ -1722,8 +1722,8 @@ def get_user_repos_dir(config: Config, user_id: str) -> Path | None:
 
     The three places that need this path — the bwrap bind, the native brain's
     write roots, and the developer skill's ``setup_env`` — must not disagree
-    about it, and the last of those cannot import this module (it is a skill
-    module; ``executor`` imports the skill package). The *containment* half is
+    about it, and the last of those does not import this module, whose import
+    graph is large. The *containment* half is
     no longer restated there: both sides call
     :func:`~istota.sandbox.user_scope.scoped_user_dir`, which is a stdlib-only leaf a
     skill subprocess can reach. What is still stated twice is the *layout* —

@@ -4600,47 +4600,34 @@ def cmd_nextcloud_provision_rooms(args):
     # Don't mint a `logs` room beside the hand-made one an operator pinned in
     # inventory; `user ensure` has already written that token by now.
     if not args.no_seed and not args.reseed:
+        provision_rooms_mod.settle_set_channels(db_path, args.user)
         names = provision_rooms_mod.pending_channel_rooms(db_path, args.user, names)
     if not names:
         print(f"Talk rooms for {args.user!r}: all channels already configured.")
         print("STATE: noop")
         return
 
-    # What a previous run provisioned, so a room the user has since renamed is
-    # reused rather than duplicated (ISSUE-342). Empty on a first run or an
-    # unreadable DB, which puts us back on the name-matching path.
-    known_records = provision_rooms_mod.read_provisioned_records(db_path, args.user)
-
-    # `partial` is filled as each room resolves, so a failure on the third name
-    # still records the two that succeeded — those rooms exist on Talk, and
-    # losing their tokens puts the next deploy back on name matching for them.
-    partial: list = []
     try:
-        rooms = provision_rooms_mod.provision_user_rooms(
-            config, args.user, names, known_records=known_records, resolved=partial,
+        run = provision_rooms_mod.provision_and_record(
+            config, args.user, names, seed=not args.no_seed, force_seed=args.reseed,
         )
     except Exception as e:
-        provision_rooms_mod.record_provisioned_rooms(db_path, args.user, partial)
-        print(f"Error: could not provision Talk rooms for {args.user!r}: {e}", file=sys.stderr)
+        # An httpx timeout has no text.
+        reason = str(e) or type(e).__name__
+        print(f"Error: could not provision Talk rooms for {args.user!r}: {reason}", file=sys.stderr)
         sys.exit(1)
+    rooms, seeded, seed_state = run.rooms, run.seeded, run.seed_state
 
     # A lost record is not a broken deploy — the next run falls back to matching
     # by name, which is what every install did before the record existed — so
     # this warns rather than exiting. It still has to be visible: silently
     # reverting to name matching is the bug.
-    if not provision_rooms_mod.record_provisioned_rooms(db_path, args.user, rooms):
+    if not run.recorded:
         print(
             f"Warning: could not record the room tokens for {args.user!r}. The "
             "rooms exist, but a later rename may produce a duplicate until this "
             "is fixed; see the log for the cause.",
             file=sys.stderr,
-        )
-
-    seeded: dict = {}
-    seed_state = "noop"
-    if not args.no_seed:
-        seeded, seed_state = provision_rooms_mod.seed_channel_profile(
-            db_path, args.user, rooms, force=args.reseed,
         )
 
     # A re-invite counts as `updated` whichever way it went: it either added a

@@ -26,6 +26,7 @@ from istota.config import NativeBrainConfig, WebFetchConfig
 from istota.executor import harness_web_fetch_policy, record_egress_refusals
 from istota.lib import egress_log
 from istota.rooms import egress
+from istota.sandbox.vpn_route import VpnRoute
 from istota.session.tools import (
     ToolEnv,
     WebFetchPolicy,
@@ -231,17 +232,22 @@ class TestBothBrains:
         """With the VPN misconfigured too: its hosts then fail, and never go out directly."""
         config.vpn.enabled = True
         config.vpn.hosts = ["listed.example"]
+        config.vpn.provider = "mullvad"
+        config.vpn.exits = {"warsaw": ["pl-waw-wg-101"]}
+        config.vpn.host_exits = {"pl": "warsaw"}
+        route = config.vpn.route("web_fetch")
+        assert route.host_exits and route.exits
         assert config.vpn.problem()
         harness = harness_web_fetch_policy(config, ["WebFetch"], egress_hosts=egress_hosts)
         native = self._native_policy(
             self._request(tmp_path, egress_hosts=egress_hosts, vpn=config.vpn.route("web_fetch")))
-        assert harness.vpn_hosts == native.vpn_hosts == ("listed.example",)
+        assert harness.vpn == native.vpn == route
         config.vpn.uses = ["browser", "feeds"]
-        assert harness_web_fetch_policy(config, ["WebFetch"]).vpn_hosts == ()
+        assert harness_web_fetch_policy(config, ["WebFetch"]).vpn == VpnRoute()
         config.vpn.uses = ["web_fetch"]
-        assert harness_web_fetch_policy(config, ["WebFetch"]).vpn_hosts == ("listed.example",)
+        assert harness_web_fetch_policy(config, ["WebFetch"]).vpn == route
         config.vpn.enabled = False
-        assert harness_web_fetch_policy(config, ["WebFetch"]).vpn_hosts == ()
+        assert harness_web_fetch_policy(config, ["WebFetch"]).vpn == VpnRoute()
 
     def _request(self, tmp_path, **kwargs):
         return BrainRequest(

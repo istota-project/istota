@@ -128,6 +128,7 @@ src/istota/
 │   ├── offers.py         # What a reply may answer (a held draft's notice, a parked question) and the one classifier that reads it; the ambiguity listing and the decision rows → transport.md
 │   ├── private_replies.py  # What a shared room has for one member, in their own private room: resolver, delivery, linking, whispers, held posts, guest proposals, My notes → transport.md
 │   ├── job_approval_links.py  # A scheduled job's declared requests posted to a private Talk room or the owner's WhatsApp chat with a one-use approval link, and the link page's decision; a writer on `tests/test_egress_grants.py`'s list → transport.md, sandbox.md
+│   ├── conversations.py  # Who reads a Talk conversation, as the types the nextcloud skill's Talk writes take; stdlib-only → sandbox.md
 │   ├── lookup.py         # Finding a room a person named, among their own rooms → transport.md
 │   ├── account_removal.py  # A removed account taken out of every room: rosters, handles, host seats; no room or message deleted → transport.md
 │   ├── surfaces.py       # What role each surface plays in the room model, in one table → leaf-modules.md
@@ -173,7 +174,7 @@ src/istota/
 │   ├── service_http.py   # A user's own ntfy or Karakeep server through that guard: the address rule, the refusal text naming the grant, path quoting → sandbox.md
 │   ├── net_guard.py      # Whether an address is public: the SSRF rule shared by WebFetch and the wordpress skill → leaf-modules.md
 │   ├── vpn_exit.py       # The address web reads leave from, asked directly or through the `[vpn]` proxy: doctor's `runtime.vpn` and `istota-stack vpn` → sandbox.md
-│   ├── vpn_route.py      # Which web reads go through the `[vpn]` proxy, and the CONNECT that asks it; vendored into the browser image → leaf-modules.md
+│   ├── vpn_route.py      # Which web reads go through the `[vpn]` proxy and by which named exit, and the exchange that opens one; vendored into the browser image → leaf-modules.md
 │   ├── vpn_state.py      # What the host recorded of a VPN outage, for doctor, the admins' notices and the Connections card → sandbox.md
 │   ├── vpn_session.py    # The same for `requests`, which Tumblr's API needs → sandbox.md
 │   └── vpn_transport.py  # The httpx transports WebFetch, the RSS poller and Are.na reach those hosts with → sandbox.md
@@ -292,6 +293,7 @@ src/istota/
 │   ├── fixed_get.py      # One credentialed GET to a fixed URL, no redirect, no proxy: the usage poll, Anthropic's model list and doctor's check of the public address → leaf-modules.md
 │   ├── rate_limit.py     # A sliding-window hit counter per key, in bounded memory, for public routes with no table behind them → leaf-modules.md
 │   ├── browser_console.py  # A user's browser console socket name, shared by the browser pool and the web relay; vendored into the browser image → leaf-modules.md
+│   ├── local_models.py   # The model files Istota runs itself: a pinned record each, and `fetch_model`, the one checked download → leaf-modules.md
 │   ├── capped_decode.py  # A gzip or deflate response body decoded in bounded pieces, for a caller with a cap; vendored into the browser image → leaf-modules.md
 │   ├── egress_log.py     # `egress-refused.jsonl`: what a task was refused, on its way from a seam with no database to the table → leaf-modules.md
 │   ├── skill_module.py   # A skill plugin's name and value rules, which package runs a skill with no index, and the tree check `istota-stack plugins sync` runs → leaf-modules.md
@@ -385,16 +387,19 @@ The web UI's design system is the `@minot/ui` package (its own repository, minot
 
 Python is **linted but not formatted**. `ruff check` runs clean over the seven paths the command below names; the rule set is pinned in `[tool.ruff.lint]` to ruff's defaults (`E4`, `E7`, `E9`, `F`) with no formatting-adjacent rules. **Do not run `ruff format`**: it is not adopted, the hand formatting in the tree is the baseline, and a reformat would rewrite roughly 1,850 of 2,100 files and carry `git blame` with it. A deliberate unused import is marked `# noqa: F401` with the reason, not left to be pruned by the next `--fix` run.
 
+`sandbox/`, `credentials/`, `rooms/` and `skills/nextcloud/` are **type-checked**: `uv run mypy`, which reads its paths and flags from `[tool.mypy]`, is clean, and every untyped function body is checked too. Narrow a value rather than annotating it `Any` or asserting it; a suppression carries its code (`# type: ignore[arg-type]`) and an unused one is an error. `.claude/rules/testing.md`, "Types".
+
 ## Verification
 
 There is no single entry point. Run the checks directly, and run only the half the change touches — Python and `web/` are independent. Why each rule below is what it is: `.claude/rules/testing.md`, and `docs/development/testing.md` for the developer-facing version, with the tiers in `docs/development/test-tiers.md`.
 
-**The closing run in this repo is scoped, not the full suite.** A change, an issue fix, a `/job`, a sweep unit and a spec round all close on the named test files that cover what changed, plus `ruff`, plus the `web/` checks scoped to the touched route when `web/` changed. Name the files; report the close as scoped. **Run the full suite only when the user asks for it in this session.** This outranks every skill or global instruction that says "full pass": a full run is about eight minutes here, and a gate that asks for one is satisfied by the scoped close.
+**The closing run in this repo is scoped, not the full suite.** A change, an issue fix, a `/job`, a sweep unit and a spec round all close on the named test files that cover what changed, plus `ruff` and `mypy`, plus the `web/` checks scoped to the touched route when `web/` changed. Name the files; report the close as scoped. **Run the full suite only when the user asks for it in this session.** This outranks every skill or global instruction that says "full pass": a full run is about eight minutes here, and a gate that asks for one is satisfied by the scoped close.
 
 Python:
 
 ```bash
 ruff check --output-format concise src tests testbed docker/browser docker/devbox docker/istota scripts
+uv run mypy                      # types, over the packages `[tool.mypy]` names; seconds
 uv run pytest tests/test_x.py tests/test_y.py -q --no-header   # the closing run: the files that cover the change
 scripts/qt                       # the edit loop, Python-only changes in a warm checkout only (see below)
 scripts/qtest uv run pytest      # the full suite, only when asked; deselects every marker below
@@ -410,7 +415,7 @@ scripts/qtest npm --prefix web run test    # the whole vitest run, only when ask
 npm --prefix web run format:check
 ```
 
-- **Install with `uv sync --extra test`.** A bare `uv sync` leaves out everything the suite needs and yields hundreds of collection errors that read as a code regression. `--all-extras` also works and costs about 1.1 GB against the test extra's 291 MB; use it when you want the two heavy ML extras. Test-only dependencies belong in the `dev` group, never in an extra.
+- **Install with `uv sync --extra test`.** A bare `uv sync` leaves out everything the suite needs and yields hundreds of collection errors that read as a code regression. `--all-extras` also works and costs about 570 MB against the test extra's 390 MB; use it when you want the two heavy ML extras. Test-only dependencies belong in the `dev` group, never in an extra.
 - **Use `scripts/qt` while iterating, not a hand-picked subset.** Dependence runs through call chains, not through text: a name-matched test file and a grep of `tests/` both under- and over-select, measured. `qt` wraps pytest-testmon, which records which tests executed which source lines. **It silently becomes the full suite** for any non-Python change (a Svelte file, a shell script, `schema.sql`, Ansible, a fixture) and in a fresh worktree with no `.testmondata`, so check the diff first and name the files instead in those cases. Do not invoke `--testmon` by hand — this repo's `addopts` carries a `-m` expression and testmon switches its selection off entirely when it sees one, so the run looks selective and is not.
 - **A test that asserts against source text reads it with `tests/support/drift.py`'s `source_of`, not `inspect.getsource`.** testmon selects a test from the lines it executed, and a drift guard reads lines rather than running them, so every one of them was invisible to `qt` — green because it never ran, red only when invoked by name (ISSUE-459). `source_of` records the range it read and `tests/conftest.py` hands it to testmon; nothing else in the guard changes. `tests/test_drift_selection.py` fails on a raw `inspect.getsource` under `tests/`. Still uncovered, and a real gap: a guard that reads a file's text off disk, such as the `rglob("*.py")` sweeps over `src/`.
 - **Wrap a full suite run in `scripts/qtest`.** Both suites size their worker pool from `cpu_count()`, so concurrent runs across worktrees fail on timeouts that have nothing to do with the code. `qtest` starts a run when the machine has the workers it asks for, in queue order: `-n 3` claims three, no number claims them all (and starts on three quarters), and a script says what it needs with `QTEST_NEED=3`. It ends every run with a verdict line on stderr (`PASS` / `FAIL` / `KILLED-SIGKILL` / `NO-SLOT`). Exit 75 means the command did not run. Queue the expensive runs only: named test files that take a minute or two run directly.

@@ -392,6 +392,8 @@ def _serve(raw: bytes) -> dict:
         if group_name is None:
             read = kdbx_import.parse_vault(data, password, keyfile=keyfile)
             return {"ok": True, "vault": kdbx_import.vault_read_to_json(read)}
+        if limits is None:
+            return {"ok": False, "error": "request"}
         kp = kdbx_import.open_database(data, password, keyfile=keyfile)
     except kdbx_import.VaultLocked:
         return {"ok": False, "error": "locked"}

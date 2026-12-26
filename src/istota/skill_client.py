@@ -211,8 +211,8 @@ def _run_direct(skill: str, args: list[str]) -> None:
 
     from istota.lib.skill_module import resolve_unindexed_skill_module, skill_argv
 
-    # Names the bundled directory without importing the package: this client
-    # must not run `istota.skills`' star imports.
+    # Names the bundled directory without importing the package: the child
+    # loads the skill, this client does not.
     module = resolve_unindexed_skill_module(skill, Path(__file__).parent / "skills")
     cmd = skill_argv(module, args)
     from istota.sandbox.host_paths import skill_file_env

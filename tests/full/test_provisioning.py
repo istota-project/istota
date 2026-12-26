@@ -56,6 +56,7 @@ from ..smoke.test_sandbox_in_stack import (
     MASK_SCRIPT,
     probe_output,
 )
+from .conftest import wait_for_default_rooms
 
 pytestmark = pytest.mark.full
 
@@ -105,6 +106,7 @@ def provisioned(stacks):
     """
     stack = stacks.get(profiles.FULL, fresh=True)
     try:
+        wait_for_default_rooms(stack)
         yield stack
     finally:
         stacks.release(stack)
@@ -408,6 +410,7 @@ class TestReprovisioningIsIdempotent:
 
         provisioned.restart()
         provisioned.wait_healthy()
+        wait_for_default_rooms(provisioned, seeded=False)
 
         after_rooms = {
             room["token"]: room.get("displayName", "") for room in nextcloud.rooms()

@@ -488,6 +488,49 @@ class TestGroupBTheRuntime:
         ))
         assert_ok(result, "enable_vec_extension() in the image")
 
+    def test_memory_search_has_its_vector_half(self, istota_image):
+        result = sh(istota_image, (
+            "python -c \"from istota.memory.search import vector_search_status; "
+            "print(*vector_search_status())\""
+        ))
+        assert_ok(result, "vector_search_status() in the image")
+        assert result.stdout.split()[0] == "loaded", result.stdout
+
+    def test_the_embedding_runtime_loads_and_prints_nothing(self, istota_image):
+        # The real libraries over a file that is no model, so nothing is
+        # downloaded: the load has to get as far as reading it. On stderr only
+        # istota's own warning, since each memory_search call is a new process
+        # whose stderr the model reads (onnxruntime warns at import on a CPU it
+        # does not know, as an arm64 VM on a Mac is).
+        result = sh(istota_image, (
+            "cat > /tmp/probe.py <<'EOF'\n"
+            "import sys\n"
+            "from pathlib import Path\n"
+            "from tokenizers import Tokenizer, models\n"
+            "from istota.memory import search\n"
+            "Tokenizer(models.WordLevel({'[UNK]': 0}, '[UNK]')).save('/tmp/tokenizer.json')\n"
+            "Path('/tmp/model.onnx').write_bytes(b'not a model')\n"
+            "search.local_models.fetch_model = lambda model: {\n"
+            "    'tokenizer.json': Path('/tmp/tokenizer.json'),\n"
+            "    'onnx/model.onnx': Path('/tmp/model.onnx'),\n"
+            "}\n"
+            "try:\n"
+            "    search._load_model()\n"
+            "except Exception as e:\n"
+            "    print(type(e).__name__)\n"
+            "EOF\n"
+            "python /tmp/probe.py"
+        ))
+        assert_ok(result, "loading the embedding runtime in the image")
+        assert result.stdout.strip() == "InvalidProtobuf", result.stdout
+        assert result.stderr == ""
+
+    @pytest.mark.parametrize("module", ["torch", "transformers", "sentence_transformers"])
+    def test_the_torch_stack_is_not_in_the_image(self, istota_image, module):
+        result = sh(istota_image, f"python -c 'import {module}'")
+        assert result.returncode != 0
+        assert "ModuleNotFoundError" in result.stderr, result.stderr
+
     def test_the_ssl_module_is_openssl_3_5_or_later(self, istota_image):
         # Python 3.12 cannot set TLS groups, so the daemon's outbound key
         # exchange is OpenSSL's default; from 3.5 that puts the hybrid

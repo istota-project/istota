@@ -63,15 +63,15 @@ fi
 # collection errors, which is a big enough number to read as a broken checkout
 # rather than as a missing package.
 #
-# `test` is `all` minus the two heavy ML extras — memory-search (torch,
-# sentence-transformers) and whisper (faster-whisper, av, onnxruntime). The
-# suite runs clean without them, at 291 MB against 1.1 GB; the one test that
-# needs them carries the `ml` marker and is deselected by default. Add
-# --all-extras if you want that test, or the real libraries to hand-test with.
+# `test` is `all` minus the two heavy ML extras — memory-search
+# (onnxruntime, tokenizers) and whisper (faster-whisper, av, onnxruntime). The
+# suite runs clean without them, at 390 MB against 570 MB; the few tests that
+# need them carry the `ml` marker and are deselected by default. Add
+# --all-extras if you want those tests, or the real libraries to hand-test with.
 # See docs/development/testing.md.
 #
 # No --group flag: uv installs the default groups, so `dev` — pytest, its
-# plugins, jinja2, psutil and ruff — arrives with this. That is why ruff belongs
+# plugins, jinja2, psutil, ruff and mypy — arrives with this. That is why ruff belongs
 # in the group rather than in an extra: `ruff check` is a documented
 # verification step and until ISSUE-301 this command installed no linter at all.
 echo "Installing dependencies..."
@@ -122,6 +122,7 @@ echo "  scripts/qt                    # the edit loop, Python only; the first ru
 echo "  uv run pytest tests/test_x.py -q   # before a commit: the files that cover the change"
 echo "  ruff check --output-format concise src tests testbed \\"
 echo "      docker/browser docker/devbox docker/istota scripts"
+echo "  uv run mypy                   # types"
 echo ""
 echo "Frontend, if you touched web/ (needs npm --prefix web ci first):"
 echo ""

@@ -152,7 +152,14 @@ def _shown(path: tuple[str, ...], raw: Any) -> str:
     # value a credential", shared with the admin config view.
     from istota.webui.admin_config_view import is_secret_path
 
-    return "<redacted>" if is_secret_path(path) else repr(raw)
+    if is_secret_path(path):
+        return "<redacted>"
+    if path[:1] == ("vpn",):
+        # No field here holds a private key, so one in any of them is a mistake.
+        from istota.config import without_wireguard_keys
+
+        return without_wireguard_keys(repr(raw))
+    return repr(raw)
 
 
 def report_problem(
@@ -168,8 +175,8 @@ def report_problem(
     ``message`` and ``args`` are a logging format and its arguments, so the
     line logged is the one the call site always logged. A :class:`Value`
     argument renders as its ``repr``, or as ``<redacted>`` where the path holds
-    a credential. ``log=False`` records without logging, for a line the caller
-    already says once.
+    a credential; under ``[vpn]``, with any WireGuard key cut out.
+    ``log=False`` records without logging, for a line the caller already says once.
     """
     if kind not in PROBLEM_KINDS:
         raise ValueError(f"unknown config problem kind {kind!r}")

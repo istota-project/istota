@@ -151,12 +151,12 @@ class TestATalkShare:
     def _share(self, capsys, *argv, talk=None):
         made = []
 
-        def _made(_config, **kwargs):
-            made.append((kwargs["share_type"], kwargs["share_with"], kwargs["path"]))
+        def _made(_config, _path, *, data, **_kwargs):
+            made.append((data["shareType"], data["shareWith"], data["path"]))
             return {"id": 42}
 
-        with patch("istota.skills.nextcloud.ocs_create_share", side_effect=_made), \
-                patch("istota.skills.nextcloud.shares_mod.create_share", side_effect=_made):
+        with patch("istota.nextcloud.compat.ocs_post", side_effect=_made), \
+                patch("istota.nextcloud.shares.ocs_post", side_effect=_made):
             out, _code, _talk = _run(
                 capsys, ["share", "create", "--path", self.FILE, *argv], talk=talk)
         return out, made

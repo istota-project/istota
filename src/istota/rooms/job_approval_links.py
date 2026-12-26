@@ -286,6 +286,8 @@ def decide_by_link(config, conn, link, *, approve: bool, set_digest: object, ski
     if current != link.params.get("set_digest"):
         return {"result": "gone"}
     row = egress.job_row_by_subject(conn, user_id, subject)
+    if row is None:
+        return {"result": "gone"}
     outcome = "approved" if approve else "denied"
     conn.execute("SAVEPOINT job_approval_decide")
     try:

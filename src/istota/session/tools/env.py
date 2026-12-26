@@ -62,8 +62,8 @@ class WebFetchPolicy:
     refusal_log: str = ""
     # The last words of a refusal by `exact_hosts`: where its owner can answer it.
     refusal_advice: str = NOTHING_CAN_BE_APPROVED
-    # `VpnRoute.hosts`: the hosts fetched through the VPN's proxy, or not at all.
-    vpn_hosts: tuple[str, ...] = ()
+    # The hosts fetched through the VPN's proxy, or not at all, and by which exit.
+    vpn: VpnRoute = VpnRoute()
     # `webui.origin.own_hosts`: never fetched, whatever the lists above allow.
     own_hosts: tuple[str, ...] = ()
 
@@ -101,13 +101,13 @@ def web_fetch_policy_for_task(
     """One task's policy: the configured one, narrowed to `Reach.egress_hosts`.
 
     The log path is carried only with a limit. An open task has nothing to ask for.
-    ``vpn`` is `VpnConfig.route`, whose hosts are fetched through the VPN.
+    ``vpn`` is `VpnConfig.route`, which each hop asks how it is fetched.
     ``own_hosts`` is `webui.origin.own_hosts`, which no task fetches.
     """
     policy = web_fetch_policy_from_config(cfg)
     if policy is None:
         return None
-    policy = replace(policy, vpn_hosts=tuple(vpn.hosts), own_hosts=tuple(own_hosts))
+    policy = replace(policy, vpn=vpn, own_hosts=tuple(own_hosts))
     if egress_hosts is None:
         return policy
     return replace(

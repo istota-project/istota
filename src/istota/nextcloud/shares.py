@@ -14,6 +14,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
 from ..config import Config
+from ..rooms.conversations import PostableConversation, postable_token
 from ._http import (
     DEFAULT_TIMEOUT,
     OcsError,
@@ -38,6 +39,14 @@ SHARE_TYPES: dict[str, int] = {
 }
 
 LINK_SHARE_TYPE = 3
+TALK_SHARE_TYPE = SHARE_TYPES["talk"]
+
+
+def refuse_talk_type(share_type: int) -> None:
+    """A Talk share posts the file into a conversation, so it goes through
+    `create_talk_share`, which takes one whose readers were checked."""
+    if share_type == TALK_SHARE_TYPE:
+        raise ValueError("a share with a conversation goes through create_talk_share")
 
 _PASSWORD_ALPHABET = string.ascii_letters + string.digits
 
@@ -120,6 +129,55 @@ def create_share(
     send_mail: bool | None = None,
     attributes: str | None = None,
     timeout: float = DEFAULT_TIMEOUT,
+) -> dict:
+    """Any share but one with a conversation (`create_talk_share`)."""
+    refuse_talk_type(share_type)
+    return _create(
+        config, path=path, share_type=share_type, share_with=share_with,
+        permissions=permissions, password=password, expire_date=expire_date,
+        label=label, note=note, send_mail=send_mail, attributes=attributes,
+        timeout=timeout,
+    )
+
+
+def create_talk_share(
+    config: Config,
+    conversation: PostableConversation,
+    *,
+    path: str,
+    permissions: int | None = None,
+    password: str | None = None,
+    expire_date: str | None = None,
+    label: str | None = None,
+    note: str | None = None,
+    send_mail: bool | None = None,
+    attributes: str | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> dict:
+    """Post the file into a conversation whose readers were checked."""
+    return _create(
+        config, path=path, share_type=TALK_SHARE_TYPE,
+        share_with=postable_token(conversation),
+        permissions=permissions, password=password, expire_date=expire_date,
+        label=label, note=note, send_mail=send_mail, attributes=attributes,
+        timeout=timeout,
+    )
+
+
+def _create(
+    config: Config,
+    *,
+    path: str,
+    share_type: int,
+    share_with: str | None,
+    permissions: int | None,
+    password: str | None,
+    expire_date: str | None,
+    label: str | None,
+    note: str | None,
+    send_mail: bool | None,
+    attributes: str | None,
+    timeout: float,
 ) -> dict:
     data: dict[str, Any] = {"path": to_remote_path(config, path), "shareType": share_type}
     if share_with is not None:

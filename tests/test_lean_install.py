@@ -1,7 +1,7 @@
 """The suite runs on an install without the heavy ML extras, and stays that way.
 
-`memory-search` (torch, sentence-transformers) and `whisper` (faster-whisper,
-av, onnxruntime) are together about 750 MB of wheels. Nothing needs them to
+`memory-search` (onnxruntime, tokenizers) and `whisper` (faster-whisper, av,
+onnxruntime) are together about 180 MB of packages. Nothing needs them to
 collect: every heavy import in `src/` is inside a function, deliberately, so the
 whole suite bar one test runs on an install that omits them. That matters
 because the venv is per-worktree and per-container, so the difference is paid
@@ -10,7 +10,7 @@ again on every checkout.
 Two failure modes keep that property from holding on its own, and both are
 silent on a developer host where the extras happen to be installed:
 
-  * a test importing torch or faster-whisper at module scope. Collection fails
+  * a test importing onnxruntime or faster-whisper at module scope. Collection fails
     before any marker applies, so the `ml` marker cannot rescue it, and the
     result is an error in an unrelated file rather than a missing package;
   * a test dependency reaching the suite only as somebody else's transitive.
@@ -45,9 +45,8 @@ TESTS_ROOT = REPO_ROOT / "tests"
 # these at module scope breaks collection on a lean install.
 HEAVY_MODULES = frozenset(
     {
-        "torch",
-        "sentence_transformers",
-        "transformers",
+        "tokenizers",
+        "huggingface_hub",
         "sqlite_vec",
         "faster_whisper",
         "onnxruntime",
@@ -128,7 +127,7 @@ def _all_imports(path: Path) -> frozenset[str]:
 
     Deliberately wider than `_module_scope_imports`, and the two are not
     interchangeable. The heavy-extra sweep wants module scope alone, because the
-    property it guards is that *collection* survives an install without torch —
+    property it guards is that *collection* survives an install without onnxruntime —
     an import inside a test body is exactly the shape that check asks for. The
     declaration sweep wants every scope, because an undeclared package fails
     whenever it is reached: at collection from module scope, and as a test
@@ -476,7 +475,7 @@ class TestTheTestOnlyDependenciesAreDeclared:
         # the assertion could no longer fail and was removed rather than kept
         # as a line that always passes.
         closure = _lean_install_closure()
-        assert "torch" not in closure
+        assert "onnxruntime" not in closure
         assert "faster_whisper" not in closure
         # ...while all three routes that do reach a lean install count.
         assert "pillow" in closure  # project.dependencies
@@ -500,9 +499,10 @@ class TestTheTestOnlyDependenciesAreDeclared:
 
     # A pytest plugin is registered through an entry point and a linter is run
     # as a binary, so neither is ever named in an `import` statement. Both have
-    # their own coverage: `ruff` in the class below, `pytest-asyncio` in the
+    # their own coverage: `ruff` in the class below, `mypy` in
+    # tests/test_type_gate.py, `pytest-asyncio` in the
     # asyncio_mode setting every async test depends on.
-    NOT_IMPORTED = frozenset({"pytest_asyncio", "ruff"})
+    NOT_IMPORTED = frozenset({"pytest_asyncio", "ruff", "mypy"})
 
     def test_every_dev_group_declaration_is_still_used(self):
         unused = []
@@ -570,6 +570,23 @@ class TestRuffIsInstalledByTheDocumentedSetup:
         # dependency nothing asks for should come back out.
         agents = (REPO_ROOT / "AGENTS.md").read_text()
         assert "ruff check" in agents
+
+
+class TestNoInstallCarriesTorch:
+    """Memory search ran one 90 MB model on torch, which was 900 MB of every
+    image. It runs on onnxruntime now, and a dependency that brings torch back
+    should be a decision rather than a lockfile line nobody read."""
+
+    def test_the_lockfile_has_none_of_the_torch_stack(self):
+        lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text())
+        names = {package["name"] for package in lock["package"]}
+        assert "onnxruntime" in names
+        assert not names & {"torch", "transformers", "sentence-transformers"}
+
+    def test_every_package_comes_from_pypi(self):
+        lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text())
+        registries = {p["source"]["registry"] for p in lock["package"] if "registry" in p["source"]}
+        assert registries == {"https://pypi.org/simple"}
 
 
 class TestTheTestExtraIsAllMinusTheHeavyOnes:

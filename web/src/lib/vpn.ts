@@ -54,3 +54,37 @@ export function vpnExit(vpn: VpnExit): string {
   const places = [vpn.cities, vpn.countries].filter((names) => names.length > 0);
   return places.map((names) => names.join(' or ')).join(', ') || 'Any country';
 }
+
+/** The VPN's own exit, as `host_exits` names it: `DEFAULT_EXIT` in `vpn_route.py`. */
+const DEFAULT_EXIT = 'default';
+
+export interface VpnNamedExit {
+  /** Empty for the websites that have no exit name that can be used. */
+  name: string;
+  kind: 'default' | 'named' | 'unknown';
+  relays: string[];
+  hosts: string[];
+}
+
+/** Every exit with the websites assigned to it: the VPN's own first, if a website
+ *  names it, then the named ones, then the names that are no exit. */
+export function vpnNamedExits(
+  exits: Record<string, string[]>,
+  hostExits: Record<string, string>,
+): VpnNamedExit[] {
+  const assigned = new Set(Object.values(hostExits));
+  const hosts = (name: string) => Object.keys(hostExits).filter((host) => hostExits[host] === name);
+
+  const listed: VpnNamedExit[] = [];
+  if (assigned.delete(DEFAULT_EXIT)) {
+    listed.push({ name: DEFAULT_EXIT, kind: 'default', relays: [], hosts: hosts(DEFAULT_EXIT) });
+  }
+  for (const [name, relays] of Object.entries(exits)) {
+    assigned.delete(name);
+    listed.push({ name, kind: 'named', relays, hosts: hosts(name) });
+  }
+  for (const name of assigned) {
+    listed.push({ name, kind: 'unknown', relays: [], hosts: hosts(name) });
+  }
+  return listed;
+}

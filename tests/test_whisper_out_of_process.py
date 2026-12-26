@@ -439,15 +439,15 @@ class TestTheHeavyModulesNeverEnterTheDaemon:
     actually loaded.
 
     It has to run in a child interpreter. Inside the suite another test has
-    already imported faster_whisper and torch, so the assertion would be
+    already imported faster_whisper, so the assertion would be
     meaningless in-process.
     """
 
-    def test_importing_the_executor_pulls_in_neither_whisper_nor_torch(self):
+    def test_importing_the_executor_pulls_in_no_model_runtime(self):
         probe = (
             "import sys; import istota.executor; "
-            "print(repr(sorted(m for m in ('faster_whisper', 'torch', "
-            "'sentence_transformers', 'ctranslate2') if m in sys.modules)))"
+            "print(repr(sorted(m for m in ('faster_whisper', 'onnxruntime', "
+            "'tokenizers', 'huggingface_hub', 'ctranslate2') if m in sys.modules)))"
         )
         proc = subprocess.run(
             [sys.executable, "-c", probe],

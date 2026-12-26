@@ -10,6 +10,8 @@ Usage:
     python -m istota.skills.browse interact <session_id> --click-at 412,318 --type "Ada" --press Tab
     python -m istota.skills.browse interact <session_id> --click-challenge
     python -m istota.skills.browse links "https://example.com" [--selector "nav a"]
+    python -m istota.skills.browse render "https://example.com" --exit new_york
+    python -m istota.skills.browse exits
     python -m istota.skills.browse challenge <session_id>
     python -m istota.skills.browse close <session_id>
 
@@ -104,6 +106,8 @@ CAPTURE_ERROR_HEADER = "X-Browse-Capture-Error"
 #: picture.
 FOREGROUND_HEADER = "X-Browse-Foreground"
 FOREGROUND_DETAIL_HEADER = "X-Browse-Foreground-Detail"
+#: The `exit` of a JSON answer, on a picture.
+EXIT_HEADER = "X-Browse-Exit"
 #: Actions whose `x`/`y` are in the *delivered picture's* pixel space, so the
 #: container has to be told what that picture measured before it can convert.
 IMAGE_SPACE_ACTIONS = ("click_at", "hover_at", "scroll_at", "drag_at")
@@ -183,6 +187,54 @@ def _credential_preflight(url, *, card_fill=False, otp_fill=False, recovery_save
         "Run the full Ansible play to rebuild the browser image with credential origin checks. "
         "No interaction actions were sent."
     )
+
+
+def _exit_refusal(code, message):
+    return {"status": "error", "error": code, "message": message}
+
+
+def _vpn_exits(url):
+    """`(names, refusal)`: the VPN exits this browser can read a page through.
+
+    An image without `vpn_exits` would ignore an exit it was sent and read the
+    page from the usual place, so no answer here may let the request go out.
+    """
+    headers = browser_headers()
+    try:
+        resp = browser_request("get", f"{url}/health", headers=headers, timeout=REQUEST_TIMEOUT)
+        data = resp.json()
+    except (httpx.HTTPError, BrowserQueueTimeout, ValueError) as exc:
+        reason = f"{type(exc).__name__}: {exc}"
+    else:
+        if resp.is_success and isinstance(data, dict):
+            if "vpn_exits" not in data:
+                return None, _exit_refusal("exit_not_supported", (
+                    "This browser image is older than this skill and cannot read a page through "
+                    "a named exit. The page was not read. An operator has to update the image."
+                ))
+            names = data["vpn_exits"]
+            if isinstance(names, list) and all(isinstance(name, str) for name in names):
+                return names, None
+        reason = f"HTTP {resp.status_code} with no list of exits"
+    return None, _exit_refusal("exit_check_failed", (
+        f"The browser did not say which exits it has ({reason}), so no page was read."
+    ))
+
+
+def _exit_preflight(args, url):
+    """Why a read with `--exit` cannot be sent, or None. An empty name is one too."""
+    if args.exit is None:
+        return None
+    if args.session or getattr(args, "keep_session", False):
+        return _exit_refusal("exit_with_session", (
+            "--exit opens its page signed out and closes it again, so it goes with neither "
+            "--session nor --keep-session. Nothing was read."
+        ))
+    return _vpn_exits(url)[1]
+
+
+def _with_exit(args, payload):
+    return payload if args.exit is None else {**payload, "exit": args.exit}
 
 
 def _body_excerpt(resp, limit=MAX_BODY_EXCERPT):
@@ -284,6 +336,9 @@ def _decode(resp):
 def cmd_get(args):
     """Browse a URL and return page content."""
     url = get_api_url()
+    refusal = _exit_preflight(args, url)
+    if refusal:
+        return refusal
     if getattr(args, "mask_secrets", False):
         refusal = _credential_preflight(url, discovery=True)
         if refusal:
@@ -311,7 +366,7 @@ def cmd_get(args):
     if getattr(args, "mask_secrets", False):
         payload["mask_secrets"] = True
 
-    resp = browser_request("post", f"{url}/browse", json=with_browser_owner(payload), timeout=REQUEST_TIMEOUT, headers=browser_headers())
+    resp = browser_request("post", f"{url}/browse", json=with_browser_owner(_with_exit(args, payload)), timeout=REQUEST_TIMEOUT, headers=browser_headers())
     return _decode(resp)
 
 
@@ -323,6 +378,9 @@ def cmd_render(args):
     silence (ISSUE-516). `--include-frames` is what splices that content in.
     """
     url = get_api_url()
+    refusal = _exit_preflight(args, url)
+    if refusal:
+        return refusal
     if getattr(args, "mask_secrets", False):
         refusal = _credential_preflight(url, discovery=True)
         if refusal:
@@ -356,7 +414,7 @@ def cmd_render(args):
     if getattr(args, "mask_secrets", False):
         payload["mask_secrets"] = True
 
-    resp = browser_request("post", f"{url}/render", json=with_browser_owner(payload), timeout=REQUEST_TIMEOUT, headers=browser_headers())
+    resp = browser_request("post", f"{url}/render", json=with_browser_owner(_with_exit(args, payload)), timeout=REQUEST_TIMEOUT, headers=browser_headers())
     if resp.status_code == 404:
         # Two unrelated failures share this status. The endpoint's own
         # "session not found or expired" is a JSON body with an `error` key —
@@ -623,6 +681,15 @@ def _capture_from_response(headers):
     return record, None
 
 
+def _exit_from_response(headers):
+    """The exit a picture was taken through, or None when the header does not say."""
+    try:
+        used = json.loads(headers.get(EXIT_HEADER) or "")
+    except ValueError:
+        return None
+    return used if isinstance(used, dict) else None
+
+
 def _foreground_note_from_response(headers):
     """A note where the container could not confirm the tab was in front.
 
@@ -714,6 +781,9 @@ def cmd_screenshot(args):
             return {"status": "error", "error": reason}
 
     url = get_api_url()
+    refusal = _exit_preflight(args, url)
+    if refusal:
+        return refusal
     payload = {
         "timeout": args.timeout,
         "full_page": args.full_page,
@@ -723,7 +793,7 @@ def cmd_screenshot(args):
     if args.session:
         payload["session_id"] = args.session
 
-    resp = browser_request("post", f"{url}/screenshot", json=with_browser_owner(payload), timeout=REQUEST_TIMEOUT, headers=browser_headers())
+    resp = browser_request("post", f"{url}/screenshot", json=with_browser_owner(_with_exit(args, payload)), timeout=REQUEST_TIMEOUT, headers=browser_headers())
 
     # The status is checked as well as the content type, because this is the
     # one verb that reports success off a body it never parses: an intermediary
@@ -754,6 +824,11 @@ def cmd_screenshot(args):
         # disk are the same picture. A capture the provider would rescale again
         # is a capture whose coordinate frame the container cannot reproduce.
         record, capture_note = _capture_from_response(resp.headers)
+        if args.exit is not None:
+            capture_note = (
+                "The page was opened through an exit and closed again, so there is no "
+                "session to use the points of this picture in. It is fine to read."
+            )
         capture = None
         raw_size = capture_image_size(record)
         if raw_size is not None:
@@ -811,6 +886,8 @@ def cmd_screenshot(args):
             "media_type": media_type,
             "capture": capture,
         }
+        if args.exit is not None:
+            result["exit"] = _exit_from_response(resp.headers)
         notes = []
         if capture_note:
             notes.append(capture_note)
@@ -848,6 +925,9 @@ def cmd_screenshot(args):
 def cmd_extract(args):
     """Extract content by CSS selector."""
     url = get_api_url()
+    refusal = _exit_preflight(args, url)
+    if refusal:
+        return refusal
     if getattr(args, "mask_secrets", False):
         refusal = _credential_preflight(url, discovery=True)
         if refusal:
@@ -868,7 +948,7 @@ def cmd_extract(args):
     if getattr(args, "mask_secrets", False):
         payload["mask_secrets"] = True
 
-    resp = browser_request("post", f"{url}/extract", json=with_browser_owner(payload), timeout=REQUEST_TIMEOUT, headers=browser_headers())
+    resp = browser_request("post", f"{url}/extract", json=with_browser_owner(_with_exit(args, payload)), timeout=REQUEST_TIMEOUT, headers=browser_headers())
     return _decode(resp)
 
 
@@ -1737,6 +1817,9 @@ def _page_signals(data):
 def cmd_links(args):
     """Fetch a page and return only the links."""
     url = get_api_url()
+    refusal = _exit_preflight(args, url)
+    if refusal:
+        return refusal
 
     if args.selector and args.session:
         # Extract links from specific elements in existing session
@@ -1758,7 +1841,7 @@ def cmd_links(args):
     elif args.selector:
         # Fetch page then extract links from selector
         payload = {"url": args.url, "timeout": args.timeout, "keep_session": False}
-        resp = browser_request("post", f"{url}/browse", json=with_browser_owner(payload), timeout=REQUEST_TIMEOUT, headers=browser_headers())
+        resp = browser_request("post", f"{url}/browse", json=with_browser_owner(_with_exit(args, payload)), timeout=REQUEST_TIMEOUT, headers=browser_headers())
         browse_data = _decode(resp)
         if browse_data.get("status") != "ok":
             return browse_data
@@ -1769,7 +1852,7 @@ def cmd_links(args):
             ext_payload["session_id"] = session_id
         else:
             ext_payload["url"] = args.url
-        ext_resp = browser_request("post", f"{url}/extract", json=with_browser_owner(ext_payload), timeout=REQUEST_TIMEOUT, headers=browser_headers())
+        ext_resp = browser_request("post", f"{url}/extract", json=with_browser_owner(_with_exit(args, ext_payload)), timeout=REQUEST_TIMEOUT, headers=browser_headers())
         data = _decode(ext_resp)
         if browse_data.get("shared_profile"):
             data["shared_profile"] = True
@@ -1788,7 +1871,7 @@ def cmd_links(args):
             "count": len(links),
             "links": links,
             **_page_signals(browse_data),
-            **{k: data[k] for k in ("user_scope", "shared_profile") if k in data},
+            **{k: data[k] for k in ("user_scope", "shared_profile", "exit") if k in data},
         }
     else:
         # Simple: fetch page, return only links
@@ -1797,7 +1880,7 @@ def cmd_links(args):
             payload["session_id"] = args.session
         if args.max_links:
             payload["max_links"] = args.max_links
-        resp = browser_request("post", f"{url}/browse", json=with_browser_owner(payload), timeout=REQUEST_TIMEOUT, headers=browser_headers())
+        resp = browser_request("post", f"{url}/browse", json=with_browser_owner(_with_exit(args, payload)), timeout=REQUEST_TIMEOUT, headers=browser_headers())
         data = _decode(resp)
         if data.get("status") != "ok":
             return data
@@ -1808,7 +1891,7 @@ def cmd_links(args):
             "count": len(links),
             "links": links,
             **_page_signals(data),
-            **{k: data[k] for k in ("user_scope", "shared_profile") if k in data},
+            **{k: data[k] for k in ("user_scope", "shared_profile", "exit") if k in data},
         }
         # The envelope is rebuilt rather than filtered, so the container's
         # clipping verdict has to be copied across or it is lost here
@@ -1883,6 +1966,12 @@ def cmd_state(args):
     resp = browser_request("get", f"{get_api_url()}/state", timeout=REQUEST_TIMEOUT,
                            headers=browser_headers())
     return _decode(resp)
+
+
+def cmd_exits(args):
+    """List the VPN exits `--exit` takes, by name."""
+    names, refusal = _vpn_exits(get_api_url())
+    return refusal or {"status": "ok", "exits": names}
 
 
 def cmd_forget(args):
@@ -2104,6 +2193,14 @@ def build_parser():
              "links_truncated; ignored with --selector, which has its own.",
     )
 
+    for page_parser in (p_get, p_render, p_ss, p_ext, p_links):
+        page_parser.add_argument(
+            "--exit", metavar="NAME",
+            help="Read the page through this VPN exit, signed out and with no session "
+                 "kept. `browse exits` lists the names.",
+        )
+    sub.add_parser("exits", help="List the VPN exits --exit takes")
+
     # challenge
     p_chal = sub.add_parser(
         "challenge",
@@ -2135,7 +2232,7 @@ def build_parser():
 
 
 ISOLATED_VERBS = frozenset(
-    {"get", "render", "screenshot", "extract", "interact", "links", "challenge", "close"}
+    {"get", "render", "screenshot", "extract", "interact", "links", "exits", "challenge", "close"}
 )
 ISOLATED_REFUSED_FLAGS = (
     "--fill-credential", "--fill-otp", "--fill-recovery", "--fill-card", "--purchase",
@@ -2194,6 +2291,7 @@ def main(argv=None):
         "extract": cmd_extract,
         "interact": cmd_interact,
         "links": cmd_links,
+        "exits": cmd_exits,
         "challenge": cmd_challenge,
         "close": cmd_close,
         "state": cmd_state,

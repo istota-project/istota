@@ -259,7 +259,7 @@ def fetch_credential(
     one client is the point. Raises ``ProxyError``, which is the whole error
     surface either caller has to handle.
     """
-    request = {"type": "vault_credential", "name": name, "mode": mode}
+    request: dict[str, object] = {"type": "vault_credential", "name": name, "mode": mode}
     if binding:
         request["binding"] = True
     reply = _request(request, credential_fd=credential_fd)
@@ -271,6 +271,13 @@ def fetch_credential(
         if not isinstance(hosts, list) or not all(isinstance(host, str) for host in hosts):
             raise ProxyError("the credential proxy answered unparseably")
         return value, hosts
+    return value
+
+
+def _fetch_value(name: str, mode: str) -> str:
+    value = fetch_credential(name, mode)
+    if not isinstance(value, str):
+        raise ProxyError("the credential proxy answered unparseably")
     return value
 
 
@@ -472,7 +479,7 @@ def _cmd_get(args: list[str]) -> int:
         return EXIT_REFUSED
     # `end=""`: a caller substituting this into a header or a git credential
     # line wants the bytes verbatim, and a trailing newline is not in them.
-    print(fetch_credential(args[0], "read"), end="")
+    print(_fetch_value(args[0], "read"), end="")
     return 0
 
 
@@ -491,7 +498,7 @@ def _cmd_new(args: list[str]) -> int:
         if flag not in ("--username", "--url", "--length") or index + 1 >= len(args):
             print(USAGE, file=sys.stderr)
             return EXIT_REFUSED
-        value = args[index + 1]
+        value: str | int = args[index + 1]
         if flag == "--length":
             try:
                 value = int(value)
@@ -705,10 +712,10 @@ def _cmd_run(args: list[str]) -> int:
     # place.
     env = dict(os.environ)
     for var, name in assignments:
-        env[var] = fetch_credential(name, "inject")
+        env[var] = _fetch_value(name, "inject")
     payload = b""
     if stdin_name is not None:
-        payload = fetch_credential(stdin_name, "inject").encode("utf-8")
+        payload = _fetch_value(stdin_name, "inject").encode("utf-8")
         if len(payload) > STDIN_MAX_BYTES:
             print(
                 f"istota-credential: the value is larger than the "

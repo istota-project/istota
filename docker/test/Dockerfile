@@ -48,6 +48,8 @@ ENV PATH="/venv/bin:${PATH}"
 # read-only bind. Point it at the container's writable /tmp so a cache miss is
 # a cache miss rather than a warning on every run.
 ENV RUFF_CACHE_DIR=/tmp/ruff-cache
+# The same for mypy, which the dev group below installs into /venv.
+ENV MYPY_CACHE_DIR=/tmp/mypy-cache
 
 WORKDIR /build
 COPY pyproject.toml uv.lock ./
@@ -57,15 +59,15 @@ COPY pyproject.toml uv.lock ./
 # arrives at run time via the bind mount, and the .pth written below is what
 # makes it importable. See that step for why pythonpath is not enough.
 #
-# Extras: `all` minus the two heavy ones. `memory-search` pulls torch and
-# sentence-transformers and `whisper` pulls faster-whisper, av and onnxruntime
-# — together about 750 MB of wheels for an image whose job is mount namespaces.
+# Extras: `all` minus the two heavy ones. `memory-search` pulls
+# onnxruntime and tokenizers and `whisper` pulls faster-whisper and av as well
+# — together about 180 MB for an image whose job is mount namespaces.
 # Nothing imports either at module scope; every heavy import in src/ is inside a
 # function, deliberately, so the suite collects and runs clean without them.
 #
-# The one test that needs a heavy extra carries the `ml` marker and is
+# The tests that need a heavy extra carry the `ml` marker and are
 # deselected by both pyproject's addopts and scripts/test-linux.sh. If a future
-# test imports torch or faster-whisper at module scope, collection fails loudly
+# test imports onnxruntime or faster-whisper at module scope, collection fails loudly
 # here rather than quietly passing on a developer host that happens to have
 # them; the fix is the marker, not a bigger install.
 #

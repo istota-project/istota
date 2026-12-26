@@ -57,6 +57,9 @@ function connection(over: Partial<AdminVpnConnection> = {}): AdminVpnConnection 
     countries: ['Poland'],
     cities: [],
     relays: [],
+    exits: {},
+    host_exits: {},
+    exits_supported: true,
     endpoint: '',
     problem: null,
     missing_keys: [],
@@ -203,6 +206,74 @@ describe('the VPN card', () => {
     expect(card.getByText('All websites')).toBeTruthy();
     expect(card.getByText('shop.example.com')).toBeTruthy();
     expect(card.queryByText('example.org')).toBeNull();
+  });
+
+  it('has no exits section without named exits', async () => {
+    expect((await mount()).queryByTestId('vpn-exits')).toBeNull();
+  });
+
+  it('shows each named exit with its relays and its websites', async () => {
+    const card = await mount({
+      exits: { warsaw: ['pl-waw-wg-102', 'pl-waw-wg-101'], new_york: ['us-nyc-wg-301'] },
+      host_exits: { pl: 'warsaw', 'news.example.com': 'warsaw', 'shop.example.pl': 'default' },
+    });
+    const exits = within(card.getByTestId('vpn-exits'));
+    const row = (name: string) => exits.getByText(name, { selector: 'dt' }).nextElementSibling;
+    expect(row('warsaw')).toHaveTextContent('pl-waw-wg-102, pl-waw-wg-101');
+    const chips = (name: string) =>
+      [...(row(name)?.querySelectorAll('li') ?? [])].map((chip) => chip.textContent);
+    expect(chips('warsaw')).toEqual(['pl', 'news.example.com']);
+    expect(row('new_york')).toHaveTextContent('us-nyc-wg-301');
+    expect(chips('new_york')).toEqual([]);
+    expect(row('default')).toHaveTextContent("The VPN's own exit");
+    expect(chips('default')).toEqual(['shop.example.pl']);
+    expect(exits.queryByText(/fail/)).toBeNull();
+    expect(exits.getByText(/A task can also open a page/)).toBeTruthy();
+    expect(card.getByText(/and the websites with an exit of their own/)).toBeTruthy();
+  });
+
+  it('says which exits cannot work', async () => {
+    const card = await mount({
+      exits: { new_york: [] },
+      host_exits: { 'example.net': 'warsow', 'example.com': '' },
+    });
+    const exits = within(card.getByTestId('vpn-exits'));
+    const row = (name: string) => exits.getByText(name, { selector: 'dt' }).nextElementSibling;
+    expect(row('new_york')).toHaveTextContent('It has no relays, so reads through it fail.');
+    expect(row('warsow')).toHaveTextContent('No exit has this name');
+    expect(row('warsow')).toHaveTextContent('example.net');
+    expect(row('No valid name')).toHaveTextContent('example.com');
+  });
+
+  it('says that another provider has no named exits', async () => {
+    const card = await mount({
+      provider: 'airvpn',
+      exits: { warsaw: ['pl-waw-wg-101'] },
+      host_exits: { pl: 'warsaw' },
+      exits_supported: false,
+    });
+    const exits = card.getByTestId('vpn-exits');
+    expect(exits).toHaveTextContent('Named exits work with Mullvad only');
+    expect(exits).toHaveTextContent('pl-waw-wg-101');
+    expect(exits).not.toHaveTextContent('A task can also');
+  });
+
+  it('counts the websites with an exit of their own as using the VPN', async () => {
+    const over = {
+      hosts: [],
+      direct_hosts: ['shop.example.com'],
+      exits: { malmo: ['se-mma-wg-101'] },
+    };
+    const card = await mount({ ...over, host_exits: { 'example.pl': 'malmo' } });
+    expect(card.getByText(/Only the ones with an exit of their own/)).toBeTruthy();
+    expect(card.getByText('shop.example.com')).toBeTruthy();
+    cleanup();
+    const asked = await mount(over);
+    expect(asked.getByText(/a page that a task opens through a named exit/)).toBeTruthy();
+    cleanup();
+    const unasked = await mount({ ...over, uses: ['feeds'] });
+    expect(unasked.getByText('None are listed, so nothing uses the VPN.')).toBeTruthy();
+    expect(unasked.getByTestId('vpn-exits')).not.toHaveTextContent('A task can also');
   });
 
   it('shows an unknown key as unknown', async () => {

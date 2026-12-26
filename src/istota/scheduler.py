@@ -13537,6 +13537,7 @@ def run_daemon(
     *,
     install_signal_handlers: bool = True,
     ready_event: "threading.Event | None" = None,
+    talk_rooms_for: str | None = None,
 ) -> None:
     """
     Run the scheduler as a daemon (continuous loop).
@@ -13552,6 +13553,9 @@ def run_daemon(
     initialized and the loop is about to start — the launcher waits on it before
     starting uvicorn so the two subsystems come up in order. On an early return
     (lock contention) the event is still set so a waiter isn't left blocked.
+
+    ``talk_rooms_for`` names the user the entrypoint provisions default Talk
+    rooms for; the ones its own try did not make are tried again from here.
     """
     global _shutdown_requested
     # Clear any stale flag from a prior in-process run (serve restart / tests).
@@ -13858,6 +13862,12 @@ def run_daemon(
         talk_thread.start()
         logger.info("STARTUP Started Talk polling thread")
 
+    if talk_rooms_for:
+        from .rooms.provision import start_room_retry
+        start_room_retry(
+            config, talk_rooms_for, should_stop=lambda: _shutdown_requested,
+        )
+
     # Create worker pool for per-user concurrent task processing
     pool = WorkerPool(config)
 
@@ -13998,6 +14008,10 @@ def main():
     parser.add_argument("--daemon", "-d", action="store_true", help="Run as daemon (continuous loop)")
     parser.add_argument("--max-tasks", type=int, help="Maximum tasks to process (single run mode)")
     parser.add_argument("--dry-run", action="store_true", help="Print what each pending task would run, and change nothing")
+    parser.add_argument(
+        "--talk-rooms-for", metavar="USER",
+        help="With --daemon: keep trying to make this user's default Talk rooms while any are missing",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose logging")
     args = parser.parse_args()
 
@@ -14010,7 +14024,7 @@ def main():
         if args.dry_run:
             logger.warning("--dry-run is ignored in daemon mode")
         try:
-            run_daemon(config)
+            run_daemon(config, talk_rooms_for=args.talk_rooms_for)
         except (_DaemonAlreadyRunning, SandboxUnavailable):
             # Already logged an error inside run_daemon; exit without a traceback.
             raise SystemExit(1)

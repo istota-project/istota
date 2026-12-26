@@ -60,6 +60,16 @@ class TestApplyOps:
                 {"op": "set_toml", "path": ["models", "aliases"], "toml": '[other]\nfast = "haiku"\n'},
             ])
 
+    @pytest.mark.parametrize("snippet", [
+        'warsaw = ["pl-waw-wg-101"]\nmalmo = ["se-mma-wg-101"]\n',
+        '[vpn.exits]\nwarsaw = ["pl-waw-wg-101"]\n',
+    ])
+    def test_a_snippet_without_its_header_is_told_the_line(self, snippet):
+        with pytest.raises(ChangeError) as err:
+            edits.apply_ops({}, [{"op": "set_toml", "path": ["vpn", "exits"], "toml": snippet}])
+        assert "the TOML for vpn.exits must" in str(err.value)
+        assert "with the line [exits]," in str(err.value)
+
     def test_an_empty_list_and_unset_stay_two_edits(self):
         current = {"briefing_shared_blocks": [{"name": "a"}]}
         emptied = edits.apply_ops(current, [

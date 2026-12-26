@@ -10,7 +10,9 @@ A `Reading` without an exit says how far it got, since only some of these are
 the VPN's fault: ``unreachable`` (no proxy takes a connection), ``no_tunnel``
 (the proxy opened no connection to the service), ``no_answer`` (a connection was
 open and no usable answer came) and ``not_asked`` (the service's name gave no
-public IPv4 address).
+public IPv4 address). A read by a named exit can also end in ``no_relay`` (none
+answered) or ``relays_not_found`` (none has an address in the relays' network),
+and one of several in ``too_slow``.
 
 The answer is somebody else's text, and it ends up in a log line, an alert and
 a terminal: the body is bounded, control characters go, lengths are capped, and
@@ -24,11 +26,18 @@ import json
 import re
 import socket
 import sys
-from collections.abc import Sequence
+import threading
+import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from istota.sandbox import guarded_http, net_guard
-from istota.sandbox.vpn_route import VpnRoute, vpn_addresses
+from istota.sandbox.vpn_route import (
+    RELAY_PROXY_NETWORK,
+    VpnRoute,
+    relay_proxy_host,
+    vpn_addresses,
+)
 
 EXIT_HOST = "am.i.mullvad.net"
 EXIT_URL = f"https://{EXIT_HOST}/json"
@@ -43,6 +52,9 @@ REASONS = {
     "no_tunnel": f"the VPN did not connect to {EXIT_HOST}",
     "no_answer": f"{EXIT_HOST} gave no usable answer",
     "not_asked": f"{EXIT_HOST} has no public IPv4 address to ask",
+    "no_relay": "no relay of the exit answered",
+    "relays_not_found": "no address was found for the exit's relays",
+    "too_slow": f"it gave no answer in {DEADLINE_SECONDS:.0f} seconds",
 }
 
 # The reasons that can be the VPN's own fault.
@@ -85,6 +97,9 @@ def parse_answer(body: bytes) -> Exit | None:
     except (ValueError, KeyError, TypeError, RecursionError):
         return None
     relay = answer.get("mullvad_exit_ip_hostname")
+    if isinstance(relay, str):
+        # A relay's own proxy is reported under its name, not the relay's.
+        relay = relay.replace("-wg-socks5-", "-wg-", 1)
     return Exit(
         address=address, city=_text(answer.get("city")), country=_text(answer.get("country")),
         company=_text(answer.get("organization")),
@@ -106,14 +121,23 @@ def _proxy_answers(proxy: tuple[str, int]) -> bool:
     return True
 
 
-def read_exit(proxy: tuple[str, int] | None = None) -> Reading:
-    """The address the service sees, through ``proxy``, or directly without one."""
-    route = None
-    if proxy is not None:
-        if not _proxy_answers(proxy):
-            return Reading(None, "unreachable")
+def read_exit(proxy: tuple[str, int] | None = None, *, route: VpnRoute | None = None) -> Reading:
+    """The address the service sees, through ``proxy``, or directly without one.
+
+    ``route`` is `vpn_route.through_exit`'s, for a read by a named exit.
+    """
+    if route is None and proxy is not None:
         route = VpnRoute((EXIT_HOST,), proxy, follows_state=False)
+    if route is not None and not _proxy_answers(route.proxy):
+        return Reading(None, "unreachable")
     connected = False
+    not_relays: set[str] = set()
+
+    def resolve(host: str, port: int) -> list[str]:
+        addresses = _ipv4_only(host, port)
+        if not any(ipaddress.IPv4Address(address) in RELAY_PROXY_NETWORK for address in addresses):
+            not_relays.add(host)
+        return addresses
 
     def trace(event: str, _info: dict) -> None:
         nonlocal connected
@@ -129,14 +153,51 @@ def read_exit(proxy: tuple[str, int] | None = None) -> Reading:
             response = guarded_http.guarded_send(
                 client, "GET", EXIT_URL, private_hosts=(), max_bytes=_MAX_BYTES,
                 timeout=TIMEOUT_SECONDS, deadline_seconds=DEADLINE_SECONDS,
-                resolve=_ipv4_only, vpn=route,
+                resolve=resolve, vpn=route,
             )
         except guarded_http.GuardRefused as exc:
             if connected:
                 return Reading(None, "no_answer")
+            if exc.code == "vpn_exit_unavailable":
+                exits = dict(route.exits) if route is not None else {}
+                relays = exits.get(exc.vpn_exit, ())
+                lost = relays and all(relay_proxy_host(relay) in not_relays for relay in relays)
+                return Reading(None, "relays_not_found" if lost else "no_relay")
             return Reading(None, "no_tunnel" if exc.code == "vpn_unavailable" else "not_asked")
     found = parse_answer(response.content) if response.status_code == 200 else None
     return Reading(found) if found is not None else Reading(None, "no_answer")
+
+
+def read_at_once(routes: Mapping[str, VpnRoute | None]) -> dict[str, Reading]:
+    """`read_exit` for each route, None being a direct read, all at the same time.
+
+    They have ``DEADLINE_SECONDS`` together, and one that takes longer is
+    ``too_slow``. Its thread is left behind, since nothing ends a lookup that blocks.
+    """
+    done: dict[str, Reading | Exception] = {}
+
+    def run(name: str, route: VpnRoute | None) -> None:
+        try:
+            done[name] = read_exit(route=route)
+        except Exception as exc:  # noqa: BLE001 - raised below, in the caller's thread
+            done[name] = exc
+
+    threads = [
+        threading.Thread(target=run, args=item, name="vpn-exit-read", daemon=True)
+        for item in routes.items()
+    ]
+    until = time.monotonic() + DEADLINE_SECONDS
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(max(0.0, until - time.monotonic()))
+    readings = {}
+    for name in routes:
+        reading = done.get(name, Reading(None, "too_slow"))
+        if isinstance(reading, Exception):
+            raise reading
+        readings[name] = reading
+    return readings
 
 
 def is_down(through: Reading, direct: Reading) -> bool:

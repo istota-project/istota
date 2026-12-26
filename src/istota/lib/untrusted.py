@@ -28,15 +28,12 @@ Converted: ``skills/nextcloud``, ``skills/rooms``, ``skills/email`` and
 ``session/tools/web_fetch``. ``skills/tasks`` and ``image_attachments`` keep a
 fence shape of their own and share the matching through ``redact_markers``.
 
-**It lives at the package root rather than under ``skills/`` because one of its
-callers may not pay for that package.** Importing any ``istota.skills``
-submodule executes the package ``__init__``, which star-imports ``calendar``,
-``email`` and ``files``: measured at ~195ms against ~31ms for
-``import istota.sandbox.tool_server``, which spawns once per task attempt inside the
-sandbox and reaches this module through ``session/tools/web_fetch``. That is
-the same cost ``git_hardening.py`` and ``forge_bin.py`` were lifted out of
-``skills/`` to avoid (``.claude/rules/sandbox.md``), and a function-scope import
-would only move it into the agent loop.
+**It lives in ``lib/`` rather than under ``skills/`` because callers outside
+``skills/`` use it.** One is ``istota.sandbox.tool_server``, which spawns once per
+task attempt inside the sandbox and reaches this module through
+``session/tools/web_fetch``. The server imports no ``istota.skills`` module, so
+no skill's dependencies can reach it, and a function-scope import would only
+move their cost into the agent loop.
 ``tests/test_tool_server_env.py::TestTheServerDoesNotImportTheSkillsPackage``
 holds it, as a module set rather than a duration.
 
