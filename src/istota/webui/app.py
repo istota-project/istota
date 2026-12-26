@@ -18456,7 +18456,7 @@ async def admin_delete_bot_avatar(
     _admin: dict = Depends(_require_admin),
     _csrf: None = Depends(_verify_origin),
 ) -> dict:
-    """Clear the deployment's bot icon, reverting to the amber initial chip.
+    """Clear the deployment's bot icon, reverting to the Istota logo.
 
     Idempotent: no row is `{"deleted": false}`, not a 404.
     """

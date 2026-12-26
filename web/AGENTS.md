@@ -50,7 +50,7 @@ Not everything shared is a primitive. A block used by two or three pages of one 
 
 FileViewer owns workspace loading and the original Download link; FeedReader owns feed selection, Star, pagination, sanitized HTML and admitted provider embeds. Their Lightbox state stays separate: the workspace host replaces its current view, while feed image zoom is a child dialog over a still-mounted article. External feed documents remain original links; sharing the shell does not admit them to workspace preview endpoints.
 
-`Avatar` is minot's and takes a `src`. An istota identity is drawn with `UserAvatar` (`components/UserAvatar.svelte`), which builds `src` from `userId` and `version`: a content hash builds an immutable URL, `null` says there is no picture and suppresses the request, absent means unknown and asks bare.
+`Avatar` is minot's and takes a `src`. An istota identity is drawn with `UserAvatar` (`components/UserAvatar.svelte`), which builds `src` from `userId` and `version`: a content hash builds an immutable URL, `null` says there is no picture and suppresses the request (a user gets the initial chip, the bot the Istota logo from `static/logo-192.png`), absent means unknown and asks bare.
 
 ### Chat's turn rows
 

@@ -21,8 +21,7 @@
     // that row has no header — so the identity is the card's own.
     botName?: string;
     // The bot icon's content hash off `/me`. `null` is "no icon set", which
-    // renders the chip and issues no request; the default is what keeps a
-    // caller that knows nothing about avatars rendering what it did before.
+    // draws the Istota logo.
     botAvatar?: string | null;
     // The surface whose text answers this question ('sms' | 'whatsapp'), per
     // task from the server: a sentence in place of the buttons. Null when the
