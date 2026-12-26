@@ -103,9 +103,22 @@ def _msg(
 
 class TestExtractAttachments:
     def test_file_attachment(self):
-        msg = _msg(message_params={"file0": {"name": "photo.jpg", "type": "file"}})
-        result = extract_attachments(msg)
-        assert result == ["Talk/photo.jpg"]
+        msg = _msg(message_params={"file": {
+            "type": "file", "id": "4711", "name": "photo.jpg", "path": "Talk/photo.jpg",
+        }})
+        assert extract_attachments(msg) == ["Talk/id:4711/photo.jpg"]
+
+    def test_a_file_from_elsewhere_carries_its_id_too(self):
+        msg = _msg(message_params={"file": {
+            "type": "file", "id": "4712", "name": "report.pdf",
+            "path": "Shared Files/Users/alice/istota/exports/report.pdf",
+        }})
+        assert extract_attachments(msg) == ["Talk/id:4712/report.pdf"]
+
+    @pytest.mark.parametrize("file_id", [None, "", "x", "1/../2", -1])
+    def test_a_file_with_no_usable_id_keeps_its_name_only(self, file_id):
+        msg = _msg(message_params={"file": {"type": "file", "id": file_id, "name": "a.pdf"}})
+        assert extract_attachments(msg) == ["Talk/a.pdf"]
 
     def test_multiple_attachments(self):
         msg = _msg(message_params={

@@ -451,10 +451,10 @@ enabled = true
 # Bot's Nextcloud username (to filter its own messages)
 bot_username = "istota"
 # Largest Talk attachment, in MB, fetched into the room's folder when the
-# workspace is not the Nextcloud mount. Larger files are skipped.
+# workspace does not show it already. Larger files are skipped.
 attachment_max_mb = 50
 # Days a fetched attachment is kept before the cleanup pass removes it. 0 keeps
-# them. Not used when the workspace is the mount.
+# them.
 attachment_retention_days = 30
 
 [talk.signaling]

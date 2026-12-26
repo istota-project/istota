@@ -286,6 +286,7 @@ def build_search_body(
     mime: str | None = None,
     min_size: int | None = None,
     modified_since: str | None = None,
+    file_id: int | None = None,
     limit: int = 100,
 ) -> str:
     """The ``d:basicsearch`` body for a scoped server-side search."""
@@ -309,6 +310,12 @@ def build_search_body(
         conditions.append(
             "<d:gt><d:prop><d:getlastmodified/></d:prop>"
             f"<d:literal>{_escape_xml(modified_since)}</d:literal></d:gt>"
+        )
+
+    if file_id is not None:
+        conditions.append(
+            "<d:eq><d:prop><oc:fileid/></d:prop>"
+            f"<d:literal>{int(file_id)}</d:literal></d:eq>"
         )
 
     if not conditions:
@@ -362,6 +369,7 @@ def search(
     mime: str | None = None,
     min_size: int | None = None,
     modified_since: str | None = None,
+    file_id: int | None = None,
     limit: int = 100,
     timeout: float = DAV_TIMEOUT,
 ) -> list[dict[str, Any]]:
@@ -375,6 +383,7 @@ def search(
         mime=mime,
         min_size=min_size,
         modified_since=modified_since,
+        file_id=file_id,
         limit=limit,
     )
     resp = dav_request(

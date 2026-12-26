@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -1726,61 +1727,203 @@ def _local_config(tmp_path, **talk):
     )
 
 
+_ENTRY = (
+    "<d:response><d:href>/remote.php/dav/files/istota/{path}</d:href>"
+    "<d:propstat><d:prop><d:getcontentlength>{size}</d:getcontentlength><d:resourcetype/>"
+    "<oc:fileid>{file_id}</oc:fileid>"
+    "</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+)
 _MULTISTATUS = (
     '<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">'
-    "<d:response><d:href>/remote.php/dav/files/istota/Talk/{name}</d:href>"
-    "<d:propstat><d:prop><d:getcontentlength>{size}</d:getcontentlength><d:resourcetype/>"
-    "</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"
+    "{entries}</d:multistatus>"
 )
 
 
 class _FakeNextcloud:
-    """Stands in for the network at `httpx.request`, the one call `dav_request` makes."""
+    """Stands in for the network at `httpx.request`, the one call `dav_request` makes.
 
-    def __init__(self, files, *, size_override=None, on_get=None):
+    `files` is the bot's Nextcloud files, `{path: body}`. The first one has the
+    id 4711, the next 4712, and so on, unless `ids` says otherwise.
+    """
+
+    def __init__(self, files, *, ids=None, size_override=None, on_get=None, down=False):
         self.files = files
+        self.ids = ids or {path: 4711 + n for n, path in enumerate(files)}
         self.size_override = size_override
         self.on_get = on_get
+        self.down = down
         self.calls = []
 
     def __call__(self, method, url, **kwargs):
         import httpx
-        from urllib.parse import unquote, urlparse
+        from urllib.parse import quote, unquote, urlparse
         path = unquote(urlparse(url).path)
         self.calls.append((method, path))
-        name = path.rsplit("/", 1)[-1]
         request = httpx.Request(method, url)
+        if self.down:
+            raise httpx.ConnectTimeout("timed out", request=request)
+        if method == "SEARCH":
+            [wanted] = re.findall(
+                r"<oc:fileid/></d:prop><d:literal>(\d+)</d:literal>", kwargs["content"],
+            )
+            entries = "".join(
+                _ENTRY.format(
+                    path=quote(name), file_id=self.ids[name],
+                    size=len(body) if self.size_override is None else self.size_override,
+                )
+                for name, body in self.files.items() if self.ids[name] == int(wanted)
+            )
+            return httpx.Response(207, text=_MULTISTATUS.format(entries=entries), request=request)
+        name = path.removeprefix("/remote.php/dav/files/istota/")
         if name not in self.files:
             return httpx.Response(404, text="not found", request=request)
-        body = self.files[name]
-        if method == "PROPFIND":
-            size = self.size_override if self.size_override is not None else len(body)
-            return httpx.Response(
-                207, text=_MULTISTATUS.format(name=name, size=size), request=request,
-            )
         if self.on_get is not None:
             self.on_get()
-        return httpx.Response(200, content=body, request=request)
+        return httpx.Response(200, content=self.files[name], request=request)
 
 
 class TestDownloadTalkAttachments:
-    def test_mount_path_exists(self, tmp_path):
+    def _mount_file(self, config, path, data):
+        target = config.workspace_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        return str(target)
+
+    # -- the workspace mount --------------------------------------------------
+
+    def test_the_mounts_copy_of_the_posted_file_is_named(self, tmp_path):
         config = _mount_config(tmp_path)
-        (config.workspace_path / "Talk").mkdir()
-        (config.workspace_path / "Talk" / "photo.jpg").write_bytes(b"fake image")
+        held = self._mount_file(config, "Talk/photo.jpg", b"fake image")
+        fake = _FakeNextcloud({"Talk/photo.jpg": b"fake image"})
 
-        result = download_talk_attachments(config, _talk_task(), ["Talk/photo.jpg"])
+        with patch("istota.nextcloud._http.httpx.request", fake):
+            result = download_talk_attachments(config, _talk_task(), ["Talk/id:4711/photo.jpg"])
 
-        assert result == [str(config.workspace_path / "Talk" / "photo.jpg")]
+        assert result == [held]
+        # One lookup, and the bytes come from the mount.
+        assert [method for method, _ in fake.calls] == ["SEARCH"]
 
-    def test_mount_path_not_exists(self, tmp_path):
+    @pytest.mark.parametrize("shown", [None, b"the file that had this name before"])
+    def test_a_file_the_mount_does_not_show_yet_is_fetched(self, tmp_path, shown):
         config = _mount_config(tmp_path)
-        result = download_talk_attachments(config, _talk_task(), ["Talk/missing.jpg"])
-        assert result == ["Talk/missing.jpg"]
+        if shown is not None:
+            self._mount_file(config, "Talk/photo.jpg", shown)
+        fake = _FakeNextcloud({"Talk/photo.jpg": b"jpeg"})
+        refs = ["Talk/id:4711/photo.jpg"]
+        with patch("istota.nextcloud._http.httpx.request", fake):
+            [path] = download_talk_attachments(config, _talk_task(), refs)
+            again = download_talk_attachments(config, _talk_task(), refs)
+        assert path == str(self._media(config) / "photo.jpg")
+        assert Path(path).read_bytes() == b"jpeg"
+        assert again == [path]
+        assert [method for method, _ in fake.calls] == ["SEARCH", "GET", "SEARCH"]
+
+    @pytest.mark.parametrize("prefix", ["", "Shared Files"])
+    def test_a_file_on_the_mount_needs_no_message_id(self, tmp_path, prefix):
+        # A turn answered in the user's private room has none.
+        config = _mount_config(tmp_path)
+        config.nextcloud.dav_prefix = prefix
+        own = "Users/alice/istota/report.pdf"
+        held = self._mount_file(config, own, b"report")
+        fake = _FakeNextcloud({f"{prefix}/{own}".lstrip("/"): b"report"})
+        with patch("istota.nextcloud._http.httpx.request", fake):
+            result = download_talk_attachments(
+                config, _talk_task(talk_message_id=None), ["Talk/id:4711/report.pdf"],
+            )
+        assert result == [held]
+
+    @pytest.mark.parametrize("prefix", ["", "Shared Files"])
+    @pytest.mark.parametrize("shape", ["mount", "local"])
+    def test_a_file_shared_from_the_users_own_folder_is_the_one_opened(
+        self, tmp_path, shape, prefix,
+    ):
+        """The user posts a file Istota shared with them, whose name a file in
+        `Talk/` also has. The message carries the workspace path and the id."""
+        config = _mount_config(tmp_path) if shape == "mount" else _local_config(tmp_path)
+        config.nextcloud.dav_prefix = prefix
+        own = "Users/alice/istota/exports/report.pdf"
+        self._mount_file(config, own, b"alice's report")
+        self._mount_file(config, "Talk/report.pdf", b"another conversation's")
+        fake = _FakeNextcloud({
+            "Talk/report.pdf": b"another conversation's",
+            f"{prefix}/{own}".lstrip("/"): b"alice's report",
+        })
+        with patch("istota.nextcloud._http.httpx.request", fake):
+            [path] = download_talk_attachments(config, _talk_task(), ["Talk/id:4712/report.pdf"])
+        assert Path(path).read_bytes() == b"alice's report"
+
+    def test_a_named_workspace_folder_fetches_the_talk_file(self, tmp_path):
+        # The mount holds that folder alone, so the bot's `Talk/` is not on it.
+        config = _mount_config(tmp_path)
+        config.nextcloud.dav_prefix = "Shared Files"
+        fake = _FakeNextcloud({"Talk/photo.jpg": b"jpeg"})
+        with patch("istota.nextcloud._http.httpx.request", fake):
+            [path] = download_talk_attachments(config, _talk_task(), ["Talk/id:4711/photo.jpg"])
+        assert path == str(self._media(config) / "photo.jpg")
+        assert Path(path).read_bytes() == b"jpeg"
+
+    # -- what is never opened -------------------------------------------------
+
+    @pytest.mark.parametrize("shape", ["mount", "local"])
+    @pytest.mark.parametrize("posted, ref", [
+        ("Users/bob/istota/exports/scan.pdf", "Talk/id:4712/scan.pdf"),
+        ("Users/alicex/scan.pdf", "Talk/id:4712/scan.pdf"),
+        ("scan.pdf", "Talk/id:4712/scan.pdf"),
+        ("Talk/other.pdf", "Talk/id:999/scan.pdf"),   # an id the bot cannot see
+        ("Talk/other.pdf", "Talk/scan.pdf"),          # a row stored without an id
+    ])
+    def test_the_name_alone_opens_nothing(self, tmp_path, shape, posted, ref):
+        config = _mount_config(tmp_path) if shape == "mount" else _local_config(tmp_path)
+        self._mount_file(config, "Talk/scan.pdf", b"another conversation's")
+        self._mount_file(config, posted, b"posted")
+        fake = _FakeNextcloud({"Talk/scan.pdf": b"another conversation's", posted: b"posted"})
+        with patch("istota.nextcloud._http.httpx.request", fake):
+            result = download_talk_attachments(config, _talk_task(), [ref])
+        assert result == ["Talk/scan.pdf"]
+        assert "GET" not in [method for method, _ in fake.calls]
+
+    @pytest.mark.parametrize("shape", ["mount", "local"])
+    def test_an_unreachable_nextcloud_reports_the_file_missing(self, tmp_path, shape):
+        config = _mount_config(tmp_path) if shape == "mount" else _local_config(tmp_path)
+        self._mount_file(config, "Talk/scan.pdf", b"another conversation's")
+        with patch("istota.nextcloud._http.httpx.request", _FakeNextcloud({}, down=True)):
+            result = download_talk_attachments(config, _talk_task(), ["Talk/id:4711/scan.pdf"])
+        assert result == ["Talk/scan.pdf"]
+
+    def test_a_file_the_bot_reaches_two_ways_is_read_from_talk(self, tmp_path):
+        config = _local_config(tmp_path)
+        files = {"Album/photo.jpg": b"jpeg", "Talk/photo.jpg": b"jpeg"}
+        fake = _FakeNextcloud(files, ids=dict.fromkeys(files, 4711))
+        with patch("istota.nextcloud._http.httpx.request", fake):
+            download_talk_attachments(config, _talk_task(), ["Talk/id:4711/photo.jpg"])
+        assert fake.calls[-1] == ("GET", "/remote.php/dav/files/istota/Talk/photo.jpg")
+
+    def test_two_files_of_one_name_in_a_task_keep_their_own_bytes(self, tmp_path):
+        config = _local_config(tmp_path)
+        fake = _FakeNextcloud({
+            "Talk/scan.pdf": b"first", "Shared Files/Users/alice/scan.pdf": b"second",
+        })
+        refs = ["Talk/id:4711/scan.pdf", "Talk/id:4712/scan.pdf"]
+        with patch("istota.nextcloud._http.httpx.request", fake):
+            first = download_talk_attachments(config, _talk_task(), refs)
+            again = download_talk_attachments(config, _talk_task(), refs)
+        assert [Path(p).read_bytes() for p in first] == [b"first", b"second"]
+        assert again == first
+
+    def test_a_dry_run_looks_up_and_writes_nothing(self, tmp_path):
+        local = _local_config(tmp_path)
+        fake = _FakeNextcloud({"Talk/photo.jpg": b"jpeg"})
+        with patch("istota.nextcloud._http.httpx.request", fake):
+            result = download_talk_attachments(
+                local, _talk_task(), ["Talk/id:4711/photo.jpg"], fetch=False,
+            )
+        assert result == ["Talk/photo.jpg"]
+        assert fake.calls == []
+        assert list(local.workspace_path.iterdir()) == []
 
     def test_no_workspace_leaves_the_path_as_given(self, tmp_path):
         config = Config(workspace_path=None, temp_dir=tmp_path / "temp")
-        assert download_talk_attachments(config, _talk_task(), ["Talk/doc.pdf"]) == ["Talk/doc.pdf"]
+        assert download_talk_attachments(config, _talk_task(), ["Talk/id:4711/doc.pdf"]) == ["Talk/doc.pdf"]
 
     def test_non_talk_path_unchanged(self, tmp_path):
         config = _local_config(tmp_path)
@@ -1799,17 +1942,17 @@ class TestDownloadTalkAttachments:
 
     def test_a_local_workspace_fetches_into_the_rooms_media_folder(self, tmp_path):
         config = _local_config(tmp_path)
-        fake = _FakeNextcloud({"photo.jpg": b"jpeg bytes"})
+        fake = _FakeNextcloud({"Talk/photo.jpg": b"jpeg bytes"})
 
         with patch("istota.nextcloud._http.httpx.request", fake):
-            result = download_talk_attachments(config, _talk_task(), ["Talk/photo.jpg"])
+            result = download_talk_attachments(config, _talk_task(), ["Talk/id:4711/photo.jpg"])
 
         dest = self._media(config) / "photo.jpg"
         assert result == [str(dest)]
         assert dest.read_bytes() == b"jpeg bytes"
         # The bot's own Talk folder, outside `dav_prefix`.
         assert fake.calls == [
-            ("PROPFIND", "/remote.php/dav/files/istota/Talk/photo.jpg"),
+            ("SEARCH", "/remote.php/dav/"),
             ("GET", "/remote.php/dav/files/istota/Talk/photo.jpg"),
         ]
 
@@ -1819,8 +1962,8 @@ class TestDownloadTalkAttachments:
         config = _local_config(tmp_path)
         task = _talk_task()
         with patch("istota.nextcloud._http.httpx.request",
-                   _FakeNextcloud({"photo.jpg": b"jpeg bytes"})):
-            [path] = download_talk_attachments(config, task, ["Talk/photo.jpg"])
+                   _FakeNextcloud({"Talk/photo.jpg": b"jpeg bytes"})):
+            [path] = download_talk_attachments(config, task, ["Talk/id:4711/photo.jpg"])
 
         roots = image_bind_roots(config, task, tmp_path / "temp" / "alice")
         opened = attachment_source.open_attachment(path, roots=roots)
@@ -1833,41 +1976,41 @@ class TestDownloadTalkAttachments:
 
     def test_a_file_over_the_cap_is_refused_on_its_stat(self, tmp_path):
         config = _local_config(tmp_path, attachment_max_mb=1)
-        fake = _FakeNextcloud({"big.bin": b"x"}, size_override=2 * 1024 * 1024)
+        fake = _FakeNextcloud({"Talk/big.bin": b"x"}, size_override=2 * 1024 * 1024)
 
         with patch("istota.nextcloud._http.httpx.request", fake):
-            result = download_talk_attachments(config, _talk_task(), ["Talk/big.bin"])
+            result = download_talk_attachments(config, _talk_task(), ["Talk/id:4711/big.bin"])
 
         assert result == ["Talk/big.bin"]
-        assert [method for method, _ in fake.calls] == ["PROPFIND"]
+        assert [method for method, _ in fake.calls] == ["SEARCH"]
         assert not (self._media(config) / "big.bin").exists()
 
     def test_a_body_longer_than_the_cap_is_refused(self, tmp_path):
         config = _local_config(tmp_path, attachment_max_mb=1)
-        fake = _FakeNextcloud({"big.bin": b"x" * (1024 * 1024 + 1)}, size_override=10)
+        fake = _FakeNextcloud({"Talk/big.bin": b"x" * (1024 * 1024 + 1)}, size_override=10)
 
         with patch("istota.nextcloud._http.httpx.request", fake):
-            result = download_talk_attachments(config, _talk_task(), ["Talk/big.bin"])
+            result = download_talk_attachments(config, _talk_task(), ["Talk/id:4711/big.bin"])
 
         assert result == ["Talk/big.bin"]
-        assert [method for method, _ in fake.calls] == ["PROPFIND", "GET"]
+        assert [method for method, _ in fake.calls] == ["SEARCH", "GET"]
         assert not (self._media(config) / "big.bin").exists()
 
     def test_a_404_is_a_skip(self, tmp_path):
         config = _local_config(tmp_path)
         with patch("istota.nextcloud._http.httpx.request", _FakeNextcloud({})):
-            result = download_talk_attachments(config, _talk_task(), ["Talk/gone.jpg"])
+            result = download_talk_attachments(config, _talk_task(), ["Talk/id:4711/gone.jpg"])
         assert result == ["Talk/gone.jpg"]
 
     def test_a_second_call_reuses_the_first_copy_without_asking_nextcloud(self, tmp_path):
         config = _local_config(tmp_path)
         with patch("istota.nextcloud._http.httpx.request",
-                   _FakeNextcloud({"photo.jpg": b"first"})):
-            first = download_talk_attachments(config, _talk_task(), ["Talk/photo.jpg"])
+                   _FakeNextcloud({"Talk/photo.jpg": b"first"})):
+            first = download_talk_attachments(config, _talk_task(), ["Talk/id:4711/photo.jpg"])
 
-        second_fake = _FakeNextcloud({"photo.jpg": b"second"})
+        second_fake = _FakeNextcloud({"Talk/photo.jpg": b"second"})
         with patch("istota.nextcloud._http.httpx.request", second_fake):
-            second = download_talk_attachments(config, _talk_task(), ["Talk/photo.jpg"])
+            second = download_talk_attachments(config, _talk_task(), ["Talk/id:4711/photo.jpg"])
 
         assert second == first
         assert second_fake.calls == []
@@ -1881,9 +2024,9 @@ class TestDownloadTalkAttachments:
         def other_attempt_lands():
             dest.write_bytes(b"from the other attempt")
 
-        fake = _FakeNextcloud({"photo.jpg": b"ours"}, on_get=other_attempt_lands)
+        fake = _FakeNextcloud({"Talk/photo.jpg": b"ours"}, on_get=other_attempt_lands)
         with patch("istota.nextcloud._http.httpx.request", fake):
-            result = download_talk_attachments(config, _talk_task(), ["Talk/photo.jpg"])
+            result = download_talk_attachments(config, _talk_task(), ["Talk/id:4711/photo.jpg"])
 
         assert result == [str(dest)]
         assert dest.read_bytes() == b"from the other attempt"
@@ -1920,8 +2063,8 @@ class TestDownloadTalkAttachments:
         try:
             assert mid_write.wait(10)
             with patch("istota.nextcloud._http.httpx.request",
-                       _FakeNextcloud({"photo.jpg": b"the whole photo"})):
-                [path] = download_talk_attachments(config, _talk_task(), ["Talk/photo.jpg"])
+                       _FakeNextcloud({"Talk/photo.jpg": b"the whole photo"})):
+                [path] = download_talk_attachments(config, _talk_task(), ["Talk/id:4711/photo.jpg"])
         finally:
             release.set()
             writer.join(10)
@@ -1952,13 +2095,13 @@ class TestDownloadTalkAttachments:
                 max_bytes=1024, numbered=False,
             )
 
-        fake = _FakeNextcloud({"photo.jpg": b"the whole photo"})
+        fake = _FakeNextcloud({"Talk/photo.jpg": b"the whole photo"})
         with patch("istota.nextcloud._http.httpx.request", fake):
-            [path] = download_talk_attachments(config, _talk_task(), ["Talk/photo.jpg"])
+            [path] = download_talk_attachments(config, _talk_task(), ["Talk/id:4711/photo.jpg"])
 
         assert path == str(media / "photo.jpg")
         assert Path(path).read_bytes() == b"the whole photo"
-        assert [method for method, _ in fake.calls] == ["PROPFIND", "GET"]
+        assert [method for method, _ in fake.calls] == ["SEARCH", "GET"]
 
     def test_a_symlink_at_the_message_directory_is_refused(self, tmp_path):
         config = _local_config(tmp_path)
@@ -1968,9 +2111,9 @@ class TestDownloadTalkAttachments:
         media.mkdir(parents=True)
         (media / "4242").symlink_to(elsewhere)
 
-        fake = _FakeNextcloud({"photo.jpg": b"jpeg"})
+        fake = _FakeNextcloud({"Talk/photo.jpg": b"jpeg"})
         with patch("istota.nextcloud._http.httpx.request", fake):
-            result = download_talk_attachments(config, _talk_task(), ["Talk/photo.jpg"])
+            result = download_talk_attachments(config, _talk_task(), ["Talk/id:4711/photo.jpg"])
 
         assert result == ["Talk/photo.jpg"]
         assert list(elsewhere.iterdir()) == []
@@ -1979,10 +2122,10 @@ class TestDownloadTalkAttachments:
     @pytest.mark.parametrize("missing", ["conversation_token", "talk_message_id"])
     def test_no_token_or_message_id_means_no_download(self, tmp_path, missing):
         config = _local_config(tmp_path)
-        fake = _FakeNextcloud({"photo.jpg": b"jpeg"})
+        fake = _FakeNextcloud({"Talk/photo.jpg": b"jpeg"})
         with patch("istota.nextcloud._http.httpx.request", fake):
             result = download_talk_attachments(
-                config, _talk_task(**{missing: None}), ["Talk/photo.jpg"],
+                config, _talk_task(**{missing: None}), ["Talk/id:4711/photo.jpg"],
             )
         assert result == ["Talk/photo.jpg"]
         assert fake.calls == []
@@ -1992,19 +2135,11 @@ class TestDownloadTalkAttachments:
         # A guest's turn runs as the room's host.
         task = _talk_task(user_id="host", conversation_token="shared1", talk_message_id=9)
         with patch("istota.nextcloud._http.httpx.request",
-                   _FakeNextcloud({"menu.pdf": b"%PDF"})):
-            [path] = download_talk_attachments(config, task, ["Talk/menu.pdf"])
+                   _FakeNextcloud({"Talk/menu.pdf": b"%PDF"})):
+            [path] = download_talk_attachments(config, task, ["Talk/id:4711/menu.pdf"])
 
         assert Path(path) == self._media(config, "shared1", 9) / "menu.pdf"
         assert not (config.workspace_path / "Users").exists()
-
-    def test_the_mount_is_read_from_disk_and_never_fetched(self, tmp_path):
-        config = _mount_config(tmp_path)
-        fake = _FakeNextcloud({"photo.jpg": b"jpeg"})
-        with patch("istota.nextcloud._http.httpx.request", fake):
-            result = download_talk_attachments(config, _talk_task(), ["Talk/photo.jpg"])
-        assert result == ["Talk/photo.jpg"]
-        assert fake.calls == []
 
 
 # ---------------------------------------------------------------------------

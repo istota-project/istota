@@ -28,7 +28,6 @@ pytest.importorskip("PIL", reason="Pillow not installed")
 from PIL import Image  # noqa: E402
 
 from istota import db, executor, image_attachments  # noqa: E402
-from istota.sandbox import attachment_source  # noqa: E402
 from istota.brain._types import BrainResult  # noqa: E402
 from istota.config import BrainConfig, Config, SecurityConfig, UserConfig  # noqa: E402
 from istota.executor import execute_task  # noqa: E402
@@ -705,14 +704,13 @@ class TestPathsAndBinds:
     def test_an_attachment_outside_every_bind_is_copied_in(
         self, tmp_path, ocr, monkeypatch
     ):
-        """The nc-data fallback path is bound by nothing."""
+        """A copy kept after a failed inbox upload is bound by nothing."""
         config = _make_config(tmp_path)
         config.security.sandbox_enabled = True
         monkeypatch.setattr(executor, "_bwrap_available", lambda: True)
         monkeypatch.setattr(executor, "_bwrap_supports_remount_ro", lambda: True)
         monkeypatch.setattr(executor, "_bwrap_supports_disable_userns", lambda: True)
-        monkeypatch.setattr(attachment_source, "NC_DATA_ROOT", tmp_path / "nc-data")
-        outside = tmp_path / "nc-data" / "alice" / "files" / "Talk"
+        outside = config.temp_dir / "whatsapp-media"
         img = _png(outside / "shot.png")
         brain = _CaptureBrain()
 
