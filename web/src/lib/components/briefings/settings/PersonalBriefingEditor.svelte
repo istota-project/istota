@@ -142,6 +142,11 @@
       This briefing will not run until an administrator resumes it.
     </Alert>
   {/if}
+  {#if schedule?.room_refused}
+    <Alert title="You are not in this briefing's room" variant="warn" collapsed={false}>
+      This briefing will not run until you choose another destination or join the room again.
+    </Alert>
+  {/if}
   <FormStack>
     <Field
       label="Title"

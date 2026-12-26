@@ -22250,12 +22250,13 @@ def _write_self_profile(
 # Phase 7b — User-managed briefings (briefing_configs table)
 # ============================================================================
 
-def _briefing_to_dict(b) -> dict:
+def _briefing_to_dict(b, room_refused: str | None = None) -> dict:
     """Serialize a UserBriefing row for the API.
 
     ``managed`` is the constant ``"db"``, kept for one release so a cached
     client that still checks it keeps working; nothing current reads it.
     ``held`` is ``{at, by_label}`` while an administrator holds the briefing.
+    ``room_refused`` says why no run is queued, for a room the user is not in.
     """
     from istota.user_briefings import hold_view
 
@@ -22269,6 +22270,7 @@ def _briefing_to_dict(b) -> dict:
         "output": b.output or "talk",
         "enabled": bool(b.enabled),
         "held": hold_view(_config, getattr(b, "admin_hold_at", None), getattr(b, "admin_hold_by", None)),
+        "room_refused": room_refused,
     }
 
 
@@ -22288,9 +22290,13 @@ async def settings_briefings(user: dict = Depends(_require_api_auth)) -> dict:
 
     from istota import user_briefings as _ub
 
+    from istota.transport.route_checks import briefing_room_refusals
+
     rows = _ub.list_briefings(_config.db_path, user["username"])
+    refused = await asyncio.to_thread(
+        briefing_room_refusals, _config, user["username"], rows)
     return {
-        "briefings": [_briefing_to_dict(r) for r in rows],
+        "briefings": [_briefing_to_dict(r, refused.get(r.name)) for r in rows],
         "rooms": _user_talk_rooms(user["username"]),
         "outputs": await asyncio.to_thread(_deliverable_surfaces, user["username"]),
     }

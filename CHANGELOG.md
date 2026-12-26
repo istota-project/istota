@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `share create --type talk` follows the same rule as `talk share-file`: a task can post a file only into the conversation it was asked in, or one that nobody but the user and the bot reads.
 - A member who hides a room that is open in Talk stays a member of it. The room stays off their list, and the others still see them among its members. Rooms hidden before the update get their members back, except where the record says somebody has left.
 - An account made under the ID of a removed user no longer finds that user's purchases, relayed questions, sign-up mail or temporary files. `istota user remove` archives the first three and deletes the files. The other person in a relayed question keeps it, and replies to mail the bot sent for the removed user start no task. For users you removed earlier, run the command once more, before the ID is used again.
+- Alerts, the log, notifications and briefings no longer go to a room you have left, even when a setting still names it. A briefing for such a room does not run, and its page says why. They start again when you are back in the room, and for a default room once you have written there.
 
 ## [0.59.0] - 2026-12-25
 

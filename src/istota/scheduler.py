@@ -206,7 +206,9 @@ from .lib.timezones import is_valid_timezone
 from .lib.workspace_marker import mount_env
 from .transport.ingest import describe_attachment_only_message
 from .transport.routing import private_phone_room
-from .transport.route_checks import RouteRefused, refuse_unjoined_rooms
+from .transport.route_checks import (
+    RouteRefused, refuse_unjoined_briefing, refuse_unjoined_rooms,
+)
 from .storage import BOT_USER_BASE, ensure_user_directories_v2, ensure_workspace_roots
 
 if TYPE_CHECKING:
@@ -6883,15 +6885,28 @@ def _deferred_briefing_placeholder(briefing_name: str) -> str:
     return f"Generate the '{briefing_name}' briefing."
 
 
+def _checked_rooms(check: Callable[..., None], *args) -> None:
+    """Run one of `route_checks`' room checks; one that cannot be made refuses."""
+    try:
+        check(*args)
+    except RouteRefused:
+        raise
+    except Exception as exc:
+        raise RouteRefused(f"room check failed: {type(exc).__name__}") from None
+
+
 def _create_briefing_task(
-    conn, user_id: str, briefing: "BriefingConfig", *,
+    conn, app_config: Config, user_id: str, briefing: "BriefingConfig", *,
     parent_task_id: int | None = None,
 ) -> int:
     """Queue one run of ``briefing``: the cron tick, a trigger file, run-now.
 
     The prompt is a placeholder; the executor builds the real one off the
-    dispatch thread (ISSUE-143). Raises ``ValueError`` from ``db.create_task``.
+    dispatch thread (ISSUE-143). Raises ``ValueError`` from ``db.create_task``,
+    and `RouteRefused` (a ``ValueError``) for a room the user is not in: the
+    stored room outlives their leaving it, and the task would read its notes.
     """
+    _checked_rooms(refuse_unjoined_briefing, conn, app_config, user_id, briefing)
     return db.create_task(
         conn,
         prompt=_deferred_briefing_placeholder(briefing.name),
@@ -7169,7 +7184,14 @@ def check_briefings(db_path, app_config: Config) -> list[int]:
             # `create_task` validates before it executes any statement, so
             # nothing is half-written here.
             try:
-                task_id = _create_briefing_task(conn, user_id, briefing)
+                task_id = _create_briefing_task(conn, app_config, user_id, briefing)
+            except RouteRefused as e:
+                # Spent, as a job's slot is, so it is logged once per slot.
+                logger.warning(
+                    "Briefing '%s' (user: %s) skipped: %s", briefing.name, user_id, e,
+                )
+                db.set_briefing_last_run(conn, user_id, briefing.name)
+                continue
             except ValueError as e:
                 if str(e) in ("briefing_held", "briefing_deleted", "briefing_disabled"):
                     # Held, deleted or switched off since this config was
@@ -7721,7 +7743,7 @@ def check_briefing_triggers(db_path, config: Config) -> list[int]:
             # Queue the briefing task; the prompt is built in the executor off
             # the dispatch thread (ISSUE-143), same as the cron path.
             with db.get_db(db_path) as conn:
-                task_id = _create_briefing_task(conn, user_id, briefing)
+                task_id = _create_briefing_task(conn, config, user_id, briefing)
             created_tasks.append(task_id)
             logger.info("Triggered briefing %s for %s (task %d)", briefing_name, user_id, task_id)
         except Exception as e:
@@ -11491,15 +11513,10 @@ def _create_scheduled_job_task(
         raise ValueError("publisher_retired")
     # Again here, not only at the sync: the sync runs when the file changes,
     # and leaving a room does not change it (#979). A read failure refuses.
-    try:
-        refuse_unjoined_rooms(
-            conn, app_config, job.user_id,
-            job.conversation_token or "", job.output_target or "",
-        )
-    except RouteRefused:
-        raise
-    except Exception as exc:
-        raise RouteRefused(f"room check failed: {type(exc).__name__}") from None
+    _checked_rooms(
+        refuse_unjoined_rooms, conn, app_config, job.user_id,
+        job.conversation_token or "", job.output_target or "",
+    )
     # `TEXT` in a dynamically typed store, so coerce once and use
     # the same value for the resolution and the column:
     # `resolve_brain_kind` opens with `(override or "").strip()`,
@@ -11698,7 +11715,7 @@ def run_briefing_now(
         return None, refusal
     try:
         task_id = _create_briefing_task(
-            conn, user_id, briefing, parent_task_id=parent_task_id,
+            conn, app_config, user_id, briefing, parent_task_id=parent_task_id,
         )
     except ValueError as e:
         if str(e) == "briefing_deleted":

@@ -125,10 +125,12 @@ def _next_run(cron: str, timezone_name: str) -> str | None:
 
 
 def _schedule_view(config, briefing, timezone_name: str) -> dict:
+    from istota.transport.route_checks import briefing_room_refusals
     from istota.user_briefings import hold_view
 
     held = hold_view(config, briefing.admin_hold_at, briefing.admin_hold_by)
-    runs = briefing.enabled and held is None
+    refused = briefing_room_refusals(config, _user_id(), [briefing]).get(briefing.name)
+    runs = briefing.enabled and held is None and refused is None
     return {
         "id": briefing.id,
         "name": briefing.name,
@@ -139,6 +141,7 @@ def _schedule_view(config, briefing, timezone_name: str) -> dict:
         "conversation_token": briefing.conversation_token,
         "enabled": briefing.enabled,
         "held": held,
+        "room_refused": refused,
         "next_run": _next_run(briefing.cron, timezone_name) if runs else None,
     }
 

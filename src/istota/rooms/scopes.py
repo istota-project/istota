@@ -876,6 +876,43 @@ def is_current_member(conn: sqlite3.Connection, room_token: str, user_id: str) -
     return present[0] == 0 or present[1] > 0
 
 
+def reads_room(conn: sqlite3.Connection, room_token: str, user_id: str) -> bool:
+    """Whether what is posted in this registered room reaches ``user_id``.
+
+    `is_current_member`, corrected by the room's Talk or WhatsApp roster.
+    Somebody on it now with no member row is there: a roster lists a person who
+    never wrote as a guest. A member of a Talk room who is on no record while
+    others are is not: they left before rosters were kept. And somebody who
+    hid a Talk room while hiding still took the member row is there as long as
+    nothing says who is: no roster was ever read, as for a one-to-one chat, and
+    nobody else is on record.
+    """
+    room = db.get_room(conn, room_token)
+    if room is None:
+        return False
+    member = is_current_member(conn, room.token, user_id)
+    if db.is_group_owned_room(room):
+        return member
+    rows = conn.execute(
+        "SELECT user_id, surface, left_at IS NULL AS present FROM room_participants "
+        "WHERE room_token = ? AND kind != 'agent'", (room.token,),
+    ).fetchall()
+    own = [row for row in rows if row["user_id"] == user_id]
+    on_roster = [row["present"] for row in own if row["surface"] != "web"]
+    if any(on_roster):
+        return True
+    if member:
+        return bool(own) or room.origin != "talk" or not any(
+            row["surface"] == "talk" for row in rows)
+    return (
+        not on_roster
+        and db.is_room_dismissed(conn, room.token, user_id)
+        and db.get_room_binding(conn, room.token, "talk") is not None
+        and not db.audience_baseline_taken(conn, room.token, "talk")
+        and not db.audience_persons(conn, room.token)
+    )
+
+
 def talk_conversation_readable(
     conn: sqlite3.Connection, user_id: str, talk_token: str, *, here: str | None = None,
 ) -> bool:

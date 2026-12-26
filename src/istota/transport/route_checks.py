@@ -250,25 +250,33 @@ def validate_talk_route_token(config, token: str, user_id: str) -> None:
         )
 
 
-def refuse_unjoined_rooms(conn, config, user_id: str, room: str, target: str) -> None:
+def refuse_unjoined_rooms(
+    conn, config, user_id: str, room: str, target: str, *,
+    trusted: bool = False,
+) -> None:
     """Raise `RouteRefused` when ``room``, or a ``room:``, ``web:`` or
-    ``talk:`` leaf of ``target``, names a room ``user_id`` is not a current
-    member of (#979).
+    ``talk:`` leaf of ``target``, names a room ``user_id`` is not in now (#979).
 
     The counterpart of `validate_descriptor_rooms` for routes a user writes in
     a file their tasks can write: a CRON.md job, asked at sync and again at
     dispatch, where ``room`` becomes the task's ``conversation_token`` and its
     ``Channels/<token>`` is bound read-write; and a HEARTBEAT.md check's
-    ``channel`` and ``conversation_token``, asked before each alert. Each name must be a conversation token by spelling, then the
-    user's own provisioned Talk channel or a registered room they are in now
-    (`rooms.scopes.is_current_member`, which counts a Talk departure).
+    ``channel`` and ``conversation_token``, asked before each alert. A briefing
+    asks when it is queued. Each name must be a conversation token by spelling,
+    then a registered room they are in now (`rooms.scopes.is_current_member`,
+    which counts a Talk departure, and `reads_room`), or their own provisioned
+    Talk channel, unless the registry holds it and `reads_room` says no.
+
+    ``trusted`` holds every name to the channels' rule: a briefing's were
+    checked when it was saved, or set by an operator. A job's member test stays
+    the one `_members_own_schedule` gives it its owner's reach by.
 
     A shared room the owner is in is accepted, unlike on the web form: a
     member's own job aimed at one is their turn asked in advance (ISSUE-594),
     and delivery already refuses every other shared leg. ``config`` may be
     None; only the provisioned channels need it.
     """
-    from istota.rooms.scopes import canonical_token, is_current_member
+    from istota.rooms.scopes import canonical_token, is_current_member, reads_room
     from istota.storage import validate_conversation_token
     from istota.transport import parse_output_target
 
@@ -287,17 +295,51 @@ def refuse_unjoined_rooms(conn, config, user_id: str, room: str, target: str) ->
             validate_conversation_token(token)
         except ValueError:
             raise RouteRefused(f"{surface} {token!r} is not a conversation token") from None
-        if surface in ("room", "talk"):
+        found = talk_ref_room(conn, token) if surface == "talk" else canonical_token(conn, token)
+        known = trusted
+        if not known and surface in ("room", "talk"):
             if own_channels is None:
                 own_channels = (
                     {t for _, t in user_talk_channels(config, user_id)}
                     if config is not None else set()
                 )
-            if token in own_channels:
-                continue
-        found = talk_ref_room(conn, token) if surface == "talk" else canonical_token(conn, token)
-        if found is None or not is_current_member(conn, found, user_id):
-            raise RouteRefused(f"{surface} {token!r} is not one of your rooms")
+            known = token in own_channels
+        if found is None:
+            allowed = known
+        else:
+            allowed = reads_room(conn, found, user_id) and (
+                known or is_current_member(conn, found, user_id))
+        if allowed:
+            continue
+        raise RouteRefused(f"{surface} {token!r} is not one of your rooms")
+
+
+def refuse_unjoined_briefing(conn, config, user_id: str, briefing) -> None:
+    """`refuse_unjoined_rooms` for one of ``user_id``'s briefings."""
+    refuse_unjoined_rooms(
+        conn, config, user_id,
+        briefing.conversation_token or "", briefing.output or "",
+        trusted=True,
+    )
+
+
+def briefing_room_refusals(config, user_id: str, briefings) -> dict[str, str]:
+    """Briefing name -> why no run of it is queued, for those that name a room
+    ``user_id`` is not in. What a page or a skill shows, so a check that cannot
+    be made is logged and reported as nothing."""
+    from istota import db
+
+    refused: dict[str, str] = {}
+    try:
+        with db.get_db(config.db_path) as conn:
+            for briefing in briefings:
+                try:
+                    refuse_unjoined_briefing(conn, config, user_id, briefing)
+                except RouteRefused as exc:
+                    refused[briefing.name] = str(exc)
+    except Exception as exc:  # noqa: BLE001 — a listing reports, it does not fail
+        logger.warning("could not check briefing rooms for %s: %s", user_id, type(exc).__name__)
+    return refused
 
 
 def validate_descriptor_surfaces(config, descriptor: str) -> None:

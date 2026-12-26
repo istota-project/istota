@@ -16,7 +16,7 @@ from istota.config import (
     BriefingConfig, Config, NextcloudConfig, TalkConfig, UserConfig,
 )
 from istota.notifications import delivery
-from istota.transport.routing import Destination, refuse_shared_rooms, talk_delivery_users
+from istota.transport.routing import Destination, refuse_shared_rooms, talk_delivery_rooms
 from istota.transport.talk import inbound
 
 ALICE = {"actorType": "users", "actorId": "alice", "displayName": "Alice"}
@@ -297,7 +297,7 @@ async def test_removing_the_other_person_makes_the_room_private_again(config):
 
 
 @pytest.mark.parametrize("through", ["message", "message and turn", "pass"])
-async def test_a_sync_no_turn_asked_for_keeps_a_departed_recipient(
+async def test_a_departed_recipient_is_taken_off_and_gets_nothing_there(
         config, through):
     room = register(config, [ALICE, BOB, BOT])
     client = client_with([BOB, BOT])
@@ -308,8 +308,10 @@ async def test_a_sync_no_turn_asked_for_keeps_a_departed_recipient(
     else:
         await reconcile(config, client)
     client.get_participants.assert_awaited_once()
-    assert is_shared(config, room)
+    # Bob is alone there now, so the room is no longer shared.
+    assert not is_shared(config, room)
     assert not delivers(config)
+    assert not delivers(config, "log")
 
 
 def test_delivery_rooms_are_read_from_every_setting_that_names_one(config, tmp_path):
@@ -343,9 +345,7 @@ def test_delivery_rooms_are_read_from_every_setting_that_names_one(config, tmp_p
             "state, home_room) VALUES ('alice', 's', 't', 'g', '{}', 'd', 'active', ?)",
             (refs["homeroom1"],),
         )
-    found = talk_delivery_users(config)
-    assert set(found) == set(tokens) - {"mine1"}
-    assert set(found.values()) == {frozenset({"alice"})}
+    assert talk_delivery_rooms(config) == set(tokens) - {"mine1"}
 
 
 def test_delivery_rooms_include_the_heartbeat_files(config, monkeypatch):
@@ -357,8 +357,7 @@ def test_delivery_rooms_include_the_heartbeat_files(config, monkeypatch):
     ) if user == "bob" else None)
     for token in ("beat1", "beat2"):
         register(config, [ALICE, BOT], token=token)
-    found = talk_delivery_users(config)
-    assert found["beat1"] == found["beat2"] == frozenset({"bob"})
+    assert {"beat1", "beat2"} <= talk_delivery_rooms(config)
 
 
 def test_a_leg_into_an_unread_room_is_refused_and_no_other(config):
