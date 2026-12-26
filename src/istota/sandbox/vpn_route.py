@@ -465,9 +465,13 @@ class Opening:
         return relay and relay_address(relay, self._resolve, clock=self._clock)
 
     def start(self, relay: str, found: str | None) -> Handshake | None:
-        """What to say to the proxy, or None when the relay was not found."""
+        """What to say to the proxy, or None when the relay was not found in time."""
         if found is None:
             self._relay_is_down(relay, "its address was not found")
+            return None
+        if relay and self._clock() >= self._deadline:
+            # The name server was slow, not the relay, and the address is kept now.
+            log.info("VPN exit %s: no time left after looking up relay %s", self.way.exit, relay)
             return None
         self.relay = relay
         self._steps = handshake(self.address, self.port, found)

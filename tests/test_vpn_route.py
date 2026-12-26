@@ -19,11 +19,13 @@ from istota.sandbox.vpn_route import (
     DEFAULT_EXIT,
     MAX_REPLY_HEAD_BYTES,
     VPN_PROXY,
+    ExitUnavailable,
     RelayFailed,
     SiteFailed,
     VpnRoute,
     Way,
     handshake,
+    open_connection,
     openings,
     reads_go_direct,
     relay_address,
@@ -555,6 +557,20 @@ class TestOpenings:
         now[0] += 4.0
         assert next(shares).share_seconds == 4.0
         assert next(shares, None) is None
+
+    def test_a_lookup_that_takes_all_the_time_is_the_exits_failure(self, now):
+        """Not the VPN's: its proxy was never asked. The relay did nothing wrong, so
+        it keeps its place, and its address is there for the next read."""
+        def resolve(host, port):
+            now[0] += 6.0
+            return ["10.124.0.1"]
+
+        (opening,) = openings(self.WAY, ["192.0.2.9"], 443, 5.0, resolve, clock=lambda: now[0])
+        with pytest.raises(ExitUnavailable) as err:
+            open_connection(opening, lambda seconds: pytest.fail("connected with no time left"))
+        assert err.value.exit == "warsaw"
+        assert relay_order(self.WAY.relays, clock=lambda: now[0]) == ["one", "two"]
+        assert relay_address("one", lambda *_: pytest.fail("looked up again"), clock=lambda: now[0]) == "10.124.0.1"
 
     def test_no_time_left_ends_them(self, now):
         attempts = self._openings(now, Way(), 9.0)
