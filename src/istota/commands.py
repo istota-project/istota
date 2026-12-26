@@ -1375,9 +1375,9 @@ def _in_incognito_room(ctx: CommandContext) -> bool:
 def _task_refusal(ctx: CommandContext, task: "db.Task") -> str | None:
     """The refusal for showing ``task`` here, else None.
 
-    A shared room may see its own turns. A task from another room, or from
-    before the room was shared, is the user's own: its trace and prompt can hold
-    more than the transcript shows.
+    A shared room may see its own turns. A task from another room, from before
+    the room was shared, or a job whose answer the room was not given, is the
+    user's own: its trace and prompt can hold more than the transcript shows.
     """
     conn = ctx.conn
     here = db._canonical_room_token(conn, _room_token(ctx))
@@ -1386,7 +1386,10 @@ def _task_refusal(ctx: CommandContext, task: "db.Task") -> str | None:
         if task.conversation_token else None
     )
     if task_room == here and not (
-        _in_shared_room(ctx) and db.turns_before_sharing(conn, here, [task.id])
+        _in_shared_room(ctx) and (
+            db.turns_before_sharing(conn, here, [task.id])
+            or db.unposted_jobs(conn, here, [task.id])
+        )
     ):
         return None
     if task.incognito:

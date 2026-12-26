@@ -188,7 +188,7 @@ Several are separated with commas. The bot can list a user's rooms with their to
 
 `room` is always the room's own token, never its Talk token. When `target` names the same room, the result shows as an answer in it. When it names another, it shows as a separate note there. A job does not post into a shared room other than its own `room`.
 
-A job's result is not part of what the bot remembers of a chat.
+In a shared room the bot knows of a job only the answer the room was given. One that went elsewhere, or that a quiet job kept back, does not come up there. In a room of your own the bot can refer to the job's last results when you ask.
 
 ### Quiet jobs
 

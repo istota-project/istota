@@ -3305,7 +3305,8 @@ def run_channel_memory_maintenance(
     conn: "db.sqlite3.Connection", config: Config,
 ) -> list[str]:
     """Memory retention for every room in `channel_retention_tokens`, after
-    dropping what deleted rooms left in the index.
+    dropping what deleted rooms, and jobs a shared room was not shown, left in
+    the index.
 
     Returns the rooms passed. Runs daily from `scheduler.check_memory_maintenance`.
     """
@@ -3316,6 +3317,12 @@ def run_channel_memory_maintenance(
         forget_deleted_rooms(conn)
     except Exception as e:
         logger.error("Clearing the index of deleted rooms failed: %s", e)
+    _release_write_lock(conn)
+    try:
+        from .search import forget_unposted_jobs
+        forget_unposted_jobs(conn)
+    except Exception as e:
+        logger.error("Clearing unposted jobs from the index failed: %s", e)
     _release_write_lock(conn)
     for token in channel_retention_tokens(config, conn):
         try:

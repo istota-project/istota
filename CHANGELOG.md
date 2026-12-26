@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Revoking a credential's access before your first task no longer has that task give the access back.
 - The progress list shows a private step as "🔒 Private request". It was called a relay request, without an icon, even when it was a wallet, location or room message step.
 - Watching the bot's browser in the console no longer stops it from opening pages. A mouse button or key held when the console closed stayed held, and a menu or print dialog left open stayed in the way, so every page ended on `about:blank`. Held input is now released when a console closes, and the bot clears whatever is left before it acts.
+- In a shared room the bot uses a scheduled job or a briefing only as far as the room was given its answer. A job whose answer goes elsewhere, or a quiet one with nothing to report, no longer counts as part of the room's conversation, search or nightly notes. Search entries made earlier are removed; text already in a room's dated notes cannot be told apart and stays, so look through those if you had such a job.
 
 ## [0.59.0] - 2026-12-25
 

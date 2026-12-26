@@ -6082,6 +6082,16 @@ def room_is_shared(conn: sqlite3.Connection, room_token: str) -> bool:
     return members > 1
 
 
+def others_read_room(conn: sqlite3.Connection, room_token: str) -> bool:
+    """Whether what one person alone was given must stay out of this room.
+
+    `room_is_shared`, and a group's own room at any headcount, since the
+    group's later members read its history.
+    """
+    room = get_room(conn, _canonical_room_token(conn, room_token, cross_surface=False))
+    return is_group_owned_room(room) or room_is_shared(conn, room_token)
+
+
 def room_was_ever_shared(conn: sqlite3.Connection, room_token: str) -> bool:
     """More than one human has ever been in this room, present or not.
 
@@ -6130,7 +6140,9 @@ def audience_persons(conn: sqlite3.Connection, room_token: str) -> set[str]:
 
 def _only_reader(conn: sqlite3.Connection, room_token: str) -> str | None:
     """The istota user who alone reads this room, or None: several people do,
-    nobody does, or the one who is left is no user here."""
+    nobody does, the one who is left is no user here, or it is a group's own."""
+    if others_read_room(conn, room_token):
+        return None
     persons = audience_persons(conn, _canonical_room_token(conn, room_token))
     if len(persons) != 1:
         return None
@@ -6374,6 +6386,91 @@ def turns_hidden_from(
     return hidden
 
 
+JOB_SOURCE_TYPES = ("scheduled", "briefing")
+
+# Has a room, and nobody in it wrote its prompt: a job's or a briefing's run,
+# and a subtask, whose prompt the task that made it wrote.
+_UNASKED_SOURCE_TYPES = (*JOB_SOURCE_TYPES, "subtask")
+
+
+def _job_turns(
+    conn: sqlite3.Connection, room_token: str, task_ids: Iterable[int],
+    viewer: str | None,
+) -> set[int]:
+    """Which of `task_ids` are jobs, briefings or subtasks, without those of
+    `viewer`.
+
+    They run at their owner's reach, and the room was asked nothing: a prompt
+    it never saw, and an answer that may have gone elsewhere. Once retention
+    deleted the row nothing names an owner, so it counts wherever others have
+    been in the room, by the source its message kept, or with no message at all.
+    """
+    ids = sorted({int(i) for i in task_ids})
+    room_token = _canonical_room_token(conn, room_token)
+    if not ids or get_room(conn, room_token) is None:
+        return set()
+    marks = ", ".join("?" for _ in ids)
+    rows = {
+        r["id"]: r for r in conn.execute(
+            f"SELECT id, source_type, user_id FROM tasks WHERE id IN ({marks})", ids,
+        )
+    }
+    jobs = {
+        i for i, r in rows.items()
+        if r["source_type"] in _UNASKED_SOURCE_TYPES and (viewer is None or r["user_id"] != viewer)
+    }
+    deleted = [i for i in ids if i not in rows]
+    if deleted and (viewer is None or room_was_ever_shared(conn, room_token)):
+        marks = ", ".join("?" for _ in deleted)
+        asked = {
+            r[0] for r in conn.execute(
+                f"SELECT task_id FROM messages WHERE room_token = ? AND task_id IN ({marks}) "
+                f"AND origin_surface NOT IN ({', '.join('?' for _ in _UNASKED_SOURCE_TYPES)})",
+                (room_token, *deleted, *_UNASKED_SOURCE_TYPES),
+            )
+        }
+        jobs.update(i for i in deleted if i not in asked)
+    return jobs
+
+
+def turns_cut_to_transcript(
+    conn: sqlite3.Connection, room_token: str, task_ids: Iterable[int],
+    *, viewer: str | None = None,
+) -> set[int]:
+    """Which of `task_ids` may be used only as the room's transcript shows them.
+
+    Turns from when one person alone read the room, and every job, briefing and
+    subtask (`_job_turns`). With `viewer`, for a reader nobody else reads along
+    with, their own are left out (`turns_hidden_from`).
+    """
+    ids = {int(i) for i in task_ids}
+    before = (
+        turns_before_sharing(conn, room_token, ids) if viewer is None
+        else turns_hidden_from(conn, room_token, viewer, ids)
+    )
+    return before | _job_turns(conn, room_token, ids, viewer)
+
+
+def unposted_jobs(
+    conn: sqlite3.Connection, room_token: str, task_ids: Iterable[int],
+    *, source_types: tuple[str, ...] = _UNASKED_SOURCE_TYPES,
+) -> set[int]:
+    """Which of `task_ids` are jobs, briefings or subtasks whose answer the
+    room's transcript does not hold. One whose task row is gone is not named."""
+    ids = sorted({int(i) for i in task_ids})
+    if not ids:
+        return set()
+    return {
+        r[0] for r in conn.execute(
+            f"SELECT id FROM tasks WHERE id IN ({', '.join('?' for _ in ids)}) "
+            f"AND source_type IN ({', '.join('?' for _ in source_types)}) "
+            "AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.room_token = ? "
+            "  AND m.task_id = tasks.id AND m.role = 'assistant')",
+            (*ids, *source_types, _canonical_room_token(conn, room_token)),
+        )
+    }
+
+
 def _audience_stays(
     conn: sqlite3.Connection, room_token: str,
 ) -> dict[str, list[tuple[str, str | None]]]:
@@ -6419,24 +6516,21 @@ def _shown_bodies(
 def turns_as_the_room_shows(
     conn: sqlite3.Connection, room_token: str, turns: list, *, viewer: str | None = None,
 ) -> list:
-    """`turns` with those from before the room was shared cut to the transcript.
+    """`turns` with those of `turns_cut_to_transcript` cut to the transcript.
 
     For a reader whose output other people see, or with `viewer` for what one
-    person sees, who keeps their own (`turns_hidden_from`). `turns` are `Task` or
-    `ConversationMessage`, both keyed on the task id; a turn with no task
-    (id 0) is a transcript row already.
+    person sees, who keeps their own. `turns` are `Task` or
+    `ConversationMessage`, both keyed on the task id; a turn with no task (id 0)
+    is a transcript row already.
     """
     ids = [t.id for t in turns if t.id]
-    before = (
-        turns_before_sharing(conn, room_token, ids) if viewer is None
-        else turns_hidden_from(conn, room_token, viewer, ids)
-    )
-    if not before:
+    cut = turns_cut_to_transcript(conn, room_token, ids, viewer=viewer)
+    if not cut:
         return turns
-    bodies = _shown_bodies(conn, room_token, before)
+    bodies = _shown_bodies(conn, room_token, cut)
     kept = []
     for turn in turns:
-        if turn.id in before:
+        if turn.id in cut:
             if turn.id not in bodies:
                 continue
             prompt, result = bodies[turn.id]
@@ -6452,15 +6546,15 @@ def drop_unshown_turns(
 ) -> list:
     """Memory-search hits `viewer` may see of this room's own turns.
 
-    In a shared room every turn from before it was shared is cut, since others
-    read the answer. In a room only `viewer` reads, those of whoever was alone
-    in it earlier are (`turns_hidden_from`).
+    In a room others read, the turns of `turns_cut_to_transcript` are cut,
+    since others read the answer. In a room only `viewer` reads, their own are
+    left whole.
 
     An indexed turn holds the task's prompt and result, which for one from
-    before the room was shared can be more than the transcript shows. Such a
-    hit is cut to what the transcript holds: whole, the answer alone (a job's
-    post, whose prompt nobody was shown), or nothing. Hits from elsewhere are
-    the reader's own reach and stay.
+    before the room was shared, or a job, can be more than the transcript
+    shows. Such a hit is cut to what the transcript holds: whole, the answer
+    alone (a job's post, whose prompt nobody was shown), or nothing. Hits from
+    elsewhere are the reader's own reach and stay.
 
     `results` are `memory.search` results. When this cannot be told, every
     conversation hit goes rather than a guess.
@@ -6474,14 +6568,13 @@ def drop_unshown_turns(
     try:
         room_token = _canonical_room_token(conn, token)
         here = _indexed_for_room(conn, room_token, {int(r.source_id) for r in turns})
-        before = (
-            turns_before_sharing(conn, room_token, here)
-            if room_is_shared(conn, room_token)
-            else turns_hidden_from(conn, room_token, viewer, here)
+        cut = turns_cut_to_transcript(
+            conn, room_token, here,
+            viewer=None if others_read_room(conn, room_token) else viewer,
         )
         shown = {
             ident: " ".join(f"User: {prompt} Bot: {result}".split())
-            for ident, (prompt, result) in _shown_bodies(conn, room_token, before).items()
+            for ident, (prompt, result) in _shown_bodies(conn, room_token, cut).items()
         }
     except Exception:  # noqa: BLE001 - fail toward hiding
         logger.debug("Could not read the room's turns for memory search", exc_info=True)
@@ -6489,7 +6582,7 @@ def drop_unshown_turns(
     turn_ids = {id(r) for r in turns}
     kept = []
     for hit in results:
-        if id(hit) in turn_ids and int(hit.source_id) in before:
+        if id(hit) in turn_ids and int(hit.source_id) in cut:
             transcript = shown.get(int(hit.source_id), "")
             text = " ".join(hit.content.split())
             if text not in transcript:
@@ -15049,10 +15142,11 @@ def get_completed_channel_tasks_since(
 
     Returns list of Task objects ordered by id ascending.
 
-    A turn from when one person alone read the room is cut to what the
-    transcript shows (`turns_as_the_room_shows`), since whoever is in the room
-    reads the notes this feeds. Only that person, alone in the room again or
-    still, keeps it whole; where nobody can be named it is cut (#1428).
+    A turn from when one person alone read the room, and every job and briefing,
+    is cut to what the transcript shows (`turns_as_the_room_shows`), since
+    whoever is in the room reads the notes this feeds. Only its own user, alone
+    in the room again or still, keeps it whole; where nobody can be named it is
+    cut (#1428).
 
     Excludes a guest's turn (multiplayer D2): a guest's words are extracted into
     nobody's memory, and `CHANNEL.md` is read by every later task in the room.

@@ -1432,6 +1432,19 @@ def _canonical_talk_room(conn, talk_token: str) -> str:
     return db.resolve_room_token(conn, "talk", talk_token) or talk_token
 
 
+def _talk_post_leaves_shared_room(
+    conn, talk_token: str, transcript_token: str | None,
+) -> bool:
+    """Whether a Talk post goes to another room than its transcript room, and
+    others read the transcript room: a row there would show them an answer
+    they were not sent."""
+    return bool(
+        transcript_token
+        and _canonical_talk_room(conn, talk_token) != transcript_token
+        and db.others_read_room(conn, transcript_token)
+    )
+
+
 def _talk_result_mirror_body(
     conn, task, talk_token: str, transcript_token: str | None,
     body: str, web_push_dests,
@@ -5525,9 +5538,12 @@ def _process_one_task(
                         db.log_task(conn, task_id, "info", "Silent scheduled job: action taken")
                         if talk_token:
                             post_talk_message = result_to_post
-                            _store_room_turn(
-                                conn, task, transcript_token, result_to_post,
-                            )
+                            if not _talk_post_leaves_shared_room(
+                                conn, talk_token, transcript_token,
+                            ):
+                                _store_room_turn(
+                                    conn, task, transcript_token, result_to_post,
+                                )
                     else:
                         db.log_task(conn, task_id, "info", "Silent scheduled job: no action needed")
 
@@ -5584,16 +5600,15 @@ def _process_one_task(
                     # apart; now they can, and a Talk post into some other room
                     # is not evidence that the answer belongs here (ISSUE-247).
                     #
-                    # The second clause keeps the *old* rule wherever the old
-                    # rule applied — a task whose transcript room is its own
-                    # token, i.e. everything but a routed email. A scheduled job
-                    # sitting in room A with `output_target="talk:B"` stored its
-                    # answer in A, and while ISSUE-164's rule arguably says it
-                    # should not, taking that row away is a behaviour change
-                    # this issue was not asked to make and would silently drop
-                    # a job's only transcript. Tightening it is its own change.
+                    # The second clause keeps the *old* rule where one person
+                    # reads the room: a scheduled job sitting in room A with
+                    # `output_target="talk:B"` keeps its transcript in A. A room
+                    # others read holds only what was sent there.
                     _talk_lands_here = bool(
                         plan_talk and talk_token and transcript_token
+                        and not _talk_post_leaves_shared_room(
+                            conn, talk_token, transcript_token,
+                        )
                         and (
                             _canonical_talk_room(conn, talk_token)
                             == transcript_token
@@ -5948,6 +5963,17 @@ def _process_one_task(
                 # The task is finished, so its room can be deleted before this.
                 if task.conversation_token and db.room_is_deleted(conn, task.conversation_token):
                     conversations_to_index = []
+                # The room's own copy is recalled for everyone in it, so a job
+                # it was not given the answer of has none.
+                if (
+                    task.conversation_token
+                    and db.others_read_room(conn, task.conversation_token)
+                    and db.unposted_jobs(conn, task.conversation_token, [task_id])
+                ):
+                    conversations_to_index = [
+                        entry for entry in conversations_to_index
+                        if entry[0] != f"channel:{task.conversation_token}"
+                    ]
                 for namespace, indexed_body, speaker in conversations_to_index:
                     index_conversation(conn, namespace, task_id, task.prompt,
                                        indexed_body, speaker=speaker)
