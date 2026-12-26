@@ -2462,6 +2462,8 @@ def cmd_user_remove(args):
         print(f"No profile row for {args.name!r}; removed anything else left under that id.")
     for line in report.done:
         print(f"Archived {line}")
+    for line in report.deleted:
+        print(f"Deleted {line}")
     for line in report.kept:
         print(f"Kept {line}")
     print(f"Archive: {report.archive}")

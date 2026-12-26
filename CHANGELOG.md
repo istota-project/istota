@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A question the bot asks you in private about a shared room now stays private after you approve it. The answer in the room shows other members only that approval was asked for, for earlier answers too.
 - An answer on an email thread goes to the people on the mail it answers. A mail that arrives before the answer is sent adds nobody. Somebody dropped from the thread since is still left out.
 - Istota notices within seconds when somebody is added to or removed from a Talk conversation, without anybody writing there. In a conversation that receives your alerts, log or briefings, a guest who joins through a link is noticed within about five minutes.
+- An account made under the ID of a removed user no longer finds that user's purchases, relayed questions, sign-up mail or temporary files. `istota user remove` archives the first three and deletes the files. The other person in a relayed question keeps it, and replies to mail the bot sent for the removed user start no task. For users you removed earlier, run the command once more, before the ID is used again.
 
 ## [0.59.0] - 2026-12-25
 

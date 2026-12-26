@@ -383,16 +383,28 @@ def _hostless_thread(conn, config: Config, email) -> str | None:
     return room.host or db.REMOVED_MAIL_OWNER
 
 
+def answers_removed_mail(conn, email) -> bool:
+    """Whether a mail answers one the bot sent for an account that is gone.
+
+    A plus address then names nobody: the id in it may be a new account's, and
+    the conversation is not.
+    """
+    sent = match_thread(conn, email) if conn is not None else None
+    return sent is not None and sent.user_id == db.REMOVED_MAIL_OWNER
+
+
 def recorded_owner(config: Config, conn, email) -> str | None:
     """Who the poll files a mail under that it can route to nobody: the owner
-    of an earlier record of it, else of its thread.
+    of an earlier record of it, else of the mail the bot sent that it answers,
+    else of its thread.
 
     The value as stored, which may name an account that is gone. With it, the
     next reply on the thread finds a record even when it names only this mail.
     """
+    sent = match_thread(conn, email)
     return (
-        _own_record(conn, email, filing=True) or _referenced_record(conn, email)
-        or _hostless_thread(conn, config, email)
+        _own_record(conn, email, filing=True) or (sent.user_id if sent else None)
+        or _referenced_record(conn, email) or _hostless_thread(conn, config, email)
     )
 
 
@@ -464,7 +476,11 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
             return routed[1]
     uid = extract_user_from_recipient(config, email)
     if uid:
-        return _FORMER_PRIVATE_OWNER if own and own not in config.users else uid
+        if own and own not in config.users:
+            return _FORMER_PRIVATE_OWNER
+        if sender_user != uid and answers_removed_mail(conn, email):
+            return _FORMER_PRIVATE_OWNER
+        return uid
     # Unknown or closed double tags are never part of the shared mailbox.
     if tails:
         return _SIGNUP_PRIVATE_OWNER
