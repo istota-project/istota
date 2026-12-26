@@ -202,10 +202,8 @@ _manifest_cache: frozenset[str] | None = None
 def manifest_env_names(skills_root: Path | None = None) -> frozenset[str]:
     """Every environment variable name declared by a skill manifest.
 
-    A regex over the frontmatter rather than the real loader: importing
-    `istota.skills` star-imports every skill (~190ms), and this runs at conftest
-    import on every single pytest invocation. The same reason `forge_bin.py` and
-    `git_hardening.py` exist as stdlib-only leaves.
+    A regex over the frontmatter rather than the real loader: the scrub
+    that isolates the tests should not depend on the code under test.
 
     The cost of the regex being wrong is that the set comes back empty and the
     scrub quietly covers less, so `tests/test_env_isolation.py` asserts a floor

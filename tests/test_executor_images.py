@@ -100,7 +100,7 @@ def ocr(monkeypatch):
     """Stub the OCR child boundary and record what it was handed."""
     calls = []
 
-    def fake(path, timeout=60.0):
+    def fake(path, timeout=60.0, *, config=None):
         calls.append(path)
         return {
             "status": "ok", "text": "INVOICE 4471", "confidence": 0.91,
@@ -358,7 +358,7 @@ class TestEffectivePrompt:
         img = _png(tmp_path / "inbox" / "photo.png")
         monkeypatch.setattr(
             image_attachments, "ocr_image_out_of_process",
-            lambda path, timeout=60.0: {
+            lambda path, timeout=60.0, *, config=None: {
                 "status": "ok", "text": "", "confidence": 0, "word_count": 0,
             },
         )

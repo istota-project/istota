@@ -4,7 +4,7 @@ ISSUE-305 moved a task's uv and npm caches off bubblewrap's root tmpfs and onto
 disk, because a cache in RAM is unattributable, capped at half the box's memory,
 and thrown away at task exit so every task downloads again. The cost of fixing
 that is that the caches now *persist*, and nothing removed them: on the
-reference deployment one ``uv sync --all-extras`` is about 1.8 GB of wheels, and
+reference deployment one large ``uv sync`` could be 1.8 GB of wheels, and
 the volume the caches share with ``developer.repos_dir`` was already at 79%.
 Turning the key on without this module trades a bounded RAM burn for an
 unbounded disk leak on the fuller resource.
@@ -19,7 +19,7 @@ belongs on a stated cadence.
 **A size ceiling, not an age rule.** An age window is the obvious policy and it
 does not work here. A single dependency resolution writes more than any sane
 window's worth of bytes at once — 456 MB for one ``uv sync --extra test`` plus
-``npm ci``, roughly 1.8 GB for ``--all-extras`` — so a rule phrased in days
+``npm ci``, up to 1.8 GB for a large project — so a rule phrased in days
 either keeps everything or throws away a cache that is minutes old and about to
 be reused. What the operator actually has is a fixed volume, so the budget is
 stated in bytes. Every visited cache gets the cheap reclaim first (``uv cache

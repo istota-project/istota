@@ -8,6 +8,7 @@ import pytest
 
 pytest.importorskip("pytesseract", reason="pytesseract not installed (install with: uv sync --extra transcribe)")
 pytest.importorskip("PIL", reason="Pillow not installed (install with: uv sync --extra transcribe)")
+import pytesseract
 from PIL import Image
 
 import istota.skills.transcribe as transcribe_pkg
@@ -15,8 +16,16 @@ from istota.skills.transcribe import (
     build_parser,
     cmd_ocr,
     main,
-    preprocess_image,
 )
+from istota.lib.ocr_leaf import preprocess_image
+
+from .support.decode import decode_in_process
+
+
+@pytest.fixture(autouse=True)
+def _in_process(monkeypatch):
+    """Tesseract is stubbed here, so the decode child runs in this process."""
+    decode_in_process(monkeypatch)
 
 
 class TestPreprocessImage:
@@ -164,7 +173,7 @@ class TestCmdOcr:
         image_path = tmp_path / "test.png"
         Image.new("RGB", (100, 100), color="white").save(image_path)
 
-        mock_to_data.side_effect = Exception("Tesseract not found")
+        mock_to_data.side_effect = pytesseract.TesseractNotFoundError()
 
         args = MagicMock()
         args.image_path = str(image_path)
@@ -173,7 +182,7 @@ class TestCmdOcr:
         result = cmd_ocr(args)
 
         assert result["status"] == "error"
-        assert "Tesseract not found" in result["error"]
+        assert "tesseract is not installed" in result["error"]
 
 
 class TestBuildParser:
@@ -215,8 +224,8 @@ class TestMain:
     root there; without one the allowlist is empty and everything is refused,
     which is the right answer for a CLI nobody told who is asking.
 
-    The daemon's own automatic OCR is untouched by this: it spawns
-    `python -m istota.lib.ocr_leaf`, not this skill.
+    The daemon's own automatic OCR is untouched by this: it does not run this
+    skill.
     """
 
     @pytest.fixture

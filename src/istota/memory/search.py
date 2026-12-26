@@ -1,6 +1,6 @@
 """Semantic memory search — hybrid BM25 + vector search over conversations and memory files.
 
-Gracefully degrades to BM25-only if sqlite-vec or sentence-transformers is unavailable.
+Gracefully degrades to BM25-only if sqlite-vec or the embedding model is unavailable.
 """
 
 import hashlib
@@ -13,10 +13,12 @@ import stat
 import struct
 import threading
 from collections.abc import Collection
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 
+from istota.lib import local_models
 from istota.lib.text_match import fts5_quote, only_punctuation
 
 logger = logging.getLogger("istota.memory_search")
@@ -64,41 +66,102 @@ class SearchResult:
 # Embedding helpers (lazy-loaded)
 # ---------------------------------------------------------------------------
 
-EMBEDDING_MODEL = "all-MiniLM-L6-v2"
+# The model reads at most this many tokens of a text; the rest is cut.
+_EMBED_MAX_TOKENS = 256
+_EMBED_BATCH_SIZE = 32
+
+
+@dataclass(frozen=True)
+class _EmbeddingModel:
+    session: object  # onnxruntime.InferenceSession
+    tokenizer: object  # tokenizers.Tokenizer
+
+
+@contextmanager
+def _native_stderr_discarded():
+    """Drop what is written straight to file descriptor 2, in a one-thread process.
+
+    The redirect is process-wide, so in the daemon it would lose other threads'
+    log lines; there this does nothing.
+    """
+    if threading.active_count() > 1:
+        yield
+        return
+    saved = os.dup(2)
+    try:
+        with open(os.devnull, "wb") as devnull:
+            os.dup2(devnull.fileno(), 2)
+        yield
+    finally:
+        os.dup2(saved, 2)
+        os.close(saved)
 
 
 def _quiet_model_libraries():
-    """Turn off the Hub's and transformers' progress bars and warnings.
+    """Turn off the Hub's and onnxruntime's progress bars and warnings.
 
     `memory_search` runs in a fresh process per call, so whatever the load
-    prints reaches the model as tool output, about 30 KB of it (ISSUE-1277). A
-    failed load still raises, and `_get_model` logs that itself. The switches
-    are process-wide, so the daemon's log loses these libraries' warnings too;
-    nothing else in the daemon uses either library. Best effort: a library that
-    moved these switches costs noise, never the load.
+    prints reaches the model as tool output (ISSUE-1277). A failed load still
+    raises, and `_get_model` logs that itself. The switches are process-wide, so
+    the daemon's log loses these libraries' warnings too; nothing else in the
+    daemon uses either library. Best effort: a library that moved these switches
+    costs noise, never the load.
     """
     try:
+        import onnxruntime
         from huggingface_hub.utils import disable_progress_bars
         from huggingface_hub.utils import logging as hub_logging
-        from transformers.utils import logging as transformers_logging
 
         disable_progress_bars()
         hub_logging.set_verbosity_error()
-        transformers_logging.disable_progress_bar()
-        transformers_logging.set_verbosity_error()
+        onnxruntime.set_default_logger_severity(3)  # errors only
     except Exception as e:
         logger.debug("Could not quiet the embedding model's libraries: %s", e)
 
 
+def _model_threads() -> int:
+    if hasattr(os, "sched_getaffinity"):  # not on macOS
+        usable = len(os.sched_getaffinity(0))
+    else:
+        usable = os.cpu_count() or 1
+    # A task's CPU quota does not show here, and waiting threads spend it: on a
+    # two-core quota, twelve took twice as long as four.
+    return min(usable, 4)
+
+
+def _load_model() -> _EmbeddingModel:
+    # On a CPU it does not know, an arm64 VM on a Mac among them, onnxruntime
+    # warns while it is imported, before its log level can be set.
+    with _native_stderr_discarded():
+        import onnxruntime
+    from tokenizers import Tokenizer
+
+    _quiet_model_libraries()
+    files = local_models.fetch_model(local_models.EMBEDDING)
+    # The file carries settings of its own, a fixed 128 tokens for both.
+    tokenizer = Tokenizer.from_file(str(files["tokenizer.json"]))
+    tokenizer.enable_truncation(max_length=_EMBED_MAX_TOKENS)
+    tokenizer.enable_padding()
+
+    options = onnxruntime.SessionOptions()
+    # With the arena on, the daemon keeps the memory of its largest batch.
+    options.enable_cpu_mem_arena = False
+    # Left to itself onnxruntime pins one thread to each of the machine's CPUs,
+    # and prints an error for each one a container may not use.
+    options.intra_op_num_threads = _model_threads()
+    session = onnxruntime.InferenceSession(
+        str(files["onnx/model.onnx"]), options, providers=["CPUExecutionProvider"],
+    )
+    return _EmbeddingModel(session, tokenizer)
+
+
 def _get_model():
-    """Load sentence-transformers model on first call. Returns None if unavailable.
+    """Load the embedding model on first call. Returns None if unavailable.
 
     Serialized, because `WorkerPool` workers are threads in the daemon and
     several tasks routinely finish memory-indexing in the same second. Without
-    the lock each of them saw `_model is None` and built its own
-    `SentenceTransformer`; the last assignment won and the rest stayed resident
-    with nothing referencing them. Measured at 80 MB for three concurrent loads
-    against 34 MB for one, 46 MB of which survived both gc and `malloc_trim`
+    the lock each of them saw `_model is None` and built its own copy; the last
+    assignment won and the rest stayed resident with nothing referencing them
     (ISSUE-273).
 
     The unlocked read in front of the lock is the fast path — every call after
@@ -108,7 +171,7 @@ def _get_model():
     next restart.
 
     Serializing does mean the cold load blocks the other callers, and on a host
-    with no cached copy of the weights that load includes a download. That is
+    with no cached copy of the model that load includes a download. That is
     the intended trade: concurrent loads are the defect, not a fast path worth
     keeping, and the alternative — build outside the lock and compare-and-set —
     reintroduces exactly the duplicate resident copies this exists to remove.
@@ -123,31 +186,38 @@ def _get_model():
             return _model
         logger.info("Loading embedding model (first use; other callers wait here)")
         try:
-            from sentence_transformers import SentenceTransformer
-            _quiet_model_libraries()
-            # A cached copy needs no request, and so draws no server warning.
-            # On a miss the attempt also warns that it is building a model with
-            # mean pooling, which it then discards for the download.
-            st_logger = logging.getLogger("sentence_transformers")
-            st_level = st_logger.level
-            st_logger.setLevel(logging.ERROR)
-            try:
-                _model = SentenceTransformer(EMBEDDING_MODEL, local_files_only=True)
-            except OSError as e:
-                logger.info("Embedding model not in the local cache, downloading: %s", e)
-                _model = None
-            finally:
-                st_logger.setLevel(st_level)
-            if _model is None:
-                _model = SentenceTransformer(EMBEDDING_MODEL)
-            logger.info("Loaded embedding model: %s", EMBEDDING_MODEL)
+            _model = _load_model()
+            logger.info("Loaded embedding model: %s", local_models.EMBEDDING.name)
             return _model
-        except ImportError:
-            logger.warning("sentence-transformers not installed, vector search unavailable")
+        except ImportError as e:
+            logger.warning("Embedding packages not installed, vector search unavailable: %s", e)
             return None
         except Exception as e:
             logger.warning("Failed to load embedding model: %s", e)
             return None
+
+
+def _embed(model: _EmbeddingModel, texts: list[str]) -> list[list[float]]:
+    """One unit-length vector per text: the mean of its token vectors."""
+    import numpy as np
+
+    vectors: list[list[float]] = [[] for _ in texts]
+    # Every text in a batch is padded to its longest, so batch like with like.
+    order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+    for start in range(0, len(order), _EMBED_BATCH_SIZE):
+        batch = order[start:start + _EMBED_BATCH_SIZE]
+        encoded = model.tokenizer.encode_batch([texts[i] for i in batch])
+        ids = np.array([e.ids for e in encoded], dtype=np.int64)
+        mask = np.array([e.attention_mask for e in encoded], dtype=np.int64)
+        hidden = model.session.run(None, {
+            "input_ids": ids, "attention_mask": mask, "token_type_ids": np.zeros_like(ids),
+        })[0]
+        weights = mask[..., None].astype(np.float32)
+        pooled = (hidden * weights).sum(axis=1) / weights.sum(axis=1)
+        pooled /= np.linalg.norm(pooled, axis=1, keepdims=True)
+        for i, vector in zip(batch, pooled.astype(np.float32)):
+            vectors[i] = vector.tolist()
+    return vectors
 
 
 def embed_text(text: str) -> list[float] | None:
@@ -155,8 +225,7 @@ def embed_text(text: str) -> list[float] | None:
     model = _get_model()
     if model is None:
         return None
-    embedding = model.encode(text, normalize_embeddings=True, show_progress_bar=False)
-    return embedding.tolist()
+    return _embed(model, [text])[0]
 
 
 def embed_batch(texts: list[str]) -> list[list[float]] | None:
@@ -166,8 +235,7 @@ def embed_batch(texts: list[str]) -> list[list[float]] | None:
     model = _get_model()
     if model is None:
         return None
-    embeddings = model.encode(texts, normalize_embeddings=True, show_progress_bar=False)
-    return [e.tolist() for e in embeddings]
+    return _embed(model, texts)
 
 
 def _serialize_embedding(embedding: list[float]) -> bytes:
@@ -230,10 +298,13 @@ def enable_vec_extension(conn: sqlite3.Connection) -> bool:
     return True
 
 
-def _embeddings_installed() -> bool:
+def _missing_embedding_packages() -> list[str]:
     import importlib.util
 
-    return importlib.util.find_spec("sentence_transformers") is not None
+    return [
+        name for name in ("onnxruntime", "tokenizers", "huggingface_hub", "numpy")
+        if importlib.util.find_spec(name) is None
+    ]
 
 
 def vector_search_status() -> tuple[str, str]:
@@ -253,8 +324,9 @@ def vector_search_status() -> tuple[str, str]:
         return "failed", " ".join(str(e).split())[:300] or type(e).__name__
     finally:
         conn.close()
-    if not _embeddings_installed():
-        return "no_embeddings", "sentence-transformers is not installed"
+    missing = _missing_embedding_packages()
+    if missing:
+        return "no_embeddings", f"not installed: {', '.join(missing)}"
     return "loaded", str(version)
 
 
@@ -871,9 +943,8 @@ def reindex_skill_overlays(
     `skill_overlay` is outside EPHEMERAL_SOURCE_TYPES, so `cleanup_old_chunks`
     will never reclaim those rows and they would stay searchable forever.
 
-    The import is function-local because `istota.skills` star-imports every
-    skill on the way to `_loader`, and this module is on the executor's recall
-    path.
+    The import is function-local because only this function needs the skill
+    loader, and this module is on the executor's recall path.
     """
     from istota.skills._loader import (
         OVERLAY_MAX_BYTES,

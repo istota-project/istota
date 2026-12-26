@@ -70,8 +70,10 @@ import json
 import logging
 import re
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from istota import db
 from istota.lib.untrusted import frame_untrusted
@@ -91,6 +93,9 @@ from istota.relay.requests import (
 )
 from istota.rooms.scopes import canonical_token, is_current_member  # noqa: F401 — canonical_token re-exported; one copy
 from istota.transport.reply_quote import quoted_trigger
+
+if TYPE_CHECKING:
+    from istota.notifications.store import RaiseResult
 
 logger = logging.getLogger(__name__)
 
@@ -175,7 +180,7 @@ class PrivateDelivery:
     kind: str = ""
     delivery_reference: str = ""
     #: The bell row a whisper with no private room became, for `deliver_pending`.
-    notice: object = None
+    notice: "RaiseResult | None" = None
 
 
 # ---------------------------------------------------------------------------
@@ -187,6 +192,8 @@ def _checked(conn, token, user_id: str, *, surface: str, allow_phone: bool = Fal
     if not token or not db.is_private_room_of(conn, token, user_id, allow_phone=allow_phone):
         return None
     room = db.get_room(conn, token)
+    if room is None:
+        return None
     talk = db.get_room_binding(conn, room.token, "talk")
     return PrivateDestination(room_token=room.token, surface=surface,
                               talk_ref=talk.surface_ref if talk else None,
@@ -250,7 +257,7 @@ def private_room_for(conn, config, user_id: str, about_token: str) -> PrivateDes
     from istota.transport.routing import phone_room
 
     parent = canonical_token(conn, about_token) if about_token else None
-    first = _web_room
+    first: Callable[..., PrivateDestination | None] | None = _web_room
     phone = phone_room(conn, parent) if parent else None
     if phone is not None and phone.group and phone.surface == "whatsapp":
         first = _whatsapp_room
@@ -533,7 +540,7 @@ def linked_room(conn, task) -> str | None:
         return None
     parent = canonical_token(conn, about)
     room = db.get_room(conn, parent) if parent else None
-    if room is None or room.archived:
+    if parent is None or room is None or room.archived:
         return None
     if not is_current_member(conn, parent, task.user_id):
         return None
@@ -586,7 +593,7 @@ def my_notes_room(conn, task) -> str | None:
 
     token = canonical_token(conn, task.conversation_token) if task.conversation_token else None
     room = db.get_room(conn, token) if token else None
-    if room is None:
+    if token is None or room is None:
         return None
     if getattr(task, "guest_participant_id", None) is not None:
         if _host_of(conn, token) != task.user_id:
@@ -636,7 +643,7 @@ def park_about(conn, task) -> str | None:
 
     parent = canonical_token(conn, task.conversation_token) if task.conversation_token else None
     room = db.get_room(conn, parent) if parent else None
-    if room is None:
+    if parent is None or room is None:
         return None
     if (getattr(task, "guest_participant_id", None) is None
             and not (task.is_group_chat or db.room_is_shared(conn, parent)
@@ -850,22 +857,22 @@ def deliver_private(conn, config, *, user_id: str, about_token: str, kind: str,
         logger.warning("private %s %s: room lookup failed (%s); using the bell",
                        kind, reference, type(exc).__name__)
         dest = None
-    common = dict(user_id=user_id, about_token=about, kind=kind,
-                  delivery_reference=delivery_reference)
+    delivery = PrivateDelivery(None, None, user_id=user_id, about_token=about, kind=kind,
+                               delivery_reference=delivery_reference)
     if dest is None:
         notice = None
         if kind in _UNPARKED_KINDS:
             notice = _bell_note(conn, user_id=user_id, about=about,
                                 reference=_bell_reference(kind, reference),
                                 body=body, task_id=task_id)
-        return PrivateDelivery(None, None, notice=notice, **common)
+        return replace(delivery, notice=notice)
     message_id = db.add_message(
         conn, dest.room_token, role="system", body=body, origin_surface=dest.surface,
         about_room_token=about, delivery_reference=delivery_reference,
     )
     if email_note is not None:
         db.set_email_note(conn, message_id, email_note)
-    return PrivateDelivery(dest, message_id, **common)
+    return replace(delivery, dest=dest, message_id=message_id)
 
 
 # ---------------------------------------------------------------------------
@@ -889,7 +896,9 @@ async def _post_talk(config, delivery: PrivateDelivery, text: str) -> bool:
     from istota.relay.requests import RequestError
     from istota.transport.talk import TalkTransport
 
-    ref = delivery.dest.talk_ref
+    ref = delivery.dest.talk_ref if delivery.dest is not None else None
+    if not ref or delivery.message_id is None:
+        return False
     try:
         await message_relays.verify_private_audience(
             config, actor_user_id=delivery.user_id, origin={"talk_ref": ref})
@@ -928,6 +937,8 @@ def ledger_key(message_id: int, delivery_reference: str) -> str:
 
 
 def _ledger_key(delivery: PrivateDelivery) -> str:
+    if delivery.message_id is None:
+        raise ValueError("a delivery with no recorded note has no ledger key")
     return ledger_key(delivery.message_id, delivery.delivery_reference)
 
 
@@ -1208,7 +1219,7 @@ def guest_reply_mode(conn, task) -> str | None:
     if is_email_thread_room(conn, token):
         return "direct"
     policy = room_policy.get_policy(conn, token)
-    return "direct" if policy.guest_reply == room_policy.DIRECT else "held"
+    return "direct" if policy is not None and policy.guest_reply == room_policy.DIRECT else "held"
 
 
 @dataclass(frozen=True)
@@ -1386,7 +1397,7 @@ def propose_guest_reply(conn, config, task, reply: str) -> GuestProposal | None:
         destination = _post_destination(conn, parent, task.user_id)
         if destination["talk_ref"]:
             from istota.transport.talk import TalkTransport
-            if len(reply) > TalkTransport.capabilities.max_message_length:
+            if _too_long(reply, TalkTransport.capabilities.max_message_length):
                 raise RequestError("invalid_rendering")
         label, words = _guest_words(conn, task)
         if len(words) > QUOTE_CHARS:
@@ -1500,6 +1511,10 @@ def _check_location_attachment(attachment, *, actor_user_id: str, text: str) -> 
         raise RequestError("invalid_attachment")
 
 
+def _too_long(text: str, limit: int | None) -> bool:
+    return limit is not None and len(text) > limit
+
+
 def _fingerprint(*parts) -> str:
     return text_hash(json.dumps(list(parts), ensure_ascii=True, separators=(",", ":")))
 
@@ -1512,7 +1527,7 @@ def _live_shared_room(conn, task, actor_user_id: str) -> str:
     """
     parent = canonical_token(conn, task.conversation_token)
     room = db.get_room(conn, parent) if parent else None
-    if (room is None or room.archived
+    if (parent is None or room is None or room.archived
             or not is_current_member(conn, parent, actor_user_id)
             or not is_shared_room(conn, parent, is_group_chat=task.is_group_chat)):
         raise RequestError("not_a_shared_room")
@@ -1741,9 +1756,10 @@ def _post_target(conn, task, user_id: str, room: str | None) -> str:
         about = getattr(task, "about_room_token", None)
         if not about:
             raise RequestError("no_target_room")
-        target = linked_room(conn, task)
-        if target is None:
+        linked = linked_room(conn, task)
+        if linked is None:
             raise RequestError("parent_unavailable")
+        target = linked
     if not db.room_is_shared(conn, target) or not is_current_member(conn, target, user_id):
         raise RequestError("parent_unavailable")
     return target
@@ -1796,7 +1812,7 @@ def hold_room_post(conn, config, *, actor_user_id: str, task_id: int,
         destination = _post_destination(conn, target, actor_user_id)
         if destination["talk_ref"]:
             from istota.transport.talk import TalkTransport
-            if len(text) > TalkTransport.capabilities.max_message_length:
+            if _too_long(text, TalkTransport.capabilities.max_message_length):
                 raise RequestError("invalid_rendering")
         from istota.confirmations import flatten
         bot = flatten(getattr(config, "bot_name", "") or "") or "the assistant"

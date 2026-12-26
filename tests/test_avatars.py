@@ -19,6 +19,8 @@ from istota import user_profiles
 from istota.webui import avatars
 from istota.webui.avatars import AvatarError
 
+from .support.decode import decode_in_process
+
 
 # --- image fixtures ---------------------------------------------------------
 
@@ -239,10 +241,12 @@ class TestNormalizeRefusals:
                 return _real(self, *args, **kwargs)
 
             monkeypatch.setattr(klass, "load", spy)
+        ran = decode_in_process(monkeypatch)
 
         with pytest.raises(AvatarError) as excinfo:
             avatars.normalize(raw, declared_format=None, max_bytes=BIG)
         assert excinfo.value.status == 413
+        assert ran == ["avatar"]
         assert calls == [], "the image was decoded before the ceiling was checked"
 
     @pytest.mark.parametrize("edge", [4000, 20000, 30000])
@@ -343,6 +347,7 @@ class TestNormalizeDraft:
             return real_draft(self, mode, size)
 
         monkeypatch.setattr(JpegImagePlugin.JpegImageFile, "draft", spy)
+        decode_in_process(monkeypatch)
         avatars.normalize(_jpeg(size=(1600, 1200)), declared_format=None, max_bytes=BIG)
         assert calls, "draft() was never called on a JPEG well over the target edge"
         assert calls[0][1] == (avatars.AVATAR_EDGE, avatars.AVATAR_EDGE)

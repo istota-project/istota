@@ -12,6 +12,7 @@ import time
 
 import pytest
 
+from tests.support.sleep_spy import sleep_spy
 from tests.test_browser_exit_reads import (  # noqa: F401 -- fixtures and doubles
     ENDPOINTS, EXIT_WINDOW, PROFILE_WINDOW, URL, api, exits, loads, post,
 )
@@ -72,7 +73,7 @@ def site(exits, monkeypatch):  # noqa: F811
 
     site.tick = lambda: None
     site.slept = now
-    monkeypatch.setattr(time, "sleep", sleep)
+    sleep_spy(monkeypatch, time, record=False, on_sleep=sleep)
     monkeypatch.setattr(module, "_capture_foreground", module.real_capture_foreground)
     monkeypatch.setattr(module.visual, "build_capture", module.real_build_capture)
     monkeypatch.setattr(module.browsing, "detect_captcha", lambda page: site.blocked)

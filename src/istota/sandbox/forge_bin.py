@@ -1,17 +1,16 @@
 """Where the real ``gh`` / ``glab`` binaries are, and how to find them.
 
 A stdlib-only leaf, deliberately. This rule is needed by two callers with
-opposite cost profiles: the developer skill, which is already paying for the
-whole ``istota.skills`` package when it runs, and ``istota.doctor``, which is
+opposite cost profiles: the developer skill, which has its own imports to pay
+for when it runs, and ``istota.doctor``, which is
 called from ``_validate_forge_clis`` on the ``load_config`` path — the daemon,
 the web app, the webhook receiver, every CLI invocation, and every host-side
 skill CLI subprocess the skill proxy spawns *per call*.
 
-Importing ``istota.skills.developer`` to reach it cost ~190 ms of import time on
-every one of those, because ``istota.skills.__init__`` star-imports the whole
-skill set. That is about what five ``--version`` spawns cost, which is exactly
-the expense ``probe=False`` exists to avoid — so the resolution rule lives here
-instead, importable on its own.
+Importing ``istota.skills.developer`` to reach it would load that skill, and
+everything it imports, on every one of those. ``probe=False`` exists to keep
+that path cheap, so the resolution rule lives here instead, importable on its
+own.
 
 ``skills.developer`` re-exports these names, so its own call sites and the tests
 that reach for them keep working.

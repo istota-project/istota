@@ -75,8 +75,8 @@ envelope. `click_stamped` and `click_commands` are the walk over the other
 tree, keyed the way the argparse walk keys, so one coverage check reads both.
 
 Nothing from the package beyond `istota.sandbox.host_paths`, itself a leaf over
-`istota.sandbox.user_scope` — so a skill subprocess pays nothing beyond what
-`istota.skills.__init__` already costs. Click is never imported here either:
+`istota.sandbox.user_scope` — so it adds little to a skill subprocess's
+start. Click is never imported here either:
 the two walks and the decorator go through `__click_params__`, `.params` and
 `.commands` by duck typing, so a skill CLI that has nothing to do with Click
 does not pay for it.

@@ -7543,6 +7543,28 @@ def poll_health_extract_requests(config: Config, inflight: dict) -> None:
         )
 
 
+def poll_avatar_uploads(config: Config, inflight: dict) -> None:
+    """The `avatar-upload` gate (ISSUE-1506): one read on the dispatch loop, and
+    the decode on a thread only when an upload waits. Here rather than in the
+    web process because the daemon is the process that can confine a decoder.
+    Never raises."""
+    from istota.webui import avatar_requests
+
+    try:
+        pending = avatar_requests.requests_pending(config)
+    except sqlite3.OperationalError as exc:
+        logger.debug("avatar_upload_poll_skipped reason=%s", exc)
+        return
+    except Exception:  # noqa: BLE001 - a raise here takes the dispatch loop
+        logger.warning("avatar_upload_poll_failed", exc_info=True)
+        return
+    if pending:
+        _spawn_background_check(
+            "avatar-upload", lambda: avatar_requests.answer_pending(config),
+            inflight, overlap_expected=True,
+        )
+
+
 def poll_money_classify_requests(config: Config, inflight: dict) -> None:
     """The `money-classify-request` gate: one read on the dispatch loop, and a
     thread per user with a request, named for the user, so one user's run is
@@ -8801,7 +8823,7 @@ def check_avatar_import(config: Config) -> list[AvatarImportOutcome]:
 
             header_seen = True
             image, digest = avatars.normalize(
-                answer.image, declared_format=None, max_bytes=max_bytes,
+                answer.image, declared_format=None, max_bytes=max_bytes, config=config,
             )
             with db.get_db(config.db_path) as conn:
                 avatars.put_user_avatar(
@@ -8813,6 +8835,14 @@ def check_avatar_import(config: Config) -> list[AvatarImportOutcome]:
                 )
             outcomes.append(AvatarImportOutcome(user_id, AVATAR_IMPORT_IMPORTED))
         except avatars.AvatarError as exc:
+            if exc.status >= 500 or exc.retry:
+                # This host's trouble and perhaps not the picture's, so no
+                # validator is stored and the next tick fetches it again.
+                logger.warning("avatar_import_failed user=%s err=%s", user_id, exc)
+                outcomes.append(
+                    AvatarImportOutcome(user_id, AVATAR_IMPORT_FAILED, str(exc))
+                )
+                continue
             # **A picture this deployment will never accept, parked rather than
             # retried.** `normalize` refuses an image over `AVATAR_MAX_PIXELS`
             # or in a format not on the list, and both are reachable from a
@@ -12314,6 +12344,9 @@ def build_interval_gates(
     def _health_extract_request(now: float) -> None:
         poll_health_extract_requests(config, keeper)
 
+    def _avatar_upload(now: float) -> None:
+        poll_avatar_uploads(config, keeper)
+
     def _money_classify_request(now: float) -> None:
         poll_money_classify_requests(config, keeper)
 
@@ -12502,6 +12535,14 @@ def build_interval_gates(
             run=_health_extract_request,
             fixed_interval=1,
             on_error="Error polling health extraction requests: %s",
+        ),
+        # A profile picture or bot icon uploaded in the web UI, the same
+        # shape: the web process cannot confine an image decoder.
+        IntervalGate(
+            name="avatar-upload",
+            run=_avatar_upload,
+            fixed_interval=1,
+            on_error="Error polling avatar uploads: %s",
         ),
         # The money classifier pass over a committed import, the same
         # shape: the web process makes no model call.
@@ -13496,6 +13537,7 @@ def run_daemon(
     *,
     install_signal_handlers: bool = True,
     ready_event: "threading.Event | None" = None,
+    talk_rooms_for: str | None = None,
 ) -> None:
     """
     Run the scheduler as a daemon (continuous loop).
@@ -13511,6 +13553,9 @@ def run_daemon(
     initialized and the loop is about to start — the launcher waits on it before
     starting uvicorn so the two subsystems come up in order. On an early return
     (lock contention) the event is still set so a waiter isn't left blocked.
+
+    ``talk_rooms_for`` names the user the entrypoint provisions default Talk
+    rooms for; the ones its own try did not make are tried again from here.
     """
     global _shutdown_requested
     # Clear any stale flag from a prior in-process run (serve restart / tests).
@@ -13817,6 +13862,12 @@ def run_daemon(
         talk_thread.start()
         logger.info("STARTUP Started Talk polling thread")
 
+    if talk_rooms_for:
+        from .rooms.provision import start_room_retry
+        start_room_retry(
+            config, talk_rooms_for, should_stop=lambda: _shutdown_requested,
+        )
+
     # Create worker pool for per-user concurrent task processing
     pool = WorkerPool(config)
 
@@ -13957,6 +14008,10 @@ def main():
     parser.add_argument("--daemon", "-d", action="store_true", help="Run as daemon (continuous loop)")
     parser.add_argument("--max-tasks", type=int, help="Maximum tasks to process (single run mode)")
     parser.add_argument("--dry-run", action="store_true", help="Print what each pending task would run, and change nothing")
+    parser.add_argument(
+        "--talk-rooms-for", metavar="USER",
+        help="With --daemon: keep trying to make this user's default Talk rooms while any are missing",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose logging")
     args = parser.parse_args()
 
@@ -13969,7 +14024,7 @@ def main():
         if args.dry_run:
             logger.warning("--dry-run is ignored in daemon mode")
         try:
-            run_daemon(config)
+            run_daemon(config, talk_rooms_for=args.talk_rooms_for)
         except (_DaemonAlreadyRunning, SandboxUnavailable):
             # Already logged an error inside run_daemon; exit without a traceback.
             raise SystemExit(1)

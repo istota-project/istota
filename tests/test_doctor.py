@@ -337,10 +337,9 @@ class TestConfigLoadPathStaysCheap:
     `_validate_forge_clis` runs inside every `load_config`: the daemon, the web
     app, the webhook receiver, every CLI invocation, and every host-side skill
     CLI subprocess the skill proxy spawns *per call*. Reaching the forge
-    resolution rule through `istota.skills.developer` pulled in the whole skill
-    package (~190ms, because `istota.skills.__init__` star-imports every skill),
-    and `web.static` reaching its path through `web_app` pulled in FastAPI,
-    authlib and a second full `load_config()` (+56MB RSS).
+    resolution rule through `istota.skills.developer` pulled in that skill's
+    own imports, and `web.static` reaching its path through `web_app` pulled in
+    FastAPI, authlib and a second full `load_config()` (+56MB RSS).
 
     Asserted as import graphs rather than as timings: a wall-clock threshold on
     a shared laptop is a flaky test, and the thing that actually regressed is
@@ -448,9 +447,8 @@ class TestConfigLoadPathStaysCheap:
 
         `istota.executor` is asserted alongside `istota.skills` because it is
         the importer that pulls the package in (`executor` imports
-        `.skills.calendar` at module scope, and `istota.skills.__init__`
-        star-imports every skill). Naming both means the guard still bites if
-        the star-import is ever removed but the chain onto `executor` is not.
+        `.skills.calendar` at module scope, and `caldav` with it). Naming both
+        means the guard bites whichever way the package is reached.
         """
         loaded, ran = self._run_in_fresh_interpreter(
             tmp_path,

@@ -13,7 +13,7 @@ logger = logging.getLogger("istota.image_formats")
 
 __all__ = ["IMAGE_FORMATS", "openable_formats"]
 
-#: What Pillow decodes itself. `ocr_leaf.IMAGE_FORMATS` is a copy, held equal by a test.
+#: What Pillow decodes itself.
 IMAGE_FORMATS = ("JPEG", "PNG", "GIF", "WEBP", "BMP", "TIFF")
 
 

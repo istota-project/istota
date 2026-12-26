@@ -2,8 +2,8 @@
 Assignments page draws, so the two cannot hold different copies of it.
 
 Plain functions over the caller's connection. They import inside the function, as the
-skill's handlers do, because the skills package imports every skill and this module with
-it, and a skill CLI's start should not pay for the wake machinery.
+skill's handlers do, because the `assignment` skill imports this module at its top, and a
+skill CLI's start should not pay for the wake machinery.
 """
 
 from __future__ import annotations

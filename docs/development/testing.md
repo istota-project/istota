@@ -10,7 +10,7 @@ Almost all of the tests assert against Python objects on the developer's own mac
 | --- | --- |
 | While you edit, and only Python changed, in a checkout that has run it before | `scripts/qt` |
 | While you edit, and anything else changed (a Svelte file, a shell script, `schema.sql`, Ansible, a fixture), or in a new worktree | The test files that cover the change, by name |
-| To close a Python change | The test files that cover it, by name, and `ruff` |
+| To close a Python change | The test files that cover it, by name, `ruff` and `mypy` |
 | To close a frontend change | The [checks for `web/`](#the-frontend-suite), with vitest scoped to the route you touched |
 | When a change touches the sandbox, a proxy, a migration, the image or the machine it runs on | Also the [tier that covers it](test-tiers.md#when-to-run-each-tier) |
 | When somebody asks for the full suite | `scripts/qtest uv run pytest` |
@@ -23,7 +23,7 @@ A change does not close on the full suite, which takes about eight minutes. The 
 uv sync --extra test
 ```
 
-The `test` extra is every feature except the two with heavy machine learning packages, `memory-search` (torch, sentence-transformers) and `whisper` (faster-whisper). It takes about 291 MB, against about 1.1 GB for `uv sync --all-extras`. Use it wherever there is one environment per worktree or container. Use `--all-extras` on a machine you keep, if you want to run the `ml` test or try those features by hand. The `test` extra is not a way to install the bot.
+The `test` extra is every feature except the two with heavy machine learning packages, `memory-search` (onnxruntime, tokenizers) and `whisper` (faster-whisper). It takes about 390 MB, against about 570 MB for `uv sync --all-extras`. Use it wherever there is one environment per worktree or container. Use `--all-extras` on a machine you keep, if you want to run the `ml` tests or try those features by hand. The `test` extra is not a way to install the bot.
 
 A bare `uv sync` leaves out what the suite needs, such as `fastapi` and `click`, and pytest then reports several hundred collection errors. That looks like a serious regression in your change. When a run comes back with hundreds of failures, read one traceback before you look at the diff.
 
@@ -37,9 +37,10 @@ Two rules keep the small install working, and `tests/test_lean_install.py` holds
 ```bash
 uv run pytest tests/test_doctor.py -q --no-header       # Name the files that cover the change
 ruff check --output-format concise src tests testbed docker/browser docker/devbox docker/istota scripts
+uv run mypy
 ```
 
-Chain the two in one shell command, and use `-x` while you iterate. Leave `-x` out of the run you report. Do not read the result through a pipe unless `pipefail` is on: a pipeline returns the status of its last command, so `pytest | tail` succeeds when the tests fail.
+Chain them in one shell command, and use `-x` while you iterate. Leave `-x` out of the run you report. Do not read the result through a pipe unless `pipefail` is on: a pipeline returns the status of its last command, so `pytest | tail` succeeds when the tests fail.
 
 `addopts` in `pyproject.toml` sets `-n auto`, so the tests run in parallel under pytest-xdist and must not depend on their order. The output of `-v` is only readable with `-n0`.
 
@@ -50,6 +51,8 @@ uv run --with pytest-cov pytest tests/test_doctor.py --cov=istota --cov-report=t
 ```
 
 `ruff check` is the lint. Do not run `ruff format`: the tree is formatted by hand, and a reformat would rewrite most of its files.
+
+`mypy` checks types in the packages that `[tool.mypy]` in `pyproject.toml` lists, `sandbox/`, `credentials/` and `rooms/` among them. Run it without a path. It takes a few seconds, and less than one when nothing changed. Narrow a value that can be `None` with an ordinary check that handles it. Where you have to suppress an error, name its code, as in `# type: ignore[arg-type]`.
 
 ### Run only what your edit affects
 

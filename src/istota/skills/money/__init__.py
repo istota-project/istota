@@ -1837,9 +1837,8 @@ def _add_map_scope(p) -> None:
 def build_parser():
     # The rule flags are `rule_clauses`', shared with `istota money rules`.
     # Function scope rather than module scope, like every other
-    # `istota.money` import in this file: `istota.skills.__init__`
-    # star-imports every skill, so a module-level one would put the money
-    # package's import time on the import of any skill at all.
+    # `istota.money` import in this file, so importing the skill does not
+    # load the money package.
     from istota.money import rule_clauses
 
     parser = argparse.ArgumentParser(

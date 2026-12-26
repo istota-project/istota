@@ -159,7 +159,8 @@ def read_exit(proxy: tuple[str, int] | None = None, *, route: VpnRoute | None = 
             if connected:
                 return Reading(None, "no_answer")
             if exc.code == "vpn_exit_unavailable":
-                relays = dict(route.exits).get(exc.vpn_exit, ())
+                exits = dict(route.exits) if route is not None else {}
+                relays = exits.get(exc.vpn_exit, ())
                 lost = relays and all(relay_proxy_host(relay) in not_relays for relay in relays)
                 return Reading(None, "relays_not_found" if lost else "no_relay")
             return Reading(None, "no_tunnel" if exc.code == "vpn_unavailable" else "not_asked")

@@ -11,8 +11,8 @@ import logging
 import socket
 import subprocess
 import threading
-from collections.abc import Iterable
-from contextlib import contextmanager, nullcontext
+from collections.abc import Iterable, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from time import monotonic, sleep, time
 
@@ -301,16 +301,14 @@ def describe_skill_timeouts(default: int, overrides, client_wait=None) -> list[s
     notes: list[str] = []
     effective_wait = effective_client_wait(client_wait)
     ceiling = _ceiling_seconds(client_wait)
-    if client_wait is not None and _usable_seconds(client_wait) is None:
+    usable = _usable_seconds(client_wait)
+    if client_wait is not None and usable is None:
         notes.append(
             f"skill_client_wait_seconds is {client_wait!r}, which is not a "
             f"positive number of seconds, so the client wait is the default "
             f"{skill_client.SKILL_CLIENT_WAIT_SECONDS}s"
         )
-    elif (
-        client_wait is not None
-        and _usable_seconds(client_wait) > skill_client.MAX_CLIENT_WAIT_SECONDS
-    ):
+    elif usable is not None and usable > skill_client.MAX_CLIENT_WAIT_SECONDS:
         notes.append(
             f"skill_client_wait_seconds of {client_wait!r} is past the "
             f"{skill_client.MAX_CLIENT_WAIT_SECONDS}s either end will arm, so "
@@ -803,7 +801,7 @@ class SkillProxy:
                 logger.info(
                     "vault_list task_id=%s count=%d", self.task_id, len(names),
                 )
-                reply = {"names": names}
+                reply: dict[str, object] = {"names": names}
                 if self.config is not None and self.user_id:
                     from istota import db
                     from istota.credentials.broker.bindings import get_binding
@@ -1005,7 +1003,7 @@ class SkillProxy:
                     self.authorize_pid(pid)
 
                 if skill in self.plugin_skills:
-                    channel = nullcontext(None)
+                    channel: AbstractContextManager[int | None] = nullcontext(None)
                 else:
                     channel = self._credential_channel(skill_timeout, skill)
                 try:
@@ -1015,7 +1013,7 @@ class SkillProxy:
                             skill_file_env(merged_env) as merged_env:
                         if credential_fd is None:
                             merged_env.pop("ISTOTA_CRED_FD", None)
-                            pass_fds = ()
+                            pass_fds: tuple[int, ...] = ()
                         else:
                             merged_env["ISTOTA_CRED_FD"] = str(credential_fd)
                             pass_fds = (credential_fd,)
@@ -1092,7 +1090,7 @@ class SkillProxy:
                 pass
 
     @contextmanager
-    def _credential_channel(self, timeout: int, skill: str | None = None):
+    def _credential_channel(self, timeout: int, skill: str | None = None) -> Iterator[int]:
         """A private endpoint owned by one skill invocation, never a task.
 
         ``skill`` is the skill this proxy is about to spawn, never a name from
@@ -1273,7 +1271,7 @@ class SkillProxy:
                 other_account = False
                 if posture:
                     row = accounts.get_account_by_id(database, self.user_id, account_id)
-                    other_account = row is None or row.slug != trigger["account"]
+                    other_account = row is None or trigger is None or row.slug != trigger["account"]
             if someone_else:
                 refuse("not_owner_turn")
                 return
@@ -1501,14 +1499,14 @@ class SkillProxy:
         if not isinstance(slug, str) or not slug or not isinstance(url, str):
             refuse("vault_write_refused", "A slug and string URL are required")
             return
-        names = secrets_vault.generated_entry_names(slug)
-        if (secrets_vault.slug_name((slug,)) != slug or any(name is None for name in names)
+        name, username_name, url_name = secrets_vault.generated_entry_names(slug)
+        if (secrets_vault.slug_name((slug,)) != slug
+                or name is None or username_name is None or url_name is None
                 or secrets_vault.slug_name((credential_read.VAULT_WRITE_GROUP, slug, "totp")) is None):
             refuse("vault_write_refused",
                    "The slug must be lowercase letters, digits and underscores, and short enough "
                    "for its field names")
             return
-        name = names[0]
         if any(value != value.strip() for value in (url, username or "")):
             refuse("vault_write_refused", "Credential fields cannot have surrounding whitespace")
             return
@@ -1580,7 +1578,6 @@ class SkillProxy:
             raise
 
         # Stored. Nothing below may turn this into a refusal inviting a retry.
-        username_name, url_name = names[1], names[2]
         self.vault_credentials.update({name: password, username_name: username})
         if url:
             self.vault_credentials[url_name] = url
@@ -1681,7 +1678,7 @@ class SkillProxy:
             refuse(refused.reason, refused.message)
             return
         try:
-            local._check_name(name)
+            name = local._check_name(name)[0]
         except local.LocalCredentialError as exc:
             refuse("bad_name", str(exc))
             return
@@ -1817,12 +1814,13 @@ class SkillProxy:
                                            name=name, host=host, enrollment=enrollment)
                 if code is None:
                     recovery_fill.request(database, user_id=self.user_id, task_id=self.task_id, name=name, host=host)
-                    reply = {"held": True}
+                    reply: dict[str, object] = {"held": True}
                 else:
                     if enrollment:
                         self._enrollment_filled = True
+                    state = generated.recovery_state(database, self.user_id, name)
                     reply = {"code": code, "bound_hosts": [host],
-                             "remaining": generated.recovery_state(database, self.user_id, name)["remaining"]}
+                             "remaining": state["remaining"] if state is not None else None}
             self._send_response(conn, reply)
         except (recovery_fill.RecoveryFillError, RequestError) as exc:
             reason = str(exc)
@@ -2121,9 +2119,10 @@ class SkillProxy:
         from istota.credentials import store as secrets_store
         from istota.credentials.broker.bindings import daemon_only_refusal, get_binding
 
-        live = self.config is not None and bool(self.user_id)
+        user_id = self.user_id or ""
+        live = self.config is not None and bool(user_id)
         with db.get_db(self.config.db_path) if live else nullcontext(None) as database:
-            if live:
+            if database is not None:
                 # The kind must describe the value returned, including across a
                 # concurrent rotation from a plain field to a seed.
                 database.execute("BEGIN IMMEDIATE")
@@ -2156,16 +2155,17 @@ class SkillProxy:
                 })
                 return
 
-            reply = {"value": self.vault_credentials[name], "bound_hosts": []}
-            if live:
-                reply = secrets_store.get_secret(
-                    self.config.db_path, self.user_id, "vault_entries", name,
+            reply: dict[str, object] = {"value": self.vault_credentials[name], "bound_hosts": []}
+            if database is not None:
+                stored = secrets_store.get_secret(
+                    self.config.db_path, user_id, "vault_entries", name,
                     binding=True, connection=database,
                 )
-                if reply is None:
+                if stored is None:
                     self._send_response(conn, {"error": "Credential no longer available",
                                                "reason": "vault_credential_not_present"})
                     return
+                reply = stored
 
         logger.log(
             logging.INFO if mode in ("skill", "inject") else logging.WARNING,

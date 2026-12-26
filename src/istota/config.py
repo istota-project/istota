@@ -2324,7 +2324,7 @@ class SecurityConfig:
     # package managers' own cheap reclaim (`uv cache prune`, `npm cache verify`),
     # escalating to a full clean only for one still over its ceiling afterwards.
     # A ceiling in bytes rather than an age window, because one
-    # `uv sync --all-extras` writes about 1.8 GB at once and blows any sane
+    # large `uv sync` can write 1.8 GB at once and blows any sane
     # window immediately. Inert while `sandbox_cache_dir` is empty.
     sandbox_cache_sweep_enabled: bool = True
     # Per user, in gibibytes. Clamped to a 1 GiB floor by the sweeper: below
@@ -8365,8 +8365,8 @@ tuple in a fresh interpreter.
 
 Deliberately not ``("developer.", "security.")`` or any other prefix, and the
 six ``developer.*`` checks it leaves out are left out for two different reasons.
-``repos_layout`` reaches ``istota.executor`` — and through it the whole skill
-package — for a path derivation, and ``container`` opens a socket per user;
+``repos_layout`` reaches ``istota.executor`` — and through it several
+skills — for a path derivation, and ``container`` opens a socket per user;
 both are correct as they stand, because they run from the ``doctor`` CLI, the
 daemon's boot run and the hourly sweep, none of which is a hot path and all of
 which have ``executor`` loaded anyway. The remaining four are excluded for the

@@ -250,7 +250,11 @@ class TestTalkRooms:
 
         assert volume.run().returncode == 0
 
-        assert any(c.endswith("nextcloud provision-rooms --user alice") for c in volume.calls())
+        calls = volume.calls()
+        assert any(c.endswith("nextcloud provision-rooms --user alice") for c in calls)
+        # Told on every boot, not only after a failure: a run that exits 0 can
+        # still have left an invite outstanding.
+        assert f"scheduler --daemon -c {volume.config} --talk-rooms-for=alice" in calls
 
     def test_a_failed_provisioning_does_not_stop_the_daemon(self, tmp_path):
         volume = Volume(tmp_path, NEXTCLOUD_CONFIG, rooms_rc=1)
@@ -260,7 +264,9 @@ class TestTalkRooms:
 
         assert result.returncode == 0
         assert "provisioning for alice failed" in result.stdout
-        assert any(c.startswith("scheduler --daemon") for c in volume.calls())
+        assert (
+            f"scheduler --daemon -c {volume.config} --talk-rooms-for=alice" in volume.calls()
+        )
 
 
 FULL_INTEGRATION_CONFIG = """\

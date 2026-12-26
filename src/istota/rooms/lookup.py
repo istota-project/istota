@@ -104,9 +104,9 @@ def room_candidates(
         rooms[room.token] = room
     for token in noted:
         if token not in rooms:
-            room = db.get_room(conn, token)
-            if room is not None:
-                rooms[token] = room
+            noted_room = db.get_room(conn, token)
+            if noted_room is not None:
+                rooms[token] = noted_room
     ordered = sorted(rooms.values(), key=lambda r: (r.created_at or "", r.token))
     return [
         Candidate(

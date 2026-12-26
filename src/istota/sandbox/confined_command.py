@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import os
 import subprocess
+from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -42,7 +43,11 @@ _WAIT_FOR_BRIDGE = (
 
 
 #: `egress_hosts`' default: what the task's own reach says. None means open egress.
-FROM_TASK_REACH = object()
+class _FromTaskReach(Enum):
+    TOKEN = "from_task_reach"
+
+
+FROM_TASK_REACH = _FromTaskReach.TOKEN
 
 
 def run_confined_command(
@@ -54,7 +59,7 @@ def run_confined_command(
     control_dir: Path,
     discovered_calendars: list | None = None,
     defer_ops: bool = True,
-    egress_hosts: "frozenset[str] | None | object" = FROM_TASK_REACH,
+    egress_hosts: "frozenset[str] | None | _FromTaskReach" = FROM_TASK_REACH,
 ) -> subprocess.CompletedProcess:
     """Run ``command`` for ``task`` under the sandbox and return what it did.
 
@@ -107,7 +112,7 @@ def run_confined_command(
     if refusal is not None:
         raise RuntimeError(refusal)
     from_reach = egress_hosts is FROM_TASK_REACH
-    limit = reach.egress_hosts if from_reach else egress_hosts
+    limit = reach.egress_hosts if isinstance(egress_hosts, _FromTaskReach) else egress_hosts
     egress_log = control_dir / REFUSED_LOG_NAME if from_reach else None
     # Bound read-write by name, so it is made where `execute_task` makes it:
     # a restricted one under the daemon-only `.restricted` root (ISSUE-980).

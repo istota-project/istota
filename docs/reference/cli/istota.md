@@ -502,7 +502,7 @@ istota nextcloud provision-rooms --user USER --adopt NAME=TOKEN
 
 [Nextcloud](../nextcloud.md) has the names for `--check`.
 
-`provision-rooms` makes the Talk rooms `general`, `logs` and `alerts` for a user and sends the logs and alerts to them. The stack does this for the first admin. It is safe to run again.
+`provision-rooms` makes the Talk rooms `general`, `logs` and `alerts` for a user and sends the logs and alerts to them. The stack does this for the first admin when it starts, and keeps trying while Nextcloud does not answer: after 30 seconds, then at longer intervals up to an hour. It is safe to run again.
 
 | Option | Effect |
 |---|---|

@@ -353,31 +353,6 @@ class TestEverySkillRoutesThroughTheFacade:
         )
 
 
-class TestOcrLeafKeepsItsOwnCopy:
-    """The one deliberate copy of the epilogue, and the reason it stays.
-
-    `istota/lib/ocr_leaf.py` is spawned once per attachment image and its contract
-    is that it imports the standard library, Pillow and pytesseract and nothing
-    from `istota`. Importing `skills._cli` would run `istota/skills/__init__.py`
-    and star-import every skill, which is the 0.22s-per-spawn regression that
-    module exists to prevent.
-    """
-
-    def test_the_leaf_imports_nothing_from_the_package(self):
-        src = (SRC_DIR / "lib" / "ocr_leaf.py").read_text()
-        tree = ast.parse(src)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("istota"):
-                pytest.fail(f"ocr_leaf.py imports {node.module}")
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    assert not alias.name.startswith("istota"), alias.name
-
-    def test_it_still_carries_the_epilogue_it_may_not_share(self):
-        src = (SRC_DIR / "lib" / "ocr_leaf.py").read_text()
-        assert 'print(json.dumps({"status": "error", "error": str(e)}))' in src
-
-
 MAIN_MODULE_TEMPLATE = '''"""Allow running as `python -m istota.skills.{name}`.
 
 One shape for all of them — `tests/test_skill_cli_facade.py` is the pin.

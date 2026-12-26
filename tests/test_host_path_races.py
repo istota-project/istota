@@ -129,7 +129,7 @@ def test_ocr_gets_a_private_copy_that_survives_source_replacement(roots, monkeyp
         assert staged[-1].read_bytes() == b"approved image"
         return {"status": "ok", "text": "decoded"}
 
-    monkeypatch.setattr(transcribe, "ocr_image", consume)
+    monkeypatch.setattr(transcribe, "ocr_image_out_of_process", consume)
     assert transcribe.cmd_ocr(SimpleNamespace(image_path=str(source), preprocess=False))["status"] == "ok"
     assert not staged[0].exists()
 

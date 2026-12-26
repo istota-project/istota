@@ -43,7 +43,7 @@ Each periodic check is one `IntervalGate` row in `build_interval_gates` (`schedu
 |---|---|---|
 | `briefings` (personal and group) | `briefing_check_interval` (60s) | loop |
 | `shared-blocks` | `briefing_check_interval` | loop; generation on worker threads |
-| `shared-block-request`, `health-extract-request`, `money-classify-request`, `money-convert-request`, `mail-account-test-request`, `notification-handoff` | 1s | loop; each hands real work to a thread |
+| `shared-block-request`, `health-extract-request`, `avatar-upload`, `money-classify-request`, `money-convert-request`, `mail-account-test-request`, `notification-handoff` | 1s | loop; each hands real work to a thread |
 | `briefing-triggers` (NC-app trigger files) | `tasks_file_poll_interval` (30s) | loop |
 | `tree-watch` | `tree_watch_interval` (30s); Nextcloud mount only | loop |
 | `module-job-sync` (the `_module.*` rows) | 600s | loop |
@@ -120,7 +120,7 @@ A gate marked background runs on a thread of its own, because it can outlast a t
 | `doctor` | the model CLI and forge checks each spawn a `--version`, and a binary can hang |
 | `worktree-reap` | fetches each bare clone and walks each candidate checkout, so it waits on the forge and the disk |
 | `sandbox-cache-sweep` | walks every cache tree and shells to `uv` and `npm`, either of which can take minutes on a cold cache |
-| `skill-overlay-reindex` | embeds every binding overlay, which can load `sentence-transformers` first |
+| `skill-overlay-reindex` | embeds every binding overlay, which can load the embedding model first |
 | `sharing-ics-poll`, `model-catalogue` | network I/O to hosts outside the deployment |
 | `heartbeats` | the `self-check` type runs the whole doctor registry; the sweep commits per check so it holds no long write transaction |
 
