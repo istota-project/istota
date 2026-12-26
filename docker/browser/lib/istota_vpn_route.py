@@ -36,6 +36,9 @@ VPN_PROXY = ("vpn", 8888)
 ALL_HOSTS = "*"
 DIRECT_MARK = "!"
 
+# In `VpnRoute.host_exits`, the exit the tunnel itself has. No exit may be named so.
+DEFAULT_EXIT = "default"
+
 # Written by `istota-stack` on the host and bound by `docker-compose.vpn-state.yml`.
 # No file means the VPN is in normal use.
 STATE_FILE = "/run/istota-vpn/state.json"
@@ -121,12 +124,16 @@ class VpnRoute:
     ``ALL_HOSTS`` among them is every host. An entry after ``DIRECT_MARK``, with
     its subdomains, is read directly, and wins over the rest. ``follows_state``
     is off for a caller that asks about the VPN itself, which must not be answered
-    by a direct read while the VPN is suspended.
+    by a direct read while the VPN is suspended. ``exits`` is each named exit's
+    relays, and ``host_exits`` the exit of each host that has its own. Nothing
+    asks for either yet: such a host is among ``hosts``, and leaves by the default.
     """
 
     hosts: tuple[str, ...] = ()
     proxy: tuple[str, int] = VPN_PROXY
     follows_state: bool = True
+    exits: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    host_exits: tuple[tuple[str, str], ...] = ()
 
     def applies(self, host: str, public: bool) -> bool:
         """Whether a connection to ``host`` goes through the VPN.

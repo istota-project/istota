@@ -224,6 +224,38 @@ class TestConfigRoute:
         vpn = VpnConfig(enabled=True, all_sites=True)
         assert [vpn.route(part).hosts for part in VPN_PARTS] == [("*",)] * 3
 
+    def test_the_exits_go_with_the_route(self):
+        vpn = VpnConfig(
+            enabled=True, provider="mullvad", hosts=["example.gov"], direct_hosts=["bank.pl"],
+            exits={"malmo": ["se-mma-wg-101", "se-mma-wg-102"], "none": []},
+            host_exits={"pl": "malmo", "uk": "default", "example.gov": "none"},
+        )
+        route = vpn.route("feeds")
+        assert route.exits == (("malmo", ("se-mma-wg-101", "se-mma-wg-102")), ("none", ()))
+        assert route.host_exits == (("pl", "malmo"), ("uk", "default"), ("example.gov", "none"))
+        # A host with an exit of its own is one of the VPN's sites.
+        assert route.hosts == vpn.sites() == ("example.gov", "pl", "uk", "!bank.pl")
+        vpn.uses = ["browser"]
+        assert vpn.route("feeds") == VpnRoute()
+
+    def test_every_site_covers_the_ones_with_an_exit(self):
+        vpn = VpnConfig(enabled=True, all_sites=True, host_exits={"pl": "malmo"}, direct_hosts=["bank.pl"])
+        assert vpn.sites() == ("*", "!bank.pl")
+
+    @pytest.mark.parametrize("settings,used", [
+        ({}, False),
+        ({"exits": {"malmo": ["se-mma-wg-101"]}}, True),
+        ({"exits": {"malmo": []}}, True),
+        ({"exits": {"malmo": ["se-mma-wg-101"]}, "uses": ["web_fetch", "feeds"]}, False),
+        ({"exits": {"malmo": ["se-mma-wg-101"]}, "uses": []}, False),
+        ({"exits": {"malmo": ["se-mma-wg-101"]}, "enabled": False}, False),
+        ({"host_exits": {"pl": "malmo"}, "uses": ["feeds"]}, True),
+        ({"host_exits": {"pl": "malmo"}, "uses": []}, False),
+        ({"direct_hosts": ["pl"]}, False),
+    ])
+    def test_an_exit_is_a_use_of_the_vpn(self, settings, used):
+        assert VpnConfig(**{"enabled": True, **settings}).in_use() is used
+
     def test_a_part_that_does_not_exist_is_an_error(self):
         """A misspelt caller must not read directly and say nothing."""
         with pytest.raises(ValueError, match="calendar"):

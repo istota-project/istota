@@ -4880,7 +4880,10 @@ class TestTheVpnWatch:
             held.release()
         assert not watched.path.exists() and watched.fx.docker_calls() == []
 
-    @pytest.mark.parametrize("change", ['uses = ["feeds"]\n', 'direct_hosts = ["cdn.example.com"]\n'])
+    @pytest.mark.parametrize("change", [
+        'uses = ["feeds"]\n', 'direct_hosts = ["cdn.example.com"]\n',
+        'exits = { malmo = ["se-mma-wg-101"] }\n', 'host_exits = { pl = "default" }\n',
+    ])
     def test_what_the_vpn_is_for_is_not_a_setting_of_the_tunnel(self, watched, change):
         self._suspended(watched)
         before = watched.state()
@@ -5245,6 +5248,15 @@ class TestTheVpnOverlay:
         result, _call, env = vpn.up()
         assert "SENTINEL" not in result.stdout + result.stderr + vpn.fx.calls.read_text() + str(env)
 
+    def test_the_browser_gets_the_exits(self, vpn):
+        _result, _call, before = vpn.up()
+        assert before["VPN_EXITS"] == ""
+        vpn.config(vpn.CONFIG + 'exits = { malmo = ["se-mma-wg-101"] }\nhost_exits = { "*.pl" = "malmo" }\n')
+        _result, _call, env = vpn.up()
+        assert env["VPN_EXITS"] == '{"exits":{"malmo":["se-mma-wg-101"]},"hosts":{"pl":"malmo"}}'
+        changed = {name for name in env if name.startswith(("VPN_", "ISTOTA_VPN_")) and env[name] != before.get(name)}
+        assert changed == {"VPN_EXITS", "VPN_HOSTS"}
+
     def test_a_key_pasted_into_a_wrong_field_is_not_printed(self, vpn):
         vpn.config(vpn.CONFIG.replace("mullvad", "SENTINEL").replace("10.64.0.2/32", "SENTINEL"))
         result, _call, env = vpn.up()
@@ -5256,7 +5268,7 @@ class TestTheVpnOverlay:
 
         text = "".join((REPO / "docker" / n).read_text() for n in (vpn.OVERLAY, "docker-compose.yml"))
         names = set(re.findall(r"\$\{((?:ISTOTA_)?VPN_[A-Z_]+)", text))
-        assert len(names) == 14, sorted(names)
+        assert len(names) == 15, sorted(names)
         for config in ("", vpn.CONFIG):
             vpn.config(config)
             _result, _call, env = vpn.up()
@@ -5344,6 +5356,7 @@ class TestTheVpnOverlay:
         base = yaml.safe_load((docker / "docker-compose.yml").read_text())
         assert service["logging"] == base["services"]["daemon"]["logging"]
         assert base["services"]["browser"]["environment"]["VPN_HOSTS"] == "${VPN_HOSTS:-}"
+        assert base["services"]["browser"]["environment"]["VPN_EXITS"] == "${VPN_EXITS:-}"
 
 
 class TestTheVpnServerList:
@@ -5538,6 +5551,49 @@ class TestTheVpnReader:
         "custom-port-zero": f'[vpn]\n{CUSTOM}endpoint = "192.0.2.10:0"\npublic_key = "{KEY}"\n',
         "custom-short-key": f'[vpn]\n{CUSTOM}endpoint = "192.0.2.10:51820"\npublic_key = "AAAA"\n',
         "custom-key-not-base64": f'[vpn]\n{CUSTOM}endpoint = "192.0.2.10:51820"\npublic_key = "{"é" * 44}"\n',
+        "exits": (
+            f'[vpn]\n{BASE}[vpn.exits]\nmalmo = ["se-mma-wg-101", " se-mma-wg-102 ", "se-mma-wg-101"]\noslo = ["no-osl-wg-001"]\n'
+            '[vpn.host_exits]\n" *.PL. " = " malmo "\n"Example.com" = "oslo"\nuk = "default"\n"2001:db8::1" = "oslo"\n'
+        ),
+        "exits-beside-hosts": (
+            f'[vpn]\n{BASE}hosts = ["a.example", "pl"]\ndirect_hosts = ["bank.pl"]\n'
+            'exits = { malmo = ["se-mma-wg-101"] }\nhost_exits = { pl = "malmo", uk = "malmo" }\n'
+        ),
+        "exits-and-all-sites": f'[vpn]\n{BASE}all_sites = true\nexits = {{ malmo = ["se-mma-wg-101"] }}\nhost_exits = {{ pl = "malmo" }}\n',
+        "exits-alone": f'[vpn]\n{BASE}exits = {{ malmo = ["se-mma-wg-101"] }}\n',
+        "exits-alone-for-feeds": f'[vpn]\n{BASE}uses = ["feeds"]\nexits = {{ malmo = ["se-mma-wg-101"] }}\n',
+        "host-exits-for-feeds": f'[vpn]\n{BASE}uses = ["feeds"]\nhost_exits = {{ pl = "default" }}\n',
+        "host-exits-for-nothing": f'[vpn]\n{BASE}uses = []\nhost_exits = {{ pl = "default" }}\n',
+        "exits-with-bad-names": (
+            f'[vpn]\n{BASE}[vpn.exits]\ndefault = ["se-mma-wg-101"]\nMalmo = ["se-mma-wg-101"]\n1a = ["se-mma-wg-101"]\n'
+            '"" = ["se-mma-wg-101"]\n"ok\\n" = ["se-mma-wg-101"]\n"a-b" = ["se-mma-wg-101"]\n'
+            + "x" * 32 + ' = ["se-mma-wg-101"]\n' + "x" * 33 + ' = ["se-mma-wg-101"]\n'
+        ),
+        "exits-with-bad-relays": (
+            f'[vpn]\n{BASE}[vpn.exits]\nsome = ["se-mma-wg-101", "SE-MMA-WG-102", "$HOME", "se-mma-wg-1", 7, ["a"], "se-mma-wg-101\\n"]\n'
+            'none = ["bad"]\nempty = []\ntext = "se-mma-wg-101"\nnumber = 3\ntable = { a = 1 }\n'
+        ),
+        "exits-over-the-limits": (
+            f"[vpn]\n{BASE}[vpn.exits]\nten = {json.dumps([f'se-mma-wg-{n:03}' for n in range(10)])}\n"
+            f"eleven = {json.dumps([f'se-mma-wg-{n:03}' for n in range(11)])}\n"
+            + "".join(f'e{n} = ["se-mma-wg-101"]\n' for n in range(20))
+        ),
+        "host-exits-bad": (
+            f'[vpn]\n{BASE}[vpn.exits]\nmalmo = ["se-mma-wg-101"]\n[vpn.host_exits]\n"https://a.example" = "malmo"\n"*" = "malmo"\n'
+            '"" = "malmo"\nunquoted.example = "malmo"\nb = "nobody"\nc = "Malmo"\nd = 3\ne = ["malmo"]\nf = ""\ng = "$HOME"\n'
+        ),
+        "host-exits-twice": (
+            f'[vpn]\n{BASE}[vpn.exits]\na = ["se-mma-wg-101"]\nb = ["se-mma-wg-102"]\n'
+            '[vpn.host_exits]\npl = "a"\n"*.pl" = "b"\nPL = "a"\nuk = "a"\nUK = "a"\n'
+        ),
+        "exits-not-tables": f'[vpn]\n{BASE}exits = ["malmo"]\nhost_exits = "malmo"\n',
+        "exits-with-another-provider": (
+            f'[vpn]\n{BASE.replace("mullvad", "nordvpn")}exits = {{ malmo = ["se-mma-wg-101"] }}\n'
+            'host_exits = { pl = "malmo", uk = "default" }\n'
+        ),
+        "exits-with-no-provider": (
+            '[vpn]\nenabled = true\nexits = { malmo = ["se-mma-wg-101"] }\nhost_exits = { pl = "malmo" }\n'
+        ),
         "endpoint-with-a-named-provider": f'[vpn]\n{BASE}endpoint = "nonsense"\npublic_key = "nonsense"\n',
     }
 
@@ -5561,13 +5617,18 @@ class TestTheVpnReader:
         if not vpn.enabled:
             assert read == {}
             return
-        assert read["hosts"] == ",".join(vpn.route("browser").hosts)
+        route = vpn.route("browser")
+        assert read["hosts"] == ",".join(route.hosts)
+        exits = {"exits": {n: list(r) for n, r in route.exits}, "hosts": dict(route.host_exits)}
+        assert read["exits"] == (json.dumps(exits, separators=(",", ":")) if any(exits.values()) else "")
+        used = _source(fx, 'vpn_is_used "$(vpn_settings)" && echo yes || echo no')
+        assert used.stdout == ("yes\n" if vpn.in_use() else "no\n")
         assert read["sites"] == ",".join(vpn.sites())
         assert read["uses"] == ",".join(vpn.uses)
         assert read["when_down"] == vpn.when_down
         assert bool(read.get("problem")) == (vpn.problem() is not None), (read, vpn.problem())
         if vpn.problem():
-            assert set(read) == {"enabled", "uses", "when_down", "sites", "hosts", "problem"}
+            assert set(read) == {"enabled", "uses", "when_down", "sites", "hosts", "exits", "problem"}
             return
         assert read["provider"] == vpn.provider
         assert read["address"] == vpn.address
@@ -5588,7 +5649,7 @@ class TestTheVpnReader:
         answers = {name: self._read(fx, document) for name, document in self.DOCUMENTS.items()}
         assert answers["good"] == {
             "enabled": "1", "uses": "browser,web_fetch,feeds", "when_down": "direct", "sites": "example.com",
-            "hosts": "example.com", "provider": "mullvad",
+            "hosts": "example.com", "exits": "", "provider": "mullvad",
             "address": "10.64.0.2/32", "countries": "Poland", "cities": "",
         }
         assert answers["hosts-with-wildcards"]["sites"] == "pl,example.com,!gov.pl"
@@ -5600,6 +5661,20 @@ class TestTheVpnReader:
         assert answers["when-down-direct"]["when_down"] == "direct"
         assert answers["when-down-unknown"]["when_down"] == "block"
         assert answers["places"]["cities"] == "St. John's,Łódź"
+        assert json.loads(answers["exits"]["exits"]) == {
+            "exits": {"malmo": ["se-mma-wg-101", "se-mma-wg-102"], "oslo": ["no-osl-wg-001"]},
+            "hosts": {"pl": "malmo", "example.com": "oslo", "uk": "default", "2001:db8::1": "oslo"},
+        }
+        assert answers["exits-beside-hosts"]["sites"] == "a.example,pl,uk,!bank.pl"
+        assert answers["exits-alone"]["sites"] == "" and answers["exits-alone-for-feeds"]["exits"] == ""
+        assert json.loads(answers["exits-with-bad-names"]["exits"])["exits"] == {"x" * 32: ["se-mma-wg-101"]}
+        assert len(json.loads(answers["exits-over-the-limits"]["exits"])["exits"]) == 16
+        assert json.loads(answers["host-exits-bad"]["exits"])["hosts"] == {
+            "b": "nobody", "c": "", "d": "", "e": "", "f": "", "g": "",
+        }
+        assert json.loads(answers["host-exits-twice"]["exits"])["hosts"] == {"pl": "", "uk": "a"}
+        # It becomes an environment variable that compose reads.
+        assert not any("$" in a.get("exits", "") for a in answers.values())
 
     def test_every_provider_the_loader_knows(self, fx):
         from istota.config import VPN_PROVIDERS

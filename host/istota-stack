@@ -662,11 +662,12 @@ compose() {
         if [ "$tunnel_with" = 1 ]; then files+=(-f "$TUNNEL_OVERLAY"); fi
     fi
     # Every variable is set on every call, empty included, so .env supplies none.
-    local line vpn_hosts="" vpn_provider="" vpn_address="" vpn_relays="" vpn_countries="" vpn_cities="" \
+    local line vpn_hosts="" vpn_exits="" vpn_provider="" vpn_address="" vpn_relays="" vpn_countries="" vpn_cities="" \
         vpn_endpoint_ip="" vpn_endpoint_port="" vpn_public_key="" vpn_key_set=0 vpn_psk_set=0 vpn_psk_file=""
     while IFS= read -r line; do
         case "$line" in
             hosts=*) vpn_hosts="${line#*=}" ;;
+            exits=*) vpn_exits="${line#*=}" ;;
             provider=*) vpn_provider="${line#*=}" ;;
             address=*) vpn_address="${line#*=}" ;;
             relays=*) vpn_relays="${line#*=}" ;;
@@ -706,7 +707,7 @@ compose() {
         export BROWSER_PRIVATE_HOSTS="$browser_hosts" BROWSER_OWN_HOSTS="$browser_own"
         # And for the VPN. The hosts are passed while it is enabled, started or
         # not: a listed host that cannot use it must fail, not go out directly.
-        export VPN_HOSTS="$vpn_hosts" ISTOTA_VPN_ADDR="${browser_prefix}.3" \
+        export VPN_HOSTS="$vpn_hosts" VPN_EXITS="$vpn_exits" ISTOTA_VPN_ADDR="${browser_prefix}.3" \
             ISTOTA_VPN_PROVIDER="$vpn_provider" ISTOTA_VPN_ADDRESS="$vpn_address" \
             ISTOTA_VPN_RELAYS="$vpn_relays" ISTOTA_VPN_COUNTRIES="$vpn_countries" ISTOTA_VPN_CITIES="$vpn_cities" \
             ISTOTA_VPN_ENDPOINT_IP="$vpn_endpoint_ip" ISTOTA_VPN_ENDPOINT_PORT="$vpn_endpoint_port" \
@@ -1431,7 +1432,7 @@ VPN_TUN_DEVICE="${ISTOTA_VPN_TUN_DEVICE:-/dev/net/tun}"
 OVERLAY_PULL_TIMEOUT=300
 
 IFS= read -r -d '' VPN_SETTINGS_PY <<'PY' || true
-import base64, ipaddress, os, re, stat, sys, tomllib
+import base64, ipaddress, json, os, re, stat, sys, tomllib
 HOST = r"^([A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?|[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)$"
 PROVIDERS = (
     "airvpn", "fastestvpn", "ivpn", "mullvad", "nordvpn", "protonvpn", "surfshark",
@@ -1439,6 +1440,9 @@ PROVIDERS = (
 )
 PARTS = ("browser", "web_fetch", "feeds")
 WHEN_DOWN = ("direct", "block")
+EXIT_NAME = r"[a-z][a-z0-9_]{0,31}"
+EXIT_RELAY = r"[a-z]{2}-[a-z]{3}-wg-[0-9]{3}"
+MAX_EXITS, MAX_EXIT_RELAYS = 16, 10
 # Root reading a file uid 10001 writes: no link followed, and no FIFO to hang on.
 fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
 if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -1471,13 +1475,41 @@ def single(name):
 def is_place(value):
     return any(c.isalpha() for c in value) and all(c.isalpha() or c in " -'." for c in value)
 
+def host(value):
+    return value.strip().lower().rstrip(".").removeprefix("*.")
+
 def host_names(name):
-    return entries(
-        name, lambda v: v.strip().lower().rstrip(".").removeprefix("*."), lambda v: re.fullmatch(HOST, v),
-    )
+    return entries(name, host, lambda v: re.fullmatch(HOST, v))
+
+def table_of(name):
+    return table[name] if isinstance(table.get(name), dict) else {}
+
+def text(value):
+    return value.strip() if isinstance(value, str) else ""
+
+provider = single("provider")
+
+# As the loader's `_settle_vpn_exits`: an exit with no relay, and a host whose
+# value is no exit's name, are kept, so that reads through them fail.
+named = {}
+for name, raw in table_of("exits").items():
+    if not re.fullmatch(EXIT_NAME, name) or name == "default":
+        continue
+    relays = [text(v) for v in raw] if isinstance(raw, list) else []
+    relays = list(dict.fromkeys(v for v in relays if re.fullmatch(EXIT_RELAY, v)))
+    if len(relays) <= MAX_EXIT_RELAYS and len(named) < MAX_EXITS:
+        named[name] = relays
+host_exits = {}
+for written, raw in table_of("host_exits").items():
+    name, exit_name = host(written), text(raw)
+    if isinstance(raw, dict) or not re.fullmatch(HOST, name):
+        continue
+    if not re.fullmatch(EXIT_NAME, exit_name) or host_exits.get(name, exit_name) != exit_name:
+        exit_name = ""
+    host_exits[name] = exit_name
 
 # As `VpnConfig.sites()` gives them: "*" is every site, "!" one read directly.
-sites = ["*"] if table.get("all_sites") is True else host_names("hosts")
+sites = ["*"] if table.get("all_sites") is True else list(dict.fromkeys([*host_names("hosts"), *host_exits]))
 if sites:
     sites += ["!" + name for name in host_names("direct_hosts")]
 # An empty list is no part. Unset, or no valid entry, is every one.
@@ -1493,7 +1525,6 @@ exits = {
     "cities": entries("cities", str.strip, is_place),
     "relays": entries("relays", str.strip, lambda v: re.fullmatch(r"[a-z0-9.-]+", v)),
 }
-provider = single("provider")
 settings = {}
 try:
     settings["address"] = str(ipaddress.IPv4Interface(single("address")))
@@ -1540,6 +1571,13 @@ print("when_down=" + when_down)
 print("sites=" + ",".join(sites))
 # The browser's own list, which it gets as VPN_HOSTS.
 print("hosts=" + (",".join(sites) if "browser" in uses else ""))
+# And its named exits, as VPN_EXITS: what `VpnConfig.route("browser")` has.
+if "browser" in uses and (named or host_exits):
+    if provider != "mullvad":
+        named, host_exits = dict.fromkeys(named, ()), dict.fromkeys(host_exits, "")
+    print("exits=" + json.dumps({"exits": named, "hosts": host_exits}, separators=(",", ":")))
+else:
+    print("exits=")
 if problem():
     print("problem=" + problem())
 else:
@@ -2541,7 +2579,7 @@ def servers(text):
     return found[:20]
 
 if command == "settings":
-    lines = [l for l in given[0].splitlines() if not l.startswith(("when_down=", "uses=", "sites=", "hosts="))]
+    lines = [l for l in given[0].splitlines() if not l.startswith(("when_down=", "uses=", "sites=", "hosts=", "exits="))]
     for name in keys:
         try:
             info = os.lstat(name)
@@ -2599,9 +2637,11 @@ vpn_state_there() { [ -e "$VPN_STATE" ] || [ -L "$VPN_STATE" ]; }
 
 vpn_state_clear() { rm -f "$VPN_STATE" || die "could not remove ${VPN_STATE}, which says how [vpn]'s sites are read."; }
 
-# Whether anything is read through the VPN, by vpn_settings' lines.
+# Whether anything is read through the VPN, by vpn_settings' lines. A named exit
+# is enough, since the browser can be told to read by one.
 vpn_is_used() {
-    [ "$(vpn_field "$1" enabled)" = 1 ] && [ -n "$(vpn_field "$1" uses)" ] && [ -n "$(vpn_field "$1" sites)" ]
+    [ "$(vpn_field "$1" enabled)" = 1 ] && [ -n "$(vpn_field "$1" uses)" ] \
+        && [ -n "$(vpn_field "$1" sites)$(vpn_field "$1" exits)" ]
 }
 
 # 1 when reads go out directly during a suspension.

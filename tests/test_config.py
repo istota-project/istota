@@ -2753,6 +2753,130 @@ class TestVpnConfig:
         vpn, problems = self._load(tmp_path, 'provider = "custom"\n')
         assert vpn.problem() is None and problems == []
 
+    EXITS = 'exits = { malmo = ["se-mma-wg-101", "se-mma-wg-102"], oslo = ["no-osl-wg-001"] }\n'
+
+    def test_named_exits_and_their_hosts_load_clean(self, tmp_path):
+        vpn, problems = self._load(
+            tmp_path,
+            self.NAMED + self.EXITS
+            + 'host_exits = { " *.PL. " = "malmo", "Example.com" = "oslo", "a.example" = "default" }\n',
+        )
+        assert problems == [] and vpn.problem() is None
+        assert vpn.exits == {"malmo": ["se-mma-wg-101", "se-mma-wg-102"], "oslo": ["no-osl-wg-001"]}
+        assert vpn.host_exits == {"pl": "malmo", "example.com": "oslo", "a.example": "default"}
+
+    @pytest.mark.parametrize("name", ["default", "Malmo", "1a", "_a", "mal-mo", "m" * 33, "", "malmo\\n"])
+    def test_a_bad_exit_name_is_dropped(self, tmp_path, name):
+        vpn, problems = self._load(
+            tmp_path, self.NAMED + f'exits = {{ "{name}" = ["se-mma-wg-101"], oslo = ["no-osl-wg-001"] }}\n',
+        )
+        assert vpn.exits == {"oslo": ["no-osl-wg-001"]}
+        assert [(kind, path) for kind, path, _ in problems] == [("discarded", "exits")]
+        assert vpn.problem() is None
+
+    def test_an_exit_over_a_limit_is_dropped(self, tmp_path):
+        import json
+
+        relays = [f"se-mma-wg-{n:03}" for n in range(1, 12)]
+        exits = {"ten": relays[:10], "eleven": relays, **{f"e{n}": relays[:1] for n in range(1, 17)}}
+        body = ", ".join(f"{name} = {json.dumps(value)}" for name, value in exits.items())
+        vpn, problems = self._load(tmp_path, self.NAMED + f"exits = {{ {body} }}\n")
+        assert list(vpn.exits) == ["ten", *(f"e{n}" for n in range(1, 16))]
+        assert vpn.exits["ten"] == relays[:10]
+        assert [(kind, path) for kind, path, _ in problems] == [("discarded", "exits")] * 2
+        assert "eleven" in problems[0][2] and "10" in problems[0][2]
+        assert "e16" in problems[1][2] and "16" in problems[1][2]
+
+    def test_a_bad_relay_is_dropped_and_the_rest_are_kept(self, tmp_path):
+        vpn, problems = self._load(
+            tmp_path,
+            self.NAMED + 'exits = { malmo = [" se-mma-wg-101 ", "se-mma-wg-101", "se-mma-ovpn-101", '
+            '"se-mma-wg-1", "se-mma-wg-101.example.com", 7] }\n',
+        )
+        assert vpn.exits == {"malmo": ["se-mma-wg-101"]}
+        assert [(kind, path) for kind, path, _ in problems] == [("discarded", "exits")]
+        assert "se-mma-ovpn-101" in problems[0][2] and "7" in problems[0][2]
+
+    @pytest.mark.parametrize("raw", ["[]", '["bad"]', '"se-mma-wg-101"', "3", "{ a = 1 }"])
+    def test_an_exit_left_with_no_relay_is_kept_empty(self, tmp_path, raw):
+        """Its reads must fail rather than leave from another exit."""
+        vpn, problems = self._load(tmp_path, self.NAMED + f"exits = {{ malmo = {raw} }}\n")
+        assert vpn.exits == {"malmo": []}
+        assert "no relay" in problems[-1][2]
+        assert {(kind, path) for kind, path, _ in problems} == {("discarded", "exits")}
+        assert vpn.problem() is None
+
+    def test_a_host_that_is_no_host_is_dropped(self, tmp_path):
+        vpn, problems = self._load(
+            tmp_path,
+            self.NAMED + self.EXITS + 'host_exits = { "https://a.example" = "malmo", "*" = "malmo", pl = "malmo" }\n',
+        )
+        assert vpn.host_exits == {"pl": "malmo"}
+        assert [(kind, path) for kind, path, _ in problems] == [("discarded", "host_exits")] * 2
+        assert "https://a.example" in problems[0][2]
+
+    @pytest.mark.parametrize("raw,kept", [
+        ('"oslo2"', "oslo2"), ('"Oslo"', ""), ('""', ""), ("3", ""), ('["malmo"]', ""),
+    ])
+    def test_a_host_naming_no_exit_is_kept(self, tmp_path, raw, kept):
+        """Dropped, it would leave from the default exit."""
+        vpn, problems = self._load(tmp_path, self.NAMED + self.EXITS + f"host_exits = {{ pl = {raw} }}\n")
+        assert vpn.host_exits == {"pl": kept}
+        assert [(kind, path) for kind, path, _ in problems] == [("discarded", "host_exits")]
+        assert "'pl'" in problems[0][2] and vpn.problem() is None
+
+    def test_a_host_without_its_quotes_is_named(self, tmp_path):
+        vpn, problems = self._load(tmp_path, self.NAMED + self.EXITS + 'host_exits.gov.pl = "malmo"\n')
+        assert vpn.host_exits == {}
+        assert [(kind, path) for kind, path, _ in problems] == [("discarded", "host_exits")]
+        assert "quoted" in problems[0][2]
+
+    @pytest.mark.parametrize("other,kept,said", [("malmo", "malmo", 0), ("oslo", "", 1)])
+    def test_one_host_written_twice(self, tmp_path, other, kept, said):
+        vpn, problems = self._load(
+            tmp_path, self.NAMED + self.EXITS + f'host_exits = {{ pl = "malmo", "*.pl" = "{other}" }}\n',
+        )
+        assert vpn.host_exits == {"pl": kept}
+        assert [(kind, path) for kind, path, _ in problems] == [("discarded", "host_exits")] * said
+
+    @pytest.mark.parametrize("name", ["exits", "host_exits"])
+    @pytest.mark.parametrize("raw", ['"malmo"', "[]", "3"])
+    def test_a_table_that_is_none_is_refused(self, tmp_path, name, raw):
+        vpn, problems = self._load(tmp_path, self.NAMED + f"{name} = {raw}\n")
+        assert getattr(vpn, name) == {}
+        assert ("discarded", name) in [(kind, path) for kind, path, _ in problems]
+
+    def test_another_provider_keeps_both_and_its_reads_fail(self, tmp_path):
+        vpn, problems = self._load(
+            tmp_path,
+            self.NAMED.replace("mullvad", "nordvpn") + self.EXITS + 'host_exits = { pl = "malmo", uk = "default" }\n',
+        )
+        assert list(vpn.exits) == ["malmo", "oslo"] and vpn.host_exits == {"pl": "malmo", "uk": "default"}
+        assert [(kind, path) for kind, path, _ in problems] == [("discarded", "exits"), ("discarded", "host_exits")]
+        assert all("provider" in message for *_, message in problems)
+        assert vpn.problem() is None
+        route = vpn.route("browser")
+        assert route.exits == (("malmo", ()), ("oslo", ()))
+        assert route.host_exits == (("pl", ""), ("uk", ""))
+
+    @pytest.mark.parametrize("body", [
+        'exits = {{ malmo = ["{key}"] }}', 'exits = {{ "{key}" = ["se-mma-wg-101"] }}', 'exits = {{ malmo = "{key}" }}',
+        'host_exits = {{ pl = "{key}" }}', 'host_exits = {{ "{key}" = "default" }}', 'host_exits = {{ "{key}" = {{ a = 1 }} }}',
+    ])
+    def test_a_key_in_an_exit_is_repeated_nowhere(self, tmp_path, caplog, body):
+        key = "k" * 43 + "="
+        vpn, problems = self._load(tmp_path, self.NAMED + body.format(key=key) + "\n")
+        assert problems
+        assert key not in f"{problems} {vpn} {vpn.route('browser')} {caplog.text}"
+
+    def test_the_written_document_is_left_alone(self):
+        from istota.config import config_from_document
+
+        document = {"vpn": {"provider": "mullvad", "exits": {"malmo": ["bad"]}, "host_exits": {"*.PL": "malmo"}}}
+        vpn = config_from_document(document).vpn
+        assert vpn.exits == {"malmo": []} and vpn.host_exits == {"pl": "malmo"}
+        assert document["vpn"]["exits"] == {"malmo": ["bad"]} and document["vpn"]["host_exits"] == {"*.PL": "malmo"}
+
     def test_a_document_checked_without_a_file_is_settled_too(self):
         from istota.config import config_from_document
 

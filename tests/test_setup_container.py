@@ -2052,7 +2052,7 @@ class TestTheVpn:
             answer = getattr(a, f"vpn_{name}")
             assert getattr(vpn, name) == (list(answer) if isinstance(answer, tuple) else answer), name
         settings = {f for f in type(vpn).__dataclass_fields__} - {"enabled", "emptied_exits"}
-        assert set(setup_wizard.VPN_SETTINGS) == settings
+        assert {*setup_wizard.VPN_SETTINGS, *setup_wizard.VPN_TABLES} == settings
 
     def test_an_unanswered_vpn_writes_nothing(self, tmp_path, monkeypatch):
         monkeypatch.setenv("ISTOTA_VPN_WIREGUARD_PRIVATE_KEY", _VPN_KEY)
@@ -2362,8 +2362,42 @@ class TestTheVpn:
         self._asked(tmp_path, {"Country": "any"})
         assert "countries" not in self._table(tmp_path)
 
+    # One relay is no Mullvad name: setup asks nothing about these, so it judges nothing.
+    _EXITS = {"vpn_exits": {"malmo": ["se-mma-wg-101", "bad"]}, "vpn_host_exits": {"*.pl": "malmo"}}
+
+    def test_a_rerun_carries_the_named_exits(self, tmp_path):
+        self._stack(tmp_path, **_MULLVAD, **self._EXITS)
+        self._rerun(tmp_path, vpn_host=["example.net"])
+        table = self._table(tmp_path)
+        assert table["exits"] == self._EXITS["vpn_exits"] and table["host_exits"] == {"*.pl": "malmo"}
+        prompts, _said = self._asked(tmp_path, {})
+        assert self._table(tmp_path) == table
+        assert not any("exits" in p for p in prompts)
+
+    @pytest.mark.parametrize("name,written,wants", [
+        ("exits", 'exits = "malmo"', "a table of lists of strings"),
+        ("exits", 'exits = { malmo = "se-mma-wg-101" }', "a table of lists of strings"),
+        ("exits", "exits = { malmo = [1] }", "a table of lists of strings"),
+        ("host_exits", "host_exits = { pl = 1 }", "a table of strings"),
+    ])
+    def test_named_exits_of_the_wrong_type_are_refused_not_dropped(self, tmp_path, name, written, wants):
+        self._stack(tmp_path)
+        config = self._config(tmp_path)
+        config.write_text(config.read_text() + f"\n[vpn]\n{written}\n")
+        with pytest.raises(setup_wizard.SetupError, match=rf"\[vpn\] {name} .* not {wants}"):
+            self._rerun(tmp_path)
+
+    def test_another_provider_is_refused_while_there_are_named_exits(self, tmp_path):
+        """Dropped, their sites would be read directly and nothing would say so."""
+        a = ContainerAnswers(user_id="alice", **{**_MULLVAD, "vpn_provider": "nordvpn"}, **self._EXITS)
+        errors = setup_wizard.validate_container_answers(a)
+        assert [e.field for e in errors] == ["vpn_provider"]
+        assert "exits" in errors[0].message and "mullvad" in errors[0].message
+        a.vpn_provider = "mullvad"
+        assert setup_wizard.validate_container_answers(a) == []
+
     def test_a_web_rerun_carries_it_without_asking(self, tmp_path):
-        self._stack(tmp_path, **_MULLVAD, vpn_preshared_key=_VPN_PSK)
+        self._stack(tmp_path, **_MULLVAD, **self._EXITS, vpn_preshared_key=_VPN_PSK)
         before = _written(tmp_path)
         prior = setup_wizard.prior_answers(tmp_path / "data", tmp_path / "vm")
         a = setup_wizard.answers_from_payload(setup_wizard.payload_from_answers(prior), base=prior)
