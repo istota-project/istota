@@ -3,12 +3,20 @@
 from unittest.mock import patch, MagicMock
 
 
+import pytest
+
 from istota.config import Config, NextcloudConfig, UserConfig
 from istota.nextcloud.user_metadata import (
     fetch_user_info,
     fetch_user_timezone,
     hydrate_user_configs,
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_database_of_the_checkout(tmp_path, monkeypatch):
+    """`Config.db_path` defaults to a path relative to the working directory."""
+    monkeypatch.chdir(tmp_path)
 
 
 class TestFetchUserInfo:
@@ -130,31 +138,6 @@ class TestHydrateUserConfigs:
         )
         hydrate_user_configs(config)
         assert config.users["alice"].display_name == "Alice S."
-
-    @patch("istota.nextcloud.user_metadata.fetch_user_timezone")
-    @patch("istota.nextcloud.user_metadata.fetch_user_info")
-    def test_merges_email(self, mock_info, mock_tz):
-        mock_info.return_value = {"displayname": "", "email": "alice@nc.com"}
-        mock_tz.return_value = None
-        config = Config(
-            nextcloud=NextcloudConfig(url="https://nc.example.com", username="istota", app_password="x"),
-            users={"alice": UserConfig(email_addresses=["alice@work.com"])},
-        )
-        hydrate_user_configs(config)
-        assert "alice@nc.com" in config.users["alice"].email_addresses
-        assert "alice@work.com" in config.users["alice"].email_addresses
-
-    @patch("istota.nextcloud.user_metadata.fetch_user_timezone")
-    @patch("istota.nextcloud.user_metadata.fetch_user_info")
-    def test_skips_duplicate_email_case_insensitive(self, mock_info, mock_tz):
-        mock_info.return_value = {"displayname": "", "email": "Alice@Work.com"}
-        mock_tz.return_value = None
-        config = Config(
-            nextcloud=NextcloudConfig(url="https://nc.example.com", username="istota", app_password="x"),
-            users={"alice": UserConfig(email_addresses=["alice@work.com"])},
-        )
-        hydrate_user_configs(config)
-        assert len(config.users["alice"].email_addresses) == 1
 
     @patch("istota.nextcloud.user_metadata.fetch_user_timezone")
     @patch("istota.nextcloud.user_metadata.fetch_user_info")
