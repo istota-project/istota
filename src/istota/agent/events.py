@@ -74,7 +74,11 @@ def _private_relay_tool(name: str, input_data: dict) -> bool:
     """Keep relay arguments and model labels out of progress and execution traces."""
     if name != "Bash" or not isinstance(input_data, dict):
         return False
-    command = str(input_data.get("command", ""))
+    return is_private_command(str(input_data.get("command", "")))
+
+
+def is_private_command(command: str) -> bool:
+    """Whether a Bash command is one whose arguments and label stay private."""
     try:
         # Shell quoting can split a word into adjacent quoted fragments.
         command = " ".join(shlex.split(command))
@@ -83,8 +87,9 @@ def _private_relay_tool(name: str, input_data: dict) -> bool:
     # `whatsapp ask` is retired, but a task holding the old instructions can
     # still type it, and the argv would carry the question all the same. A
     # `room whisper` is for the principal alone, and a shared room's progress
-    # trace is read by the whole room; a `room post` is not yet approved.
-    return bool(re.search(r"\b(?:(?:relay|whatsapp)\s+ask|room\s+(?:whisper|post)|location\s+share|wallet(?:\s+--)?\s+(?:cards|request|status|complete|fail|cancel))\b", command))
+    # trace is read by the whole room; a `room post` is not yet approved, and a
+    # `sensitive_actions ask` names the action its question asks about.
+    return bool(re.search(r"\b(?:(?:relay|whatsapp)\s+ask|room\s+(?:whisper|post)|location\s+share|sensitive_actions\s+ask|wallet(?:\s+--)?\s+(?:cards|request|status|complete|fail|cancel))\b", command))
 
 
 # Outside quotes the shell would treat any of these as more than one plain
