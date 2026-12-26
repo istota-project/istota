@@ -341,6 +341,8 @@ With [`[vpn]`](configuration/core.md#vpn) on, one more container, `vpn`, holds t
 
 `istota-vpn-watch.timer` on the machine looks at the container every minute, restarts it when nothing gets through, and stops it when that does not help. The VPN is then [suspended](cli/istota-stack.md#the-vpn-for-web-reads), and `[vpn] when_down` decides what reads of its sites do. An outage is recorded in `/srv/app/istota/vpn/state.json`, which only the machine writes and the daemon, the web service and the browser can read. When that file is damaged, those reads go through the VPN or fail.
 
+The [provider's servers](configuration/core.md#vpn) are listed in `/srv/app/istota/vpn-servers/servers.json`. The VPN container can read it and not change it. Without that file it uses the list in its image.
+
 ### Console and API access
 
 | | Reached at | Authentication |

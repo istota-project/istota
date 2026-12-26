@@ -130,10 +130,20 @@ It prints the old and the new exit. It refuses while the VPN is [suspended](#bri
 To use another country, change `countries` in Admin > Configuration. You can also narrow it with `cities`. This prints your provider's countries and cities, spelled as the settings need them. Some are not what you might expect, such as `UK` and `USA`:
 
 ```bash
-sudo docker run --rm qmcgaw/gluetun:v3.41.3 format-servers -mullvad
+sudo docker run --rm -v /srv/app/istota/vpn-servers:/gluetun:ro qmcgaw/gluetun:v3.41.3 format-servers -mullvad
 ```
 
 Put your provider's name in place of `mullvad`. Take a country or city from a row that says `wireguard` in the last column.
+
+## Use only certain servers
+
+Some providers rent part of their servers. To leave only from servers you choose, such as the ones the provider owns:
+
+1. Run the `format-servers` command above. For Mullvad, a check mark in the `Owned` column means that Mullvad owns the server.
+2. In Admin > Configuration, put the `Hostname` of each server you want in `relays`, such as `pl-waw-wg-001`. `countries` and `cities` are then ignored.
+3. Apply it, then run `sudo istota-stack vpn status`. A `warning:` line names any server the provider does not have.
+
+The VPN never leaves from a server that is not in the list. If none of them connects, it is down, and [your choice](#choose-what-happens-when-it-stays-down) counts.
 
 ## Turn it off
 

@@ -138,6 +138,7 @@
 #   secrets/          one file per credential, 0400, owned by uid 10001
 #   requests/         the web config editor's trigger, uid 10001's, bound into web alone
 #   vpn/state.json    how long the VPN has been down, and whether its sites are read directly
+#   vpn-servers/      the VPN provider's servers, fetched before the VPN starts
 #   .stack.lock       held by every verb that writes; names the verb holding it
 #   certs/ letsencrypt/ acme/   nginx's certificate sources and the ACME webroot
 #
@@ -710,7 +711,8 @@ compose() {
             ISTOTA_VPN_RELAYS="$vpn_relays" ISTOTA_VPN_COUNTRIES="$vpn_countries" ISTOTA_VPN_CITIES="$vpn_cities" \
             ISTOTA_VPN_ENDPOINT_IP="$vpn_endpoint_ip" ISTOTA_VPN_ENDPOINT_PORT="$vpn_endpoint_port" \
             ISTOTA_VPN_PUBLIC_KEY="$vpn_public_key" ISTOTA_VPN_PRESHARED_KEY_FILE="$vpn_psk_file" \
-            ISTOTA_VPN_KEY_SET="$vpn_key_set" ISTOTA_VPN_PRESHARED_KEY_SET="$vpn_psk_set"
+            ISTOTA_VPN_KEY_SET="$vpn_key_set" ISTOTA_VPN_PRESHARED_KEY_SET="$vpn_psk_set" \
+            ISTOTA_VPN_SERVERS_DIR="$VPN_SERVERS_DIR"
         # For nginx, whatever the ingress: it and the entrypoint refuse the name
         # beside another one, where leaving it out would hide the mistake.
         ISTOTA_PUBLIC_HOSTNAME="$(setting_field "$public" hostname)"
@@ -1598,6 +1600,79 @@ service_containers() {
 
 vpn_containers() { service_containers vpn; }
 
+# gluetun leaves out a relay it has no server for, and its image knows only those of
+# the day it was built. Its own updater writes a newer list here, which the
+# container reads and cannot change. Apart from `vpn/`, which other services see.
+VPN_SERVERS_DIR="${STACK}/vpn-servers"
+VPN_SERVERS_TIMEOUT=60
+
+# What a server list (the stored one unless $2 names a file) says about
+# vpn_settings' lines: `fresh=1` when the provider's part is under a day old, and
+# `unlisted=`, the relays it does not have. Nothing without a usable list.
+vpn_servers() {
+    python3 -I -X utf8 - "${2:-${VPN_SERVERS_DIR}/servers.json}" \
+        "$(vpn_field "$1" provider)" "$(vpn_field "$1" relays)" <<'PY' 2>/dev/null || true
+import json, os, stat, sys, time
+path, provider, relays = sys.argv[1:]
+fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+if not stat.S_ISREG(os.fstat(fd).st_mode):
+    sys.exit(0)
+with os.fdopen(fd, "rb") as f:
+    known = json.loads(f.read(64 << 20))[provider]
+names = {s.get("hostname") for s in known["servers"] if s.get("vpn") == "wireguard"}
+if not names:
+    sys.exit(0)
+fresh = 0 <= time.time() - known["timestamp"] < 86400
+relays = [name for name in relays.split(",") if name]
+unlisted = [name for name in relays if name not in names]
+print(f"fresh={int(fresh)}")
+print("unlisted=" + ",".join(unlisted))
+print(f"left={len(relays) - len(unlisted)}")
+PY
+}
+
+# Bring the stored list up to date when it is old or lacks a relay in use. It never
+# fails its caller: without a new list the VPN starts with the one it has. Asks the
+# provider directly, since the VPN is not up. Mullvad now has under 80% of the
+# servers the image was built with, which is the least the updater takes unasked.
+vpn_refresh_servers() {
+    local settings="$1" provider known work answer
+    provider="$(vpn_field "$settings" provider)"
+    # `custom` has no list, and Proton's needs the account's password.
+    case "$provider" in ""|custom|protonvpn) return 0 ;; esac
+    ! egress_held || return 0
+    known="$(vpn_servers "$settings")"
+    if [ "$(vpn_field "$known" fresh)" = 1 ] && [ -z "$(vpn_field "$known" unlisted)" ]; then return 0; fi
+    if ! mkdir -p "$VPN_SERVERS_DIR" || ! work="$(mktemp -d "${VPN_SERVERS_DIR}/.new.XXXXXX")"; then
+        log "WARNING: ${VPN_SERVERS_DIR} cannot be written, so the VPN's server list was not updated."
+        return 0
+    fi
+    answer="$(bounded "$VPN_SERVERS_TIMEOUT" docker run --rm --pull never --cap-drop ALL \
+        --security-opt no-new-privileges:true --memory 256m -v "${work}:/gluetun" \
+        "$(overlay_image "$VPN_OVERLAY")" update -enduser -providers "$provider" -minratio 0.5 2>&1)" || true
+    if [ "$(vpn_field "$(vpn_servers "$settings" "${work}/servers.json")" fresh)" = 1 ] \
+            && chmod 644 "${work}/servers.json" && mv -f "${work}/servers.json" "${VPN_SERVERS_DIR}/servers.json"; then
+        :
+    else
+        answer="$(LC_ALL=C tr -d '\000-\011\013-\037\177' <<<"$answer" | sed -n 's/^.* ERROR //p' | tail -n 1 | cut -c1-300)"
+        log "WARNING: ${provider}'s server list could not be updated (${answer:-no answer}). The VPN uses the list it has."
+    fi
+    rm -rf "$work"
+}
+
+# One line for the relays the stored list does not have, or nothing.
+vpn_unlisted() {
+    local settings="$1" known names
+    known="$(vpn_servers "$settings")"
+    names="$(vpn_field "$known" unlisted)"
+    [ -n "$names" ] || return 0
+    if [ "$(vpn_field "$known" left)" = 0 ]; then
+        echo "$(vpn_field "$settings" provider) has none of the relays in [vpn] (${names//,/, }), so the VPN cannot connect"
+    else
+        echo "$(vpn_field "$settings" provider) has no server ${names//,/, }, so the VPN leaves from the others in [vpn] relays"
+    fi
+}
+
 # Why an enabled VPN stays out of the stack, given vpn_settings' lines, or nothing.
 # The image is asked about apart: `stack_up` pulls it once the rest is in place.
 vpn_left_out() {
@@ -1627,7 +1702,12 @@ vpn_can_start() {
         log "pulling the VPN's image"
         reason="$(pull_overlay_image "$VPN_OVERLAY")"
     fi
-    [ -n "$reason" ] || return 0
+    if [ -z "$reason" ]; then
+        vpn_refresh_servers "$settings"
+        reason="$(vpn_unlisted "$settings")"
+        [ -z "$reason" ] || log "WARNING: ${reason}."
+        return 0
+    fi
     log "WARNING: [vpn] is enabled and does not start: ${reason}. Everything else starts, and reads meant for the VPN fail, until \`istota-stack vpn watch\` suspends it and they do what when_down says."
     return 1
 }
@@ -1805,12 +1885,13 @@ vpn_wait_healthy() {
 # The last distinct warnings and errors, and nothing else: at each start gluetun
 # prints its settings, in which a key shows its first and last characters. A line
 # is long enough for the country names it lists, and what it says of its own
-# shutdown at a restart is not a problem. `vpn_last_problems ID [SINCE [LEVELS]]`.
+# shutdown at a restart is not a problem, nor is the list it may not write.
+# `vpn_last_problems ID [SINCE [LEVELS]]`.
 vpn_last_problems() {
     { docker logs --tail 400 ${2:+--since "$2"} "$1" 2>&1 || true; } \
         | LC_ALL=C sed $'s/\x1b\\[[0-9;]*m//g' | LC_ALL=C tr -d '\000-\011\013-\037\177' \
         | LC_ALL=C sed -nE "s/^[0-9TZ:.+-]+ (${3:-ERROR|WARN}) /\\1 /p" \
-        | LC_ALL=C sed -E '/shutdown timed out|Shutdown failed|Caught OS signal/d' \
+        | LC_ALL=C sed -E '/shutdown timed out|Shutdown failed|Caught OS signal|failed writing servers to file/d' \
         | cut -c1-1200 | awk '!seen[$0]++' | tail -n 3
 }
 
@@ -1846,6 +1927,8 @@ cmd_vpn_status() {
     if [ -z "$(vpn_field "$settings" problem)" ]; then
         echo "provider:   $(vpn_field "$settings" provider)"
         echo "exit from:  $(vpn_exit_wanted "$settings")"
+        reason="$(vpn_unlisted "$settings")"
+        [ -z "$reason" ] || echo "warning:    ${reason}"
     fi
     uses="${uses//,/, }"
     echo "used by:    ${uses:-nothing, so every website is read directly}"
@@ -2616,6 +2699,8 @@ vpn_suspend() {
 vpn_retry() {
     local settings="$1" id="$2" retry="$3" verb=start state _rest reason
     if [ -n "$id" ]; then
+        # A server that moved keeps an old list from connecting.
+        if [ -z "$(vpn_left_out "$settings")" ] && vpn_image_present; then vpn_refresh_servers "$settings"; fi
         read -r state _rest <<<"$(vpn_container_state "$id")"
         case "$state" in running|restarting) verb=restart ;; esac
         if docker "$verb" "$id" >/dev/null 2>&1 && vpn_wait_healthy "$id"; then

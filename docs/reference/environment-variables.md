@@ -132,6 +132,7 @@ These set the [browser watchdog](stack.md#the-health-verdict-and-the-watchdog). 
 | `ISTOTA_VPN_KEY_SET`, `ISTOTA_VPN_PRESHARED_KEY_SET` | `1` when that VPN key's [credential file](stack.md#credential-files) holds a key, else `0` |
 | `ISTOTA_VPN_ADDR` | The VPN container's address on the browser network, its `.3` |
 | `ISTOTA_VPN_PROVIDER`, `ISTOTA_VPN_ADDRESS`, `ISTOTA_VPN_RELAYS`, `ISTOTA_VPN_COUNTRIES`, `ISTOTA_VPN_CITIES`, `ISTOTA_VPN_ENDPOINT_IP`, `ISTOTA_VPN_ENDPOINT_PORT`, `ISTOTA_VPN_PUBLIC_KEY` | The settings of `[vpn]`, for the VPN container. One that does not apply is empty, and all are when the settings have an error |
+| `ISTOTA_VPN_SERVERS_DIR` | `/srv/app/istota/vpn-servers`, bound read-only at `/servers` in the VPN container: the provider's [server list](stack.md#the-vpn-container) |
 | `ISTOTA_VPN_PRESHARED_KEY_FILE` | The preshared key's path in the VPN container, empty when there is no such key |
 | `INSTALL_CLAUDE_CODE` | For a build: `1` when a brain in `config.toml` needs the `claude` program, else `0`, and the image is built without it. A value you set wins. Unset, as in a plain `docker compose build`, the image has it |
 | `CLAUDE_CODE_VERSION`, `APT_MIRROR` | `host.env`'s values, for a build. Unset there, they are unset here, and the build uses its own |
