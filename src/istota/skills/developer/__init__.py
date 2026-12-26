@@ -55,9 +55,9 @@ from istota.lib.atomic_write import write_text_atomic
 from istota.sandbox.credential_shim import shim_path as credential_shim_path
 
 # The forge-binary resolution rule lives in a stdlib-only leaf so `doctor` can
-# reach it without importing `istota.skills` (whose __init__ star-imports every
-# skill, ~190ms) on the `load_config` path. Re-exported under the old private
-# names because this module's own call sites and the tests use them.
+# reach it without loading this skill on the `load_config` path. Re-exported
+# under the old private names because this module's own call sites and the tests
+# use them.
 from istota.sandbox.forge_bin import FALLBACK_BIN as _FALLBACK_BIN  # noqa: F401 - re-export
 from istota.sandbox.forge_bin import IMAGE_BIN as _IMAGE_BIN  # noqa: F401 - re-export
 from istota.sandbox.forge_bin import resolve_real_bin as _resolve_real_bin
@@ -73,9 +73,8 @@ logger = logging.getLogger("istota.skills.developer")
 #: The package-cache directory's name inside a user's repos subtree.
 #:
 #: ``executor.SANDBOX_CACHE_ROOT_NAME``, restated for the same reason
-#: ``_user_repos_dir`` restates the layout rule: a skill module cannot import
-#: the executor that imports it (``istota.skills`` star-imports every skill, so
-#: the executor's import graph would ride along on every path touching one).
+#: ``_user_repos_dir`` restates the layout rule: this skill does not import
+#: the executor, whose import graph is large.
 #: ``tests/test_sandbox.py::TestPerUserReposDir`` holds the two equal.
 SANDBOX_CACHE_ROOT_NAME = ".package-caches"
 
@@ -816,11 +815,10 @@ def _user_repos_dir(dev, ctx) -> Path | None:
     """``{repos_dir}/{user_id}``, created if it is not there, or None.
 
     The layout rule is ``executor.get_user_repos_dir``: the same configured
-    root joined with the same id, written a second time because a skill module
-    cannot import the executor that imports it (``istota.skills`` star-imports
-    every skill, so the executor's import graph would ride along on every path
-    that touches one). ``tests/test_sandbox.py::TestPerUserReposDir`` holds the
-    two equal, so a change to either without the other goes red.
+    root joined with the same id, written a second time because this skill does
+    not import the executor, whose import graph is large.
+    ``tests/test_sandbox.py::TestPerUserReposDir`` holds the two equal, so a
+    change to either without the other goes red.
 
     The *containment* check is not written twice any more. Both sides call
     ``user_scope.scoped_user_dir``, which is the stdlib-only leaf that exists

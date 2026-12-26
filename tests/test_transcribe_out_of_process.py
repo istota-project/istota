@@ -339,15 +339,11 @@ def test_the_default_timeout_is_the_shared_ocr_deadline():
 
 
 class TestTheChildImportSurface:
-    """What the child imports is paid once per image, and it was mostly waste.
+    """What the child imports is paid once per image.
 
-    The spawn used to be `-m istota.skills.transcribe`, which runs
-    `istota/skills/__init__.py` and star-imports every skill in the package.
-    Measured in this checkout, that pulled `istota.skills.calendar` ->
-    `caldav` -> `niquests` — an HTTP client — into a process whose whole job is
-    to read one image with Tesseract, at about 0.22s of the 0.41s each spawn
-    cost. A five-image send paid it five times, in the window between the
-    transport and the first byte the model sees.
+    The child's whole job is to read one image with Tesseract, so it imports
+    nothing from `istota` but itself. A five-image send pays for five children,
+    in the window between the transport and the first byte the model sees.
     """
 
     def test_the_spawn_names_the_leaf_not_the_skill_package(self):
@@ -387,7 +383,7 @@ class TestTheChildImportSurface:
 
         `pytesseract` does `try: import pandas` at module scope for its
         `Output.DATAFRAME` path, which this leaf never asks for — about 0.12s
-        of the child's remaining 0.23s. It could be suppressed by seeding
+        of the child's 0.23s import. It could be suppressed by seeding
         `sys.modules["pandas"] = None` before the import, since pytesseract
         catches the resulting ImportError and sets `pandas_installed = False`.
         That is not done: it is a hack on a third party's module internals that

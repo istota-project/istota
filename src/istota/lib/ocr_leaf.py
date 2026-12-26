@@ -4,19 +4,12 @@ This is the OCR child's entry point, and it is a top-level leaf for the reason
 `git_hardening.py` and `forge_bin.py` are: what a spawned process imports is
 paid on every spawn, and automatic attachment OCR spawns one per image.
 
-The child used to be `python -m istota.skills.transcribe`, which runs
-`istota/skills/__init__.py`. That star-imports every skill in the package, so a
-process whose whole job is to read one image with Tesseract first imported
-`istota.skills.calendar`, and through it `caldav` and `niquests` — an HTTP
-client. Measured in this checkout: 0.41s to import `istota.skills.transcribe`
-against 0.19s for `PIL` and `pytesseract` alone, on a pass that costs about a
-second per image. A five-image send paid the difference five times, in the
-window between the transport receiving the message and the model seeing its
-first byte.
+A five-image send pays for five children, in the window between the transport
+receiving the message and the model seeing its first byte.
 
 So the rule for this file is narrow and worth keeping: **it imports the
 standard library, Pillow and pytesseract, and nothing from `istota`.** Adding
-an import from the package would quietly put the star-import back, and nothing
+an import from the package brings that module's own imports with it, and nothing
 about the resulting slowdown would look like a bug — the OCR would still be
 correct, just slower, on a path with no timing assertion in front of a user.
 `tests/test_transcribe_out_of_process.py::TestTheChildImportSurface` spawns a
@@ -25,8 +18,8 @@ resident after importing it.
 
 What that guard does **not** cover is a third-party import, and one is left in
 deliberately: `pytesseract` does `try: import pandas` at its own module scope,
-for an output type this never asks for, which is about 0.12s of the remaining
-0.23s. It could be suppressed by seeding `sys.modules["pandas"] = None` before
+for an output type this never asks for, which is about 0.12s of the child's
+0.23s import. It could be suppressed by seeding `sys.modules["pandas"] = None` before
 the import, since pytesseract catches the ImportError and carries on. That is
 not done — it is a hack on another project's internals that would turn a future
 `Output.DATAFRAME` call into a confusing failure, and running the children
