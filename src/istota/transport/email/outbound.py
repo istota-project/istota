@@ -747,9 +747,9 @@ async def deliver_email_result(
         ).fetchone() if thread_reply is not None else None
 
     if thread_reply is not None:
-        # A reply-all to the latest message's people on an email thread room
-        # (multiplayer D6), or a reply to the user in their private email
-        # room, through the same gate, every recipient checked.
+        # A reply-all to the people of the mail this task answers, on an email
+        # thread room (multiplayer D6), or a reply to the user in their private
+        # email room, through the same gate, every recipient checked.
         subject = parsed["subject"] or thread_reply.subject
         return await _send_thread_reply(
             config, task, thread_reply, subject=subject, body=body_text,
