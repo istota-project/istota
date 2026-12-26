@@ -1636,6 +1636,15 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # job_link_ttl_seconds = 86400
 
 # ============================================================================
+# Relics
+# ============================================================================
+# Pages, documents, dashboards and small apps Istota makes for a user, each one
+# HTML file served from [site] hostname. Only its owner can open one.
+# [relics]
+# enabled = true                  # off: none opens and none is made; those there are kept
+# max_per_user = 50               # one more is refused; saving one again always works
+
+# ============================================================================
 # Languages
 # ============================================================================
 # A user picks the language of istota's own messages in Settings (held-mail

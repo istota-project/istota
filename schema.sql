@@ -3243,6 +3243,22 @@ CREATE TABLE IF NOT EXISTS secret_links (
 );
 CREATE INDEX IF NOT EXISTS idx_secret_links_user ON secret_links(user_id, used_at, expires_at);
 
+-- Relics: self-contained pages istota made for a user (istota.relics.store).
+-- The HTML is `{db_path.parent}/relics/<id>.html`, never here.
+CREATE TABLE IF NOT EXISTS relics (
+    id TEXT PRIMARY KEY,               -- 16 random hex characters, in the address; not a secret
+    user_id TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    title TEXT NOT NULL,
+    source_path TEXT NOT NULL,         -- workspace path it was last saved from
+    size INTEGER NOT NULL,
+    digest TEXT NOT NULL,              -- sha256 of the current file
+    data TEXT NOT NULL DEFAULT '{}',   -- what the page saved, a JSON object of strings
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, slug)
+);
+
 -- Things a user shared with Istota through an open protocol
 -- (istota.sharing.sources): an ICS feed or an OCM folder share. The bearer
 -- secret is never here: an ICS address or a held OCM secret is a `secrets`

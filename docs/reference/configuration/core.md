@@ -4,7 +4,7 @@ sidebar_label: Core
 
 # Core settings
 
-The top level of `config.toml`, and the tables that belong to no single channel or module: logging, the public name, the web app, languages, private hosts, the browser, the VPN, calendars and experimental features. [`config.toml`](index.md) lists every table and says how the file is read.
+The top level of `config.toml`, and the tables that belong to no single channel or module: logging, the public name, the web app, languages, relics, private hosts, the browser, the VPN, calendars and experimental features. [`config.toml`](index.md) lists every table and says how the file is read.
 
 ## Top-level settings
 
@@ -175,6 +175,15 @@ The language of Istota's own fixed messages: held-mail notices and their replies
 | `timeout_seconds` | `120` | Seconds for one translator call, at least 5 |
 | `batch_size` | `20` | Messages in one call, 1 to 50 |
 | `max_strings_per_hour` | `500` | Messages translated per hour. `0` stops new translation |
+
+## `[relics]`
+
+Relics are pages, documents, dashboards and small apps Istota makes for a user, each one HTML file served from the install's own address. Only the person who asked for one can open it.
+
+| Setting | Default | Description |
+|---|---|---|
+| `enabled` | `true` | Off: no relic opens and none is made. Those already there are kept |
+| `max_per_user` | `50` | Relics one user can have. Saving an existing one again is never refused for this |
 
 ## `[private_hosts]`
 

@@ -23,7 +23,8 @@ not mount: the browser API moves it to `removed/<archive name>/profile` there.
 
 Derived data is deleted rather than archived: the memory search index is
 rebuilt from what the archive holds, and the task temp directories hold copies
-and working files. Held outbound mail is discarded before it is archived. The user's private SMS, WhatsApp and email rooms, and the web
+and working files. A relic's HTML file is deleted too, since its source is in `files/`
+and its row, saved data included, in `rows.db`. Held outbound mail is discarded before it is archived. The user's private SMS, WhatsApp and email rooms, and the web
 rooms nobody else was ever in (#1373), are archived and then deleted; for the
 private ones that leaves their derived alias a tombstone.
 
@@ -519,6 +520,7 @@ def archive_records(conn: sqlite3.Connection, archive: Archive, user_id: str) ->
         (user_id, user_id),
     )
     moved["relays"] = archive_relays(conn, archive, user_id)
+    moved["relics"] = archive_relics(conn, archive, user_id)
     # A participant row elsewhere records who is on that surface's roster. A
     # past one is the person's history and goes; a present one still counts
     # as a reader of the room until the surface says they left, so it stays,
@@ -537,6 +539,18 @@ def archive_records(conn: sqlite3.Connection, archive: Archive, user_id: str) ->
         (user_id,),
     )
     return moved
+
+
+def archive_relics(conn: sqlite3.Connection, archive: Archive, user_id: str) -> int:
+    """Archive the user's relics, saved data included, and note their ids.
+
+    The files are named by id alone, so the ids are in the manifest before the
+    commit for `_delete_relic_files` to find them, on a rerun too.
+    """
+    ids = [row[0] for row in conn.execute("SELECT id FROM relics WHERE user_id = ?", (user_id,))]
+    if ids:
+        note(archive, "relic_ids", sorted(set(recorded(archive).get("relic_ids") or []) | set(ids)))
+    return archive_rows(conn, archive, "relics", "user_id = ?", (user_id,))
 
 
 #: What a deleted room takes with it, archived first; `db._delete_room_rows`
@@ -1091,6 +1105,32 @@ def _archive_room_folders(config: "Config", archive: Archive, refs: list[str],
             report.done.append(f"room folder: {moved}")
 
 
+def _delete_relic_files(config: "Config", archive: Archive, report: RemovalReport) -> None:
+    """Delete the HTML files of the relics the removal archived.
+
+    An id with a live row is one a rolled-back run noted, and keeps its file.
+    """
+    from istota.relics import store
+
+    ids = recorded(archive).get("relic_ids") or []
+    if not ids:
+        return
+    with closing(connect_read_only(config.db_path)) as conn:
+        live = {row[0] for row in conn.execute("SELECT id FROM relics")}
+    deleted = 0
+    for relic_id in ids:
+        if relic_id in live:
+            continue
+        try:
+            store.delete_files(config.db_path, relic_id)
+        except OSError as exc:
+            report.problems.append(f"the file of relic {relic_id} was not deleted: {exc}")
+            continue
+        deleted += 1
+    if deleted:
+        report.deleted.append(f"relics: {deleted}")
+
+
 def _archive_browser_profile(config: "Config", archive: Archive, user_id: str,
                              report: RemovalReport) -> None:
     """Ask the browser to move the user's Chrome profile into its own archive (#1253).
@@ -1221,6 +1261,7 @@ def remove_user(config: "Config", user_id: str) -> RemovalReport:
         recent.forget_user(conn, user_id)
     _archive_room_folders(config, archive, list(steps.get("private_room_refs") or []), report)
     _archive_module_databases(config, archive, user_id, report)
+    _delete_relic_files(config, archive, report)
     _archive_browser_profile(config, archive, user_id, report)
     # A task that is still running works in them; the rerun takes them.
     if archive.path.exists() and not (steps.get("tasks_busy") or steps.get("private_rooms_busy")):

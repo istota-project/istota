@@ -12477,6 +12477,11 @@ def build_interval_gates(
             except Exception as e:  # noqa: BLE001
                 logger.error("Credential maintenance: %s not pruned: %s", name, e)
 
+    def _relics_reconcile(now: float) -> None:
+        from istota.relics import store
+
+        store.reconcile(config.db_path)
+
     def _operator_persona(now: float) -> None:
         from istota.prompts.persona import sync_operator_persona
 
@@ -12981,6 +12986,15 @@ def build_interval_gates(
             fixed_interval=86400,
             background=True,
             on_error="Credential maintenance failed: %s",
+        ),
+        # Relic files and rows a crash or a restore left out of step. Not on
+        # `[relics] enabled`: what is on disk outlives the switch.
+        IntervalGate(
+            name="relics-reconcile",
+            run=_relics_reconcile,
+            fixed_interval=3600,
+            background=True,
+            on_error="Relics reconcile failed: %s",
         ),
         # `{root}/PERSONA.md` under the conffile rule, and the last good copy
         # the prompt path falls back to during a mount outage. `istota init`

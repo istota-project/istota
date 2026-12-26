@@ -567,6 +567,13 @@ ICS_POLL_INTERVAL_MIN = 300
 
 
 @dataclass
+class RelicsConfig:
+    """Self-contained pages Istota makes for a user (`[relics]`, `istota.relics`)."""
+    enabled: bool = True
+    max_per_user: int = 50
+
+
+@dataclass
 class SecretLinksConfig:
     """Links that let a user enter a secret without a web session (`[secret_links]`).
 
@@ -3210,6 +3217,7 @@ class Config:
     mail_accounts: MailAccountsConfig = field(default_factory=MailAccountsConfig)
     sharing: SharingConfig = field(default_factory=SharingConfig)
     secret_links: SecretLinksConfig = field(default_factory=SecretLinksConfig)
+    relics: RelicsConfig = field(default_factory=RelicsConfig)
     i18n: I18nConfig = field(default_factory=I18nConfig)
     servarr: ServarrConfig = field(default_factory=ServarrConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
