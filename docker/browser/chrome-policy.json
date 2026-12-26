@@ -1,5 +1,7 @@
 {
   "WebRtcIPHandling": "disable_non_proxied_udp",
+  "HttpsOnlyMode": "disallowed",
+  "HttpsUpgradesEnabled": false,
   "PasswordManagerEnabled": false,
   "PasswordLeakDetectionEnabled": false,
   "AutofillCreditCardEnabled": false,

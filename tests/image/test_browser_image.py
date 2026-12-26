@@ -449,6 +449,8 @@ EXIT_ADDRESSES = {
     "vpn": "127.0.0.1", "exit.example": "93.184.216.34", "plain.example": "93.184.216.35",
     "dead.example": "93.184.216.36", "script.example": "93.184.216.37", "worker.example": "93.184.216.38",
     "socket.example": "93.184.216.39", "challenges.cloudflare.com": "93.184.216.40",
+    # Chrome leaves names under no public suffix as they are, `.example` too.
+    "http.example.com": "93.184.216.41", "both.example.com": "93.184.216.42",
     "pl-waw-wg-socks5-101.relays.mullvad.net": "10.124.0.101",
     "pl-waw-wg-socks5-102.relays.mullvad.net": "10.124.0.102",
     "se-mma-wg-socks5-101.relays.mullvad.net": "10.124.0.103",
@@ -535,9 +537,10 @@ def test_a_host_with_an_exit_of_its_own_is_read_by_its_relay(native_browser_imag
 def test_a_page_asked_for_through_an_exit_is_read_by_its_relay(native_browser_image, tmp_path):
     """`exit` on the four page endpoints, whose hosts have no exit in the settings.
 
-    Negative control: `VPN_EXIT_CONTROL=slot-port` gives the page's context the
-    profile's own proxy. The page is then read by the default exit, and the
-    first assertion on a page goes red.
+    Negative controls, by `VPN_EXIT_CONTROL`: `slot-port` gives the page's
+    context the profile's own proxy. The page is then read by the default exit,
+    and the first assertion on a page goes red. `https-first` leaves Chrome's own
+    rule for http in a temporary context, and the reads of http sites go red.
     """
     exits = json.dumps({"exits": {"warsaw": [DEAD_RELAY, LIVE_RELAY], "malmo": [OTHER_RELAY]},
                         "hosts": {"exit.example": "warsaw"}})
@@ -548,6 +551,11 @@ def test_a_page_asked_for_through_an_exit_is_read_by_its_relay(native_browser_im
         assert broken != source
         (tmp_path / "browse_api.py").write_text(broken)
         run_args = ("-v", f"{tmp_path / 'browse_api.py'}:/app/browse_api.py:ro")
+    if os.environ.get("VPN_EXIT_CONTROL") == "https-first":
+        policy = json.loads((REPO / "docker" / "browser" / "chrome-policy.json").read_text())
+        del policy["HttpsOnlyMode"], policy["HttpsUpgradesEnabled"]
+        (tmp_path / "policy.json").write_text(json.dumps(policy))
+        run_args = ("-v", f"{tmp_path / 'policy.json'}:/etc/opt/chrome/policies/managed/istota.json:ro")
     env = {"BROWSER_PRIVATE_HOSTS": "wiki.internal"}
     warsaw = {"name": "warsaw", "relay": LIVE_RELAY}
     page = "https://plain.example/page"
@@ -575,6 +583,11 @@ def test_a_page_asked_for_through_an_exit_is_read_by_its_relay(native_browser_im
         _, pdf = ask("browse", "http://plain.example/a.pdf", exit="warsaw")
         assert "plain.example read by the relay" in pdf.get("text", ""), pdf
         assert pdf["exit"] == warsaw
+
+        # Asked for by http, a site is read by http: one without https, and one with both.
+        for site in ("http.example.com", "both.example.com"):
+            _, plain = ask("browse", f"http://{site}/", exit="warsaw")
+            assert (plain.get("text"), plain["url"]) == (f"{site} read by the relay", f"http://{site}/"), plain
 
         # A host with an exit of its own, read by the tunnel's.
         _, own = ask("browse", "https://exit.example/", exit="default")
