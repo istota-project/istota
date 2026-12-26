@@ -48,6 +48,8 @@ ENV PATH="/venv/bin:${PATH}"
 # read-only bind. Point it at the container's writable /tmp so a cache miss is
 # a cache miss rather than a warning on every run.
 ENV RUFF_CACHE_DIR=/tmp/ruff-cache
+# The same for mypy, which the dev group below installs into /venv.
+ENV MYPY_CACHE_DIR=/tmp/mypy-cache
 
 WORKDIR /build
 COPY pyproject.toml uv.lock ./

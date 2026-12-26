@@ -408,7 +408,8 @@ def _switch_on(conn, config, policy, person: str, *, member: bool,
     if member:
         conn.execute("UPDATE room_policy SET veto_on_by = ? WHERE room_token = ?",
                      (user_id, token))
-    asked_by = room_policy.get_policy(conn, token).veto_on_by
+    current = room_policy.get_policy(conn, token)
+    asked_by = current.veto_on_by if current is not None else None
     outstanding = _outstanding(conn, token)
     if asked_by and not outstanding:
         conn.execute("DELETE FROM room_vetoes WHERE room_token = ?", (token,))
@@ -613,6 +614,9 @@ def _claim_announcements(config, limit: int) -> list[dict]:
             with write_transaction(conn):
                 if not needs_announcement(conn, token):
                     continue
+                room = db.get_room(conn, token)
+                if room is None:
+                    continue
                 room_policy.ensure_policy(conn, token)
                 claimed = conn.execute(
                     "UPDATE room_policy SET announced_at = datetime('now') "
@@ -630,7 +634,7 @@ def _claim_announcements(config, limit: int) -> list[dict]:
                     "token": token, "text": text, "reference": reference,
                     "talk_ref": talk.surface_ref if talk else None,
                     "whatsapp": whatsapp is not None,
-                    "owner": _host(conn, token) or db.get_room(conn, token).user_id,
+                    "owner": _host(conn, token) or room.user_id,
                 })
     return claims
 

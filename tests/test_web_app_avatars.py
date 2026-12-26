@@ -21,13 +21,10 @@ predicate above ornamental the moment it started mattering.
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import io
 import os
 import re
-import threading
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -53,6 +50,8 @@ from PIL import Image
 from istota import db
 from istota.webui import avatars
 from istota.config import Config, SiteConfig, UserConfig, WebConfig
+
+from .support.avatar_daemon import answer_uploads
 
 ORIGIN = {"origin": "https://example.com"}
 
@@ -83,6 +82,7 @@ def _noisy_png(size) -> bytes:
 def _make_config(tmp_path, db_path):
     return Config(
         db_path=db_path,
+        temp_dir=tmp_path / "tmp",
         workspace_path=tmp_path / "mount",
         site=SiteConfig(hostname="example.com"),
         users={
@@ -125,7 +125,8 @@ def config(tmp_path, db_path):
 
 
 @pytest.fixture
-def app(config):
+def app(config, monkeypatch):
+    answer_uploads(monkeypatch)
     return _patch_app(config)
 
 
@@ -592,68 +593,6 @@ class TestUploadBounds:
         assert resp.status_code == 401
 
 
-class TestDecodeIsSerialized:
-    """A per-request memory budget, enforced as a one-at-a-time decode.
-
-    `Image.open` decompresses a PNG's text chunks before any byte or pixel
-    ceiling can see them, at up to Pillow's own 64 MiB budget, so the peak for
-    one upload is far above what the 4 MB cap suggests. The route cannot lower
-    Pillow's globals (they are shared with the executor's attachment pre-shrink
-    running in another thread), so it bounds how many decodes can be paying that
-    peak at once instead.
-
-    The two tests below are a pair. `peak == 1` holds trivially if the two
-    requests simply never overlap, so the control runs the identical arrangement
-    against a two-worker executor and requires `peak == 2`: without it the
-    assertion could be measuring the scheduler rather than the budget.
-    """
-
-    async def _peak_concurrency(self, alice, bob, monkeypatch, *, wait=5.0):
-        live = 0
-        peak = 0
-        lock = threading.Lock()
-        real = avatars.normalize
-        # Both decodes must be in flight together for a widened pool to show
-        # it, so the first one waits for the second to arrive rather than
-        # sleeping a hopeful interval.
-        both_in = threading.Barrier(2, timeout=wait)
-
-        def _slow(*args, **kwargs):
-            nonlocal live, peak
-            with lock:
-                live += 1
-                peak = max(peak, live)
-            try:
-                try:
-                    both_in.wait()
-                except threading.BrokenBarrierError:
-                    # One worker: the second decode cannot arrive until this
-                    # one returns, which is the property under test.
-                    pass
-                return real(*args, **kwargs)
-            finally:
-                with lock:
-                    live -= 1
-
-        monkeypatch.setattr(avatars, "normalize", _slow)
-        results = await asyncio.gather(_upload(alice), _upload(bob))
-        assert [r.status_code for r in results] == [200, 200]
-        return peak
-
-    async def test_two_uploads_never_decode_at_once(self, alice, bob, monkeypatch):
-        # One worker never lets the second arrive, so the barrier always times out.
-        assert await self._peak_concurrency(alice, bob, monkeypatch, wait=0.2) == 1
-
-    async def test_the_control_reaches_two_on_a_wider_pool(
-        self, alice, bob, monkeypatch,
-    ):
-        import istota.webui.app as mod
-
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            monkeypatch.setattr(mod, "_avatar_decode_executor", pool)
-            assert await self._peak_concurrency(alice, bob, monkeypatch) == 2
-
-
 # --- removal ----------------------------------------------------------------
 
 
@@ -800,7 +739,7 @@ class TestAdminBotIconWrites:
     async def test_a_declared_length_over_the_cap_never_reaches_the_decoder(
         self, admin, config, monkeypatch, db_path,
     ):
-        # The admin route must take `_read_avatar_upload`'s two checks rather
+        # The admin route must take `_store_avatar_upload`'s two checks rather
         # than a second copy of them: the cap has to bite before the body
         # exists in memory, and `len(raw)` is too late.
         import istota.webui.avatars as avatars_mod

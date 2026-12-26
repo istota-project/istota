@@ -200,12 +200,12 @@ def png_dimensions(data: bytes) -> tuple[int, int] | None:
     return struct.unpack(">II", data[16:24])
 
 
-def _checked(data: bytes) -> RenderedMap | None:
+def _checked(data: bytes, config: "Config | None" = None) -> RenderedMap | None:
     if len(data) > MAX_PNG_BYTES or png_dimensions(data) != (WIDTH, HEIGHT):
         return None
     from istota.transport.whatsapp.outbound_media import reencode_bytes  # noqa: PLC0415
 
-    encoded = reencode_bytes(data)
+    encoded = reencode_bytes(data, config)
     if encoded is None or encoded[1] != "image/png":
         return None
     clean = encoded[0]
@@ -251,7 +251,7 @@ def render_location_map(
     )
     if attempt.data is None:
         return _skip(attempt.reason if attempt.reason in _PASSED_ON else "render_failed")
-    rendered = _checked(attempt.data)
+    rendered = _checked(attempt.data, config)
     if rendered is None:
         return _skip("bad_png")
     return MapRender(rendered, None)

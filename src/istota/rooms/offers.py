@@ -42,8 +42,12 @@ import logging
 import sqlite3
 import time
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from istota import db
+
+if TYPE_CHECKING:
+    from istota.mail.draft_answers import Offer
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +120,7 @@ class Offers:
     the room.
     """
 
-    draft: object = None
+    draft: "Offer | None" = None
     task_ids: tuple[int, ...] = ()
     questions_offered: bool = False
 

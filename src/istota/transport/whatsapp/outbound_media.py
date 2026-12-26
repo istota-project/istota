@@ -10,7 +10,7 @@ the two surfaces cannot disagree about what counts as an embed.
 **The bytes that leave are a copy, never the workspace file.** `stage_image`
 resolves the path with `/chat/files`' own rule against the owner's workspace,
 opens it with no link followed (`sandbox.attachment_source`), sniffs it, and
-re-encodes it with Pillow into the media staging directory: EXIF orientation
+has the decode worker re-encode it for the media staging directory: EXIF orientation
 applied and then dropped with the rest of the metadata, so a phone photo's GPS
 fix and camera serial stay home, and the long edge capped. The sidecar is
 handed the staged file's *name*, which it joins under its own staging root.
@@ -22,7 +22,6 @@ answers. Everything here is per call and never raises.
 
 from __future__ import annotations
 
-import io
 import logging
 import os
 import secrets
@@ -30,7 +29,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ...lib import image_sniff
-from ...lib.image_formats import IMAGE_FORMATS
+from ...sandbox import decode_worker
 from ...webui.chat_files import ChatFileError, chat_file_images, resolve_chat_file
 from . import media as media_rules
 from ._types import WhatsAppOutboundMedia
@@ -50,6 +49,11 @@ OUTBOUND_MAX_EDGE = 2048
 #: bridge's send timeout. A PNG over it, a photo of noise or a dense scan, is
 #: tried again as JPEG; one with transparency is not sent.
 OUTBOUND_MAX_BYTES = 8 * 1024 * 1024
+
+#: The decoder's share of a send, waiting for a slot included.
+OUTBOUND_DECODE_SECONDS = 30.0
+
+_OUTPUTS = {"PNG": ("image/png", "png"), "JPEG": ("image/jpeg", "jpg")}
 
 #: What `staged_name`'s random half looks like for an outbound copy. The
 #: prefix keeps it apart from an inbound staged name in a log line; the sweep
@@ -121,7 +125,9 @@ def stage_image(
     fd, _source = opened
     try:
         with os.fdopen(fd, "rb") as handle:
-            encoded = _reencode(handle)
+            encoded = _reencode(
+                fd, os.fstat(fd).st_size, handle.read(image_sniff.SNIFF_BYTES), config,
+            )
     except Exception:
         logger.warning("whatsapp.outbound.media_refused reason=encode", exc_info=True)
         return None
@@ -135,7 +141,7 @@ def stage_image_bytes(config: "Config", data: bytes) -> WhatsAppOutboundMedia | 
     the bytes are not anybody's file. `None` for anything `stage_image` would
     refuse. Never raises.
     """
-    return _stage_encoded(config, reencode_bytes(data))
+    return _stage_encoded(config, reencode_bytes(data, config))
 
 
 def _stage_encoded(
@@ -163,95 +169,60 @@ def _stage_encoded(
     return WhatsAppOutboundMedia(name=name, mimetype=mimetype, kind="image")
 
 
-def _reencode(handle) -> tuple[bytes, str, str] | None:
-    """`(bytes, mimetype, extension)` for one open source, or None.
-
-    The gates run before the decode, as `image_attachments` runs them: the
-    file size against the media cap, the signature against the inline raster
-    set, and the header's declared pixel count against the same ceiling the
-    inbound pipeline uses. A PNG stays a PNG, since a screenshot or a chart
-    takes JPEG ringing on every edge; anything else becomes a JPEG unless it
-    carries transparency.
-    """
-    size = os.fstat(handle.fileno()).st_size
-    if size > media_rules.MAX_MEDIA_BYTES:
-        logger.warning("whatsapp.outbound.media_refused reason=over_cap bytes=%d", size)
-        return None
-    return _reencode_stream(handle)
-
-
-def reencode_bytes(data: bytes) -> tuple[bytes, str, str] | None:
+def reencode_bytes(
+    data: bytes, config: "Config | None" = None,
+) -> tuple[bytes, str, str] | None:
     """`_reencode` for bytes already in memory, such as a rendered map. Never raises."""
-    if len(data) > media_rules.MAX_MEDIA_BYTES:
-        logger.warning("whatsapp.outbound.media_refused reason=over_cap bytes=%d", len(data))
-        return None
     try:
-        return _reencode_stream(io.BytesIO(data))
+        return _reencode(data, len(data), data[: image_sniff.SNIFF_BYTES], config)
     except Exception:
         logger.warning("whatsapp.outbound.media_refused reason=encode", exc_info=True)
         return None
 
 
-def _reencode_stream(handle) -> tuple[bytes, str, str] | None:
-    """The sniff, decode and save behind both entry points; the size is checked."""
-    from PIL import Image, ImageOps  # noqa: PLC0415
+def _reencode(
+    source: bytes | int, size: int, head: bytes, config: "Config | None",
+) -> tuple[bytes, str, str] | None:
+    """`(bytes, mimetype, extension)` for one source, or None.
 
+    The gates run before the decode, as `image_attachments` runs them: the
+    size against the media cap and the signature against the inline raster set
+    here, and the header's declared pixel count in the decoder, against the
+    ceiling the inbound pipeline uses. A PNG stays a PNG where it fits, and one
+    with transparency always.
+    """
     from ...image_attachments import JPEG_QUALITY, MAX_SOURCE_PIXELS  # noqa: PLC0415
 
-    head = handle.read(image_sniff.SNIFF_BYTES)
+    if size > media_rules.MAX_MEDIA_BYTES:
+        logger.warning("whatsapp.outbound.media_refused reason=over_cap bytes=%d", size)
+        return None
     source_type = image_sniff.sniff_raster(head)
     if source_type not in _SOURCE_FORMATS:
         logger.warning("whatsapp.outbound.media_refused reason=not_an_image")
         return None
-    handle.seek(0)
     try:
-        with Image.open(handle, formats=IMAGE_FORMATS) as opened:
-            width, height = opened.size
-            if width * height > MAX_SOURCE_PIXELS:
-                logger.warning("whatsapp.outbound.media_refused reason=too_many_pixels")
-                return None
-            # Scaled before anything else touches the pixels: `thumbnail`
-            # decodes a JPEG at a reduced scale, so a 50 MP photo is never
-            # held whole. The transpose after it still reads the orientation,
-            # which the resize leaves in `info`.
-            opened.thumbnail(
-                (OUTBOUND_MAX_EDGE, OUTBOUND_MAX_EDGE), Image.Resampling.LANCZOS,
-            )
-            picture = ImageOps.exif_transpose(opened)
-    except (Image.DecompressionBombError, MemoryError):
-        logger.warning("whatsapp.outbound.media_refused reason=too_many_pixels")
+        answer = decode_worker.decode(
+            "outbound", source,
+            {
+                "max_pixels": MAX_SOURCE_PIXELS,
+                "max_edge": OUTBOUND_MAX_EDGE,
+                "max_bytes": OUTBOUND_MAX_BYTES,
+                "jpeg_quality": JPEG_QUALITY,
+                "png": source_type == "image/png",
+            },
+            timeout=OUTBOUND_DECODE_SECONDS,
+            max_output=OUTBOUND_MAX_BYTES + 64 * 1024,
+            config=config,
+        )
+        size_out = decode_worker.size_field(answer.fields, "size")
+        output = _OUTPUTS.get(decode_worker.field(answer.fields, "output_format", str))
+        if output is None or max(size_out) > OUTBOUND_MAX_EDGE:
+            raise decode_worker.DecodeError("protocol")
+        mimetype, extension = output
+        return decode_worker.image_blob(answer, 0, mimetype, size_out), mimetype, extension
+    except decode_worker.DecodeError as exc:
+        logger.warning("whatsapp.outbound.media_refused reason=%s", exc.code)
         return None
-    alpha = picture.mode in ("RGBA", "LA", "PA") or (
-        picture.mode == "P" and "transparency" in picture.info
-    )
-    if alpha:
-        picture = picture.convert("RGBA")
-    else:
-        picture = picture.convert("RGB")
-    # Cleared rather than trusted to stay behind: some Pillow writers fall back
-    # to `info` (PNG takes its EXIF and ICC from there), and nothing from the
-    # source's metadata is meant to reach the copy.
-    picture.info = {}
-    if source_type == "image/png" or alpha:
-        data = _save(picture, "PNG")
-        if len(data) <= OUTBOUND_MAX_BYTES:
-            return data, "image/png", "png"
-        if alpha:
-            logger.warning(
-                "whatsapp.outbound.media_refused reason=over_cap bytes=%d", len(data),
-            )
-            return None
-    data = _save(picture, "JPEG", quality=JPEG_QUALITY)
-    if len(data) > OUTBOUND_MAX_BYTES:
-        logger.warning("whatsapp.outbound.media_refused reason=over_cap bytes=%d", len(data))
-        return None
-    return data, "image/jpeg", "jpg"
-
-
-def _save(picture, output: str, **options) -> bytes:
-    buffer = io.BytesIO()
-    picture.save(buffer, output, optimize=True, **options)
-    return buffer.getvalue()
 
 
 def discard(config: "Config", staged: WhatsAppOutboundMedia | None) -> None:

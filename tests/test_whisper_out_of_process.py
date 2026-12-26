@@ -146,10 +146,10 @@ class TestArgv:
         assert kwargs["errors"] == "replace"
         assert kwargs["env"]["PYTHONIOENCODING"] == "utf-8"
 
-    def test_the_rest_of_the_environment_is_inherited(self):
+    def test_what_picks_the_model_reaches_the_child(self):
         """`WHISPER_MAX_MODEL`, `RAM_HEADROOM_MB` and the HF cache location all
-        reach the child through the environment, so replacing it wholesale
-        would silently change which model gets picked."""
+        reach the child through the environment, so leaving one out would
+        silently change which model gets picked."""
         with patch.dict(os.environ, {"WHISPER_MAX_MODEL": "tiny"}), patch(_POPEN) as popen:
             popen.return_value = _fake_proc(stdout=_ok_payload())
             transcribe_audio_out_of_process("/tmp/voice.mp3")
@@ -164,8 +164,8 @@ class TestTheTaskIdentityReachesTheChild:
     `whisper transcribe`'s path argument is scoped since ISSUE-447 and the
     scoping reads `ISTOTA_USER_ID` and `ISTOTA_WORKSPACE_PATH` out of the
     *child's* environment, which is how the skill proxy hands a task its
-    allowlist. The daemon carries neither, so a runner spawning with
-    `os.environ` alone would give the child an empty allowlist — every path
+    allowlist. A runner that named neither would give the child an empty
+    allowlist — every path
     refused — and `executor._pre_transcribe_attachments` logs a failed
     transcription at **debug** and carries on, so voice messages would stop
     being transcribed with nothing above debug saying why.
@@ -194,16 +194,9 @@ class TestTheTaskIdentityReachesTheChild:
     def test_an_identity_it_was_not_given_is_not_inherited(self, tmp_path):
         """Absent, not blank, and above all not the daemon's own.
 
-        The child inherits `os.environ`, so omitting a name is not the same
-        as clearing it: whatever the daemon carries falls straight through,
-        and the daemon has no task, so any value it holds belongs to
-        something else. The three names are removed from the copied
-        environment before the identity is applied, which is what makes
-        "absent" mean absent.
-
-        The ambient values here are the whole test. Popping them first —
-        which is what an earlier version of this did — asserts only that a
-        dict this function never wrote to has no key in it.
+        The daemon has no task, so any value it holds belongs to something
+        else. The ambient values here are the whole test: without them this
+        asserts only that a dict nobody wrote to has no key in it.
         """
         ambient = {
             "ISTOTA_USER_ID": "someone-else",

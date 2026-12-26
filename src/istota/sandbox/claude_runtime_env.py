@@ -56,7 +56,7 @@ inside the agent loop. Same reasoning as `git_hardening.py` and `shell_exec.py`.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, overload
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -76,6 +76,12 @@ CLAUDE_RUNTIME_ENV_VARS = frozenset({
 })
 
 
+@overload
+def without_claude_runtime_env(env: dict[str, str]) -> dict[str, str]: ...
+@overload
+def without_claude_runtime_env(env: None) -> None: ...
+@overload
+def without_claude_runtime_env(env: dict[str, str] | None) -> dict[str, str] | None: ...
 def without_claude_runtime_env(
     env: dict[str, str] | None,
 ) -> dict[str, str] | None:

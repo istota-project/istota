@@ -1,21 +1,23 @@
 """GIFs on WhatsApp, decoded into one tiled still (ISSUE-647).
 
 WhatsApp sends a GIF as an MP4 `videoMessage` with `gifPlayback`. The child
-(`lib/gif_frames`) tiles up to four frames into one JPEG and the runner
-(`transport/whatsapp/gif_frames`) spawns it with a deadline. The real decode
+(`sandbox/decode_child`, with `lib/gif_frames`) tiles up to four frames into one
+JPEG and `transport/whatsapp/gif_frames` stages it. The real decode
 needs PyAV, which ships with the `whisper` extra, so those cases carry `ml`.
 """
 
 from __future__ import annotations
 
 import dataclasses
-import subprocess
+import io
 import sys
 
 import pytest
+from PIL import Image
 
 from istota.lib import gif_frames as leaf
 from istota.lib.video_sniff import sniff_video
+from istota.sandbox import decode_child, decode_worker
 from istota.transport.whatsapp import gif_frames as runner
 from istota.transport.whatsapp import media
 from istota.transport.whatsapp.baileys_bridge import stage_inbound_media
@@ -23,6 +25,7 @@ from istota.transport.whatsapp.webhook import GIF_FRAMES_NOTE, GIF_ONLY_PROMPT
 
 from . import test_whatsapp_media_precheck as staging
 from . import test_whatsapp_webhook as hooks
+from .support.decode import decode_in_process
 
 
 class TestWhichFramesAreKept:
@@ -55,69 +58,80 @@ class TestTheSniff:
 class TestTheRunner:
     """The parent half, driven with stand-in children."""
 
+    @pytest.fixture
+    def clip(self, tmp_path):
+        path = tmp_path / "gif.mp4"
+        path.write_bytes(b"clip")
+        return str(path)
+
     @staticmethod
     def _child(monkeypatch, script):
+        source = f"import sys; sys.stdin.buffer.read(); {script}"
         monkeypatch.setattr(
-            runner, "child_argv",
-            lambda src, dest: [sys.executable, "-c", script],
+            decode_worker, "_command", lambda *args: [sys.executable, "-c", source],
         )
 
-    def test_success_is_none(self, monkeypatch):
-        self._child(monkeypatch, 'print(\'{"status": "ok", "frames": 4}\')')
+    def _answer(self, monkeypatch, header, *blobs):
+        self._child(
+            monkeypatch,
+            f"sys.stdout.buffer.write({decode_child.pack(header, *blobs)!r})",
+        )
 
-        assert runner.extract_frames("a", "b") is None
+    @staticmethod
+    def _still(size=(8, 8)):
+        out = io.BytesIO()
+        Image.new("RGB", size).save(out, "JPEG")
+        return out.getvalue()
 
-    def test_the_childs_code_is_passed_on(self, monkeypatch):
-        self._child(monkeypatch, 'print(\'{"status": "error", "error": "too_long"}\')')
+    def test_success_is_none_and_the_still_is_written(self, monkeypatch, clip, tmp_path):
+        still = self._still()
+        self._answer(
+            monkeypatch, {"ok": True, "fields": {"size": [8, 8]}, "blobs": [len(still)]}, still,
+        )
+        out = tmp_path / "o.jpg"
 
-        assert runner.extract_frames("a", "b") == "too_long"
+        assert runner.extract_frames(clip, str(out)) is None
+        assert out.read_bytes() == still
+        assert (out.stat().st_mode & 0o777) == 0o600
 
-    def test_an_unknown_code_is_no_result(self, monkeypatch):
-        self._child(monkeypatch, 'print(\'{"status": "error", "error": "\\\\nforged"}\')')
+    def test_an_existing_destination_is_never_overwritten(self, monkeypatch, clip, tmp_path):
+        still = self._still()
+        self._answer(
+            monkeypatch, {"ok": True, "fields": {"size": [8, 8]}, "blobs": [len(still)]}, still,
+        )
+        out = tmp_path / "o.jpg"
+        out.write_bytes(b"keep")
 
-        assert runner.extract_frames("a", "b") == "no_result"
+        assert runner.extract_frames(clip, str(out)) == "write_failed"
+        assert out.read_bytes() == b"keep"
 
-    def test_noise_before_the_result_is_skipped(self, monkeypatch):
-        self._child(monkeypatch, 'print("{oops"); print(\'{"status": "ok"}\')')
+    @pytest.mark.parametrize("header, code", [
+        ({"error": "clip", "fields": {"reason": "too_long"}}, "too_long"),
+        ({"error": "clip", "fields": {"reason": "\nforged"}}, "no_result"),
+        ({"error": "clip", "fields": {"reason": ["too_long"]}}, "no_result"),
+        ({"error": "decoder_missing", "fields": {}}, "decoder_missing"),
+    ])
+    def test_the_childs_reason_is_passed_on_only_from_the_list(
+        self, monkeypatch, clip, tmp_path, header, code,
+    ):
+        self._answer(monkeypatch, {"ok": False, **header})
 
-        assert runner.extract_frames("a", "b") is None
+        assert runner.extract_frames(clip, str(tmp_path / "o.jpg")) == code
 
-    def test_no_json_is_no_result(self, monkeypatch):
+    def test_an_answer_that_is_not_one_is_no_result(self, monkeypatch, clip, tmp_path):
         self._child(monkeypatch, 'print("segfault")')
 
-        assert runner.extract_frames("a", "b") == "no_result"
+        assert runner.extract_frames(clip, str(tmp_path / "o.jpg")) == "no_result"
+        assert not (tmp_path / "o.jpg").exists()
 
-    def test_a_hang_is_killed_at_the_deadline(self, monkeypatch):
+    def test_a_hang_is_killed_at_the_deadline(self, monkeypatch, clip, tmp_path):
         self._child(monkeypatch, "import time; time.sleep(30)")
 
-        assert runner.extract_frames("a", "b", timeout=0.5) == "timed_out"
-
-    def test_the_spawn_names_the_leaf_and_guards_the_paths(self):
-        argv = runner.child_argv("-x.mp4", "/tmp/out.jpg")
-
-        assert argv[argv.index("-m") + 1] == "istota.lib.gif_frames"
-        assert "-P" in argv
-        assert argv[-3:] == ["--", "-x.mp4", "/tmp/out.jpg"]
-
-
-def test_the_leaf_imports_nothing_from_istota():
-    """What a spawned child imports is paid per GIF (`ocr_leaf`'s rule)."""
-    probe = (
-        "import sys; import istota.lib.gif_frames; "
-        "print(','.join(sorted(m for m in sys.modules if m.startswith('istota.') "
-        "and m not in ('istota.lib', 'istota.lib.gif_frames'))))"
-    )
-    result = subprocess.run(
-        [sys.executable, "-P", "-c", probe], capture_output=True, text=True,
-        timeout=30, check=True,
-    )
-
-    assert result.stdout.strip() == ""
+        assert runner.extract_frames(clip, str(tmp_path / "o.jpg"), timeout=0.5) == "timed_out"
 
 
 def _mp4(path, *, frames=12, width=64, height=48):
     av = pytest.importorskip("av")
-    from PIL import Image
 
     with av.open(str(path), mode="w", format="mp4") as container:
         stream = container.add_stream("mpeg4", rate=10)
@@ -134,7 +148,6 @@ def _mp4(path, *, frames=12, width=64, height=48):
 @pytest.mark.ml
 class TestTheRealDecode:
     def test_a_short_clip_becomes_four_tiled_frames(self, tmp_path):
-        from PIL import Image
 
         _mp4(tmp_path / "gif.mp4")
         out = tmp_path / "frames.jpg"
@@ -145,14 +158,15 @@ class TestTheRealDecode:
         assert (out.stat().st_mode & 0o777) == 0o600
 
     def test_one_frame_is_one_cell(self, tmp_path):
-        from PIL import Image
-
         _mp4(tmp_path / "gif.mp4", frames=1)
-        out = tmp_path / "frames.jpg"
 
-        assert leaf.extract(str(tmp_path / "gif.mp4"), str(out))["frames"] == 1
-        with Image.open(out) as sheet:
-            assert sheet.size == (64, 48)
+        assert self._tile(tmp_path / "gif.mp4").size == (64, 48)
+
+    @staticmethod
+    def _tile(path):
+        import av
+
+        return leaf.tile(lambda: av.open(str(path), mode="r"))
 
     def test_a_frame_past_the_pixel_cap_is_refused_before_decoding(
         self, tmp_path, monkeypatch,
@@ -160,16 +174,15 @@ class TestTheRealDecode:
         _mp4(tmp_path / "gif.mp4")
         monkeypatch.setattr(leaf, "MAX_FRAME_PIXELS", 64 * 48 - 1)
 
-        assert leaf.extract(str(tmp_path / "gif.mp4"), str(tmp_path / "o.jpg")) == {
-            "status": "error", "error": "too_large"}
-        assert not (tmp_path / "o.jpg").exists()
+        with pytest.raises(leaf.ClipRefused, match="too_large"):
+            self._tile(tmp_path / "gif.mp4")
 
     def test_a_clip_past_the_packet_cap_is_refused(self, tmp_path, monkeypatch):
         _mp4(tmp_path / "gif.mp4", frames=12)
         monkeypatch.setattr(leaf, "MAX_PACKETS", 5)
 
-        assert leaf.extract(str(tmp_path / "gif.mp4"), str(tmp_path / "o.jpg"))[
-            "error"] == "too_long"
+        with pytest.raises(leaf.ClipRefused, match="too_long"):
+            self._tile(tmp_path / "gif.mp4")
 
     def test_a_truncated_file_is_unreadable_and_writes_nothing(self, tmp_path):
         _mp4(tmp_path / "gif.mp4")
@@ -181,29 +194,15 @@ class TestTheRealDecode:
         assert code in {"unreadable", "no_frames", "no_video"}
         assert not (tmp_path / "o.jpg").exists()
 
-    def test_an_existing_destination_is_never_overwritten(self, tmp_path):
-        _mp4(tmp_path / "gif.mp4")
-        (tmp_path / "o.jpg").write_bytes(b"keep")
 
-        assert leaf.extract(str(tmp_path / "gif.mp4"), str(tmp_path / "o.jpg"))[
-            "error"] == "write_failed"
-        assert (tmp_path / "o.jpg").read_bytes() == b"keep"
-
-
-def test_without_pyav_the_child_says_so(tmp_path):
+def test_without_pyav_the_child_says_so(monkeypatch, tmp_path):
     """The `whisper` extra is optional; its absence is a reason, not a crash."""
-    probe = (
-        "import sys; sys.modules['av'] = None; "
-        "from istota.lib import gif_frames; "
-        f"print(gif_frames.extract({str(tmp_path / 'x.mp4')!r}, "
-        f"{str(tmp_path / 'o.jpg')!r}))"
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", probe], capture_output=True, text=True,
-        timeout=30, check=True,
-    )
+    monkeypatch.setitem(sys.modules, "av", None)
+    decode_in_process(monkeypatch)
+    (tmp_path / "x.mp4").write_bytes(b"clip")
 
-    assert "decoder_missing" in result.stdout
+    code = runner.extract_frames(str(tmp_path / "x.mp4"), str(tmp_path / "o.jpg"))
+    assert code == "decoder_missing"
 
 
 # ---------------------------------------------------------------------------
@@ -225,10 +224,9 @@ def _fake_extractor(monkeypatch, code=None):
     """Stand in for the child: write a small JPEG where it would, or fail."""
     calls = []
 
-    def extract(src, dest, *, timeout=runner.DEFAULT_TIMEOUT_SECONDS):
+    def extract(src, dest, *, timeout=runner.DEFAULT_TIMEOUT_SECONDS, config=None):
         calls.append((src, dest))
         if code is None:
-            from PIL import Image
 
             Image.new("RGB", (8, 8)).save(dest, format="JPEG")
         return code

@@ -9644,6 +9644,7 @@ def execute_task(
             else None
         ),
         temp_dir=config.temp_dir,
+        config=config,
     )
     if image_prep.attachments is not task.attachments:
         # In memory only. Nothing writes this back, so a retry regenerates the

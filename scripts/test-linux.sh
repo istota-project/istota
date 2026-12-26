@@ -12,7 +12,7 @@
 # deselected by pyproject's addopts so a developer on a box without Docker can
 # run and develop against the whole suite as before.
 #
-#   scripts/test-linux.sh                      # ruff + the suite + the linux tests
+#   scripts/test-linux.sh                      # ruff + mypy + the suite + the linux tests
 #   scripts/test-linux.sh -m linux             # just the sandbox tests
 #   scripts/test-linux.sh tests/test_sandbox.py -x
 #
@@ -651,7 +651,7 @@ run_container_tier() {
     # the machine, and the tests skip themselves there rather than taking the
     # whole tier down with them.
     run_in_container sh -c '. /src/scripts/dev/linux-tier-cgroup.sh
-ruff check --output-format concise src tests testbed docker/browser docker/devbox docker/istota scripts && exec pytest "$@"' \
+ruff check --output-format concise src tests testbed docker/browser docker/devbox docker/istota scripts && mypy && exec pytest "$@"' \
         -- -o cache_dir=/tmp/pytest_cache "${pytest_args[@]}"
 }
 
@@ -723,11 +723,12 @@ run_native_tier() {
     # ruff first, same as container mode and for the same reason: a lint
     # failure is cheaper to read before a suite's worth of output.
     #
-    # `--frozen` on both: without it `uv run` may re-resolve and rewrite
+    # `--frozen` on all of them: without it `uv run` may re-resolve and rewrite
     # `uv.lock`, which is a tracked file, so a test run would leave a diff
     # behind. It does not install anything the venv is missing either way —
     # `uv sync --extra test` is the prerequisite, stated in the header.
     uv run --frozen ruff check --output-format concise src tests testbed docker/browser docker/devbox docker/istota scripts
+    uv run --frozen mypy
     exec uv run --frozen pytest "${pytest_args[@]}"
 }
 

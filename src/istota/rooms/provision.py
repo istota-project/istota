@@ -756,7 +756,7 @@ def seed_channel_profile(
     if not updates:
         return {}, "noop"
 
-    _, state = user_profiles.update_profile_with_status(db_path, user_id, **updates)
+    _, state = user_profiles.update_profile_with_status(db_path, user_id, conn=None, **updates)
     return updates, state
 
 

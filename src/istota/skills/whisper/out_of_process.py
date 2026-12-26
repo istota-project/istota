@@ -35,6 +35,7 @@ import os
 import subprocess
 import sys
 
+from istota.sandbox.child_env import clean_env
 from istota.sandbox.process_group import kill_group_if_live
 
 __all__ = ["transcribe_audio_out_of_process", "DEFAULT_TIMEOUT_SECONDS"]
@@ -57,13 +58,21 @@ _REAP_TIMEOUT_SECONDS = 10.0
 _ERROR_DETAIL_MAX_CHARS = 500
 
 
-#: The four names the child's allowlist is derived from. Cleared before the
-#: identity is applied, so an unsupplied one is absent rather than inherited.
-_IDENTITY_VARS = (
-    "ISTOTA_USER_ID",
-    "ISTOTA_WORKSPACE_PATH",
-    "NEXTCLOUD_MOUNT_PATH",
-    "ISTOTA_DEFERRED_DIR",
+#: What the transcription child takes from this process's environment. Fetching
+#: a model needs `HOME` and the Hugging Face cache locations, the proxy and the
+#: CA bundle; the rest picks the model and the thread count. A Hugging Face
+#: token is left out: the models are public. The task identity is in no entry,
+#: so an unsupplied one is absent rather than the daemon's.
+CHILD_ENV = (
+    "PATH", "HOME", "TMPDIR", "LD_LIBRARY_PATH",
+    "XDG_CACHE_HOME", "HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE",
+    "HF_ENDPOINT", "HF_HUB_OFFLINE", "HF_HUB_DISABLE_XET", "HF_HUB_DOWNLOAD_TIMEOUT",
+    "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
+    "https_proxy", "http_proxy", "all_proxy", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+    "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+    "CT2_FORCE_CPU_ISA", "CT2_VERBOSE",
+    "WHISPER_MAX_MODEL", "RAM_HEADROOM_MB",
 )
 
 
@@ -84,9 +93,8 @@ def _identity_env(
     name without making any shipped attachment reachable.
 
     `whisper transcribe`'s path argument is scoped against the allowlist the
-    *child's* environment names (ISSUE-447), and the daemon's own environment
-    carries none of these variables — so a spawn that passed `os.environ`
-    alone would hand the child an empty allowlist, which refuses everything.
+    *child's* environment names (ISSUE-447), so a spawn that names none hands
+    the child an empty allowlist, which refuses everything.
     `executor._pre_transcribe_attachments` logs a failed transcription at
     **debug** and carries on, so that would have stopped voice messages being
     transcribed with nothing above debug saying why.
@@ -100,13 +108,6 @@ def _identity_env(
     A value that was not given is left out rather than exported blank: an
     empty string reads to `env_host_roots` exactly as an unset variable does,
     and inventing one would only obscure which caller failed to say.
-
-    **The caller has to clear the four names first**, which `_child_env`
-    does, and that is not tidiness. The child inherits `os.environ`, so a
-    name omitted here would otherwise fall through to whatever the daemon's
-    own environment holds — and the daemon has no task, so any value it
-    carries belongs to something else. That also makes the negative case
-    honest rather than dependent on the machine the tests run on.
     """
     out: dict[str, str] = {}
     if user_id:
@@ -124,11 +125,12 @@ def _child_env(
     mount_path: str | os.PathLike[str] | None,
     deferred_dir: str | os.PathLike[str] | None,
 ) -> dict[str, str]:
-    """The daemon's environment, with the identity replaced rather than merged."""
-    env = {k: v for k, v in os.environ.items() if k not in _IDENTITY_VARS}
-    env["PYTHONIOENCODING"] = "utf-8"
-    env.update(_identity_env(user_id, mount_path, deferred_dir))
-    return env
+    """`CHILD_ENV` out of this process's environment, and the task identity."""
+    return clean_env(
+        CHILD_ENV,
+        PYTHONIOENCODING="utf-8",
+        **_identity_env(user_id, mount_path, deferred_dir),
+    )
 
 
 def transcribe_audio_out_of_process(

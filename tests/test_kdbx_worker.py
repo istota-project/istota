@@ -173,7 +173,16 @@ class TestTheRealChild:
 
     def test_the_child_environment_carries_nothing_of_the_parent(self, monkeypatch):
         monkeypatch.setenv("ISTOTA_SECRET_KEY", "parent-secret-43")
-        assert "ISTOTA_SECRET_KEY" not in kdbx_worker._child_env()
+        seen = []
+
+        def record(*args, **kwargs):
+            seen.append(kwargs["env"])
+            raise OSError("not started")
+
+        monkeypatch.setattr(kdbx_worker.child_pipe.subprocess, "Popen", record)
+        with pytest.raises(kdbx_worker.WorkerFailed):
+            kdbx_worker._run(["worker"], b"", 0, 1, 1.0)
+        assert sorted(seen[0]) == ["LANG", "PATH"]
 
 
 class TestReadingAUsersVault:

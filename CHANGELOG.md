@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Memory search answers faster and the installation is about 900 MB smaller, because its embedding model now runs without PyTorch. Your memories need no reindex. The first search after the update downloads the model again in its new format (90 MB from Hugging Face), and an install that cannot reach Hugging Face searches by keyword only until it has the file.
 - Admins can confirm a configuration change, a backup, a browser console or a changed login address with their password again, and a mailed code stays the alternative. 0.59.0 took only the code where mail is set up. Exporting stored credentials still takes the code.
 - The bot's browser now reports Central European time (`Europe/Berlin`) to the sites it opens. It reported New York time before.
+- Pictures and GIFs that people send, upload or that the bot finds on the web are now opened in a separate process with no network and no access to your files or credentials. A profile picture or bot icon upload is processed by the daemon, so it needs the daemon running.
 - Skill commands start faster. Each one used to load the calendar and email code before its own, whichever skill it was.
 
 ### Fixed

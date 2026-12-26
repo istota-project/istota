@@ -38,12 +38,6 @@ and neither prints twice.
 what lets a handler emit-and-exit from inside ``run_skill_cli``'s ``try``
 without the epilogue catching it and rewriting the envelope, and it is why the
 status check outside the ``try`` needs no guard against re-entry.
-
-The one deliberate non-consumer is ``istota/lib/ocr_leaf.py``, which carries the
-same epilogue and may not import it: that module's whole contract is that it
-imports the standard library, Pillow and pytesseract and nothing from
-``istota``, pinned by
-``tests/test_transcribe_out_of_process.py::TestTheChildImportSurface``.
 """
 
 from __future__ import annotations
@@ -211,7 +205,7 @@ def run_skill_cli(
     commands: dict,
     args: Any,
     *,
-    command: str | None = None,
+    command: object = None,
     indent: int | None = 2,
     ensure_ascii: bool = False,
     default: Callable[[Any], Any] | None = None,

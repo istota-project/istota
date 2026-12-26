@@ -79,11 +79,11 @@ Only this task's directory is bound, never `.control/{user_id}`, so no task read
 
 ## Image attachments
 
-`prepare_image_attachments()` (`image_attachments.py`) never raises; a failure is a bounded notice plus a metadata-only log. Returns `attachments`, `images` (`ImageInput`s) and `ocr_blocks`. `task.attachments` is updated in memory only, so a retry regenerates rather than stacks.
+`prepare_image_attachments()` (`image_attachments.py`) never raises; a failure is a bounded notice plus a metadata-only log. Returns `attachments`, `images` (`ImageInput`s) and `ocr_blocks`. `task.attachments` is updated in memory only, so a retry regenerates rather than stacks. The renditions and the OCR come from the confined decode child (`sandbox/decode_worker.py`), never from a decode in the daemon.
 - Selection and assembly get `effective_prompt` (OCR framed). The three retrieval passes get `retrieval_query` with OCR **unframed** (`ocr_query_text`): `memory.search` ANDs tokens with no `allow_or_fallback`, so framing words would zero every image task's recall.
 - The audio transcript still lands on `task.prompt` (the scheduler indexes it after return, and an audio-only send carries the stand-in "Process the attached file(s)"); OCR never does, so a retry does not stack it.
 - `untrusted_input` is added to the eager set explicitly when images or notices exist, as defence against metadata change.
-- Paths are `resolve()`d, since `_bind` uses the resolved source as destination. Under a sandbox every image is copied into `{control_dir}/attachments/` (`copy_always`), not only one under none of `image_bind_roots(...)`, because the OCR child and `NativeBrain._read_image_bytes` read the prepared path by name in the daemon (`sandbox/attachment_source.py`); `bind_roots` passed only under `effective_sandboxing`.
+- Paths are `resolve()`d, since `_bind` uses the resolved source as destination. Under a sandbox every image is copied into `{control_dir}/attachments/` (`copy_always`), not only one under none of `image_bind_roots(...)`, because the image decoder and `NativeBrain._read_image_bytes` read the prepared path by name in the daemon (`sandbox/attachment_source.py`); `bind_roots` passed only under `effective_sandboxing`.
 - `image_attachment_status()` says `VISION_PREPARED` or the omission reason, never "vision supplied": the brain is not chosen yet and a non-vision model, breaker skip or reroute could falsify it.
 - `unread_images(req.images, trace)` + `_append_unread_images_note` name images a CLI brain never `Read`; errs toward silence (a failed `Read` counts, basenames can collide). `brain_delivers_vision(kind, model)` + `_append_vision_dropped_note` mark a blind answer; `None` means no note.
 

@@ -35,9 +35,10 @@ import re
 import socket
 import stat
 import time
-from collections.abc import Awaitable, Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Generator, Iterable, Iterator
 from concurrent.futures import Executor
 from dataclasses import dataclass
+from typing import Protocol, TypeVar
 
 log = logging.getLogger(__name__)
 
@@ -293,7 +294,8 @@ def relay_order(relays: Iterable[str], *, clock: Callable[[], float] = time.mono
     As written, so that a site keeps seeing one address from every reader.
     """
     now = clock()
-    working, failed = [], []
+    working: list[str] = []
+    failed: list[str] = []
     for relay in relays:
         at = _relay_failures.get(relay)
         lately = at is not None and now - at < _RELAY_FAILURE_SECONDS
@@ -307,6 +309,10 @@ class RelayFailed(ConnectionError):
 
 class SiteFailed(ConnectionError):
     """The relay answered and did not reach the site. Another relay is not tried."""
+
+
+#: What an exchange yields, and is sent, as `Handshake` says.
+_Steps = Generator[bytes | int, bytes | None, None]
 
 
 class Handshake:
@@ -327,13 +333,13 @@ class Handshake:
         site = ipaddress.IPv4Address(str(address))
         self._through_relay = relay_address != ""
         if not self._through_relay:
-            self._steps = self._open_tunnel(_connect_request(site, port))
+            self._steps: _Steps = self._open_tunnel(_connect_request(str(site), port))
             return
         relay = ipaddress.IPv4Address(str(relay_address))
         if relay not in RELAY_PROXY_NETWORK:
             raise ValueError("not a relay's address")
         self._steps = self._ask_relay(
-            _connect_request(relay, RELAY_PROXY_PORT),
+            _connect_request(str(relay), RELAY_PROXY_PORT),
             b"\x05\x01\x00\x01" + site.packed + int(port).to_bytes(2, "big"),
         )
 
@@ -352,13 +358,13 @@ class Handshake:
             return ConnectionError(reason)
         return SiteFailed(reason) if self.relay_answered else RelayFailed(reason)
 
-    def _read(self, count: int) -> Iterator[bytes | int]:
+    def _read(self, count: int) -> Generator[bytes | int, bytes | None, bytes]:
         answer = yield count
-        if len(answer) != count:
+        if answer is None or len(answer) != count:
             raise self.failure("the connection ended in the middle of an answer")
         return answer
 
-    def _open_tunnel(self, request: bytes) -> Iterator[bytes | int]:
+    def _open_tunnel(self, request: bytes) -> _Steps:
         yield request
         head = b""
         while not head.endswith(b"\r\n\r\n"):
@@ -368,7 +374,7 @@ class Handshake:
         if not _connect_accepted(head):
             raise self.failure("the VPN proxy opened no tunnel")
 
-    def _ask_relay(self, request: bytes, site: bytes) -> Iterator[bytes | int]:
+    def _ask_relay(self, request: bytes, site: bytes) -> _Steps:
         yield from self._open_tunnel(request)
         yield b"\x05\x01\x00"
         if (yield from self._read(2)) != b"\x05\x00":
@@ -530,7 +536,18 @@ def openings(
         )
 
 
-def open_connection(opening: Opening, connect: Callable[[float], object]):
+class ProxyStream(Protocol):
+    def read(self, count: int, /, timeout: float) -> bytes: ...
+
+    def write(self, data: bytes, /, timeout: float) -> None: ...
+
+    def close(self) -> None: ...
+
+
+_Stream = TypeVar("_Stream", bound=ProxyStream)
+
+
+def open_connection(opening: Opening, connect: Callable[[float], _Stream]) -> _Stream:
     """A connection to the opening's site, on a stream to the VPN's proxy.
 
     ``connect`` takes a timeout and returns the stream: ``read(count, timeout=)``,

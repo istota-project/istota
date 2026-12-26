@@ -27,7 +27,7 @@ way. `sniff_decodable` answers a wider and separate one — *can the image
 pipeline decode this* — for a caller staging bytes off a messaging surface
 into `image_attachments.prepare_image_attachments`. It admits HEIC and HEIF
 beside the four, because `IMAGE_EXTENSIONS` already accepts them,
-`_OUTPUT_FORMAT_BY_SOURCE` already maps them to JPEG and `pillow-heif` is a
+the decode child already maps them to JPEG and `pillow-heif` is a
 core dependency — so refusing one here would be the staging sniff breaking a
 path that already works. Widening `sniff_raster` instead would change what
 `/chat/files` serves inline, on a browser-support argument nobody revisited.
@@ -64,9 +64,8 @@ written for a case nobody has observed. A file outside the list sniffs as
 `None`, which costs its sender a visible refusal rather than a wrong answer.
 
 **No decode.** A magic-number test must not open the file with an image
-library: `webui/app.py` already runs its avatar decode on a serialized
-single-worker executor because Pillow's peak memory is not bounded by the byte
-cap it enforces, and a download route must not join that queue.
+library. Somebody else's image is decoded only in the confined child
+(`sandbox/decode_worker.py`), which the web process cannot run.
 
 A leaf rather than a function inside `webui/app.py`, so the skill side can hold
 the same predicate about what counts as an inline-servable image without a

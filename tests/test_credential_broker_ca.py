@@ -8,8 +8,8 @@ import ssl
 
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import ExtendedKeyUsageOID
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 import pytest
 
 from istota.credentials.broker import ca
@@ -152,3 +152,24 @@ def test_state_directory_cannot_be_a_users_temp_directory(tmp_path):
     # A user named credential-broker would get this whole directory RW.
     with pytest.raises(ValueError, match="sandbox"):
         ca.state_directory(config)
+
+
+def test_a_certificate_of_another_key_type_is_refused_as_a_mismatch(tmp_path):
+    state = tmp_path / "broker"
+    ca.load_or_create_ca(state)
+    record = state / "ca-key.pem"
+    key = serialization.load_pem_private_key(record.read_bytes(), password=None)
+    other = ed25519.Ed25519PrivateKey.generate()
+    now = datetime.now(timezone.utc)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Istota credential broker CA")])
+    cert = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .public_key(other.public_key()).serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=5)).not_valid_after(now + timedelta(days=1))
+        .sign(other, None)
+    )
+    record.write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
+    ) + cert.public_bytes(serialization.Encoding.PEM))
+    with pytest.raises(ValueError, match="differ"):
+        ca.read_ca(state)

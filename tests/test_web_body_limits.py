@@ -165,7 +165,7 @@ async def test_a_device_token_is_matched_on_the_path_the_router_reads(mod, monke
 # --- the routes with a larger body ------------------------------------------
 
 
-UPLOAD_READERS = ("read_bounded_upload(", "_read_upload(", "_read_avatar_upload(",
+UPLOAD_READERS = ("read_bounded_upload(", "_read_upload(", "_store_avatar_upload(",
                   "_import_credentials(", "_voice_upload_parts(", "_CappedMultipartParser(")
 JSON_ROUTES_WITH_A_LARGE_BODY = {
     ("POST", f"{API}/admin/config/restore/preview"),

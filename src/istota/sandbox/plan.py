@@ -393,7 +393,7 @@ def user_data_mounts(
             # cannot.)
             if user_dir is not None and parts[:2] == ("Users", user_id):
                 continue
-            mode = "rw" if r.permissions == "readwrite" else "ro"
+            mode: Mode = "rw" if r.permissions == "readwrite" else "ro"
             mounts.append(Mount(
                 mode, mount.joinpath(*parts), None, "user_resource",
                 user_data=True, walk_root=mount, walk_parts=parts,
@@ -1087,7 +1087,7 @@ def render_bwrap_argv(
     else:
         args.extend(cmd)
 
-    if fd_binds:
+    if fd_binds and bwrap_binary is not None:
         args[0] = bwrap_binary
         return [
             sys.executable, "-I", "-m", "istota.sandbox.bind_launcher",
@@ -1335,6 +1335,8 @@ def config_sandbox_bound_roots(config: "Config") -> list[tuple[Path, str]]:
         "huggingface_cache",
     )
 
+    istota_src: Path | None
+    venv_path: Path | None
     try:
         from istota import executor  # noqa: PLC0415
 
