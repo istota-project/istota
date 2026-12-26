@@ -2,7 +2,14 @@
   import { base } from '$app/paths';
   import type { AdminVpnConnection } from '$lib/api';
   import { Alert, Button, EmptyState, Timestamp } from '@minot/ui';
-  import { VPN_PARTS, VPN_PROVIDERS, VPN_WHEN_DOWN, vpnExit, vpnParts } from '$lib/vpn';
+  import {
+    VPN_PARTS,
+    VPN_PROVIDERS,
+    VPN_WHEN_DOWN,
+    vpnExit,
+    vpnNamedExits,
+    vpnParts,
+  } from '$lib/vpn';
   import { Waypoints } from '@lucide/svelte';
   import CheckResult from './CheckResult.svelte';
   import ConnectionCard from './ConnectionCard.svelte';
@@ -56,6 +63,14 @@
   let unused = $derived(connection.uses.length === 0);
   let direct = $derived(
     vpnParts(Object.keys(VPN_PARTS).filter((part) => !connection.uses.includes(part))),
+  );
+
+  let exits = $derived(vpnNamedExits(connection.exits, connection.host_exits));
+  let ownExit = $derived(Object.keys(connection.host_exits).length > 0);
+  let listed = $derived(connection.all_sites || connection.hosts.length > 0);
+  // `browse --exit`: a page read through an exit that a task names.
+  let browserAsks = $derived(
+    connection.uses.includes('browser') && Object.keys(connection.exits).length > 0,
   );
 
   let missingKeys = $derived(connection.missing_keys.map((key) => `${key} key`).join(' and the '));
@@ -196,18 +211,74 @@
         <p>All websites</p>
       {:else if connection.hosts.length > 0}
         {@render sites(connection.hosts)}
-        <p class="caption">And their subdomains. Every other website is read directly.</p>
+        <p class="caption">
+          {#if ownExit}
+            And their subdomains, and the websites with an exit of their own. Every other website is
+            read directly.
+          {:else}
+            And their subdomains. Every other website is read directly.
+          {/if}
+        </p>
+      {:else if ownExit}
+        <p class="caption">
+          Only the ones with an exit of their own. Every other website is read directly.
+        </p>
+      {:else if browserAsks}
+        <p class="caption">
+          None are listed. The VPN is used only for a page that a task opens through a named exit.
+        </p>
       {:else}
         <p class="caption">None are listed, so nothing uses the VPN.</p>
       {/if}
-      {#if !unused && connection.direct_hosts.length > 0 && (connection.all_sites || connection.hosts.length > 0)}
+      {#if !unused && connection.direct_hosts.length > 0 && (listed || ownExit)}
         <p class="caption">Except these and their subdomains:</p>
         {@render sites(connection.direct_hosts)}
       {/if}
-      {#if !unused && direct && (connection.all_sites || connection.hosts.length > 0)}
+      {#if !unused && direct && (listed || ownExit)}
         <p class="caption">Read directly for: {direct}.</p>
       {/if}
     </div>
+
+    {#if !unused && exits.length > 0}
+      <div class="panel wide" data-testid="vpn-exits">
+        <h3 class="micro-label">Named exits</h3>
+        {#if !connection.exits_supported}
+          <Alert appearance="inline" variant="warn">
+            Named exits work with Mullvad only, so reads through the ones below fail.
+          </Alert>
+        {/if}
+        <dl class="kv exits">
+          {#each exits as exit (exit.name)}
+            <dt>{exit.name || 'No valid name'}</dt>
+            <dd class="exit">
+              {#if exit.kind === 'default'}
+                <span>The VPN's own exit</span>
+              {:else if exit.kind === 'unknown'}
+                <span class="stale">
+                  {exit.name
+                    ? 'No exit has this name, so reads through it fail.'
+                    : 'These websites name no exit, so reads of them fail.'}
+                </span>
+              {:else if exit.relays.length === 0}
+                <span class="stale">It has no relays, so reads through it fail.</span>
+              {:else}
+                <span>
+                  {#each exit.relays as relay, i (relay)}
+                    <span class="relay">{relay}{i < exit.relays.length - 1 ? ',' : ''}</span>{' '}
+                  {/each}
+                </span>
+              {/if}
+              {#if exit.hosts.length > 0}
+                {@render sites(exit.hosts)}
+              {/if}
+            </dd>
+          {/each}
+        </dl>
+        {#if connection.exits_supported && browserAsks}
+          <p class="caption">A task can also open a page through one of these by its name.</p>
+        {/if}
+      </div>
+    {/if}
 
     {#if checkNow.unanswered}
       <Alert appearance="inline" variant="warn" role="status" class="wide">
@@ -248,6 +319,21 @@
   .problem p,
   .panel p {
     margin: 0;
+  }
+
+  .exit {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .exits {
+    row-gap: var(--space-3);
+    margin-bottom: var(--space-1);
+  }
+
+  .relay {
+    white-space: nowrap;
   }
 
   .hosts > li {

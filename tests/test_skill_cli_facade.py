@@ -358,9 +358,8 @@ class TestOcrLeafKeepsItsOwnCopy:
 
     `istota/lib/ocr_leaf.py` is spawned once per attachment image and its contract
     is that it imports the standard library, Pillow and pytesseract and nothing
-    from `istota`. Importing `skills._cli` would run `istota/skills/__init__.py`
-    and star-import every skill, which is the 0.22s-per-spawn regression that
-    module exists to prevent.
+    from `istota`. Importing `skills._cli` would put the skill CLIs' own
+    imports on every spawn.
     """
 
     def test_the_leaf_imports_nothing_from_the_package(self):

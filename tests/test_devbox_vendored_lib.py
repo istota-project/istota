@@ -277,7 +277,7 @@ def test_browser_scope_import_from_image_layout(tmp_path):
          "assert ip_is_public(ipaddress.ip_address('93.184.216.34')); "
          "assert not ip_is_public(ipaddress.ip_address('172.18.0.3')); "
          "from lib.istota_vpn_route import VpnRoute; "
-         "assert VpnRoute(('example.org',)).applies('www.example.org', True); "
+         "assert VpnRoute(('example.org',)).way('www.example.org', True) is not None; "
          "from lib.istota_capped_decode import BodyDecoder; "
          "assert b''.join(BodyDecoder(None).feed(b'ok')) == b'ok'; "
          "from lib.istota_browser_console import console_socket_name; "

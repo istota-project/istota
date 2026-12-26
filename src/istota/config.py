@@ -55,7 +55,7 @@ from istota.mail.outbound_policy import (
 )
 from istota.sandbox.net_guard import is_listed, is_wildcard_host, normal_host
 from istota.sandbox.user_scope import paths_overlap, scoped_user_dir
-from istota.sandbox.vpn_route import ALL_HOSTS, DIRECT_MARK, VpnRoute
+from istota.sandbox.vpn_route import ALL_HOSTS, DEFAULT_EXIT, DIRECT_MARK, VpnRoute
 from istota.webui.map_basemap import provider_names as map_provider_names
 
 if TYPE_CHECKING:
@@ -378,6 +378,13 @@ class VpnConfig:
     countries: list[str] = field(default_factory=list)
     cities: list[str] = field(default_factory=list)
     relays: list[str] = field(default_factory=list)
+    # Other relays to leave from, by the name `host_exits` gives them. An exit
+    # with no relay left is kept, and what is read through it fails.
+    exits: dict[str, list[str]] = field(default_factory=dict)
+    # The exit of a host and its subdomains, or `DEFAULT_EXIT`. A host here is
+    # read through the VPN whether or not `hosts` has it. A name that is no exit
+    # is kept, and the host's reads fail.
+    host_exits: dict[str, str] = field(default_factory=dict)
     # The tunnel's own IPv4 interface address, from the provider's config.
     address: str = ""
     # The server as IPv4:port and its public key, for "custom" alone.
@@ -437,15 +444,18 @@ class VpnConfig:
         return None
 
     def sites(self) -> tuple[str, ...]:
-        """The sites the VPN is for, as `VpnRoute.hosts` has them."""
-        through = [ALL_HOSTS] if self.all_sites else self.hosts
+        """The sites the VPN is for, as `VpnRoute.hosts` has them. A host with an
+        exit of its own is one."""
+        through = [ALL_HOSTS] if self.all_sites else list(dict.fromkeys([*self.hosts, *self.host_exits]))
         if not through:
             return ()
         return (*through, *(DIRECT_MARK + host for host in self.direct_hosts))
 
     def in_use(self) -> bool:
-        """Whether any read is meant for the VPN. The host watches it only then."""
-        return bool(self.enabled and self.uses and self.sites())
+        """Whether any read is meant for the VPN. The host watches it only then.
+
+        A named exit is enough: the browser can be told to read by one."""
+        return bool(self.enabled and self.uses and (self.sites() or (self.exits and "browser" in self.uses)))
 
     def route(self, part: str) -> VpnRoute:
         """What one of `VPN_PARTS` asks per connection. Off, or not in ``uses``,
@@ -458,7 +468,13 @@ class VpnConfig:
             raise ValueError(f"unknown part {part!r} (one of: {', '.join(VPN_PARTS)})")
         if not self.enabled or part not in self.uses:
             return VpnRoute()
-        return VpnRoute(self.sites())
+        # Only this provider has the relays, so with another one those reads fail.
+        named = self.provider == VPN_EXITS_PROVIDER
+        return VpnRoute(
+            self.sites(),
+            exits=tuple((name, tuple(relays) if named else ()) for name, relays in self.exits.items()),
+            host_exits=tuple((host, name if named else "") for host, name in self.host_exits.items()),
+        )
 
 
 @dataclass
@@ -620,6 +636,9 @@ VPN_PROVIDERS: tuple[str, ...] = (
     "airvpn", "fastestvpn", "ivpn", "mullvad", "nordvpn", "protonvpn", "surfshark",
     "windscribe", "custom",
 )
+
+# The provider whose relays `[vpn] exits` names.
+VPN_EXITS_PROVIDER = "mullvad"
 
 # The `[vpn]` lists that pick the exit.
 VPN_EXIT_KEYS: tuple[str, ...] = ("countries", "cities", "relays")
@@ -6922,6 +6941,13 @@ _VPN_HOST_RULE = (
     "a host name alone, with no scheme, port or path; a wildcard is only *. at the start",
 )
 
+# The name reaches a command line and the browser's environment. `istota-stack`
+# has a copy of these four, held to them by `TestTheVpnReader`.
+_VPN_EXIT_NAME = r"[a-z][a-z0-9_]{0,31}"
+_VPN_EXIT_RELAY = r"[a-z]{2}-[a-z]{3}-wg-[0-9]{3}"
+_VPN_MAX_EXITS = 16
+_VPN_MAX_EXIT_RELAYS = 10
+
 _VPN_ENTRY_RULES: dict[str, tuple[Callable[[str], object], str]] = {
     "uses": (
         lambda value: value in VPN_PARTS,
@@ -6936,6 +6962,86 @@ _VPN_ENTRY_RULES: dict[str, tuple[Callable[[str], object], str]] = {
         "lowercase letters, digits, hyphens and dots",
     ),
 }
+
+
+def _vpn_host(entry: str) -> str:
+    return normal_host(entry).removeprefix("*.")
+
+
+def _settle_vpn_exits(vpn: VpnConfig) -> None:
+    """Validate ``[vpn] exits`` and ``host_exits``.
+
+    What would send a read out through an exit nobody chose is kept in a form
+    that fails it: an exit with no relays, a host naming no exit.
+    """
+    def discarded(key: str, message: str, written: object, *args: object) -> None:
+        report_problem(
+            "discarded", ("vpn", key), "[vpn] %s: " + message, key, without_wireguard_keys(repr(written)), *args,
+        )
+
+    exits: dict[str, list[str]] = {}
+    for name, written in vpn.exits.items():
+        if not re.fullmatch(_VPN_EXIT_NAME, name) or name == DEFAULT_EXIT:
+            discarded(
+                "exits", "ignoring %s; a name is a lowercase letter, then up to 31 lowercase letters, "
+                "digits and underscores, and is not %s", name, DEFAULT_EXIT,
+            )
+            continue
+        relays: list[str] = []
+        dropped: list[object] = []
+        for entry in written if isinstance(written, list) else []:
+            relay = entry.strip() if isinstance(entry, str) else ""
+            if not re.fullmatch(_VPN_EXIT_RELAY, relay):
+                dropped.append(entry)
+            elif relay not in relays:
+                relays.append(relay)
+        if len(relays) > _VPN_MAX_EXIT_RELAYS:
+            discarded("exits", "ignoring %s; an exit has at most %d relays", name, _VPN_MAX_EXIT_RELAYS)
+            continue
+        if len(exits) == _VPN_MAX_EXITS:
+            discarded("exits", "ignoring %s; there are at most %d exits", name, _VPN_MAX_EXITS)
+            continue
+        if dropped:
+            discarded(
+                "exits", 'ignoring %s in %s; an entry is a Mullvad WireGuard relay, such as "se-mma-wg-101"',
+                dropped, name,
+            )
+        if not relays:
+            discarded("exits", "%s has no relay, so what is read through it fails", name)
+        exits[name] = relays
+    vpn.exits = exits
+
+    host_exits: dict[str, str] = {}
+    is_host, accepted = _VPN_HOST_RULE
+    for written_host, written in vpn.host_exits.items():
+        host = _vpn_host(written_host)
+        if isinstance(written, dict):
+            discarded(
+                "host_exits", "ignoring %s, which is a table; a host name with dots must be quoted, "
+                'as in "example.com" = "malmo"', written_host,
+            )
+            continue
+        if not is_host(host):
+            discarded("host_exits", "ignoring %s; it must be %s", written_host, accepted)
+            continue
+        # A value that cannot be a name is not repeated: it may be a pasted key.
+        name = written.strip() if isinstance(written, str) else ""
+        if not re.fullmatch(_VPN_EXIT_NAME, name):
+            name = ""
+        if name not in exits and name != DEFAULT_EXIT:
+            discarded("host_exits", "%s names no exit in exits, so its reads fail", host)
+        elif host in host_exits and host_exits[host] != name:
+            discarded("host_exits", "%s has two exits, so its reads fail", host)
+            name = ""
+        host_exits[host] = name
+    vpn.host_exits = host_exits
+
+    if vpn.provider and vpn.provider != VPN_EXITS_PROVIDER:
+        for key in ("exits", "host_exits"):
+            if getattr(vpn, key):
+                discarded(
+                    key, "it needs provider %s, so what is read through it fails", VPN_EXITS_PROVIDER,
+                )
 
 
 def _settle_vpn(config: Config, data: dict) -> None:
@@ -6959,7 +7065,7 @@ def _settle_vpn(config: Config, data: dict) -> None:
         for entry in getattr(vpn, name):
             value = entry.strip()
             if name in ("hosts", "direct_hosts"):
-                value = normal_host(entry).removeprefix("*.")
+                value = _vpn_host(entry)
             if not is_valid(value):
                 dropped.append(entry)
             elif value not in kept:
@@ -6990,6 +7096,7 @@ def _settle_vpn(config: Config, data: dict) -> None:
 
     for name in ("provider", "address", "endpoint", "public_key"):
         setattr(vpn, name, getattr(vpn, name).strip())
+    _settle_vpn_exits(vpn)
     interface = _ipv4_interface(vpn.address)
     if interface is not None:
         vpn.address = interface
@@ -8258,8 +8365,8 @@ tuple in a fresh interpreter.
 
 Deliberately not ``("developer.", "security.")`` or any other prefix, and the
 six ``developer.*`` checks it leaves out are left out for two different reasons.
-``repos_layout`` reaches ``istota.executor`` — and through it the whole skill
-package — for a path derivation, and ``container`` opens a socket per user;
+``repos_layout`` reaches ``istota.executor`` — and through it several
+skills — for a path derivation, and ``container`` opens a socket per user;
 both are correct as they stand, because they run from the ``doctor`` CLI, the
 daemon's boot run and the hourly sweep, none of which is a hot path and all of
 which have ``executor`` loaded anyway. The remaining four are excluded for the

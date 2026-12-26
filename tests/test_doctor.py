@@ -337,10 +337,9 @@ class TestConfigLoadPathStaysCheap:
     `_validate_forge_clis` runs inside every `load_config`: the daemon, the web
     app, the webhook receiver, every CLI invocation, and every host-side skill
     CLI subprocess the skill proxy spawns *per call*. Reaching the forge
-    resolution rule through `istota.skills.developer` pulled in the whole skill
-    package (~190ms, because `istota.skills.__init__` star-imports every skill),
-    and `web.static` reaching its path through `web_app` pulled in FastAPI,
-    authlib and a second full `load_config()` (+56MB RSS).
+    resolution rule through `istota.skills.developer` pulled in that skill's
+    own imports, and `web.static` reaching its path through `web_app` pulled in
+    FastAPI, authlib and a second full `load_config()` (+56MB RSS).
 
     Asserted as import graphs rather than as timings: a wall-clock threshold on
     a shared laptop is a flaky test, and the thing that actually regressed is
@@ -448,9 +447,8 @@ class TestConfigLoadPathStaysCheap:
 
         `istota.executor` is asserted alongside `istota.skills` because it is
         the importer that pulls the package in (`executor` imports
-        `.skills.calendar` at module scope, and `istota.skills.__init__`
-        star-imports every skill). Naming both means the guard still bites if
-        the star-import is ever removed but the chain onto `executor` is not.
+        `.skills.calendar` at module scope, and `caldav` with it). Naming both
+        means the guard bites whichever way the package is reached.
         """
         loaded, ran = self._run_in_fresh_interpreter(
             tmp_path,
@@ -2421,8 +2419,12 @@ class TestVpn:
         for name in ("ISTOTA_VPN_PRESHARED_KEY_SET", "ISTOTA_EGRESS_HOLD", "ISTOTA_TASK_ID", "ISTOTA_SANDBOXED"):
             monkeypatch.delenv(name, raising=False)
 
-        def run(*, through=self.WARSAW, direct=self.HOME, probe=True, **settings):
-            def read(proxy=None):
+        def run(*, through=self.WARSAW, direct=self.HOME, probe=True, by_exit=None, **settings):
+            def read(proxy=None, *, route=None):
+                if route is not None:
+                    assert not route.follows_state and route.proxy == vpn_route.VPN_PROXY
+                    ((_every_host, name),) = route.host_exits
+                    return by_exit[name]
                 answer = direct if proxy is None else through
                 assert answer is not None, "nothing should be asked"
                 return answer
@@ -2570,6 +2572,117 @@ class TestVpn:
         result = check(provider="", through=None, direct=None)
         assert result.status == WARN and "provider is not set" in result.detail
         assert "once that is corrected" in result.remedy
+
+    EXITS = {
+        "warsaw": ["pl-waw-wg-101", "pl-waw-wg-102", "pl-waw-wg-103"],
+        "new_york": ["us-nyc-wg-301", "us-nyc-wg-302"],
+    }
+
+    @staticmethod
+    def _left_by(relay):
+        return Reading(Exit("198.51.100.8", relay=relay))
+
+    @pytest.fixture
+    def check_exits(self, check):
+        """The check with two named exits, each leaving by its first relay unless told."""
+        def run(warsaw=self._left_by("pl-waw-wg-101"), new_york=self._left_by("us-nyc-wg-301"), **settings):
+            return check(**{"exits": self.EXITS, "by_exit": {"warsaw": warsaw, "new_york": new_york}, **settings})
+
+        return run
+
+    def test_named_exits_that_work_are_named_with_their_relay(self, check_exits):
+        result = check_exits()
+        assert result.status == OK
+        assert result.detail.endswith("; named exits: warsaw by pl-waw-wg-101, new_york by us-nyc-wg-301")
+
+    def test_an_exit_on_a_later_relay_works_and_the_ones_before_it_are_named(self, check_exits):
+        result = check_exits(warsaw=self._left_by("pl-waw-wg-103"))
+        assert result.status == OK
+        assert "warsaw by pl-waw-wg-103 (no answer from pl-waw-wg-101, pl-waw-wg-102)" in result.detail
+
+    @pytest.mark.parametrize("relay,said", [
+        ("se-mma-wg-101", "the VPN exit warsaw left by se-mma-wg-101, which is not one of its relays"),
+        ("us-nyc-wg-301", "the VPN exit warsaw left by us-nyc-wg-301, which is not one of its relays"),
+        ("", "the VPN exit warsaw left from 198.51.100.8, which was not reported to be a relay"),
+    ])
+    def test_an_exit_that_leaves_from_elsewhere(self, check_exits, relay, said):
+        result = check_exits(warsaw=self._left_by(relay))
+        assert result.status == WARN and said in result.detail
+        assert "named exits: new_york by" in result.detail and "[vpn.exits]" in result.remedy
+
+    def test_an_exit_with_no_relay_that_answers(self, check_exits):
+        result = check_exits(warsaw=Reading(None, "no_relay"))
+        assert result.status == WARN
+        assert "no relay of the VPN exit warsaw answered, so what is read through it fails" in result.detail
+        assert "istota-stack vpn status" in result.remedy
+
+    def test_relays_with_no_address_point_at_the_resolver_once_for_all_exits(self, check_exits):
+        lost = Reading(None, "relays_not_found")
+        result = check_exits(warsaw=lost, new_york=lost)
+        assert result.status == WARN
+        assert result.detail.count("the VPN exits warsaw and new_york") == 1
+        assert "the resolver may drop private addresses" in result.detail
+        assert "relays.mullvad.net" in result.remedy
+
+    @pytest.mark.parametrize("reason,said", [
+        ("too_slow", "gave no answer in 15 seconds"),
+        ("no_tunnel", "did not connect to am.i.mullvad.net"),
+        ("unreachable", "not running or does not answer"),
+        ("no_answer", "gave no usable answer"),
+        ("not_asked", "no public IPv4 address"),
+    ])
+    def test_an_exit_whose_probe_ended_in_another_way(self, check_exits, reason, said):
+        result = check_exits(new_york=Reading(None, reason))
+        assert result.status == WARN and "the VPN exit new_york" in result.detail and said in result.detail
+
+    @pytest.mark.parametrize("through", [
+        Reading(None, "unreachable"), Reading(None, "no_tunnel"), Reading(None, "no_answer"), Reading(None, "not_asked"),
+    ])
+    def test_a_vpn_that_is_down_says_nothing_of_its_exits(self, check_exits, through):
+        result = check_exits(through=through, by_exit={})
+        assert result.status in (WARN, FAIL) and "warsaw" not in result.detail
+
+    @pytest.mark.parametrize("probe", [True, False])
+    def test_a_suspended_vpn_says_nothing_of_its_exits(self, check_exits, host, probe):
+        host.write()
+        exits = {**self.EXITS, "oslo": []}
+        result = check_exits(through=None, direct=None, by_exit={}, exits=exits, probe=probe)
+        assert "suspended" in result.detail and "warsaw" not in result.detail and "oslo" not in result.detail
+
+    @pytest.mark.parametrize("settings", [
+        {"provider": "nordvpn"},
+        {"provider": "custom", "endpoint": "192.0.2.10:51820", "public_key": "A" * 43 + "="},
+        {"provider": "nordvpn", "exits": {}, "host_exits": {"pl": "default"}},
+    ])
+    def test_named_exits_with_another_provider_are_not_asked(self, check_exits, settings):
+        result = check_exits(by_exit={}, **settings)
+        assert result.status == WARN and "named exits need provider mullvad" in result.detail
+
+    def test_an_exit_with_no_relays_is_not_asked(self, check_exits):
+        """What the loader leaves of an exit whose relays were all misspelt."""
+        settings = {"exits": {**self.EXITS, "oslo": []}}
+        for result in (check_exits(**settings), check_exits(**settings, by_exit={}, probe=False)):
+            assert result.status == WARN
+            assert "the VPN exit oslo has no relay, so what is read through it fails" in result.detail
+
+    def test_a_host_with_no_such_exit(self, check_exits):
+        result = check_exits(host_exits={"pl": "warsaw", "example.org": "oslo", "example.net": "", "uk": "default"})
+        assert result.status == WARN
+        assert "example.org and example.net have no exit in [vpn.exits], so their reads fail" in result.detail
+
+    def test_exits_alone_are_a_use_of_the_vpn(self, check_exits):
+        assert check_exits(hosts=[]).status == OK
+        result = check_exits(hosts=[], uses=["feeds"])
+        assert result.status == WARN and "no site is set" in result.detail
+
+    def test_exits_are_asked_whichever_part_uses_the_vpn(self, check_exits):
+        result = check_exits(uses=["feeds"], host_exits={"pl": "warsaw"})
+        assert result.status == OK and "warsaw by pl-waw-wg-101" in result.detail
+
+    def test_the_same_remedy_is_given_once(self, check_exits):
+        result = check_exits(warsaw=self._left_by("se-mma-wg-101"), new_york=self._left_by("se-mma-wg-102"))
+        assert result.detail.count("which is not one of its relays") == 2
+        assert result.remedy.count("[vpn.exits]") == 1
 
     def test_a_held_stack_outranks_a_suspension(self, check, host, monkeypatch):
         host.write()

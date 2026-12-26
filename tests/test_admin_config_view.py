@@ -163,6 +163,19 @@ class TestValueRendering:
         keys = {entry["key"] for section in payload["sections"] for entry in section["fields"]}
         assert not {f"{name}.private_hosts" for name in PRIVATE_HOST_CONSUMERS} & keys
 
+    def test_the_vpn_s_exits_show_a_host_that_reads_as_a_credential(self):
+        import tomllib
+
+        document = '[vpn.exits]\ntoken_one = ["se-mma-wg-101"]\n[vpn.host_exits]\n"compass.lan" = "token_one"\n'
+        table = tomllib.loads(document)["vpn"]
+        config = Config()
+        config.vpn.exits, config.vpn.host_exits = table["exits"], table["host_exits"]
+        payload = view.build_config_view(config, document=document)
+        for name, value in table.items():
+            field = _fields(payload, "vpn")[name]
+            assert field["value"] == value and field["editor"] == "table"
+            assert tomllib.loads(field["toml"]) == {name: value}
+
     def test_an_old_key_shows_in_the_table_and_warns_without_a_remove_action(self):
         import tomllib
 
@@ -280,7 +293,7 @@ class TestRedaction:
                 # An allowlisted key is a declared non-credential, so planting a
                 # secret in one and demanding it stay hidden would contradict
                 # the allowlist rather than test it.
-                if key in view.NON_SECRET_KEYS:
+                if key in view.NON_SECRET_KEYS or tuple(key.split(".")) in view._NAMED_TABLES:
                     continue
                 if isinstance(value, str) and view.is_secret_name(f.name):
                     setattr(obj, f.name, SENTINEL)

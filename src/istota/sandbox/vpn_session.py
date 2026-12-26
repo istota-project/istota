@@ -15,10 +15,8 @@ from __future__ import annotations
 
 import os
 import socket
-import time
 from urllib.parse import urlsplit
 
-import httpcore
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.connection import HTTPConnection, HTTPSConnection
@@ -27,8 +25,15 @@ from urllib3.exceptions import NewConnectionError
 
 from istota.sandbox import net_guard
 from istota.sandbox.guarded_http import GuardRefused, default_port
-from istota.sandbox.vpn_route import VpnRoute, connect_request, vpn_addresses
-from istota.sandbox.vpn_transport import _head_done, connect_shares
+from istota.sandbox.vpn_route import (
+    ExitUnavailable,
+    ProxySocket,
+    VpnRoute,
+    Way,
+    open_connection,
+    openings,
+    vpn_addresses,
+)
 
 _CONNECT_SECONDS = 30.0
 
@@ -40,7 +45,7 @@ def new_session(route: VpnRoute) -> requests.Session:
     route. The two variables that name a CA file are, as `requests` reads them.
     """
     session = requests.Session()
-    if not route.hosts:
+    if not route.reads_any:
         return session
     session.trust_env = False
     session.verify = (
@@ -61,7 +66,8 @@ class _RoutedAdapter(HTTPAdapter):
     def send(self, request, **kwargs):
         parts = urlsplit(request.url)
         host = net_guard.normal_host(parts.hostname or "")
-        if not self._route.applies(host, True):
+        way = self._route.way(host, True)
+        if way is None:
             return super().send(request, **kwargs)
         addresses, refused = net_guard.checked_addresses(
             host, parts.port or default_port(parts.scheme), private_hosts=(),
@@ -74,7 +80,7 @@ class _RoutedAdapter(HTTPAdapter):
         if not reachable:
             raise GuardRefused("vpn_no_ipv4")
         try:
-            with _TunnelAdapter(self._route.proxy, reachable) as tunnel:
+            with _TunnelAdapter(self._route, way, reachable) as tunnel:
                 response = tunnel.send(request, **kwargs)
                 # Read here, so a tunnel that dies under the body is the VPN's failure too.
                 response.content
@@ -86,10 +92,10 @@ class _RoutedAdapter(HTTPAdapter):
 
 
 class _TunnelAdapter(HTTPAdapter):
-    """One request to a host at one of ``addresses``, through ``proxy``."""
+    """One request to a host at one of ``addresses``, through the route's proxy."""
 
-    def __init__(self, proxy: tuple[str, int], addresses: list[str]) -> None:
-        self._pools = _tunnel_pools(proxy, addresses)
+    def __init__(self, route: VpnRoute, way: Way, addresses: list[str]) -> None:
+        self._pools = _tunnel_pools(route, way, addresses)
         super().__init__()
 
     def __enter__(self) -> _TunnelAdapter:
@@ -103,14 +109,14 @@ class _TunnelAdapter(HTTPAdapter):
         self.poolmanager.pool_classes_by_scheme = self._pools
 
 
-def _tunnel_pools(proxy: tuple[str, int], addresses: list[str]) -> dict[str, type]:
+def _tunnel_pools(route: VpnRoute, way: Way, addresses: list[str]) -> dict[str, type]:
     class Http(HTTPConnection):
         def _new_conn(self):
-            return _open_tunnel(self, proxy, addresses)
+            return _open_tunnel(self, route, way, addresses)
 
     class Https(HTTPSConnection):
         def _new_conn(self):
-            return _open_tunnel(self, proxy, addresses)
+            return _open_tunnel(self, route, way, addresses)
 
     class HttpPool(HTTPConnectionPool):
         ConnectionCls = Http
@@ -121,39 +127,16 @@ def _tunnel_pools(proxy: tuple[str, int], addresses: list[str]) -> dict[str, typ
     return {"http": HttpPool, "https": HttpsPool}
 
 
-def _open_tunnel(connection, proxy: tuple[str, int], addresses: list[str]) -> socket.socket:
+def _open_tunnel(connection, route: VpnRoute, way: Way, addresses: list[str]) -> socket.socket:
     """A socket to the first address that answers, the time to connect shared."""
     seconds = connection.timeout or _CONNECT_SECONDS
-    for address, share in connect_shares(addresses, seconds):
+    for opening in openings(way, addresses, connection.port, seconds, net_guard.resolve_host):
         try:
-            sock = _ask_for_tunnel(proxy, address, connection.port, share)
-        except (OSError, httpcore.ConnectError):
+            sock = open_connection(opening, lambda left: ProxySocket(route.proxy, left)).sock
+        except ExitUnavailable as exc:
+            raise GuardRefused("vpn_exit_unavailable", nothing_sent=True, vpn_exit=exc.exit) from None
+        except OSError:
             continue
         sock.settimeout(connection.timeout)
         return sock
     raise NewConnectionError(connection, "the VPN opened no connection")
-
-
-def _ask_for_tunnel(proxy: tuple[str, int], address: str, port: int, seconds: float) -> socket.socket:
-    deadline = time.monotonic() + seconds
-
-    def left() -> float:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("the VPN proxy took too long")
-        return remaining
-
-    sock = socket.create_connection(proxy, timeout=seconds)
-    try:
-        sock.settimeout(left())
-        sock.sendall(connect_request(address, port))
-        head = byte = sock.recv(1)
-        # A byte at a time: what follows the head is the site's.
-        while not _head_done(head, byte):
-            sock.settimeout(left())
-            byte = sock.recv(1)
-            head += byte
-    except BaseException:
-        sock.close()
-        raise
-    return sock

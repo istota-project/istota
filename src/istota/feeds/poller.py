@@ -109,6 +109,7 @@ _REFUSAL_MESSAGES = {
     "timeout": "The feed took too long to answer.",
     "vpn_unavailable": "Could not read the feed through the VPN.",
     "vpn_no_ipv4": "The feed's host has no IPv4 address, and the VPN carries IPv4 only.",
+    "vpn_exit_unavailable": "The VPN exit this feed is read by is not set up.",
     "bad_encoding": "The feed was sent in a compression format that Istota does not read.",
 }
 
@@ -122,7 +123,7 @@ _UNREACHABLE_ERRORS = (
     requests.Timeout,
 )
 #: A listed host's failure, for `FetchResult.vpn_failed`.
-_VPN_CODES = frozenset({"vpn_unavailable", "vpn_no_ipv4"})
+_VPN_CODES = frozenset({"vpn_unavailable", "vpn_no_ipv4", "vpn_exit_unavailable"})
 #: And what counts as the host answering, for `FetchResult.host_answered`.
 _ANSWERED_CODES = frozenset({"too_large", "redirect_refused", "bad_encoding"})
 _ANSWERED_ERRORS = (httpx.HTTPStatusError, requests.HTTPError)
@@ -145,6 +146,13 @@ def _guarded_get(url: str, *, headers: dict, private_hosts, vpn: VpnRoute) -> ob
             allow_plain_http=True,
             vpn=vpn,
         )
+
+
+def _refusal_message(exc: guarded_http.GuardRefused) -> str:
+    # The exit's name is the operator's, from the config.
+    if exc.vpn_exit:
+        return f"Could not read the feed through the VPN exit {exc.vpn_exit}."
+    return _REFUSAL_MESSAGES[exc.code]
 
 
 def _split_userinfo(url: str) -> tuple[str, tuple[str, str] | None]:
@@ -190,7 +198,7 @@ def poll_feed(
     except guarded_http.GuardRefused as exc:
         logger.info("poll_feed refused feed_id=%s code=%s", feed.id, exc.code)
         return FetchResult(
-            feed_url=feed.url, error=_REFUSAL_MESSAGES[exc.code],
+            feed_url=feed.url, error=_refusal_message(exc),
             unreachable=exc.code in _UNREACHABLE_CODES,
             host_answered=exc.code in _ANSWERED_CODES,
             vpn_failed=exc.code in _VPN_CODES,

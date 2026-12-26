@@ -668,6 +668,26 @@ class TestTheVpn:
             self._fetch(route, "http://www.listed.example/big", max_bytes=1000)
         assert err.value.code == "too_large"
 
+    @pytest.mark.parametrize("name", ["warsaw", ""])
+    def test_a_named_exit_that_fails_is_named(self, vpn, name):
+        stub, _route = vpn(reply=UNAVAILABLE)
+        route = VpnRoute(
+            ("listed.example",), stub.address, exits=(("warsaw", ("pl-waw-wg-101",)),),
+            host_exits=(("listed.example", name),))
+        with pytest.raises(GuardRefused) as err:
+            self._fetch(route, "http://www.listed.example/feed")
+        assert (err.value.code, err.value.vpn_exit) == ("vpn_exit_unavailable", name)
+        assert str(err.value) == "vpn_exit_unavailable"
+        assert stub.heads == []
+
+    def test_a_route_of_exits_alone_never_goes_out_directly(self, server, vpn):
+        """Its client has to know the route as well, or the request would."""
+        stub, _route = vpn(server.port)
+        route = VpnRoute(proxy=stub.address, host_exits=(("listed.example", "default"),))
+        server.routes["/feed"] = (200, {}, b"through the tunnel")
+        assert self._fetch(route, "http://www.listed.example/feed").content == b"through the tunnel"
+        assert stub.asked == [f"{PUBLIC}:80"]
+
     def test_a_client_with_no_route_is_httpxs_own(self):
         with guarded_http.new_client(timeout=5.0, vpn=VpnRoute()) as client:
             assert isinstance(client._transport, httpx.HTTPTransport)
