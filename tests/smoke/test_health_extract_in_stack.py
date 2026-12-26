@@ -28,18 +28,16 @@ probe only a real namespace can satisfy (the database mask, as in
 from __future__ import annotations
 
 import json
-import textwrap
 
 import pytest
+
+from ..support.stack_python import CONTAINER_CONFIG, WEB_SERVICE, marked, run_python
 
 # `browser` is the one lean profile that starts the `web` container; a profile
 # of its own would add a stack to every session for three tests.
 pytestmark = [pytest.mark.smoke, pytest.mark.profile("browser")]
 
 USER = "testuser"
-CONTAINER_CONFIG = "/data/config/config.toml"
-DROP = "istota-drop"
-WEB_SERVICE = "web"
 
 ENCOUNTER_JSON = json.dumps({"encounters": [{
     "encounter_date": "2026-01-02",
@@ -61,33 +59,10 @@ EXTRACT_SCRIPT = [
 ]
 
 
-def _python(stack, service: str, code: str, *, timeout: int = 60):
-    """Run ``code`` with the image's interpreter in ``service``, as the uid the
-    service itself runs as."""
-    argv = ["uv", "run", "python", "-c", textwrap.dedent(code)]
-    if service == WEB_SERVICE:
-        # `Stack.exec` drops only for the daemon; the web process runs as the
-        # same uid, and a root-owned staging directory would lock the daemon out.
-        argv = [DROP, *argv]
-    result = stack.exec(argv, service=service, timeout=timeout)
-    assert result.returncode == 0, (
-        f"python in {service} exited {result.returncode}\n"
-        f"--- stdout ---\n{result.stdout}\n--- stderr ---\n{result.stderr}"
-    )
-    return result.stdout
-
-
-def _marked(output: str, marker: str) -> str:
-    for line in output.splitlines():
-        if line.startswith(marker + " "):
-            return line[len(marker) + 1:]
-    raise AssertionError(f"no {marker} line in:\n{output}")
-
-
 class TestTheHandOffCrossesTheContainers:
     @pytest.mark.script(EXTRACT_SCRIPT)
     def test_an_upload_staged_by_web_is_answered_by_the_daemon(self, stack):
-        queued = _python(stack, WEB_SERVICE, f"""
+        queued = run_python(stack, WEB_SERVICE, f"""
             from pathlib import Path
             from istota.config import load_config
             from istota.health import extract_requests as er
@@ -100,10 +75,10 @@ class TestTheHandOffCrossesTheContainers:
             print("STAGED", name)
             print("REQUEST", request_id)
         """)
-        staged = _marked(queued, "STAGED")
-        request_id = _marked(queued, "REQUEST")
+        staged = marked(queued, "STAGED")
+        request_id = marked(queued, "REQUEST")
 
-        answered = _python(stack, WEB_SERVICE, f"""
+        answered = run_python(stack, WEB_SERVICE, f"""
             import json, time
             from pathlib import Path
             from istota.config import load_config
@@ -118,7 +93,7 @@ class TestTheHandOffCrossesTheContainers:
                 time.sleep(1)
             print("STATE", json.dumps(state))
         """, timeout=180)
-        state = json.loads(_marked(answered, "STATE"))
+        state = json.loads(marked(answered, "STATE"))
 
         assert state["state"] == "answered", (
             f"the daemon never answered request {request_id}: {state}\n"
@@ -161,7 +136,7 @@ class TestTheExtractorsWrap:
         """What a Claude-brain extraction runs in, built by the process that
         now runs it. ``tmpfs`` at the database directory is the mask
         ``build_bwrap_cmd`` ends with; an unconfined run sees the volume."""
-        wrap = json.loads(_marked(_python(stack, "daemon", WRAP_PROBE), "WRAP"))
+        wrap = json.loads(marked(run_python(stack, "daemon", WRAP_PROBE), "WRAP"))
         assert wrap["refused"] is False, wrap
         assert wrap["wrapped"] is True, wrap
         assert wrap["exit"] == 0, wrap
@@ -172,6 +147,6 @@ class TestTheExtractorsWrap:
         in the web container the same call hands the command back unwrapped
         and the probe sees the real volume. If the web container is ever given
         the sandbox grant this goes red, and the hand-off can be revisited."""
-        wrap = json.loads(_marked(_python(stack, WEB_SERVICE, WRAP_PROBE), "WRAP"))
+        wrap = json.loads(marked(run_python(stack, WEB_SERVICE, WRAP_PROBE), "WRAP"))
         assert wrap["wrapped"] is False, wrap
         assert wrap["fstype"] != "tmpfs", wrap

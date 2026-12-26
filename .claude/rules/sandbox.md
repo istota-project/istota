@@ -200,7 +200,7 @@ Every image and GIF somebody else made is decoded in a child process (ISSUE-1506
 - **A refusal is the caller's ordinary "could not read that image"** (`tests/test_decode_sites.py`). `HOST_CODES` are the codes about this host or moment rather than the file.
 - **Not in here**: PDFs (`lib/pdf_text.py`, `pdftoppm`) and audio.
 
-`child_pipe.exchange` is the pipe half, shared with `credentials/kdbx_worker.py`, and `system_namespace.wrap` the namespace half, shared with `git_namespace`. A test that has to stub something inside the decoder runs the operations in its own process with `tests/support/decode.py`. `tests/linux/test_decode_worker_real.py` and `tests/image/test_decode_worker_image.py` hold what the child can reach, the second under the shipped seccomp profile.
+`child_pipe.exchange` is the pipe half, shared with `credentials/kdbx_worker.py`, and `system_namespace.wrap` the namespace half, shared with `git_namespace`. A test that has to stub something inside the decoder runs the operations in its own process with `tests/support/decode.py`. `tests/linux/test_decode_worker_real.py` and `tests/image/test_decode_worker_image.py` hold what the child can reach, the second under the shipped seccomp profile. `tests/smoke/test_avatar_upload_in_stack.py` holds the avatar hand-over between the two containers, and that the web one answers `unconfined`.
 
 ## sandbox/git_hardening.py
 
