@@ -4709,6 +4709,19 @@ class TestTheVpnVerb:
         assert "Nothing was restarted" in result.stdout
         assert self._restarts(vpn) == []
 
+    @pytest.mark.parametrize("owned,restarts", [(1, []), (2, ["restart vpn1"])])
+    def test_one_owned_server_leaves_nothing_to_rotate(self, vpn, owned, restarts):
+        names = ["pl-waw-wg-001", "pl-waw-wg-002", "pl-waw-wg-101"]
+        vpn.server_list(vpn.servers, [
+            {"hostname": name, "country": "Poland", "city": "Warsaw", "owned": n < owned}
+            for n, name in enumerate(names)
+        ])
+        vpn.config(vpn.CONFIG + f"relays = {json.dumps(names)}\nowned_only = true\n")
+        result = self._run(vpn, "rotate")
+        assert result.returncode == 0, result.stderr
+        assert ("Nothing was restarted" in result.stdout) is (not restarts)
+        assert self._restarts(vpn) == restarts
+
     def test_two_relays_can_rotate(self, vpn):
         vpn.config(vpn.CONFIG + 'relays = ["pl-waw-wg-101", "pl-waw-wg-102"]\n')
         self._run(vpn, "rotate")

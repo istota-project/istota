@@ -2309,6 +2309,9 @@ cmd_vpn_rotate() {
     elif [ -n "$relays" ] && [ "${relays//,/}" = "$relays" ]; then
         log "[vpn] relays names only ${relays}, so there is no other exit to move to. Nothing was restarted."
         return 0
+    elif [ "$(vpn_field "$(vpn_servers "$settings")" matching)" = 1 ]; then
+        log "only one server matches [vpn], so there is no other exit to move to. Nothing was restarted."
+        return 0
     fi
     ! egress_held || die "the stack is held off the network, the VPN with it: \`istota-stack hold off\` first."
     id="$(vpn_containers | head -n 1)"

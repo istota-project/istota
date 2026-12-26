@@ -226,7 +226,7 @@ For the [named exits](../configuration/core.md#named-exits), and for `owned_only
 
 It does not read through the named exits, as [`runtime.vpn`](../doctor-checks.md) does.
 
-`vpn rotate` restarts the container, waits up to 60 seconds for the connection, and prints the old and the new exit. Reads of the VPN's sites fail until it is up again. Named exits keep their relays. The new server is a random one that matches the settings, so it stays in the configured country and can be the same one, which the command then says. When the settings name one relay or a `custom` server, it restarts nothing. It exits 1 when the VPN is off, suspended, cannot start, has no container or is held, and when the connection does not come up in time. Another address can end sign-ins and Cloudflare clearances of open browser sessions.
+`vpn rotate` restarts the container, waits up to 60 seconds for the connection, and prints the old and the new exit. Reads of the VPN's sites fail until it is up again. Named exits keep their relays. The new server is a random one that matches the settings, so it stays in the configured country and can be the same one, which the command then says. When the settings name one relay or a `custom` server, or the server list has only one server that matches them, it restarts nothing. It exits 1 when the VPN is off, suspended, cannot start, has no container or is held, and when the connection does not come up in time. Another address can end sign-ins and Cloudflare clearances of open browser sessions.
 
 `vpn watch` is one check of the VPN. `istota-vpn-watch.timer` runs it every minute. It does nothing while the VPN is off, nothing uses it, it has no sites and no named exits, the daemon is not running, or [the hold](#what-hold-blocks) is on.
 
