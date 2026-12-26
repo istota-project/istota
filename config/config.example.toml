@@ -1539,8 +1539,10 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # bookmarks are for the ntfy and Karakeep servers users enter in Settings >
 # Connections, such as one in your own network. sharing and servarr may also
 # use plain http to it, and Chrome stays off loopback whatever is listed. Entries
-# are exact names or IP addresses, quoted when they hold a dot. For a host already
-# here, add the consumer to its list: a second line for it is a TOML error. The
+# are exact names or IP addresses, quoted when they hold a dot, or a wildcard:
+# "*.lab.example.com" is every name below lab.example.com, not that name itself.
+# Use one only for a domain whose DNS you control. heartbeat and egress take none,
+# and browser also needs the servers' IPv4 addresses. For a host already here, add the consumer to its list: a second line for it is a TOML error. The
 # old [<consumer>] private_hosts keys still load, with a warning. A HEARTBEAT.md
 # url-health check fetches only hosts with a heartbeat grant, public ones too. An
 # egress grant lets a job's owner grant that job the host at any port, as host:port.
@@ -1550,6 +1552,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # "192.168.1.20" = ["egress"]
 # "rss.example.internal" = ["browser", "feeds"]
 # "192.168.1.10" = ["servarr"]
+# "*.lab.example.com" = ["feeds", "wordpress"]
 # "ntfy.example.internal" = ["ntfy"]
 # "karakeep.example.internal" = ["bookmarks"]
 

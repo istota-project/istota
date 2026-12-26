@@ -3889,6 +3889,21 @@ class TestTheBrowsersGrantReachesTheFirewall:
         self._lookup(fx, tmp_path, '["-s"]', {"-s": "10.0.0.5 STREAM\\n"})
         assert (tmp_path / "getent-calls").read_text().strip() == "ahostsv4 -- -s"
 
+    def test_a_wildcard_is_not_looked_up_and_the_address_beside_it_is(self, fx, tmp_path):
+        """A firewall cannot open a name nobody has asked for yet."""
+        result = self._lookup(fx, tmp_path, "[]", {"10.0.0.5": "10.0.0.5 STREAM\\n"}, config=(
+            '[private_hosts]\n"*.corp.example" = ["browser"]\n"10.0.0.5" = ["browser"]\n'
+        ))
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.split() == ["10.0.0.5"]
+        assert result.stderr == ""
+        assert (tmp_path / "getent-calls").read_text().splitlines() == ["ahostsv4 -- 10.0.0.5"]
+
+    def test_a_wildcard_alone_opens_nothing(self, fx, tmp_path):
+        result = self._lookup(fx, tmp_path, "[]", {}, config='[private_hosts]\n"*.corp.example" = ["browser"]\n')
+        assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
+        assert not (tmp_path / "getent-calls").exists()
+
     def test_no_grant_looks_nothing_up(self, fx, tmp_path):
         result = self._lookup(fx, tmp_path, "[]", {})
         assert result.returncode == 0, result.stderr
@@ -4116,6 +4131,12 @@ class TestTheBrowsersPrivateHostsComeFromTheConfig:
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == "hosts=ok.example"
 
+    def test_a_wildcard_crosses_whole(self, fx):
+        """Unexpanded: a shell that globbed it would list the working directory."""
+        result = self._hosts(fx, '[private_hosts]\n"*.corp.example" = ["browser"]\n"10.0.0.5" = ["browser"]\n')
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "hosts=*.corp.example,10.0.0.5"
+
     # Each with the grant both readers must reach, so that two readers granting
     # nothing cannot pass as agreement.
     PARITY_DOCUMENTS = {
@@ -4161,6 +4182,12 @@ class TestTheBrowsersPrivateHostsComeFromTheConfig:
             '[browser]\nprivate_hosts = [" a.example "]\n[private_hosts]\n" b.example " = ["browser"]\n',
             {"a.example", "b.example"},
         ),
+        "wildcards": (
+            '[browser]\nprivate_hosts = [" *.old.example "]\n[private_hosts]\n"*.corp.example" = ["browser"]\n'
+            '"*" = ["browser"]\n"*.example" = ["browser"]\n"*.0.0.5" = ["browser"]\n"a.*.example" = ["browser"]\n'
+            '"*.feeds.example" = ["feeds"]\n',
+            {"*.old.example", "*.corp.example"},
+        ),
         "two-spellings-of-one-name": (
             '[private_hosts]\n"wiki.example" = ["browser"]\n"WIKI.EXAMPLE." = ["browser"]\n',
             {"wiki.example", "WIKI.EXAMPLE."},
@@ -4172,13 +4199,16 @@ class TestTheBrowsersPrivateHostsComeFromTheConfig:
         """Root reads the TOML here with no istota to import, so this is what holds
         the two readers in step."""
         from istota.config import PRIVATE_HOST_PATTERN, load_config
+        from istota.sandbox.net_guard import is_wildcard_host
 
         result = self._hosts(fx, document)
         assert result.returncode == 0, result.stderr
         from_script = {h for h in result.stdout.strip().removeprefix("hosts=").split(",") if h}
 
         loaded = load_config(fx.stack / "config" / "config.toml", apply_db_overlays=False)
-        from_loader = {h for h in loaded.browser.private_hosts if re.fullmatch(PRIVATE_HOST_PATTERN, h)}
+        from_loader = {
+            h for h in loaded.browser.private_hosts if re.fullmatch(PRIVATE_HOST_PATTERN, h) or is_wildcard_host(h)
+        }
 
         assert from_script == from_loader
         assert from_script == expected
@@ -4186,7 +4216,10 @@ class TestTheBrowsersPrivateHostsComeFromTheConfig:
     def test_its_pattern_is_the_configs(self):
         from istota.config import PRIVATE_HOST_PATTERN
 
+        from istota.sandbox.net_guard import WILDCARD_HOST_PATTERN
+
         assert f'PATTERN = r"{PRIVATE_HOST_PATTERN}"' in SCRIPT.read_text()
+        assert f'WILDCARD = r"{WILDCARD_HOST_PATTERN}"' in SCRIPT.read_text()
 
 
 class _VpnStack:

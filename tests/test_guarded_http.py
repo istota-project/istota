@@ -455,6 +455,61 @@ class TestHopRulesOnPublicNames:
         assert response.content == b"ok"
         assert seen == [("10.0.0.5", "/feed"), ("10.0.0.5", "/moved")]
 
+    def test_a_wildcard_grant_keeps_the_redirect_rule(self):
+        """Two names under one wildcard are two hosts: a hop may stay on the first
+        one and may not move to the other."""
+        for location, code in (("https://a.corp.example/moved", None), ("https://b.corp.example/x", "host_refused")):
+            seen = []
+
+            def handler(request):
+                seen.append(request.headers["host"])
+                if len(seen) == 1:
+                    return httpx.Response(302, headers={"Location": location})
+                return httpx.Response(200, content=b"ok")
+
+            def send(c):
+                return guarded_http.guarded_send(
+                    c, "GET", "https://a.corp.example/feed", private_hosts=["*.corp.example"],
+                    max_bytes=100, max_redirects=3, timeout=5, deadline_seconds=10,
+                    resolve=self._resolve({"a.corp.example": ["10.0.0.5"], "b.corp.example": ["10.0.0.6"]}),
+                )
+
+            with _mock_client(handler) as c:
+                if code is None:
+                    assert send(c).content == b"ok"
+                    assert seen == ["a.corp.example"] * 2
+                else:
+                    with pytest.raises(GuardRefused) as err:
+                        send(c)
+                    assert err.value.code == code
+                    assert seen == ["a.corp.example"]
+
+    def test_plain_http_goes_to_a_host_under_a_wildcard(self):
+        def send(url):
+            with _mock_client(lambda request: httpx.Response(200, content=b"ok")) as c:
+                return guarded_http.guarded_send(
+                    c, "GET", url, private_hosts=["*.corp.example"], max_bytes=100, timeout=5,
+                    deadline_seconds=10, resolve=lambda host, port: ["10.0.0.5"],
+                )
+
+        assert send("http://a.corp.example/feed").content == b"ok"
+        with pytest.raises(GuardRefused) as err:
+            send("http://corp.example/feed")
+        assert err.value.code == "host_refused"
+
+    def test_a_stream_reads_a_wildcard_too(self):
+        def read(url):
+            with _mock_client(lambda request: httpx.Response(200, content=b"ok")) as c:
+                with guarded_http.guarded_stream(
+                    c, "GET", url, private_hosts=["*.corp.example"], max_bytes=100, timeout=5,
+                    deadline_seconds=10, resolve=lambda host, port: ["10.0.0.5"],
+                ) as answer:
+                    return b"".join(answer.chunks)
+
+        assert read("http://a.corp.example/f") == b"ok"
+        with pytest.raises(GuardRefused):
+            read("http://corp.example/f")
+
     def test_a_hop_whose_dns_turned_private_is_refused(self):
         def handler(request):
             return httpx.Response(302, headers={"Location": "https://cdn.example/x"})

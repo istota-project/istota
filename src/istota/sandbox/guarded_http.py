@@ -324,9 +324,13 @@ def guarded_send(
         scheme, host, port = _parse(url)
         # Plain http, a first request or an https-to-http hop alike, goes only
         # to a listed host, unless the caller allows it for user-chosen URLs.
-        if scheme == "http" and host not in listed and not allow_plain_http:
+        if scheme == "http" and not allow_plain_http and not net_guard.is_listed(host, listed):
             raise GuardRefused("host_refused", nothing_sent=True)
-        allowed_private = listed if hops == 0 else listed & {origin[1]}
+        allowed_private = listed
+        if hops:
+            # The first host's own name, not the entry that covered it: a wildcard
+            # would let a redirect move between the hosts below it.
+            allowed_private = {origin[1]} if net_guard.is_listed(origin[1], listed) else ()
         addresses, refused = net_guard.checked_addresses(
             host, port, private_hosts=allowed_private, resolve=resolve,
         )
@@ -390,10 +394,10 @@ def guarded_stream(
     """
     deadline = time.monotonic() + deadline_seconds
     scheme, host, port = _parse(url)
-    if scheme == "http" and host not in net_guard.host_set(private_hosts):
+    if scheme == "http" and not net_guard.is_listed(host, private_hosts):
         raise GuardRefused("host_refused", nothing_sent=True)
     addresses, refused = net_guard.checked_addresses(
-        host, port, private_hosts=net_guard.host_set(private_hosts), resolve=resolve,
+        host, port, private_hosts=private_hosts, resolve=resolve,
     )
     if refused is not None:
         raise GuardRefused("host_refused", nothing_sent=True)
