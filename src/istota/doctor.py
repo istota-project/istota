@@ -5777,8 +5777,8 @@ _FORGE_BINARIES = ("gh", "glab")
 def _resolved_forge_bin(dev, name: str) -> str:
     """What the wrapper would actually exec for `name`."""
     # The leaf, not `skills.developer` — reaching the same function through the
-    # skill package costs ~190ms of import on every `load_config`, which is the
-    # exact expense `probe=False` exists to avoid.
+    # skill would load it on every `load_config`, which `probe=False` exists to
+    # keep cheap.
     from istota.sandbox.forge_bin import resolve_real_bin
 
     configured = dev.gh_bin_path if name == "gh" else dev.glab_bin_path
@@ -8383,13 +8383,13 @@ _OVERLAY_MIN_TOKEN_CHARS = 4
 
 
 def _overlay_denylist() -> frozenset[str]:
-    from .skills._loader import OVERLAY_DENYLIST  # noqa: PLC0415 - heavy import graph
+    from .skills._loader import OVERLAY_DENYLIST  # noqa: PLC0415 - off the config-load path
 
     return OVERLAY_DENYLIST
 
 
 def _denylist_key(name: str) -> str:
-    from .skills._loader import _denylist_key as key  # noqa: PLC0415 - heavy import graph
+    from .skills._loader import _denylist_key as key  # noqa: PLC0415 - off the config-load path
 
     return key(name)
 
@@ -8534,7 +8534,7 @@ def _overlay_dirs(mount: Path, bot_dir: str) -> list[tuple[str, Path, Path | Non
       daemon's start-up path, where a blocking ``open(2)`` has no timeout over
       it at all.
     """
-    from .skills._loader import contained_overlay_dir  # noqa: PLC0415 - heavy import graph
+    from .skills._loader import contained_overlay_dir  # noqa: PLC0415 - off the config-load path
 
     users_root = mount / "Users"
     try:

@@ -55,11 +55,10 @@ misses, and the caller is handed what looks like an empty result with nothing
 reporting a loss.
 
 Extracted from `skills/code_review/engine.py`, which paid for the list and
-still re-exports it. It lives here because `istota.skills.__init__`
-star-imports every skill (~190ms), so anything outside `skills/` that needs the
-list — `worktree_reaper`, which runs `git status` inside exactly those
-model-writable checkouts — cannot reach for it there. Same reason
-`forge_bin.py` exists.
+still re-exports it. It lives here because callers outside `skills/` need the
+list, such as `worktree_reaper`, which runs `git status` inside exactly those
+model-writable checkouts, and should not load the code review skill for it.
+Same reason `forge_bin.py` exists.
 
 stdlib-only leaf: `os`, `subprocess` and `pathlib`. The one package import is
 `git_namespace`, at function scope and only for a call that names a `scope`.

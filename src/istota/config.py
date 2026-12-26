@@ -8258,8 +8258,8 @@ tuple in a fresh interpreter.
 
 Deliberately not ``("developer.", "security.")`` or any other prefix, and the
 six ``developer.*`` checks it leaves out are left out for two different reasons.
-``repos_layout`` reaches ``istota.executor`` — and through it the whole skill
-package — for a path derivation, and ``container`` opens a socket per user;
+``repos_layout`` reaches ``istota.executor`` — and through it several
+skills — for a path derivation, and ``container`` opens a socket per user;
 both are correct as they stand, because they run from the ``doctor`` CLI, the
 daemon's boot run and the hourly sweep, none of which is a hot path and all of
 which have ``executor`` loaded anyway. The remaining four are excluded for the
