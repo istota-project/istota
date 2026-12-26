@@ -112,7 +112,7 @@ describe('briefing reader acknowledgments', () => {
     expect(bodyRenderedAtAcknowledgment).toBe(true);
     expect(readRequests()[0]).toEqual([
       '/istota/api/briefings/archive/2/read',
-      { method: 'POST', credentials: 'same-origin' },
+      { method: 'POST', credentials: 'same-origin', cache: 'no-store' },
     ]);
   });
 

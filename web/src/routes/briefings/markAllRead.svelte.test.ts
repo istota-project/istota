@@ -132,6 +132,7 @@ describe('briefing bulk read in the real layout', () => {
         {
           method: 'POST',
           credentials: 'same-origin',
+          cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ scope: 'all' }),
         },
