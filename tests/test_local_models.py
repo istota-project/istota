@@ -47,6 +47,14 @@ class FakeHub:
         return str(self.path)
 
 
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    monkeypatch.setattr(local_models, "_failed_downloads", {})
+    now = types.SimpleNamespace(at=1000.0)
+    monkeypatch.setattr(local_models, "time", types.SimpleNamespace(monotonic=lambda: now.at))
+    return now
+
+
 @pytest.fixture
 def model():
     return LocalModel(
@@ -106,6 +114,56 @@ class TestFetch:
         with pytest.raises(ModelFileError):
             fetch_model(model, download=False)
         assert fake.calls == ["local"]
+
+
+class TestAfterAFailedDownload:
+    """An install that cannot reach the Hub would wait on every embedding call,
+    and a wrong file would be downloaded in full on every one."""
+
+    def _fail(self, fake, model):
+        with pytest.raises((TimeoutError, ModelFileError)):
+            fetch_model(model)
+        fake.calls.clear()
+
+    def test_the_network_is_left_alone_for_five_minutes(self, hub, model, clock):
+        fake = hub(unreachable=True)
+        self._fail(fake, model)
+        clock.at += 299
+        with pytest.raises(ModelFileError, match="failed in the last few minutes"):
+            fetch_model(model)
+        assert fake.calls == ["local"]
+
+    def test_it_is_tried_again_after_that(self, hub, model, clock):
+        fake = hub(unreachable=True)
+        self._fail(fake, model)
+        clock.at += 300
+        fake.unreachable = False
+        assert fetch_model(model)["model.bin"].read_bytes() == GOOD
+
+    def test_a_local_copy_that_appears_is_used_at_once(self, hub, model):
+        fake = hub(unreachable=True)
+        self._fail(fake, model)
+        fake.path.write_bytes(GOOD)
+        assert fetch_model(model) == {"model.bin": fake.path}
+
+    def test_a_wrong_download_is_not_fetched_again_at_once(self, hub, model):
+        fake = hub(remote=GOOD[::-1])
+        self._fail(fake, model)
+        with pytest.raises(ModelFileError, match="failed in the last few minutes"):
+            fetch_model(model)
+        assert fake.calls == ["local"]
+
+    def test_a_missing_copy_without_downloading_is_not_a_failure(self, hub, model):
+        fake = hub()
+        with pytest.raises(ModelFileError):
+            fetch_model(model, download=False)
+        assert fetch_model(model)["model.bin"].read_bytes() == GOOD
+        assert fake.calls == ["local", "local", "reach", "download"]
+
+    def test_each_model_is_held_back_on_its_own(self, hub, model, clock):
+        fake = hub()
+        local_models._failed_downloads[("org/other", "b" * 40)] = clock.at
+        assert fetch_model(model)["model.bin"] == fake.path
 
 
 class TestTheRecords:

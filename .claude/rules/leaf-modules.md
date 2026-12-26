@@ -420,7 +420,7 @@ The model files Istota runs itself. `LocalModel` pins a Hugging Face repository,
 
 - **Every file is hashed on every fetch, cached or not.** The Hub client checks a download's size and not its digest. The 90 MB embedding model costs about 45 ms.
 - **The cached copy first, with no request.** A missing file is downloaded; one with another digest is downloaded again with `force_download`, since the client would otherwise hand back the altered copy. A download with the wrong digest raises `ModelFileError` and is never returned.
-- **One 5-second request goes before a download.** The Hub client retries a server that accepts and stays silent for over six minutes, and the daemon indexes a turn before it delivers the reply. The failure is not remembered, so an install that cannot reach the Hub pays the short wait on each call.
+- **One 5-second request goes before a download.** The Hub client retries a server that accepts and stays silent for over six minutes, and the daemon indexes a turn before it delivers the reply. After a failed download, a wrong digest included, the process leaves the network alone for that model for five minutes (monotonic clock), and still looks at the local cache on every call. A one-shot process starts with no such record.
 - `download=False` raises `ModelFileError` in place of downloading, for a caller that only asks whether a model is here.
 - **It imports no runtime.** `huggingface_hub` is imported inside the fetch and onnxruntime not at all, so listing or downloading a model loads none. Quieting the Hub's progress bars is the caller's: memory search turns them off, a command a person runs may want them.
 
