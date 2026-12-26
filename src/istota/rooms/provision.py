@@ -58,6 +58,11 @@ every deploy:
   name-matching arm below is untouched: a room with no record at all has no
   outcome to contradict, and adopting it is still what stops one duplicate per
   deploy on a first provision.
+
+The daemon tries again for a boot that could not reach Talk in time
+(``retry_missing_rooms``, ISSUE-1508). What it works on is read off the record:
+a name with no record, or one with an invite or a channel seed still owed. A
+room that was finished and is gone, or that the user left, stays so.
 """
 
 from __future__ import annotations
@@ -65,8 +70,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+
+from istota.lib.file_lock import exclusive_lock
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +102,14 @@ CHANNEL_FIELDS: dict[str, str] = {
 # load-bearing — it is what stops a task reaching these rows through the `kv`
 # skill and re-pointing a deploy at a room of its choosing.
 PROVISIONED_NAMESPACE = "_provisioned_rooms"
+
+# The daemon's retry: the first wait gives a server that was slow to answer
+# time to finish a create whose answer was lost, so the next listing shows it.
+RETRY_FIRST_DELAY = 30.0
+RETRY_MAX_DELAY = 3600.0
+
+# Longer than one run against a slow server usually takes.
+_RUN_LOCK_TIMEOUT = 180.0
 
 
 class ProvisionError(RuntimeError):
@@ -129,6 +148,10 @@ class ProvisionedRoom:
     # run would otherwise write "no failure" having observed nothing at all, and
     # the retry that record exists to authorize would never fire again.
     carried_invite_failed: bool | None = None
+    # What the record said about seeding (`ProvisionedRecord.seed_owed`).
+    seed_was_owed: bool = False
+    # The user is in a room an earlier run left unseeded, so this run seeds it.
+    seed_due: bool = False
 
     @property
     def seedable(self) -> bool:
@@ -139,7 +162,7 @@ class ProvisionedRoom:
         purpose; a room whose invite failed must not either, since the user
         cannot read it.
         """
-        return self.invited and (self.created or self.adopted)
+        return self.seed_due or (self.invited and (self.created or self.adopted))
 
     @property
     def invite_failed(self) -> bool:
@@ -187,10 +210,16 @@ class ProvisionedRecord:
     (``ProvisionedRoom.absent``), which is what separates it from ``existing``.
     Clearing the remembered token puts it back on the name-matching arm, which
     adopts it and retries; ``docs/reference/cli/istota.md`` carries the command.
+
+    ``seed_owed`` says the room's channel column has yet to be written: set with
+    the record, cleared once the column is written or seen set. It defaults
+    False for the same reason: an older record says nothing about it, and a
+    column that is empty may have been cleared by the user.
     """
 
     token: str
     invite_failed: bool = False
+    seed_owed: bool = False
 
 
 def _is_users_actor(participant: dict) -> bool:
@@ -312,8 +341,16 @@ async def _invite(client, token: str, name: str, user_id: str) -> bool:
         await client.add_participant(token, user_id)
         return True
     except Exception as e:
+        # A lost answer is not a lost invite. Settled now, because later a user
+        # who left cannot be told from one who was never let in.
+        try:
+            if any(_is_user(p, user_id) for p in await client.get_participants(token)):
+                return True
+        except Exception:
+            logger.debug("could not check who is in Talk room %s", token, exc_info=True)
         logger.warning(
-            "Talk room %s (%s) exists but inviting %s failed: %s", name, token, user_id, e,
+            "Talk room %s (%s) exists but inviting %s failed: %s",
+            name, token, user_id, str(e) or type(e).__name__,
         )
         return False
 
@@ -343,6 +380,7 @@ async def ensure_room(
         rooms = await client.list_conversations()
 
     known_token = known.token if known else ""
+    seed_owed = bool(known and known.seed_owed)
     remembered = _find_remembered_room(rooms, known_token)
     if remembered is not None:
         participants = await client.get_participants(known_token)
@@ -352,10 +390,12 @@ async def ensure_room(
             )
             # Seeing the user in the room settles it: whatever an earlier run
             # recorded, there is no invite outstanding now. This is the one arm
-            # that clears a recorded failure without attempting anything.
+            # that clears a recorded failure without attempting anything. An
+            # invite whose answer was lost lands here.
             return ProvisionedRoom(
                 name=name, token=known_token, created=False, invited=False,
                 carried_invite_failed=False,
+                seed_was_owed=seed_owed, seed_due=seed_owed,
             )
         # The room is ours and still exists; the user is not in it. Three
         # reasons not to invite them back unconditionally.
@@ -398,9 +438,8 @@ async def ensure_room(
                 name=name, token=known_token, created=False, invited=False,
                 absent=True,
                 carried_invite_failed=bool(known and known.invite_failed),
+                seed_was_owed=seed_owed,
             )
-        # `adopted` stays False on purpose, so `seedable` is False and a
-        # channel column the user cleared is not refilled behind them.
         # `reinvited` is what carries the fact that this run *attempted* an
         # invite, which `invited` alone cannot say: on this path `invited=False`
         # would otherwise mean both "already in it" and "tried and failed", and
@@ -412,7 +451,7 @@ async def ensure_room(
         invited = await _invite(client, known_token, name, user_id)
         return ProvisionedRoom(
             name=name, token=known_token, created=False, invited=invited,
-            reinvited=True,
+            reinvited=True, seed_was_owed=seed_owed, seed_due=seed_owed and invited,
         )
 
     orphan: str | None = None
@@ -491,8 +530,8 @@ def provision_user_rooms(
     """Synchronous entry point: open a bot-auth TalkClient and provision.
 
     One-shot, so it gets its own event loop rather than the daemon's persistent
-    runtime loop — this runs from the CLI during a deploy, not inside the
-    scheduler.
+    runtime loop. It runs from the CLI and on the daemon's retry thread, never
+    on that loop.
     """
     from istota.nextcloud.talk import TalkClient
 
@@ -537,6 +576,7 @@ def _decode_record(raw: object) -> ProvisionedRecord | None:
             return None
         return ProvisionedRecord(
             token=token, invite_failed=decoded.get("invite_failed") is True,
+            seed_owed=decoded.get("seed_owed") is True,
         )
     return None
 
@@ -552,16 +592,23 @@ def read_provisioned_records(
     deploy step, and refusing to provision because bookkeeping was unreadable
     would be worse than the duplicate this exists to prevent.
     """
-    from istota import db
-
     try:
         if not Path(db_path).exists():
             return {}
-        with db.get_db(db_path) as conn:
-            rows = db.kv_list(conn, user_id, PROVISIONED_NAMESPACE)
+        return _load_provisioned_records(db_path, user_id)
     except Exception as e:
         logger.warning("could not read provisioned room tokens for %s: %s", user_id, e)
         return {}
+
+
+def _load_provisioned_records(
+    db_path: Path, user_id: str,
+) -> "dict[str, ProvisionedRecord]":
+    """`read_provisioned_records` for a caller that must know the read failed."""
+    from istota import db
+
+    with db.get_db(db_path) as conn:
+        rows = db.kv_list(conn, user_id, PROVISIONED_NAMESPACE)
     out: dict[str, ProvisionedRecord] = {}
     for row in rows:
         record = _decode_record(row.get("value"))
@@ -572,8 +619,13 @@ def read_provisioned_records(
 
 def record_provisioned_rooms(
     db_path: Path, user_id: str, rooms: "list[ProvisionedRoom]",
+    *, seed: bool = False,
 ) -> bool:
     """Remember each room's token and whether an invite is still outstanding.
+
+    ``seed`` says the caller is about to seed the channels, so a room that needs
+    it is recorded as owed one. ``seed_channel_profile`` writes to another table
+    and can fail on its own; ``settle_set_channels`` clears the mark after it.
 
     Written for every room the run resolved, not only the ones it created: a
     room adopted or matched by name on this run is the one a future run must
@@ -589,7 +641,11 @@ def record_provisioned_rooms(
     from istota import db
 
     entries = [
-        (r.name, {"token": r.token, "invite_failed": r.record_invite_failed})
+        (r.name, {
+            "token": r.token, "invite_failed": r.record_invite_failed,
+            "seed_owed": r.name in CHANNEL_FIELDS
+            and (r.seed_was_owed or (seed and (r.created or r.adopted))),
+        })
         for r in rooms if r.name and r.token
     ]
     if not entries:
@@ -632,6 +688,30 @@ def pending_channel_rooms(
             continue
         keep.append(name)
     return tuple(keep)
+
+
+def settle_set_channels(db_path: Path, user_id: str) -> None:
+    """Clear ``seed_owed`` on a room whose channel column is set, by whoever.
+
+    Left on, a column the user clears later would read as one no run had
+    written yet. A failed invite stays recorded: it is still outstanding.
+    """
+    from istota import db, user_profiles
+
+    profile = user_profiles.get_profile(db_path, user_id)
+    if profile is None:
+        return
+    for name, record in _load_provisioned_records(db_path, user_id).items():
+        field = CHANNEL_FIELDS.get(name)
+        if not field or not (getattr(profile, field, "") or ""):
+            continue
+        if record.seed_owed:
+            value = {
+                "token": record.token, "invite_failed": record.invite_failed,
+                "seed_owed": False,
+            }
+            with db.get_db(db_path) as conn:
+                db.kv_set(conn, user_id, PROVISIONED_NAMESPACE, name, json.dumps(value))
 
 
 def seed_channel_profile(
@@ -678,3 +758,165 @@ def seed_channel_profile(
 
     _, state = user_profiles.update_profile_with_status(db_path, user_id, **updates)
     return updates, state
+
+
+@dataclass
+class ProvisionRun:
+    """What one ``provision_and_record`` run did."""
+
+    rooms: list[ProvisionedRoom]
+    recorded: bool
+    seeded: dict[str, str]
+    seed_state: str
+
+
+@contextmanager
+def _one_run_at_a_time(db_path: Path) -> Iterator[None]:
+    """Two runs that both list before either creates would each make the rooms."""
+    state_root = Path(db_path).parent
+    if not state_root.is_dir():
+        yield
+        return
+    path = state_root / "locks" / "provision-rooms.lock"
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    with exclusive_lock(
+        path, timeout_seconds=_RUN_LOCK_TIMEOUT, nofollow=True,
+        on_timeout=lambda _path: ProvisionError("another run is making the Talk rooms"),
+    ):
+        yield
+
+
+def provision_and_record(
+    config, user_id: str, names: "tuple[str, ...] | list[str]",
+    *, seed: bool = True, force_seed: bool = False,
+) -> ProvisionRun:
+    """Provision ``names``, remember what came of it, and seed the channels.
+
+    A failure on one name still records and seeds the rooms before it, then
+    raises: they exist on Talk, and a later run finds the user already in them,
+    which seeds nothing.
+    """
+    db_path = Path(config.db_path)
+    with _one_run_at_a_time(db_path):
+        # Read under the lock, so a run that waited sees what the other made.
+        known_records = read_provisioned_records(db_path, user_id)
+        resolved: list[ProvisionedRoom] = []
+        try:
+            rooms = provision_user_rooms(
+                config, user_id, names, known_records=known_records, resolved=resolved,
+            )
+        except Exception:
+            try:
+                _record_and_seed(db_path, user_id, resolved, seed=seed, force=force_seed)
+            except Exception:
+                # The Talk failure is the one to report; the seed stays owed.
+                logger.warning("could not seed Talk channels for %s", user_id, exc_info=True)
+            raise
+        recorded, seeded, seed_state = _record_and_seed(
+            db_path, user_id, rooms, seed=seed, force=force_seed,
+        )
+    return ProvisionRun(rooms, recorded, seeded, seed_state)
+
+
+def _record_and_seed(
+    db_path: Path, user_id: str, rooms: "list[ProvisionedRoom]", *, seed: bool, force: bool,
+) -> "tuple[bool, dict[str, str], str]":
+    recorded = record_provisioned_rooms(db_path, user_id, rooms, seed=seed)
+    if not seed:
+        return recorded, {}, "noop"
+    seeded, state = seed_channel_profile(db_path, user_id, rooms, force=force)
+    settle_set_channels(db_path, user_id)
+    return recorded, seeded, state
+
+
+def missing_rooms(
+    db_path: Path, user_id: str, names: "tuple[str, ...] | list[str]" = DEFAULT_ROOMS,
+) -> tuple[str, ...]:
+    """The rooms no run has finished: never recorded, or an invite or seed owed.
+
+    Read from the record and never from Talk, so a room the user deleted or
+    left is not missing. Raises when the record cannot be read, since an empty
+    answer would call every room missing.
+    """
+    known = _load_provisioned_records(db_path, user_id)
+    missing = []
+    for name in pending_channel_rooms(db_path, user_id, names):
+        record = known.get(name)
+        if record is None or record.invite_failed or record.seed_owed:
+            missing.append(name)
+    return tuple(missing)
+
+
+def _retry_delays() -> Iterator[float]:
+    delay = RETRY_FIRST_DELAY
+    while True:
+        yield delay
+        delay = min(delay * 2, RETRY_MAX_DELAY)
+
+
+def _names_left(config, user_id: str, names: tuple[str, ...], *, attempt: bool) -> tuple[str, ...]:
+    """Which of ``names`` still need a try, after trying them when ``attempt``.
+
+    Never more than ``names``, so a room settled once is not taken up again
+    whatever the user does to it while others are still missing. None for a
+    user with no profile, whose account may have been removed meanwhile.
+    """
+    from istota import user_profiles
+
+    try:
+        if user_profiles.get_profile(config.db_path, user_id) is None:
+            return ()
+        settle_set_channels(config.db_path, user_id)
+        left = missing_rooms(config.db_path, user_id, names)
+        if not attempt or not left:
+            return left
+        run = provision_and_record(config, user_id, left)
+        # A room the run left alone, since the user is not in it by a choice of
+        # theirs or somebody else's, will not come out differently next time.
+        left = tuple(r.name for r in run.rooms if not r.absent)
+        still = missing_rooms(config.db_path, user_id, left)
+        ready = [name for name in left if name not in still]
+        if ready:
+            logger.info("Talk rooms for %s made after boot: %s", user_id, ", ".join(ready))
+        return still
+    except Exception as e:
+        logger.warning(
+            "Talk rooms for %s could not be made yet: %s", user_id, str(e) or type(e).__name__,
+        )
+        return names
+
+
+def retry_missing_rooms(
+    config, user_id: str, *, should_stop: Callable[[], bool],
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Make the default rooms this boot could not, however long Talk takes.
+
+    Waits before the first try, because the entrypoint has just had one. The
+    wait doubles up to an hour and the tries have no limit: a Nextcloud that is
+    down for a day still gets its rooms without a restart.
+    """
+    names = _names_left(config, user_id, DEFAULT_ROOMS, attempt=False)
+    for delay in _retry_delays():
+        if not names or should_stop():
+            return
+        sleep(delay)
+        if should_stop():
+            return
+        names = _names_left(config, user_id, names, attempt=True)
+
+
+def start_room_retry(
+    config, user_id: str, *, should_stop: Callable[[], bool],
+) -> threading.Thread:
+    """Run ``retry_missing_rooms`` on a daemon thread of its own.
+
+    ``provision_user_rooms`` brings its own event loop and client, so this
+    shares nothing with the Talk runtime.
+    """
+    thread = threading.Thread(
+        target=retry_missing_rooms, args=(config, user_id),
+        kwargs={"should_stop": should_stop}, name="talk-rooms-retry", daemon=True,
+    )
+    thread.start()
+    return thread

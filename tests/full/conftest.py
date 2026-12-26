@@ -30,6 +30,7 @@ flag file.
 from __future__ import annotations
 
 import os
+import time
 
 import pytest
 
@@ -65,17 +66,45 @@ def _refuse_keep_for_the_full_tier():
     yield
 
 
+#: The daemon's first retries come 30, 90 and 210 seconds after it starts.
+DEFAULT_ROOMS_TIMEOUT = 300
+
+
+def wait_for_default_rooms(stack) -> None:
+    """Block until testuser's default Talk rooms are recorded and seeded.
+
+    The entrypoint tries once and the daemon tries again after it
+    (`rooms/provision.py`), so on a loaded machine a healthy stack may not have
+    them yet.
+    """
+    deadline = time.monotonic() + DEFAULT_ROOMS_TIMEOUT
+    while True:
+        rows = stack.probe.query(
+            "SELECT (SELECT COUNT(*) FROM istota_kv WHERE user_id = p.user_id "
+            "AND namespace = '_provisioned_rooms') AS rooms, log_channel, alerts_channel "
+            "FROM user_profiles p WHERE user_id = ?", ["testuser"],
+        )
+        if rows and rows[0]["rooms"] == 3 and rows[0]["log_channel"] and rows[0]["alerts_channel"]:
+            return
+        if time.monotonic() >= deadline:
+            raise stack_support.StackError(
+                f"testuser's default Talk rooms are not all there after "
+                f"{DEFAULT_ROOMS_TIMEOUT}s: {rows}\n--- last logs ---\n{stack.logs(60)}"
+            )
+        time.sleep(2)
+
+
 # -- the email suite ---------------------------------------------------------
 
 
 def alerts_token(stack) -> str:
     """The host's Talk alerts room, as the boot provisioned it.
 
-    The entrypoint runs `istota nextcloud provision-rooms` for the first admin,
-    which creates `#alerts` and seeds its token into testuser's
-    `alerts_channel` profile column. That is the default route an `alert` push
-    takes on this shape.
+    Provisioning creates `#alerts` for the first admin and seeds its token into
+    testuser's `alerts_channel` profile column. That is the default route an
+    `alert` push takes on this shape.
     """
+    wait_for_default_rooms(stack)
     rows = stack.probe.query(
         "SELECT alerts_channel FROM user_profiles WHERE user_id = ?", ["testuser"],
     )
