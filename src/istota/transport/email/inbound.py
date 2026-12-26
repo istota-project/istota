@@ -23,6 +23,7 @@ from istota.rooms import veto as room_veto
 from ...config import CONFIRM_SENDER_MATCH_POLICIES, Config
 from istota.mail.ownership import (
     bot_addressed_in_to,
+    answers_removed_mail,
     exact_recipient_users,
     extract_user_from_recipient,
     match_thread,
@@ -2227,7 +2228,11 @@ def poll_emails(config: Config) -> list[int]:
                             continue
 
                     # 1. Check recipient plus-address
-                    if not user_id:
+                    #    Not for a reply to a removed account's mail, unless
+                    #    the user it names wrote it.
+                    if (not user_id and exact_user
+                            and (config.find_user_by_email(envelope.sender) == exact_user
+                                 or not answers_removed_mail(conn, email))):
                         user_id = exact_user
                         if user_id:
                             routing_method = "plus_address"
@@ -2247,7 +2252,10 @@ def poll_emails(config: Config) -> list[int]:
                     sent_email_match = (
                         None if thread_room is not None else _match_thread(conn, email)
                     )
-                    if sent_email_match and not user_id:
+                    #    A row of an account that is gone routes nowhere: the
+                    #    mail is filed as that account's below.
+                    if (sent_email_match and not user_id
+                            and sent_email_match.user_id in config.users):
                         user_id = sent_email_match.user_id
                         routing_method = "thread_room"
 

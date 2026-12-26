@@ -43,7 +43,7 @@ Rows are kept for `[scheduler] usage_retention_days`, 180 by default, much longe
 | `health_ocr`, `health_encounter_ocr`, `health_immunization_ocr` | Reading an uploaded health document |
 | `health_explainer` | Explaining a lab value or an immunization |
 
-Work that belongs to no single user has `__system__` as its user.
+Work that belongs to no single user has `__system__` as its user. The use of [removed users](user-removal.md) is together under `/removed`.
 
 ## What a cost is
 

@@ -30,6 +30,9 @@ The profile of their browser is moved to `removed/<archive>/profile` on the brow
 | The switch of an email thread or WhatsApp group the bot was off in, when they had deleted its room | The bot is no longer off there for the other users |
 | Rooms in the web app that nobody else was ever in, with their messages | The rooms and their part of the search index are deleted afterwards |
 | Assignments and tasks | Assignments are abandoned and waiting tasks cancelled first. A running task is told to stop |
+| Purchases, sign-up addresses and the mail that came to them | A sign-up address stops taking mail |
+| Questions relayed to and from other users | An open one is cancelled first, and whoever asked it is told. See below for what the other person keeps |
+| The record of messages received and sent, and of token use | See below for what stays |
 | Files and module databases | |
 
 | Deleted and not archived | |
@@ -38,6 +41,8 @@ The profile of their browser is moved to `removed/<archive>/profile` on the brow
 | Addresses that need no sign-in | Secret links, location tokens, device tokens, the address of their calendar feed |
 | Connections | WhatsApp binding, shared sources, network approvals |
 | Istota's own calendar | The user's events in it |
+| Location sharing | It stops. A position already posted in a room stays in its message |
+| Working files | The user's temporary task folders, after a running task has stopped |
 | Others | Scheduled jobs in the database (`CRON.md` is with the files), notifications, profile pictures |
 
 | Left in place | |
@@ -47,11 +52,14 @@ The profile of their browser is moved to `removed/<archive>/profile` on the brow
 | A web room where it cannot be told whether somebody else was in it | Named on a line that starts with `Kept`. It holds an old mail message whose sender was not recorded |
 | The admins file and `config.toml` | A `[users.<id>]` table there brings the user back, empty, at the next start |
 | Looked-up addresses | The coordinates and addresses of stops and calendar events are stored for all users together, without a name, so one user's cannot be taken out. Each is deleted [`location_ping_retention_days`](configuration/scheduler.md#retention) after it was looked up. When there are any, the output says so on a line that starts with `Kept` |
-| Mail in the bot's mailbox | Until the bot's mail retention deletes it. The bot shows it to nobody |
+| Mail in the bot's mailbox | Until the bot's mail retention deletes it. The bot shows it to nobody, and does not act on a late reply to mail it sent for this user |
+| Relayed questions, for the other person | They still see the question and its answer. The removed user is `/removed` there |
+| Token use and cost | The totals of the install stay. The user's part is counted under `/removed` in [usage](usage.md) |
+| Records that stop a message from being handled or sent twice | Under `/removed`, without the text of a message. Texts keep their phone numbers. Received mail keeps its sender, recipients and subject until the bot's mail retention deletes it |
 | Backups | Until they are replaced |
-| Session transcripts, repositories and a devbox | |
+| Session transcripts, repositories and a devbox | Under the user's ID |
 
-An account made later with the same ID starts empty.
+`/removed` is not an ID an account can have. An account made later with the same ID gets nothing from the archive or the tables above, except the last line: the transcripts, repositories and devbox of the removed user are then its own. Delete them by hand before you give the ID to somebody else.
 
 ## Exit codes
 

@@ -22,8 +22,8 @@ The browser profile is on the browser's own volume, which this process does
 not mount: the browser API moves it to `removed/<archive name>/profile` there.
 
 Derived data is deleted rather than archived: the memory search index is
-rebuilt from what the archive holds. Held outbound mail is discarded before
-it is archived. The user's private SMS, WhatsApp and email rooms, and the web
+rebuilt from what the archive holds, and the task temp directories hold copies
+and working files. Held outbound mail is discarded before it is archived. The user's private SMS, WhatsApp and email rooms, and the web
 rooms nobody else was ever in (#1373), are archived and then deleted; for the
 private ones that leaves their derived alias a tombstone.
 
@@ -88,6 +88,8 @@ class RemovalReport:
     #: no such user, and nothing was written (#1372).
     found: bool = True
     done: list[str] = field(default_factory=list)
+    #: What was deleted outside the database without a copy.
+    deleted: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
     #: What stays on purpose and the operator should know of. Never a failure.
     kept: list[str] = field(default_factory=list)
@@ -317,7 +319,146 @@ PERSONAL_TABLES = (
     "group_briefing_group_preferences",
     "heartbeat_state",
     "reminder_state",
+    "briefing_state",
+    "user_skills_fingerprint",
+    "istota_file_tasks",
+    "monarch_synced_transactions",
+    "csv_imported_transactions",
+    "wallet_purchases",
+    "signup_emails",
+    "signup_tags",
+    "speech_gate_decisions",
+    "draft_answer_decisions",
 )
+
+#: Rows the install still needs without the person, archived and then kept
+#: under `db.REMOVED_USER`. The `processed_*` tables stop a message being
+#: handled twice. `sent_sms` and `sent_whatsapp` stop a second send, take late
+#: delivery receipts and count toward the monthly limit. `task_usage` is the
+#: install's token and cost totals.
+LEDGER_TABLES = (
+    "processed_emails",
+    "processed_sms",
+    "processed_whatsapp",
+    "sent_sms",
+    "sent_whatsapp",
+    "task_usage",
+)
+
+#: What a relay or a WhatsApp request still waits in.
+_OPEN_REQUEST_SQL = "('held', 'queued', 'sending', 'uncertain')"
+
+
+def close_open_exchanges(conn: sqlite3.Connection, user_id: str) -> None:
+    """End what could still bring the user something, in the removal's transaction.
+
+    Signup tags stop taking mail and location shares stop showing. A relay
+    question is cancelled whichever side the user is on, through the relay's
+    own close, so the other person's notice settles; so is each request of the
+    user's still waiting to be sent.
+    """
+    from istota.credentials.user_removal import BY
+    from istota.relay import relays
+
+    conn.execute(
+        "UPDATE signup_tags SET closed_at = datetime('now') WHERE user_id = ? AND closed_at IS NULL",
+        (user_id,),
+    )
+    conn.execute(
+        "UPDATE location_share_grants SET closed_at = datetime('now'), close_reason = ?, "
+        "state = CASE WHEN state = 'held' THEN 'cancelled' ELSE 'revoked' END "
+        "WHERE owner_user_id = ? AND state IN ('held', 'active')", (BY, user_id),
+    )
+    for row in conn.execute(
+        f"SELECT id FROM message_relays WHERE state IN {relays._OPEN_SQL} "
+        "AND (asker_user_id = ? OR recipient_user_id = ?)", (user_id, user_id),
+    ).fetchall():
+        relays._close_relay(conn, row[0], state="cancelled", reason=BY)
+    conn.execute(
+        "UPDATE whatsapp_skill_requests SET state = 'cancelled', error_code = ?, "
+        "closed_at = datetime('now'), updated_at = datetime('now') "
+        f"WHERE requester_user_id = ? AND state IN {_OPEN_REQUEST_SQL}", (BY, user_id),
+    )
+
+
+def archive_relays(conn: sqlite3.Connection, archive: Archive, user_id: str) -> int:
+    """Archive the user's relay questions and requests, and keep the other person's half.
+
+    A relay is two people's: the asker still reads the question and the answer
+    they were given, or are about to be, and the recipient the question they
+    were asked, which a late reply is matched to. The row stays for them, with
+    this user as `db.REMOVED_USER` and without what only this user's side
+    needed: as the asker, the room to return an answer to, and an undelivered
+    return; as the recipient, the number and room the question went to. A
+    relay whose other person is gone too is removed, and so is every request
+    no relay refers to. After `close_open_exchanges`. Returns the rows copied.
+    """
+    from istota import db
+
+    gone = db.REMOVED_USER
+    involved = "asker_user_id = ? OR recipient_user_id = ?"
+    moved = archive_rows(conn, archive, "message_relays", involved, (user_id, user_id), delete=False)
+    moved += archive_rows(
+        conn, archive, "whatsapp_skill_requests",
+        "requester_user_id = ? OR recipient_user_id = ?", (user_id, user_id), delete=False,
+    )
+    conn.execute(
+        "DELETE FROM message_relays WHERE (asker_user_id = ? AND recipient_user_id = ?) "
+        "OR (asker_user_id = ? AND recipient_user_id = ?)", (user_id, gone, gone, user_id),
+    )
+    conn.execute(
+        "UPDATE message_relays SET asker_user_id = ?, origin = NULL, audience = NULL, "
+        "asker_display = CASE WHEN asker_display = asker_user_id THEN 'a removed user' "
+        "ELSE asker_display END, "
+        "return_state = CASE WHEN return_state IN ('pending', 'sending', 'blocked', 'uncertain') "
+        "THEN 'expired' ELSE return_state END WHERE asker_user_id = ?", (gone, user_id),
+    )
+    conn.execute(
+        "UPDATE message_relays SET recipient_user_id = ?, recipient_task_id = NULL, "
+        "binding_fingerprint = '', inbound_answer_id = NULL, question_message_id = NULL, "
+        "question_talk_id = NULL, "
+        "destination = json_object('label', json_extract(destination, '$.label')) "
+        "WHERE recipient_user_id = ?", (gone, user_id),
+    )
+    conn.execute(
+        "UPDATE whatsapp_skill_requests SET requester_user_id = ?, text = NULL, service_body = NULL, "
+        "template_body = NULL, preview = NULL, origin = NULL, destination = NULL "
+        "WHERE requester_user_id = ?", (gone, user_id),
+    )
+    conn.execute(
+        "UPDATE whatsapp_skill_requests SET recipient_user_id = ?, binding_fingerprint = '' "
+        "WHERE recipient_user_id = ?", (gone, user_id),
+    )
+    conn.execute(
+        "DELETE FROM whatsapp_skill_requests WHERE requester_user_id = ? "
+        "AND id NOT IN (SELECT request_id FROM message_relays)", (gone,),
+    )
+    moved += archive_rows(
+        conn, archive, "relay_blocks", involved, (user_id, user_id),
+    )
+    moved += archive_rows(
+        conn, archive, "relay_reply_candidates", "recipient_user_id = ?", (user_id,),
+    )
+    return moved
+
+
+def archive_sent_mail(conn: sqlite3.Connection, archive: Archive, user_id: str) -> int:
+    """Archive the user's sent mail, and keep each Message-ID as a removed account's.
+
+    A reply that comes later is told from new mail by that id alone, and
+    without it would belong to nobody and so to everybody. The room stays on
+    the row while it exists, since a thread room finds its replies by it.
+    """
+    from istota import db
+
+    moved = archive_rows(conn, archive, "sent_emails", "user_id = ?", (user_id,), delete=False)
+    conn.execute(
+        "UPDATE sent_emails SET user_id = ?, task_id = NULL, to_addr = '', subject = NULL, "
+        "thread_id = NULL, in_reply_to = NULL, \"references\" = NULL, "
+        "talk_delivery_token = NULL, origin_target = NULL WHERE user_id = ?",
+        (db.REMOVED_MAIL_OWNER, user_id),
+    )
+    return moved
 
 
 def archive_records(conn: sqlite3.Connection, archive: Archive, user_id: str) -> dict:
@@ -349,15 +490,35 @@ def archive_records(conn: sqlite3.Connection, archive: Archive, user_id: str) ->
     for table in PERSONAL_TABLES:
         moved[table] = archive_rows(conn, archive, table, "user_id = ?", (user_id,))
     moved["workspace_file_index_deleted"] = recent.forget_user(conn, user_id)
-    # The poll's ledger stays while the mail does: it says that the mail had an
-    # owner. The id is replaced, so an account re-created under it owns none.
-    moved["processed_emails"] = archive_rows(
-        conn, archive, "processed_emails", "user_id = ?", (user_id,), delete=False,
+    # The id is replaced, so an account re-created under it owns none of them.
+    # `processed_emails` stays while the mail does: it says the mail had an owner.
+    for table in LEDGER_TABLES:
+        moved[table] = archive_rows(conn, archive, table, "user_id = ?", (user_id,), delete=False)
+        conn.execute(
+            f"UPDATE {table} SET user_id = ? WHERE user_id = ?", (db.REMOVED_USER, user_id),
+        )
+    moved["sent_emails"] = archive_sent_mail(conn, archive, user_id)
+    # Before the requests, which a share names. A card's position stays in the
+    # message it went out with.
+    moved["location_shares"] = archive_rows(
+        conn, archive, "location_share_grants", "owner_user_id = ?", (user_id,),
     )
+    moved["location_shares"] += archive_rows(
+        conn, archive, "location_share_cards", "owner_user_id = ?", (user_id,),
+    )
+    # A card the user asked for shows somebody else's position: no copy of it.
     conn.execute(
-        "UPDATE processed_emails SET user_id = ? WHERE user_id = ?",
-        (db.REMOVED_MAIL_OWNER, user_id),
+        "UPDATE location_share_cards SET actor_user_id = ? WHERE actor_user_id = ?",
+        (db.REMOVED_USER, user_id),
     )
+    # A group's exclusions would keep a new account out of its briefing.
+    conn.execute(
+        "UPDATE group_briefing_configs SET excluded_user_ids_json = ("
+        "SELECT json_group_array(value) FROM json_each(excluded_user_ids_json) WHERE value != ?) "
+        "WHERE EXISTS (SELECT 1 FROM json_each(excluded_user_ids_json) WHERE value = ?)",
+        (user_id, user_id),
+    )
+    moved["relays"] = archive_relays(conn, archive, user_id)
     # A participant row elsewhere records who is on that surface's roster. A
     # past one is the person's history and goes; a present one still counts
     # as a reader of the room until the surface says they left, so it stays,
@@ -402,17 +563,6 @@ ROOM_TABLES = (
     ("rooms", "token IN ({refs})"),
 )
 
-#: Ledgers that name a room and that a room's delete leaves behind: the token
-#: column and the owner's. The user's own rows only, since a private phone
-#: room may have had another member, whose sent mail still matches replies.
-ROOM_LEDGERS = (
-    ("sent_emails", "conversation_token", "user_id"),
-    ("speech_gate_decisions", "room_token", "user_id"),
-    ("draft_answer_decisions", "room_token", "user_id"),
-    ("location_share_cards", "room_token", "owner_user_id"),
-    ("location_share_grants", "room_token", "owner_user_id"),
-)
-
 #: The user's own state in a room, which `leave_every_room` deletes from a
 #: busy one in the same transaction, before the rerun that archives the room.
 _LEFT_WITH_THE_ROOM = {
@@ -445,8 +595,13 @@ def _archive_room(
             archive_rows(conn, archive, table, where.format(refs=marks), refs, delete=False)
     if busy:
         return None, pids
-    for table, column, owner in ROOM_LEDGERS:
-        archive_rows(conn, archive, table, f"{column} IN ({marks}) AND {owner} = ?", (*refs, user_id))
+    # The user's rows of the ledgers a room's delete leaves behind went in
+    # `archive_records`; only the kept Message-IDs still name the room.
+    # Another member's rows stay as they are.
+    conn.execute(
+        "UPDATE sent_emails SET conversation_token = NULL WHERE user_id = ? "
+        f"AND conversation_token IN ({marks})", (db.REMOVED_MAIL_OWNER, *refs),
+    )
     db._delete_room_rows(conn, token)
     return refs, pids
 
@@ -854,6 +1009,36 @@ def _archive_user_files(config: "Config", archive: Archive, user_id: str,
         report.done.append(f"files: {moved}")
 
 
+def _delete_temp_dirs(config: "Config", archive: Archive, user_id: str,
+                      report: RemovalReport) -> None:
+    """Delete the user's task temp directories, which a new account's tasks would bind.
+
+    `{temp_dir}/<id>` and the user's directory under each daemon-owned root
+    there. Nothing a link names is touched, and `rmtree` follows none inside.
+    Only once the removal found something of the user's, because a mistyped id
+    may name another directory in `temp_dir`.
+    """
+    from istota.executor import _DAEMON_TEMP_ROOTS
+
+    if user_id.casefold() in {name.casefold() for name in _DAEMON_TEMP_ROOTS}:
+        report.problems.append(f"temp files were left in place: {user_id} names one of Istota's own directories")
+        return
+    base = Path(config.temp_dir).resolve()
+    for root in (base, *(base / name for name in _DAEMON_TEMP_ROOTS)):
+        path = root / user_id
+        if not os.path.lexists(path):
+            continue
+        if root.is_symlink() or scoped_user_dir(root, user_id) is None:
+            report.problems.append(f"{path} was left in place: it is not a directory of this user's own")
+            continue
+        try:
+            shutil.rmtree(path)
+        except OSError as exc:
+            report.problems.append(f"{path} was not deleted: {exc}")
+            continue
+        report.deleted.append(f"temp files: {path}")
+
+
 def _archive_module_databases(config: "Config", archive: Archive, user_id: str,
                               report: RemovalReport) -> None:
     try:
@@ -1037,6 +1222,9 @@ def remove_user(config: "Config", user_id: str) -> RemovalReport:
     _archive_room_folders(config, archive, list(steps.get("private_room_refs") or []), report)
     _archive_module_databases(config, archive, user_id, report)
     _archive_browser_profile(config, archive, user_id, report)
+    # A task that is still running works in them; the rerun takes them.
+    if archive.path.exists() and not (steps.get("tasks_busy") or steps.get("private_rooms_busy")):
+        _delete_temp_dirs(config, archive, user_id, report)
     if not archive.path.exists():
         report.found = False
         return report

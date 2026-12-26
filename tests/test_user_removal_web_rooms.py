@@ -359,9 +359,12 @@ def test_every_table_keyed_on_a_room_is_accounted_for(config):
         "briefing_configs", "scheduled_jobs", "assignments",  # archived or deleted by user id
         "talk_messages", "talk_poll_state",  # a Talk ref's; no Talk room is deleted here
         "push_devices",  # the device's token, not a room's
+        # The user's own rows, archived by user id (`archive_records`).
+        "sent_emails", "speech_gate_decisions", "draft_answer_decisions",
+        "location_share_cards", "location_share_grants",
     }
     with db.get_db(config.db_path) as conn:
         tables = {t for (t,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
                   if any(_ROOM_COLUMN.fullmatch(r[1]) for r in conn.execute(f'PRAGMA table_info("{t}")'))}
-    handled = {t for t, *_ in (*removal_archive.ROOM_TABLES, *removal_archive.ROOM_LEDGERS)}
+    handled = {t for t, *_ in removal_archive.ROOM_TABLES}
     assert tables - handled - elsewhere == set()

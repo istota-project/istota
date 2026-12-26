@@ -12300,9 +12300,13 @@ def prune_signup_bodies(conn: sqlite3.Connection, retention_days: int) -> int:
     return cursor.rowcount
 
 
-#: `processed_emails.user_id` of a removed account's mail. A slash, so that no
-#: account can be created under it (`user_scope.is_scopable_user_id`).
-REMOVED_MAIL_OWNER = "/removed"
+#: The user id in a row that outlives its removed account: a ledger row, a usage
+#: row, the other person's half of a relay. A slash, so that no account can be
+#: created under it (`user_scope.is_scopable_user_id`).
+REMOVED_USER = "/removed"
+
+#: The same id as the owner of mail (`processed_emails`, `sent_emails`).
+REMOVED_MAIL_OWNER = REMOVED_USER
 
 
 def mark_email_processed(

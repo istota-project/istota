@@ -1182,6 +1182,9 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
         conn.execute("BEGIN IMMEDIATE")
         rows_before = conn.total_changes
         avatars.delete_all_user_avatars(conn, user_id)
+        # First, so that nothing more arrives for the account, and before the
+        # bell rows go: closing one resolves this user's and may tell another.
+        removal_archive.close_open_exchanges(conn, user_id)
         # The WhatsApp binding goes with the profile, on this function's own
         # connection for the reason the avatars do. It is a separate table
         # rather than a column only because BSUID and window state are

@@ -334,6 +334,35 @@ class TestARemovedAccount:
         assert box.listed("bob") == [] and box.briefing() == []
         assert _nobody_reads(config, first) and _nobody_reads(config, second)
 
+    def test_a_reply_to_its_sent_mail_with_no_thread_room_starts_no_task(self, config, box):
+        with db.get_db(config.db_path) as conn:
+            db.record_sent_email(conn, user_id="alice", message_id="<sent@example.com>",
+                                 to_addr=FRIEND, subject="Appointment")
+        self._remove(config)
+        first = box.deliver(sender=FRIEND, mid="<e2@outside.example>",
+                            irt="<sent@example.com>", subject="late")
+        user_profiles.ensure_profile(config.db_path, "alice")
+        config.users["alice"] = UserConfig(email_addresses=["alice@new.example"],
+                                           trusted_email_senders=[FRIEND])
+        second = box.deliver(sender=FRIEND, mid="<e3@outside.example>",
+                             refs="<sent@example.com>", subject="later")
+
+        third = box.deliver(sender=FRIEND, to=("bot+alice@example.com",), poll=False,
+                            mid="<e4@outside.example>", irt="<sent@example.com>", subject="late too")
+        assert _owner(config, third) not in (None, "alice", "bob")
+        box.poll(*box.mails[-1])
+
+        assert box.listed("bob") == [] and box.listed("alice") == []
+        assert all(_nobody_reads(config, mail) for mail in (first, second, third))
+        with db.get_db(config.db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 0
+            assert [tuple(r) for r in conn.execute(
+                "SELECT user_id, routing_method FROM processed_emails")] == [
+                    (db.REMOVED_MAIL_OWNER, "discarded")] * 3
+            row = conn.execute("SELECT * FROM sent_emails").fetchone()
+        assert (row["user_id"], row["message_id"], row["to_addr"], row["subject"]) == (
+            db.REMOVED_MAIL_OWNER, "<sent@example.com>", "", None)
+
     def test_the_ledger_rows_stay_and_the_archive_has_the_originals(self, config, box):
         import sqlite3
 
