@@ -25,7 +25,7 @@ import pytest
 
 from istota import doctor
 from istota.config import VpnConfig
-from istota.sandbox import vpn_route
+from istota.sandbox import vpn_exit, vpn_route
 from istota.sandbox.vpn_exit import Exit, Reading
 from istota.usage import subscription as subscription_usage
 from istota.credentials import store as secrets_store
@@ -46,6 +46,7 @@ from istota.doctor import (
     render_text,
     run_checks,
 )
+from tests.support.vpn_relays import RelaysFile
 from tests.support.vpn_state import StateFile
 
 
@@ -2683,6 +2684,153 @@ class TestVpn:
         result = check_exits(warsaw=self._left_by("se-mma-wg-101"), new_york=self._left_by("se-mma-wg-102"))
         assert result.detail.count("which is not one of its relays") == 2
         assert result.remedy.count("[vpn.exits]") == 1
+
+    MALMO = {"country": "Sweden", "city": "Malmö"}
+    #: Every server there is rented.
+    PORTLAND = {"country": "USA", "city": "Portland OR"}
+    NO_LIST = "there is no usable list of mullvad's servers"
+
+    @pytest.fixture
+    def servers(self, tmp_path, monkeypatch):
+        """The list the host published, an hour old."""
+        file = RelaysFile(tmp_path / "relays.json").used_by(monkeypatch, vpn_route)
+        file.write(fetched_at=int(time.time()) - 3600)
+        return file
+
+    @pytest.fixture
+    def check_places(self, check, servers):
+        """The check with ``exits``, each leaving by the relay ``left_by`` gives it."""
+        def run(exits, left_by=None, **settings):
+            readings = {name: self._left_by(relay) for name, relay in (left_by or {}).items()}
+            return check(**{"exits": exits, "by_exit": readings, **settings})
+
+        return run
+
+    def test_a_place_is_checked_against_the_relays_the_list_gives_it(self, check_places):
+        result = check_places({"malmo": self.MALMO}, {"malmo": "se-mma-wg-002"})
+        assert result.status == OK
+        assert result.detail.endswith("named exits: malmo by se-mma-wg-002 (no answer from se-mma-wg-001)")
+        result = check_places({"malmo": self.MALMO}, {"malmo": "se-sto-wg-001"})
+        assert result.status == WARN
+        assert "malmo left by se-sto-wg-001, which is not one of its relays" in result.detail
+        assert "another place in [vpn.exits]" in result.remedy and "other relays" not in result.remedy
+
+    def test_owned_only_narrows_the_relays_an_exit_is_checked_against(self, check_places):
+        exits = {"malmo": self.MALMO, "warsaw": ["pl-waw-wg-101", "pl-waw-wg-001"]}
+        left_by = {"malmo": "se-mma-wg-101", "warsaw": "pl-waw-wg-001"}
+        assert check_places(exits, left_by).status == OK
+        result = check_places(exits, left_by, owned_only=True)
+        assert result.status == WARN
+        assert "malmo left by se-mma-wg-101, which is not one of its relays" in result.detail
+        assert "named exits: warsaw by pl-waw-wg-001" in result.detail and "no answer" not in result.detail
+
+    def test_a_list_replaced_while_the_exit_was_asked(self, check_places, servers, monkeypatch):
+        """The exit may have used the list from before or the one from after."""
+        read_at_once = vpn_exit.read_at_once
+
+        def replaced_meanwhile(routes):
+            servers.write([["se-mma-wg-009", "Sweden", "Malmö", True]], fetched_at=int(time.time()))
+            return read_at_once(routes)
+
+        monkeypatch.setattr("istota.sandbox.vpn_exit.read_at_once", replaced_meanwhile)
+        for relay in ("se-mma-wg-001", "se-mma-wg-009"):
+            servers.write(fetched_at=int(time.time()) - 3600)
+            assert check_places({"malmo": self.MALMO}, {"malmo": relay}).status == OK
+
+    @pytest.mark.parametrize("probe", [True, False])
+    @pytest.mark.parametrize("place,owned_only,why", [
+        ({"country": "USA", "city": "New York"}, False,
+         'mullvad has no city "New York" in USA. Close to it: New York NY'),
+        ({"country": "USA", "city": "New York"}, True,
+         'mullvad has no city "New York" in USA. Close to it: New York NY'),
+        ({"country": "Swedn", "city": ""}, False, 'mullvad has no country "Swedn". Close to it: Sweden'),
+    ])
+    def test_a_place_the_provider_does_not_have(self, check_places, place, owned_only, why, probe):
+        result = check_places({"there": place}, owned_only=owned_only, probe=probe)
+        assert result.status == WARN
+        assert f"the VPN exit there has no relay, so what is read through it fails: {why}" in result.detail
+        assert "Correct the place in [vpn.exits]" in result.remedy
+        assert "owned_only" not in result.remedy and "relays in [vpn.exits]" not in result.remedy
+
+    def test_a_place_with_rented_servers_alone(self, check_places):
+        exits = {"portland": self.PORTLAND}
+        assert check_places(exits, {"portland": "us-pdx-wg-001"}).status == OK
+        result = check_places(exits, owned_only=True)
+        assert result.status == WARN
+        assert "fails: mullvad has servers in Portland OR, USA, and owns none of them" in result.detail
+        assert "another place in [vpn.exits]" in result.remedy and "owned_only = false" in result.remedy
+
+    def test_a_written_list_with_rented_servers_alone(self, check_places):
+        exits = {"warsaw": ["pl-waw-wg-101"]}
+        assert check_places(exits, {"warsaw": "pl-waw-wg-101"}).status == OK
+        result = check_places(exits, owned_only=True)
+        assert "the VPN exit warsaw has no relay" in result.detail
+        assert result.detail.endswith("fails: mullvad owns none of its relays")
+        assert result.remedy == doctor._VPN_RELAYS_REMEDY
+
+    def test_exits_without_relays_for_the_same_reason_share_a_sentence(self, check_places):
+        exits = {"a": self.PORTLAND, "b": ["pl-waw-wg-101"], "c": self.PORTLAND, "d": []}
+        result = check_places(exits, owned_only=True)
+        assert ("the VPN exits a and c have no relay, so what is read through them fails: "
+                "mullvad has servers in Portland OR") in result.detail
+        assert "the VPN exit b has no relay" in result.detail
+        assert result.detail.endswith("the VPN exit d has no relay, so what is read through it fails")
+
+    @pytest.mark.parametrize("damaged", [True, False])
+    @pytest.mark.parametrize("probe", [True, False])
+    @pytest.mark.parametrize("settings", [
+        {"exits": {"malmo": MALMO}}, {"exits": {"malmo": ["se-mma-wg-001"]}, "owned_only": True},
+    ])
+    def test_no_list_while_an_exit_needs_it(self, check_places, servers, settings, probe, damaged):
+        servers.write_text("{") if damaged else servers.remove()
+        result = check_places(**settings, probe=probe)
+        assert result.status == WARN and result.detail.count("list") == 1
+        assert f"the VPN exit malmo has no relay, so what is read through it fails: {self.NO_LIST}" in result.detail
+        assert "`istota-stack up` on the VM" in result.remedy and "[vpn.exits]" not in result.remedy
+
+    @pytest.mark.parametrize("settings", [{}, {"exits": {}, "owned_only": True}, {"exits": {"malmo": []}, "owned_only": True}])
+    def test_the_list_is_not_read_while_nothing_needs_it(self, check_exits, servers, settings):
+        """A written list alone, `owned_only` for the main tunnel alone, and an exit that names nothing."""
+        servers.remove()
+        result = check_exits(**settings)
+        assert "server" not in result.detail and not vpn_route._relays_unusable
+        servers.write(fetched_at=1)
+        assert "days old" not in check_exits(**settings).detail
+
+    @pytest.mark.parametrize("settings", [
+        {"exits": {"malmo": MALMO}}, {"exits": {"malmo": ["se-mma-wg-001"]}, "owned_only": True},
+    ])
+    def test_a_list_older_than_three_days(self, check_places, servers, settings):
+        left_by = {"malmo": "se-mma-wg-001"}
+        servers.write(fetched_at=int(time.time()) - 3 * 86400 + 600)
+        assert check_places(left_by=left_by, **settings).status == OK
+        servers.write(fetched_at=int(time.time()) - 9 * 86400 - 600)
+        for probe in (True, False):
+            result = check_places(left_by=left_by, probe=probe, **settings)
+            assert result.status == WARN and "the list of mullvad's servers is 9 days old" in result.detail
+            assert "`istota-stack up` on the VM" in result.remedy
+            assert "malmo by se-mma-wg-001" in result.detail or not probe
+
+    def test_a_list_ahead_of_the_clock_has_no_known_age(self, check_places, servers):
+        """A clock that was set back. `istota-stack vpn watch` fetches a new one."""
+        servers.write(fetched_at=int(time.time()) + 30 * 86400)
+        assert check_places({"malmo": self.MALMO}, {"malmo": "se-mma-wg-001"}).status == OK
+
+    def test_a_key_pasted_as_a_place_is_not_repeated(self, check_places):
+        key = "a" * 43 + "="
+        for place in ({"country": key, "city": ""}, {"country": "USA", "city": key}):
+            result = check_places({"there": place})
+            assert "mullvad has no c" in result.detail and "(a key)" in result.detail
+            assert key not in result.detail + result.remedy
+
+    def test_a_place_none_of_whose_relays_answered(self, check_places):
+        silent = {"by_exit": {"malmo": Reading(None, "no_relay"), "warsaw": Reading(None, "no_relay")}}
+        result = check_places({"malmo": self.MALMO}, **silent)
+        assert "no relay of the VPN exit malmo answered" in result.detail
+        assert "another place in [vpn.exits]" in result.remedy and "Correct the relays" not in result.remedy
+        result = check_places({"malmo": self.MALMO, "warsaw": ["pl-waw-wg-101"]}, **silent)
+        assert "no relay of the VPN exits malmo and warsaw answered" in result.detail
+        assert "another place in [vpn.exits]" in result.remedy and "Correct the relays" in result.remedy
 
     def test_a_held_stack_outranks_a_suspension(self, check, host, monkeypatch):
         host.write()
