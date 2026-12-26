@@ -26,7 +26,8 @@ RELAY = "10.124.0.102:1080"
 PLAIN_PORTS = {"default": 18180, "relay": 18181}
 TLS_PORTS = {"default": 18543, "relay": 18544}
 OWN_PORT = 18182
-SITES = ("exit.example", "plain.example", "script.example", "worker.example", "socket.example")
+SITES = ("exit.example", "plain.example", "script.example", "worker.example", "socket.example",
+         "challenges.cloudflare.com")
 POLICY = "/etc/opt/chrome/policies/managed/test-ca.json"
 
 
@@ -50,6 +51,26 @@ PAGE = """<!doctype html><title>{said}</title><h1>{said}</h1><p>Cookies sent: {c
 </script>"""
 WORKER = """self.addEventListener('install', event => event.waitUntil(
   fetch('https://worker.example/asked', {mode: 'no-cors'}).catch(() => null)));"""
+
+
+# A challenge as Cloudflare lays one out: its title, and a 300x65 frame of its
+# host's with the checkbox at the left. A real press on the box clears it.
+CHALLENGE = """<!doctype html><title>Just a moment...</title>
+<body style="margin:0"><iframe src="https://challenges.cloudflare.com/widget" width="300" height="65"
+  style="border:0;position:absolute;left:300px;top:200px"></iframe>
+<script>
+addEventListener('message', async event => {
+  await fetch('/pressed');
+  document.cookie = 'cleared=1; path=/';
+  location.reload();
+});
+</script>"""
+WIDGET = """<!doctype html><body style="margin:0">
+<div id="box" style="position:absolute;left:10px;top:20px;width:24px;height:24px;border:1px solid"></div>
+<script>box.addEventListener('mousedown', event => event.isTrusted && parent.postMessage('pressed', '*'));</script>"""
+# The user's own page, which a press meant for another window would reach.
+OWN_PAGE = """<!doctype html><title>The user's own page</title><body style="margin:0;height:100vh">Signed in.
+<script>addEventListener('mousedown', () => fetch('/own-page-pressed'));</script>"""
 
 
 def make_pdf(line):
@@ -84,6 +105,12 @@ def content(path, host, way, cookies):
         return "text/javascript", f"document.body.append('Script by the {way}.')".encode()
     if path == "/worker.js":
         return "text/javascript", WORKER.encode()
+    if path == "/widget":
+        return "text/html", WIDGET.encode()
+    if path == "/own-page":
+        return "text/html", OWN_PAGE.encode()
+    if path == "/challenge" and "cleared=1" not in (cookies or ""):
+        return "text/html", CHALLENGE.encode()
     if path == "/page":
         return "text/html", PAGE.format(said=said, cookies=cookies or "none").encode()
     return "text/html", f"<h1>{said}</h1>".encode()
@@ -93,6 +120,8 @@ def serve_site(way, port, context=None, address="127.0.0.1"):
     class Site(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             host = self.headers["Host"].split(":")[0]
+            if self.path.endswith("pressed"):
+                print("PRESS", self.path, way, flush=True)
             kind, body = content(self.path, host, way, self.headers["Cookie"])
             self.send_response(200)
             self.send_header("Content-Type", kind)
