@@ -3106,6 +3106,8 @@ export interface UserBriefingRow {
   // Set while an administrator holds the briefing; only an administrator
   // lifts it. `by_label` is a display name.
   held?: BriefingHold | null;
+  // Why no run is queued: it names a room the user is not in.
+  room_refused?: string | null;
 }
 
 export interface BriefingHold {

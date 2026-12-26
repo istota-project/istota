@@ -210,7 +210,7 @@ The web process cannot post into Talk or a WhatsApp group itself, so it writes o
 
 ## Delivery never targets a shared room
 
-A shared room is never a destination for personal content. `routing.refuse_shared_rooms` drops any Talk or web leg whose room is shared, for every delivery purpose, exempting only the room the task itself ran in (so the conversational reply still lands where you asked). Briefings get no exemption. A default room that becomes shared stops being anyone's default (`db._usable_as_delivery_default`), and the settings pages refuse to save one. A mirror-only email turn is not recorded into a shared or vetoed room.
+A shared room is never a destination for personal content. `routing.refuse_shared_rooms` drops any Talk or web leg whose room is shared, for every delivery purpose, exempting only the room the task itself ran in (so the conversational reply still lands where you asked). Briefings get no exemption. It also drops a leg into a registered room the user is not in (`rooms.scopes.reads_room`), since leaving a room clears no setting, and a briefing that names such a room is not queued. A default room that becomes shared stops being anyone's default (`db._usable_as_delivery_default`), and the settings pages refuse to save one. A mirror-only email turn is not recorded into a shared or vetoed room.
 
 Personal memory is not extracted from shared rooms: a guest turn is extracted into nobody's memory, and what is said in front of more than one person belongs in the room's `CHANNEL.md`.
 

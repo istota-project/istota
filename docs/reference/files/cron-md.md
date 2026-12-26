@@ -170,7 +170,7 @@ It runs in the job's sandbox with the job's access. Its own output is posted now
 
 ## Rooms and delivery
 
-`room` is the conversation that the job runs in. `target` is where the result goes. A job may name only rooms that its owner is in, and its owner's own log and alert rooms. If the owner leaves the room, its runs are skipped from then on, and at the next full read of the file the job is deleted.
+`room` is the conversation that the job runs in. `target` is where the result goes. A job may name only rooms that its owner is in, and its owner's own log and alert rooms. If the owner leaves the room, one of those two included, its runs are skipped from then on, and at the next full read of the file the job is deleted.
 
 | `target` | The result goes to |
 |---|---|

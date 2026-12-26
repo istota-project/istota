@@ -6306,13 +6306,24 @@ def audience_baseline_pending(
     somebody could already have been added — is compared against the room's
     audience like any other.
     """
-    rows = {
-        r[0] for r in conn.execute(
-            "SELECT reason FROM room_epochs WHERE room_token = ? AND epoch = 0",
-            (room_token,),
-        )
-    }
-    return f"pending:{surface}" in rows and f"baseline:{surface}" not in rows
+    return (
+        _has_epoch_marker(conn, room_token, f"pending:{surface}")
+        and not audience_baseline_taken(conn, room_token, surface)
+    )
+
+
+def audience_baseline_taken(
+    conn: sqlite3.Connection, room_token: str, surface: str,
+) -> bool:
+    """Whether a first `surface` roster is on record (`mark_audience_baseline`)."""
+    return _has_epoch_marker(conn, room_token, f"baseline:{surface}")
+
+
+def _has_epoch_marker(conn: sqlite3.Connection, room_token: str, reason: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM room_epochs WHERE room_token = ? AND epoch = 0 AND reason = ?",
+        (room_token, reason),
+    ).fetchone() is not None
 
 
 def mark_audience_baseline(
