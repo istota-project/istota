@@ -104,34 +104,41 @@ On an install with several users and no working sandbox, stored credentials are 
 | Site | `https://host`, with a port if it is not the usual one, and no path. Required when you add a credential, unless "Also used on" names a host, "Tasks may read the secret" is on, or the broker is off |
 | Also used on | More hosts |
 | Headers | More headers that may carry it, besides `Authorization`, `Private-Token`, `X-API-Key` and `X-Auth-Token`. `Proxy-Authorization` never may |
-| Tasks may read the secret | Off. On, a task that has access can read the value itself |
+| Tasks may read the secret | Off. On, a task that has access can read the value itself. Such a credential needs no site; without one it is only read, never sent |
 
 ### Access
 
-A credential needs a site and access before a task can use it.
+Access decides which rooms and scheduled tasks can use a credential, whether it is sent or read. A credential can have access once it has a site or "Tasks may read the secret" is on.
+
+| Credential | Sent to its site | Read by a task |
+|---|---|---|
+| With a site | Where it has access | Never |
+| With a site, and "Tasks may read the secret" | Where it has access | Where it has access |
+| No site, and "Tasks may read the secret" | Never | Where it has access |
 
 | Part of the access | Default when you save it | Meaning |
 |---|---|---|
 | Room scope | All rooms | All rooms of the user, or the selected ones. Assignments and jobs without a room are [approved one by one](#assignments-and-jobs-without-a-room) |
-| Allow scheduled tasks | Off | Jobs, briefings and heartbeat checks that run in one of those rooms may use it |
-| Allow HTTP | Off | It may be sent without encryption |
+| Allow scheduled tasks | Off | Jobs and briefings that run in one of those rooms may use it |
+| Allow HTTP | Off | It may be sent without encryption. Not there for a credential without a site |
 
 | How the credential was made | Access it starts with |
 |---|---|
 | Added in Settings | What the form says |
 | Saved from a link | The conversation where you asked. The task that asked for the link, and tasks it started, cannot use it |
 | Made by the bot | The conversation of that task. No scheduled tasks |
-| First import from an `istota` group in a KeePass file, with a site | All rooms and scheduled tasks, unless it is tagged `istota:nogrant` |
+| First import from an `istota` group in a KeePass file, with a site or tagged `istota:reveal` | All rooms and scheduled tasks, unless it is tagged `istota:nogrant` |
 | Import of a changed entry | What you set stays, and so does having no access on one you added in Istota. One that an earlier import left without access, for want of a site or an `istota` group or because of the tag, gets it as on a first import. The preview says which |
 | Import from a file without an `istota` group, or of an entry under `generated` | None |
 | Restored from history after it was deleted | None |
-| Already there when the broker was first turned on | All rooms and scheduled tasks, once, for each credential with a site that was not declined. "Allow all existing" is the same action |
+| Already there when the broker was first turned on | All rooms and scheduled tasks, once, for each credential that has a site or that tasks may read, unless it was declined or its access was revoked. "Allow all existing" is the same action |
+| Stored without a site and readable by tasks, before such a credential had access settings | All rooms and scheduled tasks, once, unless it was declined |
 
-These tasks get no stored credential at all: a guest's turn, a task that nobody asked for in a shared room, one that answers mail from somebody else, an SMS turn, and a task with no room other than the two below.
+These tasks get no stored credential at all: a guest's turn, a task that nobody asked for in a shared room, one that answers mail from somebody else, an SMS turn, a heartbeat check, and a task with no room other than the two below, such as one from `TASKS.md`. No setting changes that.
 
 What a task may use is fixed when it starts, and checked again at each use. Taking access away stops a running task at its next request. Giving access does not reach a task that is already running.
 
-A site cannot be removed while access exists.
+While access exists, the last site cannot be removed unless "Tasks may read the secret" is on, and that cannot be turned off without a site.
 
 #### Assignments and jobs without a room
 
@@ -142,7 +149,7 @@ An assignment, and a scheduled job without a `room`, have a stored credential on
 | Asking | The bot, or a `credential:<name>` entry in [the job's `egress`](files/cron-md.md#network-access), can ask by name. The page shows the request and the bell says that there is one. Asking gives nothing |
 | Approving | Only the signed-in user, on that page. Not the operator's command line, "Approve all", the card in web chat or a link in Talk or WhatsApp |
 | Takes effect | At the next run |
-| Still holds | The credential's sites and headers, encryption, and "Tasks may read the secret". Its site also has to be approved under "Network access" |
+| Still holds | The credential's sites and headers, encryption, and "Tasks may read the secret". Its site, if it has one, also has to be approved under "Network access" |
 | Covers | That assignment or job. Not the tasks it starts |
 | Ends | When it is removed on the page, the credential is deleted, or the assignment is completed or abandoned. For a job also when its text changes, the job is deleted or renamed, its entry is taken out of `egress`, or it gets a `room`, public access or mail from other people to answer |
 
@@ -181,7 +188,7 @@ These commands run inside a task. The bot uses them itself:
 |---|---|
 | `istota-credential list` | Names, sites and access. Never values |
 | `istota-credential placeholder NAME` | Prints the placeholder |
-| `istota-credential get NAME`, `run VAR=NAME -- COMMAND` | Reads a value. Refused unless "Tasks may read the secret" is on, while [`enforce_reveal`](configuration/security.md) is |
+| `istota-credential get NAME`, `run VAR=NAME -- COMMAND` | Reads a value, where the credential has access. Refused unless "Tasks may read the secret" is on, while [`enforce_reveal`](configuration/security.md) is |
 | `istota-credential env VAR` | A credential of a skill, by the name of its variable. [Refused by default](sandbox.md#asking-for-a-value-by-name) |
 | `istota-credential new NAME --url URL` | Makes a password and stores it as `generated_NAME`. Prints names only |
 | `istota-credential otp-set NAME` | Stores the secret of a two-factor sign-in, once, from stdin |
@@ -201,7 +208,7 @@ A two-factor secret and recovery codes cannot be read by a task, whatever the se
 | `credential_header_not_allowed` | The header is not in the list | "Headers" |
 | `credential_https_required` | The request was not encrypted | Use `https` |
 | `credential_changed` | The credential was changed after the task started | Ask again |
-| `credential_brokered` | A task asked for the value itself | A placeholder, or a skill for that service |
+| `credential_brokered` | A task asked for the value itself, and "Tasks may read the secret" is off | A placeholder, or a skill for that service |
 
 The name of a proxy's refusal is in the `X-Istota-Refused` header of the answer.
 
@@ -213,7 +220,7 @@ The name of a proxy's refusal is in the `X-Istota-Refused` header of the answer.
 - A credential for something other than a web request cannot be a placeholder. It needs a skill, or "Tasks may read the secret".
 - The devbox is outside it. An admin named in `[devbox] forge_users` has the forge tokens there as plain values.
 
-`istota doctor --only security.credential_broker` reports whether it works, and how many credentials of each user have no site or no access. The [settings](configuration/security.md#securitycredential_broker) say when it is on.
+`istota doctor --only security.credential_broker` reports whether it works, and how many credentials of each user no task can use, for want of a site or of access. The [settings](configuration/security.md#securitycredential_broker) say when it is on.
 
 ### Limits for each task
 

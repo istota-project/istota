@@ -83,7 +83,8 @@ def request(sock_path, payload):
 
 def proxy(sock_path, **kwargs):
     kwargs.setdefault("vault_credentials", dict(VAULT))
-    return SkillProxy(sock_path, {}, {"PATH": "/usr/bin"}, task_id=7, **kwargs)
+    kwargs.setdefault("task_id", 7)
+    return SkillProxy(sock_path, {}, {"PATH": "/usr/bin"}, **kwargs)
 
 
 # ---------------------------------------------------------------------------

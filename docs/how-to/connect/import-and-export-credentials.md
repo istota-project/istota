@@ -20,7 +20,7 @@ Importing copies the entries. Istota never changes your file, and does not follo
 
 **A changed entry replaces the stored one.** The value, sites, headers and "Tasks may read the secret" are taken from the file, and a two-factor secret or custom field that the file does not have is removed. A field that is empty in the file, too large or unreadable stays as it was stored, so an empty password does not remove the stored one. With an empty address, the stored site stays too. A field that stays does not become readable by tasks through the import. The old versions go to the history, where you can restore them.
 
-Access that you gave, narrowed or revoked stays as you set it. So does a credential you added in Istota without access. Importing a changed version can give access only to an entry that got none from an earlier import: it had no site then, was not in the `istota` group, or had the tag `istota:nogrant`.
+Access that you gave, narrowed or revoked stays as you set it. So does a credential you added in Istota without access. Importing a changed version can give access only to an entry that got none from an earlier import: it had no site then and was not readable by tasks, was not in the `istota` group, or had the tag `istota:nogrant`.
 
 Entries you did not select, and credentials that are not in the file, stay as they are. A conflict is a name that belongs to another kind of credential; rename the entry in the file. For the skipped ones, the preview says why.
 
@@ -94,7 +94,7 @@ The folder `opened` now has `credentials.kdbx`, and `PASSWORD.txt` with its pass
 
 ## Check that it worked
 
-- After an import, the new credentials are in the list with a site and with access. "No site" or "No access yet" means that the bot cannot use one yet.
+- After an import, the new credentials are in the list with a site and with access. "No site" or "No access yet" means that the bot cannot use one yet, except that "No site, only read by tasks" needs access alone.
 - An export opens in KeePassXC with the password you saved.
 - A day after you set up backups, there is a file with yesterday's or today's date, and you have opened one.
 

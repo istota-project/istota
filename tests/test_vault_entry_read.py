@@ -137,9 +137,15 @@ class TestRevealEnforcement:
         config.security.credential_broker.enabled = True
         config.security.credential_broker.enforce_reveal = True
 
-    def test_a_fully_revealable_entry_is_returned(self, config, sock_path):
+    @pytest.fixture
+    def task_id(self, config):
+        with db.get_db(config.db_path) as conn:
+            grants.put_grant(conn, "alice", "acme")
+        return granted_task(config)
+
+    def test_a_fully_revealable_entry_is_returned(self, config, sock_path, task_id):
         set_reveal(config, field_tags={})
-        with entry_proxy(sock_path, config):
+        with entry_proxy(sock_path, config, task_id=task_id):
             reply = request(sock_path, {"type": "vault_entry", "name": "acme"})
         assert reply["fields"]["password"] == ACME["acme"]
         assert reply["fields"]["username"] == ACME["acme_username"]
@@ -157,9 +163,9 @@ class TestRevealEnforcement:
             if value != ACME["acme_url"]:
                 assert value not in json.dumps(reply)
 
-    def test_audit_mode_returns_and_logs_would_refuse(self, config, sock_path, caplog):
+    def test_audit_mode_returns_and_logs_would_refuse(self, config, sock_path, caplog, task_id):
         config.security.credential_broker.enforce_reveal = False
-        with entry_proxy(sock_path, config):
+        with entry_proxy(sock_path, config, task_id=task_id):
             reply = request(sock_path, {"type": "vault_entry", "name": "acme"})
         assert reply["fields"]["password"] == ACME["acme"]
         assert "type=vault_entry name=acme" in caplog.text

@@ -50,6 +50,10 @@
   const hostsOf = (name: string) =>
     offered?.find((item) => item.name === name)?.hosts.join(', ') ?? '';
 
+  /** One the run can only read: it is stored without a site. */
+  const readOnly = (name: string | null) =>
+    offered?.some((item) => item.name === name && item.hosts.length === 0) ?? false;
+
   const overHttp = (name: string | null) => name !== null && hostsOf(name).includes('http://');
 
   let busy = $state(false);
@@ -87,7 +91,11 @@
 {#snippet credential(name: string)}
   <span class="credential">
     <span class="name mono">{name}</span>
-    {#if hostsOf(name)}<span class="caption">{hostsOf(name)}</span>{/if}
+    {#if hostsOf(name)}
+      <span class="caption">{hostsOf(name)}</span>
+    {:else if readOnly(name)}
+      <span class="caption">No site, only read</span>
+    {/if}
   </span>
 {/snippet}
 
@@ -197,9 +205,14 @@
   {#snippet body()}
     <div class="vstack">
       <p>
-        It signs in with {approve.target} on its own, without asking you, from its next run.
-        {#if approve.target && hostsOf(approve.target)}
-          The credential is only sent to {hostsOf(approve.target)}.
+        {#if readOnly(approve.target)}
+          It reads {approve.target} itself, without asking you, from its next run. The credential has
+          no site, so the secret is not limited to one.
+        {:else}
+          It signs in with {approve.target} on its own, without asking you, from its next run.
+          {#if approve.target && hostsOf(approve.target)}
+            The credential is only sent to {hostsOf(approve.target)}.
+          {/if}
         {/if}
       </p>
       {#if overHttp(approve.target)}

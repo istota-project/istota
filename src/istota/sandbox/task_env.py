@@ -774,7 +774,9 @@ def build_task_runtime(
     if config.db_path and Path(config.db_path).is_file():
         from istota import db
         from istota.credentials.broker.bindings import sync_forge_bindings
-        from istota.credentials.broker.grants import ensure_credential_grants, grant_what_exists
+        from istota.credentials.broker.grants import (
+            ensure_credential_grants, grant_readable_existing, grant_what_exists,
+        )
         # A caller holding a write transaction (execute_task_interactive) would
         # deadlock a second connection's BEGIN IMMEDIATE, so join it instead.
         with db.get_db_if_present(config.db_path, conn) as c:
@@ -793,6 +795,7 @@ def build_task_runtime(
             # hosts; a declined entry stays ungranted.
             if config.security.credential_broker.enabled:
                 grant_what_exists(c, task.user_id)
+                grant_readable_existing(c, task.user_id)
             ensure_credential_grants(
                 c, task.id, task.user_id,
                 withheld_scopes=withheld_scopes if vault_withheld else frozenset(),

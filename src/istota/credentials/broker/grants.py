@@ -8,7 +8,9 @@ same transaction as the caller's credential lookup before substitution.
 import json
 
 from istota import db
-from .bindings import get_binding, forge_bindings, credential_name, get_entry_binding
+from .bindings import (
+    credential_groups, credential_name, forge_bindings, get_binding, get_entry_binding, grantable,
+)
 
 NAMESPACE = "_credential_grants"
 
@@ -22,6 +24,9 @@ AUTO_GRANT_PENDING = "pending"
 AUTO_GRANT_DECLINED = "declined"
 AUTO_GRANT_PREEXISTING = "preexisting"
 AUTO_GRANT_BASELINE = "auto_baseline"
+
+GRANTED_EXISTING = "granted_existing"
+GRANTED_READABLE = "granted_readable"
 
 
 def get_grant(conn, user_id, name):
@@ -51,9 +56,8 @@ def put_grant(conn, user_id, name, *, scope_mode="all",
         raise ValueError("invalid credential grant policy")
     if scope_mode == "all" and rooms:
         raise ValueError("all-room grants cannot name individual rooms")
-    binding = get_entry_binding(conn, user_id, name)
-    if not binding or not binding["hosts"]:
-        raise ValueError("credential is not bound")
+    if not grantable(get_entry_binding(conn, user_id, name)):
+        raise ValueError("a credential needs a site, or tasks have to be allowed to read it, before it can be granted")
     # Start the write lock before reading the revision. The reserved KV tombstone
     # survives grant deletion and task retention, so revisions never repeat.
     conn.execute("INSERT OR IGNORE INTO istota_kv (user_id, namespace, key, value) "
@@ -104,20 +108,46 @@ def _settle_auto_grant(conn, user_id, owner):
         db.kv_set(conn, user_id, NAMESPACE, AUTO_GRANT_PREFIX + owner, AUTO_GRANT_DONE)
 
 
-def grant_what_exists(conn, user_id):
+def _claim_once(conn, user_id, key):
     # INSERT first locks writers and makes the one-time action race-safe.
-    inserted = conn.execute("INSERT OR IGNORE INTO istota_kv (user_id, namespace, key, value) "
-                            "VALUES (?, ?, 'granted_existing', '1')", (user_id, NAMESPACE))
-    if not inserted.rowcount:
-        return 0
+    return conn.execute("INSERT OR IGNORE INTO istota_kv (user_id, namespace, key, value) "
+                        "VALUES (?, ?, ?, '1')", (user_id, NAMESPACE, key)).rowcount > 0
+
+
+def _grant_ungranted(conn, user_id, wanted):
+    """Grant what has no grant, except where that was decided: declined, or revoked since."""
+    owners = {credential_name(conn, user_id, row["name"]) for row in conn.execute(
+        "SELECT name FROM credential_bindings WHERE user_id=?", (user_id,))}
+    groups = credential_groups(conn, user_id)
     count = 0
-    for row in conn.execute("SELECT name, hosts FROM credential_bindings WHERE user_id=?", (user_id,)):
-        if auto_grant_marker(conn, user_id, credential_name(conn, user_id, row["name"])) == AUTO_GRANT_DECLINED:
-            continue
-        if json.loads(row["hosts"]) and get_grant(conn, user_id, row["name"]) is None:
-            put_grant(conn, user_id, row["name"], allow_scheduled=True)
+    for owner in sorted(owners):
+        binding = get_entry_binding(conn, user_id, owner, groups)
+        if (grantable(binding) and wanted(binding) and get_grant(conn, user_id, owner) is None
+                and auto_grant_marker(conn, user_id, owner) not in (AUTO_GRANT_DECLINED, AUTO_GRANT_DONE)):
+            put_grant(conn, user_id, owner, allow_scheduled=True)
             count += 1
     return count
+
+
+def grant_what_exists(conn, user_id):
+    if not _claim_once(conn, user_id, GRANTED_EXISTING):
+        return 0
+    # It covers what `grant_readable_existing` would, which must not undo a revoke made since.
+    _claim_once(conn, user_id, GRANTED_READABLE)
+    return _grant_ungranted(conn, user_id, lambda binding: True)
+
+
+def readable_grant_due(conn, user_id):
+    return db.kv_get(conn, user_id, NAMESPACE, GRANTED_READABLE) is None
+
+
+def grant_readable_existing(conn, user_id):
+    """Give each readable credential without a site the access it had in effect: every room
+    read it, and none could be chosen. Once per user, so a later revoke holds. Caller owns
+    the transaction."""
+    if not _claim_once(conn, user_id, GRANTED_READABLE):
+        return 0
+    return _grant_ungranted(conn, user_id, lambda binding: not binding["hosts"])
 
 
 def auto_grant_marker(conn, user_id, owner):
@@ -141,7 +171,7 @@ def baseline_auto_grants(conn, user_id, stored_owners):
                      (user_id, NAMESPACE, AUTO_GRANT_PREFIX + owner, AUTO_GRANT_PREEXISTING))
 
 
-def import_grants(conn, user_id, owner, *, new, declined, scoped, bound):
+def import_grants(conn, user_id, owner, *, new, declined, scoped, usable):
     """Whether importing ``owner`` gives it access. The preview shows this answer
     and ``auto_grant_vault_entries`` is handed it.
 
@@ -152,7 +182,7 @@ def import_grants(conn, user_id, owner, *, new, declined, scoped, bound):
     marker = auto_grant_marker(conn, user_id, owner)
     if marker in (AUTO_GRANT_DONE, AUTO_GRANT_PREEXISTING) or (marker is None and not new):
         return False
-    return bool(scoped and bound and not declined) and get_grant(conn, user_id, owner) is None
+    return bool(scoped and usable and not declined) and get_grant(conn, user_id, owner) is None
 
 
 def auto_grant_vault_entries(conn, user_id, owners, *, new, declined, granting):
@@ -165,7 +195,7 @@ def auto_grant_vault_entries(conn, user_id, owners, *, new, declined, granting):
     never cleared, like the ``revision:`` tombstone: deleting an entry and
     restoring it, which a task can do to the file, must not turn a grant the
     user narrowed or revoked back into a wide one. ``granted`` and
-    ``preexisting`` are final; ``pending`` (no host yet, or an unscoped read)
+    ``preexisting`` are final; ``pending`` (nothing to grant yet, or an unscoped read)
     and ``declined`` are decided again on every pass. Every grant
     (``put_grant``) and the user's revoke (``revoke_grant``) set any marker
     but ``declined`` to ``granted`` (ISSUE-1198). Nothing is granted from
@@ -209,7 +239,7 @@ def grant_created_entry(conn, user_id, owner, task_id, *, extend_snapshot=True):
     retry of an interrupted signup can still use the entry it made. With
     ``extend_snapshot=False`` it does not: a credential the user typed into a
     secret link is for their next turn, not for the task that asked (#1001).
-    No conversation, no host binding (an apply that failed, or no URL) or a
+    No conversation, nothing to grant (an apply that failed, or no URL) or a
     grant already present: nothing changes. Returns ``(room, scheduled)``,
     where ``scheduled`` says the creator itself is outside the grant, or None.
     Caller owns commit.
@@ -223,7 +253,7 @@ def grant_created_entry(conn, user_id, owner, task_id, *, extend_snapshot=True):
     if not room:
         return None
     binding = get_entry_binding(conn, user_id, owner)
-    if not binding or not binding["hosts"] or get_grant(conn, user_id, owner) is not None:
+    if not grantable(binding) or get_grant(conn, user_id, owner) is not None:
         return None
     grant = put_grant(conn, user_id, owner, scope_mode="rooms", rooms=[room], allow_scheduled=False)
     db.kv_set(conn, user_id, NAMESPACE, AUTO_GRANT_PREFIX + grant["name"], AUTO_GRANT_DONE)
@@ -347,14 +377,14 @@ def ensure_credential_grants(conn, task_id, user_id, *, withheld_scopes=frozense
             name = row["name"]
             grant = get_grant(conn, user_id, name)
             binding = get_entry_binding(conn, user_id, name)
-            if (by_room and binding and binding["hosts"] and _in_scope(grant, task, scheduled)
+            if (by_room and grantable(binding) and _in_scope(grant, task, scheduled)
                     and not _withheld(binding, withheld_scopes)
                     and not _link_saved_for_lineage(conn, task_id, user_id, name)):
                 conn.execute("INSERT OR IGNORE INTO credential_task_grants VALUES (?, ?, ?, ?)",
                              (task_id, user_id, name, grant["policy_revision"]))
         for name in sorted(_approved(conn, task_id)):
             binding = get_entry_binding(conn, user_id, name)
-            if (binding and binding["hosts"] and not _withheld(binding, withheld_scopes)
+            if (grantable(binding) and not _withheld(binding, withheld_scopes)
                     and not _link_saved_for_lineage(conn, task_id, user_id, name)):
                 conn.execute("INSERT OR IGNORE INTO credential_task_grants VALUES (?, ?, ?, ?)",
                              (task_id, user_id, name, APPROVAL_REVISION))
@@ -369,8 +399,8 @@ def check_credential_use(conn, task_id, user_id, name):
     """The grant half of a live check: snapshot, revision and scope, no host. A name held
     by approval has no revision: the approval must still be there.
 
-    The private skill channel asks only this, because the host a skill hands
-    the value to is the skill's own check (the browser fill's origin).
+    Reading a value asks only this. The host a skill hands the value to is the
+    skill's own check (the browser fill's origin), and a public read has none.
     """
     if not conn.in_transaction:
         conn.execute("BEGIN")

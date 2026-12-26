@@ -24,7 +24,7 @@ To put a value into an encrypted request, the proxy has to open the connection. 
 
 ## What the bot can see
 
-The bot sees the names of your credentials, their sites, and whether it may use them. It does not get the values, the two-factor secrets or the recovery codes. The username is kept back too, except for an account the bot has just made. There is one exception to this: an entry you marked "Tasks may read the secret". The mark gives up the protection of that entry's password and username, which is sometimes the only way to use it.
+The bot sees the names of your credentials, their sites, and whether it may use them. It does not get the values, the two-factor secrets or the recovery codes. The username is kept back too, except for an account the bot has just made. There is one exception to this: an entry you marked "Tasks may read the secret", in the rooms where you gave it access. The mark gives up the protection of that entry's password and username, which is sometimes the only way to use it.
 
 All of this depends on the broker and on [`enforce_reveal`](../reference/configuration/security.md). Both are on in a normal installation. Where an operator has turned one off, or Istota runs without a sandbox, a task can read the values.
 

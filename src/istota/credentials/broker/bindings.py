@@ -120,6 +120,11 @@ def get_binding(conn, user_id, name):
             "revealable": bool(row[2]), "source": row[3], "kind": row[4]}
 
 
+def grantable(binding):
+    """Whether access to it can do anything: it has a site to be sent to, or a task may read it."""
+    return bool(binding and (binding["hosts"] or binding["revealable"]))
+
+
 def is_otp_seed(conn, user_id, name):
     """Unknown kinds and unreadable metadata must never release a stored value."""
     try:

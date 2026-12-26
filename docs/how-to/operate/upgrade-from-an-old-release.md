@@ -97,9 +97,9 @@ Later changes in the file have no effect. `vault_path` and `vault_sync_interval`
 
 ## If tasks could not use credentials before
 
-The credential broker is on by default on the stack. On the first task of each user after the update, it gives access to every stored credential that has a site: in all rooms, and in scheduled tasks. Only those a user declined or a task made are left out. Ask your users to look at Settings > Credentials and [narrow what is too wide](../connect/add-a-credential.md#change-who-may-use-it). A credential without a site has to get one first.
+The credential broker is on by default on the stack. On the first task of each user after the update, it gives access to every stored credential that has a site or that tasks may read: in all rooms, and in scheduled tasks. Only those a user declined or a task made are left out. Ask your users to look at Settings > Credentials and [narrow what is too wide](../connect/add-a-credential.md#change-who-may-use-it). Any other credential has to get a site first.
 
-Scripts that read a value with `istota-credential get`, `run` or `env` stop working. Move them to [a placeholder](../../reference/credentials.md#using-a-stored-credential) or a skill. To find them, you can set `enforce_reveal = false` under [`[security.credential_broker]`](../../reference/configuration/security.md#securitycredential_broker) for a while: tasks can then read values again, and each read is logged as `credential_reveal`. Set it back afterwards.
+Scripts that read a value with `istota-credential get`, `run` or `env` stop working. Move them to [a placeholder](../../reference/credentials.md#using-a-stored-credential) or a skill. To find them, you can set `enforce_reveal = false` under [`[security.credential_broker]`](../../reference/configuration/security.md#securitycredential_broker) for a while: tasks can then read values again wherever the credential has access, and each read is logged as `credential_reveal`. Set it back afterwards.
 
 ## Compare an old config
 

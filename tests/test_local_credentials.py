@@ -310,6 +310,22 @@ class TestUpdate:
         assert _entry(db_path, "api_key_url") == "api.example.com"
         assert _grant(db_path, "api_key") is not None
 
+    def test_a_readable_credential_keeps_its_access_without_a_site(self, db_path):
+        _create(db_path, LocalCredential(name="api_key", value=VALUE,
+                                         url="api.example.com"), access=ALL_ROOMS)
+        _update(db_path, "api_key", url="", revealable=True)
+        assert _binding(db_path, "api_key")["hosts"] == []
+        with pytest.raises(LocalCredentialError) as exc:
+            _update(db_path, "api_key", url="", revealable=False)
+        assert exc.value.field == "url"
+        assert _binding(db_path, "api_key")["revealable"] is True
+        assert _grant(db_path, "api_key") is not None
+
+    def test_a_readable_credential_without_a_site_is_created_with_access(self, db_path):
+        _create(db_path, LocalCredential(name="signing_key", value=VALUE, revealable=True),
+                access=ALL_ROOMS)
+        assert _grant(db_path, "signing_key") is not None
+
     def test_clearing_the_site_without_a_grant_unbinds(self, db_path):
         self._seed(db_path)
         _update(db_path, "api_key", username=USERNAME, url="")

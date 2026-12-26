@@ -45,8 +45,8 @@ def test_readiness_ca_permissions_bundle_and_metadata(tmp_path, monkeypatch):
     results = {r.name: r for r in doctor.check_credential_broker(config, False)}
     assert results["security.credential_broker.ca"].status == doctor.OK
     assert results["security.credential_broker.bundle"].status == doctor.OK
-    assert "1 unbound" in results["security.credential_broker.bindings"].detail
-    assert "1 bound without grants" in results["security.credential_broker.bindings"].detail
+    assert "1 without a site" in results["security.credential_broker.bindings"].detail
+    assert "1 without access" in results["security.credential_broker.bindings"].detail
     assert "private_label" not in repr(results)
     assert "fixture-secret" not in repr(results)
     (authority.state_dir / "ca-key.pem").chmod(0o644)
@@ -117,7 +117,7 @@ def test_an_ungranted_entry_counts_once_and_names_its_user(tmp_path, monkeypatch
     _grant(config, "bob", "forum")
     result = _bindings(config)
     assert result.status == doctor.WARN
-    assert "bob: 0 unbound, 1 bound without grants" in result.detail
+    assert "bob: 0 without a site, 1 without access" in result.detail
     assert "alice" not in result.detail
     assert "mail" not in result.detail
 
@@ -129,8 +129,17 @@ def test_an_entry_with_no_password_row_is_judged_by_its_fields(tmp_path, monkeyp
     for name in ("wiki_url", "wiki_username"):
         secrets_store.upsert_secret(config.db_path, "alice", "vault_entries", name, "fixture-value",
                                    binding=binding)
-    assert "alice: 0 unbound, 1 bound without grants" in _bindings(config).detail
+    assert "alice: 0 without a site, 1 without access" in _bindings(config).detail
     _grant(config, "alice", "wiki")
+    assert _bindings(config).status == doctor.OK
+
+
+def test_a_readable_credential_with_no_site_is_judged_by_its_access(tmp_path, monkeypatch):
+    config = _broker_config(tmp_path, monkeypatch)
+    secrets_store.upsert_secret(config.db_path, "alice", "vault_entries", "signing_key", "fixture-value",
+                               binding=parse_binding("", {}, ["istota:reveal"]))
+    assert "alice: 0 without a site, 1 without access" in _bindings(config).detail
+    _grant(config, "alice", "signing_key")
     assert _bindings(config).status == doctor.OK
 
 
@@ -142,7 +151,7 @@ def test_a_credential_approved_for_one_assignment_is_no_gap(tmp_path, monkeypatc
     db.init_db(config.db_path)
     secrets_store.set_secret(config.db_path, "alice", "vault_entries", "portal", "v",
                              binding=parse_binding("https://portal.example", {}, []))
-    assert "1 bound without grants" in _bindings(config).detail
+    assert "1 without access" in _bindings(config).detail
     with db.get_db(config.db_path) as conn:
         assignment_id = assignments_store.insert_assignment(
             conn, user_id="alice", slug="q", title="Q", goal="g", budget={}, dir_relpath="q")

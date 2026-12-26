@@ -12,6 +12,8 @@
     selected: string[];
     scheduled: boolean;
     allowHttp: boolean;
+    /** Offer the HTTP override. Off for a credential with no site, which is sent nowhere. */
+    http?: boolean;
     /** Some previously chosen rooms are no longer available to this user. */
     omittedRooms?: boolean;
     error?: string;
@@ -23,6 +25,7 @@
     selected = $bindable([]),
     scheduled = $bindable(false),
     allowHttp = $bindable(false),
+    http = true,
     omittedRooms = false,
     error = '',
   }: Props = $props();
@@ -71,13 +74,15 @@
   >
     <Checkbox bind:checked={scheduled} />
   </Field>
-  <Field label="Allow HTTP (override HTTPS requirement)" checkbox>
-    <Checkbox bind:checked={allowHttp} />
-  </Field>
-  <p class="caption">
-    HTTP sends credentials without encryption. Turn it on only for a service you trust on a trusted
-    network.
-  </p>
+  {#if http}
+    <Field label="Allow HTTP (override HTTPS requirement)" checkbox>
+      <Checkbox bind:checked={allowHttp} />
+    </Field>
+    <p class="caption">
+      HTTP sends credentials without encryption. Turn it on only for a service you trust on a
+      trusted network.
+    </p>
+  {/if}
   {#if error}<p class="form-error" role="alert" data-testid="access-error">{error}</p>{/if}
 </div>
 

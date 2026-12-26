@@ -818,7 +818,10 @@ class SkillProxy:
                             env_name = name.split(".")[1].upper() + "_TOKEN"
                             if env_name in self.credential_env:
                                 metadata[name] = binding
-                        granted = {name for name in metadata if get_grant(database, self.user_id, name)}
+                        if self.config.security.credential_broker.enabled:
+                            granted = {name for name in metadata if self._read_refusal([name]) is None}
+                        else:
+                            granted = {name for name in metadata if get_grant(database, self.user_id, name)}
                         by_approval = self._needs_approval(database)
                         # Entry names, for a caller that addresses whole entries
                         # (`wordpress --site`). Membership is the vault parser's,
@@ -831,7 +834,6 @@ class SkillProxy:
                         )
                     if by_approval:
                         reply["needs_approval"] = True
-                        granted = {name for name in metadata if self._skill_grant_refusal(name) is None}
                     reply["names"] = sorted(metadata)
                     reply["entries"] = entries
                     reply["credentials"] = [
@@ -1934,8 +1936,18 @@ class SkillProxy:
                                                           "charset": shape.charset}, "replaced": replaced}
         self._send_response(conn, reply)
 
+    def _read_refusal(self, names) -> tuple[str, str] | None:
+        """The first of these stored fields this task has no access to, and why. A read
+        follows access as a placeholder does, on either channel. Off with the broker."""
+        if self.config is None or not self.config.security.credential_broker.enabled:
+            return None
+        for name in names:
+            if name not in self._created_names and (reason := self._skill_grant_refusal(name)):
+                return name, reason
+        return None
+
     def _skill_grant_refusal(self, name: str) -> str | None:
-        """Live grant check for the private skill channel; fails closed."""
+        """Live grant check for reading a value; fails closed."""
         if not self.user_id or not self.task_id:
             return "credential_not_granted"
         from istota import db
@@ -2122,29 +2134,27 @@ class SkillProxy:
                         "reason": refusal, "name": label,
                     })
                     return
-            # The reveal policy decides a public read, except where the credential itself
-            # has to be approved for the assignment or job first (#1391).
-            if (name not in self._created_names and self.config is not None
-                    and self.config.security.credential_broker.enabled
-                    and (trusted_skill or self._needs_approval(database))):
-                reason = self._skill_grant_refusal(name)
-                if reason:
-                    logger.warning(
-                        "proxy_rejected task_id=%s type=vault_credential name=%s "
-                        "mode=%s reason=%s", self.task_id, label, mode, reason,
-                    )
-                    self._ask_for_refused(name)
-                    self._send_response(conn, {
-                        "error": f"Credential {label!r} is not granted to this task ({reason})",
-                        "reason": reason, "name": label,
-                    })
-                    return
-            if not trusted_skill:
+            denied = self._read_refusal([name])
+            # Access could not help with a value nobody may read, so that is said first,
+            # except where the refusal files a request for approval (#1391).
+            if not trusted_skill and not (denied and self._needs_approval(database)):
                 metadata = get_binding(database, self.user_id, name) if live else None
                 if not (metadata or {}).get("revealable") and self._refuse_brokered_credential(
                     conn, name, "vault_credential", mode,
                 ):
                     return
+            if denied:
+                _, reason = denied
+                logger.warning(
+                    "proxy_rejected task_id=%s type=vault_credential name=%s "
+                    "mode=%s reason=%s", self.task_id, label, mode, reason,
+                )
+                self._ask_for_refused(name)
+                self._send_response(conn, {
+                    "error": f"Credential {label!r} is not granted to this task ({reason})",
+                    "reason": reason, "name": label,
+                })
+                return
 
             reply = {"value": self.vault_credentials[name], "bound_hosts": []}
             if live:
@@ -2335,21 +2345,17 @@ class SkillProxy:
             members = [m for m in members if m not in seeds]
             has_otp = any((get_binding(database, self.user_id, m) or {}).get("kind") == "totp"
                           for m in seeds)
-            if (self.config.security.credential_broker.enabled
-                    and (trusted_skill or self._needs_approval(database))):
-                for member in members:
-                    if member in self._created_names:
-                        continue
-                    reason = self._skill_grant_refusal(member)
-                    if reason:
-                        self._ask_for_refused(member)
-                        refuse(reason, f"Credential {label!r} is not granted to this task ({reason})")
-                        return
-            if not trusted_skill:
+            denied = self._read_refusal(members)
+            if not trusted_skill and not (denied and self._needs_approval(database)):
                 hidden = [m for m in members
                           if not (get_binding(database, self.user_id, m) or {}).get("revealable")]
                 if hidden and self._refuse_brokered_credential(conn, name, "vault_entry", mode):
                     return
+            if denied:
+                member, reason = denied
+                self._ask_for_refused(member)
+                refuse(reason, f"Credential {label!r} is not granted to this task ({reason})")
+                return
             values = {}
             for member in members:
                 value = secrets_store.get_secret(

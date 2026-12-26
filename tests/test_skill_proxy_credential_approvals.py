@@ -227,8 +227,15 @@ class TestReading:
         with session(_wake(config, subject)) as s:
             assert s.run("get", "portal").returncode == 1
 
-    def test_a_room_job_and_a_room_turn_read_it_as_before(self, config, session):
-        for source, fields in (("talk", {}), ("scheduled", {"scheduled_job_id": 7})):
+    def test_a_room_job_and_a_room_turn_read_it_by_the_rooms_access(self, config, session):
+        kinds = (("talk", {}), ("scheduled", {"scheduled_job_id": 7}))
+        for source, fields in kinds:
+            with session(_task(config, source, conversation_token="room-a", **fields)) as s:
+                assert "credential_not_granted" in s.run("get", "portal").stderr
+                assert s.asked() == []
+        with db.get_db(config.db_path) as conn:
+            grants.put_grant(conn, USER, "portal", allow_scheduled=True)
+        for source, fields in kinds:
             with session(_task(config, source, conversation_token="room-a", **fields)) as s:
                 assert s.run("get", "portal").stdout == VALUE
                 assert s.asked() == []

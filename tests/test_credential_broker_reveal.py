@@ -61,7 +61,8 @@ def test_public_claims_cannot_reveal(config, sock_path, mode, binding):
 
 def test_live_reveal_revocation_and_missing_metadata(config, sock_path):
     set_reveal(config, True)
-    with proxy(sock_path, config=config, user_id="alice"):
+    with proxy(sock_path, config=config, user_id="alice",
+               task_id=granted_task(config, grant_rooms=["room-a"])):
         payload = {"type": "vault_credential", "name": "github_pat"}
         assert request(sock_path, payload)["value"] == VAULT["github_pat"]
         set_reveal(config, False)
@@ -77,7 +78,8 @@ def test_live_reveal_revocation_and_missing_metadata(config, sock_path):
 def test_audit_default_is_value_free_and_records_all_public_modes(config, sock_path, caplog, mode):
     config.security.credential_broker.enforce_reveal = False
     with caplog.at_level(logging.INFO, logger="istota.sandbox.skill_proxy"):
-        with proxy(sock_path, config=config, user_id="alice"):
+        with proxy(sock_path, config=config, user_id="alice",
+                   task_id=granted_task(config, grant_rooms=["room-a"])):
             reply = request(sock_path, {"type": "vault_credential", "name": "github_pat", "mode": mode})
     assert reply["value"] == VAULT["github_pat"]
     assert "reason=credential_brokered" in caplog.text
@@ -108,7 +110,8 @@ def test_shim_fetch_and_exec_obey_reveal(config, sock_path, verb, revealable):
         assignment = ["--stdin", "github_pat"] if verb == "stdin" else ["TOKEN=github_pat"]
         args = ["run", *assignment, "--", sys.executable, "-c",
                 f"import os, sys; print({source}, end='')"]
-    with proxy(sock_path, config=config, user_id="alice"):
+    with proxy(sock_path, config=config, user_id="alice",
+               task_id=granted_task(config, grant_rooms=["room-a"])):
         result = run_shim(sock_path, args)
     assert result.returncode == (0 if revealable else 1)
     assert result.stdout == (VAULT["github_pat"] if revealable else "")
@@ -278,7 +281,8 @@ def test_reveal_audit_flattens_names(config, sock_path, caplog):
 
 
 def test_reveal_permission_applies_to_live_value_after_rotation(config, sock_path):
-    with proxy(sock_path, config=config, user_id="alice"):
+    with proxy(sock_path, config=config, user_id="alice",
+               task_id=granted_task(config, grant_rooms=["room-a"])):
         secrets_store.set_secret(
             config.db_path, "alice", "vault_entries", "github_pat", "fixture-new-revealable",
             binding=parse_binding("https://portal.example", {}, ["istota:reveal"]),
@@ -315,7 +319,8 @@ def test_reveal_permission_and_live_value_share_transaction(config, sock_path, m
         return read(*args, **kwargs)
 
     monkeypatch.setattr(secrets_store, "get_secret", read_during_sync)
-    with proxy(sock_path, config=config, user_id="alice"):
+    with proxy(sock_path, config=config, user_id="alice",
+               task_id=granted_task(config, grant_rooms=["room-a"])):
         payload = {"type": "vault_credential", "name": "github_pat", "binding": True}
         reply = request(sock_path, payload)
         for writer in writers:
@@ -329,7 +334,8 @@ def test_reveal_permission_and_live_value_share_transaction(config, sock_path, m
 def test_revealable_metadata_cannot_release_an_unavailable_value(config, sock_path, monkeypatch):
     set_reveal(config, True)
     monkeypatch.delenv("ISTOTA_SECRET_KEY")
-    with proxy(sock_path, config=config, user_id="alice"):
+    with proxy(sock_path, config=config, user_id="alice",
+               task_id=granted_task(config, grant_rooms=["room-a"])):
         reply = request(sock_path, {"type": "vault_credential", "name": "github_pat"})
     assert reply["reason"] == "vault_credential_not_present"
     assert "value" not in reply
