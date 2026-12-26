@@ -178,7 +178,7 @@ class TestThePress:
 
     def test_one_that_clears_by_itself_is_not_pressed(self, site):
         def tick():
-            if site.exits.contexts and site.slept[0] - loaded[0] > 9:
+            if site.exits.contexts and site.slept[0] - loaded[0] > 6:
                 site.clear()
 
         loaded = [float("inf")]
@@ -190,7 +190,6 @@ class TestThePress:
 
     def test_it_is_never_pressed_twice(self, site, monkeypatch):
         """Cleared by its title, and then a widget on the page."""
-        site.exits.screen.suffix = ""
         answers = [False, True]
         monkeypatch.setattr(site.exits.module.browsing, "detect_captcha", lambda page: answers.pop(0))
         body = read(site).json
@@ -209,12 +208,27 @@ class TestThePress:
         assert read(site).json["challenge_press"] == "no_time"
         assert site.presses == []
 
-    @pytest.mark.parametrize("suffix", ["", " - Google Chrome"])
-    def test_a_clear_that_lands_on_another_host(self, site, suffix):
-        site.exits.screen.suffix = suffix
+    @pytest.mark.parametrize("in_title", [True, False])
+    def test_a_clear_that_lands_on_another_host(self, site, in_title):
+        site.in_title = in_title
         site.lands_on = "https://other.example/"
         response = read(site)
         assert (response.status_code, response.json["error"]) == (502, "navigation_mismatch")
+
+    def test_a_challenge_behind_a_redirect_to_another_host(self, site):
+        """The host to stay on is the challenged page's, not the one asked for."""
+        def redirected(page, url):
+            page.respond(page.request("https://news-site.example/a", redirected_from=page.request(url)))
+            page.commit("https://news-site.example/a")
+            site.blocked, page.titles = True, [CHALLENGED]
+
+        site.exits.goes = redirected
+        body = read(site).json
+        assert (body["status"], body["challenge_solved"]) == ("ok", True)
+
+    def test_the_answer_names_the_challenge(self, site):
+        site.clears = False
+        assert read(site).json["challenge"] == "just a moment"
 
     def test_each_read_presses_again(self, site):
         site.clears = False
@@ -230,8 +244,8 @@ def test_the_chrome_window_is_the_profiles_while_an_exits_is_open(exits, on_top)
     try:
         assert xdotool.raise_window(on_top, display=":100")
         assert xdotool.chrome_wid(display=":100") == PROFILE_WINDOW
-        assert xdotool.window_title(display=":100") == "The user's own page - Google Chrome"
-        assert xdotool.window_title(EXIT_WINDOW, display=":100") == "News - Google Chrome"
+        assert xdotool.window_title(display=":100") == "The user's own page"
+        assert xdotool.window_title(EXIT_WINDOW, display=":100") == "News"
     finally:
         screen.close(EXIT_WINDOW)
         xdotool.raise_window(PROFILE_WINDOW, display=":100")

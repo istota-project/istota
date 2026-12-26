@@ -17,6 +17,7 @@ from istota.lib import local_models
 from istota.skills.whisper import cli, cohere, models, voice
 from istota.skills.whisper.out_of_process import STARTED, transcribe_audio_out_of_process
 from istota.skills.whisper.transcribe import transcribe_audio
+from tests.support.monotonic_spy import monotonic_spy
 
 CLIPS = Path(__file__).parent / "fixtures" / "speech"
 SAMPLES = [0.0] * cohere.SAMPLE_RATE
@@ -283,14 +284,14 @@ class TestWhisperTakesIt:
         assert runtime.runs, "it was tried first"
 
     def test_no_time_left_after_the_detection(self, runtime, machine, audio, monkeypatch):
-        monkeypatch.setattr(voice.time, "monotonic", iter([0.0, 451.0]).__next__)
+        monotonic_spy(monkeypatch, voice, iter([0.0, 451.0]).__next__)
         assert voice.transcribe(Path(audio), None, 900.0) is None
         assert runtime.runs == []
 
     def test_half_of_the_time_is_left_for_whisper(self, runtime, machine, audio, monkeypatch):
         seen = {}
         monkeypatch.setattr(cohere, "transcribe", lambda *a, **kwargs: seen.update(kwargs) or "text")
-        monkeypatch.setattr(voice.time, "monotonic", iter([0.0, 50.0]).__next__)
+        monotonic_spy(monkeypatch, voice, iter([0.0, 50.0]).__next__)
         assert voice.transcribe(Path(audio), None, 900.0).text == "text"
         assert seen["limit_seconds"] == 400.0
 

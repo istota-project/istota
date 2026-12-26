@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The bot's browser gets through a Cloudflare challenge page a few seconds sooner. It recognises the page by its title, presses the checkbox before doing anything else there, and waits less for a challenge that might clear by itself. If the press leads to a page on another host, the read fails with `navigation_mismatch` and no longer returns that page.
 - The Talk rooms `general`, `logs` and `alerts` are made even when Nextcloud is slow or down at the first start. They used to wait for the next restart, and alerts sent until then were lost. The daemon now tries again until the rooms are there, and a request that timed out is reported as one.
 - When a table edited in Admin > Configuration lacks its first line, such as `[exits]`, the message names the line to add.
 - A file posted in Talk is found by its Nextcloud id. A posted file from the bot's own workspace, such as an export it shared with you, is now the one the bot reads; it was looked up by name in the folder of all Talk files, and could be missing or a different file with that name. The bot can also read files posted in Talk where its workspace is one folder of its Nextcloud files.

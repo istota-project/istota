@@ -955,8 +955,18 @@ def xdo_type(text, delay_ms=8, *, display):
     )
 
 
+# What Chrome ends every window title with, a fresh context's and an untitled
+# page's alike. Measured in the shipped image.
+CHROME_TITLE_SUFFIX = " - Google Chrome"
+
+
 def window_title(wid=None, *, display):
-    """A window's title via X11 (zero CDP). Defaults to the main Chrome window."""
+    """The title of the page a window shows, via X11 (zero CDP), without
+    Chrome's own suffix. Defaults to the main Chrome window.
+
+    The suffix comes off here and once, so that every reader compares a page's
+    title, and a page whose own title ends the same way keeps it.
+    """
     wid = wid or chrome_wid(display=display)
     if not wid:
         return ""
@@ -964,7 +974,7 @@ def window_title(wid=None, *, display):
         ["xdotool", "getwindowname", wid],
         env={**os.environ, "DISPLAY": display}, capture_output=True, text=True, timeout=5,
     )
-    return result.stdout.strip()
+    return result.stdout.rstrip("\n").removesuffix(CHROME_TITLE_SUFFIX).strip()
 
 
 def navigate(url, timeout_s=30, *, display):

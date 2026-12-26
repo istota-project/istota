@@ -20,6 +20,7 @@ from istota.skills.whisper.out_of_process import (
     _parse_cli_json,
     transcribe_audio_out_of_process,
 )
+from tests.support.monotonic_spy import monotonic_spy
 
 
 _POPEN = "istota.skills.whisper.out_of_process.subprocess.Popen"
@@ -178,7 +179,7 @@ class TestCohereMayTakeAVoiceMessage:
                 _fake_proc(stdout=_ok_payload("by whisper")),
             ]
             popen.side_effect = procs
-            monkeypatch.setattr(out_of_process.time, "monotonic", iter([0.0, 40.0, 40.0]).__next__)
+            monotonic_spy(monkeypatch, out_of_process, iter([0.0, 40.0, 40.0]).__next__)
             result = transcribe_audio_out_of_process(
                 "/tmp/voice.mp3", timeout=100, user_id="alice", mount_path="/mnt", deferred_dir="/tmp/d",
             )
