@@ -1571,7 +1571,18 @@ print("when_down=" + when_down)
 print("sites=" + ",".join(sites))
 # The browser's own list, which it gets as VPN_HOSTS.
 print("hosts=" + (",".join(sites) if "browser" in uses else ""))
-# And its named exits, as VPN_EXITS: what `VpnConfig.route("browser")` has.
+# The named exits as written, for `vpn status`: each one's relays and hosts.
+if named or host_exits:
+    print("exit_names=" + ",".join(named))
+    for name, relays in named.items():
+        print(f"exit_relays_{name}=" + ",".join(relays))
+    of_exit = {}
+    for name, exit_name in host_exits.items():
+        known = exit_name == "default" or exit_name in named
+        of_exit.setdefault("hosts_" + exit_name if known else "unknown", []).append(name)
+    for key, names in of_exit.items():
+        print(f"exit_{key}=" + ",".join(names))
+# And the browser's, as VPN_EXITS: what `VpnConfig.route("browser")` has.
 if "browser" in uses and (named or host_exits):
     if provider != "mullvad":
         named, host_exits = dict.fromkeys(named, ()), dict.fromkeys(host_exits, "")
@@ -1709,6 +1720,50 @@ vpn_unlisted() {
     else
         echo "$(vpn_field "$settings" provider) has no server ${names//,/, }, so the VPN leaves from the others in [vpn] relays"
     fi
+}
+
+# The named exits out of vpn_settings' lines, for `vpn status`: the relays and hosts
+# of each, then what is wrong with them. A relay the provider does not have is
+# named only when there is a list to look it up in, as in vpn_unlisted.
+vpn_exits_shown() {
+    local settings="$1" names provider name relays hosts relay gone left warning
+    local written="" unlisted="" label="exits:      "
+    local -a warnings=()
+    case "$settings" in *$'\n'exit_*) ;; *) return 0 ;; esac
+    names="$(vpn_field "$settings" exit_names)"
+    # Empty when [vpn] has a problem, which has a line of its own.
+    provider="$(vpn_field "$settings" provider)"
+    if [ "$provider" = mullvad ]; then
+        for name in ${names//,/ }; do written+=",$(vpn_field "$settings" "exit_relays_${name}")"; done
+        unlisted="$(vpn_field "$(vpn_servers "provider=mullvad"$'\n'"relays=${written}")" unlisted)"
+    elif [ -n "$provider" ]; then
+        warnings+=("named exits need provider mullvad, so what is read through them fails")
+    fi
+    for name in ${names//,/ } default; do
+        relays="$(vpn_field "$settings" "exit_relays_${name}")"
+        hosts="$(vpn_field "$settings" "exit_hosts_${name}")"
+        if [ "$name" = default ]; then
+            [ -n "$hosts" ] || continue
+            echo "${label}default, the VPN's own, for ${hosts//,/, }"
+            continue
+        fi
+        echo "${label}${name} (${relays:-no relay, so what is read through it fails})${hosts:+ for ${hosts}}" | sed 's/,\([^ ]\)/, \1/g'
+        label="            "
+        gone="" left=""
+        for relay in ${relays//,/ }; do
+            case ",${unlisted}," in *",${relay},"*) gone+="${gone:+, }${relay}" ;; *) left=1 ;; esac
+        done
+        if [ -z "$gone" ]; then
+            :
+        elif [ -n "$left" ]; then
+            warnings+=("mullvad has no server ${gone}, so the exit ${name} uses its other relays")
+        else
+            warnings+=("mullvad has none of the relays of the exit ${name} (${gone}), so what is read through it fails")
+        fi
+    done
+    hosts="$(vpn_field "$settings" exit_unknown)"
+    [ -z "$hosts" ] || warnings+=("no exit in [vpn.exits] for ${hosts//,/, }, so their reads fail")
+    for warning in ${warnings[@]+"${warnings[@]}"}; do echo "warning:    ${warning}"; done
 }
 
 # Why an enabled VPN stays out of the stack, given vpn_settings' lines, or nothing.
@@ -1971,6 +2026,7 @@ cmd_vpn_status() {
     uses="${uses//,/, }"
     echo "used by:    ${uses:-nothing, so every website is read directly}"
     echo "sites:      ${sites:-none}" | sed -e 's/\*/all/' -e 's/,!/, except /' -e 's/,!/, /g' -e 's/,\([^ ]\)/, \1/g'
+    vpn_exits_shown "$settings"
     if [ "$(vpn_field "$settings" when_down)" = direct ]; then
         echo "if it fails: its sites are read directly, from this server's own address (fail open)"
     else
@@ -2579,7 +2635,7 @@ def servers(text):
     return found[:20]
 
 if command == "settings":
-    lines = [l for l in given[0].splitlines() if not l.startswith(("when_down=", "uses=", "sites=", "hosts=", "exits="))]
+    lines = [l for l in given[0].splitlines() if not l.startswith(("when_down=", "uses=", "sites=", "hosts=", "exits=", "exit_"))]
     for name in keys:
         try:
             info = os.lstat(name)

@@ -4370,6 +4370,82 @@ class TestTheVpnVerb:
         assert vpn.OVERLAY in call
         assert env["VPN_HOSTS"] == browser
 
+    EXITS = (
+        '[vpn.exits]\nwarsaw = ["pl-waw-wg-101", "pl-waw-wg-102"]\nnew_york = ["us-nyc-wg-301"]\n'
+        '[vpn.host_exits]\n"*.pl" = "warsaw"\n"news.example.org" = "warsaw"\n"shop.example.pl" = "default"\n'
+    )
+    LISTED = ["pl-waw-wg-101", "pl-waw-wg-102", "us-nyc-wg-301"]
+
+    def _exit_lines(self, vpn, **env) -> list[str]:
+        """What status prints between the sites and what happens when the VPN fails."""
+        result = self._run(vpn, "status", **env)
+        assert (result.returncode, result.stderr) == (0, "")
+        lines = result.stdout.splitlines()
+        first = next(n for n, line in enumerate(lines) if line.startswith("sites:")) + 1
+        return lines[first:next(n for n, line in enumerate(lines) if line.startswith("if it fails:"))]
+
+    def test_status_lists_the_named_exits(self, vpn):
+        vpn.server_list(vpn.servers, self.LISTED)
+        vpn.config(vpn.CONFIG + self.EXITS)
+        assert self._exit_lines(vpn) == [
+            "exits:      warsaw (pl-waw-wg-101, pl-waw-wg-102) for pl, news.example.org",
+            "            new_york (us-nyc-wg-301)",
+            "            default, the VPN's own, for shop.example.pl",
+        ]
+
+    def test_status_lists_exits_that_only_the_feeds_can_use(self, vpn):
+        vpn.server_list(vpn.servers, self.LISTED)
+        vpn.config(vpn.CONFIG + 'uses = ["feeds"]\n' + self.EXITS)
+        assert self._exit_lines(vpn)[0] == "exits:      warsaw (pl-waw-wg-101, pl-waw-wg-102) for pl, news.example.org"
+
+    def test_status_names_the_relays_the_provider_no_longer_has(self, vpn):
+        vpn.server_list(vpn.servers, ["pl-waw-wg-102", "se-mma-wg-101"])
+        vpn.config(vpn.CONFIG + self.EXITS)
+        assert self._exit_lines(vpn)[3:] == [
+            "warning:    mullvad has no server pl-waw-wg-101, so the exit warsaw uses its other relays",
+            "warning:    mullvad has none of the relays of the exit new_york (us-nyc-wg-301), "
+            "so what is read through it fails",
+        ]
+
+    @pytest.mark.parametrize("known", ["absent", "damaged", "another provider's"])
+    def test_status_says_nothing_of_relays_without_a_list(self, vpn, known):
+        vpn.config(vpn.CONFIG + self.EXITS)
+        if known == "absent":
+            vpn.servers.unlink()
+        elif known == "damaged":
+            vpn.servers.write_text("{")
+        else:
+            vpn.server_list(vpn.servers, ["pl-waw-wg-101"], provider="ivpn")
+        assert not any("warning" in line for line in self._exit_lines(vpn))
+
+    def test_status_with_another_provider(self, vpn):
+        """Its list has none of these relays, and that is not what is wrong."""
+        vpn.config(vpn.CONFIG.replace("mullvad", "nordvpn") + self.EXITS)
+        vpn.server_list(vpn.servers, ["pl128"], provider="nordvpn")
+        assert self._exit_lines(vpn)[3:] == [
+            "warning:    named exits need provider mullvad, so what is read through them fails",
+        ]
+
+    def test_status_of_exits_that_cannot_work(self, vpn):
+        vpn.server_list(vpn.servers, self.LISTED)
+        vpn.config(vpn.CONFIG + (
+            '[vpn.exits]\noslo = ["NO-OSL-1"]\n[vpn.host_exits]\nno = "oslo"\nse = "malmo"\ndk = "$HOME"\n'
+        ))
+        assert self._exit_lines(vpn) == [
+            "exits:      oslo (no relay, so what is read through it fails) for no",
+            "warning:    no exit in [vpn.exits] for se, dk, so their reads fail",
+        ]
+
+    def test_status_of_hosts_alone(self, vpn):
+        vpn.config(vpn.CONFIG + 'host_exits = { uk = "default" }\n')
+        assert self._exit_lines(vpn) == ["exits:      default, the VPN's own, for uk"]
+        vpn.config(vpn.CONFIG + 'host_exits = { uk = "oslo" }\n')
+        assert self._exit_lines(vpn) == ["warning:    no exit in [vpn.exits] for uk, so their reads fail"]
+
+    def test_status_lists_the_exits_of_a_vpn_that_cannot_start(self, vpn):
+        vpn.config(vpn.CONFIG.replace("10.64.0.2/32", "nowhere") + self.EXITS)
+        assert len(self._exit_lines(vpn)) == 3
+
     def test_status_while_off_asks_docker_nothing(self, vpn):
         vpn.config("[vpn]\nenabled = false\n")
         result = self._run(vpn, "status")
@@ -5621,6 +5697,18 @@ class TestTheVpnReader:
         assert read["hosts"] == ",".join(route.hosts)
         exits = {"exits": {n: list(r) for n, r in route.exits}, "hosts": dict(route.host_exits)}
         assert read["exits"] == (json.dumps(exits, separators=(",", ":")) if any(exits.values()) else "")
+        # For `vpn status`, whichever part uses them and whoever the provider is.
+        assert read.get("exit_names", "") == ",".join(vpn.exits)
+        for name, relays in vpn.exits.items():
+            assert read[f"exit_relays_{name}"] == ",".join(relays)
+        hosts: dict[str, list[str]] = {}
+        for host, name in vpn.host_exits.items():
+            key = f"exit_hosts_{name}" if name == "default" or name in vpn.exits else "exit_unknown"
+            hosts.setdefault(key, []).append(host)
+        assert {k: v for k, v in read.items() if k.startswith(("exit_hosts_", "exit_unknown"))} == {
+            key: ",".join(names) for key, names in hosts.items()
+        }
+        read = {key: value for key, value in read.items() if not key.startswith("exit_")}
         used = _source(fx, 'vpn_is_used "$(vpn_settings)" && echo yes || echo no')
         assert used.stdout == ("yes\n" if vpn.in_use() else "no\n")
         assert read["sites"] == ",".join(vpn.sites())
