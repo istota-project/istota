@@ -166,7 +166,7 @@ class TestValueRendering:
     def test_the_vpn_s_exits_show_a_host_that_reads_as_a_credential(self):
         import tomllib
 
-        document = '[vpn.exits]\ntoken_one = ["se-mma-wg-101"]\n[vpn.host_exits]\n"compass.lan" = "token_one"\n'
+        document = '[vpn.exits]\ntoken_one = ["se-mma-wg-101"]\npass_two = { country = "Sweden", city = "Malmö" }\n[vpn.host_exits]\n"compass.lan" = "token_one"\n'
         table = tomllib.loads(document)["vpn"]
         config = Config()
         config.vpn.exits, config.vpn.host_exits = table["exits"], table["host_exits"]

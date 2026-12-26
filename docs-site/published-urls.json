@@ -2031,7 +2031,9 @@
     "bring-it-back-after-an-outage",
     "use-only-certain-servers",
     "give-some-sites-another-exit",
-    "read-one-page-through-an-exit"
+    "read-one-page-through-an-exit",
+    "use-only-servers-that-mullvad-owns",
+    "choose-the-servers-yourself"
   ],
   "/how-to/operate/set-up-ingress-and-tls/": [
     "change-how-the-stack-is-reached",

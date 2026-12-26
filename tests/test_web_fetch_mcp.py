@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from istota.brain import _web_fetch_mcp as web_mcp
-from istota.sandbox.vpn_route import VpnRoute
+from istota.sandbox.vpn_route import Place, VpnRoute
 from istota.session.tools import WebFetchPolicy
 from istota.session.tools.dispatch import HARNESS_TEXT_CAP_CHARS
 
@@ -38,8 +38,8 @@ SENTINEL_VALUE = "cli-credential-sentinel-6c1f"
 
 ROUTE = VpnRoute(
     ("listed.example", "pl"), ("127.0.0.1", 8899), follows_state=False,
-    exits=(("warsaw", ("pl-waw-wg-101", "pl-waw-wg-102")), ("empty", ())),
-    host_exits=(("pl", "warsaw"), ("listed.example", "")),
+    exits=(("warsaw", ("pl-waw-wg-101", "pl-waw-wg-102")), ("empty", ()), ("malmo", Place("Sweden", "Malmö"))),
+    host_exits=(("pl", "warsaw"), ("listed.example", "")), owned_only=True,
 )
 
 
@@ -167,6 +167,9 @@ class TestTheConfigDocument:
         {"exits": [["warsaw", [1]]]}, {"exits": [[1, []]]}, {"exits": ["ab"]},
         {"host_exits": [["pl"]]}, {"host_exits": [["pl", None]]}, {"host_exits": ["ab"]},
         {"host_exits": [["pl", "warsaw", "malmo"]]},
+        {"exits": [["malmo", {"country": "Sweden"}]]}, {"exits": [["malmo", {"country": "Sweden", "city": None}]]},
+        {"exits": [["malmo", {"country": "Sweden", "city": "Malmö", "owned": True}]]},
+        {"owned_only": 1}, {"owned_only": None},
     ], ids=str)
     def test_a_route_of_the_wrong_shape_is_refused(self, tmp_path, change):
         """Never guessed at, or a read could leave from the wrong place."""

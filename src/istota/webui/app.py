@@ -8979,6 +8979,38 @@ def _servarr_connection_payload(config: Config) -> dict:
     }
 
 
+def _vpn_exits_payload(config: Config) -> dict[str, dict]:
+    """Each named exit: its place, ``""`` for a written list, the relays it has now,
+    and why it has none.
+
+    Relays are chosen only where something reads through the exits. Elsewhere a
+    written list stays as it is, and a place has neither relays nor a problem.
+    """
+    from istota import doctor
+    from istota.config import VPN_EXITS_PROVIDER, without_wireguard_keys
+    from istota.sandbox.vpn_route import Place, VpnRoute, choose_relays, exit_from_json, why_no_relay
+
+    vpn = config.vpn
+    read_through = bool(vpn.enabled and vpn.uses and vpn.provider == VPN_EXITS_PROVIDER)
+    route = VpnRoute(
+        exits=tuple((name, exit_from_json(written)) for name, written in vpn.exits.items()),
+        owned_only=vpn.owned_only and read_through,
+    )
+    known = doctor._vpn_relay_list(route) if read_through else None
+    exits = {}
+    for name, wanted in route.exits:
+        place = ""
+        if isinstance(wanted, Place):
+            place = ", ".join(part for part in (wanted.city, wanted.country) if part)
+        problem = why_no_relay(wanted, route.owned_only, known) if read_through or not place else ""
+        exits[name] = {
+            "place": without_wireguard_keys(place),
+            "relays": list(choose_relays(wanted, route.owned_only, known)),
+            "problem": without_wireguard_keys(problem),
+        }
+    return exits
+
+
 def _vpn_connection_payload(config: Config) -> dict:
     """The `[vpn]` settings, and what the daemon last found of the tunnel.
 
@@ -9029,7 +9061,8 @@ def _vpn_connection_payload(config: Config) -> dict:
         "countries": list(vpn.countries),
         "cities": list(vpn.cities),
         "relays": list(vpn.relays),
-        "exits": {name: list(relays) for name, relays in vpn.exits.items()},
+        "owned_only": vpn.owned_only,
+        "exits": _vpn_exits_payload(config),
         "host_exits": dict(vpn.host_exits),
         "exits_supported": vpn.provider == VPN_EXITS_PROVIDER,
         "endpoint": without_wireguard_keys(vpn.endpoint) if vpn.provider == "custom" else "",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import socket
 import ssl
@@ -17,6 +18,7 @@ from istota.sandbox.vpn_exit import Exit, Reading, parse_answer, read_exit
 from testbed import certs
 from tests.support.connect_proxy import UNAVAILABLE, ConnectProxy
 from tests.support.vpn_proxies import DEAD, REFUSED_SITE, SILENT_SITE, WORKS, VpnProxies, forget_relays
+from tests.support.vpn_relays import RelaysFile
 from tests.support.vpn_state import StateFile
 
 PUBLIC = "93.184.216.34"
@@ -241,6 +243,16 @@ class TestANamedExit:
     def test_no_relay_has_an_address(self, exits, found):
         route, stub = exits(WORKS, WORKS, names=lambda host: found)
         assert read_exit(route=route) == Reading(None, "relays_not_found")
+        assert stub.asked == []
+
+    def test_an_exit_that_is_a_place(self, exits, monkeypatch, tmp_path):
+        published = RelaysFile(tmp_path / "relays.json").used_by(monkeypatch, vpn_route)
+        by_relays, stub = exits(WORKS, WORKS, names=lambda host: [])
+        route = dataclasses.replace(by_relays, exits=(("warsaw", vpn_route.Place("Poland", "Warsaw")),))
+        published.write([[relay, "Poland", "Warsaw", True] for relay in self.RELAYS])
+        assert read_exit(route=route) == Reading(None, "relays_not_found")
+        published.remove()
+        assert read_exit(route=route) == Reading(None, "no_relay")
         assert stub.asked == []
 
     def test_one_address_is_enough_to_clear_the_resolver(self, exits):

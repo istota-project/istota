@@ -10,8 +10,9 @@ goes out directly instead. The host may suspend a VPN that stays down and let
 its sites be read directly, which it says in `STATE_FILE`; `way` reads that at
 each connection, so nothing restarts.
 
-A host can have an exit of its own, a list of Mullvad relays: each relay has a
-SOCKS5 proxy that the tunnel reaches, and a connection made through that one
+A host can have an exit of its own, a list of Mullvad relays or a `Place` whose
+relays are taken from the list the host publishes (`read_relays`): each relay has
+a SOCKS5 proxy that the tunnel reaches, and a connection made through that one
 leaves from the relay. An exit that does not work fails the read, which never
 leaves from another one.
 
@@ -27,6 +28,8 @@ edit this copy and run the script.
 from __future__ import annotations
 
 import asyncio
+import difflib
+import functools
 import ipaddress
 import json
 import logging
@@ -35,6 +38,7 @@ import re
 import socket
 import stat
 import time
+import unicodedata
 from collections.abc import Awaitable, Callable, Generator, Iterable, Iterator
 from concurrent.futures import Executor
 from dataclasses import dataclass
@@ -66,6 +70,14 @@ _RELAY_FAILURE_SECONDS = 300
 # No file means the VPN is in normal use.
 STATE_FILE = "/run/istota-vpn/state.json"
 _MAX_STATE_BYTES = 64 * 1024
+
+# Mullvad's relays, written there by the same script.
+RELAYS_FILE = "/run/istota-vpn/relays.json"
+_MAX_RELAYS_BYTES = 512 * 1024
+_MAX_PLACE_CHARS = 64
+_LAST_MOMENT = 253402300799  # what a datetime can hold
+_RELAY_NAME = re.compile(r"[a-z]{2}-[a-z]{3}-wg-[0-9]{3}")
+MAX_EXIT_RELAYS = 10
 
 # How much of a reply head a caller reads while looking for its blank line.
 MAX_REPLY_HEAD_BYTES = 8 * 1024
@@ -109,6 +121,35 @@ def _is_listed(host: str, entries) -> bool:
     return host in entries
 
 
+_FileKey = tuple[int, int, int]
+
+
+def _file_key(status: os.stat_result) -> _FileKey:
+    return status.st_ino, status.st_mtime_ns, status.st_size
+
+
+def _read_host_file(
+    path: str, limit: int, *, unless: _FileKey | None = None,
+) -> tuple[bytes, os.stat_result] | None:
+    """A file the host writes, or None when it is missing, over ``limit`` or no
+    regular file. The bytes are empty, and were not read, when ``unless`` is its key."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            status = os.fstat(fd)
+            if not stat.S_ISREG(status.st_mode):
+                return None
+            if _file_key(status) == unless:
+                return b"", status
+            with open(fd, "rb", closefd=False) as file:
+                body = file.read(limit + 1)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return None
+    return (body, status) if len(body) <= limit else None
+
+
 def reads_go_direct(path: str = STATE_FILE) -> bool:
     """Whether the host suspended the VPN and lets its sites be read directly.
 
@@ -116,19 +157,12 @@ def reads_go_direct(path: str = STATE_FILE) -> bool:
     writes: a read then goes to the VPN and may fail, but never leaves from the
     server's own address by mistake.
     """
+    found = _read_host_file(path, _MAX_STATE_BYTES)
+    if found is None:
+        return False
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return False
-            with open(fd, "rb", closefd=False) as file:
-                body = file.read(_MAX_STATE_BYTES + 1)
-        finally:
-            os.close(fd)
-        if len(body) > _MAX_STATE_BYTES:
-            return False
-        state = json.loads(body)
-    except (OSError, ValueError, RecursionError):
+        state = json.loads(found[0])
+    except (ValueError, RecursionError):
         return False
     if not isinstance(state, dict):
         return False
@@ -138,6 +172,187 @@ def reads_go_direct(path: str = STATE_FILE) -> bool:
         type(version) is int and version == 1
         and state.get("phase") == "suspended" and state.get("direct") is True
     )
+
+
+@dataclass(frozen=True)
+class Place:
+    """An exit given as a place. ``city`` empty is the whole country."""
+
+    country: str
+    city: str = ""
+
+
+@dataclass(frozen=True)
+class Relay:
+    name: str
+    country: str
+    city: str
+    owned: bool
+
+
+@dataclass(frozen=True)
+class RelayList:
+    """Every relay Mullvad had at ``fetched_at``, in seconds since 1970."""
+
+    fetched_at: int
+    relays: tuple[Relay, ...]
+
+
+def _relays_from(body: bytes) -> RelayList | None:
+    """The document in ``RELAYS_FILE``, or None for anything but what the host writes."""
+    try:
+        document = json.loads(body)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(document, dict) or set(document) != {"version", "fetched_at", "relays"}:
+        return None
+    version, fetched_at, entries = document["version"], document["fetched_at"], document["relays"]
+    # JSON's `true` equals 1 in Python.
+    if type(version) is not int or version != 1:
+        return None
+    if type(fetched_at) is not int or not 0 <= fetched_at <= _LAST_MOMENT:
+        return None
+    if not isinstance(entries, list) or not entries:
+        return None
+    relays: dict[str, Relay] = {}
+    for entry in entries:
+        if not isinstance(entry, list) or len(entry) != 4:
+            return None
+        name, country, city, owned = entry
+        if not isinstance(name, str) or not _RELAY_NAME.fullmatch(name) or name in relays:
+            return None
+        for text in (country, city):
+            if not isinstance(text, str) or len(text) > _MAX_PLACE_CHARS or not text.isprintable():
+                return None
+        if type(owned) is not bool:
+            return None
+        relays[name] = Relay(name, country, city, owned)
+    return RelayList(fetched_at, tuple(relays.values()))
+
+
+# By path, in this process: what the file with that key held, and the paths whose
+# file could not be used, which the log says once.
+_relays_kept: dict[str, tuple[_FileKey, RelayList | None]] = {}
+_relays_unusable: set[str] = set()
+
+
+def read_relays(path: str | None = None) -> RelayList | None:
+    """The relays the host published, or None without a usable file.
+
+    Asked at each connection, so that a new file is followed by a process that
+    keeps one route for as long as it runs. An unchanged one is not read again.
+    """
+    path = RELAYS_FILE if path is None else path
+    kept = _relays_kept.get(path)
+    found = _read_host_file(path, _MAX_RELAYS_BYTES, unless=kept[0] if kept else None)
+    if found is None:
+        known = None
+    elif kept is not None and _file_key(found[1]) == kept[0]:
+        known = kept[1]
+    else:
+        known = _relays_from(found[0])
+        _relays_kept[path] = (_file_key(found[1]), known)
+    if known is not None:
+        _relays_unusable.discard(path)
+    elif path not in _relays_unusable:
+        _relays_unusable.add(path)
+        log.warning("%s is missing or damaged, so a VPN exit that needs it has no relay", path)
+    return known
+
+
+@functools.lru_cache(maxsize=1024)
+def _folded(name: str) -> str:
+    """A place's name without case, accents and punctuation, to compare it by."""
+    letters = "".join(c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c))
+    return re.sub(r"[\W_]+", " ", letters.casefold()).strip()
+
+
+def _named(name: str, relays: Iterable[Relay], key: Callable[[Relay], str]) -> list[Relay]:
+    """The ``relays`` whose country or city, by ``key``, is the one called ``name``.
+    A name with no letter or digit is nobody's."""
+    wanted = _folded(name)
+    return [relay for relay in relays if wanted and _folded(key(relay)) == wanted]
+
+
+def _country_of(relay: Relay) -> str:
+    return relay.country
+
+
+def _city_of(relay: Relay) -> str:
+    return relay.city
+
+
+def choose_relays(
+    wanted: tuple[str, ...] | Place, owned_only: bool, known: RelayList | None,
+) -> tuple[str, ...]:
+    """The relays of an exit, in the order to try them; none when nothing matches.
+
+    A place takes its first ``MAX_EXIT_RELAYS`` by name, a fixed order, so that a
+    site keeps seeing one address. A written list keeps its own order. With
+    ``owned_only`` a relay that is not known to be Mullvad's own counts as rented.
+    """
+    listed = known.relays if known is not None else ()
+    if isinstance(wanted, Place):
+        there = _named(wanted.country, listed, _country_of)
+        if wanted.city:
+            there = _named(wanted.city, there, _city_of)
+        return tuple(sorted(relay.name for relay in there if relay.owned or not owned_only)[:MAX_EXIT_RELAYS])
+    if not owned_only:
+        return wanted
+    owned = {relay.name for relay in listed if relay.owned}
+    return tuple(name for name in wanted if name in owned)
+
+
+def _close_to(name: str, known: Iterable[str]) -> str:
+    """The end of a message about a name nothing has: up to three that are near it."""
+    wanted = _folded(name)
+    by_folded = {_folded(other): other for other in sorted(set(known))}
+    longer = [folded for folded in by_folded if wanted and folded.startswith(wanted)]
+    alike = difflib.get_close_matches(wanted, by_folded, n=3)
+    near = [by_folded[folded] for folded in dict.fromkeys(longer + alike)][:3]
+    return f". Close to it: {', '.join(near)}" if near else ""
+
+
+def why_no_relay(
+    wanted: tuple[str, ...] | Place, owned_only: bool, known: RelayList | None,
+) -> str:
+    """Why `choose_relays` found none, as one sentence, or ``""`` when it found some.
+
+    It repeats the place as it was written, so a caller that shows it takes out
+    what may be a key pasted by mistake.
+    """
+    if choose_relays(wanted, owned_only, known):
+        return ""
+    if not isinstance(wanted, Place) and not wanted:
+        return "it names no relay"
+    if known is None:
+        return "there is no usable list of mullvad's servers"
+    if not isinstance(wanted, Place):
+        return "mullvad owns none of its relays"
+    there = _named(wanted.country, known.relays, _country_of)
+    if not there:
+        near = _close_to(wanted.country, map(_country_of, known.relays))
+        return f'mullvad has no country "{wanted.country}"{near}'
+    place = there[0].country
+    if wanted.city:
+        in_city = _named(wanted.city, there, _city_of)
+        if not in_city:
+            return f'mullvad has no city "{wanted.city}" in {place}{_close_to(wanted.city, map(_city_of, there))}'
+        place = f"{in_city[0].city}, {place}"
+    return f"mullvad has servers in {place}, and owns none of them"
+
+
+def exit_from_json(value: object) -> tuple[str, ...] | Place:
+    """What an exit is in ``VPN_EXITS`` and WebFetch's config: a list of relays, or
+    an object with ``country`` and ``city`` alone. ``ValueError`` for anything else."""
+    if isinstance(value, list) and all(isinstance(relay, str) for relay in value):
+        return tuple(value)
+    if (
+        isinstance(value, dict) and set(value) == {"country", "city"}
+        and all(isinstance(name, str) for name in value.values())
+    ):
+        return Place(value["country"], value["city"])
+    raise ValueError("an exit that is no list of relays and no place")
 
 
 @dataclass(frozen=True)
@@ -161,16 +376,18 @@ class VpnRoute:
     ``ALL_HOSTS`` among them is every host. An entry after ``DIRECT_MARK``, with
     its subdomains, is read directly, and wins over the rest. ``follows_state``
     is off for a caller that asks about the VPN itself, which must not be answered
-    by a direct read while the VPN is suspended. ``exits`` is each named exit's
-    relays, and ``host_exits`` the exit of each host that has its own, with its
-    subdomains, whether or not ``hosts`` has it.
+    by a direct read while the VPN is suspended. ``exits`` is what each named exit
+    was given, and `relays_of` the relays that makes, those Mullvad owns alone with
+    ``owned_only``. ``host_exits`` is the exit of each host that has its own, with
+    its subdomains, whether or not ``hosts`` has it.
     """
 
     hosts: tuple[str, ...] = ()
     proxy: tuple[str, int] = VPN_PROXY
     follows_state: bool = True
-    exits: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    exits: tuple[tuple[str, tuple[str, ...] | Place], ...] = ()
     host_exits: tuple[tuple[str, str], ...] = ()
+    owned_only: bool = False
 
     @property
     def reads_any(self) -> bool:
@@ -201,7 +418,14 @@ class VpnRoute:
             return None
         if name == DEFAULT_EXIT:
             return Way()
-        return Way(name, dict(self.exits).get(name, ()))
+        return Way(name, self.relays_of(name))
+
+    def relays_of(self, name: str) -> tuple[str, ...]:
+        """The relays of the exit ``name`` as the published list has them now. None
+        for a name that is no exit. An answer kept would miss the next list."""
+        wanted = dict(self.exits).get(name, ())
+        needs_list = isinstance(wanted, Place) or (self.owned_only and wanted)
+        return choose_relays(wanted, self.owned_only, read_relays() if needs_list else None)
 
     def _own_exit(self, host: str) -> str | None:
         """The exit of the ``host_exits`` entry with the most labels, or None."""
@@ -223,7 +447,7 @@ def through_exit(route: VpnRoute, name: str) -> VpnRoute:
     does, whatever the settings say of it and with the VPN suspended or not."""
     return VpnRoute(
         (ALL_HOSTS,), route.proxy, follows_state=False,
-        exits=route.exits, host_exits=((ALL_HOSTS, name),),
+        exits=route.exits, host_exits=((ALL_HOSTS, name),), owned_only=route.owned_only,
     )
 
 

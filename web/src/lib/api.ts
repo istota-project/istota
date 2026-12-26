@@ -1597,6 +1597,17 @@ export interface AdminVpnOutage {
   next_retry_at: string;
 }
 
+/** A named exit of the VPN, as the settings and the provider's list of servers make it. */
+export interface AdminVpnExit {
+  /** Its city and country, or its country alone. Empty for a written list of relays. */
+  place: string;
+  /** The ones it uses now, in the order they are tried. */
+  relays: string[];
+  /** Why it has no relay: a sentence with no capital and no full stop. Empty when it
+   *  has some, and for a place where `exits_supported` is false. */
+  problem: string;
+}
+
 /** The VPN some web reads leave through. `status` is about the settings, but for
  *  `suspended`; whether it works, and its current exit, is `check`. Never carries
  *  a key. */
@@ -1619,12 +1630,15 @@ export interface AdminVpnConnection {
   countries: string[];
   cities: string[];
   relays: string[];
-  /** The named exits: each one's relays, in the order they are tried. */
-  exits: Record<string, string[]>;
+  /** Whether only servers that the provider owns are used, here and in `exits`. */
+  owned_only: boolean;
+  /** The named exits. */
+  exits: Record<string, AdminVpnExit>;
   /** The exit of a website and its subdomains. The name can be of no exit, and
    *  is empty where the settings hold none that can be used. */
   host_exits: Record<string, string>;
-  /** Only one provider has named exits. With another, reads through them fail. */
+  /** Only one provider has named exits, and says which servers it owns. With another,
+   *  reads through the exits fail. */
   exits_supported: boolean;
   /** The server's address and port, for provider `custom` only. */
   endpoint: string;

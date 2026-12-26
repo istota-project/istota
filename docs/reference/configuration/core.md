@@ -271,26 +271,49 @@ address = "10.64.0.2/32"
 | `countries` | `[]` | Countries the VPN may leave from, by their English names. Not possible with `windscribe`, whose servers are listed by city |
 | `cities` | `[]` | Cities it may leave from. With `countries` set, a server must match both |
 | `relays` | `[]` | Exact servers of the provider, such as `"pl-waw-wg-101"`. `countries` and `cities` are then ignored |
-| `exits` | `{}` | Needs `provider = "mullvad"`. Other relays to leave from, by a name of your choice, such as `{ malmo = ["se-mma-wg-101"] }`. A name is up to 32 lowercase letters, digits and underscores, starting with a letter, and not `default`. At most 16 exits, each with at most 10 WireGuard relays, tried in the order written. Give each two or more |
+| `owned_only` | `false` | Needs `provider = "mullvad"`. Leave only from servers that Mullvad owns, not from those it rents. It narrows `countries`, `cities` and `relays`, and every one of `exits`. Where Mullvad owns none, the VPN does not connect, or reads by the exit fail. With another provider the VPN does not start |
+| `exits` | `{}` | Needs `provider = "mullvad"`. Other places to leave from, by a name of your choice: a [place or a list of relays](#named-exits). A name is up to 32 lowercase letters, digits and underscores, starting with a letter, and not `default`. At most 16 exits |
 | `host_exits` | `{}` | Needs `provider = "mullvad"`. The exit for a site and its subdomains, such as `{ "*.pl" = "malmo" }`, or `"default"` for the VPN's own exit. The site is written as in `hosts`, in quotes, and is read through the VPN whether or not `hosts` has it. The most exact entry wins, and `direct_hosts` wins over all of them |
 | `address` | `""` | The IPv4 address on the `Address` line of the provider's WireGuard configuration. Leave out the IPv6 address beside it |
 | `endpoint` | `""` | For `custom` only: the server, as an IPv4 address and port, such as `"192.0.2.10:51820"`. A host name is not accepted, and a server on a private address cannot be reached |
 | `public_key` | `""` | For `custom` only: the server's public key |
 
 - With several servers to choose from, one is picked at random each time the VPN starts. With `countries`, `cities` and `relays` all empty, it can be in any country. [`istota-stack vpn rotate`](../cli/istota-stack.md#the-vpn-for-web-reads) picks again.
-- The list of a provider's servers is fetched when the stack starts and before a suspended VPN is tried again, if the stored one is more than a day old or lacks one of the `relays`. The request goes to the provider from the server's own address. If it fails, the VPN uses the list it has. `protonvpn` always uses the list that came with this version.
-- A server in `relays` that the provider does not have is left out. `istota-stack up` and [`istota-stack vpn status`](../cli/istota-stack.md#the-vpn-for-web-reads) name it.
+- `cities` and `countries` are compared without case, but an accent counts: `Malmö`, not `Malmo`.
+- The list of a provider's servers is fetched when the stack starts and before a suspended VPN is tried again, if the stored one is more than a day old or lacks one of the `relays`. With an entry in `exits` it is also fetched once a day while the stack runs, which restarts nothing. The request goes to the provider from the server's own address. If it fails, the VPN uses the list it has. `protonvpn` always uses the list that came with this version.
+- A server in `relays` that the provider does not have is left out. `istota-stack up` and [`istota-stack vpn status`](../cli/istota-stack.md#the-vpn-for-web-reads) name it. They also say when no server matches `countries`, `cities`, `relays` and `owned_only` together.
 - With `custom` the exit is that one server, and `countries`, `cities` and `relays` are ignored.
-- An invalid entry in a list or table is dropped with a warning, and `istota apply` and Admin > Configuration refuse the change. If nothing valid is left in `countries`, `cities` or `relays`, the VPN does not start, because an empty list would mean any country. If nothing valid is left in `uses`, everything uses the VPN, as when `uses` is not set. Any other value of `when_down` is read as `"block"`.
+- An invalid entry in a list or table is dropped with a warning, and `istota apply` and Admin > Configuration refuse the change. If nothing valid is left in `countries`, `cities` or `relays`, the VPN does not start, because an empty list would mean any country. If nothing valid is left in `uses`, everything uses the VPN, as when `uses` is not set. Any other value of `when_down` is read as `"block"`, and any value of `owned_only` that is not `true` or `false` without quotes as `true`.
 - Site lists apply to the address a read goes to. Tumblr and Are.na are read from `api.tumblr.com` and `api.are.na`, so `tumblr.com` and `are.na` in `hosts` or `direct_hosts` cover them.
 - The private key is not a setting. It is the [credential file](../stack.md#credential-files) `istota_vpn_wireguard_private_key`. A provider's preshared key goes in `istota_vpn_wireguard_preshared_key`, and `airvpn` needs one. Another provider needs a new private key, and the old preshared key emptied, since one left behind stops the new tunnel.
 - An enabled VPN that cannot start stops nothing else. `istota-stack up` prints the reason and starts the rest, and the VPN is suspended within a few minutes.
 - The machine checks the VPN every minute, restarts it when it is down, and suspends it when that does not help. Each admin gets an [alert](../delivery-routing.md) when it is suspended and another when it is back in use.
 - There is one VPN connection, so all sites leave from the same place, except those in `host_exits`. A named exit is reached through that connection, by a proxy that each Mullvad relay has.
-- A read by a named exit fails when none of its relays answers. It never uses another exit instead. It fails too when the exit has no valid relay, or when `host_exits` names an exit that is not in `exits`. While the VPN is suspended, the sites in `host_exits` do what `when_down` says.
+- A read by a named exit fails when none of its relays answers. It never uses another exit instead. It fails too when the exit has no relay, or when `host_exits` names an exit that is not in `exits`. While the VPN is suspended, the sites in `host_exits` do what `when_down` says.
 - With another provider, `exits` and `host_exits` are refused by `istota apply` and Admin > Configuration, and [setup](../setup-questions.md) asks for them to be removed. A `config.toml` edited by hand still loads, and reads of the sites in `host_exits` then fail, those with `"default"` too.
 - With `browser` in `uses`, a task can open [one page through a named exit](../stack.md#reads-through-a-named-exit).
-- Admin > Connections shows these settings and the result of the last check: whether the VPN works, the address, city and country it leaves from, and the relay each named exit used. The daemon checks it every hour, for the first time a few minutes after a restart. "Check now" on the card checks it at once. While the VPN is suspended, the card shows the reason, what reads of its sites do, how many servers were tried and the time of the next try instead.
+- Admin > Connections shows these settings and the result of the last check: whether the VPN works, the address, city and country it leaves from, and which named exits work. The daemon checks it every hour, for the first time a few minutes after a restart. "Check now" on the card checks it at once. While the VPN is suspended, the card shows the reason, what reads of its sites do, how many servers were tried and the time of the next try instead.
+
+### Named exits
+
+```toml
+[vpn.exits]
+malmo = { country = "Sweden", city = "Malmö" }
+usa = { country = "USA" }
+warsaw = ["pl-waw-wg-101", "pl-waw-wg-102"]
+```
+
+| Form | Its relays |
+|---|---|
+| `{ country = "…", city = "…" }` | The first ten by name of Mullvad's WireGuard relays in that place. `country` is required. Without `city` it is the whole country, and the ten can all be in one city |
+| `["…", "…"]` | The ones written, at most ten. Give it two or more |
+
+- The relays are tried in that order, so a site keeps seeing one address. One that gave no answer is tried last for five minutes.
+- A place has to be the whole name in [the provider's list](../../how-to/operate/send-web-reads-through-a-vpn.md#change-where-it-leaves-from), such as `USA` and `New York NY`. Case, accents and punctuation do not count: `Malmo` is `Malmö`, and `New York, NY` is `New York NY`.
+- The relays of a place are taken from the latest list at each connection, by every part in `uses`. A new list needs no restart. A list that cannot be renewed is used however old it is, and [`runtime.vpn`](../doctor-checks.md) warns once it is more than three days old.
+- With `owned_only`, a relay that the list does not show as owned by Mullvad is not used, in a place or a written list. A written list without `owned_only` is used as it is.
+- An exit with no relay left fails its reads. `istota-stack vpn status`, `runtime.vpn` and Admin > Connections give the reason.
+- `istota apply` and Admin > Configuration refuse a place with another key in it, without a `country`, or with a name of more than 64 characters or with anything but letters, spaces, hyphens, apostrophes, full stops and commas. They do not check that Mullvad has the place. In a `config.toml` edited by hand, such an exit is kept without relays.
 
 ## `[caldav]`
 
