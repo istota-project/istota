@@ -1,0 +1,383 @@
+"""`istota-skill relics`: which turns may use it, what `save` takes and refuses, `list` and `remove`."""
+
+import os
+import re
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from istota import db
+from istota.config import RelicsConfig, SiteConfig, UserConfig, WebConfig
+from istota.relics import check, store
+from istota.rooms import scopes as room_scopes
+from istota.skills import relics as skill
+from istota.skills._loader import effective_disabled_skills, load_skill_index
+from istota.transport.sms import sms_conversation_token
+from tests.support.skill_cli import run_skill_main
+
+PAGE = "<!doctype html><title>Trip</title><h1>Słowa</h1>"
+
+
+@pytest.fixture
+def config(make_config, tmp_path, monkeypatch):
+    (tmp_path / "state").mkdir()
+    cfg = make_config(
+        db_path=tmp_path / "state" / "istota.db", workspace_mount_path=None,
+        workspace_path=tmp_path / "workspace",
+        users={"alice": UserConfig(), "bob": UserConfig()}, admin_users={"admin"},
+        web=WebConfig(enabled=True), site=SiteConfig(hostname="istota.example.com"),
+    )
+    db.init_db(cfg.db_path)
+    (cfg.workspace_path / "Users" / "alice" / "pages").mkdir(parents=True)
+    (tmp_path / "deferred").mkdir()
+    monkeypatch.setattr("istota.config.load_config", lambda *args, **kwargs: cfg)
+    for name in ("ISTOTA_WITHHELD_SCOPES", "NEXTCLOUD_MOUNT_PATH", "ISTOTA_CONVERSATION_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ISTOTA_USER_ID", "alice")
+    monkeypatch.setenv("ISTOTA_WORKSPACE_PATH", str(cfg.workspace_path))
+    monkeypatch.setenv("ISTOTA_DEFERRED_DIR", str(tmp_path / "deferred"))
+    monkeypatch.setenv("ISTOTA_DB_PATH", str(cfg.db_path))
+    monkeypatch.setenv("ISTOTA_TASK_ID", str(_task(cfg)))
+    return cfg
+
+
+def _task(cfg, source_type="web", *, guest=False, author=None, **columns):
+    """A task of alice's. ``author`` is somebody else who wrote what it answers."""
+    with db.get_db(cfg.db_path) as conn:
+        columns.setdefault("user_id", "alice")
+        task_id = db.create_task(conn, prompt="make a page", source_type=source_type, **columns)
+        if guest:
+            conn.execute("UPDATE tasks SET guest_participant_id = 7 WHERE id = ?", (task_id,))
+        if author:
+            token = db.create_web_chat_room(conn, "alice", "mail").token
+            db.add_message(conn, token, role="user", body="hi", origin_surface="web",
+                           task_id=task_id, author_label=author)
+    return task_id
+
+
+def _room(cfg, *, incognito=False, member=None):
+    with db.get_db(cfg.db_path) as conn:
+        token = db.create_web_chat_room(conn, "alice", "Family", incognito=incognito).token
+        if member:
+            db.add_room_member(conn, token, member)
+    return token
+
+
+def _page(cfg, text=PAGE, name="trip.html"):
+    path = cfg.workspace_path / "Users" / "alice" / "pages" / name
+    path.write_bytes(text if isinstance(text, bytes) else text.encode())
+    return path
+
+
+def _run(*argv):
+    result = run_skill_main(skill.main, [str(part) for part in argv])
+    assert (result.exit_code == 0) == (result.envelope.get("status") == "ok"), result.stdout
+    return result.envelope
+
+
+def _save(path, name="trip", title="Trip"):
+    return _run("save", path, "--name", name, "--title", title)
+
+
+def _made(cfg, slug="trip", user="alice"):
+    return store.save(cfg.db_path, user, slug=slug, title=slug.title(), source_path=f"pages/{slug}.html",
+                      content=PAGE.encode(), max_per_user=50)
+
+
+# --- who may -----------------------------------------------------------------
+
+
+def _shared_subtask(cfg):
+    return _task(cfg, "subtask", conversation_token=_room(cfg, member="bob"))
+
+
+REFUSED = {
+    "a guest's turn": lambda cfg: _task(cfg, guest=True),
+    "a correspondent's turn": lambda cfg: _task(cfg, author="someone@elsewhere.example"),
+    "a subtask of a correspondent's turn": lambda cfg: _task(
+        cfg, "subtask", parent_task_id=_task(cfg, author="someone@elsewhere.example")),
+    "a task nobody asked in a shared room": _shared_subtask,
+    "a turn in an incognito room": lambda cfg: _task(cfg, conversation_token=_room(cfg, incognito=True)),
+    "another user's task": lambda cfg: _task(cfg, user_id="bob"),
+    "a text message": lambda cfg: _task(cfg, "sms", conversation_token=sms_conversation_token("alice")),
+    "a task that is not there": lambda cfg: 4242,
+}
+
+
+@pytest.mark.parametrize("verb", ["save", "list", "remove"])
+@pytest.mark.parametrize("turn", REFUSED)
+def test_a_turn_that_is_not_the_owners_is_refused(config, monkeypatch, verb, turn):
+    relic = _made(config)
+    path = _page(config, PAGE + "changed")
+    monkeypatch.setenv("ISTOTA_TASK_ID", str(REFUSED[turn](config)))
+    argv = {"save": ("save", path, "--name", "trip", "--title", "New"),
+            "list": ("list",), "remove": ("remove", "trip")}[verb]
+    answer = _run(*argv)
+    assert answer["reason"] == "not_allowed_here"
+    assert relic.id not in str(answer)
+    assert store.list_for_user(config.db_path, "alice") == [relic]
+
+
+@pytest.mark.parametrize("missing", ["ISTOTA_TASK_ID", "ISTOTA_DB_PATH"])
+def test_nothing_runs_when_the_task_cannot_be_read(config, monkeypatch, missing):
+    _made(config)
+    monkeypatch.delenv(missing)
+    assert _run("list")["reason"] == "not_allowed_here"
+
+
+def test_what_the_task_started_with_can_only_narrow(config, monkeypatch):
+    monkeypatch.setenv("ISTOTA_WITHHELD_SCOPES", "files,memory")
+    assert _run("list")["reason"] == "not_allowed_here"
+
+
+def test_a_user_who_widened_their_correspondents_does_not_let_them_in(config, monkeypatch):
+    with db.get_db(config.db_path) as conn:
+        conn.execute("INSERT INTO user_profiles (user_id, correspondent_scopes) VALUES ('alice', '[\"relics\"]')")
+    monkeypatch.setenv("ISTOTA_TASK_ID", str(_task(config, author="someone@elsewhere.example")))
+    assert _run("list")["reason"] == "not_allowed_here"
+
+
+def test_a_user_can_let_their_own_texts_in(config, monkeypatch, tmp_path):
+    with db.get_db(config.db_path) as conn:
+        conn.execute("INSERT INTO user_profiles (user_id, weak_turn_scopes) VALUES ('alice', '[\"relics\"]')")
+    monkeypatch.setenv("ISTOTA_TASK_ID", str(REFUSED["a text message"](config)))
+    # What the proxy says of such a turn: no workspace, so the page is in its own directory.
+    monkeypatch.setenv("ISTOTA_WITHHELD_SCOPES", "files,memory,email")
+    page = tmp_path / "deferred" / "trip.html"
+    page.write_text(PAGE)
+    assert _save(page)["status"] == "ok"
+    assert _save(_page(config))["reason"] == "host_path_refused"
+
+
+def test_a_members_own_turn_in_a_shared_room_may(config, monkeypatch):
+    monkeypatch.setenv("ISTOTA_TASK_ID", str(_task(config, conversation_token=_room(config, member="bob"))))
+    assert _save(_page(config))["status"] == "ok"
+
+
+def _job(cfg, **columns):
+    names = ["user_id", "name", "cron_expression", "prompt", *columns]
+    with db.get_db(cfg.db_path) as conn:
+        return conn.execute(
+            f"INSERT INTO scheduled_jobs ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})",
+            ("alice", "spending", "0 7 * * *", "refresh the page", *columns.values()),
+        ).lastrowid
+
+
+def test_the_owners_scheduled_job_keeps_a_page_current(config, monkeypatch):
+    first = _made(config)
+    task_id = _task(config, "scheduled", scheduled_job_id=_job(config))
+    monkeypatch.setenv("ISTOTA_TASK_ID", str(task_id))
+    index = load_skill_index(config.skills_dir, bundled_dir=config.bundled_skills_dir)
+    with db.get_db(config.db_path) as conn:
+        reach = room_scopes.reach_for_task(conn, db.get_task(conn, task_id), skill_index=index)
+    # Limited to approved hosts, which costs it other skills and not this one.
+    assert reach.egress_hosts == frozenset() and "browse" in reach.withheld and "relics" not in reach.withheld
+    monkeypatch.setenv("ISTOTA_WITHHELD_SCOPES", ",".join(reach.withheld))
+
+    answer = _save(_page(config, PAGE + "<p>today"))
+
+    assert answer["replaced"] is True and answer["address"].endswith(f"/{first.id}/")
+
+
+def test_a_job_that_answers_a_strangers_mail_may_not(config, monkeypatch):
+    job = _job(config, precheck="istota-skill email watch --account work", send_mail="policy")
+    trigger = '{"kind": "imap", "account": "work", "folder": "INBOX", "uidvalidity": 7, "uid": 42}'
+    monkeypatch.setenv("ISTOTA_TASK_ID", str(_task(config, "scheduled", scheduled_job_id=job, trigger_key=trigger)))
+    assert _run("list")["reason"] == "not_allowed_here"
+
+
+@pytest.mark.parametrize("change", [
+    {"relics": RelicsConfig(enabled=False)}, {"web": WebConfig(enabled=False)}, {"site": SiteConfig(hostname="")},
+])
+def test_it_is_neither_offered_nor_run_where_a_relic_would_not_open(config, change):
+    _made(config)
+    index = load_skill_index(config.skills_dir, bundled_dir=config.bundled_skills_dir)
+    assert "relics" not in effective_disabled_skills(config, "alice", index)
+    for name, value in change.items():
+        setattr(config, name, value)
+    assert "relics" in effective_disabled_skills(config, "alice", index)
+    for argv in (("list",), ("remove", "trip"), ("save", _page(config), "--name", "trip", "--title", "New")):
+        assert _run(*argv)["reason"] == "not_available"
+    assert [relic.title for relic in store.list_for_user(config.db_path, "alice")] == ["Trip"]
+
+
+def test_an_incognito_room_is_not_offered_it():
+    assert "relics" in room_scopes.INCOGNITO_DISABLED_SKILLS
+
+
+# --- save --------------------------------------------------------------------
+
+
+def test_a_saved_page_has_an_address(config):
+    answer = _save(_page(config))
+    [relic] = store.list_for_user(config.db_path, "alice")
+    assert answer == {
+        "status": "ok", "name": "trip", "title": "Trip", "replaced": False,
+        "address": f"https://istota.example.com/istota/relics/{relic.id}/",
+    }
+    assert store.read_document(config.db_path, relic.id) == PAGE.encode()
+    assert (relic.user_id, relic.source_path) == ("alice", "pages/trip.html")
+
+
+def test_the_same_name_replaces_the_page_and_keeps_what_was_saved(config):
+    first = _save(_page(config))
+    [relic] = store.list_for_user(config.db_path, "alice")
+    store.merge_data(config.db_path, "alice", relic.id, store.DataChange(set={"score": "3"}))
+    second = _save(_page(config, PAGE + "more"), title="Trip 2")
+    assert (second["address"], second["replaced"], second["title"]) == (first["address"], True, "Trip 2")
+    assert store.read_data(config.db_path, "alice", relic.id) == {"score": "3"}
+
+
+@pytest.mark.parametrize("text, reason", [
+    ("# A trip\n\n<b>bold</b>", "not_html"),
+    ("", "not_html"),
+    (b"<!doctype html>\xff", "not_utf8"),
+    (b"<p>" + b"a" * store.MAX_FILE_BYTES, "too_large"),
+    ('<!doctype html><img src="https://example.org/a.png">', "will_not_load"),
+])
+def test_a_refused_file_leaves_the_former_version(config, text, reason):
+    relic = _made(config)
+    assert _save(_page(config, text))["reason"] == reason
+    assert store.list_for_user(config.db_path, "alice") == [relic]
+    assert store.read_document(config.db_path, relic.id) == PAGE.encode()
+
+
+@pytest.mark.parametrize("name, title", [("My Trip", "Trip"), ("../trip", "Trip"), ("trip", "  ")])
+def test_a_bad_name_is_refused(config, name, title):
+    assert _save(_page(config), name, title)["reason"] == "bad_name"
+
+
+def test_one_more_than_the_limit_is_refused(config):
+    config.relics.max_per_user = 1
+    _made(config)
+    answer = _save(_page(config), name="other")
+    assert answer["reason"] == "too_many" and "1" in answer["error"]
+    assert _save(_page(config))["status"] == "ok"
+
+
+def test_what_will_not_load_is_listed(config):
+    answer = _save(_page(config, """<!doctype html>
+        <link rel="preconnect" href="https://fonts.example.org">
+        <script>const peer = new RTCPeerConnection();</script>"""))
+    assert answer["reason"] == "will_not_load"
+    assert answer["found"] == [
+        "<link rel> preconnect", "<link href> https://fonts.example.org", "<script> RTCPeerConnection",
+    ]
+    assert store.list_for_user(config.db_path, "alice") == []
+
+
+def test_a_long_list_is_cut_and_counted(config):
+    text = "<!doctype html>" + "".join(f'<img src="{n}.png">' for n in range(check.MAX_LISTED + 7))
+    answer = _save(_page(config, text))
+    assert len(answer["found"]) == check.MAX_LISTED and answer["more"] == 7
+
+
+def test_a_file_that_takes_too_long_to_check_is_refused(config, monkeypatch):
+    monkeypatch.setattr(check, "TIMEOUT_SECONDS", 2)
+    started = time.monotonic()
+    answer = _save(_page(config, "<!doctype html>" + "<a " * 200_000))
+    assert answer["reason"] == "too_complex"
+    assert time.monotonic() - started < 10
+    assert store.list_for_user(config.db_path, "alice") == []
+
+
+def test_a_check_left_behind_ends_itself():
+    child = subprocess.run(check._command(1), input=b"<a " * 200_000, capture_output=True, timeout=30)
+    assert child.returncode == -signal.SIGALRM
+
+
+def test_a_check_that_breaks_saves_nothing(config, monkeypatch):
+    monkeypatch.setattr(check, "_command", lambda timeout: ["/nonexistent"])
+    assert _save(_page(config))["reason"] == "check_failed"
+    assert store.list_for_user(config.db_path, "alice") == []
+
+
+# --- the path ----------------------------------------------------------------
+
+
+def test_only_the_users_own_files_can_be_saved(config, tmp_path):
+    others = config.workspace_path / "Users" / "bob" / "x.html"
+    others.parent.mkdir()
+    others.write_text(PAGE)
+    link = config.workspace_path / "Users" / "alice" / "link.html"
+    link.symlink_to(others)
+    secret = tmp_path / "state" / "secret.html"
+    secret.write_text(PAGE)
+    for path in (others, link, secret, config.workspace_path / "Users/alice/../bob/x.html"):
+        assert _save(path)["reason"] == "host_path_refused"
+    assert _save(link.parent / "pages")["reason"] == "not_a_file"
+    assert store.list_for_user(config.db_path, "alice") == []
+
+
+@pytest.mark.parametrize("swapped", ["file", "folder"])
+def test_a_path_swapped_after_it_was_checked_is_not_followed(config, tmp_path, monkeypatch, swapped):
+    path = _page(config)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "trip.html").write_text("<p>secret")
+    real = skill.parse_and_resolve
+
+    def swap(parser, argv):
+        args = real(parser, argv)
+        if swapped == "file":
+            path.unlink()
+            path.symlink_to(elsewhere / "trip.html")
+        else:
+            path.parent.rename(tmp_path / "moved")
+            path.parent.symlink_to(elsewhere)
+        return args
+
+    monkeypatch.setattr(skill, "parse_and_resolve", swap)
+    assert _save(path)["reason"] == "not_a_file"
+    assert store.list_for_user(config.db_path, "alice") == []
+
+
+def test_a_pipe_is_not_waited_for(config):
+    path = config.workspace_path / "Users" / "alice" / "pipe.html"
+    os.mkfifo(path)
+    assert _save(path)["reason"] == "not_a_file"
+
+
+# --- list and remove ---------------------------------------------------------
+
+
+def test_the_list_has_the_users_own_relics(config):
+    relic = _made(config)
+    _made(config, "other", user="bob")
+    assert _run("list") == {"status": "ok", "relics": [{
+        "name": "trip", "title": "Trip", "saved": relic.updated_at,
+        "address": f"https://istota.example.com/istota/relics/{relic.id}/",
+    }]}
+
+
+def test_the_list_says_which_need_saving_again(config):
+    relic = _made(config)
+    (store.relics_dir(config.db_path) / f"{relic.id}.html").unlink()
+    [listed] = _run("list")["relics"]
+    assert listed["save_again_from"] == "pages/trip.html"
+
+
+def test_a_removed_relic_is_gone(config):
+    relic, kept = _made(config), _made(config, "other")
+    assert _run("remove", "trip") == {"status": "ok", "removed": "trip"}
+    assert store.list_for_user(config.db_path, "alice") == [kept]
+    assert store.read_document(config.db_path, relic.id) is None
+
+
+def test_only_ones_own_can_be_removed(config):
+    theirs = _made(config, "theirs", user="bob")
+    assert _run("remove", "theirs")["reason"] == "not_found"
+    assert store.list_for_user(config.db_path, "bob") == [theirs]
+
+
+# --- the skill's text --------------------------------------------------------
+
+
+def test_the_text_names_only_what_the_program_has():
+    text = (Path(skill.__file__).parent / "skill.md").read_text()
+    verbs = set(re.findall(r"istota-skill relics ([a-z]+)", text))
+    assert verbs == {"save", "list", "remove"}
+    assert "link NAME" not in text and "Add a device" not in text

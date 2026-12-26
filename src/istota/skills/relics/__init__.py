@@ -1,0 +1,180 @@
+"""`istota-skill relics`: the agent's verbs on its user's relics (`istota.relics`).
+
+Runs host-side through the skill proxy, with the daemon's view of the
+filesystem. `save` is the only way a relic gets into the store.
+
+Every verb refuses unless the calling task is its user's own: their turn, or
+their own scheduled job. That is read from the task's row and from what the
+proxy withholds, never from the command line, and a task that cannot be read is
+refused. A guest's and a correspondent's turn, a task nobody asked in a shared
+room and an incognito room get ``not_allowed_here``, and so does a text message
+unless the user added `relics` to what those may reach.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+from typing import TYPE_CHECKING, NoReturn
+
+from istota.relics import check, document, store
+from istota.sandbox.host_paths import open_resolved, user_workspace_root
+from istota.skills._cli import error_envelope, parse_and_resolve, run_skill_cli
+from istota.skills._hostpath import EGRESS, host_path
+from istota.skills._turn_access import calling_task_incognito, calling_turn_passes
+from istota.skills.skills import _guard_skill, _load_context
+
+if TYPE_CHECKING:
+    from istota.config import Config
+
+_MESSAGES = {
+    "bad_name": "--name takes lowercase letters, digits, - and _ (at most 64), and --title may not be empty",
+    "not_utf8": "the file is not UTF-8 text",
+    "not_html": "the file is not an HTML page",
+    "too_large": f"the file is over {store.MAX_FILE_BYTES // (1024 * 1024)} MB",
+    "will_not_load": (
+        "a relic can load nothing from outside itself, and may not use WebRTC, WebTransport or "
+        "connection hints. Put what is listed inline, or take it out, and save again"
+    ),
+    "too_complex": (
+        "the page took too long to check, so nothing was saved. Look for markup that is not "
+        "closed or repeats without end, make the page simpler and save again"
+    ),
+    "check_failed": "the page could not be checked, so nothing was saved",
+}
+
+
+class Refusal(Exception):
+    def __init__(self, reason: str, message: str = "", **extra: object) -> None:
+        super().__init__(message or _MESSAGES[reason])
+        self.reason = reason
+        self.extra = extra
+
+
+def _on_exception(exc: BaseException) -> dict:
+    if isinstance(exc, Refusal):
+        return error_envelope(str(exc), reason=exc.reason, **exc.extra)
+    return error_envelope("the relics could not be read or changed", reason="internal_error",
+                          type=type(exc).__name__)
+
+
+def _caller() -> tuple[Config, str]:
+    """The configuration and the user, once this task may use relics."""
+    ctx = _load_context()
+    config, user_id = ctx["config"], ctx["user_id"]
+    if calling_task_incognito():
+        raise Refusal("not_allowed_here", "relics cannot be used from an incognito room")
+    if (
+        not calling_turn_passes(user_id, config=config)
+        or "relics" in ctx["withheld"]
+        or (ctx["restricted"] and not ctx["weak"])
+    ):
+        raise Refusal("not_allowed_here", "relics can be used only on the user's own turn or in their "
+                                          "own scheduled job, and not from this conversation")
+    unavailable = _guard_skill("relics", ctx)
+    if unavailable:
+        raise Refusal("not_available", unavailable)
+    return config, user_id
+
+
+def _address(config: Config, relic: store.Relic) -> str:
+    from istota.webui.origin import web_ui_url
+
+    return f"{web_ui_url(config)}/relics/{relic.id}/"
+
+
+def _named(config: Config, user_id: str, name: str) -> store.Relic | None:
+    return next((relic for relic in store.list_for_user(config.db_path, user_id) if relic.slug == name), None)
+
+
+def _read_page(path: str) -> bytes:
+    """The file at ``path``, which `parse_and_resolve` checked, following no link that appeared since."""
+    try:
+        fd = open_resolved(path)
+    except OSError as exc:
+        raise Refusal("not_a_file", f"the file could not be opened: {exc.strerror or exc}") from None
+    with os.fdopen(fd, "rb") as handle:
+        content = handle.read(store.MAX_FILE_BYTES + 1)
+    if len(content) > store.MAX_FILE_BYTES:
+        raise Refusal("too_large")
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refusal("not_utf8") from None
+    if not document.is_html(text):
+        raise Refusal("not_html")
+    return content
+
+
+def _source_path(path: str) -> str:
+    """``path`` below the user's folder, or as it is for a file in the task's own directory."""
+    own = user_workspace_root()
+    return os.path.relpath(path, own) if own is not None and path.startswith(f"{own}{os.sep}") else path
+
+
+def _refuse(reason: str, limit: int) -> NoReturn:
+    if reason == "too_many":
+        raise Refusal(reason, f"the user already has {limit} relics, the most this server allows; one has to "
+                              "be removed first") from None
+    raise Refusal(reason) from None
+
+
+def cmd_save(args: argparse.Namespace) -> dict:
+    config, user_id = _caller()
+    content = _read_page(args.file)
+    try:
+        unloadable = check.unloadable(content)
+    except check.CheckError as exc:
+        raise Refusal(exc.reason) from None
+    if unloadable.found:
+        more = {"more": unloadable.more} if unloadable.more else {}
+        raise Refusal("will_not_load", found=list(unloadable.found), **more)
+    replaced = _named(config, user_id, args.name) is not None
+    limit = config.relics.max_per_user
+    try:
+        relic = store.save(
+            config.db_path, user_id, slug=args.name, title=args.title,
+            source_path=_source_path(args.file), content=content, max_per_user=limit,
+        )
+    except store.RelicError as exc:
+        _refuse(exc.reason, limit)
+    return {"status": "ok", "name": relic.slug, "title": relic.title, "replaced": replaced,
+            "address": _address(config, relic)}
+
+
+def cmd_list(args: argparse.Namespace) -> dict:
+    config, user_id = _caller()
+    listed = []
+    for relic in store.list_for_user(config.db_path, user_id):
+        entry = {"name": relic.slug, "title": relic.title, "saved": relic.updated_at,
+                 "address": _address(config, relic)}
+        if relic.missing:
+            entry["save_again_from"] = relic.source_path
+        listed.append(entry)
+    return {"status": "ok", "relics": listed}
+
+
+def cmd_remove(args: argparse.Namespace) -> dict:
+    config, user_id = _caller()
+    relic = _named(config, user_id, args.name)
+    if relic is None or not store.remove(config.db_path, user_id, relic.id):
+        raise Refusal("not_found", "the user has no relic of that name; `relics list` has the names")
+    return {"status": "ok", "removed": relic.slug}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="istota-skill relics", description="Pages made for the user")
+    verbs = parser.add_subparsers(dest="command", required=True)
+    save = verbs.add_parser("save", help="Save an HTML file as a relic, or replace the one of that name")
+    host_path(save, "file", mode=EGRESS, help="The HTML file, in the user's folder")
+    save.add_argument("--name", required=True, help="Short name; the same name again replaces the page")
+    save.add_argument("--title", required=True, help="What the user sees as its title")
+    verbs.add_parser("list", help="The user's relics, the last saved first")
+    remove = verbs.add_parser("remove", help="Delete a relic and what was saved in it")
+    remove.add_argument("name")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_and_resolve(build_parser(), argv)
+    run_skill_cli({"save": cmd_save, "list": cmd_list, "remove": cmd_remove}, args, on_exception=_on_exception)

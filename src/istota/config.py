@@ -3891,6 +3891,8 @@ class Config:
 
         if web_ui_url(self) is not None:
             caps.add("web")
+            if self.relics.enabled:
+                caps.add("relics")
         return caps
 
     def is_admin(self, user_id: str) -> bool:
