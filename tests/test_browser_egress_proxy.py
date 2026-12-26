@@ -849,6 +849,108 @@ class TestANamedExit:
         assert stub.heads == [] and connected == [(PUBLIC, 443)]
 
 
+class TestTheExitListeners:
+    """One more proxy per Chrome and exit, for a page a task asked to read through it."""
+
+    FIRST, SECOND = TestANamedExit.FIRST, TestANamedExit.SECOND
+    EXITS = {"exits": {"warsaw": [FIRST, SECOND], "malmo": ["se-mma-wg-101"]}, "hosts": {"news.example": "malmo"}}
+
+    @pytest.fixture(autouse=True)
+    def configured(self, monkeypatch):
+        monkeypatch.setenv("BROWSER_REFUSAL_MARK", "per-start-mark")
+        monkeypatch.setenv("VPN_HOSTS", "*,!bank.example")
+        monkeypatch.setenv("VPN_EXITS", json.dumps(self.EXITS))
+
+    vpn = TestANamedExit.vpn
+
+    def _used(self, proxy_module, monkeypatch, port, host="news.example", since=0.0):
+        """What browse_api learns of a listener on ``port``, taken for the exit `warsaw`'s."""
+        monkeypatch.setattr(proxy_module, "EXIT_PORT", port - 1)
+        return proxy_module.relay_used(0, "warsaw", host, 443, since)
+
+    def test_the_ports(self, proxy_module):
+        assert proxy_module.exit_names() == ("default", "warsaw", "malmo")
+        assert [proxy_module.exit_port(0, name) for name in ("default", "warsaw", "malmo")] == [9400, 9401, 9402]
+        assert proxy_module.exit_port(2, "malmo") == 9466
+
+    @pytest.mark.parametrize("value", ["", "{", '{"exits": {}, "hosts": {}}'])
+    def test_none_without_exits(self, proxy_module, monkeypatch, value):
+        monkeypatch.setenv("VPN_EXITS", value)
+        assert proxy_module.exit_names() == ()
+        assert [port for port, _, _ in proxy_module.listeners(2, ("wiki.corp",))] == [9225, 9226]
+
+    def test_each_reads_everything_by_its_exit_and_nothing_private(self, proxy_module):
+        found = {port: (grants, route) for port, grants, route in proxy_module.listeners(2, ("wiki.corp",))}
+        assert sorted(found) == [9225, 9226, 9400, 9401, 9402, 9432, 9433, 9434]
+        for port in (9225, 9226):
+            assert found[port] == (("wiki.corp",), proxy_module.vpn_route())
+        for port, name in ((9400, "default"), (9401, "warsaw"), (9434, "malmo")):
+            grants, route = found[port]
+            assert grants == ()
+            # A host read directly, and one with an exit of its own, too.
+            for host in ("bank.example", "news.example", "other.example"):
+                assert route.way(host, True).exit == name
+
+    def test_the_vpns_own_exit_while_it_is_suspended(self, proxy_module, monkeypatch, tmp_path):
+        host = StateFile(tmp_path / "state.json")
+        host.write()
+        monkeypatch.setattr(sys.modules["lib.istota_vpn_route"], "STATE_FILE", str(host.path))
+        route = dict((port, route) for port, _, route in proxy_module.listeners(1, ()))
+        assert route[9225].way("other.example", True) is None
+        assert route[9400].way("other.example", True) == sys.modules["lib.istota_vpn_route"].Way("default", ())
+
+    def test_the_relay_a_page_used(self, run_proxy, proxy_module, monkeypatch, upstream, vpn):
+        stub, route = vpn(upstream.port, first=DEAD)
+        port, _ = run_proxy({"news.example": [PUBLIC]}, vpn=route, relays=stub)
+        assert _ask(port, _connect_request("news.example:443")).startswith(b"HTTP/1.1 200")
+        after = time.monotonic()
+        assert self._used(proxy_module, monkeypatch, port) == self.SECOND
+        assert self._used(proxy_module, monkeypatch, port, "other.example") is None
+        assert self._used(proxy_module, monkeypatch, port, since=after) is None
+
+    def test_no_relay_for_the_default_exit_or_a_failure(self, run_proxy, proxy_module, monkeypatch, upstream, vpn):
+        stub, route = vpn(upstream.port, first=DEAD, second=DEAD, hosts=("plain.example",))
+        port, _ = run_proxy({"news.example": [PUBLIC], "plain.example": [PUBLIC]}, vpn=route, relays=stub)
+        assert _ask(port, _connect_request("plain.example:443")).startswith(b"HTTP/1.1 200")
+        assert _ask(port, _connect_request("news.example:443")).startswith(b"HTTP/1.1 502")
+        assert self._used(proxy_module, monkeypatch, port, "plain.example") is None
+        assert self._used(proxy_module, monkeypatch, port) is None
+
+    def test_the_relays_kept_are_bounded(self, run_proxy, proxy_module, monkeypatch, vpn):
+        monkeypatch.setattr(proxy_module, "RELAYS_KEPT", 2)
+        with socket.create_server(("127.0.0.1", 0)) as far:
+            stub, route = vpn(far.getsockname()[1], host_exits=(("*", "warsaw"),))
+            names = ("a.example", "b.example", "c.example")
+            port, _ = run_proxy({name: [PUBLIC] for name in names}, vpn=route, relays=stub)
+            for name in names:
+                with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                    sock.sendall(_connect_request(f"{name}:443"))
+                    assert sock.recv(4096).startswith(b"HTTP/1.1 200")
+        assert [self._used(proxy_module, monkeypatch, port, name) for name in names] == [None, self.FIRST, self.FIRST]
+
+    @pytest.mark.parametrize("target", [
+        "/relay-used?host=news.example&port=443&since=0",
+        "http://127.0.0.1:9401/relay-used?host=news.example&port=443&since=0",
+    ])
+    def test_a_page_cannot_ask_for_it(self, run_proxy, upstream, vpn, target):
+        stub, route = vpn(upstream.port)
+        port, _ = run_proxy({"news.example": [PUBLIC]}, vpn=route, relays=stub)
+        _ask(port, _connect_request("news.example:443"))
+        reply = _ask(port, f"GET {target} HTTP/1.1\r\nX-Istota-Refused: guessed\r\n\r\n".encode())
+        assert reply.startswith((b"HTTP/1.1 400", b"HTTP/1.1 403"))
+        assert b"waw" not in reply
+
+    def test_why_an_exit_could_not_read_a_page_is_asked_of_its_own_listener(
+        self, run_proxy, proxy_module, monkeypatch, vpn,
+    ):
+        stub, route = vpn(first=DEAD, second=DEAD)
+        port, _ = run_proxy({"news.example": [PUBLIC]}, vpn=route, relays=stub)
+        _ask(port, _connect_request("news.example:443"))
+        monkeypatch.setattr(proxy_module, "EXIT_PORT", port - 1)
+        assert proxy_module.failure_cause(0, "news.example", 443, 0.0, "warsaw") == "vpn_exit_unavailable"
+        assert proxy_module.failure_cause(0, "news.example", 443, 0.0, "gone") is None
+
+
 class TestThePdfReaderTakesTheSameGrant:
     def test_a_listed_name_on_loopback_is_refused(self, proxy_module, monkeypatch):
         import pdf_text
