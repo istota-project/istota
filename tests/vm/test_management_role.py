@@ -207,6 +207,7 @@ class TestTheRoleInProxiedMode(_RoleChecks):
         wanting = copy.deepcopy(variables)
         wanting["istota_plan"]["config"].setdefault("brain", {})["kind"] = "claude_code"
         tag = variables["istota_release"]
+        lima.drop_other_release_images(stack, keep=tag)  # room for a second image of this release
         image_env = (f"docker image inspect -f '{{{{range .Config.Env}}}}{{{{println .}}}}{{{{end}}}}' "
                      f"istota:{tag}")
         try:
