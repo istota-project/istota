@@ -260,6 +260,8 @@ address = "10.64.0.2/32"
 | `public_key` | `""` | For `custom` only: the server's public key |
 
 - With several servers to choose from, one is picked at random each time the VPN starts. With `countries`, `cities` and `relays` all empty, it can be in any country. [`istota-stack vpn rotate`](../cli/istota-stack.md#the-vpn-for-web-reads) picks again.
+- The list of a provider's servers is fetched when the stack starts and before a suspended VPN is tried again, if the stored one is more than a day old or lacks one of the `relays`. The request goes to the provider from the server's own address. If it fails, the VPN uses the list it has. `protonvpn` always uses the list that came with this version.
+- A server in `relays` that the provider does not have is left out. `istota-stack up` and [`istota-stack vpn status`](../cli/istota-stack.md#the-vpn-for-web-reads) name it.
 - With `custom` the exit is that one server, and `countries`, `cities` and `relays` are ignored.
 - An invalid entry in a list is dropped with a warning, and `istota apply` and Admin > Configuration refuse the change. If nothing valid is left in `countries`, `cities` or `relays`, the VPN does not start, because an empty list would mean any country. If nothing valid is left in `uses`, everything uses the VPN, as when `uses` is not set. Any other value of `when_down` is read as `"block"`.
 - Site lists apply to the address a read goes to. Tumblr and Are.na are read from `api.tumblr.com` and `api.are.na`, so `tumblr.com` and `are.na` in `hosts` or `direct_hosts` cover them.

@@ -28,6 +28,17 @@ services:
     configs:
       - source: vpn_control_roles
         target: /gluetun/auth/config.toml
+    # The provider's servers, which istota-stack has gluetun's updater fetch before
+    # a start (`vpn_refresh_servers`): the image's own list is of the day it was
+    # built. The directory, since the file is replaced by a rename. gluetun uses
+    # the newer of the two, and its own when there is no file.
+    volumes:
+      - type: bind
+        source: ${ISTOTA_VPN_SERVERS_DIR:-/srv/app/istota/vpn-servers}
+        target: /servers
+        read_only: true
+        bind:
+          create_host_path: true
     environment:
       VPN_TYPE: wireguard
       VPN_SERVICE_PROVIDER: ${ISTOTA_VPN_PROVIDER:-}
@@ -41,6 +52,7 @@ services:
       WIREGUARD_ENDPOINT_IP: ${ISTOTA_VPN_ENDPOINT_IP:-}
       WIREGUARD_ENDPOINT_PORT: ${ISTOTA_VPN_ENDPOINT_PORT:-}
       WIREGUARD_PUBLIC_KEY: ${ISTOTA_VPN_PUBLIC_KEY:-}
+      STORAGE_FILEPATH: /servers/servers.json
       HTTPPROXY: "on"
       HTTPPROXY_LOG: "off"
       HTTP_CONTROL_SERVER_ADDRESS: 127.0.0.1:8000
