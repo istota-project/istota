@@ -98,11 +98,10 @@ class TestAFileWrittenThroughStorage:
 
         Worth stating because it is the part that could plausibly not work:
         Nextcloud is being told about a file that appeared underneath it without
-        its knowledge, and nothing in this repo runs `occ files:scan`. A
-        PROPFIND of the parent picks it up because `provision-nc.sh` sets
-        `filesystem_check_changes` on the mount. The first write and listing
-        below are the control: without that option a folder still shows what it
-        held at its first full scan, and only a later file goes missing.
+        its knowledge. A PROPFIND of the parent picks it up because
+        `provision-nc.sh` sets `filesystem_check_changes` on the mount. Without
+        it, a tree Nextcloud has scanned once never shows a later file, so the
+        test scans the tree before it writes the file it looks for.
         """
         nextcloud = stack.service("nextcloud")
         _run(stack, (
@@ -110,12 +109,11 @@ class TestAFileWrittenThroughStorage:
             "p = pathlib.Path('/tmp/first.txt'); p.write_text('first');"
             "storage.upload_file_to_inbox_v2(c, 'testuser', p)"
         ))
-        # Listed twice from the top, so the folder's size is computed: an
-        # uncomputed one is rescanned whatever the option says.
-        for path in (BOT_MOUNT_POINT, *(f"{BOT_MOUNT_POINT}/{p}" for p in (
-            "Users", "Users/testuser", "Users/testuser/inbox",
-        ))) * 2:
-            nextcloud.files(path)
+        # Until every folder above it has a computed size, Nextcloud rescans
+        # whatever the option says. A whole scan is what ends that.
+        nextcloud._occ(
+            "files:scan", f"--path=/{nextcloud.bot_user}/files/{BOT_MOUNT_POINT}",
+        )
         time.sleep(1.1)  # storage mtimes are whole seconds
         name = _unique("note") + ".txt"
         body = f"written by storage.py for {name}"
