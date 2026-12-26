@@ -1,0 +1,452 @@
+"""The child that decodes one image somebody else made.
+
+`decode_worker` spawns it with a clean environment and, in the daemon, inside a
+namespace that shows no data (ISSUE-1506). Every `Image.open` in `src/istota` is here;
+`tests/test_image_formats.py` fails on one anywhere else.
+
+One request on stdin, one answer on stdout, each a four-byte length, a JSON
+header and raw bytes. A request's header is the operation's parameters and the
+bytes after it are the file. An answer is `{"ok": true, "fields", "blobs"}` with the blobs'
+lengths, followed by them, or `{"ok": false, "error", "name", "fields"}`, where
+`error` is one of `ERRORS` and `name` an exception's class name. No path and no
+message text crosses in either direction.
+
+The operations take their limits as parameters, so a number lives with the
+caller whose policy it is. Heavy imports are inside the functions: each
+operation pays only for its own.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import math
+import signal
+import sys
+
+#: What an answer's `error` may be.
+ERRORS = frozenset({
+    "request", "decoder_missing", "unidentified", "too_many_pixels", "bomb",
+    "memory", "failed",
+})
+
+MIB = 1024 * 1024
+#: The address space each operation may take, on Linux. A 50 MP picture is
+#: 200 MB decoded, and turning, converting and flattening it hold copies.
+MEMORY_BYTES = {
+    "render": 2048 * MIB,
+}
+#: The variables an operation takes from the parent's environment.
+ENVIRONMENT: dict[str, tuple[str, ...]] = {}
+#: The largest file the child writes, where a decoder or Tesseract spools.
+FILE_BYTES = 512 * MIB
+
+
+class Refused(Exception):
+    """An image this operation answers no picture for."""
+
+    def __init__(self, error: str, **fields):
+        super().__init__(error)
+        self.error = error
+        self.fields = fields
+
+
+# --------------------------------------------------------------------------
+# renditions of an attachment (`image_attachments`)
+# --------------------------------------------------------------------------
+
+# Decoded Pillow format -> the format the rewrite writes.
+#
+# TIFF goes to PNG rather than JPEG because a TIFF is more often a scan than a
+# photograph. WebP stays WebP: re-encoding a well-compressed WebP
+# screenshot to PNG can multiply its size several-fold, which spends the
+# encoded-byte budget for nothing.
+_OUTPUT_FORMAT_BY_SOURCE = {
+    "PNG": "PNG",
+    "GIF": "PNG",
+    "BMP": "PNG",
+    "DIB": "PNG",
+    "TIFF": "PNG",
+    "WEBP": "WEBP",
+    "JPEG": "JPEG",
+    "MPO": "JPEG",
+    "HEIF": "JPEG",
+    "HEIC": "JPEG",
+}
+_FALLBACK_OUTPUT_FORMAT = "PNG"
+
+# Which colour space a Pillow mode belongs to, for the ICC decision below.
+# Alpha is not a colour space, so RGBA sits with RGB; a palette's entries are
+# RGB triples, so P does too.
+_MODE_FAMILY = {
+    "1": "L",
+    "L": "L",
+    "LA": "L",
+    "I": "L",
+    "I;16": "L",
+    "F": "L",
+    "La": "L",
+    "P": "RGB",
+    "PA": "RGB",
+    "RGB": "RGB",
+    "RGBA": "RGB",
+    "RGBa": "RGB",
+    "RGBX": "RGB",
+}
+
+# The formats where a decode-time scale hint actually saves memory. libjpeg and
+# libheif can both downsample while decoding, so a large photograph never fully
+# lands in RAM before it is thumbnailed.
+_DRAFT_FORMATS = frozenset({"JPEG", "MPO", "HEIF", "HEIC"})
+
+
+def _open(data: bytes):
+    """`data` opened as one of the formats people send; its header alone is read."""
+    from PIL import Image
+
+    from istota.lib.image_formats import openable_formats
+
+    return Image.open(io.BytesIO(data), formats=openable_formats())
+
+
+def _check_pixels(size, limit: int) -> None:
+    """Refuse on the declared size, before anything decodes. A per-call check
+    and never Pillow's own module global, which other callers in this process
+    would share when the tests run this in theirs."""
+    pixels = size[0] * size[1]
+    if pixels > limit:
+        raise Refused("too_many_pixels", pixels=pixels)
+
+
+def render(data: bytes, params: dict) -> tuple[dict, list[bytes]]:
+    """Up to two renditions of one attachment, both from one decode.
+
+    The vision rendition obeys the long edge and the area cap, the OCR one the
+    long edge only. `verbatim` answers that the file already is the vision
+    rendition, and no blob carries it.
+    """
+    from PIL import ImageOps
+
+    max_edge, max_area = params["max_edge"], params["max_area"]
+    with _open(data) as opened:
+        _check_pixels(opened.size, params["max_pixels"])
+        source_format = (opened.format or "").upper()
+        output_format = _OUTPUT_FORMAT_BY_SOURCE.get(source_format, _FALLBACK_OUTPUT_FORMAT)
+        icc = opened.info.get("icc_profile")
+
+        # Read the orientation off the header, before the transpose clears it.
+        # A mirror-only orientation changes no dimension, so comparing sizes
+        # across the transpose would miss it.
+        try:
+            orientation = opened.getexif().get(0x0112, 1) or 1
+        except Exception:
+            orientation = 1
+
+        # Every format, not a GIF special case: TIFF is the standard container
+        # for fax and multi-page scanner output. MPO is excluded, and it is the
+        # one exclusion worth being explicit about. An ordinary phone photo is
+        # frequently MPO, whose second image is a gain map, a depth map or a
+        # parallax pair rather than a page. It is still decoded as its first
+        # image, which is the picture.
+        frames = 1 if source_format == "MPO" else _frame_count(opened)
+
+        if source_format in _DRAFT_FORMATS:
+            draft_size = _fit_long_edge(opened.size, max_edge)
+            if draft_size != opened.size:
+                # Ask the decoder to downsample on the way in, so a 50 MP
+                # panorama does not fully decode into RAM before it is
+                # thumbnailed. Hinted at the *long-edge* size, which is the
+                # larger of the two renditions, and computed pre-transpose
+                # because that is the orientation the decoder is about to read.
+                # A long-edge box is symmetric under an axis swap, so the hint
+                # is the same either way.
+                try:
+                    opened.draft("RGB", draft_size)
+                except Exception:  # pragma: no cover - decoder dependent
+                    pass
+
+        decoded = ImageOps.exif_transpose(opened) or opened
+
+        # Both target sizes come off the *transposed* image. Computing them
+        # from `opened.size` instead squashes a sideways phone photo back into
+        # the source's aspect ratio: the resize below would be handed a
+        # landscape box for a portrait image.
+        ocr_size = _fit_long_edge(decoded.size, max_edge)
+        vision_size = _fit_area(ocr_size, max_area)
+
+        alpha = _has_alpha(decoded)
+        vision_keeps_alpha = alpha and output_format in ("PNG", "WEBP")
+        lossless = output_format == "WEBP" and _webp_is_lossless(data)
+
+        verbatim = not (
+            vision_size != decoded.size
+            or output_format != source_format
+            or frames > 1
+            or orientation not in (0, 1)
+        )
+        blobs = []
+        if not verbatim:
+            blobs.append(_save(
+                decoded, output_format, vision_size, flatten=not vision_keeps_alpha,
+                icc=icc, lossless=lossless, quality=params["jpeg_quality"],
+            ))
+
+        # A second rendition when the area cap actually binds, or when the
+        # vision rendition kept its alpha: a dark-mode screenshot with a
+        # transparent background otherwise reaches Tesseract as whatever the
+        # RGB channels hold under the alpha, frequently black on black.
+        separate_ocr = ocr_size != vision_size or vision_keeps_alpha
+        if separate_ocr:
+            blobs.append(_save(
+                decoded, output_format, ocr_size, flatten=True,
+                icc=icc, lossless=lossless, quality=params["jpeg_quality"],
+            ))
+        return {
+            "source_format": source_format,
+            "output_format": output_format,
+            "frames": frames,
+            "size": list(decoded.size),
+            "vision_size": list(vision_size),
+            "ocr_size": list(ocr_size),
+            "verbatim": verbatim,
+            "separate_ocr": separate_ocr,
+        }, blobs
+
+
+def _save(decoded, output_format: str, size, *, flatten, icc, lossless, quality) -> bytes:
+    """One rendition at `size`, in `output_format`."""
+    from PIL import Image
+
+    prepared = _to_output_mode(decoded, output_format, flatten=flatten)
+    if prepared.size != tuple(size):
+        prepared = prepared.resize(size, Image.Resampling.LANCZOS)
+
+    kwargs: dict = {}
+    icc = _icc_for(icc, decoded, output_format, flatten=flatten)
+    if icc:
+        kwargs["icc_profile"] = icc
+    if output_format == "JPEG":
+        kwargs.update(quality=quality, optimize=True)
+    elif output_format == "PNG":
+        kwargs["optimize"] = True
+    elif output_format == "WEBP":
+        # Match the source's own compression rather than always writing
+        # lossless. Encoding a *lossy* WebP photo losslessly inflates it about
+        # thirtyfold on the same pixels (measured 21 KB at quality 85 against
+        # 637 KB lossless), which alone cuts a send's capacity from twenty
+        # images to nine against the encoded-byte budget. A lossless screenshot
+        # re-encoded lossily gets ringing on every glyph edge, and it is the
+        # OCR rendition that then reads it.
+        if lossless:
+            kwargs["lossless"] = True
+        else:
+            kwargs["quality"] = quality
+    out = io.BytesIO()
+    prepared.save(out, output_format, **kwargs)
+    return out.getvalue()
+
+
+def _target_mode(decoded, output_format: str, *, flatten: bool) -> str:
+    """The mode a rendition will be written in, decided in one place.
+
+    Named separately from the conversion below because the ICC decision needs
+    the answer without doing the work.
+    """
+    if _has_alpha(decoded) and not flatten and output_format in ("PNG", "WEBP"):
+        return "RGBA"
+    if output_format in ("PNG", "JPEG") and decoded.mode in ("L", "1", "I;16", "I"):
+        # A grayscale scan stays grayscale rather than tripling its decoded
+        # buffer for the resize and forfeiting its grayscale ICC profile for
+        # nothing. WebP stays out: it has no native grayscale.
+        return "L"
+    return "RGB"
+
+
+def _to_output_mode(decoded, output_format: str, *, flatten: bool):
+    """Normalize the mode *before* any resize, which is load-bearing.
+
+    `Image.resize` silently replaces the resampling filter with NEAREST for
+    modes "P" and "1", so a palette GIF or a bilevel scan reaching the resize
+    in its own mode is downscaled by point sampling.
+    """
+    from PIL import Image
+
+    mode = _target_mode(decoded, output_format, flatten=flatten)
+
+    if _has_alpha(decoded) and mode != "RGBA":
+        rgba = decoded.convert("RGBA")
+        flat = Image.new("RGB", rgba.size, (255, 255, 255))
+        flat.paste(rgba, mask=rgba.split()[3])
+        return flat if mode == "RGB" else flat.convert(mode)
+    if decoded.mode == mode:
+        return decoded
+    return decoded.convert(mode)
+
+
+def _webp_is_lossless(data: bytes) -> bool:
+    """Whether a WebP file holds a lossless bitstream.
+
+    Pillow does not report this — `Image.open(...).info` is identical for both
+    — and the difference is thirtyfold in the output, so it is read off the
+    container: a RIFF chunk of `VP8L` is lossless, `VP8 ` is lossy, and `VP8X`
+    is an extended header whose real bitstream chunk follows it.
+
+    Defaults to lossy when the chunks do not say, which is the safe direction:
+    guessing lossy costs a mild quality loss, while guessing lossless costs an
+    order of magnitude of the byte budget and evicts other images from the send
+    outright.
+    """
+    head = data[:4096]
+    if head[:4] != b"RIFF" or head[8:12] != b"WEBP":
+        return False
+
+    offset = 12
+    while offset + 8 <= len(head):
+        fourcc = head[offset : offset + 4]
+        if fourcc == b"VP8L":
+            return True
+        if fourcc == b"VP8 ":
+            return False
+        size = int.from_bytes(head[offset + 4 : offset + 8], "little")
+        # Chunks are padded to an even length.
+        offset += 8 + size + (size & 1)
+    return False
+
+
+def _icc_for(icc, decoded, output_format: str, *, flatten: bool):
+    """The profile to write with this rendition, or None if it no longer fits."""
+    if not icc:
+        return None
+    target = _target_mode(decoded, output_format, flatten=flatten)
+    return icc if _icc_still_applies(decoded.mode, target) else None
+
+
+def _icc_still_applies(source_mode: str, target_mode: str) -> bool:
+    """Whether the source's ICC profile still describes the rendition.
+
+    A profile characterizes a colour space, not a file, so carrying one across
+    a conversion that changed the space is worse than dropping it: a CMYK scan
+    converted to RGB would ship its CMYK profile on an RGB JPEG, and every
+    colour-managed consumer renders that wrong. Alpha is not a colour space, so
+    RGBA to RGB keeps it; grayscale to RGB does not.
+    """
+    return _MODE_FAMILY.get(source_mode, source_mode) == _MODE_FAMILY.get(
+        target_mode, target_mode
+    )
+
+
+def _fit_long_edge(size, max_edge: int) -> tuple[int, int]:
+    width, height = size
+    if max(width, height) <= max_edge:
+        return (width, height)
+    scale = max_edge / max(width, height)
+    return (max(1, int(width * scale)), max(1, int(height * scale)))
+
+
+def _fit_area(size, max_area: int) -> tuple[int, int]:
+    width, height = size
+    if width * height <= max_area:
+        return (width, height)
+    scale = math.sqrt(max_area / (width * height))
+    return (max(1, int(width * scale)), max(1, int(height * scale)))
+
+
+def _has_alpha(image) -> bool:
+    # "La" and "RGBa" are the premultiplied forms. They matter beyond
+    # completeness: Pillow refuses every conversion out of "La", so an image in
+    # that mode missing from this list takes the plain-convert path and comes
+    # back to the user as "it could not be prepared (ValueError)" rather than
+    # being flattened.
+    return image.mode in ("RGBA", "LA", "PA", "La", "RGBa") or "transparency" in image.info
+
+
+def _frame_count(image) -> int:
+    try:
+        return int(getattr(image, "n_frames", 1) or 1)
+    except Exception:  # pragma: no cover - decoder dependent
+        return 1
+
+
+# --------------------------------------------------------------------------
+# the protocol
+# --------------------------------------------------------------------------
+
+OPERATIONS = {"render": render}
+
+
+def pack(header: dict, *blobs: bytes) -> bytes:
+    raw = json.dumps(header, separators=(",", ":")).encode("ascii")
+    return b"".join((len(raw).to_bytes(4, "big"), raw, *blobs))
+
+
+def unpack(raw: bytes) -> tuple[dict, memoryview]:
+    """The header and what follows it. Raises `ValueError` on anything else."""
+    length = int.from_bytes(raw[:4], "big")
+    if len(raw) < 4 or len(raw) - 4 < length:
+        raise ValueError("short message")
+    header = json.loads(raw[4 : 4 + length].decode("ascii"))
+    if not isinstance(header, dict):
+        raise ValueError("not an object")
+    return header, memoryview(raw)[4 + length :]
+
+
+def _failure(error: str, name: str = "", **fields) -> bytes:
+    return pack({"ok": False, "error": error, "name": name, "fields": fields})
+
+
+def serve(op: str, raw: bytes) -> bytes:
+    """The answer to one request. Never raises for anything an image can do."""
+    try:
+        params, data = unpack(raw)
+        operation = OPERATIONS[op]
+    except (ValueError, KeyError, RecursionError):
+        return _failure("request")
+    try:
+        from PIL import Image, UnidentifiedImageError
+    except ImportError:
+        return _failure("decoder_missing")
+    try:
+        fields, blobs = operation(bytes(data), params)
+    except Refused as exc:
+        return _failure(exc.error, **exc.fields)
+    except UnidentifiedImageError:
+        return _failure("unidentified", "UnidentifiedImageError")
+    except Image.DecompressionBombError:
+        # Pillow raises this above roughly 179 MP, whatever ceiling the caller
+        # named. By name, so the very largest declared images are refused for
+        # having too many pixels rather than reported as corrupt.
+        return _failure("bomb", "DecompressionBombError")
+    except MemoryError:
+        return _failure("memory", "MemoryError")
+    except Exception as exc:  # noqa: BLE001 - any decoder failure is an answer
+        return _failure("failed", type(exc).__name__)
+    return pack(
+        {"ok": True, "fields": fields, "blobs": [len(blob) for blob in blobs]}, *blobs,
+    )
+
+
+def _limit(op: str, deadline: int) -> None:
+    # The default SIGALRM disposition ends the process even inside a decoder's
+    # C code, so a child whose parent died still exits.
+    signal.alarm(deadline)
+    if not sys.platform.startswith("linux"):
+        return
+    import resource
+
+    memory = MEMORY_BYTES[op]
+    resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (FILE_BYTES, FILE_BYTES))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+def main(argv: list[str] | None = None) -> int:
+    op, deadline = sys.argv[1:] if argv is None else argv
+    _limit(op, max(1, int(deadline)))
+    answer = serve(op, sys.stdin.buffer.read())
+    sys.stdout.buffer.write(answer)
+    sys.stdout.buffer.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

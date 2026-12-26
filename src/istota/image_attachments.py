@@ -8,8 +8,10 @@ invisible, and the model would then infer from the filename or the conversation
 and answer as though it had seen it.
 
 This module is the input half of the fix. It owns extension screening,
-pre-decode refusal, Pillow decoding, EXIF transpose, resizing, conversion to a
-provider-safe format, OCR invocation, and the model-facing notices. It returns
+pre-decode refusal, the limits, where the renditions go, OCR invocation, and the
+model-facing notices. The decode itself (EXIF transpose, resizing, conversion to
+a provider-safe format) is `sandbox/decode_child.py`'s, in a child that can reach
+nothing. It returns
 plain frozen dataclasses: it constructs no brain, makes no model call, and
 holds no image bytes or base64 of its own. (`ImageInput` is imported from
 `brain._types` because that is where the request contract lives; the import is
@@ -19,16 +21,9 @@ Three properties are worth stating up front, because each corrects something
 the previous code did or did not do.
 
 **Every gate that can refuse an image before decoding it, does.** Decoding is
-the expensive step and it runs on a `WorkerPool` thread in the scheduler
-process, so the file size and the header's declared pixel count are both
-checked first. The pixel ceiling is a per-call check against `img.size`,
-following `avatars.py`, and deliberately **not** a write to Pillow's own
-decompression-bomb module global and **not** a warnings filter: Pillow signals
-the 89-179 MP band as a warning rather than an exception, and both ways of
-promoting a warning to a failure mutate process-global state. A filter
-installed here would turn a benign warning into an exception inside an
-unrelated concurrent task, and suppress a real one. Pillow's own
-`DecompressionBombError`, which it does raise, is caught by name.
+the expensive step, so the file size and the header's declared pixel count are
+both checked first. The pixel ceiling is a per-call check against the declared
+size and deliberately **not** Pillow's own decompression-bomb module global.
 
 **Output format follows the source rather than defaulting to JPEG.** The
 previous code wrote JPEG unconditionally, which put quality-85 ringing on every
@@ -51,7 +46,6 @@ decode and one `exif_transpose`; the second costs a resample and a save.
 from __future__ import annotations
 
 import logging
-import math
 import os
 import re
 import time
@@ -59,13 +53,17 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .brain._types import ImageInput
 from istota.lib.filenames import filename_parts
-from istota.lib.image_formats import openable_formats
 from istota.lib.untrusted import redact_markers
 from .skills.transcribe.out_of_process import ocr_image_out_of_process
+from istota.sandbox import decode_worker
 from istota.sandbox.attachment_source import copy_fd, open_attachment
+
+if TYPE_CHECKING:
+    from istota.config import Config
 
 logger = logging.getLogger("istota.image_attachments")
 
@@ -98,53 +96,8 @@ IMAGE_EXTENSIONS = frozenset(
     {"jpg", "jpeg", "png", "webp", "gif", "bmp", "tiff", "tif", "heic", "heif"}
 )
 
-# Decoded Pillow format -> the format the rewrite writes.
-#
-# TIFF goes to PNG rather than JPEG because a TIFF is more often a scan than a
-# photograph. WebP stays WebP, losslessly: re-encoding a well-compressed WebP
-# screenshot to PNG can multiply its size several-fold, which spends the
-# encoded-byte budget for nothing.
-_OUTPUT_FORMAT_BY_SOURCE = {
-    "PNG": "PNG",
-    "GIF": "PNG",
-    "BMP": "PNG",
-    "DIB": "PNG",
-    "TIFF": "PNG",
-    "WEBP": "WEBP",
-    "JPEG": "JPEG",
-    "MPO": "JPEG",
-    "HEIF": "JPEG",
-    "HEIC": "JPEG",
-}
-_FALLBACK_OUTPUT_FORMAT = "PNG"
-
-# Which colour space a Pillow mode belongs to, for the ICC decision below.
-# Alpha is not a colour space, so RGBA sits with RGB; a palette's entries are
-# RGB triples, so P does too.
-_MODE_FAMILY = {
-    "1": "L",
-    "L": "L",
-    "LA": "L",
-    "I": "L",
-    "I;16": "L",
-    "F": "L",
-    "La": "L",
-    "P": "RGB",
-    "PA": "RGB",
-    "RGB": "RGB",
-    "RGBA": "RGB",
-    "RGBa": "RGB",
-    "RGBX": "RGB",
-}
-
 _MEDIA_TYPE = {"PNG": "image/png", "WEBP": "image/webp", "JPEG": "image/jpeg"}
 _SUFFIX = {"PNG": "png", "WEBP": "webp", "JPEG": "jpg"}
-
-# The formats where a decode-time scale hint actually saves memory. libjpeg and
-# libheif can both downsample while decoding, so a large photograph never fully
-# lands in RAM before it is thumbnailed.
-_DRAFT_FORMATS = frozenset({"JPEG", "MPO", "HEIF", "HEIC"})
-
 
 # --------------------------------------------------------------------------
 # budgets
@@ -163,6 +116,11 @@ MAX_IMAGES = 20
 MAX_SOURCE_BYTES = 64 * 1024 * 1024
 MAX_SOURCE_PIXELS = 50_000_000
 MAX_NORMALIZE_SECONDS = 180.0
+#: One image's share of that, so a file that hangs a decoder costs one image.
+MAX_DECODE_SECONDS = 60.0
+#: What the decoder may answer for one image: two renditions inside `MAX_EDGE`,
+#: each at worst four incompressible channels.
+MAX_RENDITION_BYTES = 40 * 1024 * 1024
 
 # Stated in *base64* bytes because that is how it is spent: a provider request
 # inlines each image as a `data:` URL, and base64 inflates by 4/3. A budget in
@@ -315,6 +273,7 @@ def prepare_image_attachments(
     cancel_check: Callable[[], bool] | None = None,
     bind_roots: list[Path] | None = None,
     temp_dir: Path | None = None,
+    config: "Config | None" = None,
 ) -> ImagePreparation:
     """Normalize and OCR the image attachments of one task.
 
@@ -357,41 +316,12 @@ def prepare_image_attachments(
     after this pass. `None` means the caller has not established containment —
     the unsandboxed shape, where the model already reads with the daemon's view
     — and no copy is forced.
+
+    `config` decides whether the decoder has to be confined
+    (`decode_worker.must_confine`).
     """
     if not attachments:
         return ImagePreparation(attachments, [], [])
-
-    try:
-        from PIL import Image, ImageOps, UnidentifiedImageError
-    except ImportError:
-        # Defensive — Pillow is a core dependency — but still the one refusal
-        # that must not be silent. Every other gate here names itself to the
-        # model, and an image the model is never told about is exactly the
-        # confident blind answer this change exists to prevent.
-        logger.debug("Pillow not available; image attachments left unprepared")
-        candidates = [
-            candidate
-            for candidate in attachments
-            if Path(candidate).suffix.lstrip(".").lower() in IMAGE_EXTENSIONS
-        ]
-        reason = "image support is unavailable on this deployment"
-        notices = [
-            _omission(_display_name(candidate), candidate, reason)
-            for candidate in candidates[:MAX_IMAGES]
-        ]
-        if len(candidates) > MAX_IMAGES:
-            # Bounded like the normal path. Without this a 200-image send would
-            # render 200 notices into the prompt.
-            notices.append(
-                _omission(
-                    f"and {len(candidates) - MAX_IMAGES} more",
-                    "",
-                    reason,
-                )
-            )
-        # `list(...)`, matching the normal path: the two returns must not
-        # differ in whether the caller's own list is aliased.
-        return ImagePreparation(list(attachments), [], notices)
 
     started = time.monotonic()
     result = list(attachments)
@@ -428,8 +358,11 @@ def prepare_image_attachments(
             continue
 
         rendered = _render_one(
-            index, attachment, out_dir, task_id, name, Image, ImageOps,
-            UnidentifiedImageError, bind_roots=bind_roots, temp_dir=temp_dir,
+            index, attachment, out_dir, task_id, name,
+            bind_roots=bind_roots, temp_dir=temp_dir, config=config,
+            timeout=min(
+                MAX_DECODE_SECONDS, MAX_NORMALIZE_SECONDS - (time.monotonic() - started),
+            ),
         )
         if rendered.error or rendered.vision_path is None:
             # A failure between the two saves leaves the first one on disk with
@@ -485,12 +418,11 @@ def _render_one(
     out_dir: Path,
     task_id: int,
     name: str,
-    Image,
-    ImageOps,
-    UnidentifiedImageError,
     *,
-    bind_roots: list[Path] | None = None,
-    temp_dir: Path | None = None,
+    bind_roots: list[Path] | None,
+    temp_dir: Path | None,
+    config: "Config | None",
+    timeout: float,
 ) -> _Rendered:
     """Turn one candidate into up to two renditions, or into a refusal."""
     source = Path(attachment)
@@ -518,8 +450,8 @@ def _render_one(
     try:
         with os.fdopen(fd, "rb") as handle:
             return _render_open(
-                index, source, handle, out_dir, task_id, name, Image, ImageOps,
-                UnidentifiedImageError, copy_always=bind_roots is not None,
+                index, source, handle, out_dir, task_id, name,
+                copy_always=bind_roots is not None, config=config, timeout=timeout,
             )
     except OSError as exc:
         _log_failure(task_id, name, "stat", exc)
@@ -533,15 +465,14 @@ def _render_open(
     out_dir: Path,
     task_id: int,
     name: str,
-    Image,
-    ImageOps,
-    UnidentifiedImageError,
     *,
     copy_always: bool,
+    config: "Config | None",
+    timeout: float,
 ) -> _Rendered:
     """`_render_one` past the open: everything reads `handle`, never `source`."""
     # Shared with `_write_renditions` rather than returned by it, so a failure
-    # between the two saves still names the file the first one wrote. Building
+    # between the two writes still names the file the first one made. Building
     # a fresh `_Rendered(error=...)` in the handlers below would forget it, and
     # `_discard` only ever sees `rendered.written` — leaving an orphaned
     # rendition on disk with nothing referencing it.
@@ -553,7 +484,8 @@ def _render_open(
         _log_failure(task_id, name, "stat", exc)
         return _Rendered(error="the file could not be read")
 
-    # Gate 1, before anything opens the file.
+    # Gate 1, before anything reads the file. The second, on the declared
+    # dimensions, is the child's: it has the header and has decoded nothing.
     if size_bytes > MAX_SOURCE_BYTES:
         return _Rendered(
             error=(
@@ -563,33 +495,23 @@ def _render_open(
         )
 
     try:
-        with Image.open(handle, formats=openable_formats()) as opened:
-            # Gate 2: `Image.open` has read the header and decoded nothing, so
-            # the declared dimensions are available before the expensive step.
-            width, height = opened.size
-            if width * height > MAX_SOURCE_PIXELS:
-                return _Rendered(
-                    error=(
-                        f"it declares too many pixels "
-                        f"({_mp_up(width * height)} MP, limit {_mp(MAX_SOURCE_PIXELS)} MP)"
-                    )
-                )
-
-            return _write_renditions(
-                index, source, handle.fileno(), opened, out_dir, task_id, name,
-                written, Image, ImageOps, copy_always=copy_always,
-            )
-    except UnidentifiedImageError:
-        return _Rendered(error="it could not be decoded as an image", written=written)
-    except Image.DecompressionBombError:
-        # Pillow raises this above roughly 179 MP, well over our own ceiling.
-        # Caught by name so the very largest declared images are refused for
-        # having too many pixels rather than reported as corrupt.
-        return _Rendered(error="it declares too many pixels to decode safely", written=written)
-    except MemoryError:
-        return _Rendered(
-            error="it could not be decoded within available memory", written=written
+        answer = decode_worker.decode(
+            "render", handle.fileno(),
+            {
+                "max_pixels": MAX_SOURCE_PIXELS,
+                "max_edge": MAX_EDGE,
+                "max_area": MAX_AREA_PIXELS,
+                "jpeg_quality": JPEG_QUALITY,
+            },
+            timeout=timeout, max_output=MAX_RENDITION_BYTES, config=config,
         )
+        return _write_renditions(
+            index, source, handle.fileno(), answer, out_dir, task_id, name,
+            written, copy_always=copy_always,
+        )
+    except decode_worker.DecodeError as exc:
+        _log_failure(task_id, name, "decode", exc)
+        return _Rendered(error=_decode_refusal(exc), written=written)
     except Exception as exc:
         _log_failure(task_id, name, "normalize", exc)
         return _Rendered(
@@ -597,44 +519,71 @@ def _render_open(
         )
 
 
+def _decode_refusal(exc: decode_worker.DecodeError) -> str:
+    """The notice for an image the decode worker gave no picture for."""
+    if exc.code == "too_many_pixels":
+        pixels = exc.fields.get("pixels")
+        if isinstance(pixels, int) and MAX_SOURCE_PIXELS < pixels < 1 << 62:
+            return (
+                f"it declares too many pixels "
+                f"({_mp_up(pixels)} MP, limit {_mp(MAX_SOURCE_PIXELS)} MP)"
+            )
+        return "it declares too many pixels to decode safely"
+    if exc.code == "bomb":
+        return "it declares too many pixels to decode safely"
+    if exc.code == "memory":
+        return "it could not be decoded within available memory"
+    if exc.code in ("decoder_missing", "unconfined"):
+        return "image support is unavailable on this deployment"
+    if exc.code in decode_worker.HOST_CODES:
+        return "the server could not decode images just then"
+    if exc.name:
+        return f"it could not be prepared ({exc.name})"
+    return "it could not be decoded as an image"
+
+
 def _write_renditions(
     index: int,
     source: Path,
     source_fd: int,
-    opened,
+    answer: decode_worker.Answer,
     out_dir: Path,
     task_id: int,
     name: str,
     written: list[Path],
-    Image,
-    ImageOps,
     *,
-    copy_always: bool = False,
+    copy_always: bool,
 ) -> _Rendered:
-    source_format = (opened.format or "").upper()
-    output_format = _OUTPUT_FORMAT_BY_SOURCE.get(source_format, _FALLBACK_OUTPUT_FORMAT)
-    icc = opened.info.get("icc_profile")
+    """Put what the decoder answered on disk, once it is what was asked for."""
+    fields = answer.fields
+    size = decode_worker.size_field(fields, "size")
+    vision_size = decode_worker.size_field(fields, "vision_size")
+    ocr_size = decode_worker.size_field(fields, "ocr_size")
+    frames = decode_worker.field(fields, "frames", int)
+    source_format = decode_worker.field(fields, "source_format", str)
+    output_format = decode_worker.field(fields, "output_format", str)
+    verbatim = decode_worker.field(fields, "verbatim", bool)
+    separate_ocr = decode_worker.field(fields, "separate_ocr", bool)
+    if (
+        output_format not in _MEDIA_TYPE
+        or max(*vision_size, *ocr_size) > MAX_EDGE
+        or vision_size[0] * vision_size[1] > MAX_AREA_PIXELS
+        or len(answer.blobs) != (not verbatim) + separate_ocr
+        or not 0 < frames < 1_000_000
+    ):
+        raise decode_worker.DecodeError("protocol")
+    media_type = _MEDIA_TYPE[output_format]
+    images = [
+        decode_worker.image_blob(answer, position, media_type, wanted)
+        for position, wanted in enumerate(
+            ([] if verbatim else [vision_size]) + ([ocr_size] if separate_ocr else [])
+        )
+    ]
 
-    # Read the orientation off the header, before the transpose clears it. A
-    # mirror-only orientation changes no dimension, so comparing sizes across
-    # the transpose would miss it.
-    try:
-        orientation = opened.getexif().get(0x0112, 1) or 1
-    except Exception:
-        orientation = 1
-
-    # Every format, not a GIF special case. TIFF is newly admitted here and is
-    # the standard container for fax and multi-page scanner output, so a
-    # 12-page scanned contract would otherwise arrive as page 1 in silence.
-    # MPO is excluded, and it is the one exclusion worth being explicit about.
-    # An ordinary phone photo is frequently MPO, whose second image is a gain
-    # map, a depth map or a parallax pair rather than a page — telling the
-    # model "1 further frame was not read" invites it to tell the user their
-    # image was truncated when nothing was lost. It is still decoded as its
-    # first image, which is the picture.
-    frames = 1 if source_format == "MPO" else _frame_count(opened)
     note = ""
     if frames > 1:
+        # A 12-page scanned contract would otherwise arrive as page 1 in
+        # silence.
         unit = "page" if source_format == "TIFF" else "frame"
         dropped = frames - 1
         note = (
@@ -643,50 +592,13 @@ def _write_renditions(
             f"{'was' if dropped == 1 else 'were'} not read"
         )
 
-    if source_format in _DRAFT_FORMATS:
-        draft_size = _fit_long_edge(opened.size)
-        if draft_size != opened.size:
-            # Ask the decoder to downsample on the way in, so a 50 MP panorama
-            # does not fully decode into RAM before it is thumbnailed. Hinted
-            # at the *long-edge* size, which is the larger of the two
-            # renditions, and computed pre-transpose because that is the
-            # orientation the decoder is about to read. A long-edge box is
-            # symmetric under an axis swap, so the hint is the same either way.
-            try:
-                opened.draft("RGB", draft_size)
-            except Exception:  # pragma: no cover - decoder dependent
-                pass
-
-    decoded = ImageOps.exif_transpose(opened) or opened
-
-    # Both target sizes come off the *transposed* image. Computing them from
-    # `opened.size` instead squashes a sideways phone photo back into the
-    # source's aspect ratio: the resize below would be handed a landscape box
-    # for a portrait image.
-    ocr_size = _fit_long_edge(decoded.size)
-    vision_size = _fit_area(ocr_size)
-
-    alpha = _has_alpha(decoded)
-    vision_keeps_alpha = alpha and output_format in ("PNG", "WEBP")
-
-    # The two renditions can land in different modes, so they get the profile
-    # decided separately.
-    vision_icc = _icc_for(icc, decoded, output_format, flatten=not vision_keeps_alpha)
-    ocr_icc = _icc_for(icc, decoded, output_format, flatten=True)
-    source_is_lossless = output_format == "WEBP" and _webp_is_lossless(source_fd)
-
-    needs_transform = (
-        vision_size != decoded.size
-        or output_format != source_format
-        or frames > 1
-        or orientation not in (0, 1)
-    )
-    # Two further, independent reasons to write a file, neither about pixels.
+    # Two independent reasons to write a file the decoder left alone, neither
+    # about pixels.
     #
     # Containment: under a sandbox every image is copied (ISSUE-610). One the
     # sandbox does not bind is unreadable at the path the model is told to
     # open, and one it does bind sits in a tree the model writes, while the OCR
-    # child and the native brain read the prepared path by name in the daemon.
+    # pass and the native brain read the prepared path by name in the daemon.
     #
     # And the path's own text. It is interpolated verbatim into the Claude Code
     # inspection directive and into the prompt's `Attached files` list, and it
@@ -697,60 +609,33 @@ def _write_renditions(
     # sanitizes the stem and the result is a path that is both safe to render
     # *and* real to open; a rewritten spelling of an unsafe path would be
     # neither.
-    renderable = _path_is_renderable(source)
-
-    if needs_transform:
-        vision_path = _save(
-            decoded,
-            _out_path(out_dir, index, source, output_format, ocr=False),
-            output_format,
-            vision_size,
-            flatten=not vision_keeps_alpha,
-            icc=vision_icc,
-            lossless=source_is_lossless,
-            Image=Image,
-        )
-        written.append(vision_path)
-        vision_bytes = vision_path.stat().st_size
-    elif copy_always or not renderable:
+    vision_out = _out_path(out_dir, index, source, output_format, ocr=False)
+    if not verbatim:
+        vision_path = _write(images[0], vision_out, written)
+        vision_bytes = len(images[0])
+    elif copy_always or not _path_is_renderable(source):
         # Only the *location* or the spelling is wrong, so this is a byte copy
-        # rather than a
-        # re-encode: putting an already quality-85 JPEG through the encoder a
-        # second time adds generation loss to produce a file that has to hold
-        # the same picture anyway, and OCR reads the result.
-        vision_path = _copy_in(
-            source_fd, _out_path(out_dir, index, source, output_format, ocr=False)
-        )
-        written.append(vision_path)
+        # rather than a re-encode: putting an already quality-85 JPEG through
+        # the encoder a second time adds generation loss to produce a file that
+        # has to hold the same picture anyway, and OCR reads the result.
+        written.append(vision_out)
+        vision_path = _copy_in(source_fd, vision_out)
         vision_bytes = vision_path.stat().st_size
     else:
         vision_path = source.resolve()
         vision_bytes = os.fstat(source_fd).st_size
 
-    # A second rendition when the area cap actually binds, or when the vision
-    # rendition kept its alpha — a dark-mode screenshot with a transparent
-    # background otherwise reaches Tesseract as whatever the RGB channels hold
-    # under the alpha, frequently black on black.
-    if ocr_size != vision_size or vision_keeps_alpha:
-        ocr_path = _save(
-            decoded,
-            _out_path(out_dir, index, source, output_format, ocr=True),
-            output_format,
-            ocr_size,
-            flatten=True,
-            icc=ocr_icc,
-            lossless=source_is_lossless,
-            Image=Image,
+    ocr_path = vision_path
+    if separate_ocr:
+        ocr_path = _write(
+            images[-1], _out_path(out_dir, index, source, output_format, ocr=True), written,
         )
-        written.append(ocr_path)
-    else:
-        ocr_path = vision_path
 
     logger.info(
         "Prepared image attachment for task %s: %s %sx%s -> %sx%s as %s",
         task_id,
         name,
-        *decoded.size,
+        *size,
         *vision_size,
         output_format,
     )
@@ -758,85 +643,10 @@ def _write_renditions(
         note=note,
         vision_path=vision_path,
         ocr_path=ocr_path,
-        media_type=_MEDIA_TYPE[output_format],
+        media_type=media_type,
         vision_bytes=vision_bytes,
         written=written,
     )
-
-
-def _save(
-    decoded, out_path: Path, output_format: str, size, *, flatten, icc, lossless, Image
-) -> Path:
-    """Write one rendition at `size`, in `output_format`."""
-    prepared = _to_output_mode(decoded, output_format, flatten=flatten, Image=Image)
-    if prepared.size != size:
-        prepared = prepared.resize(size, Image.Resampling.LANCZOS)
-
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    kwargs: dict = {}
-    if icc:
-        kwargs["icc_profile"] = icc
-    if output_format == "JPEG":
-        kwargs.update(quality=JPEG_QUALITY, optimize=True)
-    elif output_format == "PNG":
-        kwargs["optimize"] = True
-    elif output_format == "WEBP":
-        # Match the source's own compression rather than always writing
-        # lossless. Encoding a *lossy* WebP photo losslessly inflates it about
-        # thirtyfold on the same pixels — measured 21 KB at quality 85 against
-        # 637 KB lossless — which alone cuts a send's capacity from twenty
-        # images to nine against the encoded-byte budget. Lossy WebP is the
-        # common WebP on the web, and this branch only runs when a rewrite is
-        # needed at all, which is to say on the large images.
-        #
-        # Lossless is still right for the case that motivated keeping WebP as
-        # WebP: a lossless screenshot re-encoded lossily gets ringing on every
-        # glyph edge, and it is the OCR rendition that then reads it.
-        if lossless:
-            kwargs["lossless"] = True
-        else:
-            kwargs["quality"] = JPEG_QUALITY
-    prepared.save(out_path, output_format, **kwargs)
-    return out_path.resolve()
-
-
-def _target_mode(decoded, output_format: str, *, flatten: bool) -> str:
-    """The mode a rendition will be written in, decided in one place.
-
-    Named separately from the conversion below because the ICC decision needs
-    the answer without doing the work.
-    """
-    if _has_alpha(decoded) and not flatten and output_format in ("PNG", "WEBP"):
-        return "RGBA"
-    if output_format in ("PNG", "JPEG") and decoded.mode in ("L", "1", "I;16", "I"):
-        # A grayscale scan stays grayscale rather than tripling its decoded
-        # buffer for the resize — which is on a worker thread — and forfeiting
-        # its grayscale ICC profile for nothing. JPEG is included because the
-        # pre-shrink this replaces kept "L" too (`executor.py`'s
-        # `elif img.mode not in ("RGB", "L")`), so dropping it here would be a
-        # regression rather than a decision. WebP stays out: it has no native
-        # grayscale.
-        return "L"
-    return "RGB"
-
-
-def _to_output_mode(decoded, output_format: str, *, flatten: bool, Image):
-    """Normalize the mode *before* any resize, which is load-bearing.
-
-    `Image.resize` silently replaces the resampling filter with NEAREST for
-    modes "P" and "1", so a palette GIF or a bilevel scan reaching the resize
-    in its own mode is downscaled by point sampling.
-    """
-    mode = _target_mode(decoded, output_format, flatten=flatten)
-
-    if _has_alpha(decoded) and mode != "RGBA":
-        rgba = decoded.convert("RGBA")
-        flat = Image.new("RGB", rgba.size, (255, 255, 255))
-        flat.paste(rgba, mask=rgba.split()[3])
-        return flat if mode == "RGB" else flat.convert(mode)
-    if decoded.mode == mode:
-        return decoded
-    return decoded.convert(mode)
 
 
 def _out_path(out_dir: Path, index: int, source: Path, output_format: str, *, ocr: bool) -> Path:
@@ -855,85 +665,33 @@ def _out_path(out_dir: Path, index: int, source: Path, output_format: str, *, oc
     return out_dir / f"{index:02d}_{stem}{suffix}.{_SUFFIX[output_format]}"
 
 
-def _webp_is_lossless(source: "Path | int") -> bool:
-    """Whether a WebP file holds a lossless bitstream.
-
-    Pillow does not report this — `Image.open(...).info` is identical for both
-    — and the difference is thirtyfold in the output, so it is read off the
-    container: a RIFF chunk of `VP8L` is lossless, `VP8 ` is lossy, and `VP8X`
-    is an extended header whose real bitstream chunk follows it.
-
-    Defaults to lossy when the file cannot be read or the chunks do not say,
-    which is the safe direction: guessing lossy costs a mild quality loss,
-    while guessing lossless costs an order of magnitude of the byte budget and
-    evicts other images from the send outright.
-    """
-    try:
-        if isinstance(source, int):
-            head = os.pread(source, 4096, 0)
-        else:
-            with source.open("rb") as handle:
-                head = handle.read(4096)
-    except OSError:
-        return False
-
-    if head[:4] != b"RIFF" or head[8:12] != b"WEBP":
-        return False
-
-    offset = 12
-    while offset + 8 <= len(head):
-        fourcc = head[offset : offset + 4]
-        if fourcc == b"VP8L":
-            return True
-        if fourcc == b"VP8 ":
-            return False
-        size = int.from_bytes(head[offset + 4 : offset + 8], "little")
-        # Chunks are padded to an even length.
-        offset += 8 + size + (size & 1)
-    return False
-
-
-def _icc_for(icc, decoded, output_format: str, *, flatten: bool):
-    """The profile to write with this rendition, or None if it no longer fits."""
-    if not icc:
-        return None
-    target = _target_mode(decoded, output_format, flatten=flatten)
-    return icc if _icc_still_applies(decoded.mode, target) else None
-
-
-def _icc_still_applies(source_mode: str, target_mode: str) -> bool:
-    """Whether the source's ICC profile still describes the rendition.
-
-    A profile characterizes a colour space, not a file, so carrying one across
-    a conversion that changed the space is worse than dropping it: a CMYK scan
-    converted to RGB would ship its CMYK profile on an RGB JPEG, and every
-    colour-managed consumer renders that wrong. Alpha is not a colour space, so
-    RGBA to RGB keeps it; grayscale to RGB does not.
-    """
-    return _MODE_FAMILY.get(source_mode, source_mode) == _MODE_FAMILY.get(
-        target_mode, target_mode
-    )
-
-
 def _copy_in(source_fd: int, out_path: Path) -> Path:
     """Put an untouched image where the sandbox can reach it, from the open source.
 
-    Copied from the fd the source was opened and decoded through, never by
+    Copied from the fd the source was opened and decoded from, never by
     name, so nothing swapped in at the path afterwards is what lands here.
 
-    Resolved on the way out, matching `_save`: every path written into
+    Resolved on the way out, matching `_write`: every path written into
     `attachments` or `ImageInput.path` is resolved, because `_bind` resolves its
     source and uses the resolved path as the in-namespace destination. An
     unresolved one names a file that does not exist inside the namespace on a
     deployment where `temp_dir` sits behind a symlink.
     """
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    try:
-        copy_fd(source_fd, out_fd)
-    finally:
-        os.close(out_fd)
+    with os.fdopen(_create(out_path), "wb") as out:
+        copy_fd(source_fd, out.fileno())
     return out_path.resolve()
+
+
+def _write(data: bytes, out_path: Path, written: list[Path]) -> Path:
+    written.append(out_path)
+    with os.fdopen(_create(out_path), "wb") as out:
+        out.write(data)
+    return out_path.resolve()
+
+
+def _create(out_path: Path) -> int:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    return os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
 
 
 def _path_is_renderable(source: Path) -> bool:
@@ -949,38 +707,6 @@ def _path_is_renderable(source: Path) -> bool:
     except OSError:
         return False
     return not _UNSAFE_NAME_CHARS.search(text)
-
-
-def _fit_long_edge(size) -> tuple[int, int]:
-    width, height = size
-    if max(width, height) <= MAX_EDGE:
-        return (width, height)
-    scale = MAX_EDGE / max(width, height)
-    return (max(1, int(width * scale)), max(1, int(height * scale)))
-
-
-def _fit_area(size) -> tuple[int, int]:
-    width, height = size
-    if width * height <= MAX_AREA_PIXELS:
-        return (width, height)
-    scale = math.sqrt(MAX_AREA_PIXELS / (width * height))
-    return (max(1, int(width * scale)), max(1, int(height * scale)))
-
-
-def _has_alpha(image) -> bool:
-    # "La" and "RGBa" are the premultiplied forms. They matter beyond
-    # completeness: Pillow refuses every conversion out of "La", so an image in
-    # that mode missing from this list takes the plain-convert path and comes
-    # back to the user as "it could not be prepared (ValueError)" rather than
-    # being flattened.
-    return image.mode in ("RGBA", "LA", "PA", "La", "RGBa") or "transparency" in image.info
-
-
-def _frame_count(image) -> int:
-    try:
-        return int(getattr(image, "n_frames", 1) or 1)
-    except Exception:  # pragma: no cover - decoder dependent
-        return 1
 
 
 def _discard(written: list[Path], task_id: int, name: str) -> None:

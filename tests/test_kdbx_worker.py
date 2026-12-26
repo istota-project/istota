@@ -179,7 +179,7 @@ class TestTheRealChild:
             seen.append(kwargs["env"])
             raise OSError("not started")
 
-        monkeypatch.setattr(kdbx_worker.subprocess, "Popen", record)
+        monkeypatch.setattr(kdbx_worker.child_pipe.subprocess, "Popen", record)
         with pytest.raises(kdbx_worker.WorkerFailed):
             kdbx_worker._run(["worker"], b"", 0, 1, 1.0)
         assert sorted(seen[0]) == ["LANG", "PATH"]

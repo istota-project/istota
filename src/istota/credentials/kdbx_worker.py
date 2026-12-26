@@ -36,15 +36,11 @@ import contextlib
 import dataclasses
 import json
 import math
-import os
-import selectors
-import subprocess
 import sys
-import threading
-import time
 from pathlib import Path
 from typing import NoReturn
 
+from istota.sandbox import child_pipe
 from istota.sandbox.child_env import clean_env
 
 TIMEOUT_SECONDS = 30.0
@@ -161,72 +157,19 @@ def _vault_request(data: bytes, password: str | None, keyfile: bytes | None) -> 
     }).encode("utf-8")
 
 
-def _write_all(stream, payload: bytes) -> None:
-    try:
-        stream.write(payload)
-        stream.flush()
-    except (BrokenPipeError, OSError, ValueError):
-        pass
-    finally:
-        with contextlib.suppress(OSError, ValueError):
-            stream.close()
-
-
-def _read_bounded(stream, cap: int, deadline: float) -> bytes:
-    """Up to `cap + 1` bytes until EOF; `WorkerTimeout` at `deadline`."""
-    chunks: list[bytes] = []
-    size = 0
-    with selectors.DefaultSelector() as selector:
-        selector.register(stream, selectors.EVENT_READ)
-        while size <= cap:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise WorkerTimeout("no answer before the deadline")
-            if not selector.select(remaining):
-                continue
-            chunk = os.read(stream.fileno(), min(65536, cap + 1 - size))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            size += len(chunk)
-    return b"".join(chunks)
-
-
 def _run(argv: list[str], request: bytes, lock_fd: int, cap: int, timeout: float) -> bytes:
-    deadline = time.monotonic() + timeout
+    # `exchange` reaps the child before it returns, so before the caller leaves
+    # the lock context, on every path.
     try:
-        process = subprocess.Popen(
-            argv,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            pass_fds=(lock_fd,),
-            env=clean_env(),
-            close_fds=True,
+        return child_pipe.exchange(
+            argv, (request,), env=clean_env(), cap=cap, timeout=timeout, pass_fds=(lock_fd,),
         )
-    except (OSError, ValueError):
-        raise WorkerFailed("the worker could not start") from None
-    writer = threading.Thread(target=_write_all, args=(process.stdin, request), daemon=True)
-    try:
-        writer.start()
-        output = _read_bounded(process.stdout, cap, deadline)
-        if len(output) > cap:
-            raise WorkerTooLarge("output")
-        try:
-            process.wait(timeout=max(0.0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            raise WorkerTimeout("the worker did not exit before the deadline") from None
-        if process.returncode != 0:
-            raise WorkerFailed("the worker failed")
-        return output
-    finally:
-        # Reaped before the caller leaves the lock context, on every path.
-        if process.poll() is None:
-            process.kill()
-        process.wait()
-        writer.join()
-        with contextlib.suppress(OSError):
-            process.stdout.close()
+    except child_pipe.ChildTimeout as exc:
+        raise WorkerTimeout(str(exc)) from None
+    except child_pipe.ChildTooLarge:
+        raise WorkerTooLarge("output") from None
+    except child_pipe.ChildError:
+        raise WorkerFailed("the worker failed") from None
 
 
 def _answer(output: bytes) -> dict:
