@@ -33,7 +33,7 @@ istota-skill nextcloud group members GID
 istota-skill nextcloud share link PATH [--days N] [--password P|--password-generate]
 istota-skill nextcloud share list [--path P] [--reshares] [--subfiles] [--shared-with-me]
 istota-skill nextcloud share get SHARE_ID
-istota-skill nextcloud share create --path P --type user|group|link|email --with X
+istota-skill nextcloud share create --path P --type user|group|link|email|talk --with X
 istota-skill nextcloud share update SHARE_ID [--permissions N] [--expire DATE] ...
 istota-skill nextcloud share revoke (SHARE_ID | --token T | --path P --confirmed)
 istota-skill nextcloud share delete SHARE_ID
@@ -125,6 +125,8 @@ answer. Treat that as the cost and decide accordingly:
 A share with a specific user or group (`--type user|group`) is the narrower
 instrument: it is revocable, attributable, and reaches exactly one named
 account. Prefer it over a public link when you know who the recipient is.
+`--type talk --with TOKEN` posts the file into that conversation, under the same
+limits as `talk share-file`.
 
 Paths are confined to the calling user's workspace (`/Users/<user>/…`). A path
 outside it is refused.

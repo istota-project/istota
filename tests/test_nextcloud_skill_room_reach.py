@@ -143,6 +143,47 @@ class TestWritesIntoAConversation:
         assert talk.writes == [("send", "grp")]
 
 
+class TestATalkShare:
+    """`share create --type talk` posts into a conversation as `talk share-file` does."""
+
+    FILE = "/Users/alice/istota/report.pdf"
+
+    def _share(self, capsys, *argv, talk=None):
+        made = []
+
+        def _made(_config, **kwargs):
+            made.append((kwargs["share_type"], kwargs["share_with"], kwargs["path"]))
+            return {"id": 42}
+
+        with patch("istota.skills.nextcloud.ocs_create_share", side_effect=_made), \
+                patch("istota.skills.nextcloud.shares_mod.create_share", side_effect=_made):
+            out, _code, _talk = _run(
+                capsys, ["share", "create", "--path", self.FILE, *argv], talk=talk)
+        return out, made
+
+    @pytest.mark.parametrize("token", ["grp", "dm-bob", "with-guest"])
+    @pytest.mark.parametrize("extra", [[], ["--note", "hello"]])
+    def test_a_conversation_others_read_is_refused(self, capsys, token, extra):
+        out, made = self._share(capsys, "--type", "talk", "--with", token, *extra)
+        assert out["reason"] == "shared_room" and made == []
+
+    def test_an_unreadable_roster_refuses(self, capsys):
+        out, made = self._share(
+            capsys, "--type", "talk", "--with", "grp", talk=FakeTalk(fail=True))
+        assert out["reason"] == "audience_unavailable" and made == []
+
+    @pytest.mark.parametrize("own, token", [("grp", "grp"), ("elsewhere", "dm-alice")])
+    def test_the_tasks_room_and_the_callers_own_are_open(self, capsys, monkeypatch, own, token):
+        monkeypatch.setenv("ISTOTA_CONVERSATION_TOKEN", own)
+        out, made = self._share(capsys, "--type", "talk", "--with", token)
+        assert out["id"] == 42 and made == [(10, token, self.FILE)]
+
+    def test_another_type_asks_no_roster(self, capsys):
+        out, made = self._share(
+            capsys, "--type", "user", "--with", "bob", talk=FakeTalk(fail=True))
+        assert out["id"] == 42 and made == [(0, "bob", self.FILE)]
+
+
 class TestTheWebdavVerbs:
     def test_memory_withheld_refuses_the_memory_directories(self, capsys, monkeypatch):
         monkeypatch.setenv("ISTOTA_WITHHELD_SCOPES", "memory")

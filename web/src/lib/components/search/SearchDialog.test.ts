@@ -36,7 +36,7 @@ let controller: ReturnType<typeof createSearch>;
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
-  controller = createSearch();
+  controller = createSearch('alice');
   vi.spyOn(navigation, 'goto');
 });
 afterEach(() => {
@@ -51,7 +51,7 @@ async function open(groups: SearchGroup[]) {
     groups,
     on_demand: [{ source: 'money', label: 'Transactions' }],
   });
-  render(SearchDialog, { open: true, controller, features: { money: true } });
+  render(SearchDialog, { open: true, userId: 'alice', controller, features: { money: true } });
   await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'hello' } });
   await waitFor(() => expect(screen.getAllByRole('option').length).toBeGreaterThan(0));
 }
@@ -144,7 +144,7 @@ it('opens files through the viewer and skips results with refused routes', async
 });
 it('keeps failures in the dialog and retries on the next query', async () => {
   api.search.mockRejectedValueOnce(new Error('offline'));
-  render(SearchDialog, { open: true, controller, features: { money: true } });
+  render(SearchDialog, { open: true, userId: 'alice', controller, features: { money: true } });
   await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'hello' } });
   expect(await screen.findByText('Search is unavailable right now.')).toBeInTheDocument();
   api.search.mockResolvedValueOnce({ query: 'again' });
@@ -159,7 +159,7 @@ it('opens an on-demand transaction from the authenticated ledger response', asyn
       ? (moneyResponses.money as SearchResponse)
       : (moneyResponses.all as SearchResponse),
   );
-  render(SearchDialog, { open: true, controller, features: { money: true } });
+  render(SearchDialog, { open: true, userId: 'alice', controller, features: { money: true } });
   await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'Coffee' } });
   await fireEvent.click(await screen.findByRole('button', { name: 'Search Transactions' }));
   await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(3));
@@ -179,7 +179,7 @@ it('opens an on-demand transaction from the authenticated ledger response', asyn
 });
 
 it('places the source dropdown beside the query and the close icon in the header', async () => {
-  render(SearchDialog, { open: true, controller, features: { money: true } });
+  render(SearchDialog, { open: true, userId: 'alice', controller, features: { money: true } });
   const input = screen.getByRole('combobox', { name: 'Search everything' });
   const source = screen.getByRole('button', { name: /^Search sources(?: |$)/ });
   expect(input.parentElement).toContainElement(source);
@@ -195,7 +195,12 @@ it('places the source dropdown beside the query and the close icon in the header
 
 it('lists sources before typing and searches only the source chosen first', async () => {
   api.search.mockResolvedValue({ query: 'hello', groups: [] });
-  render(SearchDialog, { open: true, controller, features: { feeds: true, money: true } });
+  render(SearchDialog, {
+    open: true,
+    userId: 'alice',
+    controller,
+    features: { feeds: true, money: true },
+  });
   const trigger = screen.getByRole('button', { name: /^Search sources(?: |$)/ });
   await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
@@ -224,14 +229,14 @@ it('lists sources before typing and searches only the source chosen first', asyn
 });
 
 it('lists recent searches as options the arrow keys and Enter reach', async () => {
-  localStorage.setItem('istota.search.recent', JSON.stringify(['window', 'kazuo']));
-  controller = createSearch();
+  localStorage.setItem('istota.search.recent:alice', JSON.stringify(['window', 'kazuo']));
+  controller = createSearch('alice');
   api.search.mockResolvedValue({
     query: 'kazuo',
     groups: [group('chats', [hit('a')])],
     on_demand: [],
   });
-  render(SearchDialog, { open: true, controller });
+  render(SearchDialog, { open: true, userId: 'alice', controller });
   const listbox = screen.getByRole('listbox', { name: 'Search results' });
   const recents = within(listbox).getByRole('group', { name: 'Recent searches' });
   const rows = within(recents).getAllByRole('option');

@@ -1,5 +1,8 @@
 # Skills Changelog
 
+## 2026-12-26
+- `istota-skill nextcloud share create --type talk` posts a file into a conversation under the same limits as `talk share-file`: only the one the task was asked in, or one nobody but the user and you reads. Anything else is refused with `shared_room`, or `audience_unavailable` when the members cannot be read
+
 ## 2026-12-25
 - `istota-skill email read <id> --headers` shows every header of a message and what the receiving mail provider recorded about its sender, and `--raw` shows the source, on the bot mailbox, connected accounts and Gmail. Use them when the user doubts that a message is genuine. A `pass` proves the domain, not the person, and `verdict: null` means there is no verdict to report
 - `istota-skill nextcloud talk read` shows a message that carries a one-use link for the user (a secret link, held mail, a job approval) as a fixed text such as `the job approval notice`, and `talk search` leaves it out. Point the user to the message in Talk; the link is theirs to open

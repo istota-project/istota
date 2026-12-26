@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An answer on an email thread goes to the people on the mail it answers. A mail that arrives before the answer is sent adds nobody. Somebody dropped from the thread since is still left out.
 - Istota notices within seconds when somebody is added to or removed from a Talk conversation, without anybody writing there. In a conversation that receives your alerts, log or briefings, a guest who joins through a link is noticed within about five minutes.
 - In a shared room the bot uses a scheduled job or a briefing only as far as the room was given its answer. A job whose answer goes elsewhere, or a quiet one with nothing to report, no longer counts as part of the room's conversation, search or nightly notes. Search entries made earlier are removed; text already in a room's dated notes cannot be told apart and stays, so look through those if you had such a job.
+- Recent searches are kept for each user of a browser. The list kept until now, which named no user, is deleted.
+- `!stop` with an id, sent in a shared room, answers with only the id when the task belongs to another room. The task is stopped as before.
+- `share create --type talk` follows the same rule as `talk share-file`: a task can post a file only into the conversation it was asked in, or one that nobody but the user and the bot reads.
 
 ## [0.59.0] - 2026-12-25
 
