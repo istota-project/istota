@@ -149,6 +149,11 @@ def turned_off(config) -> str | None:
     return None
 
 
+def wanted_id(config) -> str:
+    """The id a recording is transcribed with, empty while transcription is off."""
+    return "" if turned_off(config) else config.transcription.model
+
+
 def why_not_wanted(config) -> str | None:
     """Why this install transcribes nothing, or None when it does."""
     if (off := turned_off(config)) is not None:

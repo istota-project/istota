@@ -87,6 +87,13 @@ class TestTrying:
         assert background_fetch.fetch_once("org/r/m.gguf", threading.Event()) is None
         assert asked[0][-2:] == ["istota.skills.whisper.fetch", "org/r/m.gguf"]
 
+    def test_an_interrupted_file_is_taken_up_again(self, monkeypatch):
+        seen = {}
+        monkeypatch.setattr(background_fetch.subprocess, "Popen", lambda argv, **kw: seen.update(kw) or 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            background_fetch.fetch_once("cohere-2b", threading.Event())
+        assert seen["env"]["HF_HUB_DISABLE_XET"] == "1"
+
     def test_its_last_line_says_what_went_wrong(self, monkeypatch):
         _popen(monkeypatch, "import sys; print('noise\\nthe disk is full', file=sys.stderr); sys.exit(1)")
         assert background_fetch.fetch_once("m", threading.Event()) == "the disk is full"

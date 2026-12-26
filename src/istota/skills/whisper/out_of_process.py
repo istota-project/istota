@@ -252,7 +252,7 @@ def transcribe_audio_out_of_process(
             )
             return recovered
         logger.warning("Transcription of %s timed out after %.0fs", path, timeout)
-        return {"status": "error", "error": f"transcription timed out after {timeout:.0f}s"}
+        return {"status": "error", "error": f"transcription timed out after {timeout:.0f}s", "reason": "too_slow"}
     except Exception as e:
         # A broken pipe, or a decode that failed despite the pinned encoding.
         # If the child is still running it is still holding the memory this

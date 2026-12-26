@@ -159,13 +159,20 @@ def _known(code: str, languages) -> str | None:
 
 @contextlib.contextmanager
 def _cancelled_after(session, seconds: float):
-    limit = threading.Timer(max(0.0, seconds), session.cancel)
-    limit.daemon = True
-    limit.start()
+    done = threading.Event()
+
+    def cancel() -> None:
+        # Again until it stops: a run clears a cancel that came before it began.
+        wait = max(0.0, seconds)
+        while not done.wait(wait):
+            session.cancel()
+            wait = 0.5
+
+    threading.Thread(target=cancel, daemon=True).start()
     try:
         yield
     finally:
-        limit.cancel()
+        done.set()
 
 
 def transcribe(
@@ -184,6 +191,8 @@ def transcribe(
     with runtime.Model(weights, backend="cpu") as model:
         known = model.capabilities.languages
         knows = f"{name} knows: {', '.join(sorted(known))}"
+        # The command line has it in lower case, and a model may list `pt-BR`.
+        language = next((code for code in known if code.lower() == language), language)
         if language and known and language not in known:
             raise TranscriptionError(
                 f"{name} does not know the language {language!r}. {knows}", "unsupported_language",

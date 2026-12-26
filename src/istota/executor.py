@@ -117,6 +117,7 @@ from .skills._group_access import GROUP_MEMORY_LABEL
 from istota.lib.untrusted import frame_untrusted
 from .skills.calendar import get_caldav_client, get_calendars_for_user
 from .skills.whisper.models import DEFAULT_MODEL as DEFAULT_SPEECH_MODEL
+from .skills.whisper.models import wanted_id as wanted_speech_model
 from .skills.whisper.out_of_process import transcribe_audio_out_of_process
 
 logger = logging.getLogger("istota.executor")
@@ -433,6 +434,8 @@ _NO_TRANSCRIPT = {
 }
 _NO_TRANSCRIPT_OTHERWISE = "{file} has no transcript: it could not be transcribed. Tell the sender, and ask for text."
 
+_NO_TRANSCRIPT_ENDS = "You have not heard it, so do not guess what it says.)"
+
 #: Reasons that are the operator's choice, or nobody's fault.
 _EXPECTED_WITHOUT_TRANSCRIPT = frozenset({"off", "no_speech"})
 
@@ -444,7 +447,16 @@ def _no_transcript_note(audio_path: str, result: dict) -> str:
     if "{language}" in line and not language:
         line = _NO_TRANSCRIPT_OTHERWISE
     name = " ".join(Path(audio_path).name.split())
-    return f"({line.format(file=name, language=language)} You have not heard it, so do not guess what it says.)"
+    return f"({line.format(file=name, language=language)} {_NO_TRANSCRIPT_ENDS}"
+
+
+def without_transcript_notes(prompt: str) -> str:
+    """The prompt as memory should keep it: a note is about the server at that
+    moment, and its instruction would be wrong when it is recalled."""
+    return "\n\n".join(
+        block for block in prompt.split("\n\n")
+        if not (block.startswith("(") and block.endswith(_NO_TRANSCRIPT_ENDS))
+    )
 
 
 def _pre_transcribe_attachments(
@@ -9680,7 +9692,7 @@ def execute_task(
         # Recall never runs on these turns (`memory` is withheld and refused
         # to every allowance), so the fence cannot reach a retrieval query.
         untrusted=_reach.author != "own",
-        model=config.transcription.model,
+        model=wanted_speech_model(config),
     )
     task.transcribed_audio = transcribed_audio
     if enriched_prompt != task.prompt:

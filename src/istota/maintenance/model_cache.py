@@ -121,6 +121,8 @@ def remove_model(name: str, usage: Usage, *, force: bool = False) -> dict:
     revision = _revision(scan, model.revision)
     if name in usage.in_use and not force and local_models.local_copy(model) is not None:
         raise InUseError(f"{name} is in use. {result['takeover']}".strip())
+    if not force and (other := _in_use_under_another_id(model, usage)) is not None:
+        raise InUseError(f"{name} is the same file as {other}, which is in use.")
     strategy = _delete_model(scan, revision, model) if revision is not None else None
     if strategy is not None and not _execute(strategy):
         raise OSError(f"{name} could not be deleted completely")
@@ -128,6 +130,18 @@ def remove_model(name: str, usage: Usage, *, force: bool = False) -> dict:
     if strategy is None:
         return result
     return {**result, "removed": True, "freed": strategy.expected_freed_size}
+
+
+def _in_use_under_another_id(model: LocalModel, usage: Usage) -> str | None:
+    """`file.gguf` and `file.gguf@<commit>` can name one file on the disk."""
+    paths = {file.path for file in model.files}
+    for other in known_models().values():
+        if other.name == model.name or other.name not in usage.in_use:
+            continue
+        same_place = (other.repo, other.revision) == (model.repo, model.revision)
+        if same_place and paths & {file.path for file in other.files}:
+            return other.name
+    return None
 
 
 def prune(usage: Usage, *, apply: bool = False) -> list[dict]:

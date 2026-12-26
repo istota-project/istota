@@ -9190,15 +9190,15 @@ const setupHandler: MockHandler = ({ url, method, body }) => {
       ],
       memory_total_mib: MOCK_SETUP_MEMORY_MIB,
       speech_models: [
-        { name: 'cohere-2b', download_mb: 1433, memory_gb: 2 },
-        { name: 'cohere-nano', download_mb: 462, memory_gb: 1.1 },
+        { name: 'cohere-2b', download_mb: 1405, memory_gb: 2 },
+        { name: 'cohere-nano', download_mb: 528, memory_gb: 1.1 },
       ],
       speech_languages: MOCK_SPEECH_LANGUAGES,
       defaults: {
         bot_name: 'Istota',
         storage: 'local',
         profiles: ['browser'],
-        speech_model: MOCK_SETUP_MEMORY_MIB < 6 * 1024 ? 'cohere-nano' : 'cohere-2b',
+        speech_model: MOCK_SETUP_MEMORY_MIB < 5632 ? 'cohere-nano' : 'cohere-2b',
         models: {
           anthropic: { base_url: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-6' },
           openrouter: {

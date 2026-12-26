@@ -353,6 +353,7 @@ class TestTimeout:
         kill.assert_called_once_with(proc)
         assert result["status"] == "error"
         assert "timed out" in result["error"]
+        assert result["reason"] == "too_slow"
 
     def test_a_transcript_the_reap_recovers_is_used_not_discarded(self):
         """The likely hang is *after* the answer: the CLI prints its JSON and

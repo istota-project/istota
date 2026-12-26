@@ -78,6 +78,11 @@ def keep_trying(model: str, stopping: threading.Event) -> None:
             return
 
 
+#: The Hub's own transfer protocol starts an interrupted file again from nothing;
+#: over plain HTTP the next try goes on where the last one stopped.
+_PLAIN_HTTP = {"HF_HUB_DISABLE_XET": "1"}
+
+
 def _retry_delays() -> Iterator[float]:
     delay = RETRY_FIRST_DELAY
     while True:
@@ -91,7 +96,7 @@ def fetch_once(model: str, stopping: threading.Event) -> str | None:
         child = subprocess.Popen(
             [sys.executable, "-P", "-m", "istota.skills.whisper.fetch", model],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-            encoding="utf-8", errors="replace", env=clean_env(CHILD_ENV), start_new_session=True,
+            encoding="utf-8", errors="replace", env=clean_env(CHILD_ENV) | _PLAIN_HTTP, start_new_session=True,
         )
     except OSError as e:
         return f"The download could not be started: {e}"

@@ -271,6 +271,11 @@ class TestALanguageTheModelDoesNotKnow:
         runtime.languages = ("en", listed)
         assert transcribe_audio(audio)["language"] == listed
 
+    def test_a_named_language_in_the_models_own_spelling(self, runtime, audio):
+        runtime.languages = ("en", "pt-BR")
+        transcribe_audio(audio, language="pt-br")
+        assert runtime.runs[0]["language"] == "pt-BR"
+
     def test_a_named_language_it_does_not_know(self, runtime, audio):
         result = transcribe_audio(audio, language="cs")
         assert result["status"] == "error"
@@ -354,6 +359,8 @@ class TestTheTimeLimit:
         runtime.cancel = cancelled.set
 
         def run(samples, **kwargs):
+            # The library forgets a cancel from before the run.
+            cancelled.clear()
             assert cancelled.wait(20)
             raise FakeRuntime.Aborted
         runtime.run = run

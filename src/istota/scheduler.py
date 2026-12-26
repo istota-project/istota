@@ -150,6 +150,7 @@ from .executor import (
     is_transient_api_error,
     parse_api_error,
     sandbox_cache_is_derived,
+    without_transcript_notes,
 )
 from .async_runtime import reset_async_runtime, run_coro
 from .nextcloud import avatars as nc_avatars
@@ -6006,7 +6007,7 @@ def _process_one_task(
                         if entry[0] != f"channel:{task.conversation_token}"
                     ]
                 for namespace, indexed_body, speaker in conversations_to_index:
-                    index_conversation(conn, namespace, task_id, task.prompt,
+                    index_conversation(conn, namespace, task_id, without_transcript_notes(task.prompt),
                                        indexed_body, speaker=speaker)
         except Exception as e:
             logger.debug("Memory search indexing failed for task %s: %s", task_id, e)

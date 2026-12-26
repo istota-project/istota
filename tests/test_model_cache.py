@@ -325,6 +325,17 @@ class TestAConfiguredFile:
         assert model_cache.remove_model(self.ID, usage, force=True)["removed"]
         assert json.loads(resolved.read_text()) == {}
 
+    def test_the_same_file_under_a_pinned_id_stays_while_that_is_in_use(self, cache, resolved):
+        put(cache, "someone/speech-gguf", PINNED, self.FILES)
+        records = json.loads(resolved.read_text())
+        pinned = f"{self.ID}@{PINNED}"
+        resolved.write_text(json.dumps({**records, pinned: records[self.ID]}))
+        usage = Usage(frozenset({pinned}), {})
+        before = tree(cache)
+        with pytest.raises(model_cache.InUseError, match="same file"):
+            model_cache.remove_model(self.ID, usage)
+        assert tree(cache) == before
+
     def test_prune_leaves_the_rest_of_its_repository(self, cache, resolved):
         put(cache, "someone/speech-gguf", PINNED, self.FILES)
         put(cache, "someone/speech-gguf", OLDER, {"model.gguf": b"a version somebody else downloaded"})
