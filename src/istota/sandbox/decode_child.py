@@ -487,7 +487,7 @@ def resize(data: bytes, params: dict) -> tuple[dict, list[bytes]]:
             if image.mode in ("P", "1")
             else Image.Resampling.LANCZOS
         )
-        return {}, [_encode(image.resize(tuple(params["size"]), resample), image.format)]
+        return {}, [_encode(image.resize(tuple(params["size"]), resample), image.format or "PNG")]
 
 
 def clip(data: bytes, params: dict) -> tuple[dict, list[bytes]]:

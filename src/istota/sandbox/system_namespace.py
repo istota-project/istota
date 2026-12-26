@@ -54,10 +54,10 @@ def wrap(
         "--ro-bind", "/usr", "/usr",
     ]
     for compat in ("/bin", "/lib", "/lib64", "/sbin"):
-        path = Path(compat)
-        if path.is_symlink():
-            wrapped += ["--symlink", str(path.readlink()), compat]
-        elif path.exists():
+        directory = Path(compat)
+        if directory.is_symlink():
+            wrapped += ["--symlink", str(directory.readlink()), compat]
+        elif directory.exists():
             wrapped += ["--ro-bind", compat, compat]
     for path in etc:
         wrapped += ["--ro-bind-try", path, path]

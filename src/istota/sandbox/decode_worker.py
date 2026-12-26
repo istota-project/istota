@@ -241,7 +241,7 @@ def _parse(raw: bytes) -> Answer:
         error, name = header.get("error"), header.get("name")
         if not isinstance(error, str) or error not in decode_child.ERRORS:
             raise DecodeError("protocol")
-        raise DecodeError(error, name if _is_builtin_exception(name) else "", fields)
+        raise DecodeError(error, _builtin_exception_name(name), fields)
     lengths = header.get("blobs")
     if not isinstance(lengths, list) or not all(_is_int(n) and n > 0 for n in lengths):
         raise DecodeError("protocol")
@@ -258,9 +258,12 @@ def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _is_builtin_exception(name: object) -> bool:
-    kind = getattr(builtins, name, None) if isinstance(name, str) else None
-    return isinstance(kind, type) and issubclass(kind, BaseException)
+def _builtin_exception_name(name: object) -> str:
+    """`name` where it is a built-in exception's, else an empty string."""
+    if not isinstance(name, str):
+        return ""
+    kind = getattr(builtins, name, None)
+    return name if isinstance(kind, type) and issubclass(kind, BaseException) else ""
 
 
 def field(fields: dict, name: str, kind: "type | tuple[type, ...]"):

@@ -90,7 +90,8 @@ def exchange(
         if writer.ident is not None:
             writer.join()
         with contextlib.suppress(OSError):
-            process.stdout.close()
+            if process.stdout is not None:
+                process.stdout.close()
 
 
 def _write_all(stream, feed: Iterable[bytes]) -> None:

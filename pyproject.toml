@@ -345,6 +345,12 @@ enable_error_code = ["ignore-without-code"]
 module = ["lxml.*", "pykeepass.*", "pyrage.*", "requests.*"]
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+# In the `whisper` extra alone, which `--extra test` leaves out. It has types
+# where it is installed.
+module = ["av.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 # `.` alongside `src`, so `from testbed.stack import Stack` resolves
 # without installing the testbed package. It sits beside `src/` rather
