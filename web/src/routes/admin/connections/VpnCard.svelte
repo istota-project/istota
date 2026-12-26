@@ -2,14 +2,7 @@
   import { base } from '$app/paths';
   import type { AdminVpnConnection } from '$lib/api';
   import { Alert, Button, EmptyState, Timestamp } from '@minot/ui';
-  import {
-    VPN_PARTS,
-    VPN_PROVIDERS,
-    VPN_WHEN_DOWN,
-    vpnExit,
-    vpnNamedExits,
-    vpnParts,
-  } from '$lib/vpn';
+  import { VPN_PARTS, VPN_PROVIDERS, VPN_WHEN_DOWN, vpnParts, vpnWays } from '$lib/vpn';
   import { Waypoints } from '@lucide/svelte';
   import CheckResult from './CheckResult.svelte';
   import ConnectionCard from './ConnectionCard.svelte';
@@ -56,18 +49,17 @@
     return check.status;
   });
 
+  /** The last check is on the card: a setup that cannot start and an outage are said instead. */
+  let checked = $derived(connection.status === 'configured');
+
   let provider = $derived(VPN_PROVIDERS[connection.provider] ?? (connection.provider || 'Not set'));
 
-  let leavesFrom = $derived(vpnExit(connection));
-
   let unused = $derived(connection.uses.length === 0);
-  let direct = $derived(
-    vpnParts(Object.keys(VPN_PARTS).filter((part) => !connection.uses.includes(part))),
-  );
+  let usedByAll = $derived(Object.keys(VPN_PARTS).every((part) => connection.uses.includes(part)));
 
-  let exits = $derived(vpnNamedExits(connection.exits, connection.host_exits));
-  let ownExit = $derived(Object.keys(connection.host_exits).length > 0);
-  let listed = $derived(connection.all_sites || connection.hosts.length > 0);
+  let ways = $derived(unused ? [] : vpnWays(connection));
+  let exits = $derived(ways.some((way) => way.kind === 'named' || way.kind === 'unknown'));
+  let listed = $derived(connection.all_sites || ways.some((way) => way.hosts.length > 0));
   // `browse --exit`: a page read through an exit that a task names.
   let browserAsks = $derived(
     connection.uses.includes('browser') && Object.keys(connection.exits).length > 0,
@@ -75,13 +67,10 @@
 
   let missingKeys = $derived(connection.missing_keys.map((key) => `${key} key`).join(' and the '));
 
-  function keyLabel(isSet: boolean | null): string {
-    if (isSet === null) return 'Unknown';
-    return isSet ? 'Set' : 'Not set';
-  }
-
-  function sentence(text: string): string {
-    return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
+  /** Why an exit has no relay, unless the last check above says it already. */
+  function noRelay(problem: string): string {
+    if (checked && check?.detail.includes(problem)) return 'No server, so reads through it fail.';
+    return `${problem.charAt(0).toUpperCase()}${problem.slice(1)}.`;
   }
 </script>
 
@@ -91,6 +80,7 @@
   subtitle="Reads websites from another address or country"
   icon={Waypoints}
   badge={BADGE[standing]}
+  meta={checked && check?.at ? meta : undefined}
   actions={connection.status === 'disabled' ? undefined : actions}
 >
   {#if connection.status === 'disabled'}
@@ -178,12 +168,6 @@
           empty="Not checked since the last restart. The first check runs a few minutes after one, and Check now runs it at once."
           remedyTestid="vpn-remedy"
         />
-        {#if check?.at}
-          <p class="caption">checked <Timestamp value={check.at} format="relative" /></p>
-        {/if}
-        {#if check?.stale}
-          <p class="stale">the daemon's last report is old</p>
-        {/if}
       </div>
     {/if}
 
@@ -191,107 +175,74 @@
       <h3 class="micro-label">Settings</h3>
       <dl class="kv">
         <dt>Provider</dt>
-        <dd>{provider}</dd>
-        <dt>Used by</dt>
-        <dd>{vpnParts(connection.uses) || 'Nothing'}</dd>
-        <dt>{connection.provider === 'custom' ? 'Server' : 'Leave from'}</dt>
-        <dd>{leavesFrom}</dd>
-        {#if connection.exits_supported}
-          <dt>Owned servers only</dt>
-          <dd>{connection.owned_only ? 'Yes' : 'No'}</dd>
+        <dd>{provider}{connection.owned_only ? ', owned servers only' : ''}</dd>
+        {#if !usedByAll}
+          <dt>Used by</dt>
+          <dd>{unused ? 'Nothing' : `${vpnParts(connection.uses)} only`}</dd>
         {/if}
         <dt>If it stays down</dt>
         <dd>{VPN_WHEN_DOWN[connection.when_down] ?? connection.when_down}</dd>
-        <dt>Private key</dt>
-        <dd>{keyLabel(connection.key_set)}</dd>
-        {#if connection.preshared_key_set || connection.missing_keys.includes('preshared')}
+        {#if !connection.key_set}
+          <dt>Private key</dt>
+          <dd>{connection.key_set === null ? 'Unknown' : 'Not set'}</dd>
+        {/if}
+        {#if connection.missing_keys.includes('preshared')}
           <dt>Preshared key</dt>
-          <dd>{keyLabel(connection.preshared_key_set)}</dd>
+          <dd>Not set</dd>
         {/if}
       </dl>
     </div>
 
-    <div class="panel">
-      <h3 class="micro-label">Websites that use it</h3>
-      {#if unused}
-        <p class="caption">Nothing uses the VPN, so every website is read directly.</p>
-      {:else if connection.all_sites}
-        <p>All websites</p>
-      {:else if connection.hosts.length > 0}
-        {@render sites(connection.hosts)}
-        <p class="caption">
-          {#if ownExit}
-            And their subdomains, and the websites with an exit of their own. Every other website is
-            read directly.
-          {:else}
-            And their subdomains. Every other website is read directly.
-          {/if}
-        </p>
-      {:else if ownExit}
-        <p class="caption">
-          Only the ones with an exit of their own. Every other website is read directly.
-        </p>
-      {:else if browserAsks}
-        <p class="caption">
-          None are listed. The VPN is used only for a page that a task opens through a named exit.
-        </p>
-      {:else}
-        <p class="caption">None are listed, so nothing uses the VPN.</p>
+    <div class="panel wide" data-testid="vpn-websites">
+      <h3 class="micro-label">Websites</h3>
+      {#if exits && !connection.exits_supported}
+        <Alert appearance="inline" variant="warn">
+          Named exits work with Mullvad only, so reads through the ones below fail.
+        </Alert>
       {/if}
-      {#if !unused && connection.direct_hosts.length > 0 && (listed || ownExit)}
-        <p class="caption">Except these and their subdomains:</p>
-        {@render sites(connection.direct_hosts)}
-      {/if}
-      {#if !unused && direct && (listed || ownExit)}
-        <p class="caption">Read directly for: {direct}.</p>
-      {/if}
-    </div>
-
-    {#if !unused && exits.length > 0}
-      <div class="panel wide" data-testid="vpn-exits">
-        <h3 class="micro-label">Named exits</h3>
-        {#if !connection.exits_supported}
-          <Alert appearance="inline" variant="warn">
-            Named exits work with Mullvad only, so reads through the ones below fail.
-          </Alert>
-        {/if}
-        <dl class="kv exits">
-          {#each exits as exit (exit.name)}
-            <dt>{exit.name || 'No valid name'}</dt>
-            <dd class="exit">
-              {#if exit.kind === 'default'}
-                <span>The VPN's own exit</span>
-              {:else if exit.kind === 'unknown'}
-                <span class="stale">
-                  {exit.name
-                    ? 'No exit has this name, so reads through it fail.'
-                    : 'These websites name no exit, so reads of them fail.'}
-                </span>
-              {:else}
-                {#if exit.place}
-                  <span>{exit.place}</span>
-                {/if}
-                {#if exit.problem}
-                  <span class="stale">{sentence(exit.problem)} Reads through it fail.</span>
-                {:else if exit.relays.length > 0}
-                  <span class:caption={exit.place}>
-                    {#each exit.relays as relay, i (relay)}
-                      <span class="relay">{relay}{i < exit.relays.length - 1 ? ',' : ''}</span>{' '}
-                    {/each}
-                  </span>
-                {/if}
+      {#if ways.length > 0}
+        <dl class="ways">
+          {#each ways as way (`${way.kind} ${way.name}`)}
+            <dt>{way.name || 'no valid name'}</dt>
+            <dd>{way.place || '–'}</dd>
+            <dd class="reads">
+              {#if way.kind === 'default' && connection.all_sites}
+                <span>{ways.length > 1 ? 'All other websites' : 'All websites'}</span>
               {/if}
-              {#if exit.hosts.length > 0}
-                {@render sites(exit.hosts)}
+              {#if way.hosts.length > 0}
+                <ul class="hosts list-reset hstack wrap">
+                  {#each way.hosts as host (host)}
+                    <li class="code-chip">{host}</li>
+                  {/each}
+                </ul>
+              {:else if way.kind === 'named'}
+                <span class="caption">
+                  {browserAsks ? 'Only when a task names it' : 'No websites'}
+                </span>
+              {/if}
+              {#if way.problem}
+                <span class="stale">{noRelay(way.problem)}</span>
+              {:else if way.kind === 'unknown'}
+                <span class="stale">No exit has this name, so reads through it fail.</span>
               {/if}
             </dd>
           {/each}
         </dl>
-        {#if connection.exits_supported && browserAsks}
-          <p class="caption">A task can also open a page through one of these by its name.</p>
+      {/if}
+      <p class="caption">
+        {#if unused}
+          Nothing uses the VPN, so every website is read directly.
+        {:else if connection.all_sites}
+          Subdomains are included.
+        {:else if listed}
+          Subdomains are included. Every other website is read directly.
+        {:else if browserAsks}
+          None are listed, so only a page that a task opens through an exit uses the VPN.
+        {:else}
+          None are listed, so nothing uses the VPN.
         {/if}
-      </div>
-    {/if}
+      </p>
+    </div>
 
     {#if checkNow.unanswered}
       <Alert appearance="inline" variant="warn" role="status" class="wide">
@@ -301,12 +252,12 @@
   {/if}
 </ConnectionCard>
 
-{#snippet sites(hosts: string[])}
-  <ul class="hosts list-reset hstack wrap">
-    {#each hosts as host (host)}
-      <li class="code-chip">{host}</li>
-    {/each}
-  </ul>
+{#snippet meta()}
+  <p class="caption">
+    checked <Timestamp value={check?.at} format="relative" />{check?.stale
+      ? ", and the daemon's last report is old"
+      : ''}
+  </p>
 {/snippet}
 
 {#snippet actions()}
@@ -334,19 +285,38 @@
     margin: 0;
   }
 
-  .exit {
+  /* A line for each exit: its name, its place and its websites. */
+  .ways {
+    display: grid;
+    grid-template-columns: minmax(5rem, max-content) max-content minmax(0, 1fr);
+    align-items: baseline;
+    gap: var(--space-2) var(--space-4);
+    margin: 0;
+    font-size: var(--text-sm);
+  }
+
+  .ways > dt {
+    color: var(--text-dim);
+    overflow-wrap: anywhere;
+  }
+
+  .reads {
     display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-1) var(--space-3);
   }
 
-  .exits {
-    row-gap: var(--space-3);
-    margin-bottom: var(--space-1);
-  }
+  @container settings (max-width: 40rem) {
+    .ways {
+      grid-template-columns: max-content minmax(0, 1fr);
+      row-gap: var(--space-1);
+    }
 
-  .relay {
-    white-space: nowrap;
+    .ways > .reads {
+      grid-column: 2;
+      margin-bottom: var(--space-2);
+    }
   }
 
   .hosts > li {

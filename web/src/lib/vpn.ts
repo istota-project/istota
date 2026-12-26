@@ -1,4 +1,4 @@
-import type { AdminVpnExit } from '$lib/api';
+import type { AdminVpnConnection } from '$lib/api';
 
 /** The `[vpn]` providers by name, and where a set of answers leaves from: the
  *  setup page and Admin > Connections. The ids are `VPN_PROVIDERS` in
@@ -60,34 +60,64 @@ export function vpnExit(vpn: VpnExit): string {
 /** The VPN's own exit, as `host_exits` names it: `DEFAULT_EXIT` in `vpn_route.py`. */
 const DEFAULT_EXIT = 'default';
 
-export interface VpnNamedExit extends AdminVpnExit {
-  /** Empty for the websites that have no exit name that can be used. */
+export interface VpnWay {
+  /** The exit's name in the settings. Empty for the websites that name none that can be used. */
   name: string;
-  kind: 'default' | 'named' | 'unknown';
+  kind: 'default' | 'named' | 'unknown' | 'direct';
+  /** Where it leaves from: a place, or the first of its relays. */
+  place: string;
   hosts: string[];
+  /** Why an exit has no relay. */
+  problem: string;
 }
 
-/** Every exit with the websites assigned to it: the VPN's own first, if a website
- *  names it, then the named ones, then the names that are no exit. */
-export function vpnNamedExits(
-  exits: Record<string, AdminVpnExit>,
-  hostExits: Record<string, string>,
-): VpnNamedExit[] {
-  const assigned = new Set(Object.values(hostExits));
-  const hosts = (name: string) => Object.keys(hostExits).filter((host) => hostExits[host] === name);
+type VpnReads = Pick<
+  AdminVpnConnection,
+  'all_sites' | 'hosts' | 'direct_hosts' | 'exits' | 'host_exits'
+> &
+  VpnExit;
 
-  const nothing: AdminVpnExit = { place: '', relays: [], problem: '' };
+/** Each way a website can be read, with the websites that take it: the VPN's own exit
+ *  if one does, the named exits, the names that are no exit, then the websites read
+ *  without the VPN. */
+export function vpnWays(vpn: VpnReads): VpnWay[] {
+  const assigned = new Set(Object.values(vpn.host_exits));
+  const hosts = (name: string) =>
+    Object.keys(vpn.host_exits).filter((host) => vpn.host_exits[host] === name);
 
-  const listed: VpnNamedExit[] = [];
-  if (assigned.delete(DEFAULT_EXIT)) {
-    listed.push({ ...nothing, name: DEFAULT_EXIT, kind: 'default', hosts: hosts(DEFAULT_EXIT) });
+  const ways: VpnWay[] = [];
+  if (assigned.delete(DEFAULT_EXIT) || vpn.all_sites || vpn.hosts.length > 0) {
+    ways.push({
+      name: DEFAULT_EXIT,
+      kind: 'default',
+      place: vpnExit(vpn),
+      hosts: [...new Set([...(vpn.all_sites ? [] : vpn.hosts), ...hosts(DEFAULT_EXIT)])],
+      problem: '',
+    });
   }
-  for (const [name, exit] of Object.entries(exits)) {
+  for (const [name, exit] of Object.entries(vpn.exits)) {
     assigned.delete(name);
-    listed.push({ ...exit, name, kind: 'named', hosts: hosts(name) });
+    const [first = '', ...others] = exit.relays;
+    const relays = others.length > 0 ? `${first} and ${others.length} more` : first;
+    ways.push({
+      name,
+      kind: 'named',
+      place: exit.place || relays,
+      hosts: hosts(name),
+      problem: exit.problem,
+    });
   }
   for (const name of assigned) {
-    listed.push({ ...nothing, name, kind: 'unknown', hosts: hosts(name) });
+    ways.push({ name, kind: 'unknown', place: '', hosts: hosts(name), problem: '' });
   }
-  return listed;
+  if (vpn.direct_hosts.length > 0 && (vpn.all_sites || ways.some((way) => way.hosts.length > 0))) {
+    ways.push({
+      name: 'no VPN',
+      kind: 'direct',
+      place: "This server's address",
+      hosts: vpn.direct_hosts,
+      problem: '',
+    });
+  }
+  return ways;
 }

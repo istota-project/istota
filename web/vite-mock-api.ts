@@ -6513,7 +6513,7 @@ function mockVpnCheck() {
     case 'exits':
       return mockCheck(
         'ok',
-        `${exit}; named exits: warsaw by pl-waw-wg-101, new_york by us-nyc-wg-302 (no answer from us-nyc-wg-301)`,
+        `${exit}; named exits that work: warsaw, new_york by us-nyc-wg-302 (no answer from us-nyc-wg-301)`,
       );
     case 'exits-broken':
       return mockCheck(
@@ -6523,21 +6523,18 @@ function mockVpnCheck() {
         'Name an exit of [vpn.exits], or default, for each host in [vpn.host_exits].',
       );
     case 'exits-places':
-      return mockCheck(
-        'ok',
-        `${exit}; named exits: malmo by se-mma-wg-001, usa by us-atl-wg-001, warsaw by pl-waw-wg-101`,
-      );
+      return mockCheck('ok', `${exit}; named exits that work: malmo, usa, warsaw`);
     case 'exits-owned':
       return mockCheck(
         'ok',
-        "the VPN's exit is 192.0.2.7 in Warsaw, Poland, through the relay pl-waw-wg-001; named exits: " +
-          'malmo by se-mma-wg-001, usa by us-nyc-wg-501, warsaw by pl-waw-wg-001',
+        "the VPN's exit is 192.0.2.7 in Warsaw, Poland, through the relay pl-waw-wg-001; " +
+          'named exits that work: malmo, usa, warsaw',
       );
     case 'exits-places-broken':
       return mockCheck(
         'warn',
         "the VPN's exit is 192.0.2.7 in Warsaw, Poland, through the relay pl-waw-wg-001; " +
-          'named exits: malmo by se-mma-wg-001; the VPN exit new_york has no relay, so what is ' +
+          'named exits that work: malmo; the VPN exit new_york has no relay, so what is ' +
           'read through it fails: mullvad has no city "New York" in USA. Close to it: New York NY; ' +
           'the VPN exit portland has no relay, so what is read through it fails: mullvad has servers ' +
           'in Portland OR, USA, and owns none of them; the VPN exit warsaw has no relay, so what is ' +
