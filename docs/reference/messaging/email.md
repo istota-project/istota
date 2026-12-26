@@ -24,7 +24,7 @@ The first line that applies decides:
 
 1. Mail to a signup address is stored.
 2. An answer to a held mail or draft, and a calendar's answer to an [invitation from Istota](../sharing.md), are handled at once. They start no task.
-3. A reply on an [email thread](#email-threads) that Istota has as a room belongs to the thread's host.
+3. A reply on an [email thread](#email-threads) that Istota has as a room belongs to the thread's host. The host's own mail to the bot alone goes to [their private email room](#the-private-email-room) and not to the thread.
 4. Mail to a plus address belongs to that user.
 5. Mail from an address in a user's settings belongs to that user.
 6. A reply to a mail the bot sent belongs to the user it was sent for.
@@ -169,7 +169,7 @@ A thread with somebody other than the user and the bot becomes a [shared room](.
 - a stranger's first mail to the plus address is let in
 - two or more people besides the bot are on a mail that belongs to the user
 
-Everyone in From, To and Cc is a participant. The host is the only member, and other Istota users on it count as correspondents.
+Everyone in From, To and Cc is a participant. Mail between the host and the bot alone is not part of the thread, also when it is a reply on it. The host is the only member, and other Istota users on it count as correspondents.
 
 ### When the bot replies
 
@@ -197,7 +197,7 @@ It gives the sender, the thread, the start of the new text, and what happened. A
 
 ## The private email room
 
-Mail between a user and the bot alone is one room of the user's. Their first mail makes it. In web chat it is read-only: write a mail to go on. Mail that the bot sends to the user's own addresses is added to it. A scheduled job delivers there with `target = "email"`.
+Mail between a user and the bot alone is one room of the user's. Their first mail makes it. A user can write to the bot alone from a thread they host: the question and the answer stay in this room, and nobody else on the thread gets them. The bot then has only what the mail quotes of the thread, and can look the thread up when asked. Another user's mail to the bot alone from the thread is still the thread's. In web chat it is read-only: write a mail to go on. Mail that the bot sends to the user's own addresses is added to it. A scheduled job delivers there with `target = "email"`.
 
 ## Connected accounts
 

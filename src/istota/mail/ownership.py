@@ -461,7 +461,7 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
 
         routed = routed_thread_room(conn, config, email, getattr(email, "sender", None))
         if routed is not None:
-            return routed[1]
+            return routed.user_id
     uid = extract_user_from_recipient(config, email)
     if uid:
         return _FORMER_PRIVATE_OWNER if own and own not in config.users else uid

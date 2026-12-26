@@ -30,6 +30,8 @@ The bot confirms in the room on Talk, web chat and WhatsApp. By email it confirm
 
 On an email thread, the bot does not read, search, answer or forward the thread's mail for you either, from any chat, and briefings leave it out. Mail in an account you connected yourself is not affected: there the bot can still read your own copy of the thread.
 
+You can send `!istota off` to the bot alone, as a reply on the thread. Any other mail of yours to the bot alone is not part of the thread, and the bot still answers it, to you only.
+
 ## Switch it back on
 
 A member of the room sends:

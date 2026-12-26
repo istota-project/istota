@@ -2813,9 +2813,13 @@ def format_channel_data(
 
     Like format_day_data, with the user_id of each task named. A job answering a
     stranger's mail is left out: the room's notes are withheld from that task, so
-    what it wrote does not become them.
+    what it wrote does not become them. So is an email thread's mail that only
+    its host and the bot were on (`threads.aside_turns`).
     """
-    tasks = [t for t in tasks if not in_job_mail_posture(conn, t)]
+    from ..transport.email.threads import aside_turns
+
+    tasks = [t for t in tasks if not in_job_mail_posture(conn, t)
+             and not aside_turns(conn, config, t.conversation_token, [t.id])]
     if not tasks:
         return ""
 

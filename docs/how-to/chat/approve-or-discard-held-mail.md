@@ -76,7 +76,7 @@ If your operator has [set up the sender check](../connect/set-up-the-bot-mailbox
    | Approve mail to untrusted recipients, except on threads I'm part of | The same, but not on a thread you started or approved |
    | Don't approve outgoing mail | Only the mail of scheduled jobs, assignments and briefings that may not send by your setting |
 
-   One kind of mail never waits, whatever you choose. When you write to the bot yourself on an email thread with others, and the [sender check](../connect/set-up-the-bot-mailbox.md#check-whose-mail-counts-as-yours) shows that it was you, **its answer goes to everyone on the thread at once**. To get an answer alone, ask in a private chat.
+   One kind of mail never waits, whatever you choose. When you write to the bot yourself on an email thread with others, and the [sender check](../connect/set-up-the-bot-mailbox.md#check-whose-mail-counts-as-yours) shows that it was you, **its answer goes to everyone on the thread at once**. To get an answer alone, write to the bot alone, or ask in a private chat.
 
 3. Save.
 

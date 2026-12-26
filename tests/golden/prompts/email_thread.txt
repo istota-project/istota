@@ -9,7 +9,7 @@ Time limit: 30 minutes, counted from Current time; work still running then is st
 Current task ID: <TASK_ID>
 Conversation token: rm_email_thread_fixture
 Room: this conversation is a registered room on an email thread. A scheduled job or a reminder cannot post into the thread. `istota-skill rooms list` names every room you are in; never create a Talk conversation in order to post into one.
-Email thread: anything you write in the reply reaches everyone on the thread: 'alice' and 1 other person.
+Email thread of 'alice' and 1 other person. Anything you write in the reply reaches everyone on the message it answers.
 You are acting for 'alice' on their correspondence.
 This message is from 'alice'.
 Write any reply to the thread with `istota-skill email output`; that body is what is mailed and what the thread records.
