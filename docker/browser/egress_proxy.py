@@ -69,8 +69,8 @@ from lib.istota_net_guard import (
     checked_addresses, first_non_public, is_own_host, normal_host, resolve_host,
 )
 from lib.istota_vpn_route import (
-    ALL_HOSTS, DEFAULT_EXIT, ExitUnavailable, VpnRoute, open_connection_async, openings, through_exit,
-    vpn_addresses,
+    ALL_HOSTS, DEFAULT_EXIT, ExitUnavailable, VpnRoute, exit_from_json, open_connection_async, openings,
+    through_exit, vpn_addresses,
 )
 
 log = logging.getLogger("egress_proxy")
@@ -156,28 +156,32 @@ def vpn_route():
     and fails: which of them must not use the default exit is not known.
     """
     try:
-        exits, host_exits = _named_exits(os.environ.get("VPN_EXITS", ""))
+        named = _named_exits(os.environ.get("VPN_EXITS", ""))
     except (ValueError, RecursionError):
         log.error("VPN_EXITS cannot be read, so every public site is refused")
         return VpnRoute((ALL_HOSTS,), follows_state=False, host_exits=((ALL_HOSTS, ""),))
-    return VpnRoute(tuple(hosts_from(os.environ.get("VPN_HOSTS", ""))), exits=exits, host_exits=host_exits)
+    return VpnRoute(tuple(hosts_from(os.environ.get("VPN_HOSTS", ""))), **named)
 
 
 def _named_exits(text):
-    """`VpnRoute`'s ``exits`` and ``host_exits`` out of `VPN_EXITS`, or ValueError."""
+    """`VpnRoute`'s fields that `VPN_EXITS` has, by name, or ValueError."""
     if not text.strip():
-        return (), ()
+        return {}
     settings = json.loads(text)
     exits = settings.get("exits") if isinstance(settings, dict) else None
     hosts = settings.get("hosts") if isinstance(settings, dict) else None
     if not isinstance(exits, dict) or not isinstance(hosts, dict):
         raise ValueError("not the two tables")
-    for relays in exits.values():
-        if not isinstance(relays, list) or not all(isinstance(relay, str) for relay in relays):
-            raise ValueError("an exit that is no list of relays")
     if not all(isinstance(name, str) for name in hosts.values()):
         raise ValueError("a host with no exit's name")
-    return tuple((name, tuple(relays)) for name, relays in exits.items()), tuple(hosts.items())
+    owned_only = settings.get("owned_only", False)
+    if not isinstance(owned_only, bool):
+        raise ValueError("owned_only is no bool")
+    return {
+        "exits": tuple((name, exit_from_json(value)) for name, value in exits.items()),
+        "host_exits": tuple(hosts.items()),
+        "owned_only": owned_only,
+    }
 
 
 def is_up(timeout=1):
@@ -245,10 +249,11 @@ def failure_cause(slot, host, port, since, exit_name=None):
 def relay_used(slot, exit_name, host, port, since):
     """The relay that slot's Chrome last reached host:port by, on the exit's listener.
 
-    None when nothing is known, as for the tunnel's own exit. ``since`` is
-    `failure_cause`'s, and this never raises either.
+    None when nothing is known, as for the tunnel's own exit, and for a relay that
+    is no longer one of the exit's. ``since`` is `failure_cause`'s, and this never
+    raises either.
     """
-    relays = dict(vpn_route().exits).get(exit_name, ())
+    relays = vpn_route().relays_of(exit_name)
     if not relays:
         return None
     relay = _asked_of(exit_port(slot, exit_name), RELAY_PATH, host, port, since)

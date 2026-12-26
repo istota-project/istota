@@ -5329,16 +5329,103 @@ const MOCK_CONNECTIONS_EMPTY = process.env.VITE_MOCK_CONNECTIONS === 'empty';
 /**
  * `VITE_MOCK_VPN` picks the VPN card's state: `working` (the default), `off`,
  * `incomplete`, `unchecked` (Check now then finds it working), `stale`,
- * `failed`, `warning`, `nohosts`, `all`, `custom`, `feedsonly`, `unused`, named
- * exits (`exits`, `exits-broken` with an empty and a missing one, `exits-provider`
- * with a provider that has none), or an outage: `failing`, `suspended-direct`, `suspended-block`, `suspended-settings`
- * (a setting is the cause, so no next try) or `suspended-long` (a long reason and
- * 20 servers). Unset, it follows
+ * `failed`, `warning`, `nohosts`, `all`, `cities` (many to leave from), `custom`,
+ * `feedsonly`, `unused`, named exits (`exits`, `exits-broken` with an empty and a missing one, `exits-provider`
+ * with a provider that has none), exits that are places (`exits-places`: a city with
+ * ten relays, a whole country and a written list; `exits-owned`: the same with
+ * `owned_only` on; `exits-places-broken`: places with no relay, each for another
+ * reason, beside one that works), or an outage: `failing`, `suspended-direct`,
+ * `suspended-block`, `suspended-settings` (a setting is the cause, so no next try) or
+ * `suspended-long` (a long reason and 20 servers). Unset, it follows
  * `VITE_MOCK_CONNECTIONS`: `failed` with `problems`, `off` with `empty`.
  */
 const MOCK_VPN_STATE =
   process.env.VITE_MOCK_VPN ??
   (MOCK_CONNECTIONS_PROBLEMS ? 'failed' : MOCK_CONNECTIONS_EMPTY ? 'off' : 'working');
+const MOCK_VPN_OWNED_ONLY = ['exits-owned', 'exits-places-broken'].includes(MOCK_VPN_STATE);
+
+/** A named exit: its value in `[vpn.exits]`, and what the card gets for it. */
+interface MockVpnExit {
+  written: string[] | { country: string; city: string };
+  card: { place: string; relays: string[]; problem: string };
+}
+
+function mockVpnExits(): Record<string, MockVpnExit> {
+  const relays = (prefix: string, ...numbers: string[]) => numbers.map((n) => `${prefix}-wg-${n}`);
+  const list = (names: string[], problem = ''): MockVpnExit => ({
+    written: names,
+    card: { place: '', relays: names, problem },
+  });
+  const place = (country: string, city: string, names: string[], problem = ''): MockVpnExit => ({
+    written: { country, city },
+    card: { place: city ? `${city}, ${country}` : country, relays: names, problem },
+  });
+  const malmo = place(
+    'Sweden',
+    'Malmö',
+    relays('se-mma', '001', '002', '003', '004', '005', '006', '007', '008', '009', '010'),
+  );
+  switch (MOCK_VPN_STATE) {
+    case 'exits':
+      return {
+        warsaw: list(relays('pl-waw', '101', '102', '103')),
+        new_york: list(relays('us-nyc', '301', '302')),
+      };
+    case 'exits-broken':
+      return {
+        warsaw: list(relays('pl-waw', '101', '102', '103')),
+        new_york: list([], 'it names no relay'),
+      };
+    case 'exits-provider':
+      return {
+        warsaw: list(relays('pl-waw', '101', '102', '103')),
+        malmo: place('Sweden', 'Malmö', []),
+      };
+    case 'exits-places':
+      return {
+        malmo,
+        usa: place('USA', '', [
+          ...relays('us-atl', '001', '002', '301', '302'),
+          ...relays('us-bos', '001', '002', '101'),
+          ...relays('us-chi', '001', '002', '003'),
+        ]),
+        warsaw: list(relays('pl-waw', '101', '001', '002')),
+      };
+    case 'exits-owned':
+      return {
+        malmo,
+        usa: place('USA', '', [
+          ...relays('us-nyc', '501', '502', '503'),
+          ...relays('us-qas', '101', '102'),
+        ]),
+        warsaw: list(relays('pl-waw', '001', '002')),
+      };
+    case 'exits-places-broken':
+      return {
+        malmo,
+        new_york: place(
+          'USA',
+          'New York',
+          [],
+          'mullvad has no city "New York" in USA. Close to it: New York NY',
+        ),
+        portland: place(
+          'USA',
+          'Portland OR',
+          [],
+          'mullvad has servers in Portland OR, USA, and owns none of them',
+        ),
+        warsaw: {
+          written: ['pl-waw-wg-101'],
+          card: { place: '', relays: [], problem: 'mullvad owns none of its relays' },
+        },
+      };
+    default:
+      return {};
+  }
+}
+
+const MOCK_VPN_EXITS = mockVpnExits();
 const MOCK_VPN_SETTINGS = {
   enabled: MOCK_VPN_STATE !== 'off',
   provider:
@@ -5362,19 +5449,23 @@ const MOCK_VPN_SETTINGS = {
   direct_hosts: MOCK_VPN_STATE === 'all' ? ['shop.example.com'] : ([] as string[]),
   when_down: MOCK_VPN_STATE === 'suspended-block' ? 'block' : 'direct',
   countries: ['off', 'custom'].includes(MOCK_VPN_STATE) ? [] : ['Poland'],
-  cities: [] as string[],
+  cities:
+    MOCK_VPN_STATE === 'cities'
+      ? ['Warsaw', 'Berlin', 'Frankfurt', 'Amsterdam', 'Brussels', 'Copenhagen', 'Stockholm']
+      : ([] as string[]),
   relays: [] as string[],
-  exits: (MOCK_VPN_STATE.startsWith('exits')
-    ? {
-        warsaw: ['pl-waw-wg-101', 'pl-waw-wg-102', 'pl-waw-wg-103'],
-        new_york: MOCK_VPN_STATE === 'exits-broken' ? [] : ['us-nyc-wg-301', 'us-nyc-wg-302'],
-      }
-    : {}) as Record<string, string[]>,
+  owned_only: MOCK_VPN_OWNED_ONLY,
+  exits: Object.fromEntries(
+    Object.entries(MOCK_VPN_EXITS).map(([name, exit]) => [name, exit.card]),
+  ),
   host_exits: (MOCK_VPN_STATE.startsWith('exits')
     ? {
         pl: 'warsaw',
         'news.example.com': 'warsaw',
         'shop.example.pl': 'default',
+        ...('malmo' in MOCK_VPN_EXITS ? { se: 'malmo' } : {}),
+        ...('usa' in MOCK_VPN_EXITS ? { 'stream.example.com': 'usa' } : {}),
+        ...('portland' in MOCK_VPN_EXITS ? { 'tickets.example.com': 'new_york' } : {}),
         ...(MOCK_VPN_STATE === 'exits-broken'
           ? { 'tickets.example.org': 'warsow', 'maps.example.net': '' }
           : {}),
@@ -5537,7 +5628,14 @@ function mockAdminConfigBase() {
           f('countries', MOCK_VPN_SETTINGS.countries, 'list'),
           f('cities', MOCK_VPN_SETTINGS.cities, 'list'),
           f('relays', MOCK_VPN_SETTINGS.relays, 'list'),
-          f('exits', MOCK_VPN_SETTINGS.exits, 'table'),
+          f('owned_only', MOCK_VPN_SETTINGS.owned_only, 'bool'),
+          f(
+            'exits',
+            Object.fromEntries(
+              Object.entries(MOCK_VPN_EXITS).map(([name, exit]) => [name, exit.written]),
+            ),
+            'table',
+          ),
           f('host_exits', MOCK_VPN_SETTINGS.host_exits, 'table'),
           f('address', MOCK_VPN_SETTINGS.enabled ? '10.64.0.2/32' : '', 'str'),
           f('endpoint', MOCK_VPN_SETTINGS.endpoint, 'str'),
@@ -6418,7 +6516,7 @@ function mockVpnCheck() {
     case 'exits':
       return mockCheck(
         'ok',
-        `${exit}; named exits: warsaw by pl-waw-wg-101, new_york by us-nyc-wg-302 (no answer from us-nyc-wg-301)`,
+        `${exit}; named exits that work: warsaw, new_york by us-nyc-wg-302 (no answer from us-nyc-wg-301)`,
       );
     case 'exits-broken':
       return mockCheck(
@@ -6426,6 +6524,25 @@ function mockVpnCheck() {
         `${exit}; the VPN exit new_york has no relay, so what is read through it fails; ` +
           'tickets.example.org and maps.example.net have no exit in [vpn.exits], so their reads fail',
         'Name an exit of [vpn.exits], or default, for each host in [vpn.host_exits].',
+      );
+    case 'exits-places':
+      return mockCheck('ok', `${exit}; named exits that work: malmo, usa, warsaw`);
+    case 'exits-owned':
+      return mockCheck(
+        'ok',
+        "the VPN's exit is 192.0.2.7 in Warsaw, Poland, through the relay pl-waw-wg-001; " +
+          'named exits that work: malmo, usa, warsaw',
+      );
+    case 'exits-places-broken':
+      return mockCheck(
+        'warn',
+        "the VPN's exit is 192.0.2.7 in Warsaw, Poland, through the relay pl-waw-wg-001; " +
+          'named exits that work: malmo; the VPN exit new_york has no relay, so what is ' +
+          'read through it fails: mullvad has no city "New York" in USA. Close to it: New York NY; ' +
+          'the VPN exit portland has no relay, so what is read through it fails: mullvad has servers ' +
+          'in Portland OR, USA, and owns none of them; the VPN exit warsaw has no relay, so what is ' +
+          'read through it fails: mullvad owns none of its relays',
+        'Correct the place in [vpn.exits] to a country, or a city in it, where Mullvad has servers.',
       );
     case 'exits-provider':
       return mockCheck(

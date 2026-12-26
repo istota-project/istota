@@ -48,6 +48,8 @@ services:
       SERVER_HOSTNAMES: ${ISTOTA_VPN_RELAYS:-}
       SERVER_COUNTRIES: ${ISTOTA_VPN_COUNTRIES:-}
       SERVER_CITIES: ${ISTOTA_VPN_CITIES:-}
+      # "on" or empty, and only for mullvad: gluetun does not start with it on for another.
+      OWNED_ONLY: ${ISTOTA_VPN_OWNED_ONLY:-}
       # For `custom` alone: with a named provider an endpoint would pin the exit.
       WIREGUARD_ENDPOINT_IP: ${ISTOTA_VPN_ENDPOINT_IP:-}
       WIREGUARD_ENDPOINT_PORT: ${ISTOTA_VPN_ENDPOINT_PORT:-}

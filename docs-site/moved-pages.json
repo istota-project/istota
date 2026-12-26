@@ -1225,6 +1225,13 @@
     }
   },
   {
+    "from": "/how-to/operate/send-web-reads-through-a-vpn",
+    "to": "/how-to/operate/send-web-reads-through-a-vpn",
+    "anchors": {
+      "use-only-certain-servers": "/how-to/operate/send-web-reads-through-a-vpn#choose-the-servers-yourself"
+    }
+  },
+  {
     "from": "/reference/environment-variables",
     "to": "/reference/environment-variables",
     "anchors": {

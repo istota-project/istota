@@ -27,7 +27,7 @@ import json
 import os
 import stat
 import sys
-from dataclasses import fields
+from dataclasses import asdict, fields
 from typing import Any
 
 _MAX_CONFIG_BYTES = 1024 * 1024
@@ -57,12 +57,18 @@ def config_document(policy, *, cwd, url_corpus, gate) -> dict[str, Any]:
 
 
 def _route_document(route) -> dict[str, Any]:
+    from istota.sandbox.vpn_route import Place
+
     return {
         "hosts": list(route.hosts),
         "proxy": list(route.proxy),
         "follows_state": route.follows_state,
-        "exits": [[name, list(relays)] for name, relays in route.exits],
+        "exits": [
+            [name, asdict(wanted) if isinstance(wanted, Place) else list(wanted)]
+            for name, wanted in route.exits
+        ],
         "host_exits": [[host, name] for host, name in route.host_exits],
+        "owned_only": route.owned_only,
     }
 
 
@@ -109,10 +115,20 @@ def _is_pairs(value: Any) -> bool:
     )
 
 
+def _is_exit(value: Any) -> bool:
+    from istota.sandbox.vpn_route import exit_from_json
+
+    try:
+        exit_from_json(value)
+    except ValueError:
+        return False
+    return True
+
+
 def _route_from(raw: Any):
     """The policy's ``VpnRoute``. A field that is missing, unknown or of the wrong
     shape is refused, since a default would send its host out by another way."""
-    from istota.sandbox.vpn_route import VpnRoute
+    from istota.sandbox.vpn_route import VpnRoute, exit_from_json
 
     names = {f.name for f in fields(VpnRoute)}
     if not isinstance(raw, dict) or set(raw) != names:
@@ -123,9 +139,10 @@ def _route_from(raw: Any):
         "proxy": isinstance(proxy, list) and len(proxy) == 2 and isinstance(proxy[0], str)
         and isinstance(proxy[1], int) and not isinstance(proxy[1], bool),
         "follows_state": isinstance(raw["follows_state"], bool),
-        "exits": _is_pairs(raw["exits"]) and all(_is_strings(relays) for _, relays in raw["exits"]),
+        "exits": _is_pairs(raw["exits"]) and all(_is_exit(value) for _, value in raw["exits"]),
         "host_exits": _is_pairs(raw["host_exits"])
         and all(isinstance(name, str) for _, name in raw["host_exits"]),
+        "owned_only": isinstance(raw["owned_only"], bool),
     }
     for name in sorted(names):
         if not ok[name]:
@@ -134,8 +151,9 @@ def _route_from(raw: Any):
         hosts=tuple(raw["hosts"]),
         proxy=tuple(proxy),
         follows_state=raw["follows_state"],
-        exits=tuple((name, tuple(relays)) for name, relays in raw["exits"]),
+        exits=tuple((name, exit_from_json(value)) for name, value in raw["exits"]),
         host_exits=tuple((host, name) for host, name in raw["host_exits"]),
+        owned_only=raw["owned_only"],
     )
 
 

@@ -22,6 +22,7 @@ from tests.support.connect_proxy import ACCEPTED, UNAVAILABLE, ConnectProxy
 from tests.support.vpn_proxies import (
     DEAD, NOT_SOCKS, REFUSED_SITE, SILENT_SITE, STALLED, WORKS, VpnProxies,
 )
+from tests.support.vpn_relays import RelaysFile
 from tests.support.vpn_state import StateFile
 
 BROWSER = Path(__file__).resolve().parents[1] / "docker" / "browser"
@@ -928,6 +929,26 @@ class TestTheExitListeners:
                     assert sock.recv(4096).startswith(b"HTTP/1.1 200")
         assert [self._used(proxy_module, monkeypatch, port, name) for name in names] == [None, self.FIRST, self.FIRST]
 
+    @pytest.mark.parametrize("owned_only,relays,used", [
+        (False, [[FIRST, "Poland", "Warsaw", False], [SECOND, "Poland", "Warsaw", True]], SECOND),
+        (True, [[FIRST, "Poland", "Warsaw", True], [SECOND, "Poland", "Warsaw", False]], None),
+        (False, [[FIRST, "Poland", "Warsaw", True]], None),
+        (False, [], None),
+    ], ids=["there", "rented", "gone from the list", "no usable list"])
+    def test_the_relay_of_an_exit_that_is_a_place(
+        self, run_proxy, proxy_module, monkeypatch, upstream, vpn, tmp_path, owned_only, relays, used,
+    ):
+        """Asked of the list as it is by then, which may have lost the relay."""
+        published = RelaysFile(tmp_path / "relays.json").used_by(
+            monkeypatch, sys.modules["lib.istota_vpn_route"])
+        published.write(relays)
+        monkeypatch.setenv("VPN_EXITS", json.dumps({
+            "exits": {"warsaw": {"country": "Poland", "city": "Warsaw"}}, "hosts": {}, "owned_only": owned_only}))
+        stub, route = vpn(upstream.port, first=DEAD)
+        port, _ = run_proxy({"news.example": [PUBLIC]}, vpn=route, relays=stub)
+        assert _ask(port, _connect_request("news.example:443")).startswith(b"HTTP/1.1 200")
+        assert self._used(proxy_module, monkeypatch, port) == used
+
     @pytest.mark.parametrize("target", [
         "/relay-used?host=news.example&port=443&since=0",
         "http://127.0.0.1:9401/relay-used?host=news.example&port=443&since=0",
@@ -997,6 +1018,15 @@ class TestConfiguration:
             host_exits=(("pl", "warsaw"), ("news.example", "")),
         )
 
+    @pytest.mark.parametrize("more,owned_only", [({}, False), ({"owned_only": False}, False), ({"owned_only": True}, True)])
+    def test_an_exit_that_is_a_place(self, proxy_module, monkeypatch, more, owned_only):
+        monkeypatch.setenv("VPN_HOSTS", "listed.example")
+        monkeypatch.setenv("VPN_EXITS", json.dumps(
+            {"exits": {"malmo": {"country": "Sweden", "city": "Malmö"}, "warsaw": []}, "hosts": {}, **more}))
+        place = sys.modules["lib.istota_vpn_route"].Place("Sweden", "Malmö")
+        assert proxy_module.vpn_route() == proxy_module.VpnRoute(
+            ("listed.example",), exits=(("malmo", place), ("warsaw", ())), owned_only=owned_only)
+
     @pytest.mark.parametrize("value", [None, "", " "])
     def test_no_exits(self, proxy_module, monkeypatch, value):
         monkeypatch.setenv("VPN_HOSTS", "listed.example")
@@ -1012,8 +1042,11 @@ class TestConfiguration:
         '{"exits": {}}', '{"exits": [], "hosts": {}}', '{"exits": {}, "hosts": ["secret.example"]}',
         '{"exits": {"warsaw": "pl-waw-wg-101"}, "hosts": {}}', '{"exits": {"warsaw": [7]}, "hosts": {}}',
         '{"exits": {}, "hosts": {"secret.example": null}}',
+        '{"exits": {"warsaw": {"country": "Poland"}}, "hosts": {}}',
+        '{"exits": {"warsaw": ["pl-waw-wg-101"]}, "hosts": {}, "owned_only": 1}',
+        '{"exits": {"warsaw": ["pl-waw-wg-101"]}, "hosts": {}, "owned_only": null}',
     ], ids=["cut off", "a list", "null", "text", "empty", "too deep", "no hosts", "exits a list", "hosts a list",
-            "relays as text", "a relay as a number", "no exit's name"])
+            "relays as text", "a relay as a number", "no exit's name", "half a place", "owned_only a number", "owned_only null"])
     def test_exits_it_cannot_read_fail_every_host(
         self, proxy_module, monkeypatch, tmp_path, caplog, value,
     ):

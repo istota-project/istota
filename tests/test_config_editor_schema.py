@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from istota import apply as apply_module
-from istota.config import PRIVATE_HOST_CONSUMERS, VPN_PARTS, VPN_PROVIDERS, VPN_WHEN_DOWN, Config, ProviderConfig, UserConfig
+from istota.config import PRIVATE_HOST_CONSUMERS, VPN_PARTS, VPN_PROVIDERS, VPN_WHEN_DOWN, Config, ProviderConfig, UserConfig, VpnConfig
 from istota.config_editor import check, schema
 
 
@@ -113,13 +113,15 @@ class TestVpn:
         ("countries", list[str], [], "list"),
         ("cities", list[str], [], "list"),
         ("relays", list[str], [], "list"),
-        ("exits", dict[str, list[str]], {}, "table"),
+        ("owned_only", bool, False, "bool"),
+        ("exits", dict[str, list[str] | dict[str, str]], {}, "table"),
         ("host_exits", dict[str, str], {}, "table"),
         ("address", str, "", "str"),
         ("endpoint", str, "", "str"),
         ("public_key", str, "", "str"),
     ])
     def test_each_setting_has_its_control(self, name, declared, value, kind):
+        assert VpnConfig.__dataclass_fields__[name].type == declared
         assert schema.editor_kind(("vpn", name), declared, value) == kind
         assert ("vpn", name) not in schema.RISKY_KEYS
 

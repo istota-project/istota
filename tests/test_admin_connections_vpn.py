@@ -22,6 +22,7 @@ from httpx import ASGITransport, AsyncClient, AsyncHTTPTransport, HTTPTransport
 from istota import db, doctor
 from istota.config import Config, SiteConfig, UserConfig, VpnConfig, WebConfig
 from istota.sandbox import vpn_route
+from tests.support import vpn_relays
 from tests.support.vpn_state import StateFile
 
 INDEX = "/istota/api/admin/connections"
@@ -135,6 +136,7 @@ async def test_the_configured_facts_and_the_exact_shape(index):
         "countries": ["Poland"],
         "cities": ["Warsaw"],
         "relays": [],
+        "owned_only": False,
         "exits": {},
         "host_exits": {},
         "exits_supported": True,
@@ -160,17 +162,107 @@ async def test_the_parts_that_use_it(config, index):
     assert vpn_entry(await index())["uses"] == ["feeds"]
 
 
+@pytest.fixture
+def relays(tmp_path, monkeypatch):
+    """The host's list of relays. It is not there until a test writes it."""
+    return vpn_relays.RelaysFile(tmp_path / "relays.json").used_by(monkeypatch, vpn_route)
+
+
+def _exit(*relays, place="", problem="") -> dict:
+    return {"place": place, "relays": list(relays), "problem": problem}
+
+
 @pytest.mark.parametrize("provider,supported", [("mullvad", True), ("airvpn", False)])
-async def test_the_named_exits_as_they_were_loaded(config, index, provider, supported):
-    """Broken ones included, since what is read through them fails."""
+async def test_the_written_exits_as_they_were_loaded(config, index, relays, caplog, provider, supported):
+    """Broken ones included, since what is read through them fails. They need no list."""
     config.vpn.provider = provider
     config.vpn.exits = {"warsaw": ["pl-waw-wg-102", "pl-waw-wg-101"], "new_york": []}
     config.vpn.host_exits = {"pl": "warsaw", "shop.example.pl": "default", "example.net": "malmo", "example.com": ""}
     entry = vpn_entry(await index())
-    assert entry["exits"] == config.vpn.exits
+    assert entry["exits"] == {
+        "warsaw": _exit("pl-waw-wg-102", "pl-waw-wg-101"),
+        "new_york": _exit(problem="it names no relay"),
+    }
     assert list(entry["exits"]) == ["warsaw", "new_york"]
     assert entry["host_exits"] == config.vpn.host_exits
     assert entry["exits_supported"] is supported
+    assert "relays.json" not in caplog.text
+
+
+async def test_a_place_has_the_relays_that_the_list_gives_it_now(config, index, relays):
+    config.vpn.exits = {
+        "malmo": {"country": "Sweden", "city": "malmo"}, "usa": {"country": "USA", "city": ""},
+    }
+    relays.write()
+    assert vpn_entry(await index())["exits"] == {
+        "malmo": _exit("se-mma-wg-001", "se-mma-wg-002", "se-mma-wg-101", place="malmo, Sweden"),
+        "usa": _exit("us-nyc-wg-301", "us-nyc-wg-501", "us-pdx-wg-001", place="USA"),
+    }
+    relays.write([["se-mma-wg-007", "Sweden", "Malmö", False], ["us-pdx-wg-001", "USA", "Portland OR", False]])
+    entry = vpn_entry(await index())
+    assert entry["exits"]["malmo"]["relays"] == ["se-mma-wg-007"]
+
+
+async def test_owned_only_keeps_the_owned_relays_of_both_forms(config, index, relays):
+    config.vpn.owned_only = True
+    config.vpn.exits = {
+        "malmo": {"country": "Sweden", "city": "Malmö"},
+        "portland": {"country": "USA", "city": "Portland OR"},
+        "warsaw": ["pl-waw-wg-101", "pl-waw-wg-002"],
+        "rented": ["pl-waw-wg-101"],
+    }
+    relays.write()
+    entry = vpn_entry(await index())
+    assert entry["owned_only"] is True
+    assert entry["exits"] == {
+        "malmo": _exit("se-mma-wg-001", "se-mma-wg-002", place="Malmö, Sweden"),
+        "portland": _exit(
+            place="Portland OR, USA", problem="mullvad has servers in Portland OR, USA, and owns none of them",
+        ),
+        "warsaw": _exit("pl-waw-wg-002"),
+        "rented": _exit(problem="mullvad owns none of its relays"),
+    }
+
+
+async def test_a_place_without_a_relay_says_why(config, index, relays):
+    config.vpn.exits = {"new_york": {"country": "USA", "city": "New York"}}
+    entry = vpn_entry(await index())
+    assert entry["exits"]["new_york"] == _exit(
+        place="New York, USA", problem="there is no usable list of mullvad's servers",
+    )
+    assert entry["status"] == "configured"
+    relays.write()
+    assert vpn_entry(await index())["exits"]["new_york"]["problem"] == (
+        'mullvad has no city "New York" in USA. Close to it: New York NY'
+    )
+
+
+async def test_a_key_pasted_as_a_place_is_not_shown(config, index, relays):
+    config.vpn.exits = {
+        "one": {"country": KEY, "city": ""},
+        "two": {"country": "Sweden", "city": KEY},
+        "three": {"country": KEY, "city": "Malmö"},
+    }
+    relays.write()
+    response = await index()
+    exits = vpn_entry(response)["exits"]
+    assert KEY not in response.text
+    assert [exits[name]["place"] for name in exits] == ["(a key)", "(a key), Sweden", "Malmö, (a key)"]
+    assert exits["one"]["problem"].startswith('mullvad has no country "(a key)"')
+
+
+@pytest.mark.parametrize("settings", [{"provider": "airvpn"}, {"enabled": False}, {"uses": []}])
+async def test_a_place_that_nothing_reads_through_has_no_relay_and_no_reason(
+    config, index, relays, caplog, settings,
+):
+    """`exits_supported`, or the VPN not being used, says it; and the list may well
+    not be there, which is then no fault to log."""
+    config.vpn.exits = {"malmo": {"country": "Sweden", "city": "Malmö"}}
+    config.vpn.owned_only = True
+    for name, value in settings.items():
+        setattr(config.vpn, name, value)
+    assert vpn_entry(await index())["exits"] == {"malmo": _exit(place="Malmö, Sweden")}
+    assert "relays.json" not in caplog.text
 
 
 async def test_a_problem_is_incomplete(config, index):

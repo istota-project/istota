@@ -22,7 +22,7 @@ import subprocess
 import threading
 
 PROXY = ("127.0.0.1", 8888)
-RELAY = "10.124.0.102:1080"
+RELAYS = ("10.124.0.102:1080", "10.124.0.104:1080")
 # `http.example.com`, which has no https.
 PLAIN_ONLY = "93.184.216.41"
 PLAIN_PORTS = {"default": 18180, "relay": 18181}
@@ -183,7 +183,7 @@ def answer(client):
         target = head.split(b" ", 2)[1].decode()
         print("CONNECT", target, flush=True)
         host, _, port = target.rpartition(":")
-        if host.startswith("10.") and target != RELAY:
+        if host.startswith("10.") and target not in RELAYS:
             client.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
             client.close()
             return
@@ -191,7 +191,7 @@ def answer(client):
             client.close()
             return
         client.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
-        if target != RELAY:
+        if target not in RELAYS:
             tunnel(client, "default", int(port))
             return
         assert exactly(client, 3) == b"\x05\x01\x00"

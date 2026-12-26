@@ -127,7 +127,7 @@ sudo istota-stack vpn rotate
 
 It prints the old and the new exit. It refuses while the VPN is [suspended](#bring-it-back-after-an-outage). The server is picked at random, so it can be the same one. Run it again for another. A new address can sign the browser out of sites.
 
-To use another country, change `countries` in Admin > Configuration. You can also narrow it with `cities`. This prints your provider's countries and cities, spelled as the settings need them. Some are not what you might expect, such as `UK` and `USA`:
+To use another country, change `countries` in Admin > Configuration. You can also narrow it with `cities`. This prints your provider's countries and cities, spelled as the settings need them. Some are not what you might expect, such as `UK` and `USA`, and an accent counts, as in `Malmö`:
 
 ```bash
 sudo docker run --rm -v /srv/app/istota/vpn-servers:/gluetun:ro qmcgaw/gluetun:v3.41.3 format-servers -mullvad
@@ -135,30 +135,40 @@ sudo docker run --rm -v /srv/app/istota/vpn-servers:/gluetun:ro qmcgaw/gluetun:v
 
 Put your provider's name in place of `mullvad`. Take a country or city from a row that says `wireguard` in the last column.
 
-## Use only certain servers
+## Use only servers that Mullvad owns
 
-Some providers rent part of their servers. To leave only from servers you choose, such as the ones the provider owns:
+Mullvad rents part of its servers. To leave only from the ones it owns, turn on `owned_only` in the `[vpn]` section of Admin > Configuration. `countries` and `cities` still say where. It counts for the [named exits](#give-some-sites-another-exit) too.
 
-1. Run the `format-servers` command above. For Mullvad, a check mark in the `Owned` column means that Mullvad owns the server.
+Not every city has such a server. In the output of the `format-servers` command above, a check mark in the `Owned` column means that Mullvad owns the server. Where it owns none, the VPN does not connect, and `sudo istota-stack vpn status` says so in a `warning:` line.
+
+**This needs `provider = "mullvad"`.** With another provider in the settings, the VPN does not start while `owned_only` is on.
+
+## Choose the servers yourself
+
+This works with every provider in [the list](../../reference/configuration/core.md#vpn).
+
+1. Run the `format-servers` command under [Change where it leaves from](#change-where-it-leaves-from).
 2. In Admin > Configuration, put the `Hostname` of each server you want in `relays`, such as `pl-waw-wg-001`. `countries` and `cities` are then ignored.
 3. Apply it, then run `sudo istota-stack vpn status`. A `warning:` line names any server the provider does not have.
 
-The VPN never leaves from a server that is not in the list. If none of them connects, it is down, and [your choice](#choose-what-happens-when-it-stays-down) counts.
+The VPN never leaves from a server that is not in the list. If none of them connects, it is down, and [your choice](#choose-what-happens-when-it-stays-down) counts. With `owned_only` on, the servers in the list that Mullvad rents are not used.
 
 ## Give some sites another exit
 
 By default, all sites leave from the same place. With Mullvad you can name other exits, such as one in Poland for `.pl` sites and one in New York for an American shop.
 
-**This needs `provider = "mullvad"`.** There is one VPN connection, with one key, whatever number of exits you name. Each Mullvad server also runs a proxy that is reached only through that connection, and an exit is a list of those servers. Istota uses this for Mullvad only. With every other provider the VPN keeps its one exit.
+**This needs `provider = "mullvad"`.** There is one VPN connection, with one key, whatever number of exits you name. Each Mullvad server also runs a proxy that is reached only through that connection, and an exit uses the proxies of the servers in one place. Istota does this for Mullvad only. With every other provider the VPN keeps its one exit.
 
-1. Choose the servers. Run the `format-servers` command under [Change where it leaves from](#change-where-it-leaves-from), and take the `Hostname` of rows that say `wireguard`, such as `pl-waw-wg-101`. **Give each exit two servers or more.** They are tried in the order you write them, so when one stops answering, reads go on through the next. An exit with one server fails with it.
+1. Choose the places. Run the `format-servers` command under [Change where it leaves from](#change-where-it-leaves-from), and take the country and city from rows that say `wireguard`.
 2. In Admin > Configuration, find `exits` in the `[vpn]` section and give each exit a name of your own:
 
    ```toml
    [exits]
-   warsaw = ["pl-waw-wg-101", "pl-waw-wg-102"]
-   new_york = ["us-nyc-wg-301", "us-nyc-wg-302"]
+   warsaw = { country = "Poland", city = "Warsaw" }
+   new_york = { country = "USA", city = "New York NY" }
    ```
+
+   Write the whole name of the city: `New York` matches nothing. Case, accents and punctuation do not count here, so `Malmo` finds `Malmö`. In `cities`, which the VPN software reads, an accent does count.
 
 3. In `host_exits`, say which site uses which exit. A site is written in quotes and includes its subdomains, and the more exact entry wins. `default` is the VPN's own exit:
 
@@ -173,17 +183,32 @@ By default, all sites leave from the same place. With Mullvad you can name other
 
 To do it in `config.toml` instead, write the tables as `[vpn.exits]` and `[vpn.host_exits]`, below the other settings of `[vpn]`, and restart the stack.
 
+Istota takes up to ten servers in the place, in order of their names, and tries them in that order. So a site keeps seeing one address, and when a server stops answering, reads go on through the next. The city is optional. Without it the ten are the country's first by name, which can all be in one city.
+
+The machine fetches Mullvad's list of servers once a day while an exit is set. A server that Mullvad took away is then no longer tried. The browser, page fetches and feeds follow a new list without a restart.
+
+**To choose an exit's servers yourself**, write a list of their names instead of the place:
+
+```toml
+[exits]
+warsaw = ["pl-waw-wg-101", "pl-waw-wg-102"]
+```
+
+Take each from the `Hostname` column of a row that says `wireguard`. Give the exit two servers or more: they are tried in the order you write them, and an exit with one server fails with it. A list does not change by itself, so you have to replace a server that Mullvad took away.
+
 These rules decide how a site is read:
 
 - A site in `host_exits` is read through the VPN whether or not it is in `hosts`.
 - A site in `direct_hosts` is read directly, also when `host_exits` has it.
 - `uses` counts here too. With `feeds` left out, for example, feeds from `.pl` sites are read directly.
-- When no server of an exit answers, the read fails. It never leaves from another exit instead.
+- When no server of an exit answers, or it has none, the read fails. It never leaves from another exit or another city instead, and with `owned_only` never from a rented server.
 - While the VPN is suspended, these sites do what [`when_down`](#choose-what-happens-when-it-stays-down) says, like the VPN's other sites.
 
 A read through a server in another part of the world takes longer. The first read through each server every hour can take a second or two more.
 
 **With another provider in `provider`**, Admin > Configuration and `istota apply` refuse a change that leaves `exits` or `host_exits` in place, and setup asks you to remove them first. A `config.toml` edited by hand still loads, but reads of the sites in `host_exits` then fail. Take both tables out before you change the provider.
+
+**Before you go back to 0.59.0 or older**, know that it ignores `exits`, `host_exits` and `owned_only`. A site in `host_exits` is then read directly, from the server's own address, unless `hosts` or `all_sites` covers it, and the VPN can leave from a rented server. First put the sites in `hosts`, without a leading `*.`, and the servers you want in `relays`.
 
 To check the exits:
 
@@ -191,7 +216,15 @@ To check the exits:
 sudo istota-stack vpn status
 ```
 
-It has a line for each exit with its servers and sites, and a `warning:` line for a server that Mullvad does not have. The command reads nothing through the exits. Check now on the VPN card does, and so does `sudo istota doctor --only runtime.vpn`. Both name the server that answered for each exit.
+It has a line for each exit with its place, its servers and its sites, and the age of the server list. A `warning:` line gives the reason when an exit has no server. For a city that is not written as in the list, it names the ones close to it:
+
+```text
+warning:    the exit new_york has no relay, so what is read through it fails: mullvad has no city "New York" in USA. Close to it: New York NY
+```
+
+The command reads nothing through the exits. Check now on the VPN card does, and so does `sudo istota doctor --only runtime.vpn`. Both name the exits that work. They name a server only when the ones before it gave no answer.
+
+If they say that the list of servers is old or missing, run `sudo istota-stack up`. It fetches a new list, and prints the reason when it cannot.
 
 If the check says that no address was found for an exit's servers, look at the name server that this machine uses. The proxies are under `relays.mullvad.net` and have private addresses in `10.124.0.0/16`, which some name servers leave out of their answers. Allow them there, or use another name server.
 
@@ -228,6 +261,7 @@ In the first minutes of an outage, reads of the VPN's sites fail, also with `whe
 | `state:      suspended since` a time, with a reason | [Bring it back](#bring-it-back-after-an-outage) |
 | `container:  none`, with a reason | Correct what the reason names |
 | `restarting`, with an error that a country, city or hostname is not valid | Correct it. The error lists the names that are |
+| `warning:    mullvad owns no server for` a place | Choose another place, or turn `owned_only` off |
 | `running, starting` | Wait half a minute and look again |
 | `running, unhealthy`, or `exit:       not known` | Check that the key and the address come from the same file, that the provider is the right one, and that no other machine uses the key |
 | `held` | The stack is kept off the network. `sudo istota-stack hold off` ends that |

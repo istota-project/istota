@@ -1525,8 +1525,14 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # cities = []                     # narrows countries, e.g. ["Warsaw"]
 # relays = []                     # exact exit relays, e.g. ["pl-waw-wg-101"];
 #                                 #   countries and cities are then ignored
-# exits = {}                      # needs provider = "mullvad": other relays to
-#                                 #   leave from, by a name, two or more each, e.g.
+# owned_only = false              # needs provider = "mullvad": leave only from
+#                                 #   servers it owns and does not rent, here and
+#                                 #   in exits. Where it owns none, reads fail
+# exits = {}                      # needs provider = "mullvad": other places to
+#                                 #   leave from, by a name, e.g. { malmo =
+#                                 #   { country = "Sweden", city = "Malmö" } }.
+#                                 #   Without city it is the whole country. Or two
+#                                 #   or more relays, tried in the order written:
 #                                 #   { malmo = ["se-mma-wg-101", "se-mma-wg-102"] }
 # host_exits = {}                 # needs provider = "mullvad": the exit of a site,
 #                                 #   e.g. { "*.pl" = "malmo" }, or "default"; read
