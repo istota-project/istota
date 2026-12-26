@@ -9,6 +9,7 @@ import subprocess
 import time
 import uuid
 from contextlib import contextmanager
+from itertools import groupby
 from pathlib import Path
 
 import pytest
@@ -445,6 +446,7 @@ def test_a_page_that_did_not_load_says_why(native_browser_image):
 
 
 DEAD_RELAY, LIVE_RELAY, OTHER_RELAY = "pl-waw-wg-101", "pl-waw-wg-102", "se-mma-wg-101"
+LATER_RELAY = "pl-waw-wg-103"  # live too, and after LIVE_RELAY by name
 EXIT_ADDRESSES = {
     "vpn": "127.0.0.1", "exit.example": "93.184.216.34", "plain.example": "93.184.216.35",
     "dead.example": "93.184.216.36", "script.example": "93.184.216.37", "worker.example": "93.184.216.38",
@@ -454,6 +456,7 @@ EXIT_ADDRESSES = {
     "pl-waw-wg-socks5-101.relays.mullvad.net": "10.124.0.101",
     "pl-waw-wg-socks5-102.relays.mullvad.net": "10.124.0.102",
     "se-mma-wg-socks5-101.relays.mullvad.net": "10.124.0.103",
+    "pl-waw-wg-socks5-103.relays.mullvad.net": "10.124.0.104",
 }
 
 
@@ -637,7 +640,7 @@ while True:
     time.sleep(0.1)
 """
 # (file, what is shipped, what the control puts there)
-EXIT_CHALLENGE_CONTROLS = {
+EXIT_CONTROLS = {
     # Chrome raises the window for `Page.bringToFront` as well, so both go.
     "no-raise": [("visual.py", "        page.bring_to_front()\n", "        pass\n"),
                  ("xdotool.py", "    deadline = time.time() + timeout_s\n    try:\n        subprocess.run(\n",
@@ -645,18 +648,85 @@ EXIT_CHALLENGE_CONTROLS = {
     "profile-window": [("browse_api.py", "xdotool.new_window(before, display=inst.display) if profile else None",
                         "profile")],
     "title-suffix": [("xdotool.py", ".removesuffix(CHROME_TITLE_SUFFIX)", "")],
+    "relays-once": [("lib/istota_vpn_route.py", "def read_relays(", "@functools.lru_cache\ndef read_relays(")],
 }
 
 
 def _exit_control(tmp_path):
     """The mounts that put the control named by `VPN_EXIT_CONTROL` into the service."""
     run_args = ()
-    for name, shipped, broken in EXIT_CHALLENGE_CONTROLS.get(os.environ.get("VPN_EXIT_CONTROL"), []):
+    for name, shipped, broken in EXIT_CONTROLS.get(os.environ.get("VPN_EXIT_CONTROL"), []):
         source = (REPO / "docker" / "browser" / name).read_text()
         assert source.count(shipped) == 1
+        (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).write_text(source.replace(shipped, broken))
         run_args += ("-v", f"{tmp_path / name}:/app/{name}:ro")
     return run_args
+
+
+def _egress_starts(container: str) -> list[str]:
+    """When the container, and each process of its egress proxy, started."""
+    started = _docker("inspect", "-f", "{{.State.StartedAt}} {{.RestartCount}}", container).stdout.split()
+    processes = _docker("exec", container, "sh", "-c",
+                        'for p in $(pgrep -f "[e]gress_proxy.py"); do cut -d" " -f1,2,22 "/proc/$p/stat"; done')
+    assert "(python)" in processes.stdout, (processes.stdout, processes.stderr)
+    return started + processes.stdout.splitlines()
+
+
+def _publish_relays(image: str, volume: str, *owned: str) -> None:
+    """A new `relays.json` from outside the browser's container, as `istota-stack`
+    writes it: another name, then a rename."""
+    relays = [[DEAD_RELAY, "Poland", "Warsaw", False], [OTHER_RELAY, "Sweden", "Malmö", True],
+              *([name, "Poland", "Warsaw", True] for name in owned)]
+    done = subprocess.run(
+        ["docker", "run", "--rm", "-i", "--entrypoint", "sh", "-v", f"{volume}:/published", image, "-c",
+         "cd /published && cat > .relays.new && chmod 0644 .relays.new && mv .relays.new relays.json"],
+        input=json.dumps({"version": 1, "fetched_at": 1798300000, "relays": relays}),
+        capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+
+
+def test_an_exit_that_is_a_place_follows_the_published_relay_list(native_browser_image, tmp_path):
+    """The host replaces `relays.json` by a rename in the directory the stack binds,
+    and the next read leaves by the relay that is now first, with nothing restarted.
+
+    The new list still has the relay used before, which still works, so nothing but
+    the list moves the exit. Each list has a rented relay that is first by name.
+
+    The directory is a volume, so that the rename is made in the container's own
+    kernel, as on a stack. Through Docker Desktop's mount of the Mac's files a
+    renamed file can be missing for as long as it is asked for.
+
+    Negative control: `VPN_EXIT_CONTROL=relays-once` keeps the first list read for
+    as long as a process runs, and the first read after the rename goes red.
+    """
+    image, volume = native_browser_image.tag, f"istota-test-browser-relays-{uuid.uuid4().hex[:10]}"
+    exits = json.dumps({"exits": {"warsaw": {"country": "Poland", "city": "Warsaw"}},
+                        "hosts": {"exit.example": "warsaw"}, "owned_only": True})
+    run_args = ("-v", f"{volume}:/run/istota-vpn:ro", *_exit_control(tmp_path))
+    assert _docker("volume", "create", volume).returncode == 0
+    try:
+        _publish_relays(image, volume, LATER_RELAY)
+        with _exits_service(image, exits, run_args=run_args) as (ask, container, asked):
+            def read_by_the_exit():
+                """By the exit asked for, which names its relay, then by the host's own."""
+                _, chosen = ask("browse", "https://plain.example/", exit="warsaw")
+                _, own = ask("browse", "https://exit.example/")
+                assert chosen.get("text") == "plain.example read by the relay", chosen
+                assert own.get("text") == "exit.example read by the relay", own
+                return chosen["exit"]
+
+            assert read_by_the_exit() == {"name": "warsaw", "relay": LATER_RELAY}
+            starts = _egress_starts(container)
+            _publish_relays(image, volume, LIVE_RELAY, LATER_RELAY)
+            assert read_by_the_exit() == {"name": "warsaw", "relay": LIVE_RELAY}
+            assert _egress_starts(container) == starts
+    finally:
+        _docker("volume", "rm", "-f", volume)
+
+    # What the VPN's proxy was asked for: one relay until the rename, the other from then on.
+    relays = [line for line in asked if line.startswith("CONNECT 10.")]
+    assert [line for line, _ in groupby(relays)] == ["CONNECT 10.124.0.104:1080", "CONNECT 10.124.0.102:1080"], asked
 
 
 def test_a_challenge_on_an_exit_read_is_pressed_in_its_own_window(native_browser_image, tmp_path):
