@@ -303,13 +303,50 @@ describe('the row menu', () => {
     expect(edit.hasAttribute('data-disabled')).toBe(true);
   });
 
-  it('does not say a readable credential with no site has no access', async () => {
+  it('gives access to a readable credential with no site, without the HTTP override', async () => {
     vi.mocked(getCredentialGrants).mockResolvedValue(
       settings({ credentials: [local({ hosts: [], url: '', revealable: true })] }),
     );
+    vi.mocked(saveCredentialGrant).mockResolvedValue({ ok: true });
     render(CredentialsCard);
-    await screen.findByText('No site. Tasks can only read the secret.');
-    expect(words(row('openrouter_key'))).not.toContain('No access yet');
+    await screen.findByText('No site, only read by tasks');
+    expect(words(row('openrouter_key'))).toContain('No access yet');
+    expect(await menuLabels('openrouter_key')).not.toContain('Add a site');
+    await fireEvent.click(await screen.findByText('Edit access'));
+    const dialog = await screen.findByRole('dialog', { name: 'Access for openrouter_key' });
+    expect(within(dialog).queryByText(/Allow HTTP/)).toBeNull();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save access' }));
+    await waitFor(() =>
+      expect(saveCredentialGrant).toHaveBeenCalledWith('openrouter_key', {
+        scope_mode: 'all',
+        rooms: [],
+        allow_scheduled: false,
+        allow_http: false,
+      }),
+    );
+  });
+
+  it('goes from letting tasks read it on to who may use it', async () => {
+    vi.mocked(getCredentialGrants)
+      .mockResolvedValueOnce(settings({ credentials: [local({ hosts: [], url: '' })] }))
+      .mockResolvedValue(
+        settings({ credentials: [local({ hosts: [], url: '', revealable: true })] }),
+      );
+    vi.mocked(updateLocalCredential).mockResolvedValue({
+      ok: true,
+      name: 'openrouter_key',
+      username_name: null,
+      url_name: null,
+      grant: null,
+    });
+    render(CredentialsCard);
+    await screen.findByText(/No site/);
+    await chooseAction('openrouter_key', 'Edit');
+    await fireEvent.click(
+      await screen.findByRole('checkbox', { name: 'Tasks may read the secret' }),
+    );
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('dialog', { name: 'Access for openrouter_key' })).toBeTruthy();
   });
 });
 

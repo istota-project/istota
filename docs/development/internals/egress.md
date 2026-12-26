@@ -94,7 +94,7 @@ An assignment, and a job without a room, hold a stored credential only by an app
 - **The request says nothing back.** `vault_access_request` answers the same for a name that exists and one that does not. A refused `get`, entry or one-time code files the same request by itself; a placeholder the proxy refused does not. Both write the refusal log under the credential's name, so a field such as `portal_username` is filed as `portal`. The answer repeats the name asked for, and the limit counts those.
 - **Which jobs can hold one.** `egress.credential_bar` names why a job cannot: it has a room, is public, answers other people's mail, or runs a skill command. The sync ends the approvals of a job that comes under one.
 - **When the name goes.** Deleting a credential, or moving a field to another entry, calls `egress.forget_credential`, so a new credential under the name starts without approvals.
-- **Reading a value.** The public socket otherwise follows the reveal policy and not grants. For these tasks it asks for the approval too, or a credential marked readable would be open to every wake.
+- **Reading a value.** A read on the public socket needs the reveal mark and then the task's access, which for these tasks is the approval. They are refused for the missing approval first, since that refusal files the request.
 
 With the broker off none of this is checked: the pages show no Credentials card, the sync files no request and clears the open ones, and a `once` job waits on none. Forge tokens and share secrets cannot be approved here.
 

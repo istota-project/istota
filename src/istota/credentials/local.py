@@ -302,9 +302,10 @@ def create(conn, user_id: str, cred: LocalCredential, *, access: dict | None = N
     if access is not None:
         if not isinstance(access, dict):
             raise LocalCredentialError("access", "access must be an object")
-        if not binding["hosts"]:
+        if not _bindings.grantable(binding):
             raise LocalCredentialError(
-                "access", "a credential needs a site before it can be granted"
+                "access", "a credential needs a site, or tasks have to be allowed to read it, "
+                "before it can be granted"
             )
 
     _write_fields(conn, user_id, name, username_name, url_name, otp_name,
@@ -361,19 +362,20 @@ def update(conn, user_id: str, name: str, *, value: str | None, username: str | 
             raise LocalCredentialError(
                 field, f"{name} would clash with the existing credential {field_name}"
             )
-    if not binding["hosts"]:
+    if not _bindings.grantable(binding):
         from istota.rooms.egress import credential_approved
 
         if _grants.get_grant(conn, user_id, name) is not None:
             raise LocalCredentialError(
                 "url",
-                "this credential has access settings; remove its access first, or keep a site",
+                "this credential has access settings; remove its access first, keep a site, "
+                "or let tasks read the secret",
             )
         if credential_approved(conn, user_id, name):
             raise LocalCredentialError(
                 "url",
                 "an assignment or a scheduled job may use this credential; remove it on that "
-                "page first, or keep a site",
+                "page first, keep a site, or let tasks read the secret",
             )
 
     _write_fields(conn, user_id, name, username_name, url_name, otp_name,

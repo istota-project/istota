@@ -98,6 +98,19 @@ const mockCredentials: MockCredential[] = [
     username_set: false,
   },
   {
+    name: 'signing_key',
+    source: 'local',
+    otp: false,
+    otp_set: false,
+    hosts: [],
+    headers: MOCK_DEFAULT_HEADERS,
+    revealable: true,
+    grant: { scope_mode: 'all', rooms: [], allow_scheduled: true, allow_http: false },
+    url: '',
+    extra_hosts: '',
+    username_set: false,
+  },
+  {
     name: 'portal',
     source: 'vault',
     otp: true,
@@ -175,10 +188,11 @@ function mockCredentialRoutes(url: string, method: string, body: any): unknown |
         code: 'otp_needs_site',
       };
     }
-    if (b.access && hosts.length === 0) {
+    if (b.access && hosts.length === 0 && !b.revealable) {
       return {
         __status: 400,
-        detail: 'a credential needs a site before it can be granted',
+        detail:
+          'a credential needs a site, or tasks have to be allowed to read it, before it can be granted',
         field: 'access',
       };
     }
@@ -234,10 +248,11 @@ function mockCredentialRoutes(url: string, method: string, body: any): unknown |
         code: 'otp_needs_site',
       };
     }
-    if (!hosts.length && row.grant) {
+    if (!hosts.length && !b.revealable && row.grant) {
       return {
         __status: 400,
-        detail: 'this credential has access settings; remove its access first, or keep a site',
+        detail:
+          'this credential has access settings; remove its access first, keep a site, or let tasks read the secret',
         field: 'url',
       };
     }
@@ -260,7 +275,7 @@ function mockCredentialRoutes(url: string, method: string, body: any): unknown |
   if (url === `${base}/grant-existing` && method === 'POST') {
     let count = 0;
     for (const row of mockCredentials) {
-      if (row.grant === null && row.hosts.length) {
+      if (row.grant === null && (row.hosts.length || row.revealable)) {
         row.grant = { scope_mode: 'all', rooms: [], allow_scheduled: false, allow_http: false };
         count += 1;
       }
@@ -283,7 +298,13 @@ function mockCredentialRoutes(url: string, method: string, body: any): unknown |
     const row = mockCredentials.find((c) => c.name === decodeURIComponent(grant[1]));
     if (!row) return { __status: 404, detail: 'not found' };
     if (method === 'PUT') {
-      if (!row.hosts.length) return { __status: 400, detail: 'credential is not bound' };
+      if (!row.hosts.length && !row.revealable) {
+        return {
+          __status: 400,
+          detail:
+            'a credential needs a site, or tasks have to be allowed to read it, before it can be granted',
+        };
+      }
       const b = (body ?? {}) as Partial<MockGrant>;
       row.grant = {
         scope_mode: b.scope_mode ?? 'all',

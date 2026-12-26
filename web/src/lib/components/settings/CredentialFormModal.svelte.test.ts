@@ -148,12 +148,17 @@ describe('adding', () => {
     expect(createCredential).not.toHaveBeenCalled();
 
     await fireEvent.click(screen.getByRole('checkbox', { name: 'Tasks may read the secret' }));
-    expect(screen.getByTestId('credential-access').textContent).toContain(
-      'Your tasks can read the secret in any room.',
-    );
+    // It is read and never sent, so there are rooms to choose and no HTTP override.
+    const access = within(screen.getByTestId('credential-access'));
+    expect(access.getByText('Room scope')).toBeTruthy();
+    expect(access.queryByText(/Allow HTTP/)).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Add credential' }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
-    expect(vi.mocked(createCredential).mock.calls[0][0]).not.toHaveProperty('access');
+    expect(vi.mocked(createCredential).mock.calls[0][0]).toMatchObject({
+      url: '',
+      revealable: true,
+      access: { scope_mode: 'all', rooms: [], allow_scheduled: false, allow_http: false },
+    });
   });
 
   it('takes a host under "Also used on" in place of the site, with its access', async () => {

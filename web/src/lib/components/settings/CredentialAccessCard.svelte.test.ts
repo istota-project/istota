@@ -71,6 +71,14 @@ it('adds one to an assignment only after the confirmation, with no digest', asyn
   expect(onChanged).toHaveBeenCalled();
 });
 
+it('says that one without a site is read, and names no site', async () => {
+  show(subject(), [...offered, { name: 'signing_key', hosts: [] }]);
+  await click('Add signing_key');
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getByText(/It reads signing_key itself/)).toBeTruthy();
+  expect(within(dialog).queryByText(/only sent to/)).toBeNull();
+});
+
 it('approves a request for the job text it shows, with what changed since', async () => {
   show(
     jobSubject({

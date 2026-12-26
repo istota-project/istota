@@ -73,14 +73,14 @@
   let allowHttp = $state(false);
 
   const usernameSet = editing && (start?.username_set ?? false);
-  // Access binds to a host, and either field gives one.
   let hasHost = $derived(site.trim() !== '' || extraHosts.trim() !== '');
-  // Without a host nothing can be granted, so only a readable secret is of use.
+  // Access is to a credential that a task can send, or read.
+  let canHaveAccess = $derived(hasHost || revealable);
   let siteRequired = $derived(brokerEnabled && !revealable && extraHosts.trim() === '');
   let shownFields = $derived(
     new Set(
       ['name', 'value', 'username', 'otp', 'url', 'extra_hosts', 'headers'].concat(
-        !editing && hasHost ? ['access'] : [],
+        !editing && canHaveAccess ? ['access'] : [],
       ),
     ),
   );
@@ -130,13 +130,13 @@
           extra_hosts: extraHosts,
           headers,
           revealable,
-          ...(hasHost
+          ...(canHaveAccess
             ? {
                 access: {
                   scope_mode: scope,
                   rooms: scope === 'rooms' ? selectedRooms : [],
                   allow_scheduled: scheduled,
-                  allow_http: allowHttp,
+                  allow_http: hasHost && allowHttp,
                 },
               }
             : {}),
@@ -252,19 +252,16 @@
     {#if !editing}
       <div class="cred-field" data-testid="credential-access">
         <p class="micro-label">Who may use it</p>
-        {#if hasHost}
+        {#if canHaveAccess}
           <CredentialAccessFields
             {rooms}
+            http={hasHost}
             bind:scope
             bind:selected={selectedRooms}
             bind:scheduled
             bind:allowHttp
             error={errors.access}
           />
-        {:else if revealable}
-          <p class="caption">
-            Without a site there is no access to choose. Your tasks can read the secret in any room.
-          </p>
         {:else}
           <p class="caption">Add a site to choose who may use it.</p>
         {/if}

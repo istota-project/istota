@@ -172,6 +172,17 @@ def test_a_file_with_no_istota_group_grants_nothing_until_it_is_scoped(tmp_path,
     assert _grant(database, "nebula") is not None
 
 
+def test_a_readable_entry_with_no_site_gets_access_and_an_unreadable_one_does_not(tmp_path, database):
+    kp, path, group = _vault(tmp_path)
+    readable = kp.add_entry(group, "nebula", "", "fixture-password")
+    readable.tags = ["istota:reveal"]
+    kp.add_entry(group, "pulsar", "", "fixture-password")
+    kp.save()
+    _sync(database, path)
+    assert _grant(database, "nebula") is not None
+    assert _grant(database, "pulsar") is None
+
+
 def test_grant_existing_skips_an_opted_out_entry(tmp_path, database):
     kp, path, group = _vault(tmp_path)
     entry = kp.add_entry(group, "nebula", "alice", "fixture-password", url="https://nebula.example")

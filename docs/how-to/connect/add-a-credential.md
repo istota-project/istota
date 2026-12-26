@@ -42,15 +42,15 @@ Open the menu of the credential:
 - **Edit access** changes the rooms, scheduled use and HTTP.
 - **Revoke access** ends all use. A running task is refused at its next request.
 - **Edit** changes the value, site or other fields. Leave the secret empty to keep it.
-- **Add a site** is there instead of Edit access when the credential has no site. After you save the site, you choose who may use it.
+- **Add a site** is there instead of Edit access when the credential has no site and tasks may not read it. After you save the site, you choose who may use it.
 
-To remove a site, revoke the access first.
+To remove the last site, revoke the access first, or let tasks read the secret.
 
-"Allow all existing" gives every credential that has a site access in all rooms and in scheduled tasks. Use it only if you want that for all of them.
+"Allow all existing" gives every credential that has a site, or that tasks may read, access in all rooms and in scheduled tasks. Use it only if you want that for all of them.
 
 ## Let a task read the value
 
-Some uses cannot work with a placeholder: a protocol other than the web, or a program that signs something with the key. For those, turn on "Tasks may read the secret".
+Some uses cannot work with a placeholder: a protocol other than the web, or a program that signs something with the key. For those, turn on "Tasks may read the secret". The site can then stay empty: the credential is only read, in the rooms you choose under Who may use it.
 
 From then on, a task with access holds the value. A web page or a mail that misleads the bot during such a task can get it to send the value somewhere. So make a credential for this purpose alone, with the fewest rights the service offers, and limit it to one room.
 
@@ -70,7 +70,7 @@ History shows earlier versions of a credential, without values. After a wrong ed
 
 ## Check that it worked
 
-The row shows the site and, under it, where the credential may be used. "No access yet" or "No site" means that no task can use it, except that a secret marked "Readable by tasks" needs no site to be read. Then ask for something small in a room that has access, such as your account name at that site.
+The row shows the site and, under it, where the credential may be used. "No access yet" or "No site" with a warning means that no task can use it. "No site, only read by tasks" is right for a secret that you let tasks read. Then ask for something small in a room that has access, such as your account name at that site.
 
 ## Related
 

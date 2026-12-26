@@ -291,6 +291,7 @@ async def test_the_list_writes_nothing(signed_client, config):  # noqa: F811
         generated.set_recovery(conn, "alice", "generated_site", "abcd1234\nefgh5678", fmt="codes")
         conn.execute("UPDATE secrets SET last_accessed_at = NULL")
     url = "/istota/api/settings/credentials"
+    await signed_client.get(url)  # the one-time grant of readable credentials
     watcher = sqlite3.connect(config.db_path)
     try:
         before = watcher.execute("PRAGMA data_version").fetchone()

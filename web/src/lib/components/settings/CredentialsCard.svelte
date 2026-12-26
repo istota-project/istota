@@ -46,6 +46,7 @@
   let scheduled = $state(false);
   let allowHttp = $state(false);
   let omittedRooms = $state(false);
+  let editingHasSite = $state(true);
   let confirmExisting = $state(false);
   const confirmRevoke = createConfirm<string>();
   const confirmDelete = createConfirm<CredentialSummary>();
@@ -101,7 +102,9 @@
   }
   onMount(refresh);
   function editAccess(name: string) {
-    const grant = data?.credentials.find((c) => c.name === name)?.grant;
+    const credential = data?.credentials.find((c) => c.name === name);
+    const grant = credential?.grant;
+    editingHasSite = !!credential?.hosts.length;
     editing = name;
     scope = grant?.scope_mode ?? 'all';
     const availableRooms = new Set(data?.rooms.map((room) => room.token));
@@ -133,7 +136,7 @@
         scope_mode: scope,
         rooms: scope === 'rooms' ? rooms : [],
         allow_scheduled: scheduled,
-        allow_http: allowHttp,
+        allow_http: editingHasSite && allowHttp,
       }),
     );
   }
@@ -157,23 +160,22 @@
     return parts.join(' · ');
   }
 
-  /** What a missing site means for this credential, and what to do about it. */
-  function noSiteLine(c: CredentialSummary): string {
-    if (c.revealable) return 'No site. Tasks can only read the secret.';
-    if (c.source === 'local') return 'No site. Add one to choose who may use it.';
-    return 'No site';
+  /** Access is to a credential that a task can send, or read. */
+  function canHaveAccess(c: CredentialSummary): boolean {
+    return c.hosts.length > 0 || c.revealable;
   }
 
   function editCredential(c: CredentialSummary) {
     form = { mode: 'edit', credential: c };
   }
 
-  /** A credential that just got its first site goes on to who may use it. */
+  /** A credential that tasks could not use until this edit goes on to who may use it. */
   async function saved(name: string) {
-    const hadNoSite = form?.mode === 'edit' && !form.credential?.hosts.length;
+    const before = form?.mode === 'edit' ? form.credential : null;
+    const wasUnusable = before !== null && !canHaveAccess(before);
     await refresh();
     const now = data?.credentials.find((c) => c.name === name);
-    if (hadNoSite && now?.hosts.length && !now.grant) editAccess(name);
+    if (wasUnusable && now && canHaveAccess(now) && !now.grant) editAccess(name);
   }
 
   function menu(c: CredentialSummary): KebabItem[] {
@@ -184,14 +186,14 @@
         disabled: busy,
         onSelect: () => editCredential(c),
       });
-    // Access needs a host to bind to, so a credential without one is offered
-    // the site first. Only a local one can be given a site here.
-    if (c.source === 'local' && !c.hosts.length)
+    // Without a site, and not readable, there is nothing to give access to, so
+    // the site comes first. Only a local one can be given a site here.
+    if (c.source === 'local' && !canHaveAccess(c))
       items.push({ label: 'Add a site', disabled: busy, onSelect: () => editCredential(c) });
     else
       items.push({
         label: 'Edit access',
-        disabled: busy || !c.hosts.length,
+        disabled: busy || !canHaveAccess(c),
         onSelect: () => editAccess(c.name),
       });
     if (c.grant)
@@ -227,7 +229,7 @@
 
 <Card
   title="Credentials"
-  description="A task can send a credential only to its site, and only from rooms you allow."
+  description="A task can use a credential only in rooms you allow, and send it only to its site."
 >
   {#snippet status()}
     <CountPill count={data?.credentials.length ?? 0} tone="muted" />
@@ -274,12 +276,18 @@
             <div class="cred-main">
               {#if credential.hosts.length}
                 <span class="cred-hosts">{credential.hosts.join(', ')}</span>
+              {:else if credential.revealable}
+                <span class="cred-hosts">No site, only read by tasks</span>
               {:else}
-                <span class="cred-warn">{noSiteLine(credential)}</span>
+                <span class="cred-warn"
+                  >{credential.source === 'local'
+                    ? 'No site. Add one to choose who may use it.'
+                    : 'No site'}</span
+                >
               {/if}
               {#if credential.grant}
                 <span class="caption">{grantSummary(credential.grant)}</span>
-              {:else if credential.hosts.length || !credential.revealable}
+              {:else}
                 <span class="caption cred-warn">No access yet</span>
               {/if}
             </div>
@@ -326,6 +334,7 @@
     bind:selected={rooms}
     bind:scheduled
     bind:allowHttp
+    http={editingHasSite}
     {omittedRooms}
     error={editorOpen ? error : ''}
   />
@@ -423,7 +432,7 @@
 <ConfirmDialog
   bind:open={confirmExisting}
   title="Allow all existing credentials"
-  message="Allow all currently bound credentials in every room, including scheduled tasks? Credentials added later remain ungranted."
+  message="Allow every credential that has a site, or that tasks may read, in every room, including scheduled tasks? Credentials added later remain ungranted."
   confirmLabel="Allow all existing"
   busyLabel="Allowing…"
   onConfirm={() => mutate(grantExistingCredentials)}

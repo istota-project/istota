@@ -5278,7 +5278,9 @@ def check_credential_broker(config: "Config", probe: bool) -> list[CheckResult]:
     import sqlite3
     from cryptography.hazmat.primitives import serialization
     from istota.credentials.broker import ca
-    from istota.credentials.broker.bindings import credential_groups, credential_name, get_entry_binding
+    from istota.credentials.broker.bindings import (
+        credential_groups, credential_name, get_entry_binding, grantable,
+    )
     from istota.credentials.broker.grants import AUTO_GRANT_DECLINED, auto_grant_marker, get_grant
     from istota.rooms.egress import credential_approved
     from istota.sandbox import peer_process
@@ -5350,7 +5352,7 @@ def check_credential_broker(config: "Config", probe: bool) -> list[CheckResult]:
                 groups = credential_groups(conn, user_id)
                 for owner in owners[user_id]:
                     binding = get_entry_binding(conn, user_id, owner, groups)
-                    if not binding or not binding["hosts"]:
+                    if not grantable(binding):
                         unbound += 1
                     elif (get_grant(conn, user_id, owner) is None
                           and not credential_approved(conn, user_id, owner)
@@ -5359,12 +5361,12 @@ def check_credential_broker(config: "Config", probe: bool) -> list[CheckResult]:
                         # `istota:nogrant`, or created by a task.
                         ungranted += 1
                 if unbound or ungranted:
-                    gaps.append(f"{user_id}: {unbound} unbound, {ungranted} bound without grants")
+                    gaps.append(f"{user_id}: {unbound} without a site, {ungranted} without access")
         finally:
             conn.close()
         results.append(CheckResult(prefix + ".bindings", WARN if gaps else OK,
-                                   "; ".join(gaps) if gaps else "every bound credential is granted",
-                                   remedy="give each credential a site, and grant it under Settings > Credentials"
+                                   "; ".join(gaps) if gaps else "no credential lacks a site or access",
+                                   remedy="under Settings > Credentials, give each one a site, or let tasks read it, and access"
                                    if gaps else ""))
     except (OSError, sqlite3.Error, ValueError):
         results.append(CheckResult(prefix + ".bindings", WARN, "binding counts unavailable; database not ready",

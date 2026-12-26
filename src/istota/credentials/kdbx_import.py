@@ -140,13 +140,10 @@ def _overlay(conn, user_id, read, owner, members, current):
             {name: binding and bound(binding) for name, binding in kept.items()})
 
 
-def _final_hosts(conn, user_id, members, kept):
-    """The sites of each field the entry has after the import."""
-    hosts = [binding["hosts"] for _, binding in members.values()]
-    for name, binding in kept.items():
-        binding = binding or bindings.get_binding(conn, user_id, name)
-        hosts.append(binding["hosts"] if binding else [])
-    return hosts
+def _final_bindings(conn, user_id, members, kept):
+    """The binding of each field the entry has after the import, None for a field without one."""
+    return ([binding for _, binding in members.values()]
+            + [binding or bindings.get_binding(conn, user_id, name) for name, binding in kept.items()])
 
 
 def _preview(conn, user_id, read, entries):
@@ -207,11 +204,11 @@ def _preview(conn, user_id, read, entries):
             status, reason = "skipped", SKIP_EMPTY_VALUE
         else:
             status = "new" if not current else "changed" if changed else "unchanged"
-        field_hosts = _final_hosts(conn, user_id, members, kept)
-        hosts = tuple(sorted({host for hosts in field_hosts for host in hosts}))
+        final = _final_bindings(conn, user_id, members, kept)
+        hosts = tuple(sorted({host for binding in final if binding for host in binding["hosts"]}))
         gets_access = (origin == "entry" and status in ("new", "changed") and grants.import_grants(
             conn, user_id, owner, new=status == "new", declined=owner in read.no_auto_grant,
-            scoped=read.scoped, bound=all(field_hosts)))
+            scoped=read.scoped, usable=all(bindings.grantable(binding) for binding in final)))
         items.append(ImportItem(owner, origin, tuple(_field(owner, n) for n in members), hosts,
                                 status, tuple(sorted(changed)) if status == "changed" else (),
                                 reason, status == "new", gets_access,

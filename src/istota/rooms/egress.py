@@ -1099,7 +1099,8 @@ def approve_credential(
         raise EntryRefused("There is no such job or assignment.")
     if name not in offered_credentials(conn, user_id):
         raise EntryRefused(
-            "You have no credential with that name and a site. Add it in Settings, Credentials."
+            "You have no credential with that name that a run could use. In Settings, Credentials, "
+            "give it a site or let tasks read the secret."
         )
     prefix = _CREDENTIAL_PREFIX
     row = job_row_by_subject(conn, user_id, subject)
@@ -1118,7 +1119,8 @@ def approve_credential(
 
 
 def offered_credentials(conn: sqlite3.Connection, user_id: str) -> dict[str, list[str]]:
-    """The stored credentials this user could approve, with the sites each is bound to.
+    """The stored credentials this user could approve, with the sites each is bound to:
+    none for one that a task may only read.
     Not a deployment's forge token, nor a folder share's secret, which are no entry a
     person stored."""
     from istota.credentials.broker import bindings
@@ -1129,7 +1131,7 @@ def offered_credentials(conn: sqlite3.Connection, user_id: str) -> dict[str, lis
         if name.startswith(_SENDER_WRITTEN_PREFIX) or not VAULT_NAME_RE.fullmatch(name):
             continue
         binding = bindings.get_entry_binding(conn, user_id, name, groups)
-        if binding and binding["hosts"]:
+        if bindings.grantable(binding):
             offered[name] = binding["hosts"]
     return offered
 

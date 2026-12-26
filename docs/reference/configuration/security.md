@@ -99,7 +99,7 @@ The broker puts a credential into a request on its way out, for the hosts that c
 | Setting | Default | Description |
 |---|---|---|
 | `enabled` | `true` on Linux with `sandbox_enabled` and `[security.network] enabled`, otherwise `false` | Turn the broker on. The default is worked out only when the key is absent |
-| `enforce_reveal` | the value of `enabled` | Refuse to show a task the value of an entry that is not marked `istota:reveal` (`istota-credential get`, `run` and `env`). `false` shows it and logs each time (`credential_reveal`, `action=would_refuse`). No effect while the broker is off |
+| `enforce_reveal` | the value of `enabled` | Refuse to show a task the value of an entry that is not marked `istota:reveal` (`istota-credential get`, `run` and `env`). `false` shows it and logs each time (`credential_reveal`, `action=would_refuse`). A stored credential's [access](../credentials.md#access) is checked either way. No effect while the broker is off |
 | `scan_max_bytes` | `1048576` | Largest request scanned. A larger response is streamed, with values still removed |
 | `leaf_validity_hours` | `24` | Lifetime of the certificates the broker makes for each host |
 

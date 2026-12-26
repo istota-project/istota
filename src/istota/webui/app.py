@@ -19009,7 +19009,8 @@ def _credential_settings(username: str, action="list", name="", payload=None):
     """Read metadata or edit the signed-in user's grants in one transaction.
 
     The list takes the write lock only when the forge configuration changed
-    since its bindings were stored.
+    since its bindings were stored, or the one-time grant of readable
+    credentials has not run.
     """
     from istota import db
     from istota.credentials import generated
@@ -19025,12 +19026,16 @@ def _credential_settings(username: str, action="list", name="", payload=None):
     with db.get_db(_config.db_path) as conn:
         # Asked before the transaction: one that began as a read cannot wait for
         # the write lock.
-        if action == "list" and bindings.forge_bindings_stored(
+        due = _config.security.credential_broker.enabled and grants.readable_grant_due(conn, username)
+        if action == "list" and not due and bindings.forge_bindings_stored(
                 conn, username, _config.developer, available_names=available):
             conn.execute("BEGIN")
         else:
             conn.execute("BEGIN IMMEDIATE")
             bindings.sync_forge_bindings(conn, username, _config.developer, available_names=available)
+        if action == "list" and due:
+            # Before the page shows the credential as having no access.
+            grants.grant_readable_existing(conn, username)
         if action == "existing":
             return {"ok": True, "count": grants.grant_what_exists(conn, username)}
         if action == "delete":
@@ -19069,7 +19074,7 @@ def _credential_settings(username: str, action="list", name="", payload=None):
                 state = generated.recovery_state(conn, username, credential_name)
                 row["recovery_remaining"] = state["remaining"] if state else None
             credentials.append(row)
-        existing_available = db.kv_get(conn, username, grants.NAMESPACE, "granted_existing") is None
+        existing_available = db.kv_get(conn, username, grants.NAMESPACE, grants.GRANTED_EXISTING) is None
     refusal = _web_vault_refusal(username) or ""
     return {"credentials": credentials, "rooms": rooms,
             "grant_existing_available": existing_available, "sandboxed": secrets_vault.tasks_sandboxed(_config),
