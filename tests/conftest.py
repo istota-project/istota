@@ -2,6 +2,7 @@
 
 import logging
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -188,6 +189,19 @@ def _skip_dac_tests_as_root(request):
     if request.node.get_closest_marker("requires_dac"):
         if getattr(os, "geteuid", lambda: -1)() == 0:
             pytest.skip("running as root: POSIX permission bits do not constrain this process")
+
+
+@pytest.fixture(autouse=True)
+def _reset_mail_volume_counters():
+    """Zero the mail poll's per-process notice counters before every test.
+
+    A user's fourth confirmation prompt in a window collapses into a summary,
+    so three polls for one user in earlier tests of the same xdist worker
+    changed what the next test's poll sends.
+    """
+    inbound = sys.modules.get("istota.transport.email.inbound")
+    if inbound is not None:
+        inbound._reset_volume_state()
 
 
 @pytest.fixture(autouse=True)
