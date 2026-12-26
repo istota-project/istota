@@ -63,7 +63,7 @@ import httpx
 
 from istota.lib.capped_decode import ACCEPT_ENCODING, BadEncoding, BodyDecoder
 from istota.sandbox import net_guard, vpn_transport
-from istota.sandbox.vpn_route import VpnRoute, Way, openings, vpn_addresses
+from istota.sandbox.vpn_route import Opening, VpnRoute, Way, openings, vpn_addresses
 
 CODES = (
     "host_refused", "too_large", "redirect_refused", "connection_failed", "timeout",
@@ -234,7 +234,7 @@ def _open_pinned(client, method, url, addresses, *, headers, content, auth, time
     they share one, and ``resolve`` finds the relays.
     """
     last = "connection_failed"
-    attempts = ((address, None) for address in addresses)
+    attempts: Iterator[tuple[str, Opening | None]] = ((address, None) for address in addresses)
     if way is not None:
         parts = urlsplit(url)
         port = parts.port or default_port(parts.scheme.lower())
