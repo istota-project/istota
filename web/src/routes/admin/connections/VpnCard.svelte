@@ -240,25 +240,33 @@
     </div>
 
     {#if !unused && exits.length > 0}
-      <div class="panel" data-testid="vpn-exits">
+      <div class="panel wide" data-testid="vpn-exits">
         <h3 class="micro-label">Named exits</h3>
         {#if !connection.exits_supported}
           <Alert appearance="inline" variant="warn">
             Named exits work with Mullvad only, so reads through the ones below fail.
           </Alert>
         {/if}
-        <dl class="kv">
+        <dl class="kv exits">
           {#each exits as exit (exit.name)}
             <dt>{exit.name || 'No valid name'}</dt>
             <dd class="exit">
               {#if exit.kind === 'default'}
                 <span>The VPN's own exit</span>
               {:else if exit.kind === 'unknown'}
-                <span class="stale">No exit has this name, so reads through it fail.</span>
+                <span class="stale">
+                  {exit.name
+                    ? 'No exit has this name, so reads through it fail.'
+                    : 'These websites name no exit, so reads of them fail.'}
+                </span>
               {:else if exit.relays.length === 0}
                 <span class="stale">It has no relays, so reads through it fail.</span>
               {:else}
-                <span>{exit.relays.join(', ')}</span>
+                <span>
+                  {#each exit.relays as relay, i (relay)}
+                    <span class="relay">{relay}{i < exit.relays.length - 1 ? ',' : ''}</span>{' '}
+                  {/each}
+                </span>
               {/if}
               {#if exit.hosts.length > 0}
                 {@render sites(exit.hosts)}
@@ -317,6 +325,15 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-1);
+  }
+
+  .exits {
+    row-gap: var(--space-3);
+    margin-bottom: var(--space-1);
+  }
+
+  .relay {
+    white-space: nowrap;
   }
 
   .hosts > li {
