@@ -19,7 +19,7 @@ The screens, in order:
 | Web address | How people reach Istota: only on this computer, at your own web address, or behind a proxy you run. The last asks for the proxy's address, one private address and a port to listen on, and the certificate between the proxy and Istota. A Mac is not asked: the page shows the address on this Mac. |
 | Nextcloud | Keep files on this server, or use your Nextcloud. With a Nextcloud: its address, the bot's username and app password, your own Nextcloud username, whether to chat in Talk, and whether the workspace is in the bot's Nextcloud files or on the server. On a Mac, the workspace is the Mac folder. |
 | Email and calendar | Optional. For email: the bot's address, password and incoming mail server, and optionally the server's authserv-id, the outgoing server and the sending address. For a calendar, when there is no Nextcloud: a CalDAV address, username and password. |
-| Features | Which of Money, Health, Feeds and Briefings are on, and whether the bot can browse the web. All are on to begin with. |
+| Features | Which of Money, Health, Feeds and Briefings are on, whether the bot can browse the web, and the model for [voice messages](transcription.md): one of the two built-in ones, another file, or off. All are on to begin with. |
 | VPN | Optional, and off to begin with. Your provider, or another WireGuard server; its WireGuard file; what uses the VPN, of the browser, page fetches and feeds; the websites to read through the [VPN](configuration/core.md#vpn), or every website and the ones to leave out; what those reads do if the VPN stays down; and the country it leaves from, or the city with Windscribe. Under more options: a city, and exact servers. Another WireGuard server is asked for its address, port and public key instead of a country. |
 | Review | Every answer. Passwords and keys are shown only as set or not set. |
 
@@ -65,6 +65,7 @@ The questions, in order. Each has a flag, so that `--yes` can run without a term
 | GPS location tracking | `--location` | always |
 | Money, Health, Feeds, Briefings | `--no-money`, `--no-health`, `--no-feeds`, `--no-briefings` | first run |
 | The developer skill, and GitLab and GitHub tokens | `--developer` | always |
+| Speech model: `cohere-2b`, `cohere-nano`, a file on Hugging Face, or `off`. The first run suggests `cohere-nano` on a machine with less than 6 GB of memory, and `cohere-2b` otherwise. `--yes` takes that | `--speech-model` | always |
 | The browser container, the Talk signaling server (with Talk), the WhatsApp sidecar | `--profile` | always |
 | Read websites through a [VPN](configuration/core.md#vpn). No, unless it is on already | `--vpn-provider` turns it on, `--no-vpn` off | always |
 | Provider, or `custom` for another WireGuard server; the IPv4 address in its WireGuard file | `--vpn-provider`, `--vpn-address` | with the VPN |

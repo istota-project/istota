@@ -6,11 +6,13 @@ for real with a set of them present, and the child reports what it was given.
 
 import json
 import sys
+import threading
 
 import pytest
 
 from istota.sandbox import decode_child, decode_worker
 from istota.sandbox.child_env import clean_env
+from istota.skills.whisper import background_fetch
 from istota.skills.whisper import out_of_process as whisper
 
 #: Stand-ins for what `istota-secrets` exports, one per naming habit.
@@ -83,16 +85,23 @@ class TestTheSpawnedChildren:
         monkeypatch.setenv("https_proxy", "http://proxy.example:3128")
 
         whisper.transcribe_audio_out_of_process(
-            "v.ogg", user_id="alice", mount_path="/m", deferred_dir="/d",
+            "v.ogg", "cohere-2b", user_id="alice", mount_path="/m", deferred_dir="/d",
         )
 
         identity = {"ISTOTA_USER_ID", "ISTOTA_WORKSPACE_PATH", "NEXTCLOUD_MOUNT_PATH",
                     "ISTOTA_DEFERRED_DIR"}
-        self._assert_clean(out, {*whisper.CHILD_ENV, *identity})
+        self._assert_clean(out, {*whisper.CHILD_ENV, *identity, "ISTOTA_TRANSCRIPTION_MODEL"})
         seen = json.loads(out.read_text())
         assert identity <= set(seen)
         assert seen["HF_HOME"] == "/cache/hf"
         assert seen["https_proxy"] == "http://proxy.example:3128"
+
+    def test_the_model_download(self, tmp_path, monkeypatch, daemon_env):
+        argv, out = _report(tmp_path, {})
+        real = background_fetch.subprocess.Popen
+        monkeypatch.setattr(background_fetch.subprocess, "Popen", lambda _argv, **kw: real(argv, **kw))
+        assert background_fetch.fetch_once("cohere-2b", threading.Event()) is None
+        self._assert_clean(out, whisper.CHILD_ENV)
 
 
 @pytest.mark.parametrize("allow", [*decode_child.ENVIRONMENT.values(), whisper.CHILD_ENV])

@@ -8497,6 +8497,22 @@ const MOCK_SETUP_CREDENTIALS = new Set([
  * private key, so Finish on Review goes back to the VPN screen.
  */
 const MOCK_SETUP_RERUN = process.env.VITE_MOCK_SETUP_PHASE === 'rerun';
+/**
+ * `VITE_MOCK_SETUP_MEMORY_MIB` is the machine's memory, 3900 unless set. Under
+ * 6 GB the page starts from the smaller speech model.
+ * `VITE_MOCK_SETUP_SPEECH` is the stored speech model: `cohere-2b`,
+ * `cohere-nano`, a file on Hugging Face, `off`, or a name that is none of them,
+ * which Next refuses. Unset, a first setup has none and starts from the memory's.
+ */
+const MOCK_SETUP_MEMORY_MIB = Number(process.env.VITE_MOCK_SETUP_MEMORY_MIB) || 3900;
+const MOCK_SETUP_SPEECH = process.env.VITE_MOCK_SETUP_SPEECH;
+const mockSpeechDraft = MOCK_SETUP_SPEECH
+  ? { speech_model: MOCK_SETUP_SPEECH === 'off' ? '' : MOCK_SETUP_SPEECH }
+  : {};
+const MOCK_SPEECH_LANGUAGES =
+  'Arabic Chinese Dutch English French German Greek Italian Japanese Korean Polish Portuguese Spanish Vietnamese'.split(
+    ' ',
+  );
 const mockSetup = {
   unlocked: false,
   finished: false,
@@ -8515,14 +8531,16 @@ const mockSetup = {
         native_model: 'claude-sonnet-4-6',
         native_api_key: 'mock',
         profiles: ['browser'],
+        speech_model: 'cohere-2b',
         vpn_enabled: true,
         vpn_provider: 'mullvad',
         vpn_address: '10.64.0.2/32',
         vpn_hosts: ['example.org', 'travel.example.com'],
         vpn_countries: ['Poland'],
         vpn_private_key: '',
+        ...mockSpeechDraft,
       }
-    : {}) as Record<string, unknown>,
+    : mockSpeechDraft) as Record<string, unknown>,
 };
 
 function mockSetupDraft() {
@@ -8589,6 +8607,15 @@ function mockSetupErrors(step: string): { field: string; message: string }[] {
     errors.push({
       field: 'claude_code_oauth_token',
       message: 'Paste the token that `claude setup-token` printed.',
+    });
+  if (
+    (step === 'features' || step === 'review') &&
+    !['', 'cohere-2b', 'cohere-nano'].includes(text('speech_model')) &&
+    !/^[\w.-]+\/[\w.-]+\/.+\.gguf(@[0-9a-f]{40})?$/.test(text('speech_model'))
+  )
+    errors.push({
+      field: 'speech_model',
+      message: 'Enter the file as owner/repository/file.gguf, or choose one of the other answers.',
     });
   if ((step === 'vpn' || step === 'review') && d.vpn_enabled) errors.push(...mockVpnErrors(d));
   return errors;
@@ -9161,11 +9188,17 @@ const setupHandler: MockHandler = ({ url, method, body }) => {
         { field: 'health_enabled', module: 'health' },
         { field: 'briefings_enabled', module: 'briefings' },
       ],
-      memory_total_mib: 3900,
+      memory_total_mib: MOCK_SETUP_MEMORY_MIB,
+      speech_models: [
+        { name: 'cohere-2b', download_mb: 1405, memory_gb: 2 },
+        { name: 'cohere-nano', download_mb: 528, memory_gb: 1.1 },
+      ],
+      speech_languages: MOCK_SPEECH_LANGUAGES,
       defaults: {
         bot_name: 'Istota',
         storage: 'local',
         profiles: ['browser'],
+        speech_model: MOCK_SETUP_MEMORY_MIB < 5632 ? 'cohere-nano' : 'cohere-2b',
         models: {
           anthropic: { base_url: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-6' },
           openrouter: {

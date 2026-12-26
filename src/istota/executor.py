@@ -116,6 +116,8 @@ from istota.sandbox.user_scope import (
 from .skills._group_access import GROUP_MEMORY_LABEL
 from istota.lib.untrusted import frame_untrusted
 from .skills.calendar import get_caldav_client, get_calendars_for_user
+from .skills.whisper.models import DEFAULT_MODEL as DEFAULT_SPEECH_MODEL
+from .skills.whisper.models import wanted_id as wanted_speech_model
 from .skills.whisper.out_of_process import transcribe_audio_out_of_process
 
 logger = logging.getLogger("istota.executor")
@@ -398,6 +400,65 @@ def _audio_in_reach(
     return str(target)
 
 
+#: What the prompt says about a recording with no transcript, by the reason
+#: `skills/whisper` gives. `{file}` and `{language}` are filled in.
+_NO_TRANSCRIPT = {
+    "unsupported_language": (
+        "{file} has no transcript: the speech in it sounds like {language}, which the speech model on this "
+        "server does not know. Tell the sender that you heard {language} and cannot transcribe it, in their own "
+        "language, and ask them to send it as text. If they say it was another language, name that one with "
+        "`istota-skill whisper transcribe --language`."
+    ),
+    "not_downloaded": (
+        "{file} has no transcript: the speech model is not on this server yet. It is downloaded in the background "
+        "after Istota starts. Tell the sender to try again later, or to send it as text."
+    ),
+    "no_memory": (
+        "{file} has no transcript: there was not enough free memory for the speech model. Tell the sender to try "
+        "again later, or to send it as text. If it keeps happening, an administrator can choose a smaller model."
+    ),
+    "off": "{file} has no transcript: speech transcription is turned off on this server. Ask for it as text.",
+    "not_installed": (
+        "{file} has no transcript: speech transcription is not installed on this server. Ask for it as text."
+    ),
+    "incomplete": (
+        "{file} has no transcript: the speech model could not finish it, which happens when the speech is in a "
+        "language it does not know. Tell the sender, and ask them to send it as text."
+    ),
+    "too_slow": (
+        "{file} has no transcript: the speech model did not finish in time. Tell the sender, and ask for a shorter "
+        "recording or for text."
+    ),
+    "too_long": "{file} has no transcript: it is too long for the speech model. Ask the sender for a shorter one.",
+    "no_speech": "{file} has no transcript: the speech model heard no speech in it. Tell the sender.",
+}
+_NO_TRANSCRIPT_OTHERWISE = "{file} has no transcript: it could not be transcribed. Tell the sender, and ask for text."
+
+_NO_TRANSCRIPT_ENDS = "You have not heard it, so do not guess what it says.)"
+
+#: Reasons that are the operator's choice, or nobody's fault.
+_EXPECTED_WITHOUT_TRANSCRIPT = frozenset({"off", "no_speech"})
+
+
+def _no_transcript_note(audio_path: str, result: dict) -> str:
+    """Never the error's own text, which may quote the file."""
+    line = _NO_TRANSCRIPT.get(result.get("reason", ""), _NO_TRANSCRIPT_OTHERWISE)
+    language = result.get("language_name")
+    if "{language}" in line and not language:
+        line = _NO_TRANSCRIPT_OTHERWISE
+    name = " ".join(Path(audio_path).name.split())
+    return f"({line.format(file=name, language=language)} {_NO_TRANSCRIPT_ENDS}"
+
+
+def without_transcript_notes(prompt: str) -> str:
+    """The prompt as memory should keep it: a note is about the server at that
+    moment, and its instruction would be wrong when it is recalled."""
+    return "\n\n".join(
+        block for block in prompt.split("\n\n")
+        if not (block.startswith("(") and block.endswith(_NO_TRANSCRIPT_ENDS))
+    )
+
+
 def _pre_transcribe_attachments(
     attachments: list[str] | None,
     prompt: str,
@@ -410,11 +471,15 @@ def _pre_transcribe_attachments(
     control_dir: "str | Path | None" = None,
     transcribed: dict[str, str] | None = None,
     untrusted: bool = False,
+    model: str = DEFAULT_SPEECH_MODEL,
 ) -> str:
     """Pre-transcribe audio attachments so skill selection sees real text.
 
     Returns an enriched prompt with transcribed text, or the original prompt
-    if no audio attachments or transcription fails. Each attachment that
+    if there are no audio attachments. A file that was tried and has no
+    transcript gets a line that says why, so the bot can tell its sender rather
+    than answer as if nothing had been said. `model` is `[transcription] model`.
+    Each attachment that
     produced a non-empty transcript is recorded in `transcribed`, keyed as
     given, with its own text, so the scheduler can delete exactly those inbox
     copies (ISSUE-611) and put each one's words into the room (ISSUE-613).
@@ -426,7 +491,7 @@ def _pre_transcribe_attachments(
     record-and-send) carries only the transcript.
 
     Each file is transcribed in its own child process. This used to call
-    `transcribe_audio` directly, which imported faster-whisper into the daemon
+    `transcribe_audio` directly, which imported the engine into the daemon
     and left roughly 450 MB per transcription on glibc's free lists that
     nothing ever returned — five voice messages walked the scheduler's RSS from
     820 MB to 2894 MB in four steps, with no sign of stopping (ISSUE-273). See
@@ -450,10 +515,9 @@ def _pre_transcribe_attachments(
     The child is a *skill CLI*, and since ISSUE-447 its path argument is
     resolved against the allowlist its own environment names. The daemon
     carries none of those variables, so the identity is passed explicitly, or
-    the child refuses every path and the failure disappears into the debug
-    line below. `_audio_in_reach` is the other half: the identity says who is
-    asking, and two of the shapes a Talk attachment arrives in are still
-    outside every root it names.
+    the child refuses every path. `_audio_in_reach` is the other half: the
+    identity says who is asking, and two of the shapes a Talk attachment
+    arrives in are still outside every root it names.
 
     `untrusted` is for a turn somebody other than the user wrote (a
     correspondent's mail, a guest's message): the transcript is then fenced
@@ -475,7 +539,8 @@ def _pre_transcribe_attachments(
 
     deadline = time.monotonic() + _PRE_TRANSCRIBE_TOTAL_TIMEOUT_SECONDS
     transcribed_parts = []
-    for audio_path in audio_paths:
+    notes = []
+    for number, audio_path in enumerate(audio_paths):
         if _cancelled(cancel_check):
             logger.info("Audio pre-transcription cancelled, stopping the pass")
             break
@@ -487,6 +552,7 @@ def _pre_transcribe_attachments(
                 "Pre-transcription budget exhausted, skipping %s and any files after it",
                 Path(audio_path).name,
             )
+            notes.extend(_no_transcript_note(path, {"reason": "too_slow"}) for path in audio_paths[number:])
             break
         try:
             in_reach = _audio_in_reach(
@@ -508,9 +574,11 @@ def _pre_transcribe_attachments(
                     "staged; skipping it",
                     Path(audio_path).name,
                 )
+                notes.append(_no_transcript_note(audio_path, {}))
                 continue
             result = transcribe_audio_out_of_process(
                 in_reach,
+                model,
                 timeout=remaining,
                 user_id=user_id,
                 mount_path=mount_path,
@@ -527,13 +595,21 @@ def _pre_transcribe_attachments(
                     text[:100] + ("..." if len(text) > 100 else ""),
                 )
             else:
-                error = result.get("error", "unknown error")
-                logger.debug("Pre-transcription failed for %s: %s", audio_path, error)
+                if result.get("status") == "ok":
+                    result = {"reason": "no_speech", "error": "no speech was heard"}
+                expected = result.get("reason") in _EXPECTED_WITHOUT_TRANSCRIPT
+                logger.log(
+                    logging.INFO if expected else logging.WARNING,
+                    "No transcript of %s: %s", Path(audio_path).name, result.get("error", "unknown error"),
+                )
+                notes.append(_no_transcript_note(audio_path, result))
         except Exception:
-            logger.debug("Pre-transcription error for %s", audio_path, exc_info=True)
+            logger.warning("No transcript of %s", Path(audio_path).name, exc_info=True)
+            notes.append(_no_transcript_note(audio_path, {}))
 
+    blocks = [prompt] if prompt.strip() else []
     if not transcribed_parts:
-        return prompt
+        return "\n\n".join(blocks + notes) if notes else prompt
 
     transcribed_text = " ".join(transcribed_parts)
     filenames = ", ".join(Path(p).name for p in audio_paths)
@@ -542,8 +618,7 @@ def _pre_transcribe_attachments(
         transcript = f"{VOICE_TRANSCRIPT_LABEL.rstrip()}\n{fenced}"
     else:
         transcript = f"{VOICE_TRANSCRIPT_LABEL}{transcribed_text}"
-    block = f"{transcript}\n\n(Original audio: {filenames})"
-    return block if not prompt.strip() else f"{prompt}\n\n{block}"
+    return "\n\n".join([*blocks, f"{transcript}\n\n(Original audio: {filenames})", *notes])
 
 
 def _cancelled(cancel_check: "Callable[[], bool] | None") -> bool:
@@ -9617,10 +9692,12 @@ def execute_task(
         # Recall never runs on these turns (`memory` is withheld and refused
         # to every allowance), so the fence cannot reach a retrieval query.
         untrusted=_reach.author != "own",
+        model=wanted_speech_model(config),
     )
     task.transcribed_audio = transcribed_audio
     if enriched_prompt != task.prompt:
-        logger.info("Pre-transcribed audio for task %s, enriched prompt for skill selection", task.id)
+        if transcribed_audio:
+            logger.info("Pre-transcribed audio for task %s, enriched prompt for skill selection", task.id)
         task.prompt = enriched_prompt
 
     # Normalize and OCR the image attachments. Before skill selection and

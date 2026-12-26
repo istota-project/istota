@@ -1,27 +1,47 @@
-"""Core transcription logic: faster-whisper, and Cohere Transcribe when named."""
+"""One recording through the configured model, and subtitles from its timings."""
 
 import time
 from pathlib import Path
 
-from istota.skills.whisper.models import cohere_file, is_cohere, model_directory, select_model
+from istota.skills.whisper import engine, models
+
+#: A run asked for by a command ends after this long plus this many times the
+#: recording's length. The slowest model in the documentation needs up to 1.2
+#: times the length.
+_GRACE_SECONDS = 60.0
+_TIMES_LENGTH = 3.0
+
+#: The part of the time the language detector may take. It needs well under a
+#: second, and hears the first 30 seconds only.
+_DETECTOR_SHARE = 0.1
+
+#: A subtitle ends at the end of a sentence, before a pause this long, or before
+#: it is longer than two lines of 42 characters or 7 seconds.
+_PAUSE_SECONDS = 0.7
+_CUE_CHARACTERS = 84
+_CUE_SECONDS = 7.0
+_SENTENCE_ENDS = (".", "!", "?", "…", "。", "！", "？", "؟")
+_CLOSING_MARKS = "\"'”’»)]」』"
 
 
 def transcribe_audio(
     path: str,
-    model: str = "auto",
     language: str | None = None,
-    voice_seconds: float | None = None,
+    *,
+    timings: bool = False,
+    clean: bool = False,
+    within: float | None = None,
 ) -> dict:
-    """Transcribe an audio file.
+    """Transcribe an audio file with the configured model.
 
-    faster-whisper does it, unless `model` names a Cohere model, or this is a
-    voice message, with `voice_seconds` to do it in and the model left to us, and
-    `voice.transcribe` takes it.
-    A result from Cohere has no `segments`.
+    `segments` is in the result only when `timings` asks for it. `within` is how
+    many seconds the caller has, and otherwise the limit grows with the length
+    of the recording.
 
-    Returns a result dict with status, model used, detected language,
-    duration, processing time, text, and segments.
+    Returns a result dict with status, and on success the model, language (None
+    when the model does not report one), duration, processing time and text.
     """
+    start = time.monotonic()
     audio_path = Path(path)
     if not audio_path.exists():
         return {"status": "error", "error": f"Audio file not found: {path}"}
@@ -40,134 +60,117 @@ def transcribe_audio(
     if not audio_path.is_file():
         return {"status": "error", "error": f"Not a regular file: {path}"}
 
-    if voice_seconds is not None and model == "auto":
-        from istota.skills.whisper import voice
-
-        start = time.monotonic()
-        heard = voice.transcribe(audio_path, language, voice_seconds)
-        if heard is not None:
-            return {
-                "status": "ok",
-                "model": heard.model,
-                "language": heard.language,
-                "language_probability": None if heard.probability is None else round(heard.probability, 4),
-                "duration_seconds": round(heard.seconds, 2),
-                "processing_seconds": round(time.monotonic() - start, 2),
-                "text": heard.text,
-            }
-
-    if is_cohere(model):
-        return _transcribe_with_cohere(audio_path, model, language)
-
     try:
-        from faster_whisper import WhisperModel
-    except ImportError:
+        model, weights = models.ready_weights(models.configured_id())
+        samples = engine.decode_audio(audio_path)
+        seconds = len(samples) / engine.SAMPLE_RATE
+        if engine.is_silent(samples):
+            transcript = engine.Transcript("", language)
+        else:
+            deadline = start + (within if within is not None else _GRACE_SECONDS + _TIMES_LENGTH * seconds)
+            detector = None if language else models.detector_weights()
+            transcript = engine.transcribe(
+                weights, samples, name=model.name, language=language, timings=timings, clean=clean,
+                heard=detector and engine.hear_language(
+                    samples, detector, seconds=(deadline - time.monotonic()) * _DETECTOR_SHARE,
+                ),
+                deadline=deadline,
+            )
+    except ImportError as e:
         return {
             "status": "error",
-            "error": "faster-whisper not installed. Install with: uv sync --extra whisper",
+            "error": f"Speech transcription is not installed ({e}). Install with: uv sync --extra whisper",
+            "reason": "not_installed",
         }
-
-    try:
-        model_name = select_model(model)
-    except ValueError as e:
-        return {"status": "error", "error": str(e)}
-
-    start = time.monotonic()
-    whisper_model = WhisperModel(str(model_directory(model_name)), device="cpu", compute_type="int8")
-    segments_iter, info = whisper_model.transcribe(
-        str(audio_path),
-        language=language,
-        beam_size=5,
-        word_timestamps=True,
-    )
-
-    segments = []
-    full_text_parts = []
-    for seg in segments_iter:
-        words = []
-        if seg.words:
-            words = [
-                {"start": w.start, "end": w.end, "word": w.word, "probability": round(w.probability, 4)}
-                for w in seg.words
-            ]
-        segment_data = {
-            "start": seg.start,
-            "end": seg.end,
-            "text": seg.text.strip(),
-            "words": words,
-        }
-        segments.append(segment_data)
-        full_text_parts.append(seg.text.strip())
-
-    elapsed = time.monotonic() - start
-
-    return {
-        "status": "ok",
-        "model": model_name,
-        "language": info.language,
-        "language_probability": round(info.language_probability, 4),
-        "duration_seconds": round(info.duration, 2),
-        "processing_seconds": round(elapsed, 2),
-        "text": " ".join(full_text_parts),
-        "segments": segments,
-    }
-
-
-def _transcribe_with_cohere(audio_path: Path, model: str, language: str | None) -> dict:
-    from istota.skills.whisper import cohere
-
-    if language and language not in cohere.LANGUAGES:
-        return {
-            "status": "error",
-            "error": f"'{model}' does not know the language '{language}'. "
-                     f"It knows: {', '.join(sorted(cohere.LANGUAGES))}. Use a Whisper model",
-        }
-    try:
-        select_model(model)
-        weights = cohere_file(model)
-        start = time.monotonic()
-        samples = cohere.decode_audio(audio_path)
-        text = cohere.transcribe(weights, samples, language)
-    except ImportError:
-        return {
-            "status": "error",
-            "error": "transcribe-cpp not installed. Install with: uv sync --extra whisper",
-        }
-    except Exception as e:
+    except (models.ModelUnavailable, engine.TranscriptionError) as e:
+        failed = {"status": "error", "error": str(e), "reason": e.reason}
+        if (heard := getattr(e, "heard", None)) is not None:
+            failed |= {"language": heard.code, "language_name": heard.name}
+        return failed
+    except Exception as e:  # noqa: BLE001 - the decoder and the runtime raise many kinds
         return {"status": "error", "error": str(e) or type(e).__name__}
-    return {
+
+    result = {
         "status": "ok",
-        "model": model,
-        # It does not report what it heard, so this is what it was told.
-        "language": language,
-        "language_probability": None,
-        "duration_seconds": round(len(samples) / cohere.SAMPLE_RATE, 2),
+        "model": model.name,
+        "language": transcript.language,
+        "duration_seconds": round(seconds, 2),
         "processing_seconds": round(time.monotonic() - start, 2),
-        "text": text,
+        "text": transcript.text,
     }
+    if not transcript.text:
+        result["note"] = "No speech was heard in the recording"
+    if timings:
+        result["segments"] = transcript.segments
+    return result
 
 
-def format_srt(segments: list[dict]) -> str:
-    """Format segments as SRT subtitle format."""
+def subtitle_cues(segments: list[dict]) -> list[dict]:
+    """`start`, `end` and `text` of each subtitle: from the words where the model
+    gave any, and otherwise its own segments. Raises ValueError with neither."""
+    cues = []
+    for segment in segments:
+        if segment["words"]:
+            cues.extend(_cues_from_words(segment))
+        elif segment["text"] and segment["end"] > segment["start"]:
+            cues.append({key: segment[key] for key in ("start", "end", "text")})
+    if not cues:
+        raise ValueError("the model gives no timings, so there are no subtitles")
+    return cues
+
+
+def _cues_from_words(segment: dict) -> list[dict]:
+    cues: list[dict] = []
+    for word, text in _spaced(segment):
+        cue = cues[-1] if cues else None
+        if (
+            cue is None
+            or cue["text"].rstrip(_CLOSING_MARKS).endswith(_SENTENCE_ENDS)
+            or word["start"] - cue["end"] >= _PAUSE_SECONDS
+            or len(cue["text"]) + len(text) > _CUE_CHARACTERS
+            or word["end"] - cue["start"] > _CUE_SECONDS
+        ):
+            cues.append({"start": word["start"], "end": word["end"], "text": text.lstrip()})
+        else:
+            cue["text"] += text
+            cue["end"] = max(cue["end"], word["end"])
+    return cues
+
+
+def _spaced(segment: dict):
+    """Each word with what stands before it in the segment's text, which is
+    nothing in a language written without spaces."""
+    text, at = segment["text"], 0
+    for word in segment["words"]:
+        found = text.find(word["word"], at)
+        if found < 0:
+            yield word, f" {word['word']}"
+            continue
+        yield word, text[at:found] + word["word"]
+        at = found + len(word["word"])
+
+
+def format_srt(cues: list[dict]) -> str:
+    """Format cues as SRT subtitle format."""
     lines = []
-    for i, seg in enumerate(segments, 1):
-        start = _format_timestamp_srt(seg["start"])
-        end = _format_timestamp_srt(seg["end"])
+    for i, cue in enumerate(cues, 1):
+        start = _format_timestamp_srt(cue["start"])
+        end = _format_timestamp_srt(cue["end"])
         lines.append(f"{i}")
         lines.append(f"{start} --> {end}")
-        lines.append(seg["text"])
+        lines.append(cue["text"])
         lines.append("")
     return "\n".join(lines)
 
 
-def format_vtt(segments: list[dict]) -> str:
-    """Format segments as WebVTT subtitle format."""
+def format_vtt(cues: list[dict]) -> str:
+    """Format cues as WebVTT subtitle format."""
     lines = ["WEBVTT", ""]
-    for seg in segments:
-        start = _format_timestamp_vtt(seg["start"])
-        end = _format_timestamp_vtt(seg["end"])
+    for cue in cues:
+        start = _format_timestamp_vtt(cue["start"])
+        end = _format_timestamp_vtt(cue["end"])
         lines.append(f"{start} --> {end}")
-        lines.append(seg["text"])
+        lines.append(cue["text"])
         lines.append("")
     return "\n".join(lines)
 

@@ -1871,6 +1871,12 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/operate/choose-a-speech-model/": [
+    "choose-the-model",
+    "check-that-it-is-ready",
+    "delete-the-model-you-no-longer-use",
+    "turn-transcription-off"
+  ],
   "/how-to/operate/fix-a-whatsapp-session/": [
     "find-out-what-is-wrong",
     "pair-again",
@@ -2085,7 +2091,8 @@
     "check-that-it-worked",
     "related",
     "if-credentials-came-from-a-keepass-file",
-    "if-tasks-could-not-use-credentials-before"
+    "if-tasks-could-not-use-credentials-before",
+    "if-people-send-voice-messages"
   ],
   "/how-to/operate/users-and-access/": [],
   "/how-to/operate/verify-and-rotate-the-release-key/": [
@@ -2485,7 +2492,8 @@
     "channel_sleep_cycle",
     "memory_search",
     "playbooks",
-    "used-by"
+    "used-by",
+    "transcription"
   ],
   "/reference/configuration/messaging/": [
     "talk",
@@ -3122,6 +3130,17 @@
     "errors-that-name-a-status-change",
     "source-types",
     "where-they-are-shown"
+  ],
+  "/reference/transcription/": [
+    "the-built-in-models",
+    "languages",
+    "silence-and-noise",
+    "time-and-long-recordings",
+    "when-there-is-no-transcript",
+    "where-the-model-comes-from",
+    "subtitles",
+    "other-models",
+    "how-it-was-measured"
   ],
   "/reference/usage/": [
     "what-is-recorded",

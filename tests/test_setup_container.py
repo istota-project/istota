@@ -24,8 +24,8 @@ import pytest
 import yaml
 
 from istota import apply, setup_wizard
-from istota.config import SchedulerConfig, load_config
-from istota.lib import rclone_conf
+from istota.config import Config, SchedulerConfig, load_config
+from istota.lib import local_models, rclone_conf
 from istota.setup_wizard import (
     CONSOLE_SECRETS,
     DAEMON_ONLY_SECRETS,
@@ -551,7 +551,7 @@ class TestTheRun:
         answers = iter([
             "", "carol", "Carol", "UTC", "", "localhost", "local",
             "y", "http://nextcloud", "", "", "", "Shared Files", "n", "y", "",
-            "claude_code", "n", "n", "y", "y", "y", "y", "n", "n", "y", "n", "n",
+            "claude_code", "n", "n", "y", "y", "y", "y", "n", "", "n", "y", "n", "n",
         ])
         # The last one is the optional model-listing key, left empty.
         secrets = iter(["nc-pass", "oauth-token", ""])
@@ -780,7 +780,7 @@ class TestTheWorkspaceChoice:
         answers = iter([
             "", "carol", "Carol", "UTC", "", "localhost", "local",
             "y", "http://nextcloud", "", "", "local", "y", "",
-            "claude_code", "n", "n", "y", "y", "y", "y", "n", "n", "y", "n", "n",
+            "claude_code", "n", "n", "y", "y", "y", "y", "n", "", "n", "y", "n", "n",
         ])
 
         def ask(prompt: str) -> str:
@@ -3288,3 +3288,99 @@ class TestThePublicAddress:
         with pytest.raises(SystemExit) as raised:
             cli.main()
         assert raised.value.code == code, capsys.readouterr().err
+
+
+class TestTheSpeechModel:
+    """`[transcription] model`, asked on both front ends and written only when it
+    is not the code's default."""
+
+    CUSTOM = "maker/some-gguf/some-Q8_0.gguf"
+
+    @pytest.fixture(autouse=True)
+    def _key(self, monkeypatch):
+        monkeypatch.setenv("ISTOTA_BRAIN_NATIVE_API_KEY", "native-key")
+
+    @staticmethod
+    def _document(root: Path) -> dict:
+        return tomllib.loads((root / "data" / "config" / "config.toml").read_text())
+
+    def test_yes_takes_the_default_and_says_so(self, tmp_path):
+        output = []
+        setup_wizard.run_setup(_args(tmp_path), out=output.append)
+        assert "transcription" not in self._document(tmp_path)
+        said = " ".join(output)
+        assert "Speech model: cohere-2b, 1.4 GB to download" in said and "--speech-model" in said
+
+    def test_a_small_machine_starts_from_the_small_one(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("istota.skills.whisper.models.get_total_memory_gb", lambda: 3.8)
+        setup_wizard.run_setup(_args(tmp_path), out=lambda *_: None)
+        assert self._document(tmp_path)["transcription"] == {"model": "cohere-nano"}
+        assert setup_wizard.answers_from_payload(_WEB_BASE).speech_model == "cohere-nano"
+
+    def test_memory_that_cannot_be_read_changes_nothing(self, monkeypatch):
+        def fails():
+            raise OSError("no /proc")
+
+        monkeypatch.setattr("istota.skills.whisper.models.get_total_memory_gb", fails)
+        assert setup_wizard.suggested_speech_model() == ContainerAnswers().speech_model == Config().transcription.model
+
+    @pytest.mark.parametrize(("flag", "written"), [
+        ("off", ""), ("cohere-nano", "cohere-nano"), (CUSTOM, CUSTOM), ("cohere-2b", None),
+    ])
+    def test_the_flag(self, tmp_path, flag, written):
+        setup_wizard.run_setup(_args(tmp_path, speech_model=flag), out=lambda *_: None)
+        assert self._document(tmp_path).get("transcription") == (None if written is None else {"model": written})
+
+    def test_a_name_that_is_not_one_is_refused_and_says_what_is(self, tmp_path):
+        with pytest.raises(setup_wizard.SetupError, match="--speech-model.*cohere-2b, cohere-nano"):
+            setup_wizard.run_setup(_args(tmp_path, speech_model="whisper-small"), out=lambda *_: None)
+
+    @pytest.mark.parametrize("model", ["", "cohere-nano", CUSTOM])
+    def test_a_rerun_keeps_it_byte_for_byte(self, tmp_path, monkeypatch, model):
+        """On a machine that would suggest another one."""
+        setup_wizard.run_setup(_args(tmp_path, speech_model=model or "off"), out=lambda *_: None)
+        config = tmp_path / "data" / "config" / "config.toml"
+        before = config.read_bytes()
+        monkeypatch.setattr("istota.skills.whisper.models.get_total_memory_gb", lambda: 3.8)
+        prior = setup_wizard.prior_answers(tmp_path / "data", tmp_path / "vm")
+        assert prior.speech_model == model
+        payload = setup_wizard.payload_from_answers(prior)
+        assert payload["speech_model"] == model
+        del payload["speech_model"]
+        assert setup_wizard.answers_from_payload(payload, base=prior).speech_model == model
+        setup_wizard.run_setup(_args(tmp_path, force=True), out=lambda *_: None)
+        assert config.read_bytes() == before
+
+    def test_a_rerun_reads_a_config_that_does_not_name_one(self, tmp_path, monkeypatch):
+        setup_wizard.run_setup(_args(tmp_path), out=lambda *_: None)
+        monkeypatch.setattr("istota.skills.whisper.models.get_total_memory_gb", lambda: 3.8)
+        assert setup_wizard.prior_answers(tmp_path / "data", tmp_path / "vm").speech_model == "cohere-2b"
+
+    @pytest.mark.parametrize(("typed", "answer"), [
+        ("", "cohere-2b"), ("off", ""), ("cohere-nano", "cohere-nano"), (CUSTOM, CUSTOM),
+    ])
+    def test_the_terminal_question(self, typed, answer):
+        a, output = ContainerAnswers(), []
+        setup_wizard._collect_speech_model(
+            a, lambda _name: None, input_fn=lambda _prompt: typed, out=output.append,
+            interactive=True, first_run=True,
+        )
+        assert a.speech_model == answer
+        said = " ".join(" ".join(output).split())
+        assert "1.4 GB to download, 2 GB of memory" in said and "0.5 GB to download, 1.1 GB of memory" in said
+        for language in local_models.COHERE_LANGUAGES.values():
+            assert language in said
+        assert max(map(len, output)) <= 79
+
+    def test_the_web_answers(self):
+        assert setup_wizard.answers_from_payload({**_WEB_BASE, "speech_model": ""}).speech_model == ""
+        refused = setup_wizard.answers_from_payload({**_WEB_BASE, "speech_model": "other"})
+        assert "speech_model" in [e.field for e in setup_wizard.validate_container_answers(refused)]
+
+    def test_a_typing_mistake_is_asked_again(self):
+        a, output, typed = ContainerAnswers(), [], iter(["cohere", "cohere-nano"])
+        setup_wizard._collect_speech_model(
+            a, lambda _name: None, input_fn=lambda _prompt: next(typed), out=output.append,
+            interactive=True, first_run=True,
+        )
+        assert a.speech_model == "cohere-nano" and "'cohere' is not a speech model" in output[-1]

@@ -235,6 +235,7 @@ MODEL_FIELD_EXEMPT: dict[tuple[str, ...], str] = {
         "Deprecated: migrated onto [brain.claude_code] model at load. "
         "A plain text field until it is removed."
     ),
+    ("transcription", "model"): "A speech model Istota runs itself. No provider lists it.",
 }
 
 #: `[models] enabled`: glob patterns over refs, each row picked or typed.

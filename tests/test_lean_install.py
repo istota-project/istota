@@ -1,7 +1,7 @@
 """The suite runs on an install without the heavy ML extras, and stays that way.
 
-`memory-search` (onnxruntime, tokenizers) and `whisper` (faster-whisper, av,
-onnxruntime) are together about 180 MB of packages. Nothing needs them to
+`memory-search` (onnxruntime, tokenizers) and `whisper` (transcribe-cpp, av)
+are together about 180 MB of packages. Nothing needs them to
 collect: every heavy import in `src/` is inside a function, deliberately, so the
 whole suite bar one test runs on an install that omits them. That matters
 because the venv is per-worktree and per-container, so the difference is paid
@@ -10,7 +10,7 @@ again on every checkout.
 Two failure modes keep that property from holding on its own, and both are
 silent on a developer host where the extras happen to be installed:
 
-  * a test importing onnxruntime or faster-whisper at module scope. Collection fails
+  * a test importing onnxruntime or transcribe-cpp at module scope. Collection fails
     before any marker applies, so the `ml` marker cannot rescue it, and the
     result is an error in an unrelated file rather than a missing package;
   * a test dependency reaching the suite only as somebody else's transitive.
@@ -48,8 +48,8 @@ HEAVY_MODULES = frozenset(
         "tokenizers",
         "huggingface_hub",
         "sqlite_vec",
-        "faster_whisper",
         "onnxruntime",
+        "numpy",
         "av",
         "transcribe_cpp",
     }
@@ -477,7 +477,7 @@ class TestTheTestOnlyDependenciesAreDeclared:
         # as a line that always passes.
         closure = _lean_install_closure()
         assert "onnxruntime" not in closure
-        assert "faster_whisper" not in closure
+        assert "transcribe_cpp" not in closure
         # ...while all three routes that do reach a lean install count.
         assert "pillow" in closure  # project.dependencies
         assert "caldav" in closure  # the `test` extra, through `calendar`

@@ -131,7 +131,7 @@ class TestThePolicy:
             # Named leftovers that no manifest declares.
             "NEXTCLOUD_MOUNT_PATH",
             "BROWSER_API_URL",
-            "WHISPER_MAX_MODEL",
+            "ISTOTA_TRANSCRIPTION_MODEL",
             "PRECOMMIT_SCANS_REQUIRED",
             # git reads these at "command line" scope, above every config file,
             # so the `GIT_CONFIG_NOSYSTEM` + `GIT_CONFIG_GLOBAL=/dev/null` pair

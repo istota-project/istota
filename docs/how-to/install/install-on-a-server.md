@@ -15,6 +15,7 @@ You need:
 - A fresh Debian 13 machine and root on it, with at least 4 CPU cores, 4 GiB of memory and 40 GiB of disk. That is [the smallest size Istota is known to run at](../../explanation/deployment.md#what-the-vm-takes-from-the-mac).
 - A way to pay for a model: a Claude Code token from `claude setup-token`, an Anthropic or OpenRouter API key, or an OpenAI-compatible endpoint for the [native brain](../connect/choose-a-model-provider.md#use-a-model-server-or-a-gateway-of-your-own). For an endpoint of your own, answer setup in the terminal; the browser does not offer it.
 - For your own web address with a certificate from Let's Encrypt: a DNS name that points at the machine, with ports 80 and 443 open to the internet.
+- With the larger [speech model](../../reference/transcription.md), which reads voice messages more accurately, better 6 GiB of memory or more: it takes 2 GB while it transcribes. The smaller one fits in 4 GiB.
 - Optional: an existing Nextcloud, with a user and an app password for the bot. Without one, files are kept on the machine and you chat in the web app.
 
 If the machine is at home, or cannot open these ports, answer "Only on this computer" in setup and [give it a public address through a tunnel](../operate/reach-a-local-install-from-outside.md) afterwards.
@@ -52,6 +53,8 @@ If the machine is at home, or cannot open these ports, answer "Only on this comp
 3. Answer the screens and choose Finish. The machine builds what your answers need and starts the stack, which takes several minutes when Claude Code or the browser has to be built. The page then sends you to the sign-in page.
 
 If you lose the address or the code, `sudo istota-stack setup-code` prints them again while setup is running. If nobody entered the code within an hour, or the page was idle for an hour, it has stopped and nothing is set up. Run `sudo istota-stack setup --web` for a new code.
+
+After Istota first starts, it downloads the model for [voice messages](../../reference/transcription.md) in the background, up to 1.5 GB, and voice messages are transcribed once it is there. Setup asks which model to use and suggests the smaller one on a machine with less than 6 GB of memory.
 
 ## Check the release key
 
