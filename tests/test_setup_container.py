@@ -2052,7 +2052,7 @@ class TestTheVpn:
             answer = getattr(a, f"vpn_{name}")
             assert getattr(vpn, name) == (list(answer) if isinstance(answer, tuple) else answer), name
         settings = {f for f in type(vpn).__dataclass_fields__} - {"enabled", "emptied_exits"}
-        assert {*setup_wizard.VPN_SETTINGS, *setup_wizard.VPN_TABLES} == settings
+        assert {*setup_wizard.VPN_SETTINGS, *setup_wizard.VPN_KEPT} == settings
 
     def test_an_unanswered_vpn_writes_nothing(self, tmp_path, monkeypatch):
         monkeypatch.setenv("ISTOTA_VPN_WIREGUARD_PRIVATE_KEY", _VPN_KEY)
@@ -2363,16 +2363,35 @@ class TestTheVpn:
         assert "countries" not in self._table(tmp_path)
 
     # One relay is no Mullvad name: setup asks nothing about these, so it judges nothing.
-    _EXITS = {"vpn_exits": {"malmo": ["se-mma-wg-101", "bad"]}, "vpn_host_exits": {"*.pl": "malmo"}}
+    _EXITS = {"vpn_owned_only": True, "vpn_exits": {
+        "malmo": ["se-mma-wg-101", "bad"], "oslo": {"country": "Norway"},
+        "york": {"country": "USA", "city": "New York NY"}}, "vpn_host_exits": {"*.pl": "malmo"}}
 
     def test_a_rerun_carries_the_named_exits(self, tmp_path):
         self._stack(tmp_path, **_MULLVAD, **self._EXITS)
         self._rerun(tmp_path, vpn_host=["example.net"])
         table = self._table(tmp_path)
         assert table["exits"] == self._EXITS["vpn_exits"] and table["host_exits"] == {"*.pl": "malmo"}
+        assert table["owned_only"] is True
         prompts, _said = self._asked(tmp_path, {})
         assert self._table(tmp_path) == table
-        assert not any("exits" in p for p in prompts)
+        assert not any("exits" in p or "owned" in p for p in prompts)
+
+    @pytest.mark.parametrize("provider,kept", [("mullvad", True), ("airvpn", False)])
+    def test_another_provider_forgets_owned_only(self, tmp_path, provider, kept):
+        a = ContainerAnswers(user_id="alice", **_MULLVAD, vpn_owned_only=True)
+        setup_wizard.set_vpn_provider(a, provider)
+        assert a.vpn_owned_only is kept
+        base = ContainerAnswers(user_id="alice", **_MULLVAD, vpn_owned_only=True)
+        payload = {**setup_wizard.payload_from_answers(base), "vpn_provider": provider}
+        assert setup_wizard.answers_from_payload(payload, base=base).vpn_owned_only is kept
+
+    def test_owned_only_with_a_provider_that_has_no_owners_is_refused(self, tmp_path):
+        """Only a config edited by hand has it, and setup has no question to show it at."""
+        a = ContainerAnswers(user_id="alice", **{**_MULLVAD, "vpn_provider": "nordvpn"}, vpn_owned_only=True)
+        errors = setup_wizard.validate_container_answers(a)
+        assert [e.field for e in errors] == ["vpn_provider"]
+        assert "owned_only" in errors[0].message and "mullvad" in errors[0].message
 
     @pytest.mark.parametrize("settings,said_so", [
         ({}, True),
@@ -2389,6 +2408,8 @@ class TestTheVpn:
         ("exits", 'exits = "malmo"', "a table of lists of strings"),
         ("exits", 'exits = { malmo = "se-mma-wg-101" }', "a table of lists of strings"),
         ("exits", "exits = { malmo = [1] }", "a table of lists of strings"),
+        ("exits", "exits = { malmo = { country = 1 } }", "a table of lists of strings"),
+        ("owned_only", 'owned_only = "yes"', "true or false, without quotes"),
         ("host_exits", "host_exits = { pl = 1 }", "a table of strings"),
     ])
     def test_named_exits_of_the_wrong_type_are_refused_not_dropped(self, tmp_path, name, written, wants):

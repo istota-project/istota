@@ -696,7 +696,8 @@ class ContainerAnswers:
     vpn_countries: tuple[str, ...] = ()
     vpn_cities: tuple[str, ...] = ()
     vpn_relays: tuple[str, ...] = ()
-    vpn_exits: dict[str, list[str]] = field(default_factory=dict)
+    vpn_owned_only: bool = False
+    vpn_exits: dict[str, list[str] | dict[str, str]] = field(default_factory=dict)
     vpn_host_exits: dict[str, str] = field(default_factory=dict)
     vpn_address: str = ""
     #: "custom" only: the server as IPv4:port, and its public key.
@@ -774,8 +775,8 @@ VPN_SETTINGS = (
     "provider", "uses", "all_sites", "hosts", "direct_hosts", "when_down",
     "countries", "cities", "relays", "address", "endpoint", "public_key",
 )
-#: `[vpn]`'s tables. Nothing asks for them: a re-run writes them back as they were.
-VPN_TABLES = ("exits", "host_exits")
+#: `[vpn]`'s other settings. Nothing asks for them: a re-run writes them back as they were.
+VPN_KEPT = ("owned_only", "exits", "host_exits")
 #: The answers field that holds each key, by its secret file.
 VPN_KEY_FIELDS = {
     "istota_vpn_wireguard_private_key": "vpn_private_key",
@@ -805,7 +806,7 @@ def vpn_table(a: ContainerAnswers) -> dict:
             written = bool(value)
         if written:
             table[name] = list(value) if isinstance(value, tuple) else value
-    for name in VPN_TABLES:
+    for name in VPN_KEPT:
         if getattr(a, f"vpn_{name}"):
             table[name] = getattr(a, f"vpn_{name}")
     if not (a.vpn_enabled or table):
@@ -829,6 +830,10 @@ def set_vpn_provider(a: ContainerAnswers, provider: str) -> None:
 
 def _drop_unused_vpn_exit(a: ContainerAnswers) -> None:
     """Forget the exit settings the VPN's provider has no use for."""
+    from .config import VPN_EXITS_PROVIDER  # noqa: PLC0415 - keep the import graph lean
+
+    if a.vpn_provider != VPN_EXITS_PROVIDER:
+        a.vpn_owned_only = False
     if a.vpn_provider == "custom":
         a.vpn_countries = a.vpn_cities = a.vpn_relays = ()
     elif a.vpn_provider == "windscribe":
@@ -1615,7 +1620,7 @@ def prior_answers(data_dir: Path, vm_dir: Path | None) -> ContainerAnswers | Non
         a.imap_password = credential("istota_email_imap_password", email, "imap_password")
 
     vpn = table("vpn")
-    for name in ("enabled", *VPN_SETTINGS, *VPN_TABLES):
+    for name in ("enabled", *VPN_SETTINGS, *VPN_KEPT):
         if name not in vpn:
             continue
         value, blank = vpn[name], getattr(a, f"vpn_{name}")
@@ -1624,10 +1629,11 @@ def prior_answers(data_dir: Path, vm_dir: Path | None) -> ContainerAnswers | Non
             wants = "a list of strings"
         elif name == "exits":
             readable = isinstance(value, dict) and all(
-                isinstance(relays, list) and all(isinstance(relay, str) for relay in relays)
-                for relays in value.values()
+                isinstance(written, (list, dict))
+                and all(isinstance(text, str) for text in (written.values() if isinstance(written, dict) else written))
+                for written in value.values()
             )
-            wants = "a table of lists of strings"
+            wants = "a table of lists of strings and tables of strings"
         elif name == "host_exits":
             readable = isinstance(value, dict) and all(isinstance(entry, str) for entry in value.values())
             wants = "a table of strings"
@@ -1806,6 +1812,9 @@ def _vpn_errors(a: ContainerAnswers) -> list[FieldError]:
             f"The config names other exits for some websites, which only {VPN_EXITS_PROVIDER} has. "
             f"Remove [vpn] exits and host_exits on the admin Configuration page or in config.toml first"
         ))
+    if "owned_only" in messages:
+        # No question holds it, and a change of provider drops it.
+        messages.setdefault("provider", messages["owned_only"])
     errors = [
         FieldError(f"vpn_{key}", without_wireguard_keys(messages[key]))
         for key in VPN_SETTINGS if key in messages

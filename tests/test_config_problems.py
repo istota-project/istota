@@ -67,6 +67,7 @@ BAD_HOOK_VALUES: dict[str, object] = {
     "web.token_storage": "plain",
     "vpn.enabled": "true",
     "vpn.all_sites": "true",
+    "vpn.owned_only": "false",
     "brain.claude_code.auth": "oauth",
     "nextcloud.sharing.calendars": "read-only",
     "nextcloud.sharing.contacts": "rw",

@@ -4,6 +4,7 @@ import base64
 import binascii
 import copy
 import dataclasses
+import functools
 import ipaddress
 import json
 import logging
@@ -55,7 +56,7 @@ from istota.mail.outbound_policy import (
 )
 from istota.sandbox.net_guard import is_listed, is_wildcard_host, normal_host
 from istota.sandbox.user_scope import paths_overlap, scoped_user_dir
-from istota.sandbox.vpn_route import ALL_HOSTS, DEFAULT_EXIT, DIRECT_MARK, VpnRoute
+from istota.sandbox.vpn_route import ALL_HOSTS, DEFAULT_EXIT, DIRECT_MARK, MAX_EXIT_RELAYS, Place, VpnRoute
 from istota.webui.map_basemap import provider_names as map_provider_names
 
 if TYPE_CHECKING:
@@ -378,9 +379,14 @@ class VpnConfig:
     countries: list[str] = field(default_factory=list)
     cities: list[str] = field(default_factory=list)
     relays: list[str] = field(default_factory=list)
-    # Other relays to leave from, by the name `host_exits` gives them. An exit
-    # with no relay left is kept, and what is read through it fails.
-    exits: dict[str, list[str]] = field(default_factory=dict)
+    # Leave only from servers the provider owns, here and in `exits`. Anything
+    # written that is not a boolean is on.
+    owned_only: bool = False
+    # Other places to leave from, by the name `host_exits` gives them: a list of
+    # relays, or a table with `country` and `city`, where an empty city is the
+    # whole country. An exit with no relay left is kept, and what is read
+    # through it fails.
+    exits: dict[str, list[str] | dict[str, str]] = field(default_factory=dict)
     # The exit of a host and its subdomains, or `DEFAULT_EXIT`. A host here is
     # read through the VPN whether or not `hosts` has it. A name that is no exit
     # is kept, and the host's reads fail.
@@ -420,6 +426,11 @@ class VpnConfig:
             return "address", (
                 f"[vpn] address {self.address!r} is not one IPv4 address, "
                 'such as "10.64.0.2/32"'
+            )
+        if self.owned_only and self.provider != VPN_EXITS_PROVIDER:
+            return "owned_only", (
+                f"[vpn] owned_only needs provider {VPN_EXITS_PROVIDER}, the only one whose "
+                "server list says which servers it owns"
             )
         if self.provider == "custom":
             if not _is_ipv4_endpoint(self.endpoint):
@@ -470,10 +481,19 @@ class VpnConfig:
             return VpnRoute()
         # Only this provider has the relays, so with another one those reads fail.
         named = self.provider == VPN_EXITS_PROVIDER
+        exits: list[tuple[str, tuple[str, ...] | Place]] = []
+        for name, written in self.exits.items():
+            if not named:
+                exits.append((name, ()))
+            elif isinstance(written, dict):
+                exits.append((name, Place(**written)))
+            else:
+                exits.append((name, tuple(written)))
         return VpnRoute(
             self.sites(),
-            exits=tuple((name, tuple(relays) if named else ()) for name, relays in self.exits.items()),
+            exits=tuple(exits),
             host_exits=tuple((host, name if named else "") for host, name in self.host_exits.items()),
+            owned_only=self.owned_only,
         )
 
 
@@ -5644,15 +5664,16 @@ def _fx_sources(raw: object, key: str) -> object:
     return sources
 
 
-def _only_boolean(raw: object, key: str) -> object:
-    """A real TOML boolean; anything else, a quoted one included, reads as false."""
+def _only_boolean(raw: object, key: str, *, otherwise: bool = False) -> object:
+    """A real TOML boolean; anything else, a quoted one included, reads as ``otherwise``."""
     if isinstance(raw, bool):
         return raw
     report_problem(
         "discarded", key_path(key),
-        "[config] %s=%s must be true or false, without quotes; using false", key, Value(raw),
+        "[config] %s=%s must be true or false, without quotes; using %s",
+        key, Value(raw), str(otherwise).lower(),
     )
-    return False
+    return otherwise
 
 
 def _i18n_languages(raw: object, key: str) -> object:
@@ -6601,6 +6622,8 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     # Strict, so `istota-stack`'s own reader of this table has one rule to copy.
     "vpn.enabled": _only_boolean,
     "vpn.all_sites": _only_boolean,
+    # Off is the looser answer, so a mistake is on.
+    "vpn.owned_only": functools.partial(_only_boolean, otherwise=True),
     "i18n.languages": _i18n_languages,
     "money.fx_sources": _fx_sources,
     "i18n.batch_size": _between(*I18N_BATCH_SIZE_RANGE),
@@ -6935,6 +6958,11 @@ def _is_vpn_place(value: str) -> bool:
     )
 
 
+def _is_vpn_exit_place(value: str) -> bool:
+    # A comma too: these cross as JSON, and Mullvad itself writes "New York, NY".
+    return len(value) <= _VPN_MAX_PLACE_CHARS and _is_vpn_place(value.replace(",", " "))
+
+
 # A leading `*.` is taken off before this is asked: an entry covers its subdomains anyway.
 _VPN_HOST_RULE = (
     lambda value: re.fullmatch(PRIVATE_HOST_PATTERN, value),
@@ -6942,11 +6970,11 @@ _VPN_HOST_RULE = (
 )
 
 # The name reaches a command line and the browser's environment. `istota-stack`
-# has a copy of these four, held to them by `TestTheVpnReader`.
+# has a copy of these, held to them by `TestTheVpnReader`.
 _VPN_EXIT_NAME = r"[a-z][a-z0-9_]{0,31}"
 _VPN_EXIT_RELAY = r"[a-z]{2}-[a-z]{3}-wg-[0-9]{3}"
 _VPN_MAX_EXITS = 16
-_VPN_MAX_EXIT_RELAYS = 10
+_VPN_MAX_PLACE_CHARS = 64
 
 _VPN_ENTRY_RULES: dict[str, tuple[Callable[[str], object], str]] = {
     "uses": (
@@ -6968,6 +6996,19 @@ def _vpn_host(entry: str) -> str:
     return normal_host(entry).removeprefix("*.")
 
 
+def _vpn_exit_place(written: dict) -> dict[str, str] | None:
+    """An exit's table with both of its keys, or None when anything in it is wrong:
+    without its city, or with a misspelt key left out, it would be a whole country."""
+    if not set(written) <= {"country", "city"}:
+        return None
+    if not all(isinstance(value, str) for value in written.values()):
+        return None
+    country, city = written.get("country", "").strip(), written.get("city", "").strip()
+    if not _is_vpn_exit_place(country) or (city and not _is_vpn_exit_place(city)):
+        return None
+    return {"country": country, "city": city}
+
+
 def _settle_vpn_exits(vpn: VpnConfig) -> None:
     """Validate ``[vpn] exits`` and ``host_exits``.
 
@@ -6979,7 +7020,7 @@ def _settle_vpn_exits(vpn: VpnConfig) -> None:
             "discarded", ("vpn", key), "[vpn] %s: " + message, key, without_wireguard_keys(repr(written)), *args,
         )
 
-    exits: dict[str, list[str]] = {}
+    exits: dict[str, list[str] | dict[str, str]] = {}
     for name, written in vpn.exits.items():
         if not re.fullmatch(_VPN_EXIT_NAME, name) or name == DEFAULT_EXIT:
             discarded(
@@ -6995,8 +7036,8 @@ def _settle_vpn_exits(vpn: VpnConfig) -> None:
                 dropped.append(entry)
             elif relay not in relays:
                 relays.append(relay)
-        if len(relays) > _VPN_MAX_EXIT_RELAYS:
-            discarded("exits", "ignoring %s; an exit has at most %d relays", name, _VPN_MAX_EXIT_RELAYS)
+        if len(relays) > MAX_EXIT_RELAYS:
+            discarded("exits", "ignoring %s; an exit has at most %d relays", name, MAX_EXIT_RELAYS)
             continue
         if len(exits) == _VPN_MAX_EXITS:
             discarded("exits", "ignoring %s; there are at most %d exits", name, _VPN_MAX_EXITS)
@@ -7005,6 +7046,16 @@ def _settle_vpn_exits(vpn: VpnConfig) -> None:
             discarded(
                 "exits", 'ignoring %s in %s; an entry is a Mullvad WireGuard relay, such as "se-mma-wg-101"',
                 dropped, name,
+            )
+        if isinstance(written, dict):
+            place = _vpn_exit_place(written)
+            if place is not None:
+                exits[name] = place
+                continue
+            discarded(
+                "exits", 'ignoring %s in %s; a place is { country = "Sweden", city = "Malmö" }, the city '
+                "optional and nothing else in it, each in letters, spaces, hyphens, apostrophes, full stops "
+                "and commas and at most %d characters", written, name, _VPN_MAX_PLACE_CHARS,
             )
         if not relays:
             discarded("exits", "%s has no relay, so what is read through it fails", name)

@@ -70,6 +70,14 @@ class TestApplyOps:
         assert "the TOML for vpn.exits must" in str(err.value)
         assert "with the line [exits]," in str(err.value)
 
+    def test_an_exit_that_is_a_place_goes_in_as_it_was_typed(self):
+        snippet = '[exits]\nmalmo = { country = "Sweden", city = "Malmö" }\nwarsaw = ["pl-waw-wg-101"]\n'
+        new = edits.apply_ops({}, [{"op": "set_toml", "path": ["vpn", "exits"], "toml": snippet}])
+        assert new == {"vpn": {"exits": {
+            "malmo": {"country": "Sweden", "city": "Malmö"}, "warsaw": ["pl-waw-wg-101"],
+        }}}
+        assert "Malmö" in "\n".join(edits.diff_documents({}, new))
+
     def test_an_empty_list_and_unset_stay_two_edits(self):
         current = {"briefing_shared_blocks": [{"name": "a"}]}
         emptied = edits.apply_ops(current, [

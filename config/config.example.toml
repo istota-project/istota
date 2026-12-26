@@ -1524,6 +1524,8 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # cities = []                     # narrows countries, e.g. ["Warsaw"]
 # relays = []                     # exact exit relays, e.g. ["pl-waw-wg-101"];
 #                                 #   countries and cities are then ignored
+# owned_only = false              # needs provider = "mullvad": leave only from
+#                                 #   servers it owns, in exits too
 # exits = {}                      # needs provider = "mullvad": other relays to
 #                                 #   leave from, by a name, two or more each, e.g.
 #                                 #   { malmo = ["se-mma-wg-101", "se-mma-wg-102"] }

@@ -22,6 +22,7 @@ from istota.config import (
     VpnConfig,
     load_config,
 )
+from istota.sandbox.vpn_route import Place
 
 
 class TestConfigDefaults:
@@ -2824,6 +2825,74 @@ class TestVpnConfig:
         assert {(kind, path) for kind, path, _ in problems} == {("discarded", "exits")}
         assert vpn.problem() is None
 
+    @pytest.mark.parametrize("raw,kept", [
+        ('{ country = " Sweden ", city = "Malmö" }', {"country": "Sweden", "city": "Malmö"}),
+        ('{ country = "USA" }', {"country": "USA", "city": ""}),
+        ('{ country = "USA", city = "" }', {"country": "USA", "city": ""}),
+        ('{ country = "USA", city = "New York, NY" }', {"country": "USA", "city": "New York, NY"}),
+        (f'{{ country = "{"a" * 64}" }}', {"country": "a" * 64, "city": ""}),
+    ])
+    def test_an_exit_can_be_a_place(self, tmp_path, raw, kept):
+        vpn, problems = self._load(tmp_path, self.NAMED + f"exits = {{ there = {raw}, malmo = ['se-mma-wg-101'] }}\n")
+        assert vpn.exits == {"there": kept, "malmo": ["se-mma-wg-101"]}
+        assert problems == [] and vpn.problem() is None
+
+    @pytest.mark.parametrize("raw", [
+        "{}", '{ city = "Malmö" }', '{ country = "" }', '{ country = 46 }', '{ country = ["Sweden"] }',
+        '{ country = "Sweden", town = "Malmö" }', '{ country = "Sweden", city = 7 }',
+        '{ country = "Sweden", city = "Malmo1" }', '{ country = "Sweden", city = "-" }',
+        '{ country = "Sweden", city = "Mal\\nmo" }', f'{{ country = "{"a" * 65}" }}',
+    ])
+    def test_a_bad_place_is_an_exit_with_no_relay(self, tmp_path, raw):
+        """A mistake in the city must not become the whole country."""
+        vpn, problems = self._load(tmp_path, self.NAMED + f'exits = {{ malmo = {raw} }}\nhost_exits = {{ se = "malmo" }}\n')
+        assert vpn.exits == {"malmo": []}
+        assert [(kind, path) for kind, path, _ in problems] == [("discarded", "exits")] * 2
+        assert "malmo" in problems[0][2] and "country" in problems[0][2] and "no relay" in problems[1][2]
+        assert vpn.route("feeds").way("a.se", True).relays == ()
+
+    def test_a_place_counts_toward_the_limit_of_exits(self, tmp_path):
+        body = ", ".join(f'e{n} = {{ country = "Sweden" }}' for n in range(17))
+        vpn, problems = self._load(tmp_path, self.NAMED + f"exits = {{ {body} }}\n")
+        assert len(vpn.exits) == 16
+        assert "e16" in problems[0][2]
+
+    @pytest.mark.parametrize("provider,place", [("mullvad", Place("Sweden", "Malmö")), ("nordvpn", ())])
+    def test_the_route_has_the_place(self, tmp_path, provider, place):
+        vpn, _ = self._load(
+            tmp_path, self.NAMED.replace("mullvad", provider)
+            + 'exits = { malmo = { country = "Sweden", city = "Malmö" } }\nhost_exits = { se = "malmo" }\n',
+        )
+        assert vpn.exits == {"malmo": {"country": "Sweden", "city": "Malmö"}}
+        for part in ("browser", "web_fetch", "feeds"):
+            assert vpn.route(part).exits == (("malmo", place),)
+
+    @pytest.mark.parametrize("line,kept", [("", False), ("owned_only = false\n", False), ("owned_only = true\n", True)])
+    def test_owned_only_reaches_every_route(self, tmp_path, line, kept):
+        vpn, problems = self._load(tmp_path, self.NAMED + self.EXITS + line)
+        assert vpn.owned_only is kept and problems == [] and vpn.problem() is None
+        assert {vpn.route(part).owned_only for part in ("browser", "web_fetch", "feeds")} == {kept}
+
+    @pytest.mark.parametrize("raw", ['"false"', '"true"', '""', "0", "1", "[]", "{}"])
+    def test_owned_only_that_is_no_boolean_is_on(self, tmp_path, raw):
+        """Off would use rented servers for somebody who may have asked for the opposite."""
+        vpn, problems = self._load(tmp_path, self.NAMED + f"owned_only = {raw}\n")
+        assert vpn.owned_only is True
+        ((kind, path, message),) = problems
+        assert (kind, path) == ("discarded", "owned_only") and "using true" in message
+
+    def test_owned_only_needs_the_provider_that_says_who_owns_a_server(self, tmp_path):
+        for named in (self.NAMED.replace("mullvad", "nordvpn"), self.CUSTOM):
+            vpn, problems = self._load(tmp_path, named + "owned_only = true\n")
+            assert vpn.owned_only is True
+            key, message = vpn.problem_and_key()
+            assert key == "owned_only" and "needs provider mullvad" in message
+            assert [kind for kind, *_ in problems] == ["warning"]
+            vpn, _ = self._load(tmp_path, named + "owned_only = false\n")
+            assert vpn.problem() is None
+        vpn, _ = self._load(tmp_path, 'enabled = true\nprovider = "nordvpn"\nowned_only = true\n')
+        assert vpn.problem_and_key()[0] == "address"
+
     def test_a_host_that_is_no_host_is_dropped(self, tmp_path):
         vpn, problems = self._load(
             tmp_path,
@@ -2879,6 +2948,7 @@ class TestVpnConfig:
 
     @pytest.mark.parametrize("body", [
         'exits = {{ malmo = ["{key}"] }}', 'exits = {{ "{key}" = ["se-mma-wg-101"] }}', 'exits = {{ malmo = "{key}" }}',
+        'exits = {{ malmo = {{ country = "{key}" }} }}', 'exits = {{ malmo = {{ country = "Sweden", "{key}" = "a" }} }}',
         'host_exits = {{ pl = "{key}" }}', 'host_exits = {{ "{key}" = "default" }}', 'host_exits = {{ "{key}" = {{ a = 1 }} }}',
     ])
     def test_a_key_in_an_exit_is_repeated_nowhere(self, tmp_path, caplog, body):
@@ -2891,9 +2961,11 @@ class TestVpnConfig:
         from istota.config import config_from_document
 
         document = {"vpn": {"provider": "mullvad", "exits": {"malmo": ["bad"]}, "host_exits": {"*.PL": "malmo"}}}
+        document["vpn"]["exits"]["oslo"] = place = {"country": " Norway "}
         vpn = config_from_document(document).vpn
-        assert vpn.exits == {"malmo": []} and vpn.host_exits == {"pl": "malmo"}
-        assert document["vpn"]["exits"] == {"malmo": ["bad"]} and document["vpn"]["host_exits"] == {"*.PL": "malmo"}
+        assert vpn.exits == {"malmo": [], "oslo": {"country": "Norway", "city": ""}} and vpn.host_exits == {"pl": "malmo"}
+        assert place == {"country": " Norway "}
+        assert document["vpn"]["exits"] == {"malmo": ["bad"], "oslo": place} and document["vpn"]["host_exits"] == {"*.PL": "malmo"}
 
     def test_a_document_checked_without_a_file_is_settled_too(self):
         from istota.config import config_from_document

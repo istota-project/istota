@@ -271,6 +271,7 @@ address = "10.64.0.2/32"
 | `countries` | `[]` | Countries the VPN may leave from, by their English names. Not possible with `windscribe`, whose servers are listed by city |
 | `cities` | `[]` | Cities it may leave from. With `countries` set, a server must match both |
 | `relays` | `[]` | Exact servers of the provider, such as `"pl-waw-wg-101"`. `countries` and `cities` are then ignored |
+| `owned_only` | `false` | Needs `provider = "mullvad"`. Leave only from servers that Mullvad owns, not from those it rents. Applies to `exits` too |
 | `exits` | `{}` | Needs `provider = "mullvad"`. Other relays to leave from, by a name of your choice, such as `{ malmo = ["se-mma-wg-101"] }`. A name is up to 32 lowercase letters, digits and underscores, starting with a letter, and not `default`. At most 16 exits, each with at most 10 WireGuard relays, tried in the order written. Give each two or more |
 | `host_exits` | `{}` | Needs `provider = "mullvad"`. The exit for a site and its subdomains, such as `{ "*.pl" = "malmo" }`, or `"default"` for the VPN's own exit. The site is written as in `hosts`, in quotes, and is read through the VPN whether or not `hosts` has it. The most exact entry wins, and `direct_hosts` wins over all of them |
 | `address` | `""` | The IPv4 address on the `Address` line of the provider's WireGuard configuration. Leave out the IPv6 address beside it |
