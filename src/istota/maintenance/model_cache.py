@@ -6,7 +6,8 @@ or deleted from, a file in one of them that Istota does not know stays, and a
 repository outside the registry is never shown.
 
 Deleting goes through `huggingface_hub`'s own cache scan and `DeleteCacheStrategy`,
-because revisions of a repository share their blobs. Nothing here hashes a file
+because revisions of a repository share their blobs. A link that somebody
+pointed outside the repository is deleted and its target is not. Nothing here hashes a file
 or makes a request.
 """
 
@@ -14,7 +15,9 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import os
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from istota.lib import local_models
 from istota.lib.local_models import LocalModel
@@ -35,6 +38,10 @@ class Usage:
 
 class InUseError(RuntimeError):
     """The model to remove is one Istota is using."""
+
+
+class DamagedCacheError(OSError):
+    """The Hub client cannot read the model's repository, so cannot delete from it."""
 
 
 def usage(config) -> Usage:
@@ -89,13 +96,10 @@ def remove_model(name: str, usage: Usage, *, force: bool = False) -> dict:
         return result
     if name in usage.in_use and not force and local_models.local_copy(model) is not None:
         raise InUseError(f"{name} is in use. {result['takeover']}".strip())
-    strategy = _delete_files(scan, revision, {file.path for file in model.files})
+    strategy = _delete_model(scan, revision, model)
     if strategy is None:
         return result
-    strategy.execute()
-    # The client logs a file it may not delete and carries on.
-    after = _revision(_scan(model), model.revision)
-    if after is not None and _named(after, {file.path for file in model.files}):
+    if not _execute(strategy):
         raise OSError(f"{name} could not be deleted completely")
     return {**result, "removed": True, "freed": strategy.expected_freed_size}
 
@@ -118,7 +122,10 @@ def prune(usage: Usage, *, apply: bool = False) -> list[dict]:
 
 
 def _unused(model: LocalModel, usage: Usage) -> list[dict]:
-    scan = _scan(model)
+    try:
+        scan = _scan(model)
+    except DamagedCacheError as e:
+        return [_item(model, "damaged", False, str(e), 0)]
     if scan is None:
         return []
     (repo,) = scan.repos
@@ -127,7 +134,7 @@ def _unused(model: LocalModel, usage: Usage) -> list[dict]:
         if revision.commit_hash != model.revision:
             items.append(_item(
                 model, "revision", True, f"revision {revision.commit_hash[:12]}, which Istota does not use",
-                scan.delete_revisions(revision.commit_hash).expected_freed_size, revision.commit_hash,
+                _delete_revision(scan, revision).expected_freed_size, revision.commit_hash,
             ))
             continue
         if superseded := _delete_files(scan, revision, set(model.superseded)):
@@ -158,21 +165,32 @@ def _apply(model: LocalModel, item: dict) -> bool:
     revision = _revision(scan, item["revision"])
     if revision is None:
         return False
-    paths = None
     if item["kind"] == "superseded":
-        paths = set(model.superseded)
+        strategy = _delete_files(scan, revision, set(model.superseded))
     elif item["kind"] == "model":
-        paths = {file.path for file in model.files}
-    strategy = scan.delete_revisions(revision.commit_hash) if paths is None else _delete_files(scan, revision, paths)
-    if strategy is not None:
-        strategy.execute()
-    after = _revision(_scan(model), item["revision"])
-    return after is None or (paths is not None and not _named(after, paths))
+        strategy = _delete_model(scan, revision, model)
+    else:
+        strategy = _delete_revision(scan, revision)
+    return strategy is None or _execute(strategy)
+
+
+def _execute(strategy) -> bool:
+    """Delete, and say whether all of it went: the client logs a file it may
+    not delete and carries on."""
+    strategy.execute()
+    left = [
+        path for path in (*strategy.repos, *strategy.snapshots, *strategy.refs, *strategy.blobs)
+        if os.path.lexists(path)
+    ]
+    if left:
+        logger.warning("Could not delete %s", ", ".join(map(str, left)))
+    return not left
 
 
 def _scan(model: LocalModel):
     """The Hub client's view of the cache, narrowed to this model's repository,
-    or None when that is not there.
+    or None when that is not there. Raises `DamagedCacheError` when it is there
+    and the client leaves it out of its scan.
 
     Narrowed because `delete_revisions` finds a revision by its hash alone, in
     any repository, and a fork shares its parent's commits.
@@ -186,6 +204,9 @@ def _scan(model: LocalModel):
     for repo in info.repos:
         if repo.repo_type == "model" and repo.repo_id == model.repo:
             return dataclasses.replace(info, repos=frozenset({repo}))
+    folder = Path(constants.HF_HUB_CACHE) / f"models--{model.repo.replace('/', '--')}"
+    if folder.exists():
+        raise DamagedCacheError(f"its files are incomplete or damaged. Delete {folder} by hand")
     return None
 
 
@@ -204,15 +225,38 @@ def _named(revision, paths: set[str]) -> set:
     }
 
 
+def _own(repo, file) -> bool:
+    return file.blob_path.is_relative_to(repo.repo_path.resolve())
+
+
+def _delete_revision(scan, revision):
+    """The strategy that deletes a whole revision, or the repository with its last."""
+    (repo,) = scan.repos
+    strategy = scan.delete_revisions(revision.commit_hash)
+    foreign = {file.blob_path: file.size_on_disk for file in revision.files if not _own(repo, file)}
+    counted = foreign if strategy.repos else foreign.keys() & strategy.blobs
+    return dataclasses.replace(
+        strategy, blobs=strategy.blobs - foreign.keys(),
+        expected_freed_size=strategy.expected_freed_size - sum(foreign[blob] for blob in counted),
+    )
+
+
+def _delete_model(scan, revision, model: LocalModel):
+    """The strategy that deletes a model, or None when none of it is there. The
+    revision goes whole when it holds nothing else, and an interrupted download
+    leaves one with no file in it."""
+    paths = {file.path for file in model.files}
+    if _named(revision, paths) == set(revision.files):
+        return _delete_revision(scan, revision)
+    return _delete_files(scan, revision, paths)
+
+
 def _delete_files(scan, revision, paths: set[str]):
     """The strategy that deletes only these files of a revision, or None when it
-    has none of them. A revision left with nothing goes whole."""
+    has none of them. Never the revision: a download may be filling it."""
     from huggingface_hub.utils import DeleteCacheStrategy
 
     doomed = _named(revision, paths)
-    if doomed == set(revision.files):
-        # An interrupted download leaves a revision with no file in it.
-        return scan.delete_revisions(revision.commit_hash)
     if not doomed:
         return None
     (repo,) = scan.repos
@@ -220,7 +264,10 @@ def _delete_files(scan, revision, paths: set[str]):
         file.blob_path for other in repo.revisions for file in other.files
         if other is not revision or file not in doomed
     }
-    blobs = {file.blob_path: file.size_on_disk for file in doomed if file.blob_path not in kept}
+    blobs = {
+        file.blob_path: file.size_on_disk for file in doomed
+        if file.blob_path not in kept and _own(repo, file)
+    }
     return DeleteCacheStrategy(
         expected_freed_size=sum(blobs.values()),
         blobs=frozenset(blobs), refs=frozenset(), repos=frozenset(),

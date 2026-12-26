@@ -80,7 +80,7 @@ Before rewriting either workspace file for a user, the sweep validates both `CRO
 
 - **Only repositories in `local_models.LOCAL_MODELS` are read or deleted from**, and nothing outside them is shown. Inside one, a file no record names stays.
 - **The scan is narrowed to one repository before `delete_revisions` is asked.** The Hub client finds a revision by its hash in any repository, and a fork shares its parent's commits.
-- **Single files go through `DeleteCacheStrategy` too**, built here with the links under `snapshots` and only the blobs no other cached file points at, because the locked `huggingface_hub` deletes whole revisions only. The strategy logs a file it may not delete and carries on, so each deletion is checked against a new scan.
+- **Single files go through `DeleteCacheStrategy` too**, built here with the links under `snapshots` and only the blobs no other cached file points at, because the locked `huggingface_hub` deletes whole revisions only. The strategy logs a file it may not delete and carries on, so each path is checked afterwards. A link that points out of the repository goes without its target. A repository the client cannot read (`DamagedCacheError`) is reported and left alone, and `prune` never deletes the pinned revision's directory for its old files, since a download may be filling it.
 
 `usage(config)` decides from the machine's whole memory, not what is free this minute. `prune` deletes a model only when the settings and that memory can never pick it; one that is merely not in use was downloaded by somebody and goes only by name. Nothing hashes a file or makes a request.
 

@@ -243,7 +243,7 @@ def _print_pruned(items: list[dict], args) -> int:
             print("nothing to delete")
         elif not args.yes:
             print(f"{_megabytes(doomed)} can go. Run it again with --yes to delete what is marked unused")
-        if any(not item["deletable"] for item in items):
+        if any(item["kind"] == "model" and not item["deletable"] for item in items):
             print("A model marked kept is deleted by name: istota local-models remove NAME")
     return 1 if any(item.get("deleted") is False for item in items) else 0
 

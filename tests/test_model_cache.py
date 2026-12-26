@@ -163,15 +163,63 @@ class TestRemove:
             model_cache.remove_model(name, NOTHING_USED)
 
     def test_a_failed_deletion_is_not_reported_as_done(self, cache, monkeypatch):
-        """The Hub client logs a permission error and carries on."""
-        put(cache, "org/speech", PINNED, SPEECH_FILES)
-        from huggingface_hub.utils import DeleteCacheStrategy
-        monkeypatch.setattr(DeleteCacheStrategy, "execute", lambda self: None)
+        """The Hub client logs a permission error and carries on. The links go
+        first, so what is left behind has nothing that points at it."""
+        put(cache, "org/speech", PINNED, {**SPEECH_FILES, "README.md": b"hi"})
+        from huggingface_hub.utils import _cache_manager
+        real = _cache_manager._try_delete_path
+        monkeypatch.setattr(
+            _cache_manager, "_try_delete_path",
+            lambda path, path_type: None if path_type == "blob" else real(path, path_type),
+        )
         with pytest.raises(OSError, match="speech"):
             model_cache.remove_model("speech", NOTHING_USED)
 
+    @pytest.mark.parametrize("beside", [{}, {"README.md": b"hi"}])
+    @pytest.mark.parametrize("older", [{}, {"config.json": b"{}"}])
+    def test_a_link_out_of_the_repository_goes_without_its_target(self, cache, beside, older):
+        """Somebody who linked one copy into two repositories to save space."""
+        other = put(cache, "someone/else", OLDER, {"weights.bin": SPEECH_FILES["model.bin"]})
+        speech = put(cache, "org/speech", PINNED, {"config.json": b"{}", **beside})
+        if older:
+            put(cache, "org/speech", OLDER, older)
+        link = speech / "snapshots" / PINNED / "model.bin"
+        link.symlink_to((other / "snapshots" / OLDER / "weights.bin").resolve())
+        before = tree(other)
+
+        result = model_cache.remove_model("speech", NOTHING_USED)
+
+        assert result["removed"] and not link.is_symlink()
+        assert result["freed"] == (0 if older else 2)
+        assert tree(other) == before
+
+    def test_a_repository_the_client_cannot_read_is_an_error(self, cache):
+        folder = put(cache, "org/speech", PINNED, SPEECH_FILES)
+        (folder / "refs").mkdir()
+        (folder / "refs" / "main").write_text(OLDER)
+        before = tree(cache)
+        with pytest.raises(model_cache.DamagedCacheError, match="models--org--speech"):
+            model_cache.remove_model("speech", NOTHING_USED)
+        (item,) = model_cache.prune(NOTHING_USED, apply=True)
+        assert (item["name"], item["deletable"]) == ("speech", False)
+        assert tree(cache) == before
+
 
 class TestPrune:
+    @pytest.mark.parametrize("there", [{}, {"model.safetensors": b"torch"}])
+    def test_a_download_in_progress_is_left_alone(self, cache, there):
+        """The client makes the revision's directory before the bytes arrive."""
+        folder = put(cache, "org/embed", PINNED, there)
+        (folder / "snapshots" / PINNED).mkdir(parents=True, exist_ok=True)
+        (folder / "blobs").mkdir(exist_ok=True)
+        (folder / "blobs" / "x.incomplete").write_bytes(b"half")
+
+        items = model_cache.prune(Usage(frozenset({"embed"}), {}), apply=True)
+
+        assert len(items) == len(there)
+        assert tree(folder) == {"blobs/x.incomplete": b"half"}
+        assert (folder / "snapshots" / PINNED).is_dir()
+
     def _fill(self, cache):
         put(cache, "org/speech", PINNED, SPEECH_FILES)
         put(cache, "org/speech", OLDER, {"config.json": b"{}", "model.bin": b"old weights"}, ref="main")
