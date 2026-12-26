@@ -2349,7 +2349,7 @@ def _set_vpn_exit(a: ContainerAnswers, *, countries=None, cities=None, relays=No
 
 def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noqa: ANN001
     """The VPN step on the terminal. Off leaves the other settings and the keys."""
-    from .config import VPN_PROVIDERS  # noqa: PLC0415 - keep the import graph lean
+    from .config import VPN_PROVIDERS, VpnConfig  # noqa: PLC0415 - keep the import graph lean
 
     provider = flag("vpn_provider")
     texts = {name: flag(f"vpn_{name}") for name in ("address", "endpoint", "public_key", "when_down")}
@@ -2485,7 +2485,7 @@ def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noq
     _refuse_on(a, *(f"vpn_{name}" for name in VPN_SETTINGS), *VPN_KEY_FIELDS.values())
     if not a.vpn_uses:
         out("  Nothing uses the VPN, so every website is read directly.")
-    elif not (a.vpn_all_sites or a.vpn_hosts):
+    elif not VpnConfig(**vpn_table(a)).in_use():
         out("  No website is listed, so nothing uses the VPN until you add one.")
     if not custom and not (a.vpn_countries or a.vpn_cities or a.vpn_relays):
         out("  With no country chosen, the VPN can leave from any country.")

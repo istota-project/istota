@@ -2374,6 +2374,17 @@ class TestTheVpn:
         assert self._table(tmp_path) == table
         assert not any("exits" in p for p in prompts)
 
+    @pytest.mark.parametrize("settings,said_so", [
+        ({}, True),
+        ({"vpn_host_exits": {"*.pl": "malmo"}, "vpn_uses": ("feeds",)}, False),
+        ({"vpn_exits": {"malmo": ["se-mma-wg-101"]}}, False),
+        ({"vpn_exits": {"malmo": ["se-mma-wg-101"]}, "vpn_uses": ("feeds",)}, True),
+    ])
+    def test_a_named_exit_counts_as_a_use_of_the_vpn(self, tmp_path, settings, said_so):
+        self._stack(tmp_path, **{**_MULLVAD, "vpn_hosts": ()}, **settings)
+        _prompts, said = self._asked(tmp_path, {})
+        assert ("nothing uses the VPN until you add one" in "\n".join(said)) is said_so
+
     @pytest.mark.parametrize("name,written,wants", [
         ("exits", 'exits = "malmo"', "a table of lists of strings"),
         ("exits", 'exits = { malmo = "se-mma-wg-101" }', "a table of lists of strings"),
