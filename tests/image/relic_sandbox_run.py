@@ -1,7 +1,7 @@
 """Run inside the browser image: the relic probe in real Chrome, with a DNS server that listens.
 
 `/probe` holds `tests/support/relic_probe` and `policy.py`. The last stdout line
-is the probe's report. An argument is a header to leave off the relic. The opener case needs a click, so it is driven here.
+is the probe's report. An argument is a header to leave off both documents. The opener case needs a click, so it is driven here.
 The image's Chrome policy is taken away first: it turns WebRTC's UDP off, which
 a reader's own browser does not.
 """

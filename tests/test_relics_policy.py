@@ -5,6 +5,7 @@ hold the values the measurement was made with.
 """
 
 import pytest
+from starlette.datastructures import Headers
 
 from istota.relics import policy
 
@@ -37,10 +38,13 @@ def test_document_headers_are_exact():
         "frame-ancestors": "'self'",
         "webrtc": "'block'",
     }
-    assert headers["Connection-Allowlist"] == "()"
-    assert headers["X-DNS-Prefetch-Control"] == "off"
-    assert headers["Referrer-Policy"] == "no-referrer"
-    assert headers["Cache-Control"] == "private, no-store"
+    assert {name: value for name, value in headers.items() if name != "Content-Security-Policy"} == {
+        "Connection-Allowlist": "()",
+        "X-DNS-Prefetch-Control": "off",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
 
 
 def test_viewer_headers_are_exact():
@@ -57,9 +61,12 @@ def test_viewer_headers_are_exact():
         "form-action": "'none'",
         "frame-ancestors": "'none'",
     }
-    assert headers["Cross-Origin-Opener-Policy"] == "same-origin"
-    assert headers["Referrer-Policy"] == "no-referrer"
-    assert headers["Cache-Control"] == "private, no-store"
+    assert {name: value for name, value in headers.items() if name != "Content-Security-Policy"} == {
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
 
 
 def test_the_frame_never_gets_its_origin_back():
@@ -101,3 +108,9 @@ def test_the_viewers_frame_gets_the_document():
 def test_any_other_request_for_the_document_is_refused(changed, reason):
     headers = {name: value for name, value in {**FRAMED, **changed}.items() if value is not None}
     assert policy.document_request_refusal(headers) == reason
+
+
+@pytest.mark.parametrize("order", [("document", "iframe"), ("iframe", "document"), ("iframe", "iframe")])
+def test_a_header_sent_twice_is_refused(order):
+    raw = [(b"sec-fetch-dest", value.encode()) for value in order] + [(b"sec-fetch-site", b"same-origin")]
+    assert policy.document_request_refusal(Headers(raw=raw)) == "not_a_frame"

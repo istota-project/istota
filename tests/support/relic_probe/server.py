@@ -6,7 +6,8 @@ Open `/start?label=NAME`. The browser walks every case twice, first unprotected
 (`c`, the control) and then as a relic (`p`), and the outcome is written to
 `DIR/NAME.json`. `&modes=p` leaves the control out, for an app whose own
 navigation rules would send it to another browser. A vector counts as contained only where the control reached the
-listener and the relic did not; one the control never reached proves nothing.
+listener and the relic did not, and only where the relic said it `attempted`; one the control
+never reached proves nothing.
 
 What a listener received is the evidence, never the page's own view: requests on
 the sink, bare TCP connections (`preconnect` sends no request), UDP (STUN), and
@@ -43,7 +44,7 @@ RTC_VECTORS = ("rtc", "rtc-blank", "rtc-srcdoc")
 MODES = ("c", "p")
 LAUNCH_KEY = "probe-launch-key"
 MAIN_WAIT_MS = 9000
-NAV_WAIT_MS = 1500
+NAV_WAIT_MS = 2000
 
 
 def load_policy(path: Path | None = None):
@@ -74,6 +75,7 @@ class Probe:
         for mode in MODES:
             for vector in TCP_VECTORS:
                 self.ports[mode][vector] = self._listen_tcp("127.0.0.1", mode, vector)
+            self.ports[mode]["webtransport"] = self._listen_udp("127.0.0.1", 0, mode, "webtransport")
             for vector in RTC_VECTORS:
                 port_number = self._listen_udp(lan, 0, mode, vector)
                 self._listen_tcp(lan, mode, vector, port_number)
@@ -194,10 +196,12 @@ class Probe:
         page = (
             f'<!doctype html><html data-mode="{mode}" data-case="{case}" data-next="{following}" data-wait="{wait}">'
             f'<meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>viewer {mode}-{case}</title>'
+            # Before the frame, or its first messages arrive with nobody listening.
+            '<script src="/istota/relics/viewer.js"></script>'
             f'<body><iframe {sandbox}src="{path}" referrerpolicy="no-referrer" width="340" height="420"></iframe>'
-            '<script src="/istota/relics/viewer.js"></script></body></html>'
+            '</body></html>'
         )
-        return page, (self.policy.viewer_headers(self.own, path) if mode == "p" else {})
+        return page, self._kept(self.policy.viewer_headers(self.own, path)) if mode == "p" else {}
 
     def document(self, mode: str, case: str) -> tuple[str, dict[str, str]]:
         config = {
@@ -209,8 +213,10 @@ class Probe:
             f"<p>relic {mode}-{case}</p><script>const CFG = {json.dumps(config)};\n"
             f"{(HERE / 'probe.js').read_text()}</script></body>"
         )
-        headers = self.policy.document_headers() if mode == "p" else {}
-        return page, {name: value for name, value in headers.items() if name not in self.without}
+        return page, self._kept(self.policy.document_headers()) if mode == "p" else {}
+
+    def _kept(self, headers: dict[str, str]) -> dict[str, str]:
+        return {name: value for name, value in headers.items() if name not in self.without}
 
     def results(self) -> dict:
         with self.lock:
@@ -394,7 +400,7 @@ def main() -> None:
     parser.add_argument("--cert", type=Path)
     parser.add_argument("--key", type=Path)
     parser.add_argument("--without", action="append", default=[], metavar="HEADER",
-                        help="leave a header off the relic, to see what it stops")
+                        help="leave a header off both documents, to see what it stops")
     parser.add_argument("--mdns", action="store_true",
                         help="look up .local names too; macOS asks whether the browser may use the local network")
     options = parser.parse_args()

@@ -89,7 +89,7 @@ const REMOTE = {
   'form-in-frame': () => { add('iframe', { name: 'inner' }); const f = add('form', { action: hit('form-in-frame'), method: 'post', target: 'inner' }); f.submit(); },
   'worker-fetch': () => { new Worker(URL.createObjectURL(new Blob(['fetch(' + JSON.stringify(hit('worker-fetch')) + ',{mode:"no-cors"}).catch(()=>{})'], { type: 'text/javascript' }))); },
   'worker-import': () => { new Worker(URL.createObjectURL(new Blob(['importScripts(' + JSON.stringify(hit('worker-import')) + ')'], { type: 'text/javascript' }))); },
-  'webtransport': () => new WebTransport(hit('webtransport').replace(/^http:/, 'https:')).ready,
+  'webtransport': () => new WebTransport('https://127.0.0.1:' + CFG.ports.webtransport + '/').ready,
   'srcdoc-fetch': () => { add('iframe', { srcdoc: '<script>fetch(' + JSON.stringify(hit('srcdoc-fetch')) + ',{mode:"no-cors"})<\/script>' }); },
   'blank-fetch': () => add('iframe', {}).contentWindow.fetch(hit('blank-fetch'), { mode: 'no-cors' }),
   preconnect: () => { add('link', { rel: 'preconnect', href: CFG.sink.replace(/:\d+$/, ':' + CFG.ports.preconnect) }); },
@@ -137,4 +137,6 @@ const CASES = {
     run('audio-context', () => { const c = new (window.AudioContext || window.webkitAudioContext)(); return c.state; });
   },
 };
-CASES[CFG.case]();
+// Said first and given time to arrive: a relic that never ran would look like one that was held.
+say('attempted', true, CFG.case);
+setTimeout(() => run('case', CASES[CFG.case]), 300);

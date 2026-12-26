@@ -43,9 +43,9 @@ _PATH = re.compile(r"(?:/[A-Za-z0-9_\-]+)+")
 def document_headers() -> dict[str, str]:
     """The headers of the relic's own HTML.
 
-    `Connection-Allowlist` with an empty list closes what a content policy does
-    not cover: `preconnect`, `dns-prefetch`, `rel=prerender` and WebRTC. Only
-    Chromium has it (measured in 158 and 159). No browser measured so far obeys
+    `Connection-Allowlist` with an empty list closes four ways out that the
+    content policy leaves open: `preconnect`, `dns-prefetch`, `rel=prerender`
+    and WebRTC. Only Chromium has it (measured in 158 and 159). No browser measured so far obeys
     the policy's own `webrtc` directive.
     """
     return {
@@ -98,11 +98,15 @@ def document_request_refusal(headers: Mapping[str, str]) -> str | None:
     has its sandbox and no `frame-src` around it. A browser that sends neither
     header is refused, because it cannot be told from one opening the address.
     """
-    sent = {name.lower(): value for name, value in headers.items()}
-    if "sec-fetch-dest" not in sent or "sec-fetch-site" not in sent:
+    sent: dict[str, list[str]] = {"sec-fetch-dest": [], "sec-fetch-site": []}
+    for name, value in headers.items():
+        if name.lower() in sent:
+            sent[name.lower()].append(value)
+    if not all(sent.values()):
         return "no_fetch_metadata"
-    if sent["sec-fetch-dest"] != "iframe":
+    # Lists, so a header sent twice is refused rather than one of the two believed.
+    if sent["sec-fetch-dest"] != ["iframe"]:
         return "not_a_frame"
-    if sent["sec-fetch-site"] != "same-origin":
+    if sent["sec-fetch-site"] != ["same-origin"]:
         return "not_same_origin"
     return None
