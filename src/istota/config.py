@@ -2324,7 +2324,7 @@ class SecurityConfig:
     # package managers' own cheap reclaim (`uv cache prune`, `npm cache verify`),
     # escalating to a full clean only for one still over its ceiling afterwards.
     # A ceiling in bytes rather than an age window, because one
-    # `uv sync --all-extras` writes about 1.8 GB at once and blows any sane
+    # large `uv sync` can write 1.8 GB at once and blows any sane
     # window immediately. Inert while `sandbox_cache_dir` is empty.
     sandbox_cache_sweep_enabled: bool = True
     # Per user, in gibibytes. Clamped to a 1 GiB floor by the sweeper: below

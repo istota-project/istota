@@ -229,7 +229,7 @@ RUN set -eux; \
 # Project files
 WORKDIR /app
 # Install all deps (core + all optional extras) from the manifests alone: at
-# 1.7 GB this layer is the image's largest, and a source change must reuse it.
+# about 730 MB this layer is a large one, and a source change must reuse it.
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --extra all --no-install-project
 
