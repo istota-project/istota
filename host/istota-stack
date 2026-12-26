@@ -1595,8 +1595,11 @@ print("sites=" + ",".join(sites))
 # The browser's own list, which it gets as VPN_HOSTS.
 print("hosts=" + (",".join(sites) if "browser" in uses else ""))
 # The named exits as written, for `vpn status`: each one's relays or place, and hosts.
+# `exit_wanted` has them all once more for vpn_exits_chosen, since a place's own line is
+# text to show.
 if named or host_exits:
     print("exit_names=" + ",".join(named))
+    print("exit_wanted=" + json.dumps(named, separators=(",", ":")))
     for name, written in named.items():
         if isinstance(written, dict):
             print(f"exit_place_{name}=" + ", ".join(filter(None, (written["city"], written["country"]))))
@@ -1684,21 +1687,26 @@ VPN_SERVERS_TIMEOUT=60
 # Mullvad's part of it, where the daemon, web and the browser choose a named exit's
 # relays from it (`vpn_route.read_relays`).
 VPN_RELAYS="${STACK}/vpn/relays.json"
+# The rule by which they choose.
+VPN_ROUTE_PY="${SRC}/src/istota/sandbox/vpn_route.py"
 
 # What a server list (the stored one unless $2 names a file) says about
-# vpn_settings' lines: `fresh=1` when the provider's part is under a day old, and
-# `unlisted=`, the relays it does not have. Nothing without a usable list.
+# vpn_settings' lines: `fresh=1` when the provider's part is under a day old,
+# `unlisted=`, the relays it does not have, and `matching=`, how many servers gluetun
+# could choose from, for more than a list of relays. Nothing without a usable list.
 vpn_servers() {
     python3 -I -X utf8 - "${2:-${VPN_SERVERS_DIR}/servers.json}" \
-        "$(vpn_field "$1" provider)" "$(vpn_field "$1" relays)" <<'PY' 2>/dev/null || true
+        "$(vpn_field "$1" provider)" "$(vpn_field "$1" relays)" "$(vpn_field "$1" countries)" \
+        "$(vpn_field "$1" cities)" "$(vpn_field "$1" owned_only)" <<'PY' 2>/dev/null || true
 import json, os, stat, sys, time
-path, provider, relays = sys.argv[1:]
+path, provider, relays, countries, cities, owned_only = sys.argv[1:]
 fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
 if not stat.S_ISREG(os.fstat(fd).st_mode):
     sys.exit(0)
 with os.fdopen(fd, "rb") as f:
     known = json.loads(f.read(64 << 20))[provider]
-names = {s.get("hostname") for s in known["servers"] if s.get("vpn") == "wireguard"}
+servers = [s for s in known["servers"] if s.get("vpn") == "wireguard"]
+names = {s.get("hostname") for s in servers}
 if not names:
     sys.exit(0)
 fresh = 0 <= time.time() - known["timestamp"] < 86400
@@ -1707,6 +1715,17 @@ unlisted = [name for name in relays if name not in names]
 print(f"fresh={int(fresh)}")
 print("unlisted=" + ",".join(unlisted))
 print(f"left={len(relays) - len(unlisted)}")
+
+def taken(server):
+    """gluetun's own rule (`filterServer`, v3.41.3), under which an accent counts. An
+    exit's place is compared by another, `vpn_route._folded`."""
+    for key, wanted in (("hostname", ",".join(relays)), ("country", countries), ("city", cities)):
+        if wanted and str(server.get(key, "")).lower() not in wanted.lower().split(","):
+            return False
+    return not owned_only or server.get("owned") is True
+
+if countries or cities or owned_only:
+    print(f"matching={sum(map(taken, servers))}")
 PY
 }
 
@@ -1848,51 +1867,120 @@ sys.exit(1 if younger(sys.argv[1], 86400) or younger(sys.argv[2], 3600) else 0)
 PY
 }
 
-# One line for the relays the stored list does not have, or nothing.
+# One line when the stored list leaves the tunnel no server, or lacks relays that [vpn]
+# names, or nothing.
 vpn_unlisted() {
-    local settings="$1" known names
+    local settings="$1" known names provider wanted has="has"
     known="$(vpn_servers "$settings")"
     names="$(vpn_field "$known" unlisted)"
-    [ -n "$names" ] || return 0
-    if [ "$(vpn_field "$known" left)" = 0 ]; then
-        echo "$(vpn_field "$settings" provider) has none of the relays in [vpn] (${names//,/, }), so the VPN cannot connect"
+    provider="$(vpn_field "$settings" provider)"
+    if [ "$(vpn_field "$known" matching)" = 0 ]; then
+        wanted="$(vpn_place_wanted "$settings")"
+        [ -z "$(vpn_field "$settings" owned_only)" ] || has="owns"
+        echo "${provider} ${has} no server${wanted:+ for ${wanted}}, so the VPN cannot connect"
+    elif [ -z "$names" ]; then
+        :
+    elif [ "$(vpn_field "$known" left)" = 0 ]; then
+        echo "${provider} has none of the relays in [vpn] (${names//,/, }), so the VPN cannot connect"
     else
-        echo "$(vpn_field "$settings" provider) has no server ${names//,/, }, so the VPN leaves from the others in [vpn] relays"
+        echo "${provider} has no server ${names//,/, }, so the VPN leaves from the others in [vpn] relays"
     fi
 }
 
-# The named exits out of vpn_settings' lines, for `vpn status`: the relays and hosts
-# of each, then what is wrong with them. A relay the provider does not have is
+# What the exits out of vpn_settings' lines have now, chosen from the published list as
+# the readers in the containers choose: `relays_NAME=`, `why_NAME=` when it has none, and
+# `left_out_NAME=`, the relays of a written list that owned_only takes away. `list=` says
+# how old the list is. Fails when the checkout's vpn_route.py cannot be loaded, alone and
+# by its path, since the host has nothing of istota to import. -B, since root would leave
+# bytecode in the checkout.
+vpn_exits_chosen() {
+    python3 -I -B -X utf8 - "$VPN_ROUTE_PY" "$VPN_RELAYS" \
+        "$(vpn_field "$1" owned_only)" "$(vpn_field "$1" exit_wanted)" <<'PY' 2>/dev/null
+import datetime, importlib.util, json, sys, time
+source, published, owned_only, wanted = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("vpn_route", source)
+# A dataclass looks its module up there.
+route = sys.modules["vpn_route"] = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(route)
+
+def age(fetched_at):
+    when = datetime.datetime.fromtimestamp(fetched_at, datetime.timezone.utc)
+    seconds, old = time.time() - fetched_at, "under 2 minutes old"
+    for unit, size in (("days", 86400), ("hours", 3600), ("minutes", 60)):
+        if seconds >= 2 * size:
+            old = f"{int(seconds // size)} {unit} old"
+            break
+    if seconds < 0:
+        old = "ahead of this machine's clock"
+    return f"from {when:%Y-%m-%d %H:%M} UTC, {old}"
+
+known = route.read_relays(published)
+print("list=" + (age(known.fetched_at) if known else "none that can be used"))
+for name, written in json.loads(wanted or "{}").items():
+    written = route.exit_from_json(written)
+    chosen = route.choose_relays(written, owned_only == "1", known)
+    print(f"relays_{name}=" + ",".join(chosen))
+    if not chosen:
+        print(f"why_{name}=" + route.why_no_relay(written, owned_only == "1", known))
+    elif not isinstance(written, route.Place):
+        print(f"left_out_{name}=" + ",".join(relay for relay in written if relay not in chosen))
+PY
+}
+
+# The named exits out of vpn_settings' lines, for `vpn status`: the place, relays and
+# hosts of each, how old the list is that they come from, then what is wrong. A written
+# list needs no other without owned_only, and a relay the provider does not have is then
 # named only when there is a list to look it up in, as in vpn_unlisted.
 vpn_exits_shown() {
-    local settings="$1" names provider name relays hosts relay gone left warning
-    local written="" unlisted="" label="exits:      "
+    local settings="$1" names provider owned name relays place shown hosts relay gone left warning why out
+    local written="" unlisted="" chosen="" label="exits:      "
     local -a warnings=()
-    case "$settings" in *$'\n'exit_*) ;; *) return 0 ;; esac
     names="$(vpn_field "$settings" exit_names)"
     # Empty when [vpn] has a problem, which has a line of its own.
     provider="$(vpn_field "$settings" provider)"
+    owned="$(vpn_field "$settings" owned_only)"
     if [ "$provider" = mullvad ]; then
-        for name in ${names//,/ }; do written+=",$(vpn_field "$settings" "exit_relays_${name}")"; done
-        unlisted="$(vpn_field "$(vpn_servers "provider=mullvad"$'\n'"relays=${written}")" unlisted)"
-    elif [ -n "$provider" ]; then
+        if [ -n "$owned" ] || [[ "$settings" == *$'\n'exit_place_* ]]; then
+            if ! chosen="$(vpn_exits_chosen "$settings")"; then
+                chosen=""
+                warnings+=("${VPN_ROUTE_PY} cannot be loaded, so the exits' relays and the age of the server list are not known")
+            fi
+        fi
+        if [ -z "$owned" ]; then
+            for name in ${names//,/ }; do written+=",$(vpn_field "$settings" "exit_relays_${name}")"; done
+            unlisted="$(vpn_field "$(vpn_servers "provider=mullvad"$'\n'"relays=${written}")" unlisted)"
+        fi
+    elif [ -n "$provider" ] && [[ "$settings" == *$'\n'exit_* ]]; then
         warnings+=("named exits need provider mullvad, so what is read through them fails")
     fi
     for name in ${names//,/ } default; do
-        relays="$(vpn_field "$settings" "exit_relays_${name}")"
+        written="$(vpn_field "$settings" "exit_relays_${name}")"
+        place="$(vpn_field "$settings" "exit_place_${name}")"
         hosts="$(vpn_field "$settings" "exit_hosts_${name}")"
         if [ "$name" = default ]; then
             [ -n "$hosts" ] || continue
             echo "${label}default, the VPN's own, for ${hosts//,/, }"
             continue
         fi
-        echo "${label}${name} (${relays:-no relay, so what is read through it fails})${hosts:+ for ${hosts}}" | sed 's/,\([^ ]\)/, \1/g'
+        relays="$(vpn_field "$chosen" "relays_${name}")"
+        why="$(vpn_field "$chosen" "why_${name}")"
+        out="$(vpn_field "$chosen" "left_out_${name}")"
+        if [ -n "$place" ]; then
+            shown="${place}${relays:+: ${relays}}"
+        else
+            shown="${relays:-${written:-no relay, so what is read through it fails}}"
+        fi
+        echo "${label}${name} (${shown})${hosts:+ for ${hosts}}" | sed 's/,\([^ ]\)/, \1/g'
         label="            "
         gone="" left=""
-        for relay in ${relays//,/ }; do
+        for relay in ${written//,/ }; do
             case ",${unlisted}," in *",${relay},"*) gone+="${gone:+, }${relay}" ;; *) left=1 ;; esac
         done
-        if [ -z "$gone" ]; then
+        if [ -n "$why" ] && [ -n "${place}${written}" ]; then
+            warnings+=("the exit ${name} has no relay, so what is read through it fails: ${why}")
+        elif [ -n "$out" ]; then
+            warnings+=("the exit ${name} does not use ${out//,/, }, which mullvad is not known to own")
+        elif [ -z "$gone" ]; then
             :
         elif [ -n "$left" ]; then
             warnings+=("mullvad has no server ${gone}, so the exit ${name} uses its other relays")
@@ -1900,6 +1988,7 @@ vpn_exits_shown() {
             warnings+=("mullvad has none of the relays of the exit ${name} (${gone}), so what is read through it fails")
         fi
     done
+    [ -z "$chosen" ] || echo "server list: $(vpn_field "$chosen" list)"
     hosts="$(vpn_field "$settings" exit_unknown)"
     [ -z "$hosts" ] || warnings+=("no exit in [vpn.exits] for ${hosts//,/, }, so their reads fail")
     for warning in ${warnings[@]+"${warnings[@]}"}; do echo "warning:    ${warning}"; done
@@ -2129,11 +2218,19 @@ vpn_last_problems() {
 
 # Which exit [vpn] asks for, out of vpn_settings' lines.
 vpn_exit_wanted() {
-    local settings="$1" countries cities relays
+    local settings="$1" wanted
     if [ "$(vpn_field "$settings" provider)" = custom ]; then
         echo "the server $(vpn_field "$settings" endpoint_ip):$(vpn_field "$settings" endpoint_port)"
         return
     fi
+    wanted="$(vpn_place_wanted "$settings")"
+    [ -z "$(vpn_field "$settings" owned_only)" ] || wanted="${wanted:-any country}, owned servers only"
+    echo "${wanted:-any country}"
+}
+
+# The relays, or the cities and countries, of a named provider's [vpn]. Empty for any.
+vpn_place_wanted() {
+    local settings="$1" countries cities relays
     relays="$(vpn_field "$settings" relays)"
     countries="$(vpn_field "$settings" countries)"
     cities="$(vpn_field "$settings" cities)"
@@ -2141,8 +2238,6 @@ vpn_exit_wanted() {
         echo "relays ${relays//,/, }"
     elif [ -n "$countries$cities" ]; then
         echo "${cities:+cities ${cities//,/, }}${cities:+${countries:+; }}${countries:+countries ${countries//,/, }}"
-    else
-        echo "any country"
     fi
 }
 
