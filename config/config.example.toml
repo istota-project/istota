@@ -1524,10 +1524,13 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # cities = []                     # narrows countries, e.g. ["Warsaw"]
 # relays = []                     # exact exit relays, e.g. ["pl-waw-wg-101"];
 #                                 #   countries and cities are then ignored
-# exits = {}                      # mullvad only: other relays to leave from, by a
-#                                 #   name, e.g. { malmo = ["se-mma-wg-101"] }
-# host_exits = {}                 # the exit of a site, e.g. { "*.pl" = "malmo" }, or
-#                                 #   "default"; read through the VPN whatever hosts has
+# exits = {}                      # needs provider = "mullvad": other relays to
+#                                 #   leave from, by a name, two or more each, e.g.
+#                                 #   { malmo = ["se-mma-wg-101", "se-mma-wg-102"] }
+# host_exits = {}                 # needs provider = "mullvad": the exit of a site,
+#                                 #   e.g. { "*.pl" = "malmo" }, or "default"; read
+#                                 #   through the VPN whatever hosts has. If no relay
+#                                 #   of the exit answers, the read fails
 # address = ""                    # the IPv4 Address in the provider's WireGuard
 #                                 #   config, e.g. "10.64.0.2/32"
 # endpoint = ""                   # custom only: the server, as IPv4:port
