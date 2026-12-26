@@ -29,15 +29,18 @@ import shutil
 import stat
 import sys
 import tempfile
+import textwrap
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from istota.lib import toml_write
+from istota.lib import local_models, toml_write
 from istota.lib.rclone_conf import webdav_remote_for
 from istota.lib.timezones import is_valid_timezone
 
 logger = logging.getLogger("istota.setup")
 
+
+DEFAULT_SPEECH_MODEL = next(iter(local_models.SPEECH_MODELS))
 
 DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com/v1"
 DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
@@ -684,6 +687,9 @@ class ContainerAnswers:
     gitlab_token: str = ""
     github_token: str = ""
     profiles: tuple[str, ...] = ()
+    #: `[transcription] model`; empty is no transcription. `suggested_speech_model`
+    #: is what a first run starts from.
+    speech_model: str = DEFAULT_SPEECH_MODEL
     # The VPN for web reads: `[vpn]`'s settings (`VPN_SETTINGS`) and its two
     # keys, all kept while it is off.
     vpn_enabled: bool = False
@@ -766,6 +772,23 @@ class ContainerAnswers:
         if self.location_enabled:
             chosen.add("location")
         return [name for name in CONTAINER_PROFILES if name in chosen]
+
+
+#: Under this much memory a first run starts from the smaller speech model. The
+#: large one needs 2.3 GiB free while it runs, beside a stack that takes about
+#: 1.5 GiB, and a machine sold as 4 GiB reports a little less.
+SPEECH_SMALL_MACHINE_GIB = 6.0
+
+
+def suggested_speech_model() -> str:
+    """The speech model a first run preselects, by this machine's memory."""
+    from .skills.whisper.models import get_total_memory_gb  # noqa: PLC0415
+
+    try:
+        small = get_total_memory_gb() < SPEECH_SMALL_MACHINE_GIB
+    except Exception:  # noqa: BLE001 - a default, whatever keeps psutil from answering
+        return DEFAULT_SPEECH_MODEL
+    return local_models.COHERE_NANO.name if small else DEFAULT_SPEECH_MODEL
 
 
 #: `[vpn]`'s settings beside `enabled`, in the order they are written. Each is
@@ -1144,6 +1167,8 @@ def container_config_document(a: ContainerAnswers, *, inline_credentials: bool) 
     vpn = vpn_table(a)
     if vpn:
         doc["vpn"] = vpn
+    if a.speech_model != DEFAULT_SPEECH_MODEL:
+        doc["transcription"] = {"model": a.speech_model}
 
     if a.developer_enabled:
         developer = {
@@ -1644,6 +1669,8 @@ def prior_answers(data_dir: Path, vm_dir: Path | None) -> ContainerAnswers | Non
     for secret_name, field_name in VPN_KEY_FIELDS.items():
         setattr(a, field_name, credential(secret_name, {}, ""))
 
+    a.speech_model = string(table("transcription"), "model", a.speech_model).strip()
+
     a.location_enabled = table("location").get("enabled") is True
     developer = table("developer")
     a.developer_enabled = developer.get("enabled") is True
@@ -1930,6 +1957,10 @@ def validate_container_answers(a: ContainerAnswers) -> list[FieldError]:
         refuse("profiles", f"Unknown profile(s) {unknown}; known: {list(CONTAINER_PROFILES)}")
     if "signaling" in a.profiles and not (a.uses_nextcloud and a.talk_enabled):
         refuse("profiles", "The signaling profile needs Nextcloud Talk.")
+    try:
+        local_models.parse_speech_model(a.speech_model)
+    except ValueError as exc:
+        refuse("speech_model", f"The speech model (--speech-model): {exc}.")
     errors.extend(_vpn_errors(a))
     return errors
 
@@ -1988,6 +2019,7 @@ WEB_SETUP_FIELDS: dict[str, type] = {
     "caldav_password": str,
     **{field_name: bool for field_name, _module, _question in _OPT_OUT_MODULES},
     "profiles": list,
+    "speech_model": str,
     "vpn_enabled": bool,
     **{
         f"vpn_{name}": list if name in ("uses", "hosts", "direct_hosts", "countries", "cities", "relays") else str
@@ -2157,6 +2189,12 @@ def answers_from_payload(payload: dict, base: ContainerAnswers | None = None) ->
         errors.append(FieldError("profiles", f"The web setup does not offer {offered}."))
     a.profiles = tuple(profiles)
 
+    # Sent empty it is an answer, and turns transcription off.
+    if "speech_model" in values:
+        a.speech_model = values["speech_model"].strip()
+    elif base is None:
+        a.speech_model = suggested_speech_model()
+
     a.vpn_enabled = flag("vpn_enabled", False)
     before = a.vpn_provider
     # The provider first: another one forgets the base's keys and address, and
@@ -2230,6 +2268,7 @@ def payload_from_answers(a: ContainerAnswers) -> dict:
         "caldav_password": a.caldav_password,
         **{field_name: getattr(a, field_name) for field_name, _module, _question in _OPT_OUT_MODULES},
         "profiles": list(a.profiles),
+        "speech_model": a.speech_model,
         "vpn_enabled": a.vpn_enabled,
         **{field_name: getattr(a, field_name) for field_name in VPN_KEY_FIELDS.values()},
     }
@@ -2291,6 +2330,57 @@ def _collect_native_models(a, provider_id, text, flag, *, input_fn, out, interac
         setattr(a, tier_field(tier), "" if model == a.native_model else model)
         # Only a tier's model can carry an effort; the main one is sent as written.
         say_price(split_effort(model)[0])
+
+
+def _speech_size(model: local_models.LocalModel) -> str:
+    return f"{model.size / 1e9:.1f} GB to download, {model.memory_gb:g} GB of memory while it runs"
+
+
+def speech_explanation() -> tuple[str, ...]:
+    names = list(local_models.COHERE_LANGUAGES.values())
+    large, small = local_models.SPEECH_MODELS.values()
+    return (
+        "  Voice messages and recordings become text on this server, with a speech",
+        "  model that is downloaded in the background after Istota first starts.",
+        f"    {large.name}: {_speech_size(large)}",
+        f"    {small.name}: {_speech_size(small)},",
+        "      and it makes more mistakes",
+        "    off: no transcription, and nothing to download",
+        "    or a GGUF file on Hugging Face, as <owner>/<repository>/<file>.gguf",
+        *textwrap.wrap(
+            f"The first two know {', '.join(names[:-1])} and {names[-1]}. Speech in another language is "
+            "usually refused by name, and sometimes comes back as wrong text.",
+            width=74, initial_indent="  ", subsequent_indent="  ",
+        ),
+    )
+
+
+def _speech_answer(typed: str) -> str:
+    typed = typed.strip()
+    return "" if typed.lower() == "off" else typed
+
+
+def _collect_speech_model(a: ContainerAnswers, flag, *, input_fn, out, interactive, first_run) -> None:  # noqa: ANN001
+    if first_run:
+        a.speech_model = suggested_speech_model()
+    given = flag("speech_model")
+    if given is None and interactive:
+        for line in speech_explanation():
+            out(line)
+        for _ in range(3):
+            given = _ask(input_fn, "Speech model", a.speech_model or "off")
+            try:
+                local_models.parse_speech_model(_speech_answer(given))
+                break
+            except ValueError as exc:
+                out(f"  {exc}.")
+    if given is not None:
+        a.speech_model = _speech_answer(given)
+        _refuse_on(a, "speech_model")
+    elif first_run:
+        chosen = local_models.SPEECH_MODELS[a.speech_model]
+        out(f"  Speech model: {chosen.name}, {_speech_size(chosen)}. It is downloaded after Istota")
+        out("  first starts. Change it with --speech-model, or off.")
 
 
 VPN_INTRO = (
@@ -2844,6 +2934,10 @@ def collect_container_answers(
     if a.developer_enabled:
         a.gitlab_token = secret("istota_developer_gitlab_token", "GitLab token", a.gitlab_token)
         a.github_token = secret("istota_developer_github_token", "GitHub token", a.github_token)
+
+    _collect_speech_model(
+        a, flag, input_fn=input_fn, out=out, interactive=interactive, first_run=prior is None,
+    )
 
     # Compose profiles.
     profiles = list(flag("profile", []) or [])

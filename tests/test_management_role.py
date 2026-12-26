@@ -620,6 +620,42 @@ class TestTheSettingsInput:
                 assert not any(self.VALUE in arg or "inline-value" in arg for arg in argv), argv
 
 
+class TestTheSpeechModelThroughTheRole:
+    """`istota_plan.config.transcription` needs no variable of its own."""
+
+    @staticmethod
+    def _apply(monkeypatch, capsys, tmp_path, model) -> tuple[int, dict, Path]:
+        import io
+
+        from istota import cli
+
+        envelope, _ = _settings_parts({"istota_plan": {"config": {
+            "bot_name": "Zed", "db_path": str(tmp_path / "istota.db"), "transcription": {"model": model},
+        }}})
+        config = tmp_path / "config.toml"
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(envelope)))
+        monkeypatch.setattr("sys.argv", [
+            "istota", "-c", str(config), "apply", "--input-format", "role-vars", "--format", "json", "-f", "-",
+        ])
+        with pytest.raises(SystemExit) as exit_:
+            cli.main()
+        return exit_.value.code, json.loads(capsys.readouterr().out), config
+
+    @pytest.mark.parametrize("model", ["cohere-nano", "", "maker/some-gguf/some-Q8_0.gguf"])
+    def test_the_model_reaches_the_config(self, monkeypatch, capsys, tmp_path, model):
+        from istota.config import load_config
+
+        code, result, config = self._apply(monkeypatch, capsys, tmp_path, model)
+        assert code == 2, result
+        assert load_config(config).transcription.model == model
+
+    def test_a_name_that_is_not_one_is_refused_and_its_key_named(self, monkeypatch, capsys, tmp_path):
+        code, result, config = self._apply(monkeypatch, capsys, tmp_path, "whisper-small")
+        assert code == 1 and not config.exists()
+        # The JSON result quotes no value from the plan, so it cannot say more.
+        assert "transcription.model" in json.dumps(result["errors"])
+
+
 class TestTheApplyCalls:
     NAMES = ("istota-stack apply", "istota-stack apply (user settings)")
 

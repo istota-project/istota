@@ -58,6 +58,21 @@ function state(phase: SetupState['phase']): SetupState {
   };
 }
 
+const SPEECH = {
+  speech_models: [
+    { name: 'cohere-2b', download_mb: 1433, memory_gb: 2 },
+    { name: 'cohere-nano', download_mb: 462, memory_gb: 1.1 },
+  ],
+  speech_languages: ['Arabic', 'Polish', 'Vietnamese'],
+  defaults: {
+    bot_name: 'Istota',
+    storage: 'local',
+    profiles: ['browser'],
+    speech_model: 'cohere-nano',
+    models: MODELS,
+  },
+};
+
 /** The server's draft, as `PUT /draft` keeps it: merged, credentials redacted. */
 let saved: Record<string, unknown> = {};
 function redacted(): SetupDraft {
@@ -1408,6 +1423,63 @@ describe('the Features screen', () => {
       ),
     ).toBeInTheDocument();
     expect(browser).toBeChecked();
+  });
+
+  describe('the speech model', () => {
+    async function openSpeech(answered: SetupDraft = {}) {
+      vi.mocked(getSetupDraft).mockResolvedValue({ draft: answered });
+      vi.mocked(getSetupState).mockResolvedValue({ ...state('open'), ...SPEECH });
+      __history.reset('/setup/?step=features');
+      render(Page);
+      return screen.findByRole('radiogroup', { name: 'Speech model' });
+    }
+    const card = (name: RegExp) => screen.getByRole('radio', { name });
+
+    it('starts from the one this machine has memory for, and names its languages', async () => {
+      await openSpeech();
+      expect(card(/^Cohere Transcribe Nano/)).toBeChecked();
+      expect(card(/^Cohere Transcribe 2B/)).toHaveTextContent(
+        '1.4 GB to download, and 2 GB of memory',
+      );
+      expect(screen.getByText(/It knows Arabic, Polish, and Vietnamese\./)).toBeInTheDocument();
+      await next();
+      expect(await screen.findByRole('heading', { name: 'VPN' })).toBeInTheDocument();
+      expect(saved).toMatchObject({ speech_model: 'cohere-nano' });
+    });
+
+    it('saves off as an empty answer', async () => {
+      await openSpeech();
+      await fireEvent.click(card(/^Off/));
+      await next();
+      expect(await screen.findByRole('heading', { name: 'VPN' })).toBeInTheDocument();
+      expect(saved).toMatchObject({ speech_model: '' });
+    });
+
+    it('sends "other" for a file that was not typed, which the server refuses', async () => {
+      await openSpeech();
+      await fireEvent.click(card(/^Another model/));
+      expect(screen.getByLabelText(/^Model file/)).toHaveValue('');
+      await next();
+      await waitFor(() => expect(saved).toMatchObject({ speech_model: 'other' }));
+    });
+
+    it('takes a file', async () => {
+      await openSpeech();
+      await fireEvent.click(card(/^Another model/));
+      const file = screen.getByLabelText(/^Model file/);
+      await fireEvent.input(file, { target: { value: 'maker/some-gguf/some.gguf' } });
+      await next();
+      expect(await screen.findByRole('heading', { name: 'VPN' })).toBeInTheDocument();
+      expect(saved).toMatchObject({ speech_model: 'maker/some-gguf/some.gguf' });
+    });
+
+    it.each([
+      ['', /^Off/],
+      ['maker/some-gguf/some.gguf', /^Another model/],
+    ])('shows an earlier answer of "%s"', async (answer, name) => {
+      await openSpeech({ speech_model: answer });
+      expect(card(name)).toBeChecked();
+    });
   });
 });
 

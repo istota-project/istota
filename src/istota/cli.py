@@ -6120,6 +6120,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-vpn", action="store_true", help="Turn the VPN off; its settings and keys are kept",
     )
     setup_parser.add_argument(
+        "--speech-model", metavar="MODEL",
+        help="What turns recordings into text: cohere-2b, cohere-nano, a GGUF file on Hugging Face as "
+        "<owner>/<repository>/<file>.gguf, or off (container)",
+    )
+    setup_parser.add_argument(
         "--web", action="store_true",
         help="Run setup in a browser instead; with --force, change an existing setup (container; needs --vm-dir)",
     )

@@ -44,6 +44,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.background import BackgroundTask
 
 from istota import setup_wizard
+from istota.lib import local_models
 from istota.setup_wizard import FieldError, PayloadError, SetupError
 
 from . import setup_checks
@@ -110,7 +111,7 @@ SETUP_STEPS: dict[str, tuple[str, ...]] = {
         "email_enabled", "imap_host", "imap_user", "imap_password", "smtp_host", "bot_email",
         "authserv_id", "caldav_url", "caldav_username", "caldav_password",
     ),
-    "features": (*_MODULE_FIELDS, "profiles"),
+    "features": (*_MODULE_FIELDS, "profiles", "speech_model"),
     "vpn": (
         "vpn_enabled", *(f"vpn_{name}" for name in setup_wizard.VPN_SETTINGS),
         *setup_wizard.VPN_KEY_FIELDS.values(),
@@ -448,6 +449,7 @@ _WEB_MESSAGES: dict[str, str] = {
     "authserv_id": "Enter only the name before the first semicolon, like mx.example.com.",
     "caldav_password": "Enter the calendar's password.",
     "profiles": "Choose from the features listed.",
+    "speech_model": "Enter the file as owner/repository/file.gguf, or choose one of the other answers.",
     "vpn_enabled": "Choose whether to use a VPN.",
     "vpn_provider": "Choose your VPN provider.",
     "vpn_address": "Enter one IPv4 address from the file's Address line, like 10.64.0.2/32.",
@@ -880,8 +882,16 @@ def create_setup_app(
                 if module_available(module)
             ],
             "memory_total_mib": _memory_total_mib(),
+            "speech_models": [
+                {
+                    "name": model.name, "download_mb": round(model.size / 1e6), "memory_gb": model.memory_gb,
+                }
+                for model in local_models.SPEECH_MODELS.values()
+            ],
+            "speech_languages": list(local_models.COHERE_LANGUAGES.values()),
             "defaults": {
                 "bot_name": "Istota", "storage": "local", "profiles": ["browser"],
+                "speech_model": setup_wizard.suggested_speech_model(),
                 # The two API-key services on the AI service screen.
                 "models": {
                     "anthropic": {
