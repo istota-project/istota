@@ -292,7 +292,8 @@ class TestTheEmailRoomCard:
                            body="Can we move dinner to Friday?")
         card = self._card(config, db_path, task_id)
         assert "acting for 'carol' on their correspondence" in card
-        assert "reaches everyone on the thread: 'carol' and 2 other people" in card
+        assert "Email thread of 'carol' and 2 other people." in card
+        assert "reaches everyone on the message it answers" in card
         assert "untrusted input" in card
         assert "answer `NO_ACTION:`" in card
         assert "passed on to them privately" not in card

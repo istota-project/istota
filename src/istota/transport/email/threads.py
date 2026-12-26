@@ -28,7 +28,8 @@ a task on a thread hash, mirrored into a room only by the existing routing.
   rather than a new conversation.
 - **Mail between the user and the bot alone** is not a thread: it is a turn
   in the user's private email room (`private_room`, `is_private_mail`), which
-  no message threads into (`thread_binding`).
+  no message threads into (`thread_binding`). So is an aside, mail from the
+  host to the bot alone that names one of their threads (`is_aside`).
 - **Participants** are the union of From/To/Cc over the thread, bot addresses
   removed. Nobody leaves by being dropped from a Cc: the union is who has read
   the thread. The first message's people are the epoch baseline;
@@ -64,7 +65,7 @@ import uuid
 from dataclasses import dataclass
 from types import SimpleNamespace
 from email.utils import getaddresses, parseaddr
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from istota import db
 from istota.rooms import policy as room_policy
@@ -89,6 +90,8 @@ SURFACE = "email"
 MIN_HUMANS = 2
 
 _NAME_MAX = 80
+#: Message ids `_thread_behind_private_mail` follows back at most.
+_PRIVATE_CHAIN_MAX = 200
 #: Display cap on a recorded subject, as `outbound._MAIL_SUBJECT_MAX_CHARS`.
 _MAIL_SUBJECT_MAX = 200
 _REPLY_PREFIX = re.compile(r"^\s*((re|fwd?)\s*:\s*)+", re.IGNORECASE)
@@ -105,6 +108,17 @@ class ThreadRoom:
     #: The room was deleted while the bot was switched off in it: only the
     #: switch is left (`db._keep_switch`), so it is always vetoed.
     deleted: bool = False
+
+
+class RoutedMail(NamedTuple):
+    """Where `routed_thread_room` puts a message that names a thread."""
+
+    room: ThreadRoom
+    #: The user whose mail it is.
+    user_id: str
+    #: Written by the host to the bot alone: a turn in their private email
+    #: room, which only a `!<bot> off|on` in it takes to the thread.
+    aside: bool
 
 
 @dataclass(frozen=True)
@@ -212,20 +226,67 @@ def find_thread_room(conn, config: "Config", email) -> ThreadRoom | None:
         room = _thread_at(conn, token)
         if room is not None:
             return room
+    return _thread_behind_private_mail(conn, named)
+
+
+def _thread_behind_private_mail(conn, named: set[str]) -> ThreadRoom | None:
+    """The thread an aside or its answer was on, for a mail that names only
+    those and none of the thread's own mail (ISSUE-1495).
+
+    Read from the References those mails are stored with. Only a thread of the
+    user whose private email room holds them.
+    """
+    waiting, seen = sorted(named), set(named)
+    while waiting and len(seen) <= _PRIVATE_CHAIN_MAX:
+        mid = waiting.pop(0)
+        for table, column in (("processed_emails", "thread_id"),
+                              ("sent_emails", "conversation_token")):
+            for row in conn.execute(
+                f'SELECT {column} AS token, "references" AS chain, in_reply_to '
+                f"FROM {table} WHERE message_id = ? ORDER BY id DESC", (mid,),
+            ).fetchall():
+                owner = _private_room_owner(conn, row["token"])
+                if owner is None:
+                    continue
+                for value in (row["chain"], row["in_reply_to"]):
+                    for earlier in parse_message_ids(value):
+                        if earlier in seen:
+                            continue
+                        seen.add(earlier)
+                        waiting.append(earlier)
+                        token = (db.resolve_room_token(conn, SURFACE, earlier)
+                                 or _token_by_stored_mail(conn, earlier, by_reply=True))
+                        token = (db._canonical_room_token(conn, token, cross_surface=False)
+                                 if token else None)
+                        room = _thread_at(conn, token)
+                        if room is not None and room.host == owner:
+                            return room
     return None
+
+
+def _private_room_owner(conn, token: str | None) -> str | None:
+    """Whose private email room ``token`` names, or None."""
+    token = db._canonical_room_token(conn, token, cross_surface=False) if token else None
+    room = db.get_room(conn, token) if token else None
+    binding = db.get_room_binding(conn, token, SURFACE) if room else None
+    if binding is None or not is_private_email_ref(binding.surface_ref, room.user_id):
+        return None
+    return room.user_id
 
 
 def in_switched_off_thread(conn, config: "Config", email) -> bool:
     """Whether this message is on a thread the bot is switched off in (#1377).
 
     `!<bot> off` ends reads of the thread on request too, as it does for a Talk
-    conversation (#1366). Raises what the reads raise; a caller that cannot ask
-    returns no mail, since it cannot see the switch.
+    conversation (#1366). An aside is not on the thread. Raises what the reads
+    raise; a caller that cannot ask returns no mail, since it cannot see the
+    switch.
     """
     from istota.rooms.veto import is_vetoed
 
     room = find_thread_room(conn, config, email)
-    return room is not None and is_vetoed(conn, room.token)
+    return (room is not None and not is_aside(config, email, room.host)
+            and is_vetoed(conn, room.token))
 
 
 def switched_off_threads(conn, user_id: str) -> list[str]:
@@ -254,8 +315,9 @@ def switched_off_threads(conn, user_id: str) -> list[str]:
 
 def routed_thread_room(
     conn, config: "Config", email, sender: str | None,
-) -> tuple[ThreadRoom, str] | None:
-    """The thread room a message routes into, and the user whose mail it is.
+) -> RoutedMail | None:
+    """The thread a message names, the user whose mail it is, and whether it is
+    an aside rather than the thread's mail.
 
     The one answer the inbound poll files a message under and
     `mail.ownership.resolve_email_owner` scopes reads by, so the two cannot
@@ -265,7 +327,10 @@ def routed_thread_room(
     room = find_thread_room(conn, config, email)
     if room is None or room.host not in config.users:
         return None
-    return room, speaking_user(conn, config, room.token, sender) or room.host
+    if is_aside(config, email, room.host):
+        return RoutedMail(room, room.host, aside=True)
+    user_id = speaking_user(conn, config, room.token, sender) or room.host
+    return RoutedMail(room, user_id, aside=False)
 
 
 def dropped_mail_link(
@@ -378,6 +443,60 @@ def is_private_mail(config: "Config", email, user_id: str) -> bool:
     owned = {fold(a) for a in (owner.email_addresses if owner else [])}
     people = thread_people(config, email)
     return bool(people) and all(address in owned for address, _ in people)
+
+
+def is_aside(config: "Config", email, host: str | None) -> bool:
+    """Whether a mail naming one of ``host``'s threads is from them to the bot
+    alone (ISSUE-1495). Nobody else on the thread got it, so it is no part of
+    the thread.
+
+    The From is a claim, as on any mail between a user and the bot: the
+    own-address gate decides whether it runs.
+    """
+    return bool(host) and _wrote(config, host, getattr(email, "sender", None)) and (
+        is_private_mail(config, email, host)
+    )
+
+
+def _wrote(config: "Config", user_id: str, sender: str | None) -> bool:
+    user = config.users.get(user_id)
+    return fold(parseaddr(sender or "")[1]) in {
+        fold(a) for a in (user.email_addresses if user else [])
+    }
+
+
+def aside_turns(conn, config: "Config", room_token: str | None, task_ids) -> set[int]:
+    """Which of a thread room's ``task_ids`` answered an aside, which was
+    stored here before `is_aside` was asked, or are a `!retry` copy of such a
+    task. None in any other room. A mail stored without its recipients is not
+    taken for one."""
+    room_token = (db._canonical_room_token(conn, room_token, cross_surface=False)
+                  if room_token else None)
+    if thread_binding(conn, room_token) is None:
+        return set()
+    host = find_host(conn, room_token)
+    found: set[int] = set()
+    if not host:
+        return found
+    for task_id in task_ids:
+        for link in retried_tasks(conn, task_id):
+            row = conn.execute(
+                "SELECT sender_email, recipients FROM processed_emails "
+                "WHERE task_id = ? AND recipients IS NOT NULL ORDER BY id LIMIT 1",
+                (link,),
+            ).fetchone()
+            if row is None:
+                continue
+            try:
+                listed = json.loads(row["recipients"])
+            except ValueError:
+                break
+            mail = SimpleNamespace(
+                sender=row["sender_email"], to=[str(a) for a in listed], cc=())
+            if is_aside(config, mail, host):
+                found.add(task_id)
+            break
+    return found
 
 
 def resolve_thread(
@@ -497,8 +616,9 @@ def register_sent_thread(
     recipients as its people, only when ``user_id`` hosts it, since the ids
     can come from a deferred file the model writes. A thread with none is
     minted when anyone besides the user and the bot is on it, with the sent
-    mail as its first row; mail to the user's own addresses mints nothing and
-    lands in their private email room, when they have one.
+    mail as its first row; mail to the user's own addresses is no part of a
+    thread, one it names included, and lands in their private email room, when
+    they have one.
     Bcc is never passed in and never becomes a person.
 
     Best-effort and never raises: its writes go in a savepoint, so a failure
@@ -582,6 +702,15 @@ def _record_in_private_room(
                      markdown=markdown)
 
 
+def _is_turn_in(conn, task_id: int | None, room_token: str) -> bool:
+    """Whether ``task_id`` is a turn of the room, whose answer is a row there."""
+    task = db.get_task(conn, task_id) if task_id is not None else None
+    token = task.conversation_token if task is not None else None
+    return bool(token) and (
+        db._canonical_room_token(conn, token, cross_surface=False) == room_token
+    )
+
+
 def _register_sent_thread(
     conn, config: "Config", *, user_id: str, ids, to, cc,
     subject: str | None, body: str | None, task_id: int | None = None,
@@ -593,7 +722,15 @@ def _register_sent_thread(
         return None
     people = [(address, name) for address, name in _addresses([*to, *cc])
               if not is_bot_address(config, address)]
+    owned = {fold(a) for a in owner.email_addresses}
+    alone = bool(people) and all(address in owned for address, _ in people)
     existing = _bound_room(conn, root_ids)
+    if existing is not None and alone and existing.host == user_id:
+        if not _is_turn_in(conn, task_id, existing.token):
+            _record_in_private_room(conn, user_id=user_id, task_id=task_id,
+                                    to=to, cc=cc, subject=subject, body=body,
+                                    markdown=markdown)
+        return None
     if existing is not None and existing.deleted:
         return None
     if existing is not None:
@@ -609,8 +746,7 @@ def _register_sent_thread(
         logger.warning("Sent mail for %s names another user's thread; no room minted",
                        user_id)
         return None
-    owned = {fold(a) for a in owner.email_addresses}
-    if not any(address not in owned for address, _ in people):
+    if alone or not people:
         if people:
             _record_in_private_room(conn, user_id=user_id, task_id=task_id,
                                     to=to, cc=cc, subject=subject, body=body,
@@ -896,6 +1032,9 @@ def _admit_approved_mail(conn, config: "Config", task) -> str | None:
         )
         if result.message_id is None:
             return None
+        # As the poller files a mail it admits at once.
+        conn.execute("UPDATE processed_emails SET thread_id = ? WHERE task_id = ?",
+                     (result.room_token, task.id))
         _point_task_at(conn, task, result.room_token, result.message_id,
                        host_absent=False)
         return result.room_token
@@ -1185,9 +1324,11 @@ __all__ = [
     "held_mail_room_vetoed",
     "MIN_HUMANS",
     "ReplyAll",
+    "RoutedMail",
     "SURFACE",
     "ThreadRoom",
     "addressed_in_new_text",
+    "aside_turns",
     "asked_by_name",
     "author_ref",
     "find_host",
@@ -1196,6 +1337,7 @@ __all__ = [
     "host_asked",
     "in_switched_off_thread",
     "intake_facts",
+    "is_aside",
     "is_present",
     "is_private_mail",
     "new_text",

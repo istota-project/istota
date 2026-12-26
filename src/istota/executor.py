@@ -6333,13 +6333,20 @@ def _as_the_room_shows(
     The room's whole history is used whoever joined since (#1395), but a turn
     from when one person alone read the room, a job and a briefing are cut to
     what the transcript shows: `db.turns_as_the_room_shows`. In a private room
-    the task's user keeps their own whole (#1418).
+    the task's user keeps their own whole (#1418). An email thread leaves out
+    the host's mail to the bot alone that was stored in it, with its answer
+    (`threads.aside_turns`).
     """
     if not turns or not task.conversation_token:
         return turns
     with db.get_db_if_present(config.db_path, conn) as c:
         if c is None:
             return turns
+        from istota.transport.email import threads as email_threads
+
+        asides = email_threads.aside_turns(
+            c, config, task.conversation_token, [turn.id for turn in turns if turn.id])
+        turns = [turn for turn in turns if turn.id not in asides]
         return db.turns_as_the_room_shows(
             c, task.conversation_token, turns,
             viewer=None if _others_read(c, task) else task.user_id,
@@ -7586,11 +7593,11 @@ def _email_room_card(
     is_email_thread_room`) and has no guest mode, so the card has no member or
     guest rule and no whisper. It says whom the bot acts for, that the message
     is untrusted input, what a correspondent's turn withholds
-    (``correspondent_line``), that the reply reaches everyone on the thread and
-    is the body written with `email output`, and, when the host was not on the
-    message, that the answer text is their note and `NO_ACTION:` means no
-    reply. No display name reaches it: the sender is "the sender", named only
-    in the request.
+    (``correspondent_line``), that the reply reaches everyone on the message it
+    answers and is the body written with `email output`, and, when the host was
+    not on the message, that the answer text is their note and `NO_ACTION:`
+    means no reply. No display name reaches it: the sender is "the sender",
+    named only in the request.
     """
     try:
         from istota.rooms import policy as room_policy
@@ -7611,11 +7618,11 @@ def _email_room_card(
         return None
     principal = _header_scalar(task.user_id)
     others = readers.guests
-    who = (f": '{principal}' and {others} other "
+    who = (f" of '{principal}' and {others} other "
            f"{'person' if others == 1 else 'people'}" if others else "")
     lines = [
-        "Email thread: anything you write in the reply reaches everyone on "
-        f"the thread{who}.",
+        f"Email thread{who}. Anything you write in the reply reaches everyone on "
+        "the message it answers.",
         f"You are acting for '{principal}' on their correspondence.",
     ]
     if task.source_type == "email":

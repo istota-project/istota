@@ -2165,14 +2165,22 @@ def poll_emails(config: Config) -> list[int]:
                     #    the recipient line says: a member speaks as
                     #    themselves, anyone else as a guest of the host.
                     #    Read-only here; the writes come after the gate.
-                    #    `resolve_email_owner` reads the same function.
+                    #    `resolve_email_owner` reads the same function. The
+                    #    host's mail to the bot alone is no part of the thread
+                    #    it names (ISSUE-1495): it is theirs by sender, and
+                    #    the thread is kept only for the veto below.
                     thread_room = None
+                    veto_room = None
                     routed = email_threads.routed_thread_room(
                         conn, config, email, envelope.sender,
                     )
                     if routed is not None:
-                        thread_room, user_id = routed
-                        routing_method = "thread_room"
+                        veto_room, user_id = routed.room, routed.user_id
+                        if routed.aside:
+                            routing_method = "sender_match"
+                        else:
+                            thread_room = routed.room
+                            routing_method = "thread_room"
 
                     # 0b. The veto (multiplayer D8, D12). `!<bot> off|on` as a
                     #     mail's first line, from one of the thread's people,
@@ -2188,13 +2196,16 @@ def poll_emails(config: Config) -> list[int]:
                     #     receiving MTA authenticated (DMARC pass); a member
                     #     switches the room back on from the web view, or
                     #     with `!room deleted` once the room is deleted (#1381).
-                    if thread_room is not None:
+                    #     Of an aside only the command itself is the thread's.
+                    verb = None
+                    if veto_room is not None:
                         first_line = next(
                             (line for line in (email.body or "").splitlines()
                              if line.strip()), "",
                         )
                         verb = room_veto.parse_command(first_line, config.bot_name)
-                        room_off = room_veto.is_vetoed(conn, thread_room.token)
+                    if veto_room is not None and (thread_room is not None or verb is not None):
+                        room_off = room_veto.is_vetoed(conn, veto_room.token)
                         heard = None
                         if verb == room_veto.ON and _authentication_verdict(
                             email.authentication_results_headers,
@@ -2202,13 +2213,16 @@ def poll_emails(config: Config) -> list[int]:
                             _address_domain(envelope.sender),
                         ).verdict != "pass":
                             verb = None
-                        if verb is not None and email_threads.is_present(
-                            conn, thread_room.token, envelope.sender,
+                        # The host may write from an address not on the thread.
+                        if verb is not None and (
+                            thread_room is None or email_threads.is_present(
+                                conn, veto_room.token, envelope.sender,
+                            )
                         ):
                             heard = room_veto.apply(
-                                conn, config, room_token=thread_room.token, verb=verb,
+                                conn, config, room_token=veto_room.token, verb=verb,
                                 author=email_threads.author_ref(
-                                    conn, config, thread_room.token, envelope.sender,
+                                    conn, config, veto_room.token, envelope.sender,
                                 ),
                                 authenticated=False,
                             )
@@ -2216,9 +2230,9 @@ def poll_emails(config: Config) -> list[int]:
                             db.mark_email_processed(
                                 conn, email_id=envelope.id,
                                 sender_email=envelope.sender,
-                                thread_id=thread_room.token,
+                                thread_id=veto_room.token,
                                 message_id=email_threads.dropped_mail_link(
-                                    conn, thread_room.token, envelope.sender,
+                                    conn, veto_room.token, envelope.sender,
                                     email.message_id,
                                 ),
                                 user_id=user_id,

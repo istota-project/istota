@@ -184,7 +184,8 @@ def test_a_reply_naming_only_a_mail_from_after_the_switch_is_refused(
     _switch(config, "off")
     _poll(config, sender=BOB_ADDR, cc=(HOST_ADDR,), message_id="<b3@ext.example>",
           references=ROOT, body="Friday?")
-    mailbox.mails["4"] = _message("4", sender=HOST_ADDR, in_reply_to="<b3@ext.example>")
+    mailbox.mails["4"] = _message("4", sender=HOST_ADDR, to=(BOT_ADDR, BOB_ADDR),
+                                  in_reply_to="<b3@ext.example>")
     code, out = _run(capsys, "read", "4")
     assert code == 1 and out["reason"] == "room_switched_off"
 
