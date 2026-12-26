@@ -27,6 +27,7 @@ import pytest
 from PIL import Image
 
 from istota import db, scheduler
+from istota.sandbox import decode_worker
 from istota.webui import avatars
 from istota.config import Config, NextcloudConfig, SchedulerConfig, WebConfig
 from istota.nextcloud import avatars as nc_avatars
@@ -648,6 +649,25 @@ class TestAnUnimportablePicture:
             assert avatars.import_probe_state(conn).get("alice") == '"bad"'
             # Parked, not stored: nothing decodable ever reached the store.
             assert avatars.get_user_avatar(conn, "alice") is None
+
+    @pytest.mark.parametrize("code", ["unconfined", "busy", "timeout", "crashed"])
+    def test_a_host_that_cannot_decode_parks_nothing(
+        self, import_config, db_path, monkeypatch, code,
+    ):
+        """The picture may be fine, so the next tick has to fetch it again."""
+        config = import_config()
+        _fetches(monkeypatch, nc_avatars.RemoteAvatar(image=b"a face", etag='"good"'))
+
+        def decode(*args, **kwargs):
+            raise decode_worker.DecodeError(code)
+
+        monkeypatch.setattr(decode_worker, "decode", decode)
+
+        [outcome] = scheduler.check_avatar_import(config)
+
+        assert outcome.action == scheduler.AVATAR_IMPORT_FAILED
+        with db.get_db(db_path) as conn:
+            assert avatars.import_probe_state(conn).get("alice") is None
 
 
 class TestTheGates:

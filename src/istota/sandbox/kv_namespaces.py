@@ -15,6 +15,7 @@ request, and `_browser`, the daemon's snapshot of the browser pool for the
 admin Browsers page, and `_shared_block_run`, a pending shared-block Run now
 and the daemon's answer to it, and `_health_extract`, a health document
 extraction the web process handed to the daemon and its result, and
+`_avatar_upload`, a picture upload handed over the same way, and
 `_money_classify`, an import batch's request for the money classifier pass
 (a task that could write one would make the daemon send a user's transactions
 to the model provider), and `_money_convert`, the same for a statement
@@ -44,7 +45,7 @@ rows are written by the daemon, by the host-side `memory` skill CLI, by the
 Both KV tables, not only the per-user one: `skills/kv` applies this in `main`
 before it dispatches a verb, so `--shared` — which reads and writes the
 deployment-wide `shared_kv` — is covered by the same line. `_avatar_import`,
-`_session_log_sweep`, `_mail_account_test`, `_money_classify`, `_money_convert`, `_notification_delivery`, `_operator_persona`, `_vpn_watch` and `_config_writes` are `shared_kv` namespaces and
+`_session_log_sweep`, `_avatar_upload`, `_mail_account_test`, `_money_classify`, `_money_convert`, `_notification_delivery`, `_operator_persona`, `_vpn_watch` and `_config_writes` are `shared_kv` namespaces and
 would otherwise be reachable; `_credential_backup`, `_credential_migration` and `_briefing_digest` are per-user namespaces.
 
 The rule is a name prefix rather than a list, so a further reserved namespace

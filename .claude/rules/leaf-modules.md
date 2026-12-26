@@ -123,16 +123,15 @@ Which bytes are images, asked of the bytes and never of a name. Two predicates, 
 - `sniff_raster`: what `/chat/files` will serve `inline` on the app's own origin. PNG, JPEG, GIF and WebP by signature, never by extension, because the name is caller-supplied on a file the model wrote and an SVG named `.png` is the case that decides it. Everything else stays `attachment`, the default and the security position, since the workspace holds user- and model-authored HTML and SVG. A hit is served with the sniffed type sent explicitly plus `nosniff`, so a file that is both valid PNG and valid HTML stays an image. HEIF is left out though `webui.avatars.ACCEPTED_FORMATS` admits it: browser support is not universal, and an inline type that does not draw is worse than an attachment.
 - `sniff_decodable`: what the image pipeline can decode, which adds HEIF for inbound WhatsApp media. Widening `sniff_raster` instead would have changed `/chat/files` silently. See `.claude/rules/whatsapp.md`.
 
-**No Pillow.** A magic-number test must not decode; Pillow's peak memory is why `webui/app.py` serializes avatar decodes on one worker, and a download route must not join that queue. A leaf so the skill side shares the predicate (`browse screenshot` uses it) instead of a second table. stdlib-only leaf, imports nothing, never raises.
+**No Pillow.** A magic-number test must not decode; decoding happens only in the confined child (`sandbox/decode_worker.py`), which the web process cannot run. A leaf so the skill side shares the predicate (`browse screenshot` uses it) instead of a second table. stdlib-only leaf, imports nothing, never raises.
 
 ## lib/image_formats.py
 
-Which decoders an image is offered to: `Image.open` tries every one Pillow has unless it is given `formats=`, so every call names a list. `tests/test_image_formats.py` sweeps `src/istota` and `docker/browser` and fails on a call that does not.
+Which decoders an image is offered to: `Image.open` tries every one Pillow has unless it is given `formats=`, so every call names a list. `tests/test_image_formats.py` sweeps `src/istota` and `docker/browser` and fails on a call that does not, and on any call in `src/istota` outside `sandbox/decode_child.py` (`sandbox.md`, "sandbox/decode_worker.py").
 
 - `IMAGE_FORMATS`: JPEG, PNG, GIF, WebP, BMP and TIFF, what Pillow decodes itself. For bytes that are never HEIF, such as a browser capture or the outbound WhatsApp copy.
 - `openable_formats()`: the same plus HEIF, for anything a person sends (attachments, avatars, lab reports). It registers pillow-heif's opener and leaves HEIF out when the plugin is missing, since Pillow raises `KeyError` for a name nothing is registered under. It is the one place that registers it.
 - The two cover `image_attachments.IMAGE_EXTENSIONS`, held by a test. An MPO phone photo opens as JPEG and is not named.
-- `ocr_leaf.IMAGE_FORMATS` is a copy, because nothing in `lib/` imports from `istota`; the test holds it equal.
 
 Imports the standard library, and Pillow inside the function.
 
@@ -154,12 +153,12 @@ Which bytes are an MP4 video, for the WhatsApp GIF path (ISSUE-647): `sniff_vide
 
 ## lib/gif_frames.py
 
-The child that turns one GIF-as-MP4 into one JPEG of up to four frames, tiled in order (ISSUE-647), so a GIF turn carries exactly one image and the photo pipeline is unchanged. Spawned only by `transport/whatsapp/gif_frames.extract_frames` as `python -P -m istota.lib.gif_frames -- <src> <dest>`, with a 20-second deadline and its process group killed on timeout, on the inbound worker before any lock: it is a parser on a file a stranger chose, run where OCR and whisper run.
+`tile(open_clip)` turns one GIF-as-MP4 into one sheet of up to four frames, in order (ISSUE-647), so a GIF turn carries exactly one image and the photo pipeline is unchanged. The decode child's `clip` operation opens the clip and encodes the sheet; `transport/whatsapp/gif_frames.extract_frames` asks for it with a 20-second deadline, on the inbound worker before any lock.
 
-- **Imports the standard library, PyAV and Pillow, and nothing from `istota`**, `ocr_leaf`'s rule: what a spawned child imports is paid per GIF. `tests/test_whatsapp_gif.py` spawns a subprocess and fails on any other `istota.*` module. PyAV comes with the `whisper` extra; without it the child answers `decoder_missing`, the GIF is unsupported, and `doctor.whatsapp.gif_decoder` WARNs.
-- **Bounded by its caps, not by the sender.** On Linux it sets `RLIMIT_AS` on itself before the decoder loads. It refuses a declared frame over `MAX_FRAME_PIXELS` (4K) before the clip is decoded, then every decoded frame against the same cap, since a frame's real size can differ from the declared one; opening the file can decode a few frames to probe the stream, and only the address-space cap bounds that. Over `MAX_PACKETS` packets or `MAX_SECONDS` declared is refused.
+- Imports the standard library and Pillow. PyAV comes with the `whisper` extra; without it the child answers `decoder_missing`, the GIF is unsupported, and `doctor.whatsapp.gif_decoder` WARNs.
+- **Bounded by its caps, not by the sender.** It refuses a declared frame over `MAX_FRAME_PIXELS` (4K) before the clip is decoded, then every decoded frame against the same cap, since a frame's real size can differ from the declared one; opening the file can decode a few frames to probe the stream, and only the address-space cap bounds that. Over `MAX_PACKETS` packets or `MAX_SECONDS` declared is refused.
 - **Two passes, so memory holds four thumbnails.** The first demuxes and counts packets without decoding; the second decodes in order, keeps only `chosen_indexes`, shrinks each to `CELL_EDGE` at once, and stops after the last.
-- Writes its output `O_CREAT | O_EXCL | O_NOFOLLOW`, 0600, so an existing file is never overwritten; prints one JSON object (`status`, and `error` from a fixed set the runner checks); never raises past `main`.
+- A refusal is `ClipRefused` with a code of `REFUSALS`, which the caller checks against the same set. The caller writes the still `O_CREAT | O_EXCL | O_NOFOLLOW`, 0600, so an existing file is never overwritten.
 
 ## lib/pdf_text.py
 

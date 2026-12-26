@@ -7,7 +7,8 @@ user's tasks: a task could swap a file there for a symlink while the daemon,
 which is not sandboxed, was about to read it. No task binds these
 directories. The name is one component starting with a dot, which keeps it
 off every user's own directory name, and a configured user who has it anyway
-is refused. Callers: `health/extract_requests.py` (`.health-extract`) and
+is refused. Callers: `webui/daemon_requests.py` (`.health-extract` for
+`health/extract_requests.py`, `.avatar-upload` for `webui/avatar_requests.py`) and
 `money/convert_requests.py` (`.money-convert`).
 """
 

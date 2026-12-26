@@ -26,22 +26,17 @@ That connection must carry `row_factory = sqlite3.Row`, which both in-repo
 factories (`db.get_db`, `user_profiles._connect`) already set. The readers index
 by column name, so a plain connection hands back tuples and raises `TypeError`
 rather than the `sqlite3` error a route is prepared to let through.
-
-Stdlib plus a function-local Pillow import, matching `executor.py` and
-`health/ocr.py`. Importing Pillow at module scope would put it on the import
-graph of everything that reads an avatar hash, including `/me`.
 """
 
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import logging
 import sqlite3
 from dataclasses import dataclass
 
-from istota.lib.image_formats import openable_formats
+from istota.sandbox import decode_worker
 
 from .request_guards import BodyError
 
@@ -49,20 +44,8 @@ logger = logging.getLogger(__name__)
 
 
 AVATAR_EDGE = 192
-# Proportionate to a 192px output, not to what a camera can produce. 8 MP is
-# already ~20x the pixels that survive, and it bounds the decode at roughly
-# 32 MB rather than the ~200 MB a 50 MP ceiling would allow per concurrent
-# upload, on a host that instruments its own memory pressure.
-#
-# It bounds the *decode*, which is not the whole peak. Pillow decompresses a
-# PNG's zTXt/iTXt chunks inside `Image.open`, before this ceiling or the format
-# check is reached, and bounds them itself at `PngImagePlugin.MAX_TEXT_MEMORY`
-# (64 MiB) — measured, a 67 KB PNG of nothing but text chunks peaks near 67 MB
-# and is then accepted as an ordinary avatar, since neither the byte cap nor
-# this ceiling can see it. So the honest figure is this plus Pillow's text
-# budget. Left at Pillow's bound rather than tightened here, because the two
-# knobs are module globals and this module writes none of them for the reason
-# given below; a per-request memory budget belongs with the upload route.
+# Proportionate to a 192px output, not to what a camera can produce: 8 MP is
+# already ~20x the pixels that survive.
 AVATAR_MAX_PIXELS = 8_000_000
 NORMALIZED_MIME = "image/webp"
 # Pillow *format* names, not MIME types: `img.format` is the thing being
@@ -96,6 +79,10 @@ _IS_A_PICTURE = "image IS NOT NULL AND length(image) > 0 AND content_hash <> ''"
 _WEBP_QUALITY = 82
 _WEBP_METHOD = 4
 
+#: The decode, waiting for a slot included.
+NORMALIZE_SECONDS = 20.0
+_MAX_OUTPUT_BYTES = 1024 * 1024
+
 
 @dataclass(frozen=True)
 class Avatar:
@@ -120,23 +107,29 @@ class AvatarError(BodyError):
 
     A ``BodyError`` because the upload routes read their body through
     ``request_guards.read_bounded_body`` and answer both refusals one way.
+    `retry` is set where the same picture may be accepted another time.
     """
+
+    retry = False
 
 
 # --- normalization ----------------------------------------------------------
 
 
 def normalize(
-    raw: bytes, *, declared_format: str | None, max_bytes: int
+    raw: bytes, *, declared_format: str | None, max_bytes: int, config=None,
 ) -> tuple[bytes, str]:
     """Decode, square-crop, resize and re-encode. Returns (webp_bytes, sha256_hex).
 
+    In the confined decode child (`sandbox/decode_worker.py`), so the web process
+    cannot call it on the stack: its upload routes hand the bytes to the daemon
+    (`avatar_requests`).
+
     Raises ``AvatarError(413)`` when `raw` exceeds `max_bytes` or the *declared*
-    dimensions exceed ``AVATAR_MAX_PIXELS``, and ``AvatarError(415)`` when the
-    bytes do not decode as a raster in an accepted format, and
-    ``AvatarError(500)`` when Pillow itself is missing — a broken install rather
-    than a bad upload. Nothing else escapes: a Pillow exception reaching a route
-    would render as a 500 for what is an ordinary bad upload.
+    dimensions exceed ``AVATAR_MAX_PIXELS``, ``AvatarError(415)`` when the bytes
+    do not decode as a raster in an accepted format, and a 5xx when this host
+    could not decode at all just now, which says nothing about the picture.
+    Nothing else escapes.
 
     `declared_format` is the client's claim about the content type. It is logged
     and never trusted — a browser routinely sends `application/octet-stream` for
@@ -146,116 +139,46 @@ def normalize(
     # the body exists in memory at all; neither substitutes for the other.
     if len(raw) > max_bytes:
         raise AvatarError(413, "that image is too large")
-
     try:
-        from PIL import Image, ImageOps, UnidentifiedImageError
-    except ImportError:  # pragma: no cover - Pillow is a core dependency
-        # Not a 415: the upload is fine and the install is broken. Converted
-        # rather than propagated so the module keeps its "only AvatarError
-        # escapes" contract, and logged at error so it reads as what it is.
-        logger.error("Pillow is unavailable; avatar normalization cannot run")
-        raise AvatarError(500, "image support is unavailable") from None
+        answer = decode_worker.decode(
+            "avatar", raw,
+            {
+                "edge": AVATAR_EDGE,
+                "max_pixels": AVATAR_MAX_PIXELS,
+                "formats": sorted(ACCEPTED_FORMATS),
+                "quality": _WEBP_QUALITY,
+                "method": _WEBP_METHOD,
+            },
+            timeout=NORMALIZE_SECONDS, max_output=_MAX_OUTPUT_BYTES, config=config,
+        )
+        image = decode_worker.image_blob(
+            answer, 0, NORMALIZED_MIME, (AVATAR_EDGE, AVATAR_EDGE),
+        )
+    except decode_worker.DecodeError as exc:
+        raise _refusal(exc, declared_format) from None
+    return image, hashlib.sha256(image).hexdigest()
 
-    try:
-        img = Image.open(io.BytesIO(raw), formats=openable_formats())
-    except UnidentifiedImageError:
-        # SVG lands here and needs no special case: Pillow has no SVG decoder.
-        raise AvatarError(415, "could not read that image") from None
-    except Image.DecompressionBombError:
-        # Pillow runs its own bomb check inside `open`, against a ceiling
-        # (2 x MAX_IMAGE_PIXELS, ~179 MP) far above ours. Caught by name so the
-        # very largest declared images get the same 413 as the merely large
-        # ones below — swept into the blanket handler they came back 415
-        # "could not read that image", telling the sender of a huge scan that
-        # their file was corrupt rather than that it was too big.
-        raise AvatarError(413, "that image has too many pixels") from None
-    except Exception:
-        logger.debug("avatar upload failed to open", exc_info=True)
-        raise AvatarError(415, "could not read that image") from None
 
-    with img:
-        # The header is all that has been read so far. Refuse on the *declared*
-        # dimensions before anything decodes. Deliberately a per-call check
-        # rather than a write to `Image.MAX_IMAGE_PIXELS`, which is a module
-        # global and would race the attachment pre-shrink in another thread.
-        width, height = img.size
-        if width * height > AVATAR_MAX_PIXELS:
-            raise AvatarError(413, "that image has too many pixels")
-
-        fmt = (img.format or "").upper()
-        if fmt not in ACCEPTED_FORMATS:
-            logger.info(
-                "avatar upload refused: format %r (client declared %r)",
-                fmt or "unknown",
-                declared_format,
-            )
-            raise AvatarError(415, "that image format is not supported")
-
-        try:
-            if fmt == "JPEG":
-                # Ask libjpeg to downsample at decode time, so a large
-                # photograph does not fully decode into RAM before being
-                # thumbnailed. `executor.py` does this for the same reason.
-                img.draft("RGB", (AVATAR_EDGE, AVATAR_EDGE))
-
-            # The first call that actually decodes.
-            img = ImageOps.exif_transpose(img)
-
-            # The mode is normalized *before* the resize, not after, and the
-            # order is load-bearing rather than tidy: `Image.resize` silently
-            # replaces the resampling filter with NEAREST for modes "P" and
-            # "1", so a palette image reaching `fit` is downscaled by point
-            # sampling whatever filter it was handed. GIF is always "P" and is
-            # a first-class accepted format here, and PNG-8 is common; measured,
-            # a fine-detail palette image came out of `fit` as a solid block of
-            # one colour. Converting first also means the alpha flatten happens
-            # at full resolution, which is where it belongs — downscaling RGBA
-            # first bleeds the colour under transparent pixels into the edges,
-            # since Pillow does not premultiply.
-            if img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info:
-                # Flatten onto white. WebP transparency over the two themes'
-                # different surfaces reads as a hole.
-                img = img.convert("RGBA")
-                flat = Image.new("RGB", img.size, (255, 255, 255))
-                flat.paste(img, mask=img.split()[3])
-                img = flat
-            elif img.mode not in ("RGB", "L"):
-                img = img.convert("RGB")
-
-            # A centre crop to square, not a letterbox: every render site is a
-            # square box, and a letterboxed portrait in a 33px chip is
-            # unreadable.
-            img = ImageOps.fit(
-                img,
-                (AVATAR_EDGE, AVATAR_EDGE),
-                Image.Resampling.LANCZOS,
-                centering=(0.5, 0.5),
-            )
-
-            # `exif_transpose` writes the source EXIF back onto its result and
-            # `resize` copies `info` forward, so the image handed to `save`
-            # carries the uploader's EXIF and ICC profile. Whether the WebP
-            # writer reads them from `info` is Pillow's to change, and the
-            # failure mode of trusting it is a photograph's GPS coordinates
-            # served to every co-member. Dropped here so the guarantee is this
-            # module's rather than the writer's.
-            for key in ("exif", "icc_profile", "xmp", "XML:com.adobe.xmp"):
-                img.info.pop(key, None)
-
-            buf = io.BytesIO()
-            # Nothing is passed as `exif=` or `icc_profile=` either, so the two
-            # ways metadata could reach the output are both shut.
-            # `TestNormalizeStrips` holds it.
-            img.save(buf, "WEBP", quality=_WEBP_QUALITY, method=_WEBP_METHOD)
-        except AvatarError:
-            raise
-        except Exception:
-            # A truncated file, or a decoder error mid-decode.
-            logger.debug("avatar upload failed to decode", exc_info=True)
-            raise AvatarError(415, "could not read that image") from None
-
-    out = buf.getvalue()
-    return out, hashlib.sha256(out).hexdigest()
+def _refusal(exc: decode_worker.DecodeError, declared_format: str | None) -> AvatarError:
+    if exc.code in ("busy", "start"):
+        return AvatarError(503, "the server could not process the picture just now")
+    if exc.code in decode_worker.HOST_CODES:
+        # Not a 415: the upload is fine and the install is broken.
+        logger.error("avatar normalization cannot run here: %s", exc.code)
+        return AvatarError(500, "image support is unavailable")
+    if exc.code in ("too_many_pixels", "bomb"):
+        return AvatarError(413, "that image has too many pixels")
+    if exc.code == "unsupported_format":
+        logger.info(
+            "avatar upload refused: format %r (client declared %r)",
+            str(exc.fields.get("format") or "unknown")[:16], declared_format,
+        )
+        return AvatarError(415, "that image format is not supported")
+    # SVG lands here and needs no special case: Pillow has no SVG decoder.
+    refusal = AvatarError(415, "could not read that image")
+    # A child killed at its deadline or by the kernel may be a loaded host.
+    refusal.retry = exc.code in ("timeout", "crashed")
+    return refusal
 
 
 # --- the user avatar store --------------------------------------------------

@@ -13,16 +13,12 @@ extraction on its next tick, the shape shared-block Run now has
 answered, so a daemon restarted mid-run answers it on the next tick rather than
 leaving the page waiting on a request nobody holds.
 
-A reserved ``shared_kv`` namespace, written by the web route and the daemon,
-never by a task. Keys are ``request:<id>`` and ``answered:<id>``. The request
-names its user. A panel is read from that user's own uploads directory. An
-upload is staged in ``{temp_dir}/.health-extract/``, which both containers see
-through the ``/data`` volume and which no task binds: the user's own work
-directory ``{temp_dir}/{user_id}`` is bound read-write into their tasks, so a
-task could swap the staged file for a symlink while the daemon, which is not
-sandboxed, was about to read it. The request carries the staged file's bare
-name, never a path, and the daemon opens it once without following a link and
-reads the bytes it keeps from that one open.
+The queue and the staged upload are ``webui/daemon_requests.py``'s. A panel is
+read from the requesting user's own uploads directory. An upload is staged in
+``{temp_dir}/.health-extract/``, not in the user's own work directory
+``{temp_dir}/{user_id}``: that is bound read-write into their tasks, so a task
+could swap the staged file for a symlink while the daemon, which is not
+sandboxed, was about to read it.
 
 The daemon also keeps the encounter and immunization uploads as documents, as
 the routes did, because the staged copy is the only copy and the daemon holds
@@ -33,17 +29,16 @@ null and a warning.
 from __future__ import annotations
 
 import contextlib
-import json
 import logging
-import os
-import stat
 import tempfile
-import uuid
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from istota.sandbox.daemon_staging import staging_dir
+from istota.webui import daemon_requests
+from istota.webui.daemon_requests import (  # noqa: F401 - read off this module by its callers
+    ANSWERED, PENDING, UNKNOWN, TooManyRequests,
+)
 
 if TYPE_CHECKING:
     from istota.config import Config
@@ -51,38 +46,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 EXTRACT_NAMESPACE = "_health_extract"
-_REQUEST_PREFIX = "request:"
-_ANSWERED_PREFIX = "answered:"
-# The poll runs on the scheduler's dispatch loop every tick, so a held write
-# lock skips the tick rather than stalling it.
-_POLL_BUSY_MS = 2000
-# An answer is removed when its owner reads it; one never collected is pruned
-# after this long, when the next answer is recorded.
-_ANSWER_RETENTION = "-1 day"
 
 PANEL = "panel"
 ENCOUNTER = "encounter"
 IMMUNIZATION = "immunization"
 KINDS = (PANEL, ENCOUNTER, IMMUNIZATION)
 
-PENDING = "pending"
-ANSWERED = "answered"
-UNKNOWN = "unknown"
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 #: The staging directory, under ``config.temp_dir``
 #: (``sandbox/daemon_staging.py``).
 _STAGING_DIR_NAME = ".health-extract"
 #: Pending requests one user may hold; one queue serves every user.
 MAX_PENDING_PER_USER = 3
-
-
-class TooManyRequests(Exception):
-    """The user already has ``MAX_PENDING_PER_USER`` extractions waiting."""
 
 
 def _staging_dir(config: "Config") -> Path:
@@ -92,12 +66,7 @@ def _staging_dir(config: "Config") -> Path:
 def stage_upload(config: "Config", raw: bytes, suffix: str) -> str:
     """Write an upload where the daemon's extractor can read it, and return its
     bare file name."""
-    with tempfile.NamedTemporaryFile(
-        dir=_staging_dir(config), prefix="upload-", suffix=suffix or ".bin",
-        delete=False,
-    ) as tmp:
-        tmp.write(raw)
-    return Path(tmp.name).name
+    return daemon_requests.stage_upload(config, _STAGING_DIR_NAME, raw, suffix)
 
 
 @contextlib.contextmanager
@@ -129,35 +98,7 @@ def staged_copy(config: "Config | None", src_fd: int, size: int, suffix: str):
 
 def discard_staged(config: "Config", name: str) -> None:
     """Remove a staged upload no request will name. Never raises."""
-    with contextlib.suppress(OSError, RuntimeError):
-        path = _staged_path(config, name)
-        if path is not None:
-            path.unlink()
-
-
-def _staged_path(config: "Config", name: object) -> Path | None:
-    """The staged upload a request names, or None when the name is not a bare
-    file name in the staging directory."""
-    if not isinstance(name, str) or not name or "/" in name or name in (".", ".."):
-        return None
-    staging = _staging_dir(config)
-    path = staging / name
-    if path.parent != staging:
-        return None
-    return path
-
-
-def _read_staged(path: Path) -> bytes | None:
-    """The staged file's bytes, from one open that follows no link, or None
-    when it is missing or not a regular file."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    except OSError:
-        return None
-    with os.fdopen(fd, "rb") as fh:
-        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-            return None
-        return fh.read()
+    daemon_requests.discard_staged(config, _STAGING_DIR_NAME, name)
 
 
 def request_extract(
@@ -177,129 +118,32 @@ def request_extract(
     declared type the kept document is stored with, which the routes passed
     separately and still do.
     """
-    from istota import db
-
     if kind not in KINDS:
         raise ValueError(f"unknown extraction kind {kind!r}")
-    request_id = uuid.uuid4().hex[:16]
-    request = {
-        "id": request_id, "user_id": user_id, "kind": kind, "at": _now(),
-        "panel_id": panel_id, "staged": staged, "mime": mime,
-        "filename": filename, "document_mime": document_mime,
-    }
-    with db.get_db(config.db_path) as conn:
-        # One write transaction from the count, so two uploads cannot both
-        # take the last slot.
-        conn.execute("BEGIN IMMEDIATE")
-        pending = 0
-        for row in conn.execute(
-            "SELECT value FROM shared_kv WHERE namespace = ? AND key LIKE ?",
-            (EXTRACT_NAMESPACE, _REQUEST_PREFIX + "%"),
-        ):
-            try:
-                owner = json.loads(row["value"]).get("user_id")
-            except (ValueError, AttributeError):
-                continue
-            if owner == user_id:
-                pending += 1
-        if pending >= MAX_PENDING_PER_USER:
-            raise TooManyRequests(user_id)
-        db.shared_kv_set(conn, EXTRACT_NAMESPACE, _REQUEST_PREFIX + request_id,
-                         json.dumps(request), "web")
-    return request_id
+    return daemon_requests.queue(
+        config, EXTRACT_NAMESPACE, user_id,
+        {
+            "kind": kind, "panel_id": panel_id, "staged": staged, "mime": mime,
+            "filename": filename, "document_mime": document_mime,
+        },
+        max_pending=MAX_PENDING_PER_USER,
+    )
 
 
 def requests_pending(config: "Config") -> bool:
     """Whether any extraction is waiting. One indexed read, for the dispatch loop."""
-    if not Path(config.db_path).exists():
-        return False
-    from istota import db
-
-    with db.get_db(config.db_path, busy_timeout_ms=_POLL_BUSY_MS) as conn:
-        row = conn.execute(
-            "SELECT 1 FROM shared_kv WHERE namespace = ? AND key LIKE ? LIMIT 1",
-            (EXTRACT_NAMESPACE, _REQUEST_PREFIX + "%"),
-        ).fetchone()
-    return row is not None
+    return daemon_requests.requests_pending(config, EXTRACT_NAMESPACE)
 
 
 def next_request(config: "Config") -> dict | None:
-    """The oldest pending request, left in place until it is answered.
-
-    A value that is not a JSON object is removed rather than returned, so one
-    bad row cannot block the queue behind it.
-    """
-    if not Path(config.db_path).exists():
-        return None
-    from istota import db
-
-    with db.get_db(config.db_path) as conn:
-        while True:
-            row = conn.execute(
-                "SELECT key, value FROM shared_kv WHERE namespace = ? AND key LIKE ? "
-                "ORDER BY updated_at, key LIMIT 1",
-                (EXTRACT_NAMESPACE, _REQUEST_PREFIX + "%"),
-            ).fetchone()
-            if row is None:
-                return None
-            try:
-                request = json.loads(row["value"])
-            except ValueError:
-                request = None
-            if isinstance(request, dict) and request.get("id"):
-                return request
-            logger.warning("health_extract_request_dropped key=%s", row["key"])
-            db.shared_kv_delete(conn, EXTRACT_NAMESPACE, row["key"])
-
-
-def record_answered(config: "Config", request: dict, result: dict) -> None:
-    """Record a request's result and remove the request, in one transaction,
-    pruning answers nobody collected. Never raises."""
-    from istota import db
-
-    request_id = request["id"]
-    value = json.dumps({
-        "id": request_id, "user_id": request.get("user_id", ""),
-        "at": _now(), "result": result,
-    })
-    try:
-        with db.get_db(config.db_path) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            conn.execute(
-                "DELETE FROM shared_kv WHERE namespace = ? AND key LIKE ? "
-                "AND updated_at < datetime('now', ?)",
-                (EXTRACT_NAMESPACE, _ANSWERED_PREFIX + "%", _ANSWER_RETENTION),
-            )
-            db.shared_kv_set(conn, EXTRACT_NAMESPACE, _ANSWERED_PREFIX + request_id,
-                             value, "daemon")
-            db.shared_kv_delete(conn, EXTRACT_NAMESPACE, _REQUEST_PREFIX + request_id)
-    except Exception as exc:  # noqa: BLE001 - a record of the run, not the run
-        logger.warning("health_extract_answer_unwritten id=%s err=%s", request_id, exc)
+    """The oldest pending request, left in place until it is answered."""
+    return daemon_requests.next_request(config, EXTRACT_NAMESPACE)
 
 
 def extract_state(config: "Config", user_id: str, request_id: str) -> dict:
-    """Where one of ``user_id``'s requests stands: ``pending``, ``answered``
-    with its result, or ``unknown``. Another user's request is ``unknown``."""
-    from istota import db
-
-    with db.get_db(config.db_path) as conn:
-        for state, prefix in ((ANSWERED, _ANSWERED_PREFIX), (PENDING, _REQUEST_PREFIX)):
-            row = db.shared_kv_get(conn, EXTRACT_NAMESPACE, prefix + request_id)
-            if row is None:
-                continue
-            try:
-                value = json.loads(row["value"])
-            except ValueError:
-                continue
-            if not isinstance(value, dict) or value.get("user_id") != user_id:
-                continue
-            if state == ANSWERED:
-                # Collected: the result is medical data, and the framework
-                # database is not where that lives.
-                db.shared_kv_delete(conn, EXTRACT_NAMESPACE, prefix + request_id)
-                return {"state": ANSWERED, "result": value.get("result")}
-            return {"state": PENDING}
-    return {"state": UNKNOWN}
+    """Where one of ``user_id``'s requests stands. Reading an answer removes it:
+    it is medical data, and the framework database is not where that lives."""
+    return daemon_requests.request_state(config, EXTRACT_NAMESPACE, user_id, request_id)
 
 
 def keep_import_document(
@@ -362,7 +206,9 @@ def run_extract(config: "Config", request: dict) -> dict:
     if not isinstance(user_id, str) or not user_id:
         return {"error": "extraction request names no user"}
     if kind != PANEL:
-        staged = _staged_path(config, request.get("staged"))
+        staged = daemon_requests.staged_path(
+            config, _STAGING_DIR_NAME, request.get("staged"),
+        )
     try:
         try:
             ctx = _health_context(config, user_id)
@@ -383,7 +229,7 @@ def run_extract(config: "Config", request: dict) -> dict:
 
         if kind not in (ENCOUNTER, IMMUNIZATION):
             return {"error": f"unknown extraction kind {kind!r}"}
-        raw = _read_staged(staged) if staged is not None else None
+        raw = daemon_requests.read_staged(staged) if staged is not None else None
         if raw is None:
             return {"error": "the uploaded file is no longer available"}
         mime = request.get("mime") or "application/octet-stream"
@@ -414,20 +260,7 @@ def answer_pending(config: "Config") -> None:
     Here rather than in the web process because the daemon is the process
     that can build the extractor's namespace.
     """
-    answered: set[str] = set()
-    while True:
-        request = next_request(config)
-        # A request seen twice is one whose answer could not be written; leave
-        # it for the next tick rather than spinning on it.
-        if request is None or request["id"] in answered:
-            return
-        answered.add(request["id"])
-        try:
-            result = run_extract(config, request)
-        except Exception:  # noqa: BLE001 - the next request must still be answered
-            logger.error(
-                "health_extract_failed id=%s kind=%s", request["id"],
-                request.get("kind"), exc_info=True,
-            )
-            result = {"error": "extraction failed"}
-        record_answered(config, request, result)
+    daemon_requests.answer_pending(
+        config, EXTRACT_NAMESPACE, lambda request: run_extract(config, request),
+        failed={"error": "extraction failed"},
+    )

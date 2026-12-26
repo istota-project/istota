@@ -724,6 +724,21 @@ def _real_bwrap_probe_cache(request):
     _put_back()
 
 
+@pytest.fixture(autouse=True)
+def _decode_without_a_namespace(monkeypatch, request):
+    """An image decoded in a test runs in the plain child, on Linux as on a Mac.
+
+    `decode_worker.must_confine` asks for a namespace on Linux unless a config
+    turns the sandbox off, and a CI container may have no bwrap. The `linux`
+    tests keep the real answer, and `tests/test_decode_worker.py` tests it.
+    """
+    if request.node.get_closest_marker("linux"):
+        return
+    from istota.sandbox import decode_worker
+
+    monkeypatch.setattr(decode_worker, "must_confine", lambda config=None: False)
+
+
 def pytest_addoption(parser):
     """Options for the image and real-devbox tiers.
 
