@@ -20,6 +20,7 @@ from istota.skills.servarr import client as client_module
 from istota.skills.servarr.client import (
     ArrClient,
     ServarrError,
+    config_problem,
     envelope_for,
     library_id,
     mbid,
@@ -188,6 +189,14 @@ class TestSchemeAndAddress:
         client = make(fake, base="http://arr.lan:7878", private_hosts=("lan",), ips=("10.0.0.5",))
         assert refused(client, "GET", "system/status").reason == "host_refused"
         assert fake.requests == []
+
+    def test_a_wildcard_covers_the_names_below_it(self):
+        fake = FakeArr()
+        base = "http://arr.corp.example:7878"
+        make(fake, base=base, private_hosts=("*.corp.example",), ips=("10.0.0.5",)).request("GET", "system/status")
+        assert [request.url.host for request in fake.requests] == ["10.0.0.5"]
+        assert config_problem("radarr", base, ["*.corp.example"]) == ""
+        assert "plain HTTP" in config_problem("radarr", "http://corp.example:7878", ["*.corp.example"])
 
     def test_an_unresolvable_name_sends_nothing(self):
         fake = FakeArr()

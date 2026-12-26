@@ -288,6 +288,30 @@ describe('privateHostNeed', () => {
     expect(privateHostNeed('not a url', [])).toBeNull();
   });
 
+  it('reads a wildcard grant as the skill does', () => {
+    const covered = [
+      'http://arr.lab.example.com:8989',
+      'http://A.B.Lab.Example.com.',
+      'https://x.lab.lan',
+    ];
+    for (const url of covered) {
+      expect(privateHostNeed(url, ['*.Lab.Example.com.', '*.lab.lan']), url).toBeNull();
+    }
+    for (const [url, grant] of [
+      ['http://lab.example.com', '*.lab.example.com'],
+      ['http://xlab.example.com', '*.lab.example.com'],
+      ['http://arr.example.com', '*.com'],
+      ['http://arr.example.com', '*'],
+      ['http://arr.lab.example.com', 'lab.example.com'],
+      ['http://arr.lab.example.com', '*.*.example.com'],
+      ['http://*.example.com', '*.example.com'],
+      ['http://10.0.0.5', '*.0.0.5'],
+      ['http://[fd00::5]', '*.example.com'],
+    ]) {
+      expect(privateHostNeed(url, [grant]), `${url} ${grant}`).toMatchObject({ required: true });
+    }
+  });
+
   it('says nothing while the grants cannot be read', () => {
     expect(privateHostNeed('http://arr.example.com:7878', null)).toBeNull();
     expect(privateHostNeed('https://nas.lan', null)).toBeNull();

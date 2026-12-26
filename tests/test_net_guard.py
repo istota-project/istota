@@ -2,15 +2,17 @@
 
 Three host-side callers connect to a host somebody typed: `mail.connect`, the
 `wordpress` client and the `servarr` client. They resolve it, refuse it when
-any address is not public unless the operator listed the exact name, and
-connect to an address they checked. The resolver, the listed-name normaliser
+any address is not public unless the operator listed the name, and connect to
+an address they checked. The resolver, the listed-name normaliser
 and the check live here once, so a fix to one cannot miss the others.
 """
 
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
+from pathlib import Path
 
 import pytest
 
@@ -133,3 +135,62 @@ class TestCheckedAddresses:
     def test_a_private_literal_is_refused_unlisted(self):
         addresses, refused = net_guard.checked_addresses("127.0.0.1", 80, private_hosts=[])
         assert addresses == [] and str(refused) == "127.0.0.1"
+
+
+class TestIsListed:
+    """The one rule for whether an operator's ``private_hosts`` covers a name."""
+
+    @pytest.mark.parametrize("host", [
+        "wiki.corp.example", "a.b.c.corp.example", "WIKI.Corp.Example.", "_dmarc.corp.example", "10.corp.example",
+    ])
+    def test_a_wildcard_covers_every_level_below_it(self, host):
+        assert net_guard.is_listed(host, ["*.corp.example"])
+        assert net_guard.is_listed(host, [" *.CORP.example. "])
+
+    @pytest.mark.parametrize("host", [
+        "corp.example", "example", "evilcorp.example", "corp.example.evil.test", "wiki.corp.example.evil.test",
+        ".corp.example", "a..corp.example", "*.corp.example", "", "a b.corp.example", "evil.test/.corp.example",
+        "evil.test%00.corp.example", "[::1].corp.example", "wíki.corp.example",
+    ])
+    def test_it_covers_nothing_else(self, host):
+        assert not net_guard.is_listed(host, ["*.corp.example"])
+
+    @pytest.mark.parametrize("entry", ["*", "*.", "*.example", "*.*.example", "a.*.corp.example", "*corp.example",
+                                       "*.corp..example", "*.corp.example:443", "https://*.corp.example"])
+    def test_a_malformed_wildcard_covers_nothing(self, entry):
+        assert not net_guard.is_wildcard_host(entry)
+        assert not net_guard.is_listed("wiki.corp.example", [entry])
+
+    @pytest.mark.parametrize("entry,host", [
+        ("*.0.0.5", "10.0.0.5"), ("*.0.5", "10.0.5"), ("*.0.0x5", "10.0.0x5"), ("*.1", "127.1"),
+    ])
+    def test_a_wildcard_never_covers_an_address(self, entry, host):
+        assert not net_guard.is_wildcard_host(entry)
+        assert not net_guard.is_listed(host, [entry])
+
+    def test_a_bare_name_stays_exact(self):
+        assert net_guard.is_listed("Corp.Example.", ["corp.example"])
+        assert not net_guard.is_listed("wiki.corp.example", ["corp.example"])
+        assert net_guard.is_listed("10.0.0.5", ["10.0.0.5"])
+
+    def test_the_address_check_reads_it(self):
+        def ask(host):
+            return net_guard.checked_addresses(
+                host, 443, private_hosts=["*.corp.example"], resolve=lambda h, p: ["10.0.0.5"],
+            )
+
+        assert ask("a.b.corp.example") == (["10.0.0.5"], None)
+        assert str(ask("corp.example")[1]) == "10.0.0.5"
+
+    def test_no_caller_tests_membership_itself(self):
+        """A caller asking ``in host_set(...)`` would read a wildcard as a name.
+        ``heartbeat`` does on purpose: its grants are exact."""
+        source = Path(net_guard.__file__).resolve().parents[1]
+        found = {
+            str(path.relative_to(source))
+            for path in source.rglob("*.py") if re.search(r"\bhost_set\(", path.read_text())
+        }
+        assert found == {
+            "sandbox/net_guard.py", "sandbox/network_proxy.py", "heartbeat.py",
+            "skills/servarr/client.py", "skills/wordpress/client.py", "sandbox/guarded_http.py",
+        }

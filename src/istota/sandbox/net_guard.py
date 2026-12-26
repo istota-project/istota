@@ -6,9 +6,9 @@ turned against the host's own network: the native WebFetch tool
 confinement at all: `mail/connect.py` (a user's connected mail account), and
 the `wordpress` and `servarr` skill CLIs. Each resolves the host, refuses the
 request if *any* resolved address is non-public unless the operator listed
-the exact name, and connects to the address it checked. The resolver
+the name, and connects to the address it checked. The resolver
 (`resolve_host`, `host_addresses`), the listed-name rule (`normal_host`,
-`host_set`), the check (`first_non_public`) and the three composed
+`host_set`, `is_listed`), the check (`first_non_public`) and the three composed
 (`checked_addresses`) are here so the host-side callers share one copy; each
 keeps its own error vocabulary. The HTTP half, a request pinned to a checked
 address and a guarded send, is `sandbox/guarded_http.py`, which imports httpx
@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import re
 import socket
 
 logger = logging.getLogger(__name__)
@@ -108,8 +109,39 @@ def normal_host(host) -> str:
 
 
 def host_set(hosts) -> frozenset:
-    """An operator's ``private_hosts`` list as the exact names it allows."""
+    """An operator's ``private_hosts`` list, its entries as `normal_host` spells them.
+
+    An entry can be a wildcard, so ask `is_listed` whether a host is covered.
+    """
     return frozenset(normal_host(h) for h in (hosts or ()) if str(h).strip())
+
+
+# Two labels at least, so one entry cannot cover a whole TLD, and a last label that
+# starts with a letter, so none can match the end of an IP address.
+# `host/istota-stack` carries a copy a test holds equal.
+WILDCARD_HOST_PATTERN = r"^\*(\.[A-Za-z0-9_-]+)+\.[A-Za-z][A-Za-z0-9_-]*\.?$"
+_HOST_NAME = re.compile(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*")
+
+
+def is_wildcard_host(entry) -> bool:
+    """Whether a ``private_hosts`` entry is a usable ``*.corp.example``."""
+    return re.fullmatch(WILDCARD_HOST_PATTERN, str(entry).strip()) is not None
+
+
+def is_listed(host, hosts) -> bool:
+    """Whether an operator's ``private_hosts`` list covers ``host``.
+
+    A bare entry is that exact name or address. ``*.corp.example`` is every name
+    below ``corp.example``, at any depth, and not ``corp.example`` itself.
+    The web config editor's ``isGranted`` (``servarrApps.ts``) follows this.
+    """
+    name = normal_host(host)
+    listed = host_set(hosts)
+    if name in listed:
+        return "*" not in name
+    if not _HOST_NAME.fullmatch(name):
+        return False
+    return any(is_wildcard_host(entry) and name.endswith(entry[1:]) for entry in listed)
 
 
 def resolved_name(host) -> str:
@@ -181,7 +213,7 @@ def checked_addresses(host, port: int, *, private_hosts, resolve=None) -> tuple[
     """The rule each host-side caller applies before connecting, composed once.
 
     ``(addresses, None)`` when every address ``host`` resolves to is public, or
-    the exact name is in ``private_hosts``: the addresses as strings, in
+    `is_listed` finds the name in ``private_hosts``: the addresses as strings, in
     resolver order, which is what the caller connects to. ``([], address)``
     when ``address`` is the first non-public one and the name is not listed.
     ``([], None)`` when nothing resolved. The two empty answers stay apart
@@ -191,7 +223,7 @@ def checked_addresses(host, port: int, *, private_hosts, resolve=None) -> tuple[
     addresses = host_addresses(host, port, resolve=resolve)
     if not addresses:
         return [], None
-    if normal_host(host) not in host_set(private_hosts):
+    if not is_listed(host, private_hosts):
         refused = first_non_public(addresses)
         if refused is not None:
             return [], refused

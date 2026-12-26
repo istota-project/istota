@@ -15,7 +15,7 @@ Three rules, each held in one place so no caller can drift from them:
 - **Resolve, check, connect to the checked address**, for a host a user typed
   (``check_public=True``). The name is resolved, the connection is refused if
   any address fails `net_guard.ip_is_public` unless the operator granted the
-  exact host to ``mail_accounts`` in ``[private_hosts]``, and the socket is connected
+  host to ``mail_accounts`` in ``[private_hosts]``, and the socket is connected
   to the address that was checked while TLS still verifies the typed name. So
   DNS cannot change its answer between the check and the connect. The bot box
   is operator-configured and is not checked.
@@ -179,14 +179,14 @@ def reveal_password(password) -> str:
 def checked_address(host: str, port: int, *, private_hosts=()) -> str:
     """The address to connect to for ``host``, or `ConnectRefused`.
 
-    Every address the name resolves to must be public, unless the exact host
-    is listed in ``private_hosts``. The first one is the one connected to.
+    Every address the name resolves to must be public, unless ``private_hosts``
+    covers the host. The first one is the one connected to.
     """
     name = net_guard.normal_host(host)
     addresses = net_guard.host_addresses(host, port)
     if not addresses:
         raise ConnectRefused("dns_failed", name)
-    if name not in net_guard.host_set(private_hosts):
+    if not net_guard.is_listed(name, private_hosts):
         if net_guard.first_non_public(addresses) is not None:
             raise ConnectRefused("address_not_public", name)
     return str(addresses[0])

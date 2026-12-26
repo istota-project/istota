@@ -3889,6 +3889,21 @@ class TestTheBrowsersGrantReachesTheFirewall:
         self._lookup(fx, tmp_path, '["-s"]', {"-s": "10.0.0.5 STREAM\\n"})
         assert (tmp_path / "getent-calls").read_text().strip() == "ahostsv4 -- -s"
 
+    def test_a_wildcard_is_not_looked_up_and_the_address_beside_it_is(self, fx, tmp_path):
+        """A firewall cannot open a name nobody has asked for yet."""
+        result = self._lookup(fx, tmp_path, "[]", {"10.0.0.5": "10.0.0.5 STREAM\\n"}, config=(
+            '[private_hosts]\n"*.corp.example" = ["browser"]\n"10.0.0.5" = ["browser"]\n'
+        ))
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.split() == ["10.0.0.5"]
+        assert result.stderr == ""
+        assert (tmp_path / "getent-calls").read_text().splitlines() == ["ahostsv4 -- 10.0.0.5"]
+
+    def test_a_wildcard_alone_opens_nothing(self, fx, tmp_path):
+        result = self._lookup(fx, tmp_path, "[]", {}, config='[private_hosts]\n"*.corp.example" = ["browser"]\n')
+        assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
+        assert not (tmp_path / "getent-calls").exists()
+
     def test_no_grant_looks_nothing_up(self, fx, tmp_path):
         result = self._lookup(fx, tmp_path, "[]", {})
         assert result.returncode == 0, result.stderr
@@ -4116,6 +4131,12 @@ class TestTheBrowsersPrivateHostsComeFromTheConfig:
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == "hosts=ok.example"
 
+    def test_a_wildcard_crosses_whole(self, fx):
+        """Unexpanded: a shell that globbed it would list the working directory."""
+        result = self._hosts(fx, '[private_hosts]\n"*.corp.example" = ["browser"]\n"10.0.0.5" = ["browser"]\n')
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "hosts=*.corp.example,10.0.0.5"
+
     # Each with the grant both readers must reach, so that two readers granting
     # nothing cannot pass as agreement.
     PARITY_DOCUMENTS = {
@@ -4161,6 +4182,12 @@ class TestTheBrowsersPrivateHostsComeFromTheConfig:
             '[browser]\nprivate_hosts = [" a.example "]\n[private_hosts]\n" b.example " = ["browser"]\n',
             {"a.example", "b.example"},
         ),
+        "wildcards": (
+            '[browser]\nprivate_hosts = [" *.old.example "]\n[private_hosts]\n"*.corp.example" = ["browser"]\n'
+            '"*" = ["browser"]\n"*.example" = ["browser"]\n"*.0.0.5" = ["browser"]\n"a.*.example" = ["browser"]\n'
+            '"*.feeds.example" = ["feeds"]\n',
+            {"*.old.example", "*.corp.example"},
+        ),
         "two-spellings-of-one-name": (
             '[private_hosts]\n"wiki.example" = ["browser"]\n"WIKI.EXAMPLE." = ["browser"]\n',
             {"wiki.example", "WIKI.EXAMPLE."},
@@ -4172,13 +4199,16 @@ class TestTheBrowsersPrivateHostsComeFromTheConfig:
         """Root reads the TOML here with no istota to import, so this is what holds
         the two readers in step."""
         from istota.config import PRIVATE_HOST_PATTERN, load_config
+        from istota.sandbox.net_guard import is_wildcard_host
 
         result = self._hosts(fx, document)
         assert result.returncode == 0, result.stderr
         from_script = {h for h in result.stdout.strip().removeprefix("hosts=").split(",") if h}
 
         loaded = load_config(fx.stack / "config" / "config.toml", apply_db_overlays=False)
-        from_loader = {h for h in loaded.browser.private_hosts if re.fullmatch(PRIVATE_HOST_PATTERN, h)}
+        from_loader = {
+            h for h in loaded.browser.private_hosts if re.fullmatch(PRIVATE_HOST_PATTERN, h) or is_wildcard_host(h)
+        }
 
         assert from_script == from_loader
         assert from_script == expected
@@ -4186,7 +4216,10 @@ class TestTheBrowsersPrivateHostsComeFromTheConfig:
     def test_its_pattern_is_the_configs(self):
         from istota.config import PRIVATE_HOST_PATTERN
 
+        from istota.sandbox.net_guard import WILDCARD_HOST_PATTERN
+
         assert f'PATTERN = r"{PRIVATE_HOST_PATTERN}"' in SCRIPT.read_text()
+        assert f'WILDCARD = r"{WILDCARD_HOST_PATTERN}"' in SCRIPT.read_text()
 
 
 class _VpnStack:
@@ -4206,6 +4239,9 @@ class _VpnStack:
             shutil.copy(REPO / "docker" / name, fx.src / "docker")
         self.config(self.CONFIG)
         self.secret(self.KEY, "stub-key")
+        # A list of today, so that only TestTheVpnServerList sees one fetched.
+        self.servers = fx.stack / "vpn-servers" / "servers.json"
+        self.server_list(self.servers, ["pl-waw-wg-101", "pl-waw-wg-102"])
         # Any character device: the one the service needs is not on every machine.
         fx.env["ISTOTA_VPN_TUN_DEVICE"] = "/dev/null"
         stub = Path(fx.env["PATH"].split(":")[0]) / "docker"
@@ -4223,6 +4259,12 @@ class _VpnStack:
             '    printf "%b" "$answer"; case "$answer" in address=*) exit 0 ;; *) exit 1 ;; esac ;;\n'
             '  *" inspect "*RestartCount*) echo "${STUB_VPN_STATE:-running healthy 0}"; exit 0 ;;\n'
             '  *" logs --tail "*) printf "%b" "${STUB_VPN_LOGS:-}" >&2; exit 0 ;;\n'
+            # gluetun's updater: STUB_SERVERS is the file it leaves in the mounted directory.
+            '  *" run "*" update -enduser "*)\n'
+            '    for a in "$@"; do case "$a" in *:/gluetun) dir="${a%:/gluetun}" ;; esac; done\n'
+            '    [ -z "${STUB_SERVERS:-}" ] || cp "$STUB_SERVERS" "$dir/servers.json"\n'
+            '    [ -z "${STUB_UPDATE_FAILS:-}" ] || echo "2026-01-01T00:00:00Z ERROR not enough servers found"\n'
+            '    exit "${STUB_UPDATE_FAILS:-0}" ;;\n'
             '  *"docker-compose.vpn.yml"*" config --services "*) printf "daemon\\nweb\\nnginx\\nvpn\\n"; exit 0 ;;\n',
             1,
         ))
@@ -4235,6 +4277,15 @@ class _VpnStack:
         path.parent.mkdir(exist_ok=True)
         path.unlink(missing_ok=True)
         path.write_text(value)
+
+    @staticmethod
+    def server_list(path: Path, names: list[str], *, age: int = 0, provider: str = "mullvad") -> Path:
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps({"version": 1, provider: {
+            "version": 4, "timestamp": int(time.time()) - age,
+            "servers": [{"vpn": "wireguard", "hostname": name} for name in names],
+        }}))
+        return path
 
     def up(self, **env: str) -> tuple[subprocess.CompletedProcess, str, dict[str, str]]:
         """The run, the `compose up` it made and that call's environment."""
@@ -4911,6 +4962,15 @@ class TestVpnResume:
         assert suspended.acts() == ["start vpn1"]
         assert not suspended.path.exists()
 
+    def test_a_try_brings_an_old_server_list_up_to_date(self, suspended):
+        suspended.server_list(suspended.servers, ["pl-waw-wg-101"], age=2 * 86400)
+        suspended.after_start(suspended.HEALTHY)
+        suspended.fx.calls.unlink(missing_ok=True)
+        suspended.fx.run("vpn", "resume")
+        calls = suspended.fx.docker_calls()
+        (update,) = [c for c in calls if " update -enduser " in c]
+        assert calls.index(update) < calls.index("start vpn1")
+
     def test_one_that_came_back_by_itself_is_not_restarted(self, suspended):
         suspended.now(suspended.HEALTHY)
         assert suspended.fx.run("vpn", "resume").returncode == 0
@@ -5196,7 +5256,7 @@ class TestTheVpnOverlay:
 
         text = "".join((REPO / "docker" / n).read_text() for n in (vpn.OVERLAY, "docker-compose.yml"))
         names = set(re.findall(r"\$\{((?:ISTOTA_)?VPN_[A-Z_]+)", text))
-        assert len(names) == 13, sorted(names)
+        assert len(names) == 14, sorted(names)
         for config in ("", vpn.CONFIG):
             vpn.config(config)
             _result, _call, env = vpn.up()
@@ -5286,6 +5346,115 @@ class TestTheVpnOverlay:
         assert base["services"]["browser"]["environment"]["VPN_HOSTS"] == "${VPN_HOSTS:-}"
 
 
+class TestTheVpnServerList:
+    """gluetun knows only the servers its release was built with, and leaves out a
+    relay it does not know. `up` has its updater write a newer list first."""
+
+    OWNED = ["pl-waw-wg-001", "pl-waw-wg-002"]
+
+    @pytest.fixture
+    def listed(self, vpn):
+        vpn.servers.unlink()
+        vpn.servers.parent.rmdir()
+        vpn.config(vpn.CONFIG + f"relays = {json.dumps(self.OWNED)}\n")
+        return vpn
+
+    def fetched(self, vpn, names, **kwargs) -> str:
+        """The file the updater leaves, for STUB_SERVERS."""
+        return str(vpn.server_list(vpn.fx.stack / "fetched.json", names, **kwargs))
+
+    def updates(self, vpn) -> list[str]:
+        return [call for call in vpn.fx.docker_calls() if " update -enduser " in call]
+
+    def test_a_missing_list_is_fetched_before_the_up(self, listed):
+        fetched = self.fetched(listed, self.OWNED)
+        result, call, env = listed.up(STUB_SERVERS=fetched)
+        assert listed.servers.read_text() == Path(fetched).read_text()
+        assert listed.servers.stat().st_mode & 0o777 == 0o644
+        assert [p.name for p in listed.servers.parent.iterdir()] == ["servers.json"]
+        assert env["ISTOTA_VPN_SERVERS_DIR"] == str(listed.servers.parent)
+        (update,) = self.updates(listed)
+        assert listed.image() in update and update.endswith("-providers mullvad -minratio 0.5")
+        # It talks to the provider's site, so it gets no key and no capability.
+        assert "secret" not in update and "--cap-drop ALL" in update
+        calls = listed.fx.docker_calls()
+        assert calls.index(update) < calls.index(call)
+        assert "WARNING" not in result.stdout + result.stderr
+
+    @pytest.mark.parametrize("names,age,fetches", [
+        (["pl-waw-wg-001", "pl-waw-wg-002"], 3600, 0),
+        (["pl-waw-wg-001", "pl-waw-wg-002"], 2 * 86400, 1),
+        (["pl-waw-wg-001"], 3600, 1),
+        (["pl-waw-wg-001", "pl-waw-wg-002"], -3600, 1),
+    ])
+    def test_it_is_fetched_again_when_old_or_short_of_a_relay(self, listed, names, age, fetches):
+        listed.server_list(listed.servers, names, age=age)
+        listed.up(STUB_SERVERS=self.fetched(listed, self.OWNED))
+        assert len(self.updates(listed)) == fetches
+
+    @pytest.mark.parametrize("env", [{"STUB_UPDATE_FAILS": "1"}, {}], ids=["fails", "leaves nothing"])
+    def test_a_failed_fetch_keeps_the_old_list_and_starts_the_vpn(self, listed, env):
+        listed.server_list(listed.servers, self.OWNED, age=2 * 86400)
+        before = listed.servers.read_text()
+        result, call, _env = listed.up(**env)
+        output = result.stdout + result.stderr
+        assert "mullvad's server list could not be updated" in output
+        assert ("not enough servers found" in output) == bool(env)
+        assert listed.servers.read_text() == before
+        assert [p.name for p in listed.servers.parent.iterdir()] == ["servers.json"]
+        assert listed.OVERLAY in call
+
+    def test_a_list_of_another_provider_is_not_taken(self, listed):
+        listed.up(STUB_SERVERS=self.fetched(listed, self.OWNED, provider="ivpn"))
+        assert not listed.servers.exists()
+
+    def test_a_relay_the_provider_does_not_have_is_named(self, listed):
+        fetched = self.fetched(listed, ["pl-waw-wg-001"])
+        result, _call, _env = listed.up(STUB_SERVERS=fetched)
+        warning = "mullvad has no server pl-waw-wg-002"
+        assert warning in result.stdout + result.stderr
+        assert "leaves from the others" in result.stdout + result.stderr
+        assert warning in listed.fx.run("vpn", "status").stdout
+
+    def test_no_relay_the_provider_has(self, listed):
+        fetched = self.fetched(listed, ["se-mma-wg-001"])
+        result, _call, _env = listed.up(STUB_SERVERS=fetched)
+        assert "none of the relays" in result.stdout + result.stderr
+
+    @pytest.mark.parametrize("provider", ["custom", "protonvpn"])
+    def test_a_provider_whose_list_cannot_be_fetched(self, vpn, provider):
+        """`custom` has none, and Proton's needs the account's password."""
+        vpn.config(vpn.CONFIG.replace("mullvad", provider)
+                   + f'endpoint = "192.0.2.10:51820"\npublic_key = "{"A" * 43}="\n')
+        result, call, _env = vpn.up()
+        assert vpn.OVERLAY in call
+        assert self.updates(vpn) == []
+        assert "could not be updated" not in result.stdout + result.stderr
+
+    def test_a_vpn_that_is_left_out_fetches_nothing(self, listed):
+        listed.secret(listed.KEY, "")
+        listed.up()
+        assert self.updates(listed) == []
+
+    def test_the_container_reads_it_and_cannot_write_it(self):
+        import yaml
+
+        service = yaml.safe_load((REPO / "docker" / _VpnStack.OVERLAY).read_text())["services"]["vpn"]
+        (mount,) = service["volumes"]
+        assert mount["read_only"] is True
+        assert service["environment"]["STORAGE_FILEPATH"] == f"{mount['target']}/servers.json"
+
+    def test_gluetuns_warning_about_the_read_only_list_is_not_a_problem(self, listed):
+        logs = (
+            "2026-01-01T00:00:00Z WARN [storage] failed writing servers to file: open "
+            "/servers/servers.json: read-only file system\\n"
+        )
+        result = listed.fx.run(
+            "vpn", "status", STUB_VPN_CONTAINER="vpn1", STUB_VPN_STATE="running unhealthy 0", STUB_VPN_LOGS=logs,
+        )
+        assert "failed writing" not in result.stdout
+
+
 class TestTheVpnReader:
     """Root reads `[vpn]` with no istota to import, so these hold it to the loader."""
 
@@ -5305,6 +5474,10 @@ class TestTheVpnReader:
         "hosts-malformed": (
             f'[vpn]\n{BASE}hosts = ["https://a.example", "b.example:80", "*.example", "c.example,d.example", '
             '"e.example\\nX=1", "", "ok.example", "10.0.0.5", "2001:db8::1"]\n'
+        ),
+        "hosts-with-wildcards": (
+            f'[vpn]\n{BASE}hosts = [" *.PL. ", "pl", "*.example.com", "*.", "*.*.example.org", "a.*.example.org", "*b.example"]\n'
+            'direct_hosts = ["*.gov.pl"]\n'
         ),
         "hosts-of-other-types": f'[vpn]\n{BASE}hosts = ["a.example", 7, 1.5, true, ["b.example"], {{c = 1}}]\n',
         "hosts-a-string": f'[vpn]\n{BASE}hosts = "a.example"\n',
@@ -5418,6 +5591,7 @@ class TestTheVpnReader:
             "hosts": "example.com", "provider": "mullvad",
             "address": "10.64.0.2/32", "countries": "Poland", "cities": "",
         }
+        assert answers["hosts-with-wildcards"]["sites"] == "pl,example.com,!gov.pl"
         assert answers["custom"]["endpoint_ip"] == "192.0.2.10"
         assert answers["countries-all-bad"]["problem"]
         assert answers["uses-none"]["uses"] == answers["uses-none"]["hosts"] == ""

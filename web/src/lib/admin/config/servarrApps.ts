@@ -131,7 +131,7 @@ function localName(host: string): boolean {
  * The host as typed, the way the skill's `urlsplit(...).hostname` reads it:
  * no userinfo or port, brackets dropped, lowercased, no trailing dot. The
  * browser's own hostname is canonicalised (`[fd00:0::5]`, `10.1`, punycode)
- * and would never match the exact entry the skill compares against.
+ * and would not match the entry the skill compares against.
  */
 function typedHost(url: string): string {
   const authority = url
@@ -143,6 +143,23 @@ function typedHost(url: string): string {
     ? hostPort.slice(1, hostPort.indexOf(']'))
     : hostPort.replace(/:\d*$/, '');
   return host.toLowerCase().replace(/\.$/, '');
+}
+
+/**
+ * Whether the grants cover a host, as `net_guard.is_listed` decides it for the
+ * skill; that copy is the authoritative one. An entry is an exact name, or
+ * `*.lab.example.com` for every name below it and not that name itself.
+ */
+function isGranted(host: string, privateHosts: string[]): boolean {
+  if (host.includes('*')) return false;
+  for (const entry of privateHosts.map(normalHost)) {
+    if (entry === host) return true;
+    const wildcard = /^\*(\.[a-z0-9_-]+)+\.[a-z][a-z0-9_-]*$/.test(entry);
+    if (wildcard && /^[a-z0-9_-]+(\.[a-z0-9_-]+)*$/.test(host) && host.endsWith(entry.slice(1))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -199,7 +216,7 @@ export function privateHostNeed(
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
   const host = typedHost(url);
   if (!host) return null;
-  if (new Set(privateHosts.map(normalHost)).has(host)) return null;
+  if (isGranted(host, privateHosts)) return null;
   if (parsed.protocol === 'http:') {
     return {
       host,

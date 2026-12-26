@@ -345,8 +345,11 @@ class NetworkProxy:
         # A limited task's `egress-refused.jsonl`; None records nothing.
         self.refusal_log = refusal_log
         self.broker = broker
-        # Exact names whose addresses may be non-public; nothing is implied.
-        self.private_hosts = net_guard.host_set(private_hosts)
+        # Exact names whose addresses may be non-public. A wildcard is left out,
+        # since this allowlist has none.
+        self.private_hosts = frozenset(
+            host for host in net_guard.host_set(private_hosts) if not net_guard.is_wildcard_host(host)
+        )
         # Raw tunnels' upstream sockets, which have no timeout: `stop` wakes them.
         self._upstreams: set[socket.socket] = set()
         self._upstreams_lock = threading.Lock()

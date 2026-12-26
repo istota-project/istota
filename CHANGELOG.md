@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `[private_hosts]` takes wildcards. `"*.lab.example.com" = ["feeds"]` grants every name below that domain, at any depth. `heartbeat` and `egress` still take exact names only, and a wildcard for `browser` needs the IPv4 address of each server beside it.
+- `[vpn]` `hosts` and `direct_hosts` accept `"*.pl"` as another way to write `"pl"`, which covers every site under `.pl`.
+
 ### Changed
 
 - Admins can confirm a configuration change, a backup, a browser console or a changed login address with their password again, and a mailed code stays the alternative. 0.59.0 took only the code where mail is set up. Exporting stored credentials still takes the code.
@@ -14,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The VPN for web reads can use a provider's newest servers. A server in `relays` that was newer than the VPN software was dropped without a word, so the VPN could leave from another country in the same list. The provider's current list is now fetched before the VPN starts, and `istota-stack vpn status` names a server the provider does not have.
 - Adding a credential asks for its site. The form called the site optional, but without one no access could be given and no task could use the credential. It stays optional for a secret that tasks may read. A credential already stored without a site has "Add a site" in its menu, which leads on to who may use it.
 - A credential's access now also decides which tasks can read it. A secret marked "Tasks may read the secret" was readable in every room, whatever its access said. One that shows "No access yet" can no longer be read until you choose its rooms.
 - A secret that tasks may read can have access without a site, and assignments and jobs without a room can ask for one. Those you already have keep all rooms and scheduled tasks until you narrow them, unless their KeePass entry says `istota:nogrant`. Heartbeat shell checks and tasks from `TASKS.md` can no longer read a stored credential, since they run in no room.

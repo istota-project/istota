@@ -28,6 +28,7 @@ from istota.config_editor import edits, handoff, schema
 from istota.config_editor.secrets import SENTINEL, redact_document
 from istota.config_mapper import collect_problems
 from istota.lib import toml_write
+from istota.sandbox.net_guard import is_listed
 from istota.webui import admin_config_view as view
 from istota.webui.admin_config_view import is_secret_path
 
@@ -266,6 +267,14 @@ class TestShapes:
         assert entry in config.private_hosts
         assert entry in config.browser.private_hosts
 
+    @pytest.mark.parametrize("entry", ["*", "*.lan", "*.*.example.internal", "*.0.0.5", "a.*.example.internal"])
+    def test_a_wildcard_too_broad_or_misplaced_warns_and_grants_nothing(self, tmp_path, entry):
+        config, problems = _load(tmp_path, f'[private_hosts]\n"{entry}" = ["feeds"]\n')
+        assert _kinds(problems) == [("warning", ("private_hosts",))]
+        assert "two labels" in problems[0]["message"]
+        assert not is_listed("a.b.example.internal", config.feeds.private_hosts)
+        assert not is_listed("10.0.0.5", config.feeds.private_hosts)
+
     def test_two_spellings_of_one_host_both_land(self, tmp_path):
         config, _ = _load(tmp_path, '[private_hosts]\n"wiki.lan" = ["feeds"]\n"WIKI.LAN." = ["feeds"]\n')
         assert config.feeds.private_hosts == ["wiki.lan", "WIKI.LAN."]
@@ -280,6 +289,54 @@ class TestShapes:
         config, problems = _load(tmp_path, '[private_hosts]\n" wiki.lan " = ["feeds"]\n"wiki.lan" = ["feeds"]\n')
         assert problems == []
         assert config.feeds.private_hosts == ["wiki.lan"]
+
+
+class TestAWildcard:
+    WILDCARD = "*.example.internal"
+
+    @pytest.mark.parametrize("consumer", [c for c in PRIVATE_HOST_CONSUMERS if c not in ("browser", "heartbeat", "egress")])
+    def test_it_is_a_grant_like_a_name(self, tmp_path, consumer):
+        config, problems = _load(tmp_path, f'[private_hosts]\n"{self.WILDCARD}" = ["{consumer}"]\n')
+        assert problems == []
+        assert _grants(config) == {
+            name: [self.WILDCARD] if name == consumer else [] for name in PRIVATE_HOST_CONSUMERS
+        }
+
+    @pytest.mark.parametrize("consumer", ["heartbeat", "egress"])
+    def test_a_consumer_that_takes_exact_names_drops_it_and_the_others_keep_it(self, tmp_path, consumer):
+        config, problems = _load(
+            tmp_path, f'[private_hosts]\n"{self.WILDCARD}" = ["{consumer}", "feeds"]\n"{HOST}" = ["{consumer}"]\n',
+        )
+        assert _kinds(problems) == [("discarded", ("private_hosts", self.WILDCARD))]
+        assert consumer in problems[0]["message"] and "exact" in problems[0]["message"]
+        assert getattr(config, consumer).private_hosts == [HOST]
+        assert config.feeds.private_hosts == [self.WILDCARD]
+        assert config.private_hosts == {self.WILDCARD: ["feeds"], HOST: [consumer]}
+
+    @pytest.mark.parametrize("consumer", ["heartbeat", "egress"])
+    def test_the_old_key_is_held_to_it_too(self, tmp_path, consumer):
+        config, problems = _load(tmp_path, f'[{consumer}]\nprivate_hosts = ["{self.WILDCARD}"]\n')
+        assert ("discarded", ("private_hosts", self.WILDCARD)) in _kinds(problems)
+        assert getattr(config, consumer).private_hosts == []
+
+    def test_a_plan_naming_it_for_an_exact_consumer_is_refused(self):
+        assert apply.collect({"private_hosts": {self.WILDCARD: ["egress"]}}).refused
+        assert not apply.collect({"private_hosts": {self.WILDCARD: ["feeds"]}}).refused
+
+    @pytest.mark.parametrize("beside", [
+        "", '"10.0.0.5" = ["feeds"]', '"wiki.example.com" = ["browser"]', '"fd00::5" = ["browser"]',
+    ])
+    def test_the_browser_is_told_the_firewall_needs_an_address(self, tmp_path, beside):
+        config, problems = _load(tmp_path, f'[private_hosts]\n"{self.WILDCARD}" = ["browser"]\n{beside}\n')
+        assert _kinds(problems) == [("warning", ("private_hosts",))]
+        assert self.WILDCARD in problems[0]["message"]
+        assert '"10.0.0.5" = ["browser"]' in problems[0]["message"]
+        assert self.WILDCARD in config.browser.private_hosts
+
+    @pytest.mark.parametrize("beside", ['"10.0.0.5" = ["browser"]', f'"{HOST}" = ["browser"]'])
+    def test_with_an_address_or_a_name_below_it_there_is_no_warning(self, tmp_path, beside):
+        config, problems = _load(tmp_path, f'[private_hosts]\n"{self.WILDCARD}" = ["browser"]\n{beside}\n')
+        assert problems == []
 
 
 class TestThroughTheDocumentPaths:

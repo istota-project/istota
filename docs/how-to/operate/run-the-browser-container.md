@@ -28,16 +28,24 @@ If the machine is short of memory, set `BROWSER_MAX_INSTANCES=1` in `.env` and r
 
 ## Let it reach an internal site
 
-The browser reaches public addresses only. Add each internal host by its exact name to `config.toml`, or to `private_hosts` under General in Admin > Configuration:
+The browser reaches public addresses only. Add each internal host by its name to `config.toml`, or to `private_hosts` under General in Admin > Configuration:
 
 ```toml
 [private_hosts]
 "wiki.example.internal" = ["browser"]
 ```
 
+For every site below one domain, use a [wildcard](../../reference/configuration/core.md#wildcards) and add the IPv4 address of each server they are on. The firewall opens only those addresses:
+
+```toml
+[private_hosts]
+"*.lab.example.com" = ["browser"]
+"10.0.0.5" = ["browser"]
+```
+
 If the host is in the table already, add `"browser"` to its list. A second line for the same host is an error. Then restart the stack, unless you made the change on the Configuration page, which does it for you.
 
-The site has to run on another machine than Istota: the browser cannot reach services on its own host. Istota's own address is refused too, and no grant opens it. If the site's address changes, the browser finds it again within five minutes. If it still cannot, look for a name that did not resolve in `journalctl -u istota-browser-grants`.
+The site has to run on another machine than Istota: the browser cannot reach services on its own host. Istota's own address is refused too, and no grant opens it. If the address of a site listed by name changes, the browser finds it again within five minutes. An address you listed yourself has to be changed by hand. If it still cannot, look for a name that did not resolve in `journalctl -u istota-browser-grants`.
 
 ## Sign in to a site for a user
 

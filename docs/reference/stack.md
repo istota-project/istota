@@ -324,7 +324,7 @@ When a page cannot be loaded, the answer is `navigation_failed` with a `reason`:
 
 The container's log has a line for each connection the proxy could not make: `egress_proxy failed CONNECT host:port: cause`.
 
-`[private_hosts]` with `"browser"` in a host's list opens that host in both. The machine resolves each granted name when the stack starts and every five minutes after, and opens the addresses it gets. A name that does not resolve opens nothing and logs a warning in the journal of `istota-browser-grants.service`. A granted name still cannot reach:
+`[private_hosts]` with `"browser"` in a host's list opens that host in both. The machine resolves each granted name when the stack starts and every five minutes after, and opens the addresses it gets. A name that does not resolve opens nothing and logs a warning in the journal of `istota-browser-grants.service`. A [wildcard](configuration/core.md#wildcards) opens the proxy alone, so the addresses of its servers are listed beside it. A granted name still cannot reach:
 
 - Istota's own address, `hostname` and `public_hostname` in `[site]`. The proxy takes these names from the config when `istota-stack` starts the stack, so a change needs `istota-stack up`
 - the browser container's own loopback, where its API and debugging ports are
@@ -340,6 +340,8 @@ With [`[vpn]`](configuration/core.md#vpn) on, one more container, `vpn`, holds t
 `istota-stack vpn status` shows its state and the current exit, and `istota-stack vpn rotate` [moves to another server](cli/istota-stack.md#the-vpn-for-web-reads). `istota doctor --only runtime.vpn` checks the connection, as the daemon does every hour.
 
 `istota-vpn-watch.timer` on the machine looks at the container every minute, restarts it when nothing gets through, and stops it when that does not help. The VPN is then [suspended](cli/istota-stack.md#the-vpn-for-web-reads), and `[vpn] when_down` decides what reads of its sites do. An outage is recorded in `/srv/app/istota/vpn/state.json`, which only the machine writes and the daemon, the web service and the browser can read. When that file is damaged, those reads go through the VPN or fail.
+
+The [provider's servers](configuration/core.md#vpn) are listed in `/srv/app/istota/vpn-servers/servers.json`. The VPN container can read it and not change it. Without that file it uses the list in its image.
 
 ### Console and API access
 

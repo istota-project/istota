@@ -184,6 +184,7 @@ Hosts that parts of Istota may reach on a private, loopback or reserved address.
 [private_hosts]
 "wiki.example.internal" = ["browser"]
 "rss.example.internal" = ["browser", "feeds"]
+"*.lab.example.com" = ["feeds", "wordpress"]
 "10.0.0.5" = ["servarr"]
 ```
 
@@ -202,7 +203,7 @@ A grant reaches only the consumers it names, and lets a different thing happen f
 | `ntfy` | The user who enters an ntfy server in Settings > Connections | The daemon [sends that user's pushes](messaging.md#ntfy-push-notifications) to the host, with the token or password they entered. Plain HTTP is allowed to any server, listed or not |
 | `bookmarks` | The user who enters a Karakeep address there | The [`bookmarks` skill](../skills.md) sends that user's API key to the host. Plain HTTP is allowed to any server, listed or not |
 
-- A key is an exact host name or IP address. Case and a trailing dot are ignored. A key with a scheme, port, path or wildcard matches nothing, and the load warns about it.
+- A key is a host name or an IP address, matched exactly, or a [wildcard](#wildcards). Case and a trailing dot are ignored. A key with a scheme, port or path matches nothing, and the load warns about it.
 - A name with letters outside ASCII is written in its punycode form (`xn--…`), here and in the address of the site.
 - A host name with a dot must be quoted. TOML reads `wiki.internal = ["browser"]` as a nested table, which is discarded and grants nothing.
 - Each host has one line. A second line for the same host is a TOML error.
@@ -211,6 +212,21 @@ A grant reaches only the consumers it names, and lets a different thing happen f
 Admin > Configuration shows the table as `private_hosts` under General, written as TOML with the `[private_hosts]` line included. An edit there needs the typed confirmation.
 
 This table does not affect [`[security.network] extra_hosts`](security.md#securitynetwork), which opens a host to every task's shell.
+
+### Wildcards
+
+`"*.lab.example.com"` grants every name below `lab.example.com`, at any depth: `wiki.lab.example.com` and `a.b.lab.example.com`. It does not grant `lab.example.com` itself, which needs its own line.
+
+- The asterisk stands alone at the start, and at least two labels follow it. `"*"` and `"*.com"` grant nothing, and the load warns about them.
+- Use a wildcard only for a domain whose DNS you control. Whoever can add a name below it can point that name at any private address, and Istota then connects there.
+- `heartbeat` and `egress` take exact names only, since a task writes the host they reach. A wildcard that names one of them is discarded for it and kept for the others.
+- `browser` needs the address of each server too. Chrome's proxy reads the wildcard, but the firewall outside it opens only addresses. A wildcard with neither an IPv4 address nor a name below it granted to `browser` logs a warning.
+
+```toml
+[private_hosts]
+"*.lab.example.com" = ["browser"]
+"10.0.0.5" = ["browser"]
+```
 
 ### Old keys
 
@@ -248,9 +264,9 @@ address = "10.64.0.2/32"
 | `enabled` | `false` | Use the VPN. Only `true` without quotes turns it on. The other settings are kept while it is off |
 | `provider` | `""` | `"airvpn"`, `"fastestvpn"`, `"ivpn"`, `"mullvad"`, `"nordvpn"`, `"protonvpn"`, `"surfshark"` or `"windscribe"`, or `"custom"` for any other WireGuard server. An enabled VPN needs one |
 | `uses` | `["browser", "web_fetch", "feeds"]` | What reads through the VPN. `browser` is the bot's browser, PDFs included. `web_fetch` is pages read without the browser. `feeds` is RSS and Atom feeds, Tumblr and Are.na. What is left out reads every site directly, also one in `hosts`. `[]` is nothing |
-| `hosts` | `[]` | Sites to read through the VPN. Each entry covers its subdomains too. An IP address covers only itself |
+| `hosts` | `[]` | Sites to read through the VPN. Each entry covers its subdomains too, and a whole top-level domain works: `"pl"` covers every `.pl` site. `"*.pl"` means the same as `"pl"`. An IP address covers only itself |
 | `all_sites` | `false` | Read every website through the VPN, whatever `hosts` says. A host on a private address is still reached directly |
-| `direct_hosts` | `[]` | Sites never read through the VPN, with their subdomains. Wins over `hosts` and `all_sites` |
+| `direct_hosts` | `[]` | Sites never read through the VPN, with their subdomains, written as in `hosts`. Wins over `hosts` and `all_sites` |
 | `when_down` | `"direct"` | What reads of the VPN's sites do while the VPN is suspended. `"direct"` reads them from the server's own address (fail open). `"block"` refuses them (fail closed) |
 | `countries` | `[]` | Countries the VPN may leave from, by their English names. Not possible with `windscribe`, whose servers are listed by city |
 | `cities` | `[]` | Cities it may leave from. With `countries` set, a server must match both |
@@ -260,6 +276,8 @@ address = "10.64.0.2/32"
 | `public_key` | `""` | For `custom` only: the server's public key |
 
 - With several servers to choose from, one is picked at random each time the VPN starts. With `countries`, `cities` and `relays` all empty, it can be in any country. [`istota-stack vpn rotate`](../cli/istota-stack.md#the-vpn-for-web-reads) picks again.
+- The list of a provider's servers is fetched when the stack starts and before a suspended VPN is tried again, if the stored one is more than a day old or lacks one of the `relays`. The request goes to the provider from the server's own address. If it fails, the VPN uses the list it has. `protonvpn` always uses the list that came with this version.
+- A server in `relays` that the provider does not have is left out. `istota-stack up` and [`istota-stack vpn status`](../cli/istota-stack.md#the-vpn-for-web-reads) name it.
 - With `custom` the exit is that one server, and `countries`, `cities` and `relays` are ignored.
 - An invalid entry in a list is dropped with a warning, and `istota apply` and Admin > Configuration refuse the change. If nothing valid is left in `countries`, `cities` or `relays`, the VPN does not start, because an empty list would mean any country. If nothing valid is left in `uses`, everything uses the VPN, as when `uses` is not set. Any other value of `when_down` is read as `"block"`.
 - Site lists apply to the address a read goes to. Tumblr and Are.na are read from `api.tumblr.com` and `api.are.na`, so `tumblr.com` and `are.na` in `hosts` or `direct_hosts` cover them.
