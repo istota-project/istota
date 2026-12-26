@@ -9,6 +9,12 @@ VPN cannot carry fails; no caller goes out directly instead. The host may
 suspend a VPN that stays down and let its sites be read directly, which it says
 in `STATE_FILE`; `applies` reads that at each connection, so nothing restarts.
 
+A host can have an exit of its own, a list of Mullvad relays. `VpnRoute.way` is
+`applies` with that answer, and `handshake` is what to say to the proxy for it:
+each relay has a SOCKS5 proxy that the tunnel reaches, and a connection made
+through that one leaves from the relay. An exit that does not work fails the
+read, which never leaves from another one.
+
 Two images hold this file, so it imports nothing from istota, and the callers
 pass in what `net_guard` worked out, which has another import name in each. Each
 caller does its own socket I/O.
@@ -25,6 +31,8 @@ import json
 import os
 import re
 import stat
+import time
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 
 # The service and port in `docker/docker-compose.vpn.yml`.
@@ -38,6 +46,14 @@ DIRECT_MARK = "!"
 
 # In `VpnRoute.host_exits`, the exit the tunnel itself has. No exit may be named so.
 DEFAULT_EXIT = "default"
+
+# A relay's proxy, which only the tunnel reaches.
+RELAY_PROXY_PORT = 1080
+RELAY_PROXY_NETWORK = ipaddress.IPv4Network("10.124.0.0/16")
+# The most a caller waits for a relay to answer, before it tries the next one.
+RELAY_ANSWER_SECONDS = 5.0
+_RELAY_ADDRESS_KEPT_SECONDS = 3600
+_RELAY_FAILURE_SECONDS = 300
 
 # Written by `istota-stack` on the host and bound by `docker-compose.vpn-state.yml`.
 # No file means the VPN is in normal use.
@@ -118,6 +134,20 @@ def reads_go_direct(path: str = STATE_FILE) -> bool:
 
 
 @dataclass(frozen=True)
+class Way:
+    """How one connection goes through the VPN: by the tunnel's own exit, or by
+    the first of ``relays`` that works.
+
+    Ask ``exit`` which of the two it is, never whether there are relays. An exit
+    with another name than ``DEFAULT_EXIT`` and none is misconfigured, and the
+    read fails.
+    """
+
+    exit: str = DEFAULT_EXIT
+    relays: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class VpnRoute:
     """The hosts read through the VPN, and its proxy. No hosts when the VPN is off.
 
@@ -125,8 +155,8 @@ class VpnRoute:
     its subdomains, is read directly, and wins over the rest. ``follows_state``
     is off for a caller that asks about the VPN itself, which must not be answered
     by a direct read while the VPN is suspended. ``exits`` is each named exit's
-    relays, and ``host_exits`` the exit of each host that has its own. Nothing
-    asks for either yet: such a host is among ``hosts``, and leaves by the default.
+    relays, and ``host_exits`` the exit of each host that has its own, with its
+    subdomains, whether or not ``hosts`` has it.
     """
 
     hosts: tuple[str, ...] = ()
@@ -136,21 +166,57 @@ class VpnRoute:
     host_exits: tuple[tuple[str, str], ...] = ()
 
     def applies(self, host: str, public: bool) -> bool:
-        """Whether a connection to ``host`` goes through the VPN.
+        """Whether a connection to ``host`` goes through the VPN: `way`, for a
+        caller that does not know of exits yet."""
+        return self.way(host, public) is not None
+
+    def way(self, host: str, public: bool) -> Way | None:
+        """How a connection to ``host`` goes through the VPN, or None when it is
+        a direct one.
 
         ``host`` has been through `net_guard.normal_host`. ``public`` says every
         checked address is public: a private one was granted by the operator and
         is on our own network, which the tunnel does not reach.
         """
         if not public:
-            return False
+            return None
         through = [entry for entry in self.hosts if not entry.startswith(DIRECT_MARK)]
         direct = [entry[len(DIRECT_MARK):] for entry in self.hosts if entry.startswith(DIRECT_MARK)]
         if _is_listed(host, direct):
-            return False
-        if not (ALL_HOSTS in through or _is_listed(host, through)):
-            return False
-        return not (self.follows_state and reads_go_direct(STATE_FILE))
+            return None
+        name = self._own_exit(host)
+        if name is None:
+            if not (ALL_HOSTS in through or _is_listed(host, through)):
+                return None
+            name = DEFAULT_EXIT
+        if self.follows_state and reads_go_direct(STATE_FILE):
+            return None
+        if name == DEFAULT_EXIT:
+            return Way()
+        return Way(name, dict(self.exits).get(name, ()))
+
+    def _own_exit(self, host: str) -> str | None:
+        """The exit of the ``host_exits`` entry with the most labels, or None."""
+        best, name = -1, None
+        for entry, exit_name in self.host_exits:
+            if entry == ALL_HOSTS:
+                labels = 0
+            elif _is_listed(host, (entry,)):
+                labels = entry.count(".") + 1
+            else:
+                continue
+            if labels > best:
+                best, name = labels, exit_name
+        return name
+
+
+def through_exit(route: VpnRoute, name: str) -> VpnRoute:
+    """``route`` for a read told to leave by the exit ``name``: every public host
+    does, whatever the settings say of it and with the VPN suspended or not."""
+    return VpnRoute(
+        (ALL_HOSTS,), route.proxy, follows_state=False,
+        exits=route.exits, host_exits=((ALL_HOSTS, name),),
+    )
 
 
 def vpn_addresses(addresses) -> list[str]:
@@ -173,3 +239,158 @@ def connect_request(address: str, port: int) -> bytes:
 def connect_accepted(head: bytes) -> bool:
     """Whether the proxy's reply opened the tunnel: a complete 200 status line."""
     return _ACCEPTED.match(head) is not None
+
+
+# By relay, in this process: the address found with when, and when it last failed.
+_relay_addresses: dict[str, tuple[str, float]] = {}
+_relay_failures: dict[str, float] = {}
+
+
+def relay_proxy_host(relay: str) -> str:
+    """The name of the SOCKS5 proxy on a relay such as ``pl-waw-wg-101``."""
+    return f"{relay.replace('-wg-', '-wg-socks5-', 1)}.relays.mullvad.net"
+
+
+def relay_address(
+    relay: str, resolve: Callable[[str, int], Iterable], *, clock: Callable[[], float] = time.monotonic,
+) -> str | None:
+    """The address of a relay's proxy, or None, which counts as a relay that is down.
+
+    ``resolve`` takes a name and a port, as `net_guard`'s does, and may block for
+    as long as it likes: this comes before the VPN's proxy is connected to. An
+    answer outside ``RELAY_PROXY_NETWORK`` is not taken, or DNS would choose what
+    the VPN container connects to. One inside it is kept for an hour.
+    """
+    found = _relay_addresses.get(relay)
+    if found is not None and clock() - found[1] < _RELAY_ADDRESS_KEPT_SECONDS:
+        return found[0]
+    try:
+        answers = vpn_addresses(resolve(relay_proxy_host(relay), RELAY_PROXY_PORT))
+    except OSError:
+        return None
+    for address in answers:
+        if ipaddress.IPv4Address(address) in RELAY_PROXY_NETWORK:
+            _relay_addresses[relay] = (address, clock())
+            return address
+    return None
+
+
+def relay_failed(relay: str, *, clock: Callable[[], float] = time.monotonic) -> None:
+    """Put ``relay`` last in `relay_order` for five minutes."""
+    _relay_failures[relay] = clock()
+
+
+def relay_order(relays: Iterable[str], *, clock: Callable[[], float] = time.monotonic) -> list[str]:
+    """``relays`` in the order to try them: as written, those that failed lately last.
+
+    As written, so that a site keeps seeing one address from every reader.
+    """
+    now = clock()
+    working, failed = [], []
+    for relay in relays:
+        at = _relay_failures.get(relay)
+        lately = at is not None and now - at < _RELAY_FAILURE_SECONDS
+        (failed if lately else working).append(relay)
+    return working + failed
+
+
+class RelayFailed(ConnectionError):
+    """The relay's proxy was not reached, or is no SOCKS5 proxy. Try the next relay."""
+
+
+class SiteFailed(ConnectionError):
+    """The relay answered and did not reach the site. Another relay is not tried."""
+
+
+class Handshake:
+    """The exchange that opens a connection, as steps for a caller's own I/O.
+
+    `handshake` makes one. It is used like a generator: ``send(None)`` first, then
+    ``send`` with the answer to each step until ``StopIteration``. A step is bytes
+    to write, answered with None, or a count of bytes to read, answered with
+    exactly that many, or with fewer when the connection ended. No step reads past
+    the exchange, since what follows is the site's.
+
+    When the caller's own clock or socket ends it, `failure` says whose fault that
+    is. Until ``relay_answered`` the caller waits ``RELAY_ANSWER_SECONDS`` at most.
+    """
+
+    def __init__(self, address: str, port: int, relay_address: str) -> None:
+        self.relay_answered = False
+        site = ipaddress.IPv4Address(str(address))
+        self._through_relay = relay_address != ""
+        if not self._through_relay:
+            self._steps = self._open_tunnel(connect_request(site, port))
+            return
+        relay = ipaddress.IPv4Address(str(relay_address))
+        if relay not in RELAY_PROXY_NETWORK:
+            raise ValueError("not a relay's address")
+        self._steps = self._ask_relay(
+            connect_request(relay, RELAY_PROXY_PORT),
+            b"\x05\x01\x00\x01" + site.packed + int(port).to_bytes(2, "big"),
+        )
+
+    def __iter__(self) -> Handshake:
+        return self
+
+    def __next__(self) -> bytes | int:
+        return next(self._steps)
+
+    def send(self, answer: bytes | None) -> bytes | int:
+        return self._steps.send(answer)
+
+    def failure(self, reason: str) -> ConnectionError:
+        """The error for an exchange that ended here."""
+        if not self._through_relay:
+            return ConnectionError(reason)
+        return SiteFailed(reason) if self.relay_answered else RelayFailed(reason)
+
+    def _read(self, count: int) -> Iterator[bytes | int]:
+        answer = yield count
+        if len(answer) != count:
+            raise self.failure("the connection ended in the middle of an answer")
+        return answer
+
+    def _open_tunnel(self, request: bytes) -> Iterator[bytes | int]:
+        yield request
+        head = b""
+        while not head.endswith(b"\r\n\r\n"):
+            if len(head) >= MAX_REPLY_HEAD_BYTES:
+                raise self.failure("the VPN proxy's answer is too long")
+            head += yield from self._read(1)
+        if not connect_accepted(head):
+            raise self.failure("the VPN proxy opened no tunnel")
+
+    def _ask_relay(self, request: bytes, site: bytes) -> Iterator[bytes | int]:
+        yield from self._open_tunnel(request)
+        yield b"\x05\x01\x00"
+        if (yield from self._read(2)) != b"\x05\x00":
+            raise RelayFailed("the relay's proxy does not speak SOCKS5")
+        self.relay_answered = True
+        yield site
+        version, code, reserved, kind = yield from self._read(4)
+        if version != 5:
+            raise RelayFailed("the relay's proxy does not speak SOCKS5")
+        if code != 0:
+            raise SiteFailed(f"the relay did not reach the site (SOCKS5 error {code})")
+        if reserved != 0 or kind not in (1, 3, 4):
+            raise RelayFailed("the relay's proxy does not speak SOCKS5")
+        # The address the relay connected from, which nothing needs.
+        if kind == 3:
+            length = (yield from self._read(1))[0]
+        else:
+            length = 4 if kind == 1 else 16
+        yield from self._read(length + 2)
+
+
+def handshake(address: str, port: int, relay_address: str = "") -> Handshake:
+    """What to say to the VPN's proxy for a connection to a checked site address.
+
+    Make it before connecting to the proxy, which closes a connection that says
+    nothing for one second: a relay is given by its address, so `relay_address`
+    has been asked by then. A proxy that cannot be connected to is the VPN's
+    failure, whatever the relay. ``""`` is the tunnel's own exit. ``ValueError`` for a
+    site or relay that is not an IPv4 address, or a relay outside its network,
+    the None of a relay that was not found included.
+    """
+    return Handshake(address, port, relay_address)
