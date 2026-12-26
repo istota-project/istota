@@ -47,6 +47,7 @@ The profile of their browser is moved to `removed/<archive>/profile` on the brow
 | A web room where it cannot be told whether somebody else was in it | Named on a line that starts with `Kept`. It holds an old mail message whose sender was not recorded |
 | The admins file and `config.toml` | A `[users.<id>]` table there brings the user back, empty, at the next start |
 | Looked-up addresses | The coordinates and addresses of stops and calendar events are stored for all users together, without a name, so one user's cannot be taken out. Each is deleted [`location_ping_retention_days`](configuration/scheduler.md#retention) after it was looked up. When there are any, the output says so on a line that starts with `Kept` |
+| Mail in the bot's mailbox | Until the bot's mail retention deletes it. The bot shows it to nobody |
 | Backups | Until they are replaced |
 | Session transcripts, repositories and a devbox | |
 

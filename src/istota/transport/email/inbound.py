@@ -26,6 +26,8 @@ from istota.mail.ownership import (
     exact_recipient_users,
     extract_user_from_recipient,
     match_thread,
+    parse_message_ids,
+    recorded_owner,
     signup_recipient_tails,
     thread_reply_from_correspondent,
 )
@@ -1745,6 +1747,7 @@ def _record_message_failure(
                 email_id=envelope.id,
                 sender_email=envelope.sender,
                 subject=envelope.subject,
+                user_id=config.find_user_by_email(envelope.sender),
                 routing_method="read_error",
                 uidvalidity=uidvalidity,
             )
@@ -2153,6 +2156,8 @@ def poll_emails(config: Config) -> list[int]:
                     routing_method = None
                     sent_email_match = None
                     user_id = None
+                    # Parsed, so an id SQLite cannot bind is left out.
+                    ledger_id = next(iter(parse_message_ids(email.message_id)), None)
 
                     # 0. An email thread room (multiplayer D6). The room is the
                     #    container and its mail belongs to its host, whatever
@@ -2174,9 +2179,9 @@ def poll_emails(config: Config) -> list[int]:
                     #     attachment fetched, no participant, no transcript row
                     #     and no task. Only the ledger row that stops the mail
                     #     being read again is written, with nothing of it but
-                    #     the room and, from one of the thread's people, its
-                    #     Message-ID (`dropped_mail_link`, #1377). A
-                    #     From proves nothing: an `off` is heard anyway, since
+                    #     the room, whose it is and, from one of the thread's
+                    #     people, its Message-ID (`dropped_mail_link`, #1377).
+                    #     A From proves nothing: an `off` is heard anyway, since
                     #     a forged one only silences the bot, but an `on` is a
                     #     vetoer's agreement only, and only from a sender the
                     #     receiving MTA authenticated (DMARC pass); a member
@@ -2215,6 +2220,7 @@ def poll_emails(config: Config) -> list[int]:
                                     conn, thread_room.token, envelope.sender,
                                     email.message_id,
                                 ),
+                                user_id=user_id,
                                 routing_method="room_veto" if heard else "room_off",
                                 uidvalidity=uidvalidity,
                             )
@@ -2245,13 +2251,18 @@ def poll_emails(config: Config) -> list[int]:
                         user_id = sent_email_match.user_id
                         routing_method = "thread_room"
 
-                    # 4. Discard — no route found
+                    # 4. Discard — no route found. No task, but a mail on a
+                    #    thread that was somebody's is filed as theirs, and
+                    #    its id is kept either way: the first mail filed
+                    #    under an id decides (ISSUE-1488).
                     if not user_id:
                         db.mark_email_processed(
                             conn,
                             email_id=envelope.id,
                             sender_email=envelope.sender,
                             subject=envelope.subject,
+                            message_id=ledger_id,
+                            user_id=recorded_owner(config, conn, email),
                             routing_method="discarded",
                             uidvalidity=uidvalidity,
                         )
@@ -2337,6 +2348,7 @@ def poll_emails(config: Config) -> list[int]:
                             email_id=envelope.id,
                             sender_email=envelope.sender,
                             subject=envelope.subject,
+                            message_id=ledger_id,
                             user_id=user_id,
                             task_id=None,
                             routing_method="quiet",
@@ -2371,6 +2383,7 @@ def poll_emails(config: Config) -> list[int]:
                             email_id=envelope.id,
                             sender_email=envelope.sender,
                             subject=envelope.subject,
+                            message_id=ledger_id,
                             user_id=user_id,
                             task_id=None,
                             routing_method="throttled",

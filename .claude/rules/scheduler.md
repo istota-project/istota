@@ -241,7 +241,7 @@ Snapshots framework + module DBs to `db_backup_dir/<date>/` (default `{workspace
 - `_MAX_DELETES_PER_SWEEP` (2000) because it runs on the dispatch loop.
 
 ### `processed_emails` retention
-ISSUE-231, on `processed_at`. Rows referenced by `messages` are never deleted (`_EMAIL_SENDER_SUBQUERY`, ISSUE-226). `_effective_processed_email_retention` floors at `email_retention_days + 1` (re-ingest guard). Key `(uidvalidity, email_id)`. `email_retention_days = 0` disables the prune.
+ISSUE-231, on `processed_at`. Rows referenced by `messages` are never deleted (`_EMAIL_SENDER_SUBQUERY`, ISSUE-226). `_effective_processed_email_retention` floors at `email_retention_days + 1` (re-ingest guard, and the row is what keeps a mail its owner's, ISSUE-1488). Key `(uidvalidity, email_id)`. `email_retention_days = 0` disables the prune.
 
 ## Other Scheduler Functions
 
