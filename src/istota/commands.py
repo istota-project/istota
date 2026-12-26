@@ -3670,9 +3670,10 @@ def retry_refusal(config, user_id: str, task: "db.Task") -> str | None:
 def _author_left_room(conn, room_token: str, user_id: str) -> bool:
     """Whether ``user_id`` is out of the room, not only out of its web list.
 
-    Hiding a Talk room or removing a WhatsApp group in web chat deletes the
-    member row while the person is still in the conversation, so a present
-    participant row decides first.
+    A present participant row decides first: removing a WhatsApp group in web
+    chat deletes the member row while the person is still in the conversation,
+    and a Talk departure keeps it until the next fresh roster. A dismissal
+    without a member row is a hide from before hiding kept the membership.
     """
     rows, present = conn.execute(
         "SELECT COUNT(*), COUNT(*) FILTER (WHERE left_at IS NULL) "

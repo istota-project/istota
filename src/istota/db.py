@@ -1175,11 +1175,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
             "CREATE INDEX IF NOT EXISTS idx_room_members_user "
             "ON room_members (user_id)"
         )
-        # Per-user "hide this room" tombstone. The web hide-an-imported-room
-        # action drops the `room_members` row, but the poll-time Talk-room
-        # registration backfill re-adds membership for every participant — so
-        # the dropped row alone is no longer a durable hide. This tombstone is:
-        # written on hide, consulted by `list_member_rooms` (excluded from the
+        # Per-user "hide this room" tombstone, the whole of a hide: the
+        # `room_members` row stays, since whoever hid a room still reads it.
+        # Written on hide, consulted by `list_member_rooms` (excluded from the
         # web list even while a member), and cleared on the user's own next
         # inbound (`record_inbound`) — "re-engagement un-hides".
         conn.execute("""
@@ -1603,6 +1601,7 @@ CREATE TABLE IF NOT EXISTS credential_task_grants (
     _migrate_egress_seed_open(conn)
     _migrate_egress_retire_subjects(conn)
     _migrate_departed_room_members(conn)
+    _migrate_hidden_room_members(conn)
     _migrate_assignment_home_room(conn)
     _migrate_task_completed_at(conn)
     # And then the inbox's one-shot seed, which needs that table to exist. It
@@ -4923,8 +4922,8 @@ def visible_room(
       `room_members` row alone — so the room is invisible in web and dead on
       Talk while every handle-shaped test still passes it, and `deliver` writes
       into it perfectly happily. This is the one ISSUE-478 was filed on.
-    - **A room the user hid.** `dismiss_room`, and the poll-time backfill re-adds
-      membership, so membership alone cannot keep a dismissed room hidden.
+    - **A room the user hid.** `dismiss_room` keeps the membership, so
+      membership alone cannot say a room is hidden.
     - **A room that no longer exists** has no producer, and the guard is
       defence in depth rather than a case anything reaches: `delete_room` takes
       `room_members`, `room_dismissals` and *every* participant's handle with
@@ -5666,8 +5665,9 @@ def add_room_member(
 
 
 def remove_room_member(conn: sqlite3.Connection, room_token: str, user_id: str) -> None:
-    """Drop `user_id`'s membership — the per-user "hide this room" switch. The
-    shared room, its transcript, and other members are untouched.
+    """Drop `user_id`'s membership and web presence, the roster half of
+    `drop_web_room_member`. Never a hide: `dismiss_room` is that, and keeps the
+    membership. The shared room, its transcript, and other members are untouched.
 
     Their web presence in `room_participants` ends with it: web has no roster
     to sync, so membership is the only thing saying they are still there, and a
@@ -5734,18 +5734,9 @@ def shares_room_with(conn: sqlite3.Connection, user_a: str, user_b: str) -> bool
     **Membership here, and not what the room list renders.** `room_dismissals`
     and `rooms.archived` are deliberately not subtracted, though
     `list_member_rooms` subtracts both. Hiding a room in the web UI is a
-    display decision, not leaving the conversation: the two people are still in
-    that Talk room together, and the poll re-adds a dropped `room_members` row
-    the next time it registers the room — which is what the schema comment on
-    `room_dismissals` says outright, and why the web delete and archive paths
-    pair `remove_room_member` with `dismiss_room`. So a caller must not read a
-    `remove_room_member` on a Talk-**backed** room as a durable revocation —
-    `web_app._is_talk_backed` is that predicate, and it is wider than `origin`:
-    a web-origin room promoted to Talk is one too, and takes the same hide path
-    since ISSUE-408. What is durable is a room that is gone:
-    `delete_web_chat_room` clears its members, and it is now reached only for a
-    room with no Talk conversation behind it — which is exactly the room no poll
-    re-seeds.
+    display decision, not leaving the conversation: it writes the dismissal and
+    keeps the `room_members` row, so the two people are still in that room
+    together.
 
     The consequence for the avatar endpoint is stated where the cache policy
     is: the five-minute window bounds how long a client may hold whatever this
@@ -5765,9 +5756,9 @@ def shares_room_with(conn: sqlite3.Connection, user_a: str, user_b: str) -> bool
 
 
 def dismiss_room(conn: sqlite3.Connection, room_token: str, user_id: str) -> None:
-    """Tombstone a room as hidden for `user_id` (the web hide action). Durable
-    against the poll-time membership backfill — `list_member_rooms` excludes a
-    dismissed room even while the user is still a member. Cleared by
+    """Tombstone a room as hidden for `user_id` (the web hide action). They stay
+    a member, and so one of the room's readers; `list_member_rooms` excludes a
+    dismissed room whatever the membership. Cleared by
     `undismiss_room` (the user's own next inbound)."""
     room_token = _canonical_room_token(conn, room_token, cross_surface=False)
     conn.execute(
@@ -5874,10 +5865,8 @@ def drop_web_room_member(
 ) -> None:
     """Take a user out of a web room for good: membership, presence and handle.
 
-    `remove_room_member` alone is the per-user *hide*, and a hide is undone by
-    the user's own next turn or un-archive — both reached through their
-    `web_chat_rooms` handle. So the handle goes too: with it, a removed member
-    could post once and be re-added by `record_inbound`. Their messages stay.
+    The handle goes too: with it, a removed member could read on, or post once
+    and be re-added by `record_inbound`. Their messages stay.
     """
     room_token = _canonical_room_token(conn, room_token, cross_surface=False)
     remove_room_member(conn, room_token, user_id)
@@ -6676,8 +6665,7 @@ def list_member_rooms(
     Ties break on creation time, then token, so the order is total.
 
     A room the user has hidden (`room_dismissals` tombstone) is excluded even
-    while they remain a member — the poll-time backfill re-adds membership, so
-    membership alone can't keep a hidden room hidden.
+    while they remain a member, which hiding leaves them.
 
     `include_dismissed` lifts that last exclusion, and it exists for a caller
     asking a different question from the sidebar's: **does a room of this name
@@ -9941,6 +9929,100 @@ def _migrate_departed_room_members(conn: sqlite3.Connection) -> None:
 
     conn.execute(
         "INSERT OR IGNORE INTO _migration_state (name) VALUES ('departed_room_members_v1')"
+    )
+
+
+def _migrate_hidden_room_members(conn: sqlite3.Connection) -> None:
+    """Give back the membership that hiding a Talk-backed room used to take.
+
+    Hiding keeps membership (`dismiss_room`); an earlier hide left only the
+    dismissal and the handle. Restored where all of this holds:
+
+    - they hold a handle, which every way out of a room deletes
+      (`drop_web_room_member`);
+    - they dismissed the room, or are a member again: un-hiding gave back the
+      member row and not the presence;
+    - the room is Talk-backed, since no other hide touched membership;
+    - the record does not say they left: they have no Talk or WhatsApp row that
+      is only a past one;
+    - the record says how they were in it: present on the surface the room began
+      on, or, for a room made in web, its creator, on record there, or present
+      on Talk. A Talk row counts once a roster has been read for the room; until
+      then it only says they once wrote there. Without any of these nothing
+      tells a hidden member from one who left before rosters were recorded, so
+      that hide stays as it was;
+    - a group-owned room's group still admits them.
+
+    The dismissal stays, so the room does not come back to their list. The
+    presence is a new row and the old one keeps its `left_at`, which
+    `_audience_stays` reads. After `_migrate_departed_room_members`. Once, under
+    `hidden_room_members_v1`.
+    """
+    try:
+        if conn.execute(
+            "SELECT 1 FROM _migration_state WHERE name = 'hidden_room_members_v1'"
+        ).fetchone():
+            return
+        handles = conn.execute(
+            "SELECT user_id, token FROM web_chat_rooms ORDER BY id"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return
+
+    try:
+        for handle in handles:
+            user_id = handle["user_id"]
+            token = _canonical_room_token(conn, handle["token"], cross_surface=False)
+            room = get_room(conn, token)
+            if room is None:
+                continue
+            # Asked of a group's room only: the query reads tables schema.sql
+            # adds after the migrations on an older database.
+            if is_group_owned_room(room) and not group_room_admits(conn, token, user_id):
+                continue
+            if room.origin != "talk" and get_room_binding(conn, token, "talk") is None:
+                continue
+            member = _on_room_roster(conn, token, user_id)
+            if not member and not is_room_dismissed(conn, token, user_id):
+                continue
+            # Surface -> whether they are present on it now.
+            on: dict[str, bool] = {
+                row["surface"]: bool(row["present"]) for row in conn.execute(
+                    "SELECT surface, SUM(left_at IS NULL) AS present "
+                    "FROM room_participants WHERE room_token = ? AND user_id = ? "
+                    "GROUP BY surface", (token, user_id),
+                )
+            }
+            rosters = [on[s] for s in ("talk", "whatsapp") if s in on]
+            if not all(rosters):
+                continue
+            if not member:
+                if "talk" in on and audience_baseline_pending(conn, token, "talk"):
+                    continue
+                if room.origin in ("talk", "whatsapp"):
+                    known = on.get(room.origin)
+                else:
+                    known = room.user_id == user_id or "web" in on or on.get("talk")
+                if not known:
+                    continue
+                add_room_member(conn, token, user_id, acknowledged=True)
+                # Rosters synced since the hide recorded a non-member as a guest.
+                conn.execute(
+                    "UPDATE room_participants SET kind = 'principal' "
+                    "WHERE room_token = ? AND user_id = ? AND kind = 'guest' "
+                    "AND left_at IS NULL", (token, user_id),
+                )
+            if on.get("web") is False:
+                upsert_room_participant(
+                    conn, room_token=token, surface="web", surface_ref=user_id,
+                    kind="principal", user_id=user_id, acknowledged=True,
+                )
+    except sqlite3.OperationalError as e:
+        logger.warning("hidden room member restore failed, will retry: %s", e)
+        return
+
+    conn.execute(
+        "INSERT OR IGNORE INTO _migration_state (name) VALUES ('hidden_room_members_v1')"
     )
 
 

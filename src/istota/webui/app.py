@@ -10408,8 +10408,8 @@ def _chat_update_room(
         # in a shared room they are the host's. Colour and hiding stay per
         # member. Checked before any write, so a refused body changes nothing.
         if name is not None or any(v is not _UNSET for v in (model, effort, brain, provider)):
-            # The handle outlives membership (a hidden Talk-backed room), so
-            # ask for current membership as `push_notifications` does.
+            # A handle can outlive membership, so ask for current membership
+            # as `push_notifications` does.
             if not db.is_room_member(conn, room.token, username):
                 raise _RoomSettingsRefused(room_policy.NOT_A_MEMBER_REFUSAL)
             refusal = room_policy.settings_refusal(conn, room.token, username)
@@ -10524,18 +10524,17 @@ def _chat_update_room(
             if archived is not None:
                 reg = db.get_room(conn, updated.token)
                 if _is_talk_backed(conn, reg, updated.token):
-                    # Shared Talk room: hide per-user via membership, never via
-                    # the global archived flag (ISSUE-134) — that would hide it
-                    # from the other participants too. Mirror _chat_delete_room:
-                    # the dismissal tombstone is what makes the hide durable
-                    # against the poll's membership re-seed, so write/clear it
-                    # alongside the membership change.
+                    # Shared Talk room: hide per-user via the dismissal, never
+                    # via the global archived flag (ISSUE-134) — that would hide
+                    # it from the other participants too. Membership stays, as
+                    # in the arm below and in _chat_delete_room.
                     if archived:
-                        db.remove_room_member(conn, updated.token, username)
                         db.dismiss_room(conn, updated.token, username)
                     else:
                         # Un-hiding is the member's own act on a room they
-                        # already read: not a join (D3).
+                        # already read: not a join (D3). The insert is for a
+                        # hide from before membership was kept that
+                        # `_migrate_hidden_room_members` left alone.
                         db.add_room_member(
                             conn, updated.token, username, acknowledged=True,
                         )
@@ -10648,16 +10647,12 @@ def _chat_delete_room(username: str, room_id: int) -> str:
             return "group_managed"
         if db.count_active_web_tasks(conn, room.token, username) > 0:
             return "busy"
-        # Drop only this user's membership and archive their own handle; the
-        # global `rooms.archived` flag stays reserved for "the bot left the
-        # Nextcloud room" (archive_orphaned_talk_rooms).
+        # Hide it for this user and archive their own handle; the global
+        # `rooms.archived` flag stays reserved for "the bot left the Nextcloud
+        # room" (archive_orphaned_talk_rooms). Membership stays: their handle
+        # still opens the room, so they count among its readers. The dismissal
+        # keeps it off the web list until they post in it (`record_inbound`).
         if removal == "hide":
-            db.remove_room_member(conn, room.token, username)
-            # Durable hide tombstone: the poll-time Talk-room registration
-            # backfill re-adds membership for every participant, so dropping the
-            # membership row alone wouldn't keep the room hidden. The tombstone
-            # excludes it from the web list until the user re-engages (posts in
-            # the room), which clears it via `record_inbound`.
             db.dismiss_room(conn, room.token, username)
             db.update_web_chat_room(conn, room_id, archived=True)
             return "ok"
@@ -10883,7 +10878,7 @@ def _chat_member_room(conn, username: str, room_id: int):
     """``(handle, registry room)`` when ``username`` holds this handle *and* is a
     member of its room, else None.
 
-    Both, because a handle survives a Talk-backed room's per-user hide; the
+    Both, because a handle alone is not membership; the
     membership endpoints answer members only, and a 404 for everything else
     says nothing about whether the room exists.
     """
@@ -11308,12 +11303,11 @@ def _chat_memory_room(username: str, room_id: int):
     no id oracle, the rule the star and delete endpoints already set.
 
     **Membership is checked, not inferred from the handle.** Owner scoping alone
-    looks like a membership check and is not one: `_chat_delete_room` on a
-    Talk-origin room deliberately keeps the handle row and merely archives it
-    (`webui/app.py`, the ISSUE-134 hide), and `db.get_web_chat_room` applies no
-    archived filter — so a user who left a shared room would keep write access
-    to the one file every remaining member's tasks are given as standing
-    instructions. `db.delete_message` is the neighbouring room-wide write and
+    looks like a membership check and is not one: a handle can outlive the
+    member row (someone who left a Talk conversation keeps it until the next
+    fresh roster), and `db.get_web_chat_room` does not ask — so a user who left
+    a shared room would keep write access to the one file every remaining
+    member's tasks are given as standing instructions. `db.delete_message` is the neighbouring room-wide write and
     gates on `db.is_room_member` for the same reason; this follows it.
     """
     from istota import db, storage
@@ -18005,10 +17999,8 @@ async def chat_download_file(
 # with, and the three 200 branches do not agree.
 #
 # What the window does *not* claim is that any particular user action ends the
-# grant. On a Talk-origin room it usually does not: `room_dismissals` is a
-# display tombstone and the poll re-adds a dropped `room_members` row, so
-# hiding a shared room does not stop the two people being in that Talk
-# conversation together. `db.shares_room_with` says so at length. The cache
+# grant. Hiding a room does not: `room_dismissals` is a display tombstone and
+# the member row stays, so the two people are still in that room together. `db.shares_room_with` says so at length. The cache
 # rule is the weaker and true one — whatever the predicate answers, a client
 # may hold that answer for five minutes and no longer.
 #
@@ -21460,8 +21452,8 @@ def _user_web_rooms(user_id: str) -> list[dict]:
     channel room is offered and marked, since pinning one is a deliberate
     choice.
 
-    Membership, not the handle, decides what is listed: a handle outlives
-    membership (a Talk-backed hide archives it rather than deleting it). Apart
+    Membership, not the handle, decides what is listed: a handle can outlive
+    membership. Apart
     from the shared rooms the client disables, it has to stay a *subset* of
     what `_validate_descriptor_rooms` accepts, or the dropdown offers a room the
     save then refuses — a subset, not an equality, since the visibility filter

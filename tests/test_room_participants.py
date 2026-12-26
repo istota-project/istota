@@ -242,7 +242,7 @@ class TestRoomIsShared:
             )
             assert db.room_is_shared(conn, "grp") is False
 
-    def test_a_co_member_who_hides_the_room_stops_counting(self, db_path):
+    def test_a_co_member_who_leaves_the_room_stops_counting(self, db_path):
         """Their web presence is membership; dropping it ends that presence."""
         with db.get_db(db_path) as conn:
             _room(conn, members=("alice", "bob"))
