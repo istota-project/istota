@@ -5329,8 +5329,9 @@ const MOCK_CONNECTIONS_EMPTY = process.env.VITE_MOCK_CONNECTIONS === 'empty';
 /**
  * `VITE_MOCK_VPN` picks the VPN card's state: `working` (the default), `off`,
  * `incomplete`, `unchecked` (Check now then finds it working), `stale`,
- * `failed`, `warning`, `nohosts`, `all`, `custom`, `feedsonly`, `unused`, or an
- * outage: `failing`, `suspended-direct`, `suspended-block`, `suspended-settings`
+ * `failed`, `warning`, `nohosts`, `all`, `custom`, `feedsonly`, `unused`, named
+ * exits (`exits`, `exits-broken` with an empty and a missing one, `exits-provider`
+ * with a provider that has none), or an outage: `failing`, `suspended-direct`, `suspended-block`, `suspended-settings`
  * (a setting is the cause, so no next try) or `suspended-long` (a long reason and
  * 20 servers). Unset, it follows
  * `VITE_MOCK_CONNECTIONS`: `failed` with `problems`, `off` with `empty`.
@@ -5345,7 +5346,7 @@ const MOCK_VPN_SETTINGS = {
       ? ''
       : MOCK_VPN_STATE === 'custom'
         ? 'custom'
-        : MOCK_VPN_STATE === 'incomplete'
+        : ['incomplete', 'exits-provider'].includes(MOCK_VPN_STATE)
           ? 'airvpn'
           : 'mullvad',
   uses:
@@ -5363,6 +5364,23 @@ const MOCK_VPN_SETTINGS = {
   countries: ['off', 'custom'].includes(MOCK_VPN_STATE) ? [] : ['Poland'],
   cities: [] as string[],
   relays: [] as string[],
+  exits: (MOCK_VPN_STATE.startsWith('exits')
+    ? {
+        warsaw: ['pl-waw-wg-101', 'pl-waw-wg-102', 'pl-waw-wg-103'],
+        new_york: MOCK_VPN_STATE === 'exits-broken' ? [] : ['us-nyc-wg-301', 'us-nyc-wg-302'],
+      }
+    : {}) as Record<string, string[]>,
+  host_exits: (MOCK_VPN_STATE.startsWith('exits')
+    ? {
+        pl: 'warsaw',
+        'news.example.com': 'warsaw',
+        'shop.example.pl': 'default',
+        ...(MOCK_VPN_STATE === 'exits-broken'
+          ? { 'tickets.example.org': 'warsow', 'maps.example.net': '' }
+          : {}),
+      }
+    : {}) as Record<string, string>,
+  exits_supported: MOCK_VPN_STATE !== 'exits-provider',
   endpoint: MOCK_VPN_STATE === 'custom' ? '192.0.2.10:51820' : '',
 };
 
@@ -5519,6 +5537,8 @@ function mockAdminConfigBase() {
           f('countries', MOCK_VPN_SETTINGS.countries, 'list'),
           f('cities', MOCK_VPN_SETTINGS.cities, 'list'),
           f('relays', MOCK_VPN_SETTINGS.relays, 'list'),
+          f('exits', MOCK_VPN_SETTINGS.exits, 'table'),
+          f('host_exits', MOCK_VPN_SETTINGS.host_exits, 'table'),
           f('address', MOCK_VPN_SETTINGS.enabled ? '10.64.0.2/32' : '', 'str'),
           f('endpoint', MOCK_VPN_SETTINGS.endpoint, 'str'),
           f('public_key', '', 'str'),
@@ -6394,6 +6414,24 @@ function mockVpnCheck() {
         'warn',
         'the VPN is on and nothing uses it, so every website is read directly',
         'Name what uses it in [vpn] uses, or set enabled = false.',
+      );
+    case 'exits':
+      return mockCheck(
+        'ok',
+        `${exit}; named exits: warsaw by pl-waw-wg-101, new_york by us-nyc-wg-302 (no answer from us-nyc-wg-301)`,
+      );
+    case 'exits-broken':
+      return mockCheck(
+        'warn',
+        `${exit}; the VPN exit new_york has no relay, so what is read through it fails; ` +
+          'tickets.example.org and maps.example.net have no exit in [vpn.exits], so their reads fail',
+        'Name an exit of [vpn.exits], or default, for each host in [vpn.host_exits].',
+      );
+    case 'exits-provider':
+      return mockCheck(
+        'warn',
+        "the VPN's exit is 192.0.2.7 in Warsaw, Poland; named exits need provider mullvad, so what is read through them fails",
+        'Take exits and host_exits out of [vpn], or use that provider.',
       );
     case 'custom':
       return mockCheck('ok', "the VPN's exit is 192.0.2.10 in Warsaw, Poland");
