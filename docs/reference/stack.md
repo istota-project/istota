@@ -361,7 +361,9 @@ With [`[vpn]`](configuration/core.md#vpn) on, one more container, `vpn`, holds t
 
 `istota-vpn-watch.timer` on the machine looks at the container every minute, restarts it when nothing gets through, and stops it when that does not help. The VPN is then [suspended](cli/istota-stack.md#the-vpn-for-web-reads), and `[vpn] when_down` decides what reads of its sites do. An outage is recorded in `/srv/app/istota/vpn/state.json`, which only the machine writes and the daemon, the web service and the browser can read. When that file is damaged, those reads go through the VPN or fail.
 
-The [provider's servers](configuration/core.md#vpn) are listed in `/srv/app/istota/vpn-servers/servers.json`. The VPN container can read it and not change it. Without that file it uses the list in its image.
+Beside it is `relays.json`, Mullvad's WireGuard relays with their country, city and owner. The same three services choose the relays of a [named exit](configuration/core.md#named-exits) from it at each connection, so they follow a new list without a restart. `istota-stack` writes it from the server list below.
+
+The [provider's servers](configuration/core.md#vpn) are listed in `/srv/app/istota/vpn-servers/servers.json`. The VPN container can read it and not change it. Without that file it uses the list in its image. The list is fetched when the stack starts and before a suspended VPN is tried again, if it is more than a day old, and once a day while there are named exits.
 
 ### Console and API access
 

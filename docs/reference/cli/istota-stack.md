@@ -63,7 +63,7 @@ Run it as root on the machine. On a Mac, [the Mac's own `istota-stack`](istota-s
 
 ## One at a time
 
-A verb that changes something takes a lock. A second one waits up to ten minutes, and then fails and names the verb that holds it. `setup --web` does not wait. `config-apply` ends quietly and tries again later. Both do wait for `vpn watch`, which a timer starts. `vpn watch` itself takes the lock only during an outage of the VPN, and does nothing that minute if another verb holds it.
+A verb that changes something takes a lock. A second one waits up to ten minutes, and then fails and names the verb that holds it. `setup --web` does not wait. `config-apply` ends quietly and tries again later. Both do wait for `vpn watch`, which a timer starts. `vpn watch` itself takes the lock only during an outage of the VPN and to fetch a new server list, and does nothing that minute if another verb holds it.
 
 These take no lock: `latest-tag`, `check-image`, `release-key`, `setup-code`, `setup-cancel`, `logs`, `exec`, `compose`, `stage`, `unstage`, `browser-grant-addresses`, `local-layers --status`, `plugins status`, `vpn status`, `public-address status`, and `hold`, `host-env KEY` and `reclaim` when they only print.
 
@@ -214,7 +214,17 @@ istota-stack browser-grant-addresses
 
 ### The VPN for web reads
 
-`vpn status` prints whether [`[vpn]`](../configuration/core.md#vpn) is on, the provider, where the exit should be, what uses it, the sites it is for, what their reads do if it fails, the state of its container, and the current exit with its address, city, country and hosting company. When the container is not healthy, it adds the container's last errors. An `exits:` line for each [named exit](../configuration/core.md#vpn) has its relays and the sites that use it. `warning:` lines name the `relays` that the provider does not have, those of a named exit too, the sites whose exit does not exist, and named exits with another provider than `mullvad`. It does not read through the named exits, as [`runtime.vpn`](../doctor-checks.md) does. During an outage a `state:` line says since when the VPN is down, or since when it is suspended, why, what reads of its sites do now and when it is tried again. A container that restarts again and again usually has a country, city or relay that the provider does not list. The command changes nothing and exits 0 whatever it finds.
+`vpn status` prints whether [`[vpn]`](../configuration/core.md#vpn) is on, the provider, where the exit should be, what uses it, the sites it is for, what their reads do if it fails, the state of its container, and the current exit with its address, city, country and hosting company. When the container is not healthy, it adds the container's last errors. During an outage a `state:` line says since when the VPN is down, or since when it is suspended, why, what reads of its sites do now and when it is tried again. A container that restarts again and again usually has a country, city or relay that the provider does not list. The command changes nothing and exits 0 whatever it finds.
+
+For the [named exits](../configuration/core.md#named-exits), and for `owned_only`, it adds:
+
+| Line | What it says |
+|---|---|
+| `exits:` | For each exit, its place if it has one, the relays it has now, in the order they are tried, and the sites that use it |
+| `server list:` | When the list was fetched that relays are chosen from, and how old it is. Shown when an exit is a place or `owned_only` is on |
+| `warning:` | An exit with no relay, and why. For a place that Mullvad does not have, up to three names close to it. Also relays that `owned_only` leaves out of a written list, relays that the provider does not have, sites whose exit does not exist, named exits with another provider than `mullvad`, and settings that no server of the provider matches |
+
+It does not read through the named exits, as [`runtime.vpn`](../doctor-checks.md) does.
 
 `vpn rotate` restarts the container, waits up to 60 seconds for the connection, and prints the old and the new exit. Reads of the VPN's sites fail until it is up again. Named exits keep their relays. The new server is a random one that matches the settings, so it stays in the configured country and can be the same one, which the command then says. When the settings name one relay or a `custom` server, it restarts nothing. It exits 1 when the VPN is off, suspended, cannot start, has no container or is held, and when the connection does not come up in time. Another address can end sign-ins and Cloudflare clearances of open browser sessions.
 
@@ -232,9 +242,11 @@ istota-stack browser-grant-addresses
 
 While the VPN is suspended, reads of its sites do what [`when_down`](../configuration/core.md#vpn) says. It is tried again after 5, 10, 20 and 40 minutes, and then every hour. With a missing setting or key it is tried again once that is corrected. When the container itself reports an error and exits, as it does for a country the provider does not list, it is tried again every hour, and at once when a setting of the VPN changes. A change of `when_down` takes effect during a suspension, and `up` ends one when other settings of the VPN changed. `vpn watch` exits 0 whatever it finds, and 1 only when the check itself could not run.
 
+With a named exit in the settings, `vpn watch` also keeps the list of Mullvad's servers up to date. When the list is more than a day old and there is no outage, it fetches a new one. The request goes to Mullvad from the machine's own address, and no container restarts for it. After a fetch that failed it waits an hour, and the exits go on with the list they have.
+
 `vpn resume` tries a suspended VPN at once and waits up to 60 seconds for the connection. If it does not connect, the VPN stays suspended, the container's last errors are printed, and the waits between tries begin again at 5 minutes. It exits 1 then, and when the VPN is held, cannot start or has no container. When the VPN is not suspended, it says so and exits 0.
 
-All four ask `am.i.mullvad.net`, whichever provider is used: for the exit, and `vpn watch` for whether anything gets through. `vpn watch` asks nothing while the container is healthy.
+All four ask `am.i.mullvad.net`, whichever provider is used: for the exit, and `vpn watch` for whether anything gets through. `vpn watch` asks it nothing while the container is healthy.
 
 ### The public address
 
