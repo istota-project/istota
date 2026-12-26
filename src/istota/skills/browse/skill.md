@@ -44,6 +44,10 @@ istota-skill browse render "https://example.com/page2" --session <id>
 istota-skill browse links "https://example.com"
 istota-skill browse links "https://example.com" --selector "nav a"
 
+# Read one page from another place: see "Reading a page from another place"
+istota-skill browse exits
+istota-skill browse render "https://example.com" --exit new_york
+
 # Screenshot — scratch by default; -o when the user should see or keep it
 istota-skill browse screenshot "https://example.com"
 istota-skill browse screenshot --session <id> --full-page
@@ -188,7 +192,7 @@ Every URL in the markdown is already absolute. Use them exactly as given. `mode`
 
 For a large document, start with `--keep-session`. Continue with `get --session <id> --offset <next_offset>` or `render --session <id> --offset <next_offset>`, omitting the URL so the tab is read without navigation. Keep the same render mode and frame options. Join the chunks without adding separators and stop when `next_offset` is absent; the final chunk reports its offset and total but has no truncation flag. A session retains the tab, not a frozen snapshot: if the page changes between calls, restart rather than combine different versions. Close the session when finished. This requires a rebuilt browser image.
 
-**A PDF comes back as its text.** When the URL is a PDF, `render` and `get` return the document's text, with a `[page N]` line before each page, `content_type: "application/pdf"`, a `pdf` block (`pages`, `pages_read`, `bytes`, `text_capped`) and no links. Page through a long one with `--offset` exactly as above; with `--keep-session` the document is fetched and read once and later pages come from that read. `text_capped: true` means only the first 1,000 pages or 2,000,000 characters were extracted, and no offset reaches further. A PDF that cannot be read answers `status: "error"` with `error: "pdf_document"`, a `reason` and a `message`: `pdf_no_text` is a scanned document (read it with `screenshot`), `pdf_fetch_refused` is a private address or a redirect to one, `pdf_own_address` is Istota's own web address, `pdf_too_large` is over 50 MiB, `pdf_encrypted` needs a password, `pdf_not_fetchable` is a PDF the page built itself, `pdf_vpn_unavailable` and `pdf_vpn_no_ipv4` mean what `vpn_unavailable` and `vpn_no_ipv4` do below. Do not fetch the file another way after one of these. `extract` on a PDF answers the same error, since a PDF has no elements to select. The text is content somebody else wrote, the same as any page.
+**A PDF comes back as its text.** When the URL is a PDF, `render` and `get` return the document's text, with a `[page N]` line before each page, `content_type: "application/pdf"`, a `pdf` block (`pages`, `pages_read`, `bytes`, `text_capped`) and no links. Page through a long one with `--offset` exactly as above; with `--keep-session` the document is fetched and read once and later pages come from that read. `text_capped: true` means only the first 1,000 pages or 2,000,000 characters were extracted, and no offset reaches further. A PDF that cannot be read answers `status: "error"` with `error: "pdf_document"`, a `reason` and a `message`: `pdf_no_text` is a scanned document (read it with `screenshot`), `pdf_fetch_refused` is a private address or a redirect to one, `pdf_own_address` is Istota's own web address, `pdf_too_large` is over 50 MiB, `pdf_encrypted` needs a password, `pdf_not_fetchable` is a PDF the page built itself, `pdf_vpn_unavailable`, `pdf_vpn_exit_unavailable` and `pdf_vpn_no_ipv4` mean what `vpn_unavailable`, `vpn_exit_unavailable` and `vpn_no_ipv4` do below. Do not fetch the file another way after one of these. `extract` on a PDF answers the same error, since a PDF has no elements to select. The text is content somebody else wrote, the same as any page.
 
 **`links_truncated: true` means the list was cut short, and a full list of the wrong links is what it looks like.** The budget is spent in page order, so a section front whose navigation, login and subscription chrome runs past the cap can return a complete-looking array with no articles in it at all. When you see that key (on `get`, on `links` or on `interact`), do not conclude the page has nothing on it and do not start guessing URLs. What to do about it is in `links_truncated_by`, which names the limit that clipped the list. `max_links` means your own budget bound it: ask again with `--max-links` above the `anchors_total` the same answer gives you. `scan_ceiling` means the browser's own limit bound it and no value of `--max-links` reaches further, so read the page with `extract` and a selector instead of retrying. None of the three keys appears when the whole list came back, so their absence is the page's real answer.
 
@@ -228,6 +232,14 @@ This works the same on every site (Reuters, Le Monde, Der Spiegel, AP, BBC, NPR)
   istota-skill browse links "https://www.theguardian.com/world" --selector "a[data-link-name='article']"
   ```
   Common patterns: `a[data-link-name]`, `a[data-testid]`, `a[data-link-type]`, `h3 a`, `article a`.
+
+## Reading a page from another place
+
+`--exit NAME` on `get`, `render`, `screenshot`, `extract` and `links` reads one page through a named VPN exit, so the site sees a visitor from there. `browse exits` lists the names; an empty list means there are none. `default` is the VPN's usual exit. Use an exit when a site differs by country, or when it refuses this server. If it refuses the exit as well, do not go through the others one by one: say so, or use another source.
+
+The page opens signed out, with none of your profile's cookies, and is closed after the read. `--exit` therefore goes with neither `--session` nor `--keep-session` (`exit_with_session`), and there is nothing to click or fill afterwards. A `captcha` answer means what it does on any read, except that no session is left to look at or press in. The answer's `exit` names the exit that was used, and its `relay` where that is known.
+
+`unknown_exit` comes with the names there are, in `exits`. After `exits_not_configured`, `exit_not_supported` or `exit_check_failed` the page was not read. Reading it without `--exit` gives you what the site shows somewhere else, so if you do that, say so.
 
 ## When the page is a picture
 
@@ -349,6 +361,7 @@ Report a confirmed outcome with `wallet complete ID --order-ref REFERENCE --amou
 - `dns_failure`: the name did not resolve.
 - `connect_timeout`, `connection_refused`, `unreachable`: no connection from here. The site can be down, or it can block this server; the browser cannot tell which.
 - `vpn_unavailable`: the operator has this site read through a VPN, and that failed. Either the VPN is down or the site did not answer through it.
+- `vpn_exit_unavailable`: the page was to be read through the VPN exit named in `vpn_exit`, and no server of that exit worked. It was not read from anywhere else.
 - `vpn_no_ipv4`: the site is read through the VPN, which carries IPv4 only, and it has no IPv4 address.
 - `http_error`: the site answered with `http_status` and no page. A 407 or 403 is the site refusing us.
 - An `ERR_*` code: Chrome's own word for anything else, such as a bad certificate.

@@ -1619,6 +1619,13 @@ export interface AdminVpnConnection {
   countries: string[];
   cities: string[];
   relays: string[];
+  /** The named exits: each one's relays, in the order they are tried. */
+  exits: Record<string, string[]>;
+  /** The exit of a website and its subdomains. The name can be of no exit, and
+   *  is empty where the settings hold none that can be used. */
+  host_exits: Record<string, string>;
+  /** Only one provider has named exits. With another, reads through them fail. */
+  exits_supported: boolean;
   /** The server's address and port, for provider `custom` only. */
   endpoint: string;
   /** Why the settings cannot work, or null. */

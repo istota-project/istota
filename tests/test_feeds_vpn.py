@@ -8,6 +8,7 @@ and nothing goes out directly in its place. No real address is connected to:
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import socket
@@ -17,12 +18,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from istota.feeds import poller
 from istota.feeds.models import FeedRecord
 from istota.feeds.poller import poll_feed
+from istota.feeds.providers import arena, tumblr
 from istota.sandbox import guarded_http, vpn_route, vpn_session
 from istota.sandbox.vpn_route import VpnRoute
 from testbed import certs
 from tests.support.connect_proxy import ACCEPTED, UNAVAILABLE, ConnectProxy
+from tests.support.vpn_proxies import (
+    DEAD, REFUSED_SITE, SILENT_SITE, STALLED, WORKS, VpnProxies, forget_relays,
+)
 from tests.support.vpn_state import StateFile
 
 PUBLIC = "93.184.216.34"
@@ -54,6 +60,7 @@ def net(monkeypatch):
     class Net:
         address = PUBLIC
         far = None
+        relays = None
         direct: list = []
 
     seen = Net()
@@ -65,6 +72,9 @@ def net(monkeypatch):
         target = (seen.address, port, 0, 0) if family == socket.AF_INET6 else (seen.address, port)
         if host in ("127.0.0.1", "localhost"):
             family, target = socket.AF_INET, ("127.0.0.1", port)
+        if host.endswith(".relays.mullvad.net"):
+            found = seen.relays.resolve(host, port)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port)) for address in found]
         return [(family, socket.SOCK_STREAM, 6, "", target)]
 
     def watched(self, address):
@@ -301,3 +311,107 @@ def test_a_kept_connection_does_not_outlive_the_state(kind, net, api, proxy, hos
         host.write()
         assert read().status_code == 200
         assert len(stub.asked) == 1
+
+
+class TestANamedExit:
+    """A feed whose host has an exit of its own, by all three clients."""
+
+    HOSTS = tuple(host for _url, host in SOURCES.values())
+
+    @pytest.fixture(params=sorted(SOURCES))
+    def feed(self, request):
+        return request.param
+
+    @pytest.fixture
+    def exits(self, net, monkeypatch):
+        """Start the stub with what its two relays do; the route that uses them."""
+        forget_relays(monkeypatch)
+        running = []
+
+        def start(far_port=None, one=WORKS, two=WORKS, *, name="warsaw", relays=("one", "two"), **options):
+            stub = VpnProxies(far_port, {"one": one, "two": two}, **options)
+            running.append(stub)
+            net.relays = stub
+            return stub, VpnRoute(
+                self.HOSTS, stub.address, exits=(("warsaw", relays),),
+                host_exits=tuple((host, name) for host in self.HOSTS))
+
+        yield start
+        for stub in running:
+            stub.close()
+
+    def test_it_is_read_by_a_relay(self, feed, net, api, exits):
+        """The lookup takes longer than the proxy waits for a client to speak."""
+        stub, route = exits(api.port, silence=0.4, lookup_seconds=0.7)
+        result = _poll(feed, (), route=route)
+        assert result.error is None and [item.guid for item in result.items] == ["1"]
+        assert stub.sites == [("one", f"{PUBLIC}:443")]
+        assert stub.asked == [stub.relay_target("one")] and stub.dropped == 0
+        assert net.direct == []
+
+    def test_the_second_relay_follows_a_dead_first(self, feed, net, api, exits, caplog):
+        stub, route = exits(api.port, one=DEAD)
+        with caplog.at_level(logging.DEBUG, logger="istota"):
+            assert _poll(feed, (), route=route).error is None
+        assert stub.sites == [("two", f"{PUBLIC}:443")] and net.direct == []
+        said = [r.getMessage() for r in caplog.records if "relay one" in r.getMessage()]
+        assert len(said) == 1 and "warsaw" in said[0]
+        assert KEY not in caplog.text and "https://" not in said[0]
+
+    def test_a_stalled_relay_leaves_time_for_the_next(self, feed, api, exits, monkeypatch):
+        monkeypatch.setattr(vpn_route, "RELAY_ANSWER_SECONDS", 0.4)
+        stub, route = exits(api.port, one=STALLED)
+        assert _poll(feed, (), route=route).error is None
+        assert [name for name, _site in stub.sites] == ["two"]
+
+    def test_every_relay_down_names_the_exit(self, feed, net, exits):
+        stub, route = exits(one=DEAD, two=DEAD)
+        result = _poll(feed, (), route=route)
+        assert "VPN exit warsaw" in result.error and "10.124" not in result.error
+        assert result.vpn_failed and not result.unreachable and not result.host_answered
+        assert len(stub.asked) == 2 and net.direct == []
+
+    @pytest.mark.parametrize("name,relays", [("warsaw", ()), ("", ("one",))], ids=["no relays", "no exit"])
+    def test_a_misconfigured_exit_reads_nothing(self, feed, net, exits, name, relays):
+        stub, route = exits(name=name, relays=relays)
+        result = _poll(feed, (), route=route)
+        assert "VPN exit" in result.error and result.vpn_failed
+        assert stub.heads == [] and net.direct == []
+
+    @pytest.mark.parametrize("does", [REFUSED_SITE, SILENT_SITE])
+    def test_the_sites_failure_tries_no_second_relay(self, feed, net, exits, monkeypatch, does):
+        for module, name in ((poller, "FETCH_TIMEOUT_SECONDS"), (arena, "TIMEOUT_SECONDS"),
+                             (tumblr, "TIMEOUT_SECONDS")):
+            monkeypatch.setattr(module, name, 0.6)
+        stub, route = exits(one=does)
+        result = _poll(feed, (), route=route)
+        assert (result.error, result.vpn_failed, result.unreachable) == (UNREAD, True, False)
+        assert [name for name, _site in stub.sites] == ["one"] and net.direct == []
+
+    def test_no_container_is_the_vpns_failure(self, feed, net, exits):
+        stub, route = exits()
+        with socket.create_server(("127.0.0.1", 0)) as spare:
+            address = spare.getsockname()[:2]
+        result = _poll(feed, (), route=dataclasses.replace(route, proxy=address))
+        assert (result.error, result.vpn_failed, net.direct) == (UNREAD, True, [])
+        assert len(stub.looked_up) == 1
+
+    def test_a_suspended_vpn_is_followed(self, feed, net, api, exits, host):
+        net.far = api.port
+        stub, route = exits(api.port)
+        host.write()
+        assert _poll(feed, (), route=route).error is None
+        assert net.direct == [(PUBLIC, 443)] and stub.heads == []
+        host.write(direct=False)
+        assert _poll(feed, (), route=route).error is None
+        assert [name for name, _site in stub.sites] == ["one"]
+
+    def test_a_host_outside_the_exits_keeps_its_way(self, feed, net, api, exits):
+        stub, route = exits(api.port)
+        route = dataclasses.replace(route, host_exits=(("example.org", "warsaw"),))
+        assert _poll(feed, (), route=route).error is None
+        assert stub.asked == [f"{PUBLIC}:443"] and stub.sites == []
+        net.far = api.port
+        route = dataclasses.replace(route, hosts=("example.org",))
+        assert _poll(feed, (), route=route).error is None
+        assert net.direct == [(PUBLIC, 443)] and len(stub.heads) == 1

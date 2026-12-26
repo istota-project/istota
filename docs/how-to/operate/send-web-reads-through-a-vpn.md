@@ -4,7 +4,7 @@ sidebar_label: Send web reads through a VPN
 
 # How to send web reads through a VPN
 
-This guide shows you how to have the bot read the websites you list from another country, through a WireGuard VPN. Its browser, page fetches and feeds use the VPN for those sites, or for [every site](#read-every-site-through-it), and you can [leave some of the three out](#choose-what-uses-it). Everything else, mail, chat and models included, leaves from the server's own address as before.
+This guide shows you how to have the bot read the websites you list from another country, through a WireGuard VPN. Its browser, page fetches and feeds use the VPN for those sites, or for [every site](#read-every-site-through-it), and you can [leave some of the three out](#choose-what-uses-it). With Mullvad, [a site can have an exit of its own](#give-some-sites-another-exit). Everything else, mail, chat and models included, leaves from the server's own address as before.
 
 You need an account with a VPN provider that offers WireGuard, or a WireGuard server of your own on a public address. Setup has the same questions on its VPN screen, so on a new install you can answer them there.
 
@@ -144,6 +144,71 @@ Some providers rent part of their servers. To leave only from servers you choose
 3. Apply it, then run `sudo istota-stack vpn status`. A `warning:` line names any server the provider does not have.
 
 The VPN never leaves from a server that is not in the list. If none of them connects, it is down, and [your choice](#choose-what-happens-when-it-stays-down) counts.
+
+## Give some sites another exit
+
+By default, all sites leave from the same place. With Mullvad you can name other exits, such as one in Poland for `.pl` sites and one in New York for an American shop.
+
+**This needs `provider = "mullvad"`.** There is one VPN connection, with one key, whatever number of exits you name. Each Mullvad server also runs a proxy that is reached only through that connection, and an exit is a list of those servers. Istota uses this for Mullvad only. With every other provider the VPN keeps its one exit.
+
+1. Choose the servers. Run the `format-servers` command under [Change where it leaves from](#change-where-it-leaves-from), and take the `Hostname` of rows that say `wireguard`, such as `pl-waw-wg-101`. **Give each exit two servers or more.** They are tried in the order you write them, so when one stops answering, reads go on through the next. An exit with one server fails with it.
+2. In Admin > Configuration, find `exits` in the `[vpn]` section and give each exit a name of your own:
+
+   ```toml
+   [exits]
+   warsaw = ["pl-waw-wg-101", "pl-waw-wg-102"]
+   new_york = ["us-nyc-wg-301", "us-nyc-wg-302"]
+   ```
+
+3. In `host_exits`, say which site uses which exit. A site is written in quotes and includes its subdomains, and the more exact entry wins. `default` is the VPN's own exit:
+
+   ```toml
+   [host_exits]
+   "*.pl" = "warsaw"
+   "example.com" = "new_york"
+   "blog.example.com" = "default"
+   ```
+
+4. [Review and apply](change-configuration-from-the-web.md).
+
+To do it in `config.toml` instead, write the tables as `[vpn.exits]` and `[vpn.host_exits]`, below the other settings of `[vpn]`, and restart the stack.
+
+These rules decide how a site is read:
+
+- A site in `host_exits` is read through the VPN whether or not it is in `hosts`.
+- A site in `direct_hosts` is read directly, also when `host_exits` has it.
+- `uses` counts here too. With `feeds` left out, for example, feeds from `.pl` sites are read directly.
+- When no server of an exit answers, the read fails. It never leaves from another exit instead.
+- While the VPN is suspended, these sites do what [`when_down`](#choose-what-happens-when-it-stays-down) says, like the VPN's other sites.
+
+A read through a server in another part of the world takes longer. The first read through each server every hour can take a second or two more.
+
+**With another provider in `provider`**, Admin > Configuration and `istota apply` refuse a change that leaves `exits` or `host_exits` in place, and setup asks you to remove them first. A `config.toml` edited by hand still loads, but reads of the sites in `host_exits` then fail. Take both tables out before you change the provider.
+
+To check the exits:
+
+```bash
+sudo istota-stack vpn status
+```
+
+It has a line for each exit with its servers and sites, and a `warning:` line for a server that Mullvad does not have. The command reads nothing through the exits. Check now on the VPN card does, and so does `sudo istota doctor --only runtime.vpn`. Both name the server that answered for each exit.
+
+If the check says that no address was found for an exit's servers, look at the name server that this machine uses. The proxies are under `relays.mullvad.net` and have private addresses in `10.124.0.0/16`, which some name servers leave out of their answers. Allow them there, or use another name server.
+
+## Read one page through an exit
+
+Once `exits` has an entry and `uses` includes `browser`, the bot can open a single page through any exit, whatever `host_exits` says. Ask for it in your own words, such as "open this page through the New York exit". The bot also has a list of the names, and can choose one for a site that differs by country or refuses the server.
+
+The bot uses the `--exit` option of its browser for this:
+
+```bash
+istota-skill browse exits
+istota-skill browse get "https://example.com" --exit new_york
+```
+
+- The page is opened signed out, with none of the cookies in the bot's browser, and is closed after the read. So the bot cannot click or fill in anything there.
+- The bot solves a challenge page there as it does on any other read. When that fails, nobody can solve it by hand, because the page is closed.
+- **It never reads directly.** A site in `direct_hosts` is read by the exit as well, and while the VPN is suspended the read fails, also with `when_down = "direct"`.
 
 ## Turn it off
 

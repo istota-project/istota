@@ -245,6 +245,16 @@ the coordinate frame, then the `click_challenge` arm, then the title wait and a
 challenge works starts it over; a `captcha` answer after it carries
 `challenge_press` saying what the press did.
 
+**A page read through a VPN exit is pressed in its own window.** Its fresh
+context opens a second window of the same size over the profile's, and with no
+window manager a click reaches whichever is on top. So the solver takes the
+window's id: it raises that window before the capture and before the press
+(Chrome does too, on `Page.bringToFront`), checks that it is on top, and does
+not press (`window_not_found`, `window_not_raised`) when it cannot be told
+or raised, since the click would land on a page with the user's sign-ins. The
+profile's window is raised and focused again when the read ends, for the next
+typed address. Between two windows of one size `chrome_wid` takes the older.
+
 ### The scroll was the last model-driven evaluate — and the weakest scroll
 
 `/interact`'s `scroll` ran `page.evaluate("window.scrollBy(0, N)")`, which is

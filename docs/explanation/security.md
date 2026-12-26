@@ -113,6 +113,8 @@ An install can read chosen websites through a VPN, so that they see the VPN's ad
 
 **It is not the first failure that opens it.** Istota restarts the VPN a few times before it suspends it, and in those minutes reads fail with either choice. So a short break leaks nothing. Only the machine can suspend the VPN: the containers read that state and cannot write it, and when it is missing or damaged, reads go through the VPN or not at all.
 
+**A named exit is never swapped for another.** With Mullvad, a site can have [an exit of its own](../how-to/operate/send-web-reads-through-a-vpn.md#give-some-sites-another-exit). When none of its servers answers, the read fails, because a site must not see a visitor from a place that nobody chose for it. A page that a task opens through an exit by name also fails while the VPN is suspended, whichever choice you made: the task asked for a place, and the server's own address is not it.
+
 **The way back is not exact.** Once the VPN is back, new connections go through it. The browser may still answer a page from its cache, or use a direct connection that it has open.
 
 **The check runs outside the daemon**, on a timer of the machine. If that timer stops, the VPN is not suspended, reads of its sites fail while it is down, and nobody is alerted.
