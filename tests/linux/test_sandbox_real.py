@@ -474,7 +474,7 @@ class TestTheDevboxExecSocket:
             enabled=True, repos_dir=str(tmp_path / "repos"),
             container=ContainerConfig(exec_socket_dir=str(exec_root)),
         )
-        layout.devbox = DevboxConfig(enabled=True)
+        layout.devbox = DevboxConfig(enabled=True, users=["alice"])
         return run_probe(
             f'cat {_q(exec_root / "alice" / "alive")} 2>/dev/null || echo ABSENT',
             layout, task, user_temp, is_admin=True,

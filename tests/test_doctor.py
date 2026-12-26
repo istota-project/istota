@@ -5185,12 +5185,9 @@ def _container_config(make_config, tmp_path, *, devbox=True, users=("alice",), *
     repos.mkdir(exist_ok=True)
     exec_root = tmp_path / "run" / "exec"
     exec_root.mkdir(parents=True, exist_ok=True)
-    # The per-user socket directory is what says "this user has a devbox": the
-    # role creates it only for `istota_devbox_users`, and the check treats its
-    # absence as "not configured for one" rather than as a broken container.
-    if not overrides.pop("no_socket_dirs", False):
-        for u in users:
-            (exec_root / u).mkdir(exist_ok=True)
+    for u in users:
+        (exec_root / u).mkdir(exist_ok=True)
+    devbox_users = overrides.pop("devbox_users", list(users))
     container_fields = {
         "exec_socket_dir": str(exec_root),
         "connect_timeout_seconds": 0.5,
@@ -5203,7 +5200,7 @@ def _container_config(make_config, tmp_path, *, devbox=True, users=("alice",), *
         developer=DeveloperConfig(
             enabled=True, repos_dir=repos_dir, container=ContainerConfig(**container_fields)
         ),
-        devbox=DevboxConfig(enabled=devbox),
+        devbox=DevboxConfig(enabled=devbox, users=devbox_users),
         security=SecurityConfig(**overrides.pop("security", {})),
         users={u: UserConfig(display_name=u) for u in users},
         **overrides,
@@ -5377,17 +5374,52 @@ class TestTheDeveloperContainerChecks:
         assert by_name["developer.container.transport"].status == SKIP
 
     def test_a_user_with_no_devbox_is_not_a_failure(self, make_config, tmp_path, monkeypatch):
-        """Which users have a devbox lives in Ansible, not the daemon's config.
-        Counting every user as unreachable would FAIL permanently on the
-        reference shape and alert every admin hourly."""
+        """Counting every user as unreachable would FAIL permanently on an
+        install where some have one, and alert every admin hourly. bob's socket
+        directory exists, as a former devbox user's does."""
         config = _container_config(
-            make_config, tmp_path, users=("alice", "bob"), no_socket_dirs=True
+            make_config, tmp_path, users=("alice", "bob"), devbox_users=["alice"]
         )
+
+        transport = _container_results(
+            monkeypatch, config, _ping_reply
+        )["developer.container.transport"]
+
+        assert transport.status == OK
+        assert "1 devbox user(s)" in transport.detail
+        assert "1 configured user(s) have no devbox" in transport.detail
+
+    def test_a_listed_name_that_is_no_user_warns(self, make_config, tmp_path, monkeypatch):
+        """A mistyped entry takes the devbox from the user it meant."""
+        config = _container_config(make_config, tmp_path, devbox_users=["Alice"])
+        (tmp_path / "run" / "exec" / "Alice").mkdir(exist_ok=True)
+
+        transport = _container_results(
+            monkeypatch, config, _ping_reply
+        )["developer.container.transport"]
+
+        assert transport.status == WARN
+        assert "Alice" in transport.detail
+
+    def test_nobody_listed_skips(self, make_config, tmp_path, monkeypatch):
+        config = _container_config(make_config, tmp_path, devbox_users=[])
 
         transport = _container_results(monkeypatch, config)["developer.container.transport"]
 
         assert transport.status == SKIP
-        assert "no devbox socket directory" in transport.detail
+        assert "[devbox] users" in transport.detail
+
+    def test_a_listed_user_with_no_socket_directory_fails(
+        self, make_config, tmp_path, monkeypatch
+    ):
+        """Listed and never rendered: that user's builds fail at the shim."""
+        config = _container_config(make_config, tmp_path)
+        (tmp_path / "run" / "exec" / "alice").rmdir()
+
+        transport = _container_results(monkeypatch, config)["developer.container.transport"]
+
+        assert transport.status == FAIL
+        assert "alice" in transport.detail
 
     def test_a_dead_container_is_a_fail_naming_the_socket(
         self, make_config, tmp_path, monkeypatch

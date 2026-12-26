@@ -108,6 +108,7 @@ def _start_devbox(monkeypatch) -> _Devbox:
         "\n"
         "[devbox]\n"
         "enabled = true\n"
+        'users = ["bob"]\n'
         "\n"
         "[developer.container]\n"
         f'exec_socket_dir = "{base / "sock"}"\n'
@@ -230,7 +231,7 @@ class TestTheHarnessIsNotAStub:
         config.write_text(
             "[developer]\nenabled = true\n"
             f'repos_dir = "{tmp_path}"\n'
-            "\n[devbox]\nenabled = true\n"
+            "\n[devbox]\nenabled = true\nusers = [\"bob\"]\n"
             "\n[developer.container]\n"
             f'exec_socket_dir = "{tmp_path}"\n'
         )
@@ -317,7 +318,7 @@ def scripted(monkeypatch):
     config.write_text(
         "[developer]\nenabled = true\n"
         f'repos_dir = "{base / "repos"}"\n'
-        "\n[devbox]\nenabled = true\n"
+        "\n[devbox]\nenabled = true\nusers = [\"bob\"]\n"
         "\n[developer.container]\n"
         f'exec_socket_dir = "{base / "sock"}"\n'
     )
@@ -426,6 +427,9 @@ class TestAFateItCannotReportIsNeverASuccess:
             raise ConnectionResetError(104, "Connection reset by peer")
 
         monkeypatch.setattr(devbox, "_converse", boom)
+        monkeypatch.setattr(
+            devbox, "_transport_settings", lambda: (devbox._Transport("/x", 1.0), None)
+        )
 
         info = devbox.cmd_status(_args())
 
@@ -752,13 +756,43 @@ class TestTheBackendMustBeDevbox:
         assert "[devbox] enabled" in result["error"], result
 
 
+class TestAUserWithNoDevbox:
+    """The install runs devboxes and this user has none (#1512)."""
+
+    @pytest.fixture(autouse=True)
+    def _config(self, monkeypatch, tmp_path):
+        config = tmp_path / "config.toml"
+        config.write_text(
+            "[developer]\nenabled = true\n"
+            f'repos_dir = "{tmp_path}"\n'
+            '\n[devbox]\nenabled = true\nusers = ["alice"]\n'
+            "\n[developer.container]\n"
+            f'exec_socket_dir = "{tmp_path}"\n'
+        )
+        monkeypatch.setenv("ISTOTA_CONFIG_PATH", str(config))
+
+    def test_a_verb_says_so_and_blames_no_container(self):
+        result = _exec("true")
+
+        assert result["status"] == "error", result
+        assert "no devbox" in result["error"], result
+        assert "may be down" not in result["error"], result
+
+    def test_status_names_no_container(self):
+        info = devbox.cmd_status(_args())
+
+        assert "container" not in info, info
+        assert info["transport"]["reachable"] is False, info
+        assert "no devbox" in info["transport"]["error"], info
+
+
 class TestTheConnectBudgetComesFromConfig:
     def test_it_reads_the_configured_value(self, monkeypatch, tmp_path):
         config = tmp_path / "config.toml"
         config.write_text(
             "[developer]\nenabled = true\n"
             f'repos_dir = "{tmp_path}"\n'
-            "\n[devbox]\nenabled = true\n"
+            "\n[devbox]\nenabled = true\nusers = [\"bob\"]\n"
             "\n[developer.container]\n"
             f'exec_socket_dir = "{tmp_path}"\n'
             "connect_timeout_seconds = 1.5\n"
@@ -782,6 +816,7 @@ class TestTheConnectBudgetComesFromConfig:
         config.developer.enabled = True
         config.developer.repos_dir = str(tmp_path)
         config.devbox.enabled = True
+        config.devbox.users = ["bob"]
         config.developer.container.exec_socket_dir = str(tmp_path)
         config.developer.container.connect_timeout_seconds = value
         monkeypatch.setattr("istota.config.load_config", lambda *a, **k: config)
@@ -1322,7 +1357,7 @@ class TestStatus:
         config.write_text(
             "[developer]\nenabled = true\n"
             f'repos_dir = "{tmp_path}"\n'
-            "\n[devbox]\nenabled = true\n"
+            "\n[devbox]\nenabled = true\nusers = [\"bob\"]\n"
             "\n[developer.container]\n"
             f'exec_socket_dir = "{tmp_path}"\n'
         )
@@ -1488,7 +1523,7 @@ class TestMain:
         config.write_text(
             "[developer]\nenabled = true\n"
             f'repos_dir = "{tmp_path}"\n'
-            "\n[devbox]\nenabled = true\n"
+            "\n[devbox]\nenabled = true\nusers = [\"bob\"]\n"
             "\n[developer.container]\n"
             f'exec_socket_dir = "{tmp_path}"\n'
         )
@@ -1527,7 +1562,7 @@ class TestTheSocketPathComesFromConfig:
         config.write_text(
             "[developer]\nenabled = true\n"
             f'repos_dir = "{tmp_path}"\n'
-            "\n[devbox]\nenabled = true\n"
+            "\n[devbox]\nenabled = true\nusers = [\"bob\"]\n"
             "\n[developer.container]\n"
             f'exec_socket_dir = "{tmp_path}"\n'
         )
@@ -1552,6 +1587,7 @@ class TestTheSocketPathComesFromConfig:
         config.developer.enabled = True
         config.developer.repos_dir = "/srv/repos"
         config.devbox.enabled = True
+        config.devbox.users = ["bob"]
         config.developer.container.exec_socket_dir = ""
         monkeypatch.setattr("istota.config.load_config", lambda *a, **k: config)
 

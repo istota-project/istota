@@ -1866,7 +1866,7 @@ class TestTheDoctorProbeSpeaksToTheRealServer:
                     exec_socket_dir=str(Path(server.socket_path).parent.parent),
                 ),
             ),
-            devbox=DevboxConfig(enabled=True),
+            devbox=DevboxConfig(enabled=True, users=[user]),
             users={user: UserConfig(display_name=user)},
         )
         # `_start_server` names the socket directory `sock`, not the user, so
@@ -1938,7 +1938,7 @@ class TestAShimReachesThisServerEndToEnd:
                     shim_commands=["sh"],
                 ),
             ),
-            devbox=DevboxConfig(enabled=True),
+            devbox=DevboxConfig(enabled=True, users=[user]),
             security=SecurityConfig(skill_proxy_enabled=False),
         )
 

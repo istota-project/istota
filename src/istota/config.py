@@ -768,9 +768,7 @@ class DevboxConfig:
     running inside ``devbox-<user_id>``, over the per-user socket at
     ``{exec_socket_dir}/{user_id}/exec.sock``. In the stack, the containers
     themselves come from ``istota devbox compose-file``, which renders one
-    service per entry in ``users`` (``devbox/compose_file.py``); the bare-metal
-    role renders its own from ``istota_devbox_users`` and leaves ``users``
-    empty.
+    service per entry in ``users`` (``devbox/compose_file.py``).
 
     **Nothing here reaches the Docker API, from a sandbox or from the daemon.**
     ``reset`` used to be the one verb spoken in Docker; it is a ``restart``
@@ -781,7 +779,8 @@ class DevboxConfig:
 
     **``enabled`` is one switch doing two jobs, on purpose.** It offers the
     devbox skill *and* it is what :func:`devbox_container_backend` derives the
-    developer skill's execution target from. They used to be separate, and the
+    developer skill's execution target from, both for the users in ``users``
+    alone (:func:`user_has_devbox`). They used to be separate, and the
     separation only ever produced states nobody wanted: ``enabled = true`` with
     ``[developer.container] backend = "none"`` gave the model a devbox skill
     whose every verb but ``reset`` refused, and the reverse asked the developer
@@ -791,9 +790,8 @@ class DevboxConfig:
     enabled: bool = False
     container_prefix: str = "devbox-"           # container name = f"{prefix}{user_id}"
     max_output_bytes: int = 102_400             # stdout/stderr cap per stream in the JSON envelope
-    # The users who get a devbox in the stack: one compose service each, and
-    # one credential-proxy listener each in the daemon. Empty on bare metal,
-    # where the role runs its own containers and proxy units.
+    # The users who get a devbox: one compose service each, and one
+    # credential-proxy listener each in the daemon. Empty means nobody.
     users: list[str] = field(default_factory=list)
     # The users whose devbox may fetch the operator's [developer] forge tokens
     # over the credential socket. Code in such a box can read and export them.
@@ -3830,8 +3828,8 @@ class Config:
             return False
 
 
-    def available_capabilities(self) -> set[str]:
-        """Backing-service capabilities currently available in this deployment.
+    def available_capabilities(self, user_id: str | None = None) -> set[str]:
+        """Backing-service capabilities currently available to this user.
 
         The single map from a capability name to the config flag that enables
         it. A skill declaring ``requires_capability: [name]`` in its frontmatter
@@ -3841,11 +3839,14 @@ class Config:
         nor the devbox container their skills drop out of selection and the
         on-demand menu automatically. Adding a new
         service-backed skill = declare the capability here + in its frontmatter.
+
+        ``devbox`` is per user, so it is absent when no user is named. The rest
+        are the deployment's.
         """
         caps: set[str] = set()
         if self.browser.enabled:
             caps.add("browser")
-        if self.devbox.enabled:
+        if user_has_devbox(self, user_id):
             caps.add("devbox")
         if self.whatsapp.enabled:
             caps.add("whatsapp")
@@ -4402,6 +4403,27 @@ def container_backend(config: "Config") -> str:
     )
 
 
+def devbox_users(config: "Config") -> list[str]:
+    """``[devbox] users`` as written, or nobody while the devbox is off.
+
+    The one reader of the list. An empty list is nobody, never everybody.
+    """
+    devbox = getattr(config, "devbox", None)
+    if not getattr(devbox, "enabled", False):
+        return []
+    return list(getattr(devbox, "users", None) or [])
+
+
+def user_has_devbox(config: "Config", user_id: str | None) -> bool:
+    """Did the operator give this user a devbox?
+
+    Configuration, never availability, for the reason in
+    :func:`devbox_container_backend`: a listed user whose container is stopped
+    has to get the transport's error.
+    """
+    return bool(user_id) and user_id in devbox_users(config)
+
+
 def devbox_container_backend(config: "Config") -> bool:
     """Is this deployment routing development work into the devbox?
 
@@ -4410,6 +4432,9 @@ def devbox_container_backend(config: "Config") -> bool:
     reroute builds onto the host — the same commands, a different containment
     posture, and no error anywhere. A configured-but-unreachable transport has
     to fail loudly instead, which it does: the shims exit 120 and say why.
+
+    It speaks for the deployment and not for a user: whether *this* user's work
+    goes there also takes :func:`user_has_devbox`.
 
     It also says nothing about whether a *task* may reach the container. That
     is ``"developer" in authorized_skills``, decided in the executor, which is

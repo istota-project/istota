@@ -116,17 +116,27 @@ class TestConfigAvailableCapabilities:
         assert "browser" in config.available_capabilities()
         assert "devbox" not in config.available_capabilities()
 
-    def test_devbox_enabled(self, make_config):
+    def test_devbox_is_a_listed_users_alone(self, make_config):
+        config = make_config(devbox=DevboxConfig(enabled=True, users=["alice"]))
+        assert config.available_capabilities("alice") == {"devbox"}
+        assert config.available_capabilities("bob") == set()
+        # Nobody in particular has no devbox.
+        assert config.available_capabilities() == set()
+
+    def test_an_empty_list_is_nobody(self, make_config):
         config = make_config(devbox=DevboxConfig(enabled=True))
-        assert "devbox" in config.available_capabilities()
-        assert "browser" not in config.available_capabilities()
+        assert "devbox" not in config.available_capabilities("alice")
+
+    def test_a_listed_user_has_none_while_the_devbox_is_off(self, make_config):
+        config = make_config(devbox=DevboxConfig(enabled=False, users=["alice"]))
+        assert "devbox" not in config.available_capabilities("alice")
 
     def test_both_enabled(self, make_config):
         config = make_config(
             browser=BrowserConfig(enabled=True),
-            devbox=DevboxConfig(enabled=True),
+            devbox=DevboxConfig(enabled=True, users=["alice"]),
         )
-        assert config.available_capabilities() == {"browser", "devbox"}
+        assert config.available_capabilities("alice") == {"browser", "devbox"}
 
 
 class TestCapabilityDisabledSkills:
@@ -187,7 +197,7 @@ class TestEffectiveDisabledSkills:
     def test_unions_per_user_disabled(self, make_config, make_user_config):
         config = make_config(
             browser=BrowserConfig(enabled=True),
-            devbox=DevboxConfig(enabled=True),
+            devbox=DevboxConfig(enabled=True, users=["alice"]),
             users={"alice": make_user_config(disabled_skills=["notes"])},
         )
         disabled = effective_disabled_skills(config, "alice", self._index())
@@ -272,11 +282,15 @@ class TestRealBundledSkills:
         index = self._real_index(tmp_path)
         config = make_config(
             browser=BrowserConfig(enabled=True),
-            devbox=DevboxConfig(enabled=True),
+            devbox=DevboxConfig(enabled=True, users=["alice"]),
         )
         disabled = effective_disabled_skills(config, "alice", index)
         assert "browse" not in disabled
         assert "devbox" not in disabled
+        # The same config, a user with no devbox (#1512).
+        disabled = effective_disabled_skills(config, "bob", index)
+        assert "browse" not in disabled
+        assert "devbox" in disabled
 
     def test_per_capability_independence(self, make_config, tmp_path):
         index = self._real_index(tmp_path)
