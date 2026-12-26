@@ -320,7 +320,11 @@ select = ["E4", "E7", "E9", "F"]
 # The packages where a wrong value has security consequences, as directories so a
 # module added to one is checked. Everything they import is followed for its
 # types only. Run it bare (`uv run mypy`): the paths are here and nowhere else.
-files = ["src/istota/sandbox", "src/istota/credentials", "src/istota/rooms"]
+files = [
+    "src/istota/sandbox", "src/istota/credentials", "src/istota/rooms",
+    # Posts into Talk conversations with the bot's credentials: `rooms.conversations`.
+    "src/istota/skills/nextcloud",
+]
 mypy_path = "src"
 follow_imports = "silent"
 # The floor in `requires-python`, and the only supported platform, so a Mac and

@@ -41,6 +41,27 @@ def probe_untyped(conn):
     get_policy(conn, 7)  # arg-type
 '''
 
+#: The write behind #1501, given a conversation nobody asked about.
+CONVERSATION_PROBE = '''\
+from istota.config import Config
+from istota.nextcloud.shares import create_talk_share
+from istota.rooms.conversations import AskedConversation, PrivateConversation
+from istota.skills import nextcloud
+
+
+async def post(client, token: str) -> None: ...
+
+
+def probe(config: Config, token: str, asked: AskedConversation, private: PrivateConversation) -> None:
+    create_talk_share(config, token, path="/a.txt")  # arg-type
+    create_talk_share(config, nextcloud._postable_conversation(token), path="/a.txt")  # arg-type
+    nextcloud._post_into(token, post)  # arg-type
+    nextcloud._change_conversation(asked, post)  # arg-type
+    create_talk_share(config, asked, path="/a.txt")
+    nextcloud._post_into(private, post)
+    nextcloud._change_conversation(private, post)
+'''
+
 
 def _config() -> dict:
     with PYPROJECT.open("rb") as fh:
@@ -80,14 +101,16 @@ def run_probe(tmp_path_factory):
     return run
 
 
-def test_a_wrong_argument_is_reported(run_probe):
-    assert _expected(PROBE)
-    assert run_probe(PROBE) == _expected(PROBE)
+@pytest.mark.parametrize("source", [PROBE, CONVERSATION_PROBE], ids=["packages", "conversations"])
+def test_a_wrong_argument_is_reported(run_probe, source):
+    assert _expected(source)
+    assert run_probe(source) == _expected(source)
 
 
 def test_the_security_packages_are_covered_as_directories():
     files = _config()["tool"]["mypy"]["files"]
-    assert {"src/istota/sandbox", "src/istota/credentials", "src/istota/rooms"} <= set(files)
+    assert {"src/istota/sandbox", "src/istota/credentials", "src/istota/rooms",
+            "src/istota/skills/nextcloud"} <= set(files)
     assert all((REPO / path).is_dir() for path in files), files
 
 

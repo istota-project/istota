@@ -128,6 +128,7 @@ src/istota/
 │   ├── offers.py         # What a reply may answer (a held draft's notice, a parked question) and the one classifier that reads it; the ambiguity listing and the decision rows → transport.md
 │   ├── private_replies.py  # What a shared room has for one member, in their own private room: resolver, delivery, linking, whispers, held posts, guest proposals, My notes → transport.md
 │   ├── job_approval_links.py  # A scheduled job's declared requests posted to a private Talk room or the owner's WhatsApp chat with a one-use approval link, and the link page's decision; a writer on `tests/test_egress_grants.py`'s list → transport.md, sandbox.md
+│   ├── conversations.py  # Who reads a Talk conversation, as the types the nextcloud skill's Talk writes take; stdlib-only → sandbox.md
 │   ├── lookup.py         # Finding a room a person named, among their own rooms → transport.md
 │   ├── account_removal.py  # A removed account taken out of every room: rosters, handles, host seats; no room or message deleted → transport.md
 │   ├── surfaces.py       # What role each surface plays in the room model, in one table → leaf-modules.md
@@ -378,7 +379,7 @@ The web UI's design system is the `@minot/ui` package (its own repository, minot
 
 Python is **linted but not formatted**. `ruff check` runs clean over the seven paths the command below names; the rule set is pinned in `[tool.ruff.lint]` to ruff's defaults (`E4`, `E7`, `E9`, `F`) with no formatting-adjacent rules. **Do not run `ruff format`**: it is not adopted, the hand formatting in the tree is the baseline, and a reformat would rewrite roughly 1,850 of 2,100 files and carry `git blame` with it. A deliberate unused import is marked `# noqa: F401` with the reason, not left to be pruned by the next `--fix` run.
 
-`sandbox/`, `credentials/` and `rooms/` are **type-checked**: `uv run mypy`, which reads its paths and flags from `[tool.mypy]`, is clean, and every untyped function body is checked too. Narrow a value rather than annotating it `Any` or asserting it; a suppression carries its code (`# type: ignore[arg-type]`) and an unused one is an error. `.claude/rules/testing.md`, "Types".
+`sandbox/`, `credentials/`, `rooms/` and `skills/nextcloud/` are **type-checked**: `uv run mypy`, which reads its paths and flags from `[tool.mypy]`, is clean, and every untyped function body is checked too. Narrow a value rather than annotating it `Any` or asserting it; a suppression carries its code (`# type: ignore[arg-type]`) and an unused one is an error. `.claude/rules/testing.md`, "Types".
 
 ## Verification
 
