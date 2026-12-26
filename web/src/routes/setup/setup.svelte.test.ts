@@ -1438,13 +1438,28 @@ describe('the Features screen', () => {
     it('starts from the one this machine has memory for, and names its languages', async () => {
       await openSpeech();
       expect(card(/^Cohere Transcribe Nano/)).toBeChecked();
-      expect(card(/^Cohere Transcribe 2B/)).toHaveTextContent(
-        '1.4 GB to download, and 2 GB of memory',
-      );
-      expect(screen.getByText(/It knows Arabic, Polish, and Vietnamese\./)).toBeInTheDocument();
+      expect(card(/^Cohere Transcribe 2B/)).toHaveTextContent('1.4 GB download, 2 GB of memory');
+      expect(screen.getByText(/It knows Arabic, Polish and Vietnamese\./)).toBeInTheDocument();
       await next();
       expect(await screen.findByRole('heading', { name: 'VPN' })).toBeInTheDocument();
       expect(saved).toMatchObject({ speech_model: 'cohere-nano' });
+    });
+
+    it('warns about the larger one on a machine that is small for it', async () => {
+      vi.mocked(getSetupDraft).mockResolvedValue({ draft: {} });
+      vi.mocked(getSetupState).mockResolvedValue({
+        ...state('open'),
+        ...SPEECH,
+        memory_total_mib: 3900,
+      });
+      __history.reset('/setup/?step=features');
+      render(Page);
+      await screen.findByRole('radiogroup', { name: 'Speech model' });
+      const warning = /has 3\.8 GB of memory\. Cohere Transcribe Nano is the safer choice/;
+      expect(card(/^Cohere Transcribe Nano/)).toHaveTextContent('Recommended');
+      expect(screen.queryByText(warning)).not.toBeInTheDocument();
+      await fireEvent.click(card(/^Cohere Transcribe 2B/));
+      expect(screen.getByText(warning)).toBeInTheDocument();
     });
 
     it('saves off as an empty answer', async () => {

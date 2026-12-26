@@ -102,6 +102,8 @@
       {botName}
       models={speechModels}
       languages={speechLanguages}
+      suggested={speechDefault}
+      {memoryMib}
     />
   {/if}
 </div>
