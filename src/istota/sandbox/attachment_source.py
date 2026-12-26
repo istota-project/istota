@@ -15,16 +15,14 @@ Two rules decide where a source may be:
   must be a regular file. A link is refused wherever it points, including back
   inside the roots: a resolve-then-compare check is a race the model can win.
 - **Under no root, only where the daemon itself writes an attachment**:
-  ``{NC_DATA_ROOT}/<user>/files/Talk/<name>`` (``download_talk_attachments``,
-  Nextcloud kept a shared file in the sender's data dir),
   ``{temp_dir}/whatsapp-media/<name>`` and
   ``{temp_dir}/attachments_<id>/<name>`` (the WhatsApp and email copies kept
   when the inbox upload fails), and any directory the caller names in
   ``extra`` (a task's own ``room-attachments`` copy). None of these
   is bound into any sandbox, they are matched by spelling only, and the same
   walk applies below them. The bare relative ``Talk/<name>`` is refused:
-  ``download_talk_attachments`` returns it only when it found the file
-  nowhere.
+  ``download_talk_attachments`` returns it only when it could not reach the
+  posted file.
 
 The root itself is opened following links, as ``confined.open_dir`` does: it is
 composed by the daemon out of its own config, and a mount reached through a
@@ -42,10 +40,6 @@ from pathlib import Path, PurePath
 from istota.sandbox.confined import (  # noqa: F401 - open_regular_at is re-exported
     open_regular, open_regular_at, parts_below, valid_parts,
 )
-
-# Where `download_talk_attachments` looks for a file Nextcloud stored in the
-# sender's data dir. One name for both, so the producer and this rule agree.
-NC_DATA_ROOT = Path("/mnt/nc-data")
 
 _COPY_CHUNK = 1 << 20
 
@@ -80,8 +74,8 @@ def _parts_under_resolved(path: PurePath, anchor: Path) -> tuple[str, ...] | Non
 
     The deepest ancestor whose real path is the root wins. Safe only because
     the read then walks from the root itself: whatever an ancestor's links
-    did, nothing outside the root is opened. Never used for the Talk fallback
-    anchors, where a link aimed at `temp_dir` would reach another user's
+    did, nothing outside the root is opened. Never used for the
+    `temp_dir` anchors, where a link aimed at `temp_dir` would reach another user's
     download.
     """
     spellings = _spellings(anchor)
@@ -138,9 +132,6 @@ def locate(
     if best is not None:
         return best
 
-    parts = _parts_under(pure, NC_DATA_ROOT)
-    if parts is not None and len(parts) == 4 and parts[1:3] == ("files", "Talk"):
-        return AttachmentSource(NC_DATA_ROOT, parts, False)
     if temp_dir:
         anchor = Path(temp_dir)
         parts = _parts_under(pure, anchor)

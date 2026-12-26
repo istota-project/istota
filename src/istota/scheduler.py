@@ -34,7 +34,6 @@ from croniter import croniter
 from istota.sandbox import deferred
 from istota.maintenance import host_pressure as host_pressure_mod
 from istota.sandbox import cgroup as task_cgroup
-from istota.sandbox import attachment_source
 
 logger = logging.getLogger("istota.scheduler")
 # What a partial answer from an interrupted run is labelled with when it is
@@ -212,6 +211,7 @@ from .transport.route_checks import (
 from .storage import BOT_USER_BASE, ensure_user_directories_v2, ensure_workspace_roots
 
 if TYPE_CHECKING:
+    from istota.nextcloud.posted_files import PostedFile
     from istota.sandbox.vpn_state import VpnState
 
 # Deferred-op handlers were extracted to a sibling module; re-export the
@@ -1519,55 +1519,133 @@ def _fetch_held_mail_attachments(config: Config, task: "db.Task"):
 
 
 def download_talk_attachments(
-    config: Config, task: "db.Task", attachments: list[str],
+    config: Config, task: "db.Task", attachments: list[str], *, fetch: bool = True,
 ) -> list[str]:
     """Local paths for a Talk task's attachments.
 
-    A Talk attachment arrives as a name in the bot's Nextcloud ``Talk/``
-    folder (``Talk/<name>``). Under the mount that folder is on disk. On a
-    local workspace with Nextcloud configured the file is fetched over WebDAV
-    into the room's own folder (``_fetch_talk_attachment``). Anything that
-    cannot be resolved keeps its original string, so the prompt still names
-    the file the user sent and the task runs without it.
+    A Talk attachment names the file by its Nextcloud id
+    (`nextcloud.posted_files`), and only the file with that id is opened. One
+    the mount shows is read there; any other is fetched over WebDAV into the
+    room's own folder (``_fetch_talk_attachment``), which ``fetch=False``
+    leaves out. Anything that cannot be resolved, a reference with no id
+    included, comes back as ``Talk/<name>``, so the prompt still names the file
+    the user sent and the task runs without it.
     """
-    if not attachments:
-        return []
+    from istota.nextcloud.posted_files import parse_ref  # noqa: PLC0415
 
-    local_paths = []
-    for att in attachments:
+    local_paths: list[str] = []
+    taken: set[str] = set()
+    for att in attachments or []:
         if not (isinstance(att, str) and att.startswith("Talk/")):
             local_paths.append(att)
-        elif config.storage_is_nextcloud:
-            local_paths.append(_talk_attachment_on_mount(config, att))
+            continue
+        file_id, name = parse_ref(att)
+        local = None
+        if file_id is None:
+            logger.warning(
+                "Talk attachment %r on task %s has no file id; not opened",
+                name, getattr(task, "id", None),
+            )
         elif config.nextcloud_enabled and config.has_workspace:
-            local_paths.append(_fetch_talk_attachment(config, task, att))
-        else:
-            local_paths.append(att)
+            local = _local_talk_attachment(config, task, file_id, name, taken, fetch=fetch)
+        local_paths.append(local or f"Talk/{name}")
     return local_paths
 
 
-def _talk_attachment_on_mount(config: Config, att: str) -> str:
-    mount_path = config.workspace_path / att
-    if mount_path.exists():
-        logger.debug(f"Talk attachment via mount: {att} -> {mount_path}")
-        return str(mount_path)
-    # The file may be in a user's Talk folder (Nextcloud stores shared files in
-    # the sender's data dir). That data dir is Nextcloud's, so only beside the
-    # mount.
-    nc_data = attachment_source.NC_DATA_ROOT
-    if nc_data.is_dir():
-        filename = att.split("/", 1)[1] if "/" in att else att
-        for user_dir in nc_data.iterdir():
-            candidate = user_dir / "files" / "Talk" / filename
-            if candidate.exists():
-                logger.debug(f"Talk attachment via nc-data: {att} -> {candidate}")
-                return str(candidate)
-    logger.warning(f"Talk attachment not found at mount path: {mount_path}")
-    return att
+def _local_talk_attachment(
+    config: Config, task: "db.Task", file_id: int, name: str, taken: set[str],
+    *, fetch: bool,
+) -> str | None:
+    """The posted file on local disk, or None with the reason logged."""
+    from istota.lib.filenames import safe_filename  # noqa: PLC0415
+    from istota.nextcloud import posted_files  # noqa: PLC0415
+    from istota.nextcloud._http import OcsError  # noqa: PLC0415
+    from istota.workspace.listing import ListingError  # noqa: PLC0415
+
+    # Two files of one name in a task each need their own copy.
+    leaf = safe_filename(name, fallback="attachment")
+    if leaf in taken:
+        leaf = safe_filename(f"{file_id}-{name}", fallback=str(file_id))
+    taken.add(leaf)
+    try:
+        if not config.storage_is_nextcloud:
+            # Nothing to look up when an earlier attempt fetched it already.
+            earlier = _talk_media_copy(config, task, leaf) if fetch else None
+            if earlier is not None or not fetch:
+                return earlier
+        posted = posted_files.find(config, file_id, task.user_id)
+        if posted is None:
+            logger.warning(
+                "Talk attachment %r on task %s not opened: file %d is not in the "
+                "bot's Talk folder or the user's own", name, task.id, file_id,
+            )
+            return None
+        held = _talk_attachment_on_mount(config, posted)
+        if held is not None or not fetch:
+            return held
+        return _talk_media_copy(config, task, leaf) or _fetch_talk_attachment(
+            config, task, posted, leaf,
+        )
+    except (OcsError, ListingError, OSError, ValueError) as e:
+        logger.warning(
+            "Talk attachment %r on task %s not fetched: %s",
+            name, task.id, getattr(e, "message", None) or str(e) or type(e).__name__,
+        )
+        return None
 
 
-def _fetch_talk_attachment(config: Config, task: "db.Task", att: str) -> str:
-    """Fetch ``Talk/<name>`` into ``Channels/<token>/media/<message id>/``.
+def _talk_attachment_on_mount(config: Config, posted: "PostedFile") -> str | None:
+    """The mount's copy, or None when it reaches none or not yet this one.
+
+    The mount lists a folder from its cache, so a file posted a moment ago can
+    be absent, or its name still be the file that had it before.
+    """
+    if not config.storage_is_nextcloud or posted.workspace_path is None:
+        return None
+    path = config.workspace_path / posted.workspace_path
+    try:
+        size = path.stat().st_size
+    except FileNotFoundError:
+        return None
+    return str(path) if posted.size in (None, size) else None
+
+
+def _talk_media_dir(config: Config, task: "db.Task") -> tuple[Path, list[str]]:
+    """The room's folder and the message's place in it. Raises when there is none."""
+    from istota import storage  # noqa: PLC0415 - import cycle
+
+    token, message_id = task.conversation_token, task.talk_message_id
+    if not token or not message_id:
+        raise ValueError("the task has no conversation token or Talk message id")
+    channel_dir = storage._contained_channel_dir(config, token)
+    if channel_dir is None:
+        raise ValueError(f"the room folder for {token!r} is not contained")
+    return channel_dir, ["media", str(int(message_id))]
+
+
+def _talk_media_copy(config: Config, task: "db.Task", leaf: str) -> str | None:
+    """An earlier attempt's copy, if a regular file stands there; raises on
+    anything else at that name."""
+    from istota.workspace.writes import open_or_create_dirs  # noqa: PLC0415
+
+    channel_dir, parts = _talk_media_dir(config, task)
+    destination = channel_dir.joinpath(*parts, leaf)
+    dir_fd = open_or_create_dirs(channel_dir, parts)
+    try:
+        st = os.stat(leaf, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    finally:
+        os.close(dir_fd)
+    if not stat.S_ISREG(st.st_mode):
+        raise OSError(f"{destination} exists and is not a regular file")
+    return str(destination)
+
+
+def _fetch_talk_attachment(
+    config: Config, task: "db.Task", posted: "PostedFile", leaf: str,
+) -> str | None:
+    """Fetch a posted file into ``Channels/<token>/media/<message id>/``.
 
     The room's folder because its readers are the conversation's
     participants, who have all seen the file posted, and every task in the
@@ -1576,90 +1654,35 @@ def _fetch_talk_attachment(config: Config, task: "db.Task", att: str) -> str:
     attempt finds the first copy and fetches nothing. `write_new_file` stages
     the bytes, so a copy found at that name is always a complete one.
     """
-    from istota import storage  # noqa: PLC0415 - import cycle
-    from istota.lib.filenames import safe_filename  # noqa: PLC0415
-    from istota.nextcloud import dav  # noqa: PLC0415
-    from istota.nextcloud._http import OcsError, dav_files_url, dav_request  # noqa: PLC0415
-    from istota.workspace.listing import ListingError  # noqa: PLC0415
-    from istota.workspace.writes import open_or_create_dirs, write_new_file  # noqa: PLC0415
+    from istota.nextcloud._http import dav_files_url, dav_request  # noqa: PLC0415
+    from istota.workspace.writes import write_new_file  # noqa: PLC0415
 
-    remote_name = att.split("/", 1)[1]
-    task_id = getattr(task, "id", None)
-    token = getattr(task, "conversation_token", None)
-    message_id = getattr(task, "talk_message_id", None)
-    if not token or not message_id:
-        logger.warning(
-            "Talk attachment %r on task %s not fetched: the task has no "
-            "conversation token or Talk message id", remote_name, task_id,
-        )
-        return att
-    try:
-        channel_dir = storage._contained_channel_dir(config, token)
-    except ValueError:
-        channel_dir = None
-    if channel_dir is None:
-        logger.warning(
-            "Talk attachment %r on task %s not fetched: the room folder for "
-            "%r is not contained", remote_name, task_id, token,
-        )
-        return att
-
-    name = safe_filename(remote_name, fallback="attachment")
-    parts = ["media", str(int(message_id))]
-    destination = channel_dir.joinpath(*parts, name)
-
-    def existing() -> str | None:
-        """The destination, if a regular file stands there; raises on anything else."""
-        dir_fd = open_or_create_dirs(channel_dir, parts)
-        try:
-            try:
-                st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-            except FileNotFoundError:
-                return None
-        finally:
-            os.close(dir_fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise OSError(f"{destination} exists and is not a regular file")
-        return str(destination)
-
+    channel_dir, parts = _talk_media_dir(config, task)
     cap = max(0, int(config.talk.attachment_max_mb)) * 1024 * 1024
-    remote = f"Talk/{remote_name}"
-    try:
-        found = existing()
-        if found is not None:
-            return found
-        entry = dav.stat(config, remote, prefixed=False)
-        size = entry.get("size")
-        if size is not None and size > cap:
-            logger.warning(
-                "Talk attachment %r on task %s skipped: %d bytes is over "
-                "[talk] attachment_max_mb", remote_name, task_id, size,
-            )
-            return att
-        response = dav_request(config, "GET", dav_files_url(config, remote, prefixed=False))
-        data = response.content
-        if len(data) > cap:
-            logger.warning(
-                "Talk attachment %r on task %s skipped: the body is %d bytes, "
-                "over [talk] attachment_max_mb", remote_name, task_id, len(data),
-            )
-            return att
-        try:
-            write_new_file(channel_dir, parts, name, [data], max_bytes=cap, numbered=False)
-        except FileExistsError:
-            # A concurrent attempt wrote it first; its copy is the answer.
-            found = existing()
-            if found is None:
-                raise
-            return found
-    except (OcsError, ListingError, OSError, ValueError) as e:
+    if posted.size is not None and posted.size > cap:
         logger.warning(
-            "Talk attachment %r on task %s not fetched: %s",
-            remote_name, task_id, getattr(e, "message", None) or str(e) or type(e).__name__,
+            "Talk attachment %r on task %s skipped: %d bytes is over "
+            "[talk] attachment_max_mb", leaf, task.id, posted.size,
         )
-        return att
-    logger.debug(f"Talk attachment fetched: {att} -> {destination}")
-    return str(destination)
+        return None
+    data = dav_request(
+        config, "GET", dav_files_url(config, posted.remote_path, prefixed=False),
+    ).content
+    if len(data) > cap:
+        logger.warning(
+            "Talk attachment %r on task %s skipped: the body is %d bytes, "
+            "over [talk] attachment_max_mb", leaf, task.id, len(data),
+        )
+        return None
+    try:
+        write_new_file(channel_dir, parts, leaf, [data], max_bytes=cap, numbered=False)
+    except FileExistsError:
+        # A concurrent attempt wrote it first; its copy is the answer.
+        found = _talk_media_copy(config, task, leaf)
+        if found is None:
+            raise
+        return found
+    return str(channel_dir.joinpath(*parts, leaf))
 
 
 def localize_workspace_attachments(
@@ -4337,13 +4360,13 @@ def _render_task(config: Config, task: db.Task) -> tuple[bool, str]:
         return True, f"Command job: {task.command}"
 
     if task.source_type == "talk" and task.attachments:
-        if config.storage_is_nextcloud:  # a lookup under the mount, not a fetch
-            task = replace(task, attachments=download_talk_attachments(
-                config, task, task.attachments,
-            ))
+        task = replace(task, attachments=download_talk_attachments(
+            config, task, task.attachments, fetch=False,
+        ))
     elif task.attachments:
         task = replace(task, attachments=localize_workspace_attachments(
-            config, task.user_id, task.attachments,
+            config, task.user_id,
+            download_talk_attachments(config, task, task.attachments, fetch=False),
         ))
     ok, text, _actions, _trace = execute_task(task, config, user_resources, dry_run=True)
     return ok, text
@@ -4620,9 +4643,11 @@ def _process_one_task(
                 task = replace(task, attachments=local_attachments)
             elif task.attachments:
                 # WhatsApp media and email attachments are named by their
-                # workspace path; map them onto the mount for the executor.
+                # workspace path; map them onto the mount for the executor. A
+                # Talk turn answered in the user's private room keeps its files.
                 task = replace(task, attachments=localize_workspace_attachments(
-                    config, task.user_id, task.attachments,
+                    config, task.user_id,
+                    download_talk_attachments(config, task, task.attachments),
                 ))
 
             # Execute the task (outside the db context to avoid long locks)
@@ -10433,10 +10458,8 @@ def run_cleanup_checks(config: Config) -> None:
         except Exception as e:
             logger.error(f"Error cleaning up temp files: {e}")
 
-    # 7a. Talk attachments fetched into room folders. Only a local workspace
-    # with Nextcloud writes them; under the mount the room's `media/` is not ours.
+    # 7a. Talk attachments fetched into room folders.
     if (config.has_workspace and config.nextcloud_enabled
-            and not config.storage_is_nextcloud
             and config.talk.attachment_retention_days > 0):
         try:
             from istota.maintenance.talk_media import sweep_talk_media

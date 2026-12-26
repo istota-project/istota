@@ -85,7 +85,7 @@ def test_no_channels_folder_is_nothing_to_do(tmp_path):
     assert sweep_talk_media(tmp_path, 30) == 0
 
 
-def test_the_cleanup_pass_sweeps_a_local_workspace_and_not_the_mount(tmp_path):
+def test_the_cleanup_pass_sweeps_a_local_workspace_and_the_mount(tmp_path):
     for mounted in (False, True):
         workspace = tmp_path / f"ws-{mounted}"
         workspace.mkdir()
@@ -102,7 +102,7 @@ def test_the_cleanup_pass_sweeps_a_local_workspace_and_not_the_mount(tmp_path):
 
         run_cleanup_checks(config)
 
-        assert old.exists() is mounted, mounted
+        assert not old.exists(), mounted
 
 
 def test_only_message_id_directories_are_swept(tmp_path, caplog):

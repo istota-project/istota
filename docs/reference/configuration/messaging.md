@@ -12,8 +12,8 @@ The channels people reach Istota through, and what decides how it answers on the
 |---|---|---|
 | `enabled` | `true` | Read and answer Nextcloud Talk |
 | `bot_username` | `"istota"` | The bot's Nextcloud user id, by which its own messages are recognised and skipped |
-| `attachment_max_mb` | `50` | Largest file fetched from Talk when the workspace is not the Nextcloud mount. A file is fetched once, into `Channels/<room>/media/<message id>/`. A larger one is skipped and the task runs without it |
-| `attachment_retention_days` | `30` | Days a fetched file is kept. `0` keeps it. Not used when the workspace is the mount |
+| `attachment_max_mb` | `50` | Largest file fetched from Talk. A file is fetched when the workspace does not show it: on the machine, in one folder of the bot's Nextcloud files (`dav_prefix`), or just after it was posted. A file is fetched once, into `Channels/<room>/media/<message id>/`. A larger one is skipped and the task runs without it |
+| `attachment_retention_days` | `30` | Days a fetched file is kept. `0` keeps it. |
 
 ### `[talk.signaling]`
 

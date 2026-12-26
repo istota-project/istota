@@ -112,6 +112,16 @@ class TestTheTaskReachesTheExecutorWithAReadableFile:
         localize.assert_not_called()
         assert got == ["/downloaded/photo.jpg"]
 
+    def test_a_talk_file_in_a_private_room_answer_is_never_shown_by_its_id(
+        self, db_path, tmp_path,
+    ):
+        # The turn is re-asked with the private room's surface as its source.
+        got = self._run(
+            _config(db_path, tmp_path), db_path, source_type="web",
+            attachments=["Talk/id:4711/photo.jpg"],
+        )
+        assert got == ["Talk/photo.jpg"]
+
 
 class TestLocalizeWorkspaceAttachments:
     def test_maps_the_users_own_inbox_file(self, tmp_path):

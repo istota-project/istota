@@ -34,7 +34,7 @@ from istota.executor import (
     API_RETRY_DELAY_SECONDS,
     TRANSIENT_STATUS_CODES,
 )
-from istota.sandbox import attachment_source, credential_shim
+from istota.sandbox import credential_shim
 from istota import db as _db
 from istota import executor
 from istota.skills import developer as developer_skill
@@ -2089,13 +2089,10 @@ class TestTheAudioTheChildIsActuallyHandedIsInReach:
 
     Passing the task identity is necessary and is not sufficient, and the two
     halves fail differently: without the identity the child has an empty
-    allowlist, and with it the child still refuses three of the four shapes a
-    Talk attachment arrives in. `download_talk_attachments` produces all
-    four — `{mount}/Talk/<name>` when the bot's own view holds the file,
-    `/mnt/nc-data/<user>/files/Talk/<name>` when Nextcloud kept it in the
-    sender's data dir instead, the bare relative `Talk/<name>` when neither
-    resolves, and `{temp_dir}/<name>` on the rclone branch, which is a
-    *sibling* of the per-user temp dir rather than a child.
+    allowlist, and with it the child still refuses most shapes an attachment
+    arrives in: `{mount}/Talk/<name>`, the bare relative `Talk/<name>` of a
+    file that could not be reached, and the daemon's own copies under
+    `{temp_dir}/<folder>`, a *sibling* of the per-user temp dir.
 
     So these drive `_pre_transcribe_attachments` with a path shaped like each
     producer's output and assert on the argv the child would actually be
@@ -2174,8 +2171,7 @@ class TestTheAudioTheChildIsActuallyHandedIsInReach:
         """
         identity = self._identity(tmp_path)
         seen = self._spawn(monkeypatch)
-        monkeypatch.setattr(attachment_source, "NC_DATA_ROOT", tmp_path / "nc-data")
-        source = tmp_path / "nc-data" / "bob" / "files" / "Talk" / "memo.m4a"
+        source = tmp_path / "temp" / "whatsapp-media" / "memo.m4a"
         source.parent.mkdir(parents=True, exist_ok=True)
         source.write_bytes(b"not really audio")
 
@@ -2210,7 +2206,7 @@ class TestTheAudioTheChildIsActuallyHandedIsInReach:
         identity = self._identity(tmp_path)
         identity["deferred_dir"] = None  # a mount to scope by, nowhere to stage
         seen = self._spawn(monkeypatch)
-        source = tmp_path / "nc-data" / "bob" / "memo.m4a"
+        source = tmp_path / "elsewhere" / "memo.m4a"
         source.parent.mkdir(parents=True)
         source.write_bytes(b"not really audio")
 
