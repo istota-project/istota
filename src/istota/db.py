@@ -12082,6 +12082,11 @@ def prune_signup_bodies(conn: sqlite3.Connection, retention_days: int) -> int:
     return cursor.rowcount
 
 
+#: `processed_emails.user_id` of a removed account's mail. A slash, so that no
+#: account can be created under it (`user_scope.is_scopable_user_id`).
+REMOVED_MAIL_OWNER = "/removed"
+
+
 def mark_email_processed(
     conn: sqlite3.Connection,
     email_id: str,
@@ -12288,6 +12293,7 @@ def list_thread_room_roots(
         JOIN room_bindings rb
           ON rb.room_token = pe.thread_id AND rb.surface = 'email'
         WHERE pe.user_id = ? AND rb.surface_ref NOT LIKE 'email-%'
+          AND COALESCE(pe.routing_method, '') NOT IN ('room_off', 'room_veto')
         GROUP BY rb.surface_ref
         ORDER BY last_seen DESC, rb.surface_ref DESC
         LIMIT ?

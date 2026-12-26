@@ -330,6 +330,7 @@ def archive_records(conn: sqlite3.Connection, archive: Archive, user_id: str) ->
     purpose (`credentials.user_removal`). Runs after the credentials, whose
     rows are deleted rather than archived.
     """
+    from istota import db
     from istota.credentials.user_removal import BY
     from istota.mail import drafts
     from istota.workspace import recent
@@ -348,6 +349,15 @@ def archive_records(conn: sqlite3.Connection, archive: Archive, user_id: str) ->
     for table in PERSONAL_TABLES:
         moved[table] = archive_rows(conn, archive, table, "user_id = ?", (user_id,))
     moved["workspace_file_index_deleted"] = recent.forget_user(conn, user_id)
+    # The poll's ledger stays while the mail does: it says that the mail had an
+    # owner. The id is replaced, so an account re-created under it owns none.
+    moved["processed_emails"] = archive_rows(
+        conn, archive, "processed_emails", "user_id = ?", (user_id,), delete=False,
+    )
+    conn.execute(
+        "UPDATE processed_emails SET user_id = ? WHERE user_id = ?",
+        (db.REMOVED_MAIL_OWNER, user_id),
+    )
     # A participant row elsewhere records who is on that surface's roster. A
     # past one is the person's history and goes; a present one still counts
     # as a reader of the room until the surface says they left, so it stays,

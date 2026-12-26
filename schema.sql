@@ -333,6 +333,9 @@ CREATE TABLE IF NOT EXISTS processed_emails (
     thread_id TEXT,  -- for conversation context grouping
     message_id TEXT,  -- RFC 5322 Message-ID for reply threading
     "references" TEXT,  -- RFC 5322 References header for thread chain
+    -- Who the mail was for when it came in, which reads keep to after the room,
+    -- address or account it was found by is gone (`mail/ownership.py`).
+    -- `/removed` once the account is removed.
     user_id TEXT,
     task_id INTEGER,
     routing_method TEXT,  -- plus_address, signup, sender_match, thread_match, thread_room, discarded, quiet, read_error, throttled

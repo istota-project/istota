@@ -17,6 +17,11 @@ skill without an import cycle (``email_support`` already imports
 is the poll's own function, ``transport.email.threads.routed_thread_room``,
 imported at call time because ``threads`` imports this module.
 
+Those rules read the rooms, users and addresses of the moment, and all three
+change while a mail is still in the mailbox. ``processed_emails.user_id`` is
+what the poll decided when the mail came in, so a mail that had an owner never
+becomes shared (ISSUE-1488); ``resolve_email_owner`` has the order.
+
 The email object passed to these helpers is duck-typed: it only needs
 ``sender`` (str), ``to`` / ``cc`` (iterables of address strings), and
 ``references`` / ``in_reply_to`` (str | None, both read via ``getattr`` so a
@@ -37,6 +42,8 @@ logger = logging.getLogger("istota.mail.ownership")
 
 _SIGNUP_PRIVATE_OWNER = "\x00signup-private"
 _REPORT_PRIVATE_OWNER = "\x00delivery-report"
+_FORMER_PRIVATE_OWNER = "\x00former-owner"
+_UNKNOWN_TAG_PRIVATE_OWNER = "\x00unknown-plus-tag"
 
 _REPORT_SENDERS = ("mailer-daemon", "postmaster")
 
@@ -93,7 +100,8 @@ def extract_user_from_recipient(config: Config, email) -> str | None:
 
     Checks To and Cc for the ``bot+{user_id}@domain`` pattern. Returns the
     user_id when the plus-tag names a known user, else None. An unknown plus
-    tag is logged and ignored (not treated as ownership).
+    tag is logged and names no owner; `resolve_email_owner` keeps such mail out
+    of the shared pool.
     """
     users = exact_recipient_users(config, email)
     return users[0] if users else None
@@ -300,19 +308,129 @@ def _report_owner(conn, email) -> str:
     return _REPORT_PRIVATE_OWNER
 
 
+def _same_sender(stored: str | None, sender: str | None) -> bool:
+    def address(value):
+        return _ascii_fold(parseaddr(value or "")[1] or value or "")
+
+    return address(stored) == address(sender)
+
+
+def _own_record(conn, email, *, filing: bool = False) -> str | None:
+    """The user the poll filed this very message under, or None.
+
+    The row under its UID, which the mail server assigned. A UID counts only
+    inside its folder and namespace, so the sender has to agree as well. Rows
+    with its Message-ID and sender are the same message from before the mailbox
+    was renumbered, and those come first: the renumbered mail was filed again
+    by the rules of that day. Within one namespace they are other copies, each
+    with an owner of its own. A mail with no row of its own (another folder)
+    takes the earliest of them, unless the poll is ``filing`` it now.
+    """
+    sender = getattr(email, "sender", None)
+    same_id = [
+        row for message_id in parse_message_ids(getattr(email, "message_id", None))[:1]
+        for row in conn.execute(
+            "SELECT id, uidvalidity, user_id, sender_email FROM processed_emails "
+            "WHERE message_id = ? ORDER BY id", (message_id,),
+        ) if _same_sender(row["sender_email"], sender)
+    ]
+    uid, uidvalidity = getattr(email, "id", None), getattr(email, "uidvalidity", 0)
+    filed = conn.execute(
+        "SELECT id, user_id, sender_email FROM processed_emails "
+        "WHERE uidvalidity = ? AND email_id = ?", (uidvalidity, str(uid)),
+    ).fetchone() if uid and uidvalidity else None
+    if filed is None or not _same_sender(filed["sender_email"], sender):
+        return next((
+            row["user_id"] for row in same_id
+            if not (filing and row["uidvalidity"] == uidvalidity)
+        ), None)
+    before = [
+        row["user_id"] for row in same_id
+        if row["user_id"] and row["uidvalidity"] != uidvalidity and row["id"] < filed["id"]
+    ]
+    if before and filed["user_id"] not in before:
+        return before[0]
+    return filed["user_id"]
+
+
+def _referenced_record(conn, email) -> str | None:
+    """The user a mail this one names was filed under, or None. Root first, as
+    `threads.find_thread_room` reads a thread.
+
+    The sender writes these ids, so they only ever place the mail that carries
+    them. For each id the first mail to arrive under it decides, owned or not:
+    a later mail sent with a known id takes no thread over.
+    """
+    for value in (getattr(email, "references", None), getattr(email, "in_reply_to", None)):
+        for message_id in parse_message_ids(value):
+            row = conn.execute(
+                "SELECT user_id FROM processed_emails WHERE message_id = ? "
+                "ORDER BY id LIMIT 1", (message_id,),
+            ).fetchone()
+            if row is not None and row["user_id"]:
+                return row["user_id"]
+    return None
+
+
+def _hostless_thread(conn, config: Config, email) -> str | None:
+    """Who to file mail under on a thread room whose host is no user: the
+    host's id, `db.REMOVED_MAIL_OWNER` where none is left, None off a room."""
+    from istota.transport.email.threads import find_thread_room
+
+    room = find_thread_room(conn, config, email)
+    if room is None or room.host in config.users:
+        return None
+    return room.host or db.REMOVED_MAIL_OWNER
+
+
+def recorded_owner(config: Config, conn, email) -> str | None:
+    """Who the poll files a mail under that it can route to nobody: the owner
+    of an earlier record of it, else of its thread.
+
+    The value as stored, which may name an account that is gone. With it, the
+    next reply on the thread finds a record even when it names only this mail.
+    """
+    return (
+        _own_record(conn, email, filing=True) or _referenced_record(conn, email)
+        or _hostless_thread(conn, config, email)
+    )
+
+
+def _has_plus_tag(config: Config, email) -> bool:
+    bot = _ascii_fold(config.email.bot_email or "")
+    addresses = list(getattr(email, "to", ()) or ()) + list(getattr(email, "cc", ()) or ())
+    return any(
+        is_bot_address(config, address) and _ascii_fold(address) != bot
+        for _, address in getaddresses(addresses)
+    )
+
+
 def resolve_email_owner(config: Config, conn, email) -> str | None:
     """Resolve the owning user_id for an inbound email, or None if unowned.
 
-    Precedence mirrors ``poll_emails``: signup tags, then the thread room,
-    then plus-address → sender-match → thread-match, with a delivery report
-    placed after plus-address by the mail it returns. ``None`` means the mail
-    belongs to no configured user — the *shared pool* (mail sent to the bare
-    bot address by a stranger, or a plus tag for a user who isn't configured).
+    ``None`` is the *shared pool*, which every user reads: mail a stranger sent
+    to the bare bot address that never had an owner. A private sentinel, in no
+    user's scope, is mail that had one who is gone, or that nobody can be named
+    for. First match wins:
 
-    ``conn`` may be ``None`` (e.g. a caller without DB access); the thread-room
-    and thread arms are skipped in that case. A database error propagates: a
+    1. Signup tags.
+    2. The user the message was filed under when it came in. A room made since,
+       or an address or id that is another user's by now, does not move it. Not
+       for a delivery report: the poll files one by its thread.
+    3. The poll's rules, for mail it has not filed: thread room, plus-address,
+       delivery report (by the mail it returns), sender-match, thread-match on
+       the bot's own sends.
+    4. The user an earlier mail it names was filed under. Last of the rules
+       that name somebody, since the sender writes those ids.
+    5. Private: a thread room whose host is no user, a plus tag that names none.
+
+    ``conn`` may be ``None`` (e.g. a caller without DB access); the arms that
+    read the database are skipped in that case. A database error propagates: a
     read that cannot place the mail must not call it shared.
     """
+    def still_a_user(recorded: str) -> str:
+        return recorded if recorded in config.users else _FORMER_PRIVATE_OWNER
+
     tails = signup_recipient_tails(config, email)
     # Only an exact user ID with a plus sign may use the ordinary mailbox.
     # Known signup tags stay private after they close or while they are pending.
@@ -323,6 +441,21 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
             "SELECT 1 FROM signup_tags WHERE tag = ?", (tail,),
         ).fetchone() is not None:
             return _SIGNUP_PRIVATE_OWNER
+
+    sender = getattr(email, "sender", "") or ""
+    sender_user = config.find_user_by_email(sender)
+    marks = getattr(email, "marks", None)
+    # A `multipart/report` counts whoever sent it, since a mail server may write
+    # one under a user's own address. The other two signs do not: a user's
+    # automatic reply has the null path too.
+    is_report = getattr(marks, "report", False) or (not sender_user and (
+        getattr(marks, "null_path", False)
+        or parseaddr(sender)[1].split("@")[0].lower() in _REPORT_SENDERS
+    ))
+    own = _own_record(conn, email) if conn is not None else None
+    if own and not is_report:
+        return still_a_user(own)
+
     if conn is not None:
         from istota.transport.email.threads import routed_thread_room
 
@@ -331,32 +464,24 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
             return routed[1]
     uid = extract_user_from_recipient(config, email)
     if uid:
-        return uid
+        return _FORMER_PRIVATE_OWNER if own and own not in config.users else uid
     # Unknown or closed double tags are never part of the shared mailbox.
     if tails:
         return _SIGNUP_PRIVATE_OWNER
-
-    # Before the sender, since a mail server may write a report under a user's
-    # own address.
-    marks = getattr(email, "marks", None)
-    if getattr(marks, "report", False):
+    if is_report:
         return _report_owner(conn, email)
-
-    sender = getattr(email, "sender", "") or ""
-    uid = config.find_user_by_email(sender)
-    if uid:
-        return uid
-    if getattr(marks, "null_path", False) or (
-        parseaddr(sender)[1].split("@")[0].lower() in _REPORT_SENDERS
-    ):
-        return _report_owner(conn, email)
+    if sender_user:
+        return sender_user
 
     if conn is not None:
         match = match_thread(conn, email)
         if match:
             return match.user_id
+        recorded = _referenced_record(conn, email) or _hostless_thread(conn, config, email)
+        if recorded:
+            return still_a_user(recorded)
 
-    return None
+    return _UNKNOWN_TAG_PRIVATE_OWNER if _has_plus_tag(config, email) else None
 
 
 def owner_in_scope(owner: str | None, scope: str, user_id: str) -> bool:
