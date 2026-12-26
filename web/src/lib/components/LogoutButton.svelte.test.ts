@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { render, cleanup, fireEvent, screen, within } from '@testing-library/svelte';
 import LogoutButton from './LogoutButton.svelte';
+import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
 
 const app = vi.hoisted(() => ({
   signOutOfApp: vi.fn<() => Promise<'signed-out' | 'cancelled' | 'unavailable'>>(),
@@ -11,15 +12,16 @@ vi.mock('@minot/ui/stores/notices', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@minot/ui/stores/notices')>()),
   notifyError: notices.notifyError,
 }));
-const api = vi.hoisted(() => ({ signOut: vi.fn<() => Promise<void>>() }));
+const api = vi.hoisted(() => ({}) as ApiDouble);
 vi.mock('$lib/api', () => api);
 const lastUser = vi.hoisted(() => ({ forgetLastUserId: vi.fn() }));
 vi.mock('$lib/offline/lastUser', () => lastUser);
 
-beforeEach(() => {
+beforeEach(async () => {
+  await fillApiDouble(api);
   vi.clearAllMocks();
   app.signOutOfApp.mockResolvedValue('unavailable');
-  api.signOut.mockResolvedValue();
+  api.signOut.mockResolvedValue(undefined);
 });
 
 // The dialog holds a body scroll lock whose reset runs after unmount; ending a
