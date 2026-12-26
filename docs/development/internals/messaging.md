@@ -15,7 +15,8 @@ Every channel is a transport in `src/istota/transport/`. Inbound it normalizes a
 - The first poll of a room only sets the cursor. Later ones pass `lookIntoFuture=1`, and the server holds the request for `talk_poll_timeout` seconds.
 - A room is polled only when the room list says that it has something newer than the cursor. `talk_poll_full_sweep_interval` bounds what that test can miss. `0` switches it off.
 - Rooms that answer are handled at once. `talk_poll_wait` is how long the cycle waits for the others.
-- Participants are cached for five minutes, and the room list for one.
+- Participants are cached for five minutes, and the room list for one. A system message that reports a membership change (`_MEMBERSHIP_MESSAGES`) drops the cached list and reads it again before the batch is handled. If that read fails, the room is marked (`db.mark_roster_unknown`) and counts as shared until a read succeeds.
+- The five-minute pass reads the participants again for every conversation that a user's deliveries go to (`routing.talk_delivery_users`): one request for each, and none for a one-to-one conversation.
 - Messages are kept in a cache of `talk_cache_max_per_conversation` for each room.
 
 With signaling on (`transport/talk/signaling.py`, `supervisor.py`), the poll loop is not started, so there is one driver at a time. `room_sync_interval` compares each room's latest message id with the cursor and fetches the rooms that are behind. The daemon does not start when no server is registered in Talk or `websockets` is missing, and there is no fallback to polling.

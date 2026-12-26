@@ -220,7 +220,7 @@ One file for each member and room, `{bot_dir}/config/rooms/<room token>.md` in t
 
 ## Deliveries
 
-A shared room is never the destination of a user's personal deliveries: alerts, briefings, the log, or notifications. The web app refuses to save one, and one that was set elsewhere is dropped. A room that becomes shared stops being anyone's default room. The answer to a message goes to the room it was asked in, and a job or briefing that a member set to run in a room they are in answers there. See [Delivery routing](delivery-routing.md).
+A shared room is never the destination of a user's personal deliveries: alerts, briefings, the log, or notifications. The web app refuses to save one, and one that was set elsewhere is dropped. A room that becomes shared stops being anyone's default room. In Talk that is within seconds of somebody being added, and [within minutes](messaging/talk.md) for a guest who comes through a link. While Istota knows that the people changed but cannot reach Talk to read who they are, the room counts as shared. The answer to a message goes to the room it was asked in, and a job or briefing that a member set to run in a room they are in answers there. See [Delivery routing](delivery-routing.md).
 
 What is said in a shared room is not copied into anyone's personal memory by itself. It can go into the room's `CHANNEL.md`, which every member reads.
 

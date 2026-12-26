@@ -6065,8 +6065,13 @@ def room_is_shared(conn: sqlite3.Connection, room_token: str) -> bool:
     is one person — and agents are not humans. The member half covers the
     istota users who read the room in the web view without being in the
     surface's roster: they are part of whoever reads an answer posted there.
+
+    A room whose roster is known to be out of date (`mark_roster_unknown`)
+    counts as shared until it is read again.
     """
     room_token = _canonical_room_token(conn, room_token, cross_surface=False)
+    if roster_unknown(conn, room_token):
+        return True
     humans = conn.execute(
         "SELECT COUNT(DISTINCT CASE WHEN user_id IS NOT NULL THEN 'u:' || user_id "
         "  ELSE surface || ':' || surface_ref END) "
@@ -6080,6 +6085,43 @@ def room_is_shared(conn: sqlite3.Connection, room_token: str) -> bool:
         "SELECT COUNT(*) FROM room_members WHERE room_token = ?", (room_token,),
     ).fetchone()[0]
     return members > 1
+
+
+def roster_unknown(conn: sqlite3.Connection, room_token: str) -> bool:
+    """Whether a surface said this room's people changed and could not then say
+    who they are."""
+    return conn.execute(
+        "SELECT 1 FROM room_epochs WHERE room_token = ? AND epoch = 0 "
+        "AND reason GLOB 'roster_unknown:*' LIMIT 1", (room_token,),
+    ).fetchone() is not None
+
+
+def mark_roster_unknown(
+    conn: sqlite3.Connection, room_token: str, surface: str,
+) -> None:
+    """Record that `surface`'s roster here changed and could not be read.
+
+    Only for a change that was announced: a failed read alone says nothing
+    about a room, and marking one would stop its deliveries in every outage.
+    Kept beside the baseline markers (`audience_baseline_pending`), so it
+    outlives a restart and goes with the room.
+    """
+    added = conn.execute(
+        "INSERT OR IGNORE INTO room_epochs (room_token, epoch, reason) "
+        "VALUES (?, 0, ?)", (room_token, f"roster_unknown:{surface}"),
+    ).rowcount
+    if added:
+        _invalidate_room_location_shares(conn, room_token)
+
+
+def clear_roster_unknown(
+    conn: sqlite3.Connection, room_token: str, surface: str,
+) -> None:
+    """`surface`'s roster for this room has been read again."""
+    conn.execute(
+        "DELETE FROM room_epochs WHERE room_token = ? AND epoch = 0 AND reason = ?",
+        (room_token, f"roster_unknown:{surface}"),
+    )
 
 
 def room_was_ever_shared(conn: sqlite3.Connection, room_token: str) -> bool:

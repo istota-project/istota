@@ -606,6 +606,26 @@ class NextcloudService:
                 f"{answer.message}"
             )
 
+    def remove(self, token: str, participant: str, *, actor: str = "") -> None:
+        """Take one user out of a room, as the room's owner."""
+        owner = actor or self.test_user
+        attendee = next(
+            (row.get("attendeeId") for row in self.participant_rows(token, user=owner)
+             if row.get("actorType") == "users" and row.get("actorId") == participant),
+            None,
+        )
+        if attendee is None:
+            raise NextcloudError(f"{participant} is not in {token}")
+        answer = self._ocs(
+            f"/ocs/v2.php/apps/spreed/api/v4/room/{token}/attendees",
+            user=owner, method="DELETE", body={"attendeeId": attendee},
+        )
+        if answer.status_code not in (100, 200):
+            raise NextcloudError(
+                f"removing {participant} from {token}: {answer.status_code} "
+                f"{answer.message}"
+            )
+
     def post_message(
         self, token: str, *, actor: str = "", message: str, reply_to: int = 0
     ) -> int:
