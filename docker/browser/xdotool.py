@@ -308,7 +308,9 @@ def chrome_wid( *, display):
 
     Without a window manager on Xvfb, xdotool can't infer the active window.
     Chrome spawns multiple X11 windows (helper windows, popups); we pick
-    the largest one which is the actual browser window.
+    the largest one which is the actual browser window. Of several that size it
+    is the oldest: a page read through an exit has a window of its own, opened
+    after the profile's, and the search lists them in stacking order.
     """
     result = subprocess.run(
         ["xdotool", "search", "--class", "chrome"],
@@ -318,7 +320,7 @@ def chrome_wid( *, display):
     if not wids:
         return None
     best_wid, best_area = None, 0
-    for wid in wids:
+    for wid in sorted(wids, key=int):
         geo = subprocess.run(
             ["xdotool", "getwindowgeometry", "--shell", wid],
             env={**os.environ, "DISPLAY": display}, capture_output=True, text=True, timeout=5,
@@ -362,6 +364,64 @@ def window_geometry(wid=None, *, display):
         "x": geo["X"], "y": geo["Y"],
         "width": geo["WIDTH"], "height": geo["HEIGHT"],
     }
+
+
+def chrome_windows(*, display, timeout_s=0):
+    """The visible windows of this Chrome, the topmost last. [] when nobody can say.
+
+    `timeout_s` waits for the first, which a Chrome just launched has not shown yet.
+    """
+    deadline = time.time() + timeout_s
+    try:
+        while not (shown := _xdotool_windows("--class", "chrome", display=display)):
+            if time.time() >= deadline:
+                break
+            time.sleep(0.1)
+        return shown
+    except (OSError, subprocess.SubprocessError) as error:
+        log.warning("Could not list the Chrome windows: %s", error)
+        return []
+
+
+def new_window(before, *, display, timeout_s=2):
+    """The one window opened since `before` was listed, or None if that cannot be told.
+
+    None too when `before` is empty: a window that appears may then be the
+    profile's own.
+    """
+    deadline = time.time() + timeout_s
+    while before:
+        opened = [wid for wid in chrome_windows(display=display) if wid not in before]
+        if opened:
+            return opened[0] if len(opened) == 1 else None
+        if time.time() >= deadline:
+            break
+        time.sleep(0.1)
+    return None
+
+
+def raise_window(wid, *, display, timeout_s=1):
+    """Put a window over the others and focus it. True once it is on top.
+
+    With no window manager nothing else does either, and a click reaches
+    whichever window is on top where the pointer is. Never raises.
+    """
+    deadline = time.time() + timeout_s
+    try:
+        subprocess.run(
+            ["xdotool", "windowraise", wid, "windowfocus", "--sync", wid],
+            env={**os.environ, "DISPLAY": display}, timeout=5, capture_output=True,
+        )
+        while True:
+            shown = _xdotool_windows("--maxdepth", "1", "--name", ".*", display=display)
+            if shown and shown[-1] == wid:
+                return True
+            if time.time() >= deadline:
+                return False
+            time.sleep(0.1)
+    except (OSError, subprocess.SubprocessError) as error:
+        log.warning("Could not raise window %s: %s", wid, error)
+        return False
 
 
 def xdo(*args, display):
@@ -734,7 +794,7 @@ def _escape(wid, *, display):
     time.sleep(0.3)
 
 
-def clear_blocked_input(*, menus=False, display):
+def clear_blocked_input(*, menus=False, wid=None, display):
     """Undo what would keep Chrome from taking the next click or keystroke.
 
     All of it is left by somebody else, usually a person on the VNC console:
@@ -756,15 +816,15 @@ def clear_blocked_input(*, menus=False, display):
             RELEASE_ALL_ARGV,
             env={**os.environ, "DISPLAY": display}, timeout=5, capture_output=True,
         )
-        main = chrome_wid(display=display)
+        main = wid or chrome_wid(display=display)
         if not main:
             return
         if menus and _menu_open(main, display=display):
             log.info("Closing a menu left open")
             _escape(main, display=display)
-        for wid in _open_dialogs(main, display=display):
+        for dialog in _open_dialogs(main, display=display):
             log.warning("Closing a dialog that blocks the browser window")
-            _escape(wid, display=display)
+            _escape(dialog, display=display)
     except (OSError, subprocess.SubprocessError) as error:
         log.warning("Could not clear blocked input: %s", error)
 
@@ -895,9 +955,9 @@ def xdo_type(text, delay_ms=8, *, display):
     )
 
 
-def window_title( *, display):
-    """Get Chrome window title via X11 (zero CDP)."""
-    wid = chrome_wid(display=display)
+def window_title(wid=None, *, display):
+    """A window's title via X11 (zero CDP). Defaults to the main Chrome window."""
+    wid = wid or chrome_wid(display=display)
     if not wid:
         return ""
     result = subprocess.run(
@@ -1022,7 +1082,7 @@ def challenge_title_verdict(title):
     return normalised if normalised in CHALLENGE_TITLES else None
 
 
-def wait_for_challenges(timeout_s=15, *, display=None, read_title=None):
+def wait_for_challenges(timeout_s=15, *, wid=None, display=None, read_title=None):
     """Wait for a Cloudflare/security challenge to clear, by X11 title polling.
 
     Returns the challenge title still showing when the wait ran out, and None
@@ -1042,12 +1102,12 @@ def wait_for_challenges(timeout_s=15, *, display=None, read_title=None):
     already knew a challenge was running was also the one page it opened
     Runtime.evaluate on.
 
-    `read_title` replaces the window's title for a page that is in a window of
-    its own, which the display cannot tell from the main one.
+    `wid` is the window of a page that has one of its own, and `read_title`
+    replaces the window's title when that window could not be told.
     """
     if read_title is None:
         def read_title():
-            return window_title(display=display)
+            return window_title(wid, display=display)
     title = read_title()
     phrase = challenge_phrase(title)
     if not phrase:

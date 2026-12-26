@@ -1,16 +1,18 @@
 """A page read through a named VPN exit a task asked for: `exit` on the four page endpoints.
 
 The endpoints, the budget and the wording of a failure are real. The context and
-its page are doubles, and so is what the egress proxy recorded; the image tier
-has the real Chrome and the real proxy.
+its page are doubles, and so are the X server and what the egress proxy recorded;
+the image tier has the real ones. A challenge is `test_browser_exit_challenges.py`'s.
 """
 
 import json
+import subprocess
 import types
 from contextlib import contextmanager
 
 import pytest
 
+from tests.support.x11_screen import Screen
 from tests.test_browser_user_scope import api, post  # noqa: F401 -- fixture and helper
 
 URL = "https://news.example/a"
@@ -18,6 +20,7 @@ ENDPOINTS = ["/browse", "/render", "/screenshot", "/extract"]
 EXITS = {"exits": {"new_york": ["us-nyc-wg-301", "us-nyc-wg-302"], "warsaw": ["pl-waw-wg-101"]},
          "hosts": {"news.example": "warsaw"}}
 MARK = {"x-istota-refused": "per-start-mark"}
+PROFILE_WINDOW, EXIT_WINDOW = "100", "200"
 PDF_PROBE = {"pdfUrl": "https://news.example/a.pdf", "userAgent": "Chrome"}
 
 
@@ -77,6 +80,12 @@ class Page:
     def content(self):
         return "<p>Example</p>"
 
+    def inner_text(self, selector):
+        return "Example"
+
+    def bring_to_front(self):
+        pass
+
     def query_selector_all(self, selector):
         return []
 
@@ -113,6 +122,9 @@ class Exits:
         self.causes = {}
         self.relays = {"news.example": "us-nyc-wg-301"}
         self.prepare = lambda page: None
+        self.screen = Screen()
+        self.screen.open(PROFILE_WINDOW, lambda: "The user's own page")
+        self.screen.focus = PROFILE_WINDOW
 
     @contextmanager
     def temporary_context(self, inst, **options):
@@ -120,10 +132,22 @@ class Exits:
         self.prepare(page)
         self.contexts.append((inst.user_id, options, page))
         self.open += 1
+
+        def new_page():
+            self.open_window(page)
+            return page
+
         try:
-            yield types.SimpleNamespace(new_page=lambda: page)
+            yield types.SimpleNamespace(new_page=new_page)
         finally:
             self.open -= 1
+            if EXIT_WINDOW in self.screen.windows:
+                self.screen.close(EXIT_WINDOW)
+
+    def open_window(self, page):
+        """A context's first page gets a window of its own, on top and focused."""
+        self.screen.open(EXIT_WINDOW, lambda: page.titles[0])
+        self.screen.focus = EXIT_WINDOW
 
     @property
     def page(self):
@@ -149,17 +173,21 @@ def exits(api, monkeypatch):  # noqa: F811
     monkeypatch.setattr(api, "_challenge_settle_pause", lambda: None)
 
     def typed(*args, **kwargs):
-        raise AssertionError("keyboard and pointer input goes to the display's one window")
+        raise AssertionError("this is for a page in the profile's window")
 
     for name in ("navigate", "xdo"):
         monkeypatch.setattr(api.xdotool, name, typed, raising=False)
     monkeypatch.setattr(api, "_navigate_and_wait", typed)
-    monkeypatch.setattr(api, "_solve_challenge", typed)
     monkeypatch.setattr(api, "_create_session", typed)
     monkeypatch.setattr(api.browsing, "simulate_human_behavior", typed)
+    monkeypatch.setattr(api.xdotool, "subprocess", types.SimpleNamespace(
+        run=seen.screen.run, SubprocessError=subprocess.SubprocessError,
+        TimeoutExpired=subprocess.TimeoutExpired))
     yield seen
-    # Whatever became of the read, nothing of it is left.
+    # Whatever became of the read, nothing of it is left, and the next typed
+    # address goes to the profile's window.
     assert seen.open == 0
+    assert (seen.screen.stack, seen.screen.focus) == ([PROFILE_WINDOW], PROFILE_WINDOW)
     assert not api._temporary_contexts
 
 
@@ -265,15 +293,6 @@ class TestAtEachEndpoint:
         # Asked of the exit's own listener, in this user's Chrome.
         assert exits.asked == [(0, "new_york", "moved.example", 443)]
 
-    def test_a_challenge_is_answered_and_not_pressed(self, exits, path, monkeypatch):
-        monkeypatch.setattr(exits.module.browsing, "detect_captcha", lambda page: True)
-        response = post(exits.module, path, url=URL, exit="new_york")
-        assert response.status_code == 200
-        body = response.json
-        assert (body["status"], body["challenge_press"], body["challenge"]) == ("captcha", "not_on_an_exit", None)
-        assert "session_id" not in body and body["session_retained"] is False
-        assert body["exit"] == {"name": "new_york", "relay": "us-nyc-wg-301"}
-
     def test_no_room_in_the_users_budget_evicts_nothing(self, exits, path, monkeypatch):
         monkeypatch.setattr(exits.module, "MAX_SESSIONS", 1)
         kept = {"user_id": "alice", "page": Page(loads), "last_used_at": exits.module.time.time(),
@@ -347,19 +366,6 @@ class TestTheRead:
         response = post(exits.module, "/browse", url=URL, exit="warsaw")
         assert (response.status_code, response.json["error"], response.json["reason"]) == (
             502, "navigation_failed", "unknown")
-
-    def test_a_challenge_in_the_title_is_waited_for(self, exits, monkeypatch):
-        naps = []
-        monkeypatch.setattr(exits.module.xdotool.time, "sleep", naps.append)
-        exits.prepare = lambda page: setattr(page, "titles", ["Just a moment...", "Just a moment...", "News"])
-        assert post(exits.module, "/browse", url=URL, exit="warsaw").json["status"] == "ok"
-        assert len(naps) == 2
-
-    def test_a_challenge_still_in_the_title_is_not_read(self, exits, monkeypatch):
-        monkeypatch.setattr(exits.module.xdotool, "wait_for_challenges", lambda **kw: "just a moment")
-        monkeypatch.setattr(exits.module.browsing, "detect_captcha", lambda page: pytest.fail("read the page"))
-        body = post(exits.module, "/browse", url=URL, exit="warsaw").json
-        assert (body["status"], body["challenge"]) == ("captcha", "just a moment")
 
     def test_it_waits_for_what_the_caller_asked(self, exits):
         post(exits.module, "/browse", url=URL, exit="warsaw", wait_for="#late")

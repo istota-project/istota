@@ -1416,7 +1416,7 @@ def _same_site(requested, landed):
     return wanted[1].removeprefix("www.") == got[1].removeprefix("www.")
 
 
-def _solve_challenge(session_id, page, requested_url=None):
+def _solve_challenge(session_id, page, requested_url=None, wid=None):
     """Press a Cloudflare challenge once, as soon as it is found. Returns the outcome.
 
     A challenge used to be answered `captcha` and left for the caller to press
@@ -1440,6 +1440,9 @@ def _solve_challenge(session_id, page, requested_url=None):
     so a cleared page on another host raises NavigationMismatch rather than
     reading someone else's site as the answer.
 
+    `wid` is the X11 window of a page that is not in the profile's: a read
+    through an exit, whose `session_id` is a name for the log and no session's.
+
     Returns CHALLENGE_CLEARED, or why the page is still a challenge: a
     `click_challenge` or foreground error code (`no_challenge` when there is
     no Cloudflare checkbox, which covers DataDome and hCaptcha),
@@ -1462,7 +1465,7 @@ def _solve_challenge(session_id, page, requested_url=None):
     display = _request_instance().display
     others, owned = _foreground_tabs(page)
     try:
-        verdict = _capture_foreground(page)
+        verdict = _capture_foreground(page, wid=wid)
         if not verdict.ok:
             # A background tab does not paint under Xvfb, so the capture would
             # wait out Playwright's fixed 30s; the press would refuse it anyway.
@@ -1470,7 +1473,7 @@ def _solve_challenge(session_id, page, requested_url=None):
             return verdict.code
         record, why = visual.build_capture(
             page.screenshot(), page=page, full_page=False, measure=False,
-            display=display,
+            wid=wid, display=display,
         )
     except Exception as e:
         log.warning("Challenge solve on %s: capture failed: %s", session_id, e)
@@ -1481,7 +1484,7 @@ def _solve_challenge(session_id, page, requested_url=None):
 
     try:
         pressed = _coordinate_action(
-            {"capture": record}, page, {"type": "click_challenge"}, others, owned,
+            {"capture": record}, page, {"type": "click_challenge"}, others, owned, wid,
         )
     except Exception as e:
         log.warning("Challenge solve on %s: press failed: %s", session_id, e)
@@ -1500,7 +1503,7 @@ def _solve_challenge(session_id, page, requested_url=None):
     blocked = "still_challenged" if did_press else "widget_solved_page_blocked"
 
     try:
-        if xdotool.wait_for_challenges(timeout_s=15, display=display):
+        if xdotool.wait_for_challenges(timeout_s=15, wid=wid, display=display):
             log.info("Challenge solve on %s: title still a challenge", session_id)
             if did_press:
                 _press_ended(page, cleared=False)
@@ -1730,12 +1733,42 @@ def _exit_refusal(data):
     return jsonify({"status": "error", **answer}), 400
 
 
-def _goto_through_exit(page, url, name, timeout_ms, since):
-    """Open `url` in an exit's page. Returns the challenge still up, or None.
+@contextmanager
+def _exit_page(inst, name):
+    """`(page, window id)` of a page in a fresh context whose proxy is the exit's.
 
-    `page.goto` and not the omnibox: this page has a window of its own, and X11
-    input goes to whichever window the display puts it in.
+    The page is in an X11 window of its own, over the profile's. Its id is None
+    when it could not be told, and then nothing may be pressed: the press would
+    land in the window with the user's sign-ins. That window is back on top
+    afterwards, since the next address is typed into it.
     """
+    profile = None
+    proxy = {"server": f"http://127.0.0.1:{egress_proxy.exit_port(inst.slot, name)}"}
+    try:
+        with chrome.temporary_context(inst, proxy=proxy, no_viewport=True, accept_downloads=False) as context:
+            before = xdotool.chrome_windows(display=inst.display, timeout_s=5)
+            xdotool.clear_blocked_input(menus=True, display=inst.display)
+            try:
+                profile = xdotool.chrome_wid(display=inst.display)
+            except (OSError, subprocess.SubprocessError) as error:
+                log.warning("Could not find the profile's window: %s", error)
+            page = context.new_page()
+            yield page, xdotool.new_window(before, display=inst.display) if profile else None
+    finally:
+        if profile is not None:
+            xdotool.raise_window(profile, display=inst.display)
+
+
+def _solve_on_exit(page, wid, name, requested_url):
+    """`_solve_challenge` in the exit's own window, or `window_not_found` and no press."""
+    if wid is None:
+        log.warning("Challenge on exit %s: its window could not be told, not pressed", name)
+        return "window_not_found"
+    return _solve_challenge(f"exit {name}", page, requested_url=requested_url, wid=wid)
+
+
+def _goto_through_exit(page, wid, url, name, timeout_ms, since):
+    """Open `url` in an exit's page. Returns the challenge still up, or None."""
     target = url if urlsplit(url).scheme else "https://" + url.lstrip("/")
     with _watched_navigation(page, _navigation_targets(url)) as seen:
         try:
@@ -1746,7 +1779,9 @@ def _goto_through_exit(page, url, name, timeout_ms, since):
             log.info("Navigation through an exit: %s", type(error).__name__)
         _challenge_settle_pause()
         page.wait_for_timeout(1)
-        challenge = xdotool.wait_for_challenges(timeout_s=15, read_title=lambda: _title_or_none(page))
+        challenge = xdotool.wait_for_challenges(
+            timeout_s=15, wid=wid, display=_request_instance().display,
+            read_title=None if wid else lambda: _title_or_none(page))
         if challenge:
             return challenge
         landed = page.url
@@ -1775,10 +1810,10 @@ def _exit_used(name, url, since):
     return {"name": name, "relay": relay}
 
 
-def _with_exit(answer, used):
+def _with_exit(answer, used, **extra):
     response = app.make_response(answer)
     if response.is_json:
-        response.set_data(app.json.dumps({**response.get_json(), "exit": used}))
+        response.set_data(app.json.dumps({**response.get_json(), "exit": used, **extra}))
     else:
         response.headers["X-Browse-Exit"] = json.dumps(used)
     return response
@@ -1789,8 +1824,8 @@ def _read_through_exit(data, read):
 
     The page is in a fresh context that ends with the request: no cookie or
     sign-in of the profile's goes to the site, and none of the site's is kept.
-    The context's proxy setting is what picks the exit. A challenge is answered
-    and not pressed, since a press is X11 input too.
+    The context's proxy setting is what picks the exit. A challenge is pressed
+    once, as `/browse` does it, and with no session left there is no cooldown.
     """
     refusal = _exit_refusal(data)
     if refusal:
@@ -1807,35 +1842,44 @@ def _read_through_exit(data, read):
     mask = bool(data.get("mask_secrets", False))
     since = time.monotonic()
     shown = url
+    extra = {}
     try:
-        proxy = {"server": f"http://127.0.0.1:{egress_proxy.exit_port(inst.slot, name)}"}
-        with chrome.temporary_context(inst, proxy=proxy, no_viewport=True, accept_downloads=False) as context:
-            page = context.new_page()
-            challenge = _goto_through_exit(page, url, name, data.get("timeout", 30) * 1000, since)
-            if not challenge:
+        with _exit_page(inst, name) as (page, wid):
+            challenge = _goto_through_exit(page, wid, url, name, data.get("timeout", 30) * 1000, since)
+            solved = _solve_on_exit(page, wid, name, url) if challenge else None
+            if solved in (None, CHALLENGE_CLEARED):
+                challenge = None
                 browsing.wait_for_datadome(page)
                 _wait_for_selector(page, data.get("wait_for"))
-            if challenge or browsing.detect_captcha(page):
+                if browsing.detect_captcha(page):
+                    if solved is None:
+                        solved = _solve_on_exit(page, wid, name, page.url)
+                    else:
+                        _press_did_not_hold()
+                        solved = "still_challenged"
+            if solved not in (None, CHALLENGE_CLEARED):
                 answer = jsonify({
                     "status": "captcha",
                     "session_retained": False,
                     "message": (
-                        "The site answered with a challenge. A page read through an exit is "
-                        "closed again, so nobody can solve it there."
+                        "The site answered with a challenge that was not cleared. A page read "
+                        "through an exit is closed again, so nobody can solve it by hand there."
                     ),
                     "challenge": challenge,
-                    "challenge_press": "not_on_an_exit",
+                    "challenge_press": solved,
                 })
             else:
                 _refuse_late_error_page(page, url)
                 answer = read(page, name)
+                if solved:
+                    extra["challenge_solved"] = True
             shown = page.url
     except Exception as error:
         shown = getattr(error, "url", None) or shown
         answer = _navigation_error_response(error, _credential_values, mask_secrets=mask)
     finally:
         _release_temporary_context(inst.user_id)
-    return _with_exit(answer, _exit_used(name, shown, since))
+    return _with_exit(answer, _exit_used(name, shown, since), **extra)
 
 
 @app.route("/browse", methods=["POST"])
@@ -2942,19 +2986,19 @@ def _foreground_tabs(page):
     return [p for p in pages if p is not page], _opened_by(page, pages)
 
 
-def _bring_to_front(page, others=(), owned=()):
+def _bring_to_front(page, others=(), owned=(), wid=None):
     """`visual.bring_to_front` for this request's browser.
 
     Its detail quotes the title of whichever tab is showing, and on the isolated
     profile that can be another task's page, so the detail is fixed text there.
     """
-    verdict = visual.bring_to_front(page, others, owned, display=_request_instance().display)
+    verdict = visual.bring_to_front(page, others, owned, wid=wid, display=_request_instance().display)
     if _request_instance().user_id == ISOLATED_PROFILE and verdict.detail:
         verdict.detail = _ISOLATED_FOREGROUND_DETAIL
     return verdict
 
 
-def _foreground(page, action_type, others=(), owned=()):
+def _foreground(page, action_type, others=(), owned=(), wid=None):
     """Put the named session's tab in front, or say why the action must not run.
 
     Returns (verdict, refusal). X11 input reaches whatever tab the one Chrome
@@ -2968,8 +3012,8 @@ def _foreground(page, action_type, others=(), owned=()):
     interleave selector and coordinate actions and because the tab in front is
     not this request's to assume between two of them.
     """
-    xdotool.clear_blocked_input(display=_request_instance().display)
-    verdict = _bring_to_front(page, others, owned)
+    xdotool.clear_blocked_input(wid=wid, display=_request_instance().display)
+    verdict = _bring_to_front(page, others, owned, wid)
     if verdict.ok:
         if not verdict.confirmed:
             log.info("%s on tab %s: %s", action_type, verdict.code, verdict.detail)
@@ -2988,7 +3032,7 @@ FOREGROUND_HEADER = "X-Browse-Foreground"
 FOREGROUND_DETAIL_HEADER = "X-Browse-Foreground-Detail"
 
 
-def _capture_foreground(page):
+def _capture_foreground(page, wid=None):
     """Bring this page's tab forward for a capture. Returns the verdict.
 
     Unlike `_foreground`, this one **never refuses**, and that asymmetry is the
@@ -3011,7 +3055,7 @@ def _capture_foreground(page):
     only ever meant to improve it.
     """
     try:
-        return _bring_to_front(page)
+        return _bring_to_front(page, wid=wid)
     except Exception as e:  # pragma: no cover - bring_to_front catches its own
         log.info("Capture foreground check failed: %s", e)
         return None
@@ -3086,7 +3130,7 @@ def _with_foreground(result, verdict):
     return {**result, "foreground": verdict.code, "foreground_detail": verdict.detail}
 
 
-def _coordinate_action(session, page, action, others=(), owned=()):
+def _coordinate_action(session, page, action, others=(), owned=(), wid=None):
     """Run one visual-mode action. Returns the result dict for the action list.
 
     Every one of these drives X11 rather than CDP. The selector actions beside
@@ -3101,6 +3145,9 @@ def _coordinate_action(session, page, action, others=(), owned=()):
     nothing and need no capture; the keyless scroll is here rather than beside
     `wait` and `select` in the dispatcher because it is X11 input and takes the
     foreground check every other action on this path takes (ISSUE-528).
+
+    `wid` is the window of a page that is not in the profile's. Only
+    `click_challenge` is ever given one.
     """
     action_type = action["type"]
 
@@ -3108,7 +3155,7 @@ def _coordinate_action(session, page, action, others=(), owned=()):
     # picture still describes the page; this asks whether the page is the one
     # about to be pressed, and the second question is worthless after the
     # first has passed on a tab nobody is looking at.
-    verdict, refusal = _foreground(page, action_type, others, owned)
+    verdict, refusal = _foreground(page, action_type, others, owned, wid)
     if refusal:
         return refusal
 
@@ -3226,7 +3273,8 @@ def _coordinate_action(session, page, action, others=(), owned=()):
         # include `no_coordinate_frame`, which this arm used to report as
         # `no_capture`.
         record = session.get("capture")
-        code, detail = visual.staleness(record, page, display=_request_instance().display) or (None, None)
+        code, detail = visual.staleness(
+            record, page, wid=wid, display=_request_instance().display) or (None, None)
         if code:
             log.info("Refusing click_challenge on %s: %s -- %s",
                      _tab_index_of(page), code, detail)

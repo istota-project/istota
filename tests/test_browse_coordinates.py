@@ -501,7 +501,7 @@ class TestTheCoordinateActions:
             {"type": "click_at", "x": 293, "y": 337},
         )
 
-        pointer.clear.assert_called_once_with(display=":100")
+        pointer.clear.assert_called_once_with(wid=None, display=":100")
 
     def test_the_delivered_picture_size_rides_the_action(self, window, pointer):
         # The half the skill supplies: a point on a downscaled picture is
