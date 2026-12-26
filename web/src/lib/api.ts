@@ -6073,7 +6073,7 @@ export async function uploadBotAvatar(file: File): Promise<AvatarUpload> {
 }
 
 /**
- * Clear the bot icon, reverting to the amber initial chip.
+ * Clear the bot icon, reverting to the Istota logo.
  *
  * `{deleted: false}` when there was none — idempotent, not a 404.
  */

@@ -4852,7 +4852,7 @@ def cmd_bot_icon_set(args):
 
 
 def cmd_bot_icon_clear(args):
-    """Remove the bot icon. The web UI reverts to the initial chip."""
+    """Remove the bot icon. The web UI reverts to the Istota logo."""
     from istota.webui import avatars
 
     config = load_config(Path(args.config) if args.config else None)
@@ -4875,7 +4875,7 @@ def cmd_bot_icon_show(args):
     except sqlite3.Error as e:
         _bot_icon_die(e)
     if icon is None:
-        print("No bot icon set.")
+        print("No bot icon set. The web UI shows the Istota logo.")
         return
     print("Bot icon:")
     print(f"  mime:       {icon.mime}")
@@ -6808,7 +6808,7 @@ def build_parser() -> argparse.ArgumentParser:
         "set", help="Store an image file as the bot icon (idempotent by content)",
     )
     bot_icon_set_parser.add_argument("path", help="Path to a JPEG, PNG, WebP, GIF or HEIC")
-    bot_icon_subparsers.add_parser("clear", help="Remove the bot icon")
+    bot_icon_subparsers.add_parser("clear", help="Remove the bot icon, back to the Istota logo")
     bot_icon_subparsers.add_parser("show", help="Show what is stored, never the bytes")
 
     # whatsapp

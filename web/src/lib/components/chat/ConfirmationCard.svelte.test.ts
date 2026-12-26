@@ -25,9 +25,7 @@ describe('the confirmation card names its actor', () => {
     expect(img?.getAttribute('src')).toBe('/api/avatars/bot?v=bot99');
   });
 
-  it('falls back to the chip and asks for nothing when none is set', () => {
-    // `null` is `/me` saying there is no icon, which must not become a request
-    // per card. Every deployment that has not set one is this case.
+  it('draws the Istota logo when none is set', () => {
     const { container } = render(ConfirmationCard, {
       onConfirm: noop,
       onReject: noop,
@@ -35,8 +33,8 @@ describe('the confirmation card names its actor', () => {
       botAvatar: null,
     });
 
-    expect(container.querySelector('.confirm-actor img')).toBeNull();
-    expect(container.querySelector('.confirm-actor .fallback')?.textContent?.trim()).toBe('I');
+    const img = container.querySelector('.confirm-actor img');
+    expect(img?.getAttribute('src')).toBe('/logo-192.png');
   });
 
   it('renders the identity decoratively, so the sentence is what is read', () => {

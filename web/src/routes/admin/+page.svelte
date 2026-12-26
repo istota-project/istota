@@ -933,7 +933,8 @@
             </AvatarPicker>
           </Field>
           <p class="description">
-            Shown wherever the web UI names the bot. It applies to everyone on this deployment.
+            Shown wherever the web UI names the bot. It applies to everyone on this deployment. With
+            no picture set, the bot has the Istota logo.
             {#if stats.storage.nextcloud_username}
               This is not the picture Nextcloud shows for
               <code>{stats.storage.nextcloud_username}</code>, and changing it here does not change

@@ -596,10 +596,10 @@ The files are in the Hugging Face cache: `/data/home/.cache/huggingface` in the 
 ```bash
 istota bot-icon set FILE                     # JPEG, PNG, WebP, GIF or HEIC
 istota bot-icon show                         # type, size, digest and time
-istota bot-icon clear                        # back to the initial
+istota bot-icon clear                        # back to the Istota logo
 ```
 
-The same as the Bot icon card under Admin. The picture is cut to a square of 192 pixels and saved without its metadata. `[web] max_avatar_kb` limits the file. At `0`, which turns uploads in the web UI off, the default limit holds here. It does not change the bot's picture in Nextcloud.
+The same as the Bot icon card under Admin. Until a picture is set, the bot has the Istota logo. The picture is cut to a square of 192 pixels and saved without its metadata. `[web] max_avatar_kb` limits the file. At `0`, which turns uploads in the web UI off, the default limit holds here. It does not change the bot's picture in Nextcloud.
 
 ## Experimental features
 

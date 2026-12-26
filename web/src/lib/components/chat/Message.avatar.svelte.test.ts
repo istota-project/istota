@@ -51,9 +51,7 @@ describe('the chat gutter renders an identity, not a letter', () => {
     expect(gutterImage(container)?.getAttribute('src')).toBe('/api/avatars/user/alice?v=me77');
   });
 
-  it('renders the initial chip and asks for nothing when no picture is set', () => {
-    // The default on every prop, so a caller that knows nothing about avatars
-    // — every aggregate pane, and the harness — renders exactly what it did.
+  it('gives the bot the Istota logo when no icon is set', () => {
     const { container } = render(Message, {
       message: turn(),
       onConfirm: noop,
@@ -61,8 +59,20 @@ describe('the chat gutter renders an identity, not a letter', () => {
       botName: 'Istota',
     });
 
+    expect(gutterImage(container)?.getAttribute('src')).toBe('/logo-192.png');
+  });
+
+  it('renders the initial chip for a viewer with no picture', () => {
+    const { container } = render(Message, {
+      message: turn({ role: 'user', text: 'the question' }),
+      onConfirm: noop,
+      onReject: noop,
+      userName: 'Alice',
+      userId: 'alice',
+    });
+
     expect(gutterImage(container)).toBeNull();
-    expect(gutterChip(container)?.textContent?.trim()).toBe('I');
+    expect(gutterChip(container)?.textContent?.trim()).toBe('A');
   });
 
   it('gives a co-member their own picture, asked for without a version', () => {

@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The bot has the Istota logo as its picture in the web UI until an admin sets another one. It was the first letter of its name before.
 - The browser opens an address that starts with `http://` as `http`. Chrome no longer tries `https` first, in the bot's own browser too, so a link to an `http` address stays on `http` unless the site redirects or has told Chrome to use `https`.
 - Memory search answers faster and the installation is about 900 MB smaller, because its embedding model now runs without PyTorch. Your memories need no reindex. The first search after the update downloads the model again in its new format (90 MB from Hugging Face), and an install that cannot reach Hugging Face searches by keyword only until it has the file.
 - Admins can confirm a configuration change, a backup, a browser console or a changed login address with their password again, and a mailed code stays the alternative. 0.59.0 took only the code where mail is set up. Exporting stored credentials still takes the code.
