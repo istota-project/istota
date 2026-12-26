@@ -19,6 +19,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 from istota import db, user_profiles
@@ -864,7 +865,9 @@ class TestProvisionedTokenRecord:
             raw = db.kv_get(conn, "alice", PROVISIONED_NAMESPACE, "general")
         # An object since ISSUE-408 — the token alone could not say whether
         # this run's invite landed, which is what authorizes a later retry.
-        assert json.loads(raw["value"]) == {"token": "G1", "invite_failed": False}
+        assert json.loads(raw["value"]) == {
+            "token": "G1", "invite_failed": False, "seed_owed": False,
+        }
 
     def test_a_bare_string_from_an_earlier_version_is_still_read(self, tmp_path):
         from istota.rooms.provision import (
@@ -1147,3 +1150,363 @@ class TestRenameDoesNotDuplicate:
             ("general", "G1", False), ("logs", "L1", False),
         ]
         client.create_conversation.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# A slow Nextcloud at first boot (ISSUE-1508)
+# ---------------------------------------------------------------------------
+
+
+class _SlowTalk:
+    """A Talk server whose answer can be lost after the work is done.
+
+    `timeouts` names the calls that raise an empty-text `httpx.ReadTimeout`,
+    each once, *after* the server acted on them: a timed-out create leaves the
+    room, a timed-out invite leaves the participant.
+    """
+
+    def __init__(self, timeouts=()):
+        self.rooms: dict[str, dict] = {}
+        self.timeouts = list(timeouts)
+        self.created: list[str] = []
+
+    def client(self, config):
+        return self
+
+    def _answer(self, call):
+        if call in self.timeouts:
+            self.timeouts.remove(call)
+            raise httpx.ReadTimeout("")
+
+    async def aclose(self):
+        pass
+
+    async def list_conversations(self):
+        self._answer("list")
+        return [
+            {"token": t, "displayName": r["name"], "type": 2} for t, r in self.rooms.items()
+        ]
+
+    async def get_participants(self, token):
+        self._answer("participants")
+        return [{"actorType": "users", "actorId": a} for a in self.rooms[token]["members"]]
+
+    async def create_conversation(self, name, room_type):
+        token = f"t{len(self.created)}-{name}"
+        self.created.append(name)
+        self.rooms[token] = {"name": name, "members": ["bot"]}
+        self._answer(f"create {name}")
+        return {"token": token}
+
+    async def add_participant(self, token, user_id):
+        self.rooms[token]["members"].append(user_id)
+        self._answer(f"invite {self.rooms[token]['name']}")
+
+
+@pytest.fixture
+def slow_talk(monkeypatch):
+    def install(*timeouts):
+        talk = _SlowTalk(timeouts)
+        monkeypatch.setattr("istota.nextcloud.talk.TalkClient", talk.client)
+        return talk
+
+    return install
+
+
+@pytest.fixture
+def daemon_config(cfg_file, db_path):
+    from istota.config import load_config
+
+    user_profiles.ensure_profile(db_path, "alice", display_name="Alice")
+    return load_config(cfg_file)
+
+
+def _retry(config, *, sleeps=None, stop_after=20, before_try=None):
+    """Run the daemon's retry with a recorded clock; it must end by itself."""
+    from istota.rooms.provision import retry_missing_rooms
+
+    sleeps = [] if sleeps is None else sleeps
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        if before_try is not None:
+            before_try(len(sleeps))
+
+    retry_missing_rooms(
+        config, "alice", should_stop=lambda: len(sleeps) >= stop_after, sleep=sleep,
+    )
+    return sleeps
+
+
+class TestAFailedProvisioningRun:
+    def test_the_reason_is_named_when_the_exception_has_no_text(
+        self, cfg_file, slow_talk, capsys
+    ):
+        from istota import cli
+
+        slow_talk("list")
+        with pytest.raises(SystemExit):
+            cli.cmd_nextcloud_provision_rooms(_Args(config=str(cfg_file), user="alice"))
+
+        assert "for 'alice': ReadTimeout" in capsys.readouterr().err
+
+    def test_a_room_made_before_the_failure_seeds_its_channel(
+        self, cfg_file, db_path, slow_talk
+    ):
+        # The next run finds alice in `logs` already and has no reason to seed
+        # it, so this run is the only one that can.
+        from istota import cli
+
+        slow_talk("create alerts")
+        with pytest.raises(SystemExit):
+            cli.cmd_nextcloud_provision_rooms(_Args(config=str(cfg_file), user="alice"))
+
+        assert user_profiles.get_profile(db_path, "alice").log_channel == "t1-logs"
+
+
+class TestTheDaemonsRetry:
+    def test_rooms_the_boot_could_not_make_are_made_and_seeded(
+        self, daemon_config, db_path, slow_talk
+    ):
+        from istota.rooms.provision import DEFAULT_ROOMS
+
+        talk = slow_talk("list")
+        sleeps = _retry(daemon_config)
+
+        assert len(sleeps) == 2, "one failed try, then one that made the rooms"
+        assert talk.created == list(DEFAULT_ROOMS)
+        profile = user_profiles.get_profile(db_path, "alice")
+        assert (profile.log_channel, profile.alerts_channel) == ("t1-logs", "t2-alerts")
+
+    # "participants" is the look after a failed invite, lost as well.
+    @pytest.mark.parametrize("lost", [
+        ("create general",), ("create logs",), ("create alerts",), ("invite logs",),
+        ("invite logs", "participants"), ("invite alerts", "participants"),
+    ])
+    def test_a_room_whose_answer_was_lost_is_adopted_not_made_twice(
+        self, daemon_config, db_path, slow_talk, lost
+    ):
+        from istota.rooms.provision import DEFAULT_ROOMS
+
+        talk = slow_talk(*lost)
+        _retry(daemon_config)
+
+        assert talk.created == list(DEFAULT_ROOMS)
+        assert all("alice" in r["members"] for r in talk.rooms.values())
+        profile = user_profiles.get_profile(db_path, "alice")
+        assert (profile.log_channel, profile.alerts_channel) == ("t1-logs", "t2-alerts")
+
+    def test_nothing_missing_means_no_wait_and_no_request(
+        self, daemon_config, db_path, slow_talk
+    ):
+        # Everything recorded, and Talk holds none of it: rooms the user
+        # deleted. Column cleared too, so only the record says they were made.
+        from istota.rooms.provision import (
+            DEFAULT_ROOMS, ProvisionedRoom, record_provisioned_rooms,
+        )
+
+        record_provisioned_rooms(db_path, "alice", [
+            ProvisionedRoom(name=n, token=f"gone-{n}", created=False, invited=False)
+            for n in DEFAULT_ROOMS
+        ])
+        talk = slow_talk()
+
+        assert _retry(daemon_config) == []
+        assert talk.created == []
+
+    def test_a_room_deleted_or_left_during_the_retry_is_left_alone(
+        self, daemon_config, db_path, slow_talk
+    ):
+        talk = slow_talk("create alerts")
+
+        def user_acts(n):
+            if n == 2:
+                # The first try settled general and logs and lost alerts.
+                del talk.rooms["t0-general"]
+                talk.rooms["t1-logs"]["members"].remove("alice")
+                user_profiles.update_profile_with_status(
+                    db_path, "alice", log_channel="",
+                )
+
+        _retry(daemon_config, before_try=user_acts)
+
+        assert talk.created == ["general", "logs", "alerts"]
+        assert talk.rooms["t1-logs"]["members"] == ["bot"]
+        profile = user_profiles.get_profile(db_path, "alice")
+        assert not profile.log_channel
+        assert profile.alerts_channel == "t2-alerts"
+
+    def test_an_invite_that_landed_is_not_repeated_after_the_user_left(
+        self, daemon_config, slow_talk
+    ):
+        from istota.rooms import provision as pr
+
+        talk = slow_talk("invite general")
+        pr.provision_and_record(daemon_config, "alice", pr.DEFAULT_ROOMS)
+        talk.rooms["t0-general"]["members"].remove("alice")
+
+        assert _retry(daemon_config) == []
+        assert talk.rooms["t0-general"]["members"] == ["bot"]
+
+    def test_a_channel_set_and_cleared_by_the_user_is_not_refilled(
+        self, daemon_config, db_path, slow_talk
+    ):
+        from istota.rooms import provision as pr
+
+        slow_talk("invite logs", "participants")
+        pr.provision_and_record(daemon_config, "alice", pr.DEFAULT_ROOMS)
+        user_profiles.update_profile_with_status(db_path, "alice", log_channel="mine")
+        _retry(daemon_config)
+        user_profiles.update_profile_with_status(db_path, "alice", log_channel="")
+        _retry(daemon_config)
+        pr.provision_and_record(daemon_config, "alice", pr.DEFAULT_ROOMS)
+
+        assert not user_profiles.get_profile(db_path, "alice").log_channel
+
+    def test_a_seed_that_could_not_be_written_is_tried_again(
+        self, daemon_config, db_path, slow_talk, monkeypatch
+    ):
+        slow_talk()
+        real = user_profiles.update_profile_with_status
+        failures = [OSError("database is locked")]
+
+        def flaky(*a, **kw):
+            if failures:
+                raise failures.pop()
+            return real(*a, **kw)
+
+        monkeypatch.setattr(user_profiles, "update_profile_with_status", flaky)
+        _retry(daemon_config)
+
+        profile = user_profiles.get_profile(db_path, "alice")
+        assert (profile.log_channel, profile.alerts_channel) == ("t1-logs", "t2-alerts")
+
+    def test_a_room_left_to_somebody_else_ends_the_retry(self, daemon_config, slow_talk):
+        from istota.rooms import provision as pr
+
+        talk = slow_talk("invite general", "participants")
+        pr.provision_and_record(daemon_config, "alice", pr.DEFAULT_ROOMS)
+        talk.rooms["t0-general"]["members"][:] = ["bot", "carol"]
+
+        assert len(_retry(daemon_config)) == 1
+
+    def test_a_user_with_no_account_gets_no_rooms(self, cfg_file, slow_talk):
+        # `istota user remove` while the retry waits.
+        from istota.config import load_config
+
+        talk = slow_talk()
+        _retry(load_config(cfg_file))
+
+        assert talk.created == []
+
+    def test_an_unreadable_record_is_not_read_as_missing_rooms(
+        self, daemon_config, db_path, slow_talk, monkeypatch
+    ):
+        talk = slow_talk()
+
+        def broken(*a, **kw):
+            raise OSError("database is locked")
+
+        monkeypatch.setattr("istota.db.kv_list", broken)
+        _retry(daemon_config, stop_after=3)
+
+        assert talk.created == []
+
+    def test_the_wait_doubles_up_to_a_ceiling(self, daemon_config, slow_talk):
+        from istota.rooms.provision import RETRY_FIRST_DELAY, RETRY_MAX_DELAY
+
+        talk = slow_talk(*["list"] * 20)
+        sleeps = _retry(daemon_config, stop_after=12)
+
+        assert sleeps[:3] == [RETRY_FIRST_DELAY, RETRY_FIRST_DELAY * 2, RETRY_FIRST_DELAY * 4]
+        assert sleeps[-1] == max(sleeps) == RETRY_MAX_DELAY
+        assert talk.created == []
+
+    def test_two_runs_at_once_make_one_set_of_rooms(self, daemon_config, slow_talk):
+        # An operator running the command while the daemon retries.
+        import threading
+        import time
+
+        from istota.rooms import provision as pr
+
+        talk = slow_talk()
+        listed = talk.list_conversations
+
+        async def slow_list():
+            rooms = await listed()
+            time.sleep(0.2)
+            return rooms
+
+        talk.list_conversations = slow_list
+        threads = [
+            threading.Thread(
+                target=pr.provision_and_record,
+                args=(daemon_config, "alice", pr.DEFAULT_ROOMS),
+            )
+            for _ in range(2)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+
+        assert talk.created == list(pr.DEFAULT_ROOMS)
+
+
+class TestTheDaemonIsTold:
+    def test_the_flag_reaches_run_daemon(self, monkeypatch):
+        import istota.scheduler as sched
+        from istota.config import Config
+
+        seen = {}
+        monkeypatch.setattr(sched, "run_daemon", lambda config, **kw: seen.update(kw))
+        monkeypatch.setattr(sched, "load_config", lambda path: Config())
+        monkeypatch.setattr("istota.logging_setup.setup_logging", lambda *a, **k: None)
+        monkeypatch.setattr(
+            "sys.argv", ["istota-scheduler", "--daemon", "--talk-rooms-for", "alice"],
+        )
+
+        sched.main()
+
+        assert seen == {"talk_rooms_for": "alice"}
+
+    def test_the_retry_runs_off_the_calling_thread(self, daemon_config, db_path, monkeypatch):
+        import threading
+
+        from istota.rooms import provision as pr
+
+        ran = {}
+
+        def fake_retry(config, user_id, *, should_stop):
+            ran.update(user=user_id, thread=threading.current_thread())
+
+        monkeypatch.setattr(pr, "retry_missing_rooms", fake_retry)
+        thread = pr.start_room_retry(daemon_config, "alice", should_stop=lambda: False)
+        thread.join(10)
+
+        assert ran["user"] == "alice"
+        assert ran["thread"] is thread and thread.daemon
+
+    @pytest.mark.parametrize("told", ["alice", None])
+    def test_the_daemon_starts_the_retry_only_when_told_a_user(
+        self, daemon_config, monkeypatch, told
+    ):
+        import istota.scheduler as sched
+        from istota.rooms import provision as pr
+        from tests.test_background_checks import _run_daemon_isolated
+
+        started = []
+        monkeypatch.setattr(
+            pr, "start_room_retry", lambda config, user_id, **kw: started.append(user_id),
+        )
+        real = sched.run_daemon
+        monkeypatch.setattr(
+            sched, "run_daemon", lambda config, **kw: real(config, talk_rooms_for=told, **kw),
+        )
+        thread = _run_daemon_isolated(
+            daemon_config, monkeypatch, lambda self: sched.request_shutdown(),
+        )
+        thread.join(30)
+
+        assert not thread.is_alive()
+        assert started == ([told] if told else [])
