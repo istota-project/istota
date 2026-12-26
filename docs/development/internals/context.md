@@ -30,7 +30,7 @@ In a room more than one person reads, three things change. The full model is in 
 
 - **Unanswered turns are history too.** Every turn is recorded whether or not the speech gate answered it, so the history holds turns nobody addressed to the bot. An unanswered turn has no bot response after it.
 - **Other people's turns are fenced.** Both history formatters take the task's user as the principal and wrap every other participant's turn as `ROOM PARTICIPANT MESSAGE`, including a guest or an outside correspondent stored with a label and no user id. The bot's own earlier answers are not fenced. In a room several people have written in, the `Replying to` quote is fenced as `QUOTED MESSAGE`.
-- **History does not stop at a join.** The bot uses a room's whole history whoever joined since. A turn from when one person alone read the room is cut to what the transcript shows (`db.turns_as_the_room_shows`): no actions, no job prompt, no result that was not posted.
+- **History does not stop at a join.** The bot uses a room's whole history whoever joined since. A turn from when one person alone read the room is cut to what the transcript shows (`db.turns_as_the_room_shows`): no actions, no job prompt, no result that was not posted. In a room others read, a job or a briefing is cut that way whenever it ran.
 
 ## Background task exclusion
 

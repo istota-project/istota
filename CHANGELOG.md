@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A question the bot asks you in private about a shared room now stays private after you approve it. The answer in the room shows other members only that approval was asked for, for earlier answers too.
 - An answer on an email thread goes to the people on the mail it answers. A mail that arrives before the answer is sent adds nobody. Somebody dropped from the thread since is still left out.
 - Istota notices within seconds when somebody is added to or removed from a Talk conversation, without anybody writing there. In a conversation that receives your alerts, log or briefings, a guest who joins through a link is noticed within about five minutes.
+- In a shared room the bot uses a scheduled job or a briefing only as far as the room was given its answer. A job whose answer goes elsewhere, or a quiet one with nothing to report, no longer counts as part of the room's conversation, search or nightly notes. Search entries made earlier are removed; text already in a room's dated notes cannot be told apart and stays, so look through those if you had such a job.
 
 ## [0.59.0] - 2026-12-25
 

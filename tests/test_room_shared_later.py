@@ -252,12 +252,11 @@ class TestTheOtherReaders:
         with db.get_db(config.db_path) as conn:
             token = _own_room(conn)
             db.add_web_room_member(conn, token, "bob")
-            job = _turn(conn, token, "cottonwood report", "Noted.",
-                        source="scheduled", audience=False)
-            _index_channel_turns(conn, token, ((job, "cottonwood report"),))
+            turn = _turn(conn, token, "cottonwood report", "Noted.", audience=False)
+            _index_channel_turns(conn, token, ((turn, "cottonwood report"),))
             asking = _front_stage_task(conn, token, user="bob")
             conn.execute("UPDATE messages SET created_at = datetime('now', '+1 day')")
-            conn.execute("DELETE FROM tasks WHERE id = ?", (job,))
+            conn.execute("DELETE FROM tasks WHERE id = ?", (turn,))
         contents = _cli_search(monkeypatch, config, "bob", token, asking.id, "cottonwood")
         assert len(contents) == 1 and "cottonwood report" in contents[0]
 

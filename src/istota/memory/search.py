@@ -1107,6 +1107,43 @@ def forget_deleted_rooms(conn: sqlite3.Connection) -> int:
     return removed
 
 
+def forget_unposted_jobs(conn: sqlite3.Connection) -> int:
+    """Remove a shared room's copy of each job and briefing it was not given the
+    answer of. Returns chunks removed.
+
+    The scheduler writes no such copy; these are from an earlier release, or
+    from when the room was one person's own. Only the room's namespace: the
+    owner's own copy stays. One whose task row retention deleted cannot be told
+    from a conversation turn and stays too, for `db.drop_unshown_turns` to hide.
+    """
+    from .. import db
+
+    chunk_ids: list[int] = []
+    for token in channel_chunk_tokens(conn):
+        if not db.others_read_room(conn, token):
+            continue
+        by_task: dict[int, list[int]] = {}
+        for chunk_id, source_id in conn.execute(
+            "SELECT id, source_id FROM memory_chunks "
+            "WHERE user_id = ? AND source_type = 'conversation'", (f"channel:{token}",),
+        ):
+            if str(source_id).isdigit():
+                by_task.setdefault(int(source_id), []).append(chunk_id)
+        task_ids = sorted(by_task)
+        for start in range(0, len(task_ids), _DELETE_BATCH):
+            batch = task_ids[start:start + _DELETE_BATCH]
+            for task_id in db.unposted_jobs(
+                conn, token, batch, source_types=db.JOB_SOURCE_TYPES,
+            ):
+                chunk_ids.extend(by_task[task_id])
+    if not chunk_ids:
+        return 0
+    delete_chunk_ids(conn, sorted(chunk_ids))
+    conn.commit()
+    logger.info("Dropped %d chunks of jobs shared rooms were not shown", len(chunk_ids))
+    return len(chunk_ids)
+
+
 def reindex_durable_file(
     conn: sqlite3.Connection,
     user_id: str,
