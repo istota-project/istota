@@ -21,6 +21,7 @@ from istota.health.routes import (
     router,
 )
 from istota.health.workspace import synthesize_health_context
+from istota.lib.rate_limit import SlidingWindow
 
 
 _GOOD_JSON = (
@@ -37,6 +38,13 @@ _GOOD_JSON = (
     '"Discuss the result with your healthcare provider for context."'
     ']}'
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_run_held(monkeypatch):
+    """The hold is in memory by database path, and pytest hands a passed test's
+    directory to the next one where it removes them."""
+    monkeypatch.setattr(health_explainer, "_runs", SlidingWindow(health_explainer.RETRY_AFTER_SECONDS, 1))
 
 
 @pytest.fixture
