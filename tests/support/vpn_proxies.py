@@ -16,6 +16,7 @@ import socket
 import threading
 import time
 
+from istota.sandbox import vpn_route
 from istota.sandbox.vpn_route import RELAY_PROXY_PORT, relay_proxy_host
 from tests.support.connect_proxy import ACCEPTED, UNAVAILABLE, ConnectProxy, _pump
 
@@ -27,6 +28,12 @@ REFUSED_SITE = "refused site"  # SOCKS5 error 6, a relay's answer for a closed p
 SILENT_SITE = "silent site"  # nothing after `05 00`, as for an address with no route
 
 _UNSET_ADDRESS = b"\x01" + bytes(6)
+
+
+def forget_relays(monkeypatch):
+    """No relay looked up or marked yet, in this process's memory."""
+    monkeypatch.setattr(vpn_route, "_relay_addresses", {})
+    monkeypatch.setattr(vpn_route, "_relay_failures", {})
 
 
 class VpnProxies(ConnectProxy):

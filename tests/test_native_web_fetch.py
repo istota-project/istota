@@ -8,6 +8,7 @@ No real network: an httpx ``MockTransport`` is injected via the module's
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import gzip
 import ipaddress
 import json
@@ -35,6 +36,9 @@ from istota.config import Config, SiteConfig
 from istota.webui.origin import own_hosts
 from tests.support.connect_proxy import UNAVAILABLE, ConnectProxy
 from tests.support.feed_server import FeedServer
+from tests.support.vpn_proxies import (
+    DEAD, REFUSED_SITE, SILENT_SITE, STALLED, WORKS, VpnProxies, forget_relays,
+)
 from tests.support.vpn_state import StateFile
 
 
@@ -874,7 +878,7 @@ class TestTheInstallsOwnName:
         assert asked == []
 
     @pytest.mark.parametrize("options", [
-        {}, {"vpn_hosts": ("*",)}, {"allow_hosts": ("example.com", "news.example")},
+        {}, {"vpn": VpnRoute(("*",))}, {"allow_hosts": ("example.com", "news.example")},
         {"exact_hosts": ("istota.example.com", "news.example")},
     ], ids=["open", "vpn", "allow_hosts", "approved"])
     def test_it_is_refused_on_a_redirect(self, fetch, options):
@@ -895,13 +899,14 @@ class TestTheInstallsOwnName:
 
 
 class TestTheVpn:
-    """A hop to one of the policy's `vpn_hosts` goes through the proxy, or fails.
+    """A hop to one of the policy's `vpn` route goes through the proxy, or fails.
 
     These open real sockets: the stub proxy relays to a server on loopback.
     """
 
     PUBLIC = "93.184.216.34"
     OTHER = "93.184.216.35"
+    route = VpnRoute(("listed.example",))
 
     @pytest.fixture
     def far(self):
@@ -916,7 +921,7 @@ class TestTheVpn:
         def start(far_port=None, **options):
             stub = ConnectProxy(far_port, **options)
             running.append(stub)
-            monkeypatch.setattr(wf, "VpnRoute", lambda hosts: VpnRoute(hosts, stub.address))
+            self.route = VpnRoute(("listed.example",), stub.address)
             return stub
 
         yield start
@@ -924,7 +929,7 @@ class TestTheVpn:
             stub.close()
 
     def _fetch(self, url, **policy):
-        policy.setdefault("vpn_hosts", ("listed.example",))
+        policy.setdefault("vpn", self.route)
         env = ToolEnv(cwd=Path("/tmp"), web_fetch=WebFetchPolicy(allow_http=True, **policy))
         result = _run_tool(env, url)
         return result.is_error, result.content[0].text
@@ -972,7 +977,7 @@ class TestTheVpn:
             return httpx.Response(200, headers={"content-type": "text/plain"}, content=b"page")
 
         _install_transport(monkeypatch, handler)
-        policy = WebFetchPolicy(vpn_hosts=("listed.example",))
+        policy = WebFetchPolicy(vpn=self.route)
         if brain == "cli":
             crossed = _web_fetch_mcp.config_document(policy, cwd=tmp_path, url_corpus=None, gate=None)
             policy = _web_fetch_mcp.policy_from_document(json.loads(json.dumps(crossed)))
@@ -1024,3 +1029,125 @@ class TestTheVpn:
         is_error, text = self._fetch("http://www.listed.example/a")
         assert is_error and "private or reserved" in text
         assert stub.heads == []
+
+
+@pytest.mark.parametrize("brain", ["native", "cli"])
+class TestANamedExit:
+    """A site with an exit of its own, by the tool of either brain: the CLI's is built
+    from the file its server reads. Over real sockets."""
+
+    PUBLIC = "93.184.216.34"
+
+    @pytest.fixture(autouse=True)
+    def fresh(self, monkeypatch):
+        forget_relays(monkeypatch)
+
+    @pytest.fixture
+    def far(self):
+        server = FeedServer()
+        server.routes["/a"] = (200, {"Content-Type": "text/plain"}, b"by the relay")
+        yield server
+        server.close()
+
+    @pytest.fixture
+    def exits(self, monkeypatch):
+        running = []
+
+        def start(far_port=None, one=WORKS, two=WORKS, *, name="warsaw", relays=("one", "two"), **options):
+            stub = VpnProxies(far_port, {"one": one, "two": two}, **options)
+            running.append(stub)
+
+            def lookup(host, port, *args, **kwargs):
+                found = [self.PUBLIC] if host.endswith("listed.example") else stub.resolve(host, port)
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port)) for address in found]
+
+            monkeypatch.setattr(socket, "getaddrinfo", lookup)
+            return stub, VpnRoute(
+                ("listed.example",), stub.address, exits=(("warsaw", relays),),
+                host_exits=(("www.listed.example", name),))
+
+        yield start
+        for stub in running:
+            stub.close()
+
+    def _fetch(self, tmp_path, brain, route, url="http://www.listed.example/a", **policy):
+        policy = WebFetchPolicy(allow_http=True, vpn=route, **policy)
+        env = ToolEnv(cwd=tmp_path, web_fetch=policy)
+        if brain == "native":
+            result = _run_tool(env, url)
+        else:
+            path = tmp_path / "web-fetch.json"
+            path.write_text(json.dumps(
+                _web_fetch_mcp.config_document(policy, cwd=tmp_path, url_corpus=None, gate=None)))
+            dispatcher = _web_fetch_mcp.build_dispatcher(_web_fetch_mcp.read_config(str(path)))
+            result = asyncio.run(dispatcher.call("call-1", "WebFetch", {"url": url}, None, None))
+        return result.is_error, result.content[0].text
+
+    def test_it_is_read_by_a_relay(self, tmp_path, brain, far, exits):
+        """The lookup takes longer than the proxy waits for a client to speak."""
+        stub, route = exits(far.port, silence=0.4, lookup_seconds=0.7)
+        is_error, text = self._fetch(tmp_path, brain, route)
+        assert not is_error and "by the relay" in text
+        assert stub.sites == [("one", f"{self.PUBLIC}:80")]
+        assert stub.asked == [stub.relay_target("one")] and stub.dropped == 0
+
+    def test_the_second_relay_follows_a_dead_first(self, tmp_path, brain, far, exits):
+        stub, route = exits(far.port, one=DEAD)
+        assert not self._fetch(tmp_path, brain, route)[0]
+        assert stub.sites == [("two", f"{self.PUBLIC}:80")]
+
+    def test_a_stalled_relay_leaves_time_for_the_next(self, tmp_path, brain, far, exits):
+        stub, route = exits(far.port, one=STALLED)
+        assert not self._fetch(tmp_path, brain, route, timeout_seconds=1.5)[0]
+        assert [name for name, _site in stub.sites] == ["two"]
+
+    def test_every_relay_down_names_the_exit(self, tmp_path, brain, exits):
+        stub, route = exits(one=DEAD, two=DEAD)
+        assert self._fetch(tmp_path, brain, route) == (
+            True, "WebFetch: could not reach www.listed.example through the VPN exit warsaw.")
+        assert len(stub.asked) == 2
+
+    @pytest.mark.parametrize("name,relays", [("warsaw", ()), ("", ("one",))], ids=["no relays", "no exit"])
+    def test_a_misconfigured_exit_reads_nothing(self, tmp_path, brain, exits, name, relays):
+        stub, route = exits(name=name, relays=relays)
+        is_error, text = self._fetch(tmp_path, brain, route)
+        assert is_error and "VPN exit" in text
+        assert stub.heads == []
+
+    @pytest.mark.parametrize("does", [REFUSED_SITE, SILENT_SITE])
+    def test_the_sites_failure_tries_no_second_relay(self, tmp_path, brain, exits, does):
+        stub, route = exits(one=does)
+        assert self._fetch(tmp_path, brain, route, timeout_seconds=0.8) == (
+            True, "WebFetch: could not reach www.listed.example through the VPN.")
+        assert [name for name, _site in stub.sites] == ["one"]
+
+    def test_no_container_is_the_vpns_failure(self, tmp_path, brain, exits):
+        stub, route = exits()
+        with socket.create_server(("127.0.0.1", 0)) as spare:
+            address = spare.getsockname()[:2]
+        assert self._fetch(tmp_path, brain, dataclasses.replace(route, proxy=address)) == (
+            True, "WebFetch: could not reach www.listed.example through the VPN.")
+        assert len(stub.looked_up) == 1
+
+    def test_a_suspended_vpn_reads_directly(self, tmp_path, brain, exits, monkeypatch):
+        host = StateFile(tmp_path / "state.json")
+        monkeypatch.setattr(vpn_route, "STATE_FILE", str(host.path))
+        host.write()
+        stub, route = exits()
+        routed = []
+
+        def handler(request):
+            routed.append(bool(request.extensions.get("istota_vpn")))
+            return httpx.Response(200, headers={"content-type": "text/plain"}, content=b"page")
+
+        _install_transport(monkeypatch, handler)
+        assert not self._fetch(tmp_path, brain, route)[0]
+        host.write(direct=False)
+        assert not self._fetch(tmp_path, brain, route)[0]
+        assert routed == [False, True] and stub.heads == []
+
+    def test_a_host_outside_the_exits_keeps_its_way(self, tmp_path, brain, far, exits):
+        stub, route = exits(far.port)
+        is_error, text = self._fetch(tmp_path, brain, route, "http://other.listed.example/a")
+        assert not is_error and "by the relay" in text
+        assert stub.asked == [f"{self.PUBLIC}:80"] and stub.looked_up == []

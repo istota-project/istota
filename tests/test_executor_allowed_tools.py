@@ -460,10 +460,10 @@ class TestAPersonalBriefingHasNoTools:
         config.vpn.hosts = ["listed.example"]
         req = self._request(tmp_path, config, "scheduled")
         assert req.vpn.hosts == ("listed.example",)
-        assert req.harness.web_fetch.vpn_hosts == ("listed.example",)
+        assert req.harness.web_fetch.vpn == req.vpn
         config.vpn.uses = ["browser", "feeds"]
         req = self._request(tmp_path, config, "scheduled", user_id="bob")
-        assert req.vpn.hosts == req.harness.web_fetch.vpn_hosts == ()
+        assert req.vpn.hosts == req.harness.web_fetch.vpn.hosts == ()
 
     def test_a_tasks_request_carries_the_installs_own_names_for_either_brain(self, tmp_path):
         config = self._config(tmp_path)

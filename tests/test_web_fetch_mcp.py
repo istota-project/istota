@@ -26,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from istota.brain import _web_fetch_mcp as web_mcp
+from istota.sandbox.vpn_route import VpnRoute
 from istota.session.tools import WebFetchPolicy
 from istota.session.tools.dispatch import HARNESS_TEXT_CAP_CHARS
 
@@ -33,6 +34,13 @@ _TIMEOUT = 20.0
 _QUIET = 0.6
 SENTINEL_NAME = "ISTOTA_TEST_CLI_SENTINEL"
 SENTINEL_VALUE = "cli-credential-sentinel-6c1f"
+
+
+ROUTE = VpnRoute(
+    ("listed.example", "pl"), ("127.0.0.1", 8899), follows_state=False,
+    exits=(("warsaw", ("pl-waw-wg-101", "pl-waw-wg-102")), ("empty", ())),
+    host_exits=(("pl", "warsaw"), ("listed.example", "")),
+)
 
 
 def _write_config(tmp_path, policy=None, *, url_corpus=None, gate=None, name="web-fetch.json"):
@@ -118,7 +126,7 @@ class TestTheConfigDocument:
             allow_http=True, allowed_ports=(443, 8443), user_agent="TestAgent/2",
             allow_hosts=("example.org",), block_hosts=("bad.example",),
             extra_blocked_cidrs=("8.8.8.0/24",), require_url_provenance=True,
-            vpn_hosts=("listed.example",), own_hosts=("istota.example.com",),
+            vpn=ROUTE, own_hosts=("istota.example.com",),
         )
         path = _write_config(tmp_path, policy, url_corpus=frozenset({"https://example.org/a"}))
         document = web_mcp.read_config(str(path))
@@ -137,6 +145,9 @@ class TestTheConfigDocument:
         {"policy": {"timeout_seconds": True}},
         {"url_corpus": "https://example.org/"},
         {"policy": None},
+        {"policy": {"vpn_hosts": ["listed.example"]}},
+        {"policy": {"vpn": ["listed.example"]}},
+        {"policy": {"vpn": None}},
     ])
     def test_a_field_of_the_wrong_shape_is_refused(self, tmp_path, change):
         document = web_mcp.config_document(WebFetchPolicy(), cwd=tmp_path, url_corpus=None, gate=None)
@@ -148,6 +159,30 @@ class TestTheConfigDocument:
         with pytest.raises(web_mcp.ConfigError):
             web_mcp.policy_from_document(document)
             web_mcp.corpus_from_document(document)
+
+    @pytest.mark.parametrize("change", [
+        {"surprise": 1}, {"hosts": "listed.example"}, {"hosts": [1]}, {"follows_state": 1},
+        {"proxy": "vpn:8888"}, {"proxy": ["vpn"]}, {"proxy": ["vpn", "8888"]}, {"proxy": ["vpn", True]},
+        {"exits": {"warsaw": []}}, {"exits": [["warsaw"]]}, {"exits": [["warsaw", "pl-waw-wg-101"]]},
+        {"exits": [["warsaw", [1]]]}, {"exits": [[1, []]]}, {"exits": ["ab"]},
+        {"host_exits": [["pl"]]}, {"host_exits": [["pl", None]]}, {"host_exits": ["ab"]},
+        {"host_exits": [["pl", "warsaw", "malmo"]]},
+    ], ids=str)
+    def test_a_route_of_the_wrong_shape_is_refused(self, tmp_path, change):
+        """Never guessed at, or a read could leave from the wrong place."""
+        document = web_mcp.config_document(
+            WebFetchPolicy(vpn=ROUTE), cwd=tmp_path, url_corpus=None, gate=None)
+        document["policy"]["vpn"].update(change)
+        with pytest.raises(web_mcp.ConfigError, match="policy.vpn"):
+            web_mcp.policy_from_document(document)
+
+    @pytest.mark.parametrize("name", [f.name for f in fields(VpnRoute)])
+    def test_a_route_with_a_field_missing_is_refused(self, tmp_path, name):
+        document = web_mcp.config_document(
+            WebFetchPolicy(vpn=ROUTE), cwd=tmp_path, url_corpus=None, gate=None)
+        del document["policy"]["vpn"][name]
+        with pytest.raises(web_mcp.ConfigError, match="policy.vpn"):
+            web_mcp.policy_from_document(document)
 
 
 class TestTheServer:
