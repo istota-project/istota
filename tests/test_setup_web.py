@@ -1436,6 +1436,22 @@ class TestTheModelDefaults:
             },
         }
 
+    def test_state_names_the_speech_models_and_what_they_take(self, server, monkeypatch):
+        _app, client = server
+        monkeypatch.setattr("istota.skills.whisper.models.get_total_memory_gb", lambda: 3.8)
+        state = client.get("/istota/api/setup/state").json()
+        assert [m["name"] for m in state["speech_models"]] == ["cohere-2b", "cohere-nano"]
+        assert all(m["download_mb"] > 100 and m["memory_gb"] > 0.5 for m in state["speech_models"])
+        assert "Polish" in state["speech_languages"] and len(state["speech_languages"]) == 14
+        assert state["defaults"]["speech_model"] == "cohere-nano"
+
+    def test_a_speech_model_that_is_not_one_is_refused_on_its_own_step(self, unlocked):
+        _app, client = unlocked
+        client.put("/istota/api/setup/draft", json={"speech_model": "other"}, headers=ORIGIN)
+        fields = _validate(client, "features").json()["fields"]
+        assert [f["field"] for f in fields] == ["speech_model"]
+        assert "owner/repository/file.gguf" in fields[0]["message"]
+
     def test_the_anthropic_default_is_the_catalogues_newest_sonnet(self):
         # No model id is written in setup; a catalogue refresh moves the default.
         assert setup_wizard.default_anthropic_model() == latest_shipped_id("sonnet")

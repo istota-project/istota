@@ -39,7 +39,7 @@ The app names anything the Mac is missing. With a requirement missing, it offers
 3. Wait for the progress screen. Nothing is downloaded in this step. If you choose Cancel…, Resume continues later, also after you quit the app.
 4. When the setup page opens in the window, answer its screens. Istota answers on this Mac only, and you can [give it a public address](../operate/reach-a-local-install-from-outside.md) afterwards. [Setup questions](../../reference/setup-questions.md) describes each one.
 
-The app then signs you in and opens the web UI. In the background it installs Claude Code and Google Chrome inside the VM. Istota works meanwhile, except for what needs them: a Claude subscription as the model, and browsing the web. The menu shows their progress, with Retry if one fails. An outbound firewall such as Little Snitch may hold these downloads until you allow the app's `limactl` to connect.
+The app then signs you in and opens the web UI. In the background it installs Claude Code and Google Chrome inside the VM. Istota works meanwhile, except for what needs them: a Claude subscription as the model, and browsing the web. The menu shows their progress, with Retry if one fails. Istota also downloads the model for [voice messages](../../reference/transcription.md), up to 1.5 GB, and transcribes them once it is there. An outbound firewall such as Little Snitch may hold these downloads until you allow the app's `limactl` to connect.
 
 ## Install the command-line tools
 

@@ -283,6 +283,19 @@ def _no_subscription_usage_lookups(monkeypatch):
     monkeypatch.setattr(discovery, "_http_transport", _refuse_discovery)
 
 
+@pytest.fixture(autouse=True)
+def _no_speech_model_download(monkeypatch):
+    """A daemon start downloads 1.4 GB where the `whisper` extra is installed.
+    `tests/test_speech_model_fetch.py` captured the real function at import."""
+    monkeypatch.setattr("istota.skills.whisper.background_fetch.start", lambda config: lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _a_machine_with_memory_for_the_default_speech_model(monkeypatch):
+    """Setup preselects a speech model by this machine's memory."""
+    monkeypatch.setattr("istota.skills.whisper.models.get_total_memory_gb", lambda: 16.0)
+
+
 def _init_db_inputs() -> dict:
     """Everything `db.init_db` runs, by identity, so a patched one is visible."""
     import sqlite3

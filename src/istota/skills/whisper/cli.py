@@ -1,10 +1,12 @@
-"""Whisper transcription skill CLI.
+"""Speech transcription skill CLI.
 
 CLI:
-    python -m istota.skills.whisper transcribe /path/to/audio.wav [--model auto] [--language en]
+    python -m istota.skills.whisper transcribe /path/to/audio.wav [--language en]
     python -m istota.skills.whisper transcribe /path/to/audio.wav --output srt --save
     python -m istota.skills.whisper models
-    python -m istota.skills.whisper download <model-name>
+
+The model is `[transcription] model` in config.toml and no argument: a task that
+could name one could have the server load any file on the Hub in native code.
 """
 
 import argparse
@@ -19,15 +21,11 @@ from istota.sandbox.host_paths import (
 )
 from istota.skills._cli import error_envelope, parse_and_resolve, run_skill_cli
 from istota.skills._hostpath import READ, host_path, write_roots
-from istota.skills.whisper.models import (
-    download_model,
-    get_available_memory_gb,
-    is_cohere,
-    list_models,
-)
+from istota.skills.whisper.models import configured_id, describe
 from istota.skills.whisper.transcribe import (
     format_srt,
     format_vtt,
+    subtitle_cues,
     transcribe_audio,
 )
 
@@ -132,9 +130,6 @@ def _save_beside(dest: Path, text: str) -> str:
 
 def cmd_transcribe(args) -> dict:
     """Transcribe an audio file."""
-    if args.output in ("srt", "vtt") and is_cohere(args.model):
-        return error_envelope(f"{args.model} gives no subtitles. Use a Whisper model for --output {args.output}")
-
     save_to = None
     if args.save:
         save_to, refusal = _save_destination(args.audio_path, args.output)
@@ -145,9 +140,10 @@ def cmd_transcribe(args) -> dict:
         with stage_resolved(args.audio_path) as source:
             result = transcribe_audio(
                 str(source),
-                model=args.model,
                 language=args.language,
-                voice_seconds=args.voice_message if args.output == "json" and args.no_segments else None,
+                timings=args.output in ("srt", "vtt") or (args.output == "json" and not args.no_segments),
+                clean=args.clean,
+                within=args.within,
             )
     except OSError:
         return error_envelope("Audio file not found or unsafe", reason="host_path_refused")
@@ -158,65 +154,39 @@ def cmd_transcribe(args) -> dict:
     output_format = args.output
 
     if output_format == "text":
-        text = result["text"]
         if save_to is not None:
-            result["saved_to"] = _save_beside(save_to, text)
-        if args.no_segments:
-            result.pop("segments", None)
+            result["saved_to"] = _save_beside(save_to, result["text"])
         return result
 
-    if output_format == "srt":
-        formatted = format_srt(result["segments"])
-        if save_to is not None:
-            result["saved_to"] = _save_beside(save_to, formatted)
-        result["formatted_output"] = formatted
-        del result["segments"]
-        return result
-
-    if output_format == "vtt":
-        formatted = format_vtt(result["segments"])
+    if output_format in ("srt", "vtt"):
+        segments = result.pop("segments")
+        try:
+            # A recording with no speech has no subtitles, and is no failure.
+            cues = subtitle_cues(segments) if result["text"] else []
+        except ValueError as e:
+            return error_envelope(f"{result['model']}: {e}")
+        formatted = format_srt(cues) if output_format == "srt" else format_vtt(cues)
         if save_to is not None:
             result["saved_to"] = _save_beside(save_to, formatted)
         result["formatted_output"] = formatted
-        del result["segments"]
         return result
 
-    # json (default) — return full result with segments
     if save_to is not None:
         result["saved_to"] = _save_beside(
             save_to, json.dumps(result, indent=2, ensure_ascii=False),
         )
-
-    # After the save, so `--save` still writes the whole thing. `segments` is
-    # one entry per *word*, which is megabytes on a long recording; a caller
-    # that only wants the transcript should not have to receive it, parse it
-    # and drop it (ISSUE-273).
-    if args.no_segments:
-        result.pop("segments", None)
-
     return result
 
 
 def cmd_models(args) -> dict:
-    """List available models."""
-    models = list_models()
-    available_gb = get_available_memory_gb()
-    return {
-        "status": "ok",
-        "available_memory_gb": round(available_gb, 1),
-        "models": models,
-    }
-
-
-def cmd_download(args) -> dict:
-    """Download a model."""
-    return download_model(args.model_name)
+    """The configured model."""
+    return {"status": "ok", **describe(configured_id())}
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m istota.skills.whisper",
-        description="Audio transcription using faster-whisper (CPU, int8)",
+        description="Speech transcription with the model in [transcription] model",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -227,12 +197,7 @@ def build_parser() -> argparse.ArgumentParser:
     # where a Talk voice message is. `out_of_process.py` is the daemon-side
     # caller and has to pass the task identity for any of it to resolve.
     host_path(tr, "audio_path", mode=READ, help="Path to audio file")
-    tr.add_argument(
-        "--model",
-        default="auto",
-        help="Model name or 'auto' to select based on available RAM (default: auto)",
-    )
-    tr.add_argument("--language", help="Language code (e.g., 'en'). Auto-detected if omitted.")
+    tr.add_argument("--language", type=str.lower, help="Language code (e.g., 'en'), when you know it")
     tr.add_argument(
         "--output",
         choices=["json", "text", "srt", "vtt"],
@@ -247,23 +212,18 @@ def build_parser() -> argparse.ArgumentParser:
     tr.add_argument(
         "--no-segments",
         action="store_true",
-        help="Omit per-word segments from json/text output (transcript text only)",
+        help="Leave the timings out of json output, which is faster",
     )
-
     tr.add_argument(
-        "--voice-message",
-        type=float,
-        metavar="SECONDS",
-        help="With --no-segments, for a voice message to be done in SECONDS: use Cohere Transcribe when it is installed and knows the "
-             "language, and leave out fillers. Whisper otherwise",
+        "--clean", action="store_true",
+        help="Leave out fillers, repetitions and false starts, when the model can",
+    )
+    tr.add_argument(
+        "--within", type=float, metavar="SECONDS",
+        help="Give up after this long. The default grows with the length of the recording",
     )
 
-    # models command
-    sub.add_parser("models", help="List available models and RAM requirements")
-
-    # download command
-    dl = sub.add_parser("download", help="Pre-download a model")
-    dl.add_argument("model_name", help="Model to download (e.g., 'small', 'medium')")
+    sub.add_parser("models", help="The configured speech model, whether it is downloaded and its memory")
 
     return parser
 
@@ -275,7 +235,6 @@ def main(argv=None):
     commands = {
         "transcribe": cmd_transcribe,
         "models": cmd_models,
-        "download": cmd_download,
     }
 
     run_skill_cli(commands, args)

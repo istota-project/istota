@@ -2930,6 +2930,7 @@ class TestTheExampleDocumentsEveryLiveSection:
         ("devbox", "DevboxConfig"),
         ("browser", "BrowserConfig"),
         ("vpn", "VpnConfig"),
+        ("transcription", "TranscriptionConfig"),
         ("brain.native.web_fetch", "WebFetchConfig"),
     ]
 
@@ -2970,6 +2971,28 @@ class TestTheExampleDocumentsEveryLiveSection:
 
         assert isinstance(config, Config)
         assert config.bot_name
+
+
+class TestTranscription:
+    def _load(self, tmp_path, written):
+        path = tmp_path / "config.toml"
+        path.write_text(f"[transcription]\nmodel = {written}\n")
+        return load_config(path).transcription
+
+    def test_the_default(self):
+        assert Config().transcription.model == "cohere-2b"
+
+    @pytest.mark.parametrize("model", ["cohere-nano", "", "org/repo/model-Q8_0.gguf"])
+    def test_a_model_or_none(self, tmp_path, model):
+        settings = self._load(tmp_path, f'"{model}"')
+        assert (settings.model, settings.problem()) == (model, None)
+
+    def test_a_malformed_id_loads_and_is_a_problem(self, tmp_path, caplog):
+        """A daemon that does not start would be worse than one that does not
+        transcribe."""
+        settings = self._load(tmp_path, '"whisper-small"')
+        assert "[transcription] model" in settings.problem()
+        assert "whisper-small" in caplog.text
 
 
 class TestConfigToplevelKeyOrdering:

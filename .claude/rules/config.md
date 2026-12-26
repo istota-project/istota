@@ -87,6 +87,10 @@ One top-level table keyed by host, each value naming the consumers (`PRIVATE_HOS
 - `enabled` takes a real boolean only, unlike `coerce_bool`'s fields. `hosts` are stored through `net_guard.normal_host`, and `address` with its prefix, so a reader compares and exports them as they are.
 - None of its keys is in `RISKY_KEYS`: the table changes where a permitted request leaves from and permits nothing new.
 
+## `[transcription]`
+
+`model` alone (#1511). `local_models.parse_speech_model` reads it for the loader, setup, doctor and the skill. An invalid value is kept and named by `problem()` rather than replaced, so an install never transcribes with a model nobody chose; `istota apply` refuses it (`discarded`). Empty is off, and is written out as `model = ""`, since an absent key is the default. The id belongs to the operator: no task, skill flag or environment variable of a task sets it.
+
 ## Nextcloud
 
 `dav_prefix`: the storage root inside the bot's DAV tree. Blank when the bot's own files are the workspace (an rclone mount of the bot account); the full tier's Nextcloud fixture mounts `/mnt/shared` as a `files_external` mount, and `istota setup` asks for it as a config key. Applied by `nextcloud._http.to_remote_path`, inverted by `dav.href_to_path`. Not on `storage.BOT_USER_BASE` (on-disk paths) and not inside `resolve_scoped_path` (the confinement boundary speaks logical `/Users/{uid}`). Skill CLI gets `NC_DAV_PREFIX`.

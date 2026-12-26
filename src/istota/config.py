@@ -48,6 +48,7 @@ from istota.llm.types import (
     REASONING_REPLAY_MODES,
     STRICT_TOOL_SCHEMA_MODES,
 )
+from istota.lib.local_models import SPEECH_MODELS, parse_speech_model
 from istota.lib.timezones import is_valid_timezone
 from istota.mail.outbound_policy import (
     VALID_POLICIES as OUTBOUND_APPROVAL_POLICIES,
@@ -475,6 +476,22 @@ class VpnConfig:
             exits=tuple((name, tuple(relays) if named else ()) for name, relays in self.exits.items()),
             host_exits=tuple((host, name if named else "") for host, name in self.host_exits.items()),
         )
+
+
+@dataclass
+class TranscriptionConfig:
+    """The speech-to-text model of the install (``[transcription]``)."""
+    # A name in `local_models.SPEECH_MODELS`, a file on the Hugging Face Hub, or
+    # "" for no transcription. An invalid value is kept, and is a `problem`.
+    model: str = next(iter(SPEECH_MODELS))
+
+    def problem(self) -> str | None:
+        """Why the setting names no model, or None. None as well while it is off."""
+        try:
+            parse_speech_model(self.model)
+        except ValueError as e:
+            return f"[transcription] model: {e}"
+        return None
 
 
 @dataclass
@@ -3187,6 +3204,7 @@ class Config:
     scheduler: SchedulerConfig = field(default_factory=SchedulerConfig)
     browser: BrowserConfig = field(default_factory=BrowserConfig)
     vpn: VpnConfig = field(default_factory=VpnConfig)
+    transcription: TranscriptionConfig = field(default_factory=TranscriptionConfig)
     devbox: DevboxConfig = field(default_factory=DevboxConfig)
     wordpress: WordPressConfig = field(default_factory=WordPressConfig)
     mail_accounts: MailAccountsConfig = field(default_factory=MailAccountsConfig)
@@ -6845,6 +6863,7 @@ def _map_document(data: dict, config: Config) -> list[str]:
         config.providers = _providers(data["providers"], "providers")
     _settle_private_hosts(config, data)
     _settle_vpn(config, data)
+    _settle_transcription(config)
     _migrate_workspace_fields(data, config, old_mount_spelling=old_mount_spelling)
     if config.workspace_path is None:
         config.workspace_path = config.workspace_mount_path
@@ -6991,6 +7010,15 @@ _VPN_ENTRY_RULES: dict[str, tuple[Callable[[str], object], str]] = {
 
 def _vpn_host(entry: str) -> str:
     return normal_host(entry).removeprefix("*.")
+
+
+def _settle_transcription(config: Config) -> None:
+    """Report a model nothing can load. The value stays, so that doctor and the
+    admin page show what was written; no recording is transcribed with it."""
+    config.transcription.model = config.transcription.model.strip()
+    problem = config.transcription.problem()
+    if problem:
+        report_problem("discarded", ("transcription", "model"), "%s", problem)
 
 
 def _settle_vpn_exits(vpn: VpnConfig) -> None:

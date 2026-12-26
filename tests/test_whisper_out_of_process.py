@@ -12,17 +12,14 @@ import subprocess
 import sys
 from unittest.mock import MagicMock, patch
 
-import pytest
 
-from istota.skills.whisper import out_of_process
 from istota.skills.whisper.out_of_process import (
-    STARTED,
     _parse_cli_json,
     transcribe_audio_out_of_process,
 )
-from tests.support.monotonic_spy import monotonic_spy
 
 
+MODEL = "cohere-2b"
 _POPEN = "istota.skills.whisper.out_of_process.subprocess.Popen"
 
 
@@ -53,7 +50,7 @@ class TestArgv:
     def test_it_runs_the_cli_with_this_interpreter(self):
         with patch(_POPEN) as popen:
             popen.return_value = _fake_proc(stdout=_ok_payload())
-            transcribe_audio_out_of_process("/tmp/voice.mp3")
+            transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL)
 
         argv = popen.call_args[0][0]
         assert argv[0] == sys.executable
@@ -67,23 +64,24 @@ class TestArgv:
         outliving it holding the pipes open."""
         with patch(_POPEN) as popen:
             popen.return_value = _fake_proc(stdout=_ok_payload())
-            transcribe_audio_out_of_process("/tmp/voice.mp3")
+            transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL)
 
         assert popen.call_args.kwargs["start_new_session"] is True
 
-    def test_model_and_language_are_passed_through(self):
+    def test_the_language_is_passed_through_and_the_model_in_the_environment(self):
         with patch(_POPEN) as popen:
             popen.return_value = _fake_proc(stdout=_ok_payload())
-            transcribe_audio_out_of_process("/tmp/voice.mp3", model="tiny", language="en")
+            transcribe_audio_out_of_process("/tmp/voice.mp3", "cohere-nano", language="en")
 
         argv = popen.call_args[0][0]
-        assert argv[argv.index("--model") + 1] == "tiny"
+        assert "cohere-nano" not in argv, "the CLI has no argument for it"
+        assert popen.call_args.kwargs["env"]["ISTOTA_TRANSCRIPTION_MODEL"] == "cohere-nano"
         assert argv[argv.index("--language") + 1] == "en"
 
     def test_language_is_omitted_when_not_given(self):
         with patch(_POPEN) as popen:
             popen.return_value = _fake_proc(stdout=_ok_payload())
-            transcribe_audio_out_of_process("/tmp/voice.mp3")
+            transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL)
 
         assert "--language" not in popen.call_args[0][0]
 
@@ -93,7 +91,7 @@ class TestArgv:
         on a usage error, which reaches the caller as "no usable result"."""
         with patch(_POPEN) as popen:
             popen.return_value = _fake_proc(stdout=_ok_payload())
-            transcribe_audio_out_of_process("-x.mp3")
+            transcribe_audio_out_of_process("-x.mp3", MODEL)
 
         argv = popen.call_args[0][0]
         assert argv[-2:] == ["--", "-x.mp3"]
@@ -104,7 +102,7 @@ class TestArgv:
         from istota.skills.whisper.cli import build_parser
 
         args = build_parser().parse_args(
-            ["transcribe", "--model", "auto", "--output", "json", "--", "-x.mp3"]
+            ["transcribe", "--output", "json", "--", "-x.mp3"]
         )
         assert args.audio_path == "-x.mp3"
 
@@ -113,27 +111,27 @@ class TestArgv:
         — buffered and decoded in the daemon for a caller that reads `text`."""
         with patch(_POPEN) as popen:
             popen.return_value = _fake_proc(stdout=_ok_payload())
-            transcribe_audio_out_of_process("/tmp/voice.mp3")
+            transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL)
 
         assert "--no-segments" in popen.call_args[0][0]
 
     def test_the_child_does_not_inherit_the_daemon_stdin(self):
         with patch(_POPEN) as popen:
             popen.return_value = _fake_proc(stdout=_ok_payload())
-            transcribe_audio_out_of_process("/tmp/voice.mp3")
+            transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL)
 
         assert popen.call_args.kwargs["stdin"] == subprocess.DEVNULL
 
     def test_the_working_directory_is_kept_off_the_child_import_path(self):
         with patch(_POPEN) as popen:
             popen.return_value = _fake_proc(stdout=_ok_payload())
-            transcribe_audio_out_of_process("/tmp/voice.mp3")
+            transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL)
 
         assert popen.call_args[0][0][1] == "-P"
 
     def test_no_interpreter_to_spawn_is_an_error_not_a_crash(self):
         with patch("istota.skills.whisper.out_of_process.sys.executable", ""):
-            result = transcribe_audio_out_of_process("/tmp/voice.mp3")
+            result = transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL)
 
         assert result["status"] == "error"
         assert "interpreter" in result["error"]
@@ -144,70 +142,47 @@ class TestArgv:
         message and keeps an English one."""
         with patch(_POPEN) as popen:
             popen.return_value = _fake_proc(stdout=_ok_payload())
-            transcribe_audio_out_of_process("/tmp/voice.mp3")
+            transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL)
 
         kwargs = popen.call_args.kwargs
         assert kwargs["encoding"] == "utf-8"
         assert kwargs["errors"] == "replace"
         assert kwargs["env"]["PYTHONIOENCODING"] == "utf-8"
 
-    def test_what_picks_the_model_reaches_the_child(self):
-        """`WHISPER_MAX_MODEL`, `RAM_HEADROOM_MB` and the HF cache location all
-        reach the child through the environment, so leaving one out would
-        silently change which model gets picked."""
-        with patch.dict(os.environ, {"WHISPER_MAX_MODEL": "tiny"}), patch(_POPEN) as popen:
+    def test_where_the_model_is_and_what_may_be_used_reach_the_child(self):
+        """Leaving one out would report a downloaded model as missing."""
+        given = {"HF_HOME": "/srv/models", "RAM_HEADROOM_MB": "500"}
+        with patch.dict(os.environ, {**given, "ISTOTA_TRANSCRIPTION_MODEL": "elsewhere"}), patch(_POPEN) as popen:
             popen.return_value = _fake_proc(stdout=_ok_payload())
-            transcribe_audio_out_of_process("/tmp/voice.mp3")
+            transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL)
 
-        assert popen.call_args.kwargs["env"]["WHISPER_MAX_MODEL"] == "tiny"
+        env = popen.call_args.kwargs["env"]
+        assert {name: env[name] for name in given} == given
+        assert env["ISTOTA_TRANSCRIPTION_MODEL"] == MODEL
 
 
-class TestCohereMayTakeAVoiceMessage:
-    def test_the_child_is_told_it_is_one(self):
+class TestWhatTheChildIsAskedFor:
+    def _argv(self, **kwargs):
         with patch(_POPEN) as popen:
             popen.return_value = _fake_proc(stdout=_ok_payload())
-            transcribe_audio_out_of_process("/tmp/voice.mp3")
-
-        assert "--voice-message" in popen.call_args[0][0]
-
-    def test_a_child_its_runtime_killed_is_run_again_without(self, monkeypatch):
-        """The native runtime can abort, or the kernel can kill the child for
-        its memory. The fallback to Whisper inside the child dies with it."""
-        with patch(_POPEN) as popen:
-            procs = [
-                _fake_proc(stdout="", returncode=-6, stderr=STARTED + "\nabort"),
-                _fake_proc(stdout=_ok_payload("by whisper")),
-            ]
-            popen.side_effect = procs
-            monotonic_spy(monkeypatch, out_of_process, iter([0.0, 40.0, 40.0]).__next__)
-            result = transcribe_audio_out_of_process(
-                "/tmp/voice.mp3", timeout=100, user_id="alice", mount_path="/mnt", deferred_dir="/tmp/d",
-            )
-
-        assert result["text"] == "by whisper"
-        first, second = popen.call_args_list
-        argv = first[0][0]
-        at = argv.index("--voice-message")
-        assert argv[at + 1] == "100"
-        assert second[0][0] == argv[:at] + argv[at + 2:]
-        assert [proc.communicate.call_args.kwargs["timeout"] for proc in procs] == [100, 60]
-        assert second.kwargs["env"] == first.kwargs["env"]
-        assert popen.call_count == 2
-
-    def test_it_is_run_again_once_only(self):
-        with patch(_POPEN) as popen:
-            popen.side_effect = [_fake_proc(stdout="", returncode=-9, stderr=STARTED) for _ in range(2)]
-            result = transcribe_audio_out_of_process("/tmp/voice.mp3")
-
-        assert result["status"] == "error" and popen.call_count == 2
-
-    @pytest.mark.parametrize(("returncode", "stderr"), [(1, STARTED), (-9, "")])
-    def test_nor_an_ordinary_failure_or_one_of_whisper_alone(self, returncode, stderr):
-        with patch(_POPEN) as popen:
-            popen.return_value = _fake_proc(stdout="", returncode=returncode, stderr=stderr)
-            transcribe_audio_out_of_process("/tmp/voice.mp3")
-
+            transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL, **kwargs)
         assert popen.call_count == 1
+        return popen.call_args[0][0]
+
+    def test_it_gives_up_before_it_is_killed(self):
+        """So that running out of time comes back as an error that says so."""
+        argv = self._argv(timeout=100)
+        assert argv[argv.index("--within") + 1] == "90"
+
+    def test_a_text_that_stands_for_what_was_typed(self):
+        assert "--clean" in self._argv()
+
+    def test_its_options_are_ones_the_cli_has(self):
+        from istota.skills.whisper.cli import build_parser
+
+        argv = self._argv(language="en")
+        args = build_parser().parse_args(argv[argv.index("transcribe"):])
+        assert (args.audio_path, args.language, args.no_segments, args.clean) == ("/tmp/voice.mp3", "en", True, True)
 
 
 class TestTheTaskIdentityReachesTheChild:
@@ -220,8 +195,8 @@ class TestTheTaskIdentityReachesTheChild:
     allowlist. A runner that named neither would give the child an empty
     allowlist — every path
     refused — and `executor._pre_transcribe_attachments` logs a failed
-    transcription at **debug** and carries on, so voice messages would stop
-    being transcribed with nothing above debug saying why.
+    transcription and carries on, so voice messages would stop being
+    transcribed.
 
     The alternatives were considered and rejected in the spec: a
     `--trusted-caller` flag is a flag the model can pass too, and a
@@ -232,7 +207,7 @@ class TestTheTaskIdentityReachesTheChild:
         with patch(_POPEN) as popen:
             popen.return_value = _fake_proc(stdout=_ok_payload())
             transcribe_audio_out_of_process(
-                str(tmp_path / "voice.mp3"),
+                str(tmp_path / "voice.mp3"), MODEL,
                 user_id="alice",
                 mount_path=tmp_path / "mount",
                 deferred_dir=tmp_path / "deferred",
@@ -259,7 +234,7 @@ class TestTheTaskIdentityReachesTheChild:
         }
         with patch.dict(os.environ, ambient), patch(_POPEN) as popen:
             popen.return_value = _fake_proc(stdout=_ok_payload())
-            transcribe_audio_out_of_process(str(tmp_path / "voice.mp3"))
+            transcribe_audio_out_of_process(str(tmp_path / "voice.mp3"), MODEL)
 
         env = popen.call_args.kwargs["env"]
         assert "ISTOTA_USER_ID" not in env
@@ -277,7 +252,7 @@ class TestTheTaskIdentityReachesTheChild:
         with patch.dict(os.environ, ambient), patch(_POPEN) as popen:
             popen.return_value = _fake_proc(stdout=_ok_payload())
             transcribe_audio_out_of_process(
-                str(tmp_path / "voice.mp3"),
+                str(tmp_path / "voice.mp3"), MODEL,
                 user_id="alice",
                 mount_path=tmp_path / "mount",
             )
@@ -298,7 +273,7 @@ class TestTheTaskIdentityReachesTheChild:
         with patch(_POPEN) as popen:
             popen.return_value = _fake_proc(stdout=_ok_payload())
             transcribe_audio_out_of_process(
-                str(tmp_path / "voice.mp3"), deferred_dir=tmp_path / "deferred",
+                str(tmp_path / "voice.mp3"), MODEL, deferred_dir=tmp_path / "deferred",
             )
 
         env = popen.call_args.kwargs["env"]
@@ -309,7 +284,7 @@ class TestResult:
     def test_a_successful_transcript_comes_back_intact(self):
         with patch(_POPEN) as popen:
             popen.return_value = _fake_proc(stdout=_ok_payload("remind me to buy milk"))
-            result = transcribe_audio_out_of_process("/tmp/voice.mp3")
+            result = transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL)
 
         assert result["status"] == "ok"
         assert result["text"] == "remind me to buy milk"
@@ -320,7 +295,7 @@ class TestResult:
         payload = json.dumps({"status": "error", "error": "Audio file not found: /tmp/x.mp3"})
         with patch(_POPEN) as popen:
             popen.return_value = _fake_proc(stdout=payload, returncode=1)
-            result = transcribe_audio_out_of_process("/tmp/x.mp3")
+            result = transcribe_audio_out_of_process("/tmp/x.mp3", MODEL)
 
         assert result["status"] == "error"
         assert "Audio file not found" in result["error"]
@@ -334,7 +309,7 @@ class TestResult:
         )
         with patch(_POPEN) as popen:
             popen.return_value = _fake_proc(stdout=noisy)
-            result = transcribe_audio_out_of_process("/tmp/voice.mp3")
+            result = transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL)
 
         assert result["status"] == "ok"
         assert result["text"] == "still parsed"
@@ -342,16 +317,16 @@ class TestResult:
     def test_unparseable_output_becomes_an_error_dict(self):
         with patch(_POPEN) as popen:
             popen.return_value = _fake_proc(
-                stdout="", stderr="Traceback: ImportError: no faster_whisper", returncode=1
+                stdout="", stderr="Traceback: ImportError: no transcribe_cpp", returncode=1
             )
-            result = transcribe_audio_out_of_process("/tmp/voice.mp3")
+            result = transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL)
 
         assert result["status"] == "error"
-        assert "no faster_whisper" in result["error"]
+        assert "no transcribe_cpp" in result["error"]
 
     def test_a_spawn_failure_becomes_an_error_dict(self):
         with patch(_POPEN, side_effect=OSError("no such interpreter")):
-            result = transcribe_audio_out_of_process("/tmp/voice.mp3")
+            result = transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL)
 
         assert result["status"] == "error"
         assert "no such interpreter" in result["error"]
@@ -361,7 +336,7 @@ class TestResult:
             proc = _fake_proc()
             proc.communicate.side_effect = ValueError("pipe went away")
             popen.return_value = proc
-            result = transcribe_audio_out_of_process("/tmp/voice.mp3")
+            result = transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL)
 
         assert result["status"] == "error"
 
@@ -373,11 +348,12 @@ class TestTimeout:
         ) as kill:
             proc = _fake_proc(returncode=None, timeout_first=True)
             popen.return_value = proc
-            result = transcribe_audio_out_of_process("/tmp/voice.mp3", timeout=5)
+            result = transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL, timeout=5)
 
         kill.assert_called_once_with(proc)
         assert result["status"] == "error"
         assert "timed out" in result["error"]
+        assert result["reason"] == "too_slow"
 
     def test_a_transcript_the_reap_recovers_is_used_not_discarded(self):
         """The likely hang is *after* the answer: the CLI prints its JSON and
@@ -390,7 +366,7 @@ class TestTimeout:
             popen.return_value = _fake_proc(
                 stdout=_ok_payload("it did finish"), returncode=None, timeout_first=True
             )
-            result = transcribe_audio_out_of_process("/tmp/voice.mp3", timeout=5)
+            result = transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL, timeout=5)
 
         assert result["status"] == "ok"
         assert result["text"] == "it did finish"
@@ -405,7 +381,7 @@ class TestTimeout:
                 subprocess.TimeoutExpired(cmd="whisper", timeout=1),
             ]
             popen.return_value = proc
-            result = transcribe_audio_out_of_process("/tmp/voice.mp3", timeout=5)
+            result = transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL, timeout=5)
 
         assert result["status"] == "error"
         assert "timed out" in result["error"]
@@ -422,7 +398,7 @@ class TestTimeout:
             proc = _fake_proc(returncode=None)
             proc.communicate.side_effect = [ValueError("pipe went away"), ("", "")]
             popen.return_value = proc
-            result = transcribe_audio_out_of_process("/tmp/voice.mp3")
+            result = transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL)
 
         kill.assert_called_once_with(proc)
         assert result["status"] == "error"
@@ -430,7 +406,7 @@ class TestTimeout:
     def test_the_timeout_is_handed_to_communicate(self):
         with patch(_POPEN) as popen:
             popen.return_value = _fake_proc(stdout=_ok_payload())
-            transcribe_audio_out_of_process("/tmp/voice.mp3", timeout=123)
+            transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL, timeout=123)
 
         assert popen.return_value.communicate.call_args.kwargs["timeout"] == 123
 
@@ -456,7 +432,7 @@ class TestAReapedChildIsNeverSignalled:
             proc = _fake_proc(returncode=0)
             proc.communicate.side_effect = [ValueError("pipe went away"), ("", "")]
             popen.return_value = proc
-            result = transcribe_audio_out_of_process("/tmp/voice.mp3")
+            result = transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL)
 
         assert signalled == [], "signalled a pid the OS may have handed to somebody else"
         assert result["status"] == "error"
@@ -470,7 +446,7 @@ class TestAReapedChildIsNeverSignalled:
             side_effect=lambda pid, sig: signalled.append(pid) or "group",
         ):
             popen.return_value = _fake_proc(returncode=None, timeout_first=True)
-            transcribe_audio_out_of_process("/tmp/voice.mp3", timeout=5)
+            transcribe_audio_out_of_process("/tmp/voice.mp3", MODEL, timeout=5)
 
         assert signalled == [4242]
 
@@ -479,7 +455,7 @@ class TestTheHeavyModulesNeverEnterTheDaemon:
     """A guard on the import edge this change introduced, not a reproduction.
 
     Being explicit about what this does and does not prove. The *runtime* bug —
-    calling `transcribe_audio` pulls faster_whisper into the daemon and strands
+    calling `transcribe_audio` pulls the engine into the daemon and strands
     its memory there — is what the mocked tests above cover, and they fail
     against the pre-fix code. This one would have passed before the fix too,
     because the old import sat inside the function body.
@@ -492,15 +468,15 @@ class TestTheHeavyModulesNeverEnterTheDaemon:
     actually loaded.
 
     It has to run in a child interpreter. Inside the suite another test has
-    already imported faster_whisper, so the assertion would be
+    already imported the engine, so the assertion would be
     meaningless in-process.
     """
 
     def test_importing_the_executor_pulls_in_no_model_runtime(self):
         probe = (
-            "import sys; import istota.executor; "
-            "print(repr(sorted(m for m in ('faster_whisper', 'transcribe_cpp', 'av', 'onnxruntime', "
-            "'tokenizers', 'huggingface_hub', 'ctranslate2') if m in sys.modules)))"
+            "import sys; import istota.executor, istota.skills.whisper.background_fetch; "
+            "print(repr(sorted(m for m in ('transcribe_cpp', 'av', 'onnxruntime', "
+            "'tokenizers', 'huggingface_hub', 'numpy') if m in sys.modules)))"
         )
         proc = subprocess.run(
             [sys.executable, "-c", probe],
@@ -540,7 +516,7 @@ class TestAgainstTheRealCli:
         workspace = tmp_path / "mount" / "Users" / "alice"
         workspace.mkdir(parents=True)
         result = transcribe_audio_out_of_process(
-            str(workspace / "definitely-not-here.mp3"),
+            str(workspace / "definitely-not-here.mp3"), MODEL,
             timeout=120,
             user_id="alice",
             mount_path=tmp_path / "mount",
@@ -564,7 +540,7 @@ class TestAgainstTheRealCli:
         audio = workspace / "present.mp3"
         audio.write_bytes(b"not really audio")
 
-        result = transcribe_audio_out_of_process(str(audio), timeout=120)
+        result = transcribe_audio_out_of_process(str(audio), MODEL, timeout=120)
 
         assert result["status"] == "error"
         assert "allowed host roots" in result["error"]

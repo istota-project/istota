@@ -17,6 +17,7 @@
     senderCheckAnswer,
     setupService,
     setupSteps,
+    speechModelTitle,
     stepInfo,
     type SetupDraftStore,
     type SetupService,
@@ -28,6 +29,8 @@
     botName: string;
     models?: SetupModelDefaults;
     modules?: { field: string; module: string }[];
+    /** The speech model a first run starts from, from `/state`. */
+    speechDefault?: string;
     /** Back to a screen, from its Edit link. */
     onEdit: (step: SetupStepId) => void;
     /** A re-run: no password screen, and the username is always the account's. */
@@ -41,6 +44,7 @@
     botName,
     models,
     modules = [],
+    speechDefault,
     onEdit,
     rerun = false,
     senderCheck,
@@ -48,7 +52,7 @@
 
   // A Finish reached without passing Features keeps its defaults.
   function open() {
-    applyFeatureDefaults(draft, modules);
+    applyFeatureDefaults(draft, modules, speechDefault);
   }
   open();
 
@@ -183,6 +187,10 @@
     (draft.list('profiles').includes(BROWSER_PROFILE) ? on : off).push('Web browsing');
     const features: Row[] = [{ label: 'On', value: on.join(', ') || 'Nothing' }];
     if (off.length) features.push({ label: 'Off', value: off.join(', ') });
+    if (draft.has('speech_model')) {
+      const speech = draft.text('speech_model');
+      features.push({ label: 'Voice messages', value: speech ? speechModelTitle(speech) : 'Off' });
+    }
 
     const vpn: Row[] = [];
     if (draft.flag('vpn_enabled', false)) {

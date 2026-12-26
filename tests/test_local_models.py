@@ -27,6 +27,8 @@ class FakeHub:
         self.path = folder / "model.bin"
         self.remote = remote
         self.calls = []
+        self.urls = []
+        self.answer = None
         if cached is not None:
             self.path.write_bytes(cached)
 
@@ -35,6 +37,8 @@ class FakeHub:
         assert timeout <= 10
         if self.unreachable:
             raise TimeoutError("no answer")
+        self.urls.append(url)
+        return self.answer
 
     def download(self, repo, filename, *, revision, local_files_only=False, force_download=False):
         assert (repo, filename, revision) == ("org/model", "model.bin", "a" * 40)
@@ -71,6 +75,7 @@ def hub(tmp_path, monkeypatch):
         package.hf_hub_download = fake.download
         package.get_hf_file_metadata = fake.metadata
         package.hf_hub_url = lambda repo, path, revision: f"{repo}/{revision}/{path}"
+        package.constants = types.SimpleNamespace(HF_HOME=str(tmp_path), HF_HUB_CACHE=str(tmp_path / "hub"))
         errors = types.ModuleType("huggingface_hub.errors")
         errors.LocalEntryNotFoundError = LocalEntryNotFoundError
         monkeypatch.setitem(sys.modules, "huggingface_hub", package)
@@ -174,6 +179,95 @@ class TestAfterAFailedDownload:
         assert fetch_model(model)["model.bin"] == fake.path
 
 
+    def test_a_full_disk_stops_it_before_it_starts(self, hub, model, monkeypatch):
+        fake = hub()
+        monkeypatch.setattr(local_models.shutil, "disk_usage", lambda path: types.SimpleNamespace(free=400_000_000))
+        with pytest.raises(ModelFileError, match="0.4 GB free"):
+            fetch_model(model)
+        assert fake.calls == ["local"]
+
+
+COMMIT, DIGEST = "c" * 40, "d" * 64
+
+
+class TestWhatASettingNames:
+    def test_a_name_a_file_and_nothing(self):
+        parse = local_models.parse_speech_model
+        assert parse("cohere-nano") is local_models.COHERE_NANO
+        assert parse("") is None
+        ref = parse(f"some-org/a.repo/dir/model-Q8_0.gguf@{COMMIT}")
+        assert (ref.repo, ref.path, ref.commit) == ("some-org/a.repo", "dir/model-Q8_0.gguf", COMMIT)
+
+    @pytest.mark.parametrize("value", [
+        "cohere", "small", "org/repo", "org/repo/model.bin", "org/repo/model.gguf@main", "org/repo/model.gguf@abc",
+        "../repo/model.gguf", "org/repo/../model.gguf", "/etc/x/model.gguf", "org/repo/model.gguf\n",
+        "https://huggingface.co/org/repo/model.gguf", "org/repo/.hidden.gguf", " cohere-2b",
+    ])
+    def test_anything_else_is_refused(self, value):
+        with pytest.raises(ValueError, match="cohere-2b, cohere-nano"):
+            local_models.parse_speech_model(value)
+
+
+class TestAFileOutsideTheRegistry:
+    ID = "org/speech-gguf/model.gguf"
+
+    def _answer(self, hub, **kwargs):
+        fake = hub()
+        fake.answer = types.SimpleNamespace(**{
+            "etag": DIGEST, "commit_hash": COMMIT, "size": 2 * 1024**3, **kwargs,
+        })
+        return fake
+
+    def _resolve(self, name=ID):
+        return local_models.resolve(local_models.parse_speech_model(name))
+
+    def test_it_is_asked_for_once_and_remembered(self, hub):
+        fake = self._answer(hub)
+        model = self._resolve()
+        assert (model.repo, model.revision, model.files[0].sha256) == ("org/speech-gguf", COMMIT, DIGEST)
+        assert model.memory_gb == 2.7
+        fake.answer = None
+        assert self._resolve() == model
+        assert fake.urls == ["org/speech-gguf/main/model.gguf"]
+        assert local_models.resolved_models() == {self.ID: model}
+
+    def test_a_named_commit_is_the_one_asked_for(self, hub):
+        fake = self._answer(hub)
+        self._resolve(f"{self.ID}@{COMMIT}")
+        assert fake.urls == [f"org/speech-gguf/{COMMIT}/model.gguf"]
+
+    @pytest.mark.parametrize("answer", [
+        {"etag": "a" * 40}, {"etag": None}, {"size": None}, {"commit_hash": None}, {"commit_hash": "main"},
+    ])
+    def test_nothing_is_remembered_that_cannot_be_checked(self, hub, answer):
+        self._answer(hub, **answer)
+        with pytest.raises(ModelFileError):
+            self._resolve()
+        assert local_models.resolved_models() == {}
+
+    def test_an_answer_for_another_commit(self, hub):
+        self._answer(hub, commit_hash="e" * 40)
+        with pytest.raises(ModelFileError, match="another commit"):
+            self._resolve(f"{self.ID}@{COMMIT}")
+
+    @pytest.mark.parametrize("content", [
+        "not json", "[]", '{"org/r/m.gguf": {}}', '{"org/r/m.gguf": null}',
+        '{"../m.gguf": {"commit": "%s", "sha256": "%s", "size": 5}}' % (COMMIT, DIGEST),
+        '{"org/r/m.gguf": {"commit": "main", "sha256": "%s", "size": 5}}' % DIGEST,
+    ])
+    def test_a_damaged_record_is_no_record(self, hub, tmp_path, content):
+        hub()
+        (tmp_path / "istota-models.json").write_text(content)
+        assert local_models.resolved_models() == {}
+
+    def test_forgetting_one_keeps_the_others(self, hub):
+        self._answer(hub)
+        self._resolve()
+        other = self._resolve("org/speech-gguf/other.gguf")
+        local_models.forget_resolved(self.ID)
+        assert local_models.resolved_models() == {other.name: other}
+
+
 class TestTheRecords:
     def test_each_is_keyed_by_its_name_and_pinned(self):
         assert local_models.EMBEDDING.name in local_models.LOCAL_MODELS
@@ -189,7 +283,7 @@ class TestTheRecords:
         probe = (
             "import sys; import istota.lib.local_models; "
             "print([m for m in ('huggingface_hub', 'onnxruntime', 'tokenizers', 'numpy', "
-            "'faster_whisper', 'istota.memory') if m in sys.modules])"
+            "'transcribe_cpp', 'istota.memory') if m in sys.modules])"
         )
         proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=180)
         assert proc.stdout.strip() == "[]", proc.stderr[-2000:]

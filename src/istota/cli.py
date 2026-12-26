@@ -181,27 +181,32 @@ def cmd_local_models(args) -> int:
         return 1
 
     name = getattr(args, "name", None)
-    if name is not None and name not in local_models.LOCAL_MODELS:
-        return refuse(f"no model is called {name!r}. The names are: {', '.join(sorted(local_models.LOCAL_MODELS))}")
     config = load_config(Path(args.config) if args.config else None)
     try:
+        usage = model_cache.usage(config)
+        known = model_cache.known_models()
+        if name is not None and name not in known and name != usage.unresolved:
+            return refuse(f"no model is called {name!r}. The names are: {', '.join(sorted(known))}")
         if args.local_models_action == "list":
-            return _print_local_models(model_cache.list_models(model_cache.usage(config)), args.json)
+            return _print_local_models(model_cache.list_models(usage), args.json)
         if args.local_models_action == "download":
-            model = local_models.LOCAL_MODELS[name]
+            model = known.get(name) or local_models.resolve(local_models.parse_speech_model(name))
             files = local_models.fetch_model(model)
             print(f"{name} is installed and its checksum is right ({_megabytes(model.size)})")
             for path in files.values():
                 print(f"  {path}")
             return 0
         if args.local_models_action == "remove":
-            result = model_cache.remove_model(name, model_cache.usage(config), force=args.force)
+            if name not in known:
+                print(f"{name} is not installed, so there is nothing to remove")
+                return 0
+            result = model_cache.remove_model(name, usage, force=args.force)
             if not result["removed"]:
                 print(f"{name} is not installed, so there is nothing to remove")
                 return 0
             print(f"removed {name}, {_megabytes(result['freed'])}. {result['takeover']}".rstrip())
             return 0
-        return _print_pruned(model_cache.prune(model_cache.usage(config), apply=args.yes), args)
+        return _print_pruned(model_cache.prune(usage, apply=args.yes), args)
     except model_cache.InUseError as e:
         return refuse(f"{e} Pass --force to remove it anyway")
     except ImportError as e:
@@ -219,13 +224,15 @@ def _print_local_models(rows: list[dict], as_json: bool) -> int:
     if as_json:
         print(json.dumps(rows, indent=2))
         return 0
-    print(f"{'NAME':<20} {'STATE':<36} {'SIZE':>9} {'MEMORY':>8}  FOR")
+    width = max(20, *(len(row["name"]) for row in rows))
+    print(f"{'NAME':<{width}} {'STATE':<36} {'SIZE':>9} {'MEMORY':>8}  FOR")
     for row in rows:
         state = row["state"]
         if row["wanted"] and not row["installed"]:
-            state += ", fetched on first use"
-        memory = f"{row['memory_gb']:g} GB"
-        print(f"{row['name']:<20} {state:<36} {_megabytes(row['size']):>9} {memory:>8}  {row['use']}")
+            state = "in use, not downloaded yet"
+        size = "?" if row["size"] is None else _megabytes(row["size"])
+        memory = "?" if row["memory_gb"] is None else f"{row['memory_gb']:g} GB"
+        print(f"{row['name']:<{width}} {state:<36} {size:>9} {memory:>8}  {row['use']}")
     return 0
 
 
@@ -6113,6 +6120,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-vpn", action="store_true", help="Turn the VPN off; its settings and keys are kept",
     )
     setup_parser.add_argument(
+        "--speech-model", metavar="MODEL",
+        help="What turns recordings into text: cohere-2b, cohere-nano, a GGUF file on Hugging Face as "
+        "<owner>/<repository>/<file>.gguf, or off (container)",
+    )
+    setup_parser.add_argument(
         "--web", action="store_true",
         help="Run setup in a browser instead; with --force, change an existing setup (container; needs --vm-dir)",
     )
@@ -6914,7 +6926,7 @@ def main():
     _rest = [] if _unknown else _known.rest
     if len(_rest) >= 2 and _rest[0] == "money" and cli_money.is_operational(_rest[1]):
         config = load_config(Path(_known.config) if _known.config else None)
-        setup_logging(config, verbose=_known.verbose)
+        setup_logging(config, verbose=_known.verbose, quiet_console=True)
         rc = cli_money.dispatch_operational(_rest[1], _rest[2:], config)
         sys.exit(rc or 0)
 
@@ -6924,7 +6936,7 @@ def main():
     if len(_rest) >= 1 and _rest[0] == "briefings":
         from istota import cli_briefings
         config = load_config(Path(_known.config) if _known.config else None)
-        setup_logging(config, verbose=_known.verbose)
+        setup_logging(config, verbose=_known.verbose, quiet_console=True)
         rc = cli_briefings.dispatch(_rest[1:], config)
         sys.exit(rc or 0)
 
@@ -6950,7 +6962,8 @@ def main():
     pre_init = args.command == "devbox" and getattr(args, "devbox_action", None) == "compose-file"
     if args.command not in ("init", "setup", "apply", "snapshot", "migrate") and not pre_init:
         config = load_config(Path(args.config) if args.config else None)
-        setup_logging(config, verbose=args.verbose)
+        # These two run tasks, so their console is a log.
+        setup_logging(config, verbose=args.verbose, quiet_console=args.command not in ("serve", "run"))
 
     commands = {
         "push": cmd_push,

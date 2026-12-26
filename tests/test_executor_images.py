@@ -116,7 +116,7 @@ def no_transcribe(monkeypatch):
     """Never spawn whisper: audio tests say what they want back."""
     monkeypatch.setattr(
         executor, "transcribe_audio_out_of_process",
-        lambda path, timeout=None, **identity: {
+        lambda path, model, timeout=None, **identity: {
             "status": "error", "error": "stubbed",
         },
     )
@@ -214,7 +214,7 @@ class TestEffectivePrompt:
             # mount and temp dir since ISSUE-447 — a double narrower than the
             # thing it stands in for turns a live call into a TypeError the
             # caller swallows at debug.
-            lambda path, timeout=None, **identity: {
+            lambda path, model, timeout=None, **identity: {
                 "status": "ok", "text": "buy more milk",
             },
         )
@@ -228,6 +228,25 @@ class TestEffectivePrompt:
             _run(config, task, brain, conn)
 
         assert "buy more milk" in _prompt_of(brain)
+
+    def test_the_skill_in_disabled_skills_turns_transcription_off(self, tmp_path, monkeypatch):
+        config = _make_config(tmp_path)
+        config.disabled_skills = ["whisper"]
+        audio = config.temp_dir / "alice" / "inbox" / "memo.m4a"
+        audio.parent.mkdir(parents=True, exist_ok=True)
+        audio.write_bytes(b"not really audio")
+        models = []
+        monkeypatch.setattr(
+            executor, "transcribe_audio_out_of_process",
+            lambda path, model, timeout=None, **identity: models.append(model) or {
+                "status": "error", "error": "off", "reason": "off",
+            },
+        )
+        brain = _CaptureBrain()
+        with db.get_db(config.db_path) as conn:
+            _run(config, _task(conn, attachments=[str(audio)]), brain, conn)
+        assert models == [""]
+        assert "turned off" in _prompt_of(brain)
 
     def test_the_transcript_still_reaches_the_post_run_conversation_index(
         self, tmp_path, monkeypatch
@@ -251,7 +270,7 @@ class TestEffectivePrompt:
             # mount and temp dir since ISSUE-447 — a double narrower than the
             # thing it stands in for turns a live call into a TypeError the
             # caller swallows at debug.
-            lambda path, timeout=None, **identity: {
+            lambda path, model, timeout=None, **identity: {
                 "status": "ok", "text": "buy more milk",
             },
         )

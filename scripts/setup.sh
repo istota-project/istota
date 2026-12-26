@@ -64,7 +64,7 @@ fi
 # rather than as a missing package.
 #
 # `test` is `all` minus the two heavy ML extras — memory-search
-# (onnxruntime, tokenizers) and whisper (faster-whisper, av, onnxruntime). The
+# (onnxruntime, tokenizers) and whisper (transcribe-cpp, av). The
 # suite runs clean without them, at 390 MB against 570 MB; the few tests that
 # need them carry the `ml` marker and are deselected by default. Add
 # --all-extras if you want those tests, or the real libraries to hand-test with.

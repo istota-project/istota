@@ -2265,7 +2265,7 @@ class TestUntrustedInputCompanion:
         # and pulls its untrusted_input companion in eagerly.
         #
         # `ml`, because this goes through the selection path rather than the
-        # index: `_check_dependencies` really imports `faster_whisper`, so
+        # index: `_check_dependencies` looks for `transcribe_cpp`, so
         # without the `whisper` extra the skill drops out of the result and the
         # assertion below fails for a reason that has nothing to do with the
         # companion wiring. The wiring itself is covered at index level by

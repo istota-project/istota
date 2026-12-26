@@ -1,338 +1,91 @@
 """Tests for the whisper transcription skill."""
 
 import json
-import os
-import sys
-from unittest.mock import MagicMock, patch
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
+from istota.config import Config
 from istota.lib import local_models
-from istota.skills.whisper.cli import (
-    build_parser,
-    cmd_models,
-    cmd_transcribe,
-    main,
-)
-from istota.skills.whisper.models import (
-    _DEFAULT_HEADROOM_GB,
-    _DEFAULT_MAX_MODEL,
-    _get_headroom_gb,
-    _get_max_model,
-    download_model,
-    list_models,
-    model_directory,
-    select_model,
-)
-from istota.skills.whisper.transcribe import (
-    format_srt,
-    format_vtt,
-    transcribe_audio,
-)
+from istota.skills.whisper import models, setup_env
+from istota.skills.whisper.cli import build_parser, cmd_models, cmd_transcribe, main
+from istota.skills.whisper.transcribe import format_srt, format_vtt, transcribe_audio
 from tests.support.skill_cli import run_skill_main
 
 
-# --- Model selection tests ---
+class TestTheConfiguredModel:
+    """`models.py`: one id from the settings, and never a second model."""
+
+    def test_the_default_when_nothing_told_the_process(self, monkeypatch):
+        monkeypatch.delenv(models.MODEL_VAR, raising=False)
+        assert models.configured_model(models.configured_id()) is local_models.COHERE_2B
+
+    def test_an_id_outside_the_registry_is_known_once_it_was_resolved(self, monkeypatch):
+        monkeypatch.setattr(local_models, "resolved_models", lambda: {})
+        with pytest.raises(models.ModelUnavailable, match="not downloaded") as refused:
+            models.configured_model("org/repo/model.gguf")
+        assert refused.value.reason == "not_downloaded"
+
+    @pytest.mark.parametrize(("available", "headroom", "fits"), [
+        (2.4, None, True), (1.9, None, False), (2.4, "2048", False), (2.4, "not-a-number", True),
+    ])
+    def test_it_fits_or_it_is_an_error(self, monkeypatch, available, headroom, fits):
+        monkeypatch.setattr(local_models, "local_copy", lambda model: {"f": Path("/f")})
+        monkeypatch.setattr(models, "get_available_memory_gb", lambda: available)
+        if headroom is None:
+            monkeypatch.delenv("RAM_HEADROOM_MB", raising=False)
+        else:
+            monkeypatch.setenv("RAM_HEADROOM_MB", headroom)
+        if fits:
+            assert models.ready_weights("cohere-2b") == (local_models.COHERE_2B, Path("/f"))
+        else:
+            with pytest.raises(models.ModelUnavailable, match="cohere-nano"):
+                models.ready_weights("cohere-2b")
+
+    def test_the_smallest_model_does_not_suggest_itself(self, monkeypatch):
+        monkeypatch.setattr(local_models, "local_copy", lambda model: {"f": Path("/f")})
+        monkeypatch.setattr(models, "get_available_memory_gb", lambda: 0.1)
+        with pytest.raises(models.ModelUnavailable) as refused:
+            models.ready_weights("cohere-nano")
+        assert "such as" not in str(refused.value)
+
+    def test_page_cache_counts_as_available(self):
+        vm = SimpleNamespace(available=1 * 1024**3, cached=2 * 1024**3, buffers=1 * 1024**3)
+        with patch("psutil.virtual_memory", return_value=vm):
+            assert models.get_available_memory_gb() == 4.0
+
+    @pytest.mark.parametrize(("settings", "said"), [
+        ({"model": ""}, "[transcription] model"),
+        ({"disabled": frozenset({"whisper"})}, "disabled_skills"),
+        ({"installed": False}, "extra"),
+        ({}, None),
+    ])
+    def test_when_an_install_wants_no_model(self, monkeypatch, settings, said):
+        monkeypatch.setattr(models, "engine_installed", lambda: settings.get("installed", True))
+        config = Config()
+        config.transcription.model = settings.get("model", "cohere-2b")
+        config.disabled_skills = settings.get("disabled", frozenset())
+        why = models.why_not_wanted(config)
+        assert why is None if said is None else said in why
+
+    def test_a_task_gets_the_setting_and_the_model_never_sees_the_variable(self):
+        config = Config()
+        config.transcription.model = "cohere-nano"
+        assert setup_env(SimpleNamespace(config=config)) == {models.MODEL_VAR: "cohere-nano"}
+        manifest = (Path(models.__file__).parent / "skill.md").read_text().split("---")[1]
+        assert '"var":"ISTOTA_TRANSCRIPTION_MODEL","from":"setup_env","proxy_only":true' in manifest
 
 
-class TestSelectModel:
-    @patch("istota.skills.whisper.models.get_available_memory_gb", return_value=20.0)
-    def test_auto_capped_at_max_model(self, mock_mem):
-        # Even with 20 GB available, auto caps at small (default max)
-        result = select_model()
-        assert result == "small"
-
-    @patch.dict("os.environ", {"WHISPER_MAX_MODEL": "medium"})
-    @patch("istota.skills.whisper.models.get_available_memory_gb", return_value=20.0)
-    def test_auto_respects_env_max_model(self, mock_mem):
-        result = select_model()
-        assert result == "medium"
-
-    @patch.dict("os.environ", {"WHISPER_MAX_MODEL": "large-v3"})
-    @patch("istota.skills.whisper.models.get_available_memory_gb", return_value=20.0)
-    def test_auto_with_large_max(self, mock_mem):
-        result = select_model()
-        assert result == "large-v3"
-
-    @patch("istota.skills.whisper.models.get_available_memory_gb", return_value=3.0)
-    def test_auto_selects_small_with_enough_ram(self, mock_mem):
-        # 3.0 GB available, small needs 2.5 + 0.3 headroom = 2.8, fits
-        result = select_model()
-        assert result == "small"
-
-    @patch("istota.skills.whisper.models.get_available_memory_gb", return_value=1.5)
-    def test_auto_selects_tiny_with_very_limited_ram(self, mock_mem):
-        result = select_model()
-        assert result == "tiny"
-
-    @patch("istota.skills.whisper.models.get_available_memory_gb", return_value=0.5)
-    def test_auto_raises_when_nothing_fits(self, mock_mem):
-        with pytest.raises(ValueError, match="No model fits"):
-            select_model()
-
-    @patch("istota.skills.whisper.models.get_available_memory_gb", return_value=10.0)
-    def test_preferred_model_bypasses_cap(self, mock_mem):
-        # Explicit model request is not capped
-        result = select_model("medium")
-        assert result == "medium"
-
-    @patch("istota.skills.whisper.models.get_available_memory_gb", return_value=2.0)
-    def test_preferred_model_raises_if_doesnt_fit(self, mock_mem):
-        with pytest.raises(ValueError, match="needs ~5.0 GB"):
-            select_model("medium")
-
-    @patch("istota.skills.whisper.models.get_available_memory_gb", return_value=10.0)
-    def test_unknown_model_raises(self, mock_mem):
-        with pytest.raises(ValueError, match="Unknown model"):
-            select_model("nonexistent")
-
-    @patch("istota.skills.whisper.models.get_available_memory_gb", return_value=20.0)
-    def test_auto_string_treated_as_auto(self, mock_mem):
-        # "auto" triggers auto-selection, capped at small
-        result = select_model("auto")
-        assert result == "small"
-
-    @patch("istota.skills.whisper.models.get_available_memory_gb", return_value=3.0)
-    def test_explicit_headroom_respected(self, mock_mem):
-        # 3.0 GB available, small needs 2.5 + 1.0 headroom = 3.5, doesn't fit
-        result = select_model(headroom_gb=1.0)
-        assert result == "base"  # 1.5 + 1.0 = 2.5, fits
-
-    @patch.dict("os.environ", {"RAM_HEADROOM_MB": "500"})
-    @patch("istota.skills.whisper.models.get_available_memory_gb", return_value=3.0)
-    def test_env_var_headroom(self, mock_mem):
-        # 3.0 GB available, 500 MB = 0.488 GB headroom
-        # small needs 2.5 + 0.488 = 2.988, fits
-        result = select_model()
-        assert result == "small"
-
-    @patch.dict("os.environ", {"RAM_HEADROOM_MB": "1024"})
-    @patch("istota.skills.whisper.models.get_available_memory_gb", return_value=3.0)
-    def test_env_var_large_headroom(self, mock_mem):
-        # 3.0 GB available, 1024 MB = 1.0 GB headroom
-        # small needs 2.5 + 1.0 = 3.5, doesn't fit
-        result = select_model()
-        assert result == "base"
-
-    @patch.dict("os.environ", {"RAM_HEADROOM_MB": "notanumber"})
-    @patch("istota.skills.whisper.models.get_available_memory_gb", return_value=3.0)
-    def test_env_var_invalid_falls_back_to_default(self, mock_mem):
-        result = select_model()
-        assert result == "small"  # 2.5 + 0.3 = 2.8, fits
-
-    def test_explicit_headroom_overrides_env(self):
-        headroom = _get_headroom_gb(override=2.0)
-        assert headroom == 2.0
-
-    def test_default_headroom_value(self):
-        assert _DEFAULT_HEADROOM_GB == 0.3
-
-    def test_default_max_model(self):
-        assert _DEFAULT_MAX_MODEL == "small"
-
-    @patch.dict("os.environ", {"WHISPER_MAX_MODEL": "medium"})
-    def test_get_max_model_from_env(self):
-        assert _get_max_model() == "medium"
-
-    @patch.dict("os.environ", {"WHISPER_MAX_MODEL": "invalid"})
-    def test_get_max_model_invalid_falls_back(self):
-        assert _get_max_model() == "small"
-
-    @patch.dict("os.environ", {}, clear=False)
-    def test_get_max_model_default(self):
-        # Remove WHISPER_MAX_MODEL if present
-        os.environ.pop("WHISPER_MAX_MODEL", None)
-        assert _get_max_model() == "small"
-
-
-class TestListModels:
-    def test_lists_all_models(self):
-        models = list_models()
-        names = [m["name"] for m in models]
-        assert "tiny" in names
-        assert "large-v3" in names
-        for m in models:
-            assert "ram_gb" in m
-            assert "downloaded" in m
-
-    def test_downloaded_means_every_file_is_there(self, monkeypatch):
-        monkeypatch.setattr(
-            local_models, "local_copy", lambda model: {} if model.name == "whisper-small" else None,
-        )
-        assert {m["name"]: m["downloaded"] for m in list_models()} == {
-            "tiny": False, "base": False, "small": True, "medium": False, "large-v3": False,
-            "cohere-2b": False, "cohere-nano": False,
-        }
-
-    def test_without_the_hub_client_nothing_is_downloaded(self, monkeypatch):
-        monkeypatch.setitem(sys.modules, "huggingface_hub", None)
-        assert not any(m["downloaded"] for m in list_models())
-
-
-class TestModelDirectory:
-    """What `WhisperModel` is given: the pinned files, not a name it resolves
-    against a branch of the repository."""
-
-    def _files(self, tmp_path):
-        return {"model.bin": tmp_path / "model.bin", "config.json": tmp_path / "config.json"}
-
-    def test_a_local_copy_is_used_without_a_fetch(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(local_models, "local_copy", lambda model: self._files(tmp_path))
-        monkeypatch.setattr(local_models, "fetch_model", None)
-        assert model_directory("small") == tmp_path
-
-    def test_a_missing_one_is_fetched(self, monkeypatch, tmp_path):
-        fetched = []
-        monkeypatch.setattr(local_models, "local_copy", lambda model: None)
-        monkeypatch.setattr(
-            local_models, "fetch_model", lambda model: fetched.append(model.name) or self._files(tmp_path),
-        )
-        assert model_directory("base") == tmp_path
-        assert fetched == ["whisper-base"]
-
-
-class TestDownloadModel:
-    def test_unknown_model(self):
-        result = download_model("nonexistent")
-        assert result["status"] == "error"
-        assert "Unknown model" in result["error"]
-
-    def test_it_is_the_operators_fetch_and_says_so(self, monkeypatch):
-        fetched = []
-        monkeypatch.setattr(local_models, "fetch_model", lambda model: fetched.append(model.name))
-        result = download_model("tiny")
-        assert (result["status"], result["model"]) == ("ok", "tiny")
-        assert fetched == ["whisper-tiny"]
-        assert "istota local-models download whisper-tiny" in result["deprecated"]
-
-    def test_a_fetch_failure_is_an_error(self, monkeypatch):
-        def fail(model):
-            raise RuntimeError("network down")
-        monkeypatch.setattr(local_models, "fetch_model", fail)
-        result = download_model("tiny")
-        assert (result["status"], result["error"]) == ("error", "network down")
-
-
-# --- Transcription tests ---
-
-
-def _make_mock_segment(start, end, text, words=None):
-    seg = MagicMock()
-    seg.start = start
-    seg.end = end
-    seg.text = text
-    if words is None:
-        seg.words = []
-    else:
-        mock_words = []
-        for w in words:
-            mw = MagicMock()
-            mw.start = w["start"]
-            mw.end = w["end"]
-            mw.word = w["word"]
-            mw.probability = w["probability"]
-            mock_words.append(mw)
-        seg.words = mock_words
-    return seg
-
-
-def _make_mock_info(language="en", language_probability=0.98, duration=10.0):
-    info = MagicMock()
-    info.language = language
-    info.language_probability = language_probability
-    info.duration = duration
-    return info
-
-
-@pytest.fixture
-def model_files(tmp_path):
-    with patch("istota.skills.whisper.transcribe.model_directory", return_value=tmp_path / "model") as directory:
-        yield directory
-
-
-@pytest.mark.usefixtures("model_files")
 class TestTranscribeAudio:
     def test_file_not_found(self):
         result = transcribe_audio("/nonexistent/audio.wav")
         assert result["status"] == "error"
         assert "not found" in result["error"]
 
-    @patch("istota.skills.whisper.transcribe.select_model", return_value="tiny")
-    def test_import_error(self, mock_select, tmp_path):
-        """A `None` entry in `sys.modules` makes the import raise ImportError,
-        so the real function reaches its own not-installed path."""
-        audio = tmp_path / "test.wav"
-        audio.write_bytes(b"fake audio")
-        with patch.dict("sys.modules", {"faster_whisper": None}):
-            result = transcribe_audio(str(audio))
-        assert result["status"] == "error"
-        assert "not installed" in result["error"]
-        mock_select.assert_not_called()
-
-    @patch("istota.skills.whisper.transcribe.select_model")
-    def test_model_selection_error(self, mock_select, tmp_path):
-        mock_select.side_effect = ValueError("No model fits")
-        audio = tmp_path / "test.wav"
-        audio.write_bytes(b"fake audio")
-        # Need to also mock the import
-        mock_fw = MagicMock()
-        with patch.dict("sys.modules", {"faster_whisper": mock_fw}):
-            with patch("istota.skills.whisper.transcribe.WhisperModel", create=True):
-                result = transcribe_audio(str(audio))
-        assert result["status"] == "error"
-        assert "No model fits" in result["error"]
-
-    @patch("istota.skills.whisper.transcribe.select_model", return_value="tiny")
-    def test_successful_transcription(self, mock_select, tmp_path):
-        audio = tmp_path / "test.wav"
-        audio.write_bytes(b"fake audio")
-
-        segments = [
-            _make_mock_segment(0.0, 2.5, "Hello world", [
-                {"start": 0.0, "end": 1.0, "word": "Hello", "probability": 0.99},
-                {"start": 1.1, "end": 2.5, "word": "world", "probability": 0.95},
-            ]),
-            _make_mock_segment(3.0, 5.0, "Testing"),
-        ]
-        info = _make_mock_info()
-
-        mock_model = MagicMock()
-        mock_model.transcribe.return_value = (iter(segments), info)
-        mock_wm_cls = MagicMock(return_value=mock_model)
-
-        mock_fw = MagicMock()
-        mock_fw.WhisperModel = mock_wm_cls
-        with patch.dict("sys.modules", {"faster_whisper": mock_fw}):
-            result = transcribe_audio(str(audio))
-
-        mock_wm_cls.assert_called_once_with(str(tmp_path / "model"), device="cpu", compute_type="int8")
-        assert result["status"] == "ok"
-        assert result["model"] == "tiny"
-        assert result["language"] == "en"
-        assert result["text"] == "Hello world Testing"
-        assert len(result["segments"]) == 2
-        assert result["segments"][0]["text"] == "Hello world"
-        assert len(result["segments"][0]["words"]) == 2
-        assert result["segments"][1]["words"] == []
-
-    @patch("istota.skills.whisper.transcribe.select_model", return_value="small")
-    def test_language_passed_through(self, mock_select, tmp_path):
-        audio = tmp_path / "test.wav"
-        audio.write_bytes(b"fake audio")
-
-        info = _make_mock_info(language="de", duration=5.0)
-        mock_model = MagicMock()
-        mock_model.transcribe.return_value = (iter([]), info)
-        mock_wm_cls = MagicMock(return_value=mock_model)
-
-        mock_fw = MagicMock()
-        mock_fw.WhisperModel = mock_wm_cls
-        with patch.dict("sys.modules", {"faster_whisper": mock_fw}):
-            transcribe_audio(str(audio), language="de")
-
-        mock_model.transcribe.assert_called_once()
-        call_kwargs = mock_model.transcribe.call_args
-        assert call_kwargs[1]["language"] == "de"
+    def test_a_directory(self, tmp_path):
+        assert "Not a regular file" in transcribe_audio(str(tmp_path))["error"]
 
 
 # --- Format tests ---
@@ -385,99 +138,64 @@ class TestFormatVtt:
 
 class TestBuildParser:
     def test_transcribe_command(self):
-        parser = build_parser()
-        args = parser.parse_args(["transcribe", "/path/to/audio.wav"])
+        args = build_parser().parse_args(["transcribe", "/path/to/audio.wav"])
         assert args.command == "transcribe"
         assert args.audio_path == "/path/to/audio.wav"
-        assert args.model == "auto"
         assert args.output == "json"
-        assert args.save is False
+        assert (args.save, args.no_segments, args.clean, args.within) == (False, False, False, None)
 
     def test_transcribe_with_options(self):
-        parser = build_parser()
-        args = parser.parse_args([
-            "transcribe", "/path/to/audio.wav",
-            "--model", "small",
-            "--language", "en",
-            "--output", "srt",
-            "--save",
+        args = build_parser().parse_args([
+            "transcribe", "/path/to/audio.wav", "--language", "EN", "--output", "srt", "--save",
         ])
-        assert args.model == "small"
-        assert args.language == "en"
-        assert args.output == "srt"
-        assert args.save is True
+        assert (args.language, args.output, args.save) == ("en", "srt", True)
 
-    def test_models_command(self):
-        parser = build_parser()
-        args = parser.parse_args(["models"])
-        assert args.command == "models"
-
-    def test_download_command(self):
-        parser = build_parser()
-        args = parser.parse_args(["download", "small"])
-        assert args.command == "download"
-        assert args.model_name == "small"
+    @pytest.mark.parametrize("argv", [
+        ["transcribe", "/a.wav", "--model", "org/repo/model.gguf"],
+        ["download", "org/repo/model.gguf"],
+    ])
+    def test_a_task_cannot_choose_or_download_a_model(self, argv, capsys):
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(argv)
 
 
-class TestCmdModels:
-    @patch("istota.skills.whisper.cli.get_available_memory_gb", return_value=8.0)
-    @patch("istota.skills.whisper.cli.list_models")
-    def test_returns_models_and_memory(self, mock_list, mock_mem):
-        mock_list.return_value = [
-            {"name": "tiny", "ram_gb": 1.0, "downloaded": False},
-        ]
-        args = MagicMock()
-        result = cmd_models(args)
-        assert result["status"] == "ok"
-        assert result["available_memory_gb"] == 8.0
-        assert len(result["models"]) == 1
+def test_the_models_command_describes_the_configured_one(monkeypatch):
+    monkeypatch.setenv(models.MODEL_VAR, "cohere-nano")
+    monkeypatch.setattr(models, "get_available_memory_gb", lambda: 8.0)
+    monkeypatch.setattr(local_models, "local_copy", lambda model: None)
+    result = cmd_models(None)
+    assert (result["status"], result["model"], result["downloaded"]) == ("ok", "cohere-nano", False)
+    assert "not downloaded" in result["problem"]
 
 
-class TestNoSegments:
-    """ISSUE-273: `segments` carries one dict per word, so a long recording is
-    megabytes of JSON that a caller wanting only the transcript still has to
-    buffer, decode and drop — in the daemon, on the allocator this whole change
-    exists to keep quiet."""
+def _args(audio_path, output="json", save=False, no_segments=False):
+    return SimpleNamespace(
+        audio_path=str(audio_path), language=None, output=output, save=save, no_segments=no_segments,
+        clean=False, within=None,
+    )
 
-    def _args(self, tmp_path, output, no_segments):
-        args = MagicMock()
-        args.audio_path = str(tmp_path / "test.wav")
-        (tmp_path / "test.wav").write_bytes(b"synthetic audio")
-        args.model = "auto"
-        args.language = None
-        args.output = output
-        args.save = False
-        args.no_segments = no_segments
-        return args
+
+class TestTimings:
+    """They take longer to work out, and a long recording has megabytes of them."""
+
+    @pytest.mark.parametrize(("output", "no_segments", "timings"), [
+        ("json", False, True), ("json", True, False), ("text", False, False), ("srt", True, True), ("vtt", False, True),
+    ])
+    @patch("istota.skills.whisper.cli.transcribe_audio")
+    def test_when_they_are_asked_for(self, mock_transcribe, tmp_path, output, no_segments, timings):
+        mock_transcribe.return_value = {"status": "ok", "model": "m", "text": "", "segments": []}
+        audio = tmp_path / "test.wav"
+        audio.write_bytes(b"audio")
+        cmd_transcribe(_args(audio, output, no_segments=no_segments))
+        assert mock_transcribe.call_args.kwargs["timings"] is timings
 
     @patch("istota.skills.whisper.cli.transcribe_audio")
-    def test_it_drops_segments_from_json_and_keeps_the_text(self, mock_transcribe, tmp_path):
-        mock_transcribe.return_value = {
-            "status": "ok",
-            "text": "Hello",
-            "segments": [{"start": 0.0, "end": 2.0, "text": "Hello", "words": []}],
-        }
-        result = cmd_transcribe(self._args(tmp_path, "json", True))
-        assert "segments" not in result
-        assert result["text"] == "Hello"
-
-    @patch("istota.skills.whisper.cli.transcribe_audio")
-    def test_it_drops_segments_from_text_output_too(self, mock_transcribe, tmp_path):
-        """The `text` format returns the whole result dict, segments included —
-        so the flag has to apply there as well or it silently does nothing."""
-        mock_transcribe.return_value = {"status": "ok", "text": "Hello", "segments": [{}]}
-        result = cmd_transcribe(self._args(tmp_path, "text", True))
-        assert "segments" not in result
-
-    @patch("istota.skills.whisper.cli.transcribe_audio")
-    def test_the_default_still_carries_segments(self, mock_transcribe, tmp_path):
-        mock_transcribe.return_value = {"status": "ok", "text": "Hello", "segments": [{}]}
-        result = cmd_transcribe(self._args(tmp_path, "json", False))
-        assert "segments" in result
-
-    def test_the_parser_defaults_it_off(self):
-        args = build_parser().parse_args(["transcribe", "/x.wav"])
-        assert args.no_segments is False
+    def test_no_subtitles_without_them(self, mock_transcribe, tmp_path):
+        mock_transcribe.return_value = {"status": "ok", "model": "some-model", "text": "Hello", "segments": []}
+        audio = tmp_path / "test.wav"
+        audio.write_bytes(b"audio")
+        result = cmd_transcribe(_args(audio, "srt"))
+        assert result["status"] == "error" and "some-model: the model gives no timings" in result["error"]
 
 
 class TestCmdTranscribe:
@@ -485,22 +203,15 @@ class TestCmdTranscribe:
     def test_json_output(self, mock_transcribe, tmp_path):
         mock_transcribe.return_value = {
             "status": "ok",
-            "model": "tiny",
+            "model": "cohere-2b",
             "language": "en",
-            "language_probability": 0.98,
             "duration_seconds": 5.0,
             "processing_seconds": 2.0,
             "text": "Hello",
             "segments": [{"start": 0.0, "end": 2.0, "text": "Hello", "words": []}],
         }
-        args = MagicMock()
-        args.audio_path = str(tmp_path / "test.wav")
         (tmp_path / "test.wav").write_bytes(b"synthetic audio")
-        args.model = "auto"
-        args.language = None
-        args.output = "json"
-        args.save = False
-        args.no_segments = False
+        args = _args(tmp_path / "test.wav", "json", save=False)
         result = cmd_transcribe(args)
         assert result["status"] == "ok"
         assert "segments" in result
@@ -512,14 +223,8 @@ class TestCmdTranscribe:
             "text": "Hello world",
             "segments": [],
         }
-        args = MagicMock()
-        args.audio_path = str(tmp_path / "test.wav")
         (tmp_path / "test.wav").write_bytes(b"synthetic audio")
-        args.model = "auto"
-        args.language = None
-        args.output = "text"
-        args.save = False
-        args.no_segments = False
+        args = _args(tmp_path / "test.wav", "text", save=False)
         result = cmd_transcribe(args)
         assert result["status"] == "ok"
 
@@ -529,16 +234,10 @@ class TestCmdTranscribe:
         mock_transcribe.return_value = {
             "status": "ok",
             "text": "Hello",
-            "segments": [{"start": 0.0, "end": 2.0, "text": "Hello"}],
+            "segments": [{"start": 0.0, "end": 2.0, "text": "Hello", "words": []}],
         }
-        args = MagicMock()
-        args.audio_path = str(tmp_path / "test.wav")
         (tmp_path / "test.wav").write_bytes(b"synthetic audio")
-        args.model = "auto"
-        args.language = None
-        args.output = "srt"
-        args.save = False
-        args.no_segments = False
+        args = _args(tmp_path / "test.wav", "srt", save=False)
         result = cmd_transcribe(args)
         assert result["status"] == "ok"
         assert "formatted_output" in result
@@ -558,13 +257,7 @@ class TestCmdTranscribe:
         monkeypatch.delenv("NEXTCLOUD_MOUNT_PATH", raising=False)
         audio_path = tmp_path / "test.wav"
         audio_path.write_bytes(b"fake")
-        args = MagicMock()
-        args.audio_path = str(audio_path)
-        args.model = "auto"
-        args.language = None
-        args.output = "text"
-        args.save = True
-        args.no_segments = False
+        args = _args(audio_path, "text", save=True)
         result = cmd_transcribe(args)
         assert result["saved_to"] == str(tmp_path / "test.txt")
         assert (tmp_path / "test.txt").read_text() == "Hello world"
@@ -592,13 +285,7 @@ class TestCmdTranscribe:
             monkeypatch.delenv(name, raising=False)
         audio_path = tmp_path / "test.wav"
         audio_path.write_bytes(b"fake")
-        args = MagicMock()
-        args.audio_path = str(audio_path)
-        args.model = "auto"
-        args.language = None
-        args.output = "text"
-        args.save = True
-        args.no_segments = False
+        args = _args(audio_path, "text", save=True)
 
         result = cmd_transcribe(args)
 
@@ -617,13 +304,7 @@ class TestCmdTranscribe:
     @patch("istota.skills.whisper.cli.transcribe_audio")
     def test_error_passthrough(self, mock_transcribe):
         mock_transcribe.return_value = {"status": "error", "error": "file not found"}
-        args = MagicMock()
-        args.audio_path = "/nope.wav"
-        args.model = "auto"
-        args.language = None
-        args.output = "json"
-        args.save = False
-        args.no_segments = False
+        args = _args("/nope.wav", "json", save=False)
         result = cmd_transcribe(args)
         assert result["status"] == "error"
 
@@ -643,14 +324,6 @@ class TestMain:
         with pytest.raises(SystemExit) as exc_info:
             main(["transcribe", "/test.wav"])
         assert exc_info.value.code == 1
-
-    @patch("istota.skills.whisper.cli.cmd_download")
-    def test_download_command(self, mock_cmd, capsys):
-        mock_cmd.return_value = {"status": "ok", "model": "tiny", "message": "downloaded"}
-        main(["download", "tiny"])
-        captured = capsys.readouterr()
-        output = json.loads(captured.out)
-        assert output["status"] == "ok"
 
 
 class TestTheDerivedSaveDestinations:
@@ -706,7 +379,7 @@ class TestTheDerivedSaveDestinations:
             lambda *a, **k: {
                 "status": "ok",
                 "text": "hello there",
-                "segments": [{"start": 0.0, "end": 1.0, "text": "hello there"}],
+                "segments": [{"start": 0.0, "end": 1.0, "text": "hello there", "words": []}],
             },
         )
 

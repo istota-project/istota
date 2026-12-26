@@ -31,7 +31,7 @@ remember to extend:
    skill's variables are scrubbed the day they are declared.
 
 Plus a short literal set for the handful istota reads that no manifest declares
-(`NEXTCLOUD_MOUNT_PATH`, `WHISPER_MAX_MODEL`, …) and for the `GIT_*` variables
+(`NEXTCLOUD_MOUNT_PATH`, `RAM_HEADROOM_MB`, …) and for the `GIT_*` variables
 that outrank a config file.
 
 One thing is *forced* rather than removed: `NO_PROXY`, so a loopback stub is
@@ -128,7 +128,7 @@ _SCRUB_NAMES = frozenset({
     "BROWSER_HOST",
     "BROWSER_API_URL",
     "FEEDS_WORKSPACE",
-    "WHISPER_MAX_MODEL",
+    "ISTOTA_TRANSCRIPTION_MODEL",
     "RAM_HEADROOM_MB",
     # `confined_command` sets this for unattended shells (ISSUE-291). An
     # ambient one would make the pre-commit hook tests read the operator's

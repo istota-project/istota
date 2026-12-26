@@ -395,6 +395,9 @@
         {rerun}
         modules={setup?.modules_available}
         memoryMib={setup?.memory_total_mib}
+        speechModels={setup?.speech_models}
+        speechLanguages={setup?.speech_languages}
+        speechDefault={setup?.defaults?.speech_model}
       />
     {:else if step === 'vpn'}
       <StepVpn bind:this={stepRef} {draft} {errors} {botName} />
@@ -404,6 +407,7 @@
         {botName}
         models={setup?.defaults?.models}
         modules={setup?.modules_available}
+        speechDefault={setup?.defaults?.speech_model}
         {rerun}
         senderCheck={setup?.sender_check}
         onEdit={(target) => stepSel.push({ step: target })}

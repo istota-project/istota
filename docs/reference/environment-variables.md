@@ -45,14 +45,11 @@ The machine keeps both files beside the checkout. `istota setup` writes the keys
 | `HOST_PRIVATE_BLOCK` | the firewall unit | `1` drops what the containers open to private addresses outside the stack: RFC 1918, CGNAT and link-local, and Azure's host agent. DNS (port 53), the containers' traffic to each other and the addresses in `HOST_PRIVATE_ALLOW` pass. `0` by default, and setup never sets it. It covers the stack's own containers, not an image build, and not a service on the machine itself. Any other value blocks and fails the unit |
 | `HOST_PRIVATE_ALLOW` | the firewall unit | The addresses that block leaves open, separated by spaces or commas, each `ADDRESS[/PREFIX][:PORT]`: `192.168.1.20`, `10.0.0.0/24`, `192.168.1.30:11434`. IPv4 only, and no names. A port means TCP. An entry that is not valid opens none of them and fails the unit. An entry opens nothing to the browser or a devbox. A `browser` grant in `[private_hosts]` and the ports in `HOST_LOOPBACK_ALLOW` need no entry; a host granted to any other consumer there does. Only `HOST_LOOPBACK_ALLOW` opens `HOST_GATEWAY_ADDR` while `HOST_LOOPBACK_BLOCK` is on. After a change, run `systemctl restart istota-devbox-egress` ([how to](../how-to/operate/manage-the-stack.md#close-the-local-network-to-the-containers)) |
 
-The daemon's own transcription of voice messages takes two more from here:
+[Speech transcription](transcription.md) takes one more from here. The model itself is the [`[transcription] model`](configuration/memory-and-skills.md#transcription) setting:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `WHISPER_MAX_MODEL` | `small`, and both `cohere` models | The largest speech model it picks by itself, in this order: `tiny`, `base`, `small`, `cohere-nano`, `cohere-2b`, `medium`, `large-v3`. With `small` it uses neither `cohere` model. An unknown name counts as the default |
-| `RAM_HEADROOM_MB` | 300 MB | The memory to leave free when it picks one |
-
-The `whisper` skill in a task gets them only if `[security] passthrough_env_vars` names them.
+| `RAM_HEADROOM_MB` | 300 MB | The memory that must stay free beside the speech model. With less, the recording is not transcribed. It covers voice messages and attachments, and the `whisper` skill in a task only if `[security] passthrough_env_vars` names it |
 
 These set the [browser watchdog](stack.md#the-health-verdict-and-the-watchdog). All are optional:
 
@@ -310,6 +307,7 @@ The model cannot read these or change them. Every skill's program gets them:
 | `ISTOTA_SERVARR_DAEMON_KEYED` | The names of the arr apps that have a key. Never the keys |
 | `HEALTH_DB_PATH`, `LOCATION_DB_PATH` | The user's databases of these modules, when the module is on |
 | `ISTOTA_SESSION_LOG_DIR` | The user's transcripts. Unset when they are off |
+| `ISTOTA_TRANSCRIPTION_MODEL` | The [speech model](transcription.md) of the install, from `[transcription] model` |
 | `ISTOTA_CRED_FD` | A private channel to the proxy, for a program that fetches a stored password or a payment card. A plugin's program has none |
 
 With `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE` or `CURL_CA_BUNDLE` in the daemon's environment, the programs get the same value, so that they trust the same servers.
