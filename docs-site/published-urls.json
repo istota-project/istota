@@ -2416,7 +2416,8 @@
     "devboxes",
     "workspace",
     "migrations-into-the-stack",
-    "used-by"
+    "used-by",
+    "local-models"
   ],
   "/reference/command-line/": [],
   "/reference/commands/": [
