@@ -26,6 +26,7 @@ node ids in the setup classes red.
 from __future__ import annotations
 
 import base64
+import dataclasses
 import json
 import os
 import re
@@ -4921,7 +4922,7 @@ class TestTheVpnWatch:
         assert watched.state() == {**before, "direct": then == "direct"}
         assert watched.reads_direct() is (then == "direct")
 
-    @pytest.mark.parametrize("change", ["off", "no uses", "no sites", "no config", "country", "key", "damaged"])
+    @pytest.mark.parametrize("change", ["off", "no uses", "no sites", "no config", "country", "owned", "key", "damaged"])
     @pytest.mark.parametrize("verb", ["watch", "up", "resume"])
     def test_no_suspension_outlives_the_settings_it_was_for(self, watched, change, verb):
         self._suspended(watched)
@@ -4935,6 +4936,8 @@ class TestTheVpnWatch:
             watched.config("[vpn\n")
         elif change == "country":
             watched.config(watched.CONFIG.replace("Poland", "Norway"))
+        elif change == "owned":
+            watched.config(watched.CONFIG + "owned_only = true\n")
         elif change == "key":
             watched.secret(watched.KEY, "another")
         else:
@@ -4944,7 +4947,7 @@ class TestTheVpnWatch:
         assert not watched.reads_direct()
         if watched.path.exists():
             assert verb == "watch" and watched.state()["misses"] == 1
-            assert change in ("country", "key", "damaged")
+            assert change in ("country", "owned", "key", "damaged")
 
     def test_turned_off_during_a_long_update_it_is_cleared_at_once(self, watched):
         self._suspended(watched)
@@ -4959,6 +4962,7 @@ class TestTheVpnWatch:
     @pytest.mark.parametrize("change", [
         'uses = ["feeds"]\n', 'direct_hosts = ["cdn.example.com"]\n',
         'exits = { malmo = ["se-mma-wg-101"] }\n', 'host_exits = { pl = "default" }\n',
+        'exits = { malmo = { country = "Sweden", city = "Malmö" } }\n',
     ])
     def test_what_the_vpn_is_for_is_not_a_setting_of_the_tunnel(self, watched, change):
         self._suspended(watched)
@@ -4966,6 +4970,19 @@ class TestTheVpnWatch:
         watched.config(watched.CONFIG + change)
         watched.watch()
         assert watched.state() == before
+
+    @pytest.mark.parametrize("extra,digest", [
+        ("", "4938d86043b0fbf11ecffb4f122f8fb4814a2ec2736c3b3a4157edc166fc89b1"),
+        ('cities = ["Warsaw"]\nrelays = ["pl-waw-wg-101"]\nexits = { malmo = ["se-mma-wg-101"] }\n'
+         'host_exits = { pl = "malmo" }\n', "609fa7a7309f612ded4fda655db9e6543317ced449ab961db7c33f99d45a2471"),
+        ("owned_only = false\n", "4938d86043b0fbf11ecffb4f122f8fb4814a2ec2736c3b3a4157edc166fc89b1"),
+    ])
+    def test_a_suspension_lives_through_the_update_that_added_owned_only(self, watched, extra, digest):
+        """The digests of the release before it: another one here drops the outage it was
+        recorded with, and reads wait for a dead tunnel again."""
+        watched.config(watched.CONFIG + extra)
+        os.utime(watched.fx.stack / "secrets" / watched.KEY, ns=(0, 1_700_000_000_000_000_000))
+        assert _source(watched.fx, 'vpn_state settings "$(vpn_settings)"').stdout.strip() == digest
 
     @pytest.mark.parametrize("log", [
         "ERROR wireguard: SENTINEL-KEY is refused", "ERROR settings: Private key: xL4...ps=",
@@ -5329,9 +5346,33 @@ class TestTheVpnOverlay:
         assert before["VPN_EXITS"] == ""
         vpn.config(vpn.CONFIG + 'exits = { malmo = ["se-mma-wg-101"] }\nhost_exits = { "*.pl" = "malmo" }\n')
         _result, _call, env = vpn.up()
-        assert env["VPN_EXITS"] == '{"exits":{"malmo":["se-mma-wg-101"]},"hosts":{"pl":"malmo"}}'
+        assert env["VPN_EXITS"] == '{"exits":{"malmo":["se-mma-wg-101"]},"hosts":{"pl":"malmo"},"owned_only":false}'
         changed = {name for name in env if name.startswith(("VPN_", "ISTOTA_VPN_")) and env[name] != before.get(name)}
         assert changed == {"VPN_EXITS", "VPN_HOSTS"}
+
+    def test_the_browser_gets_a_place_and_owned_only(self, vpn):
+        vpn.config(vpn.CONFIG + 'owned_only = true\nexits = { malmo = { country = "Sweden", city = "Malmö" } }\n')
+        _result, _call, env = vpn.up(LC_ALL="C")
+        assert json.loads(env["VPN_EXITS"]) == {
+            "exits": {"malmo": {"country": "Sweden", "city": "Malmö"}}, "hosts": {}, "owned_only": True,
+        }
+
+    @pytest.mark.parametrize("extra,passed", [("", ""), ("owned_only = false\n", ""), ("owned_only = true\n", "on")])
+    def test_gluetun_is_told_owned_only(self, vpn, extra, passed):
+        """gluetun v3.41.3 reads an empty value as off, and "on" as owned servers only."""
+        import yaml
+
+        vpn.config(vpn.CONFIG + extra)
+        _result, _call, env = vpn.up()
+        assert env["ISTOTA_VPN_OWNED_ONLY"] == passed
+        service = yaml.safe_load((REPO / "docker" / vpn.OVERLAY).read_text())["services"]["vpn"]
+        assert service["environment"]["OWNED_ONLY"] == "${ISTOTA_VPN_OWNED_ONLY:-}"
+
+    def test_owned_only_with_another_provider_leaves_the_vpn_out(self, vpn):
+        vpn.config(vpn.CONFIG.replace("mullvad", "nordvpn") + "owned_only = true\n")
+        result, call, env = vpn.up()
+        assert vpn.OVERLAY not in call and "owned_only needs provider mullvad" in result.stdout + result.stderr
+        assert env["ISTOTA_VPN_OWNED_ONLY"] == "" and env["VPN_HOSTS"] == "example.com"
 
     def test_a_key_pasted_into_a_wrong_field_is_not_printed(self, vpn):
         vpn.config(vpn.CONFIG.replace("mullvad", "SENTINEL").replace("10.64.0.2/32", "SENTINEL"))
@@ -5344,7 +5385,7 @@ class TestTheVpnOverlay:
 
         text = "".join((REPO / "docker" / n).read_text() for n in (vpn.OVERLAY, "docker-compose.yml"))
         names = set(re.findall(r"\$\{((?:ISTOTA_)?VPN_[A-Z_]+)", text))
-        assert len(names) == 15, sorted(names)
+        assert len(names) == 16, sorted(names)
         for config in ("", vpn.CONFIG):
             vpn.config(config)
             _result, _call, env = vpn.up()
@@ -5670,6 +5711,41 @@ class TestTheVpnReader:
         "exits-with-no-provider": (
             '[vpn]\nenabled = true\nexits = { malmo = ["se-mma-wg-101"] }\nhost_exits = { pl = "malmo" }\n'
         ),
+        "places-as-exits": (
+            f'[vpn]\n{BASE}[vpn.exits]\nmalmo = {{ country = " Sweden ", city = "Malmö" }}\nnorway = {{ country = "Norway" }}\n'
+            'new_york = { country = "USA", city = "New York, NY" }\nblank = { country = "Côte d\'Ivoire", city = " " }\n'
+            'relay = ["se-mma-wg-101"]\n[vpn.host_exits]\nse = "malmo"\n'
+        ),
+        "places-as-exits-bad": (
+            f'[vpn]\n{BASE}[vpn.exits]\ntown = {{ country = "Sweden", town = "Malmö" }}\nowned = {{ country = "Sweden", owned_only = true }}\n'
+            'no_country = { city = "Malmö" }\nblank = { country = " " }\nnothing = {}\nnumber = { country = 7 }\n'
+            'a_list = { country = ["Sweden"] }\ncity_number = { country = "Sweden", city = 7 }\ndigit = { country = "Sweden", city = "Malm0" }\n'
+            'dollar = { country = "$HOME" }\nline = { country = "Swe\\nden" }\ncommas = { country = ",," }\n'
+            "[vpn.host_exits]\nse = 'town'\n"
+        ),
+        "places-as-exits-too-long": (
+            f'[vpn]\n{BASE}[vpn.exits]\nfits = {{ country = "{"a" * 64}", city = "{"é" * 64}" }}\n'
+            f'country = {{ country = "{"a" * 65}" }}\ncity = {{ country = "a", city = "{"é" * 65}" }}\n'
+        ),
+        "places-over-the-limit": f"[vpn]\n{BASE}[vpn.exits]\n" + "".join(
+            f'e{n} = {{ country = "Sweden" }}\n' for n in range(17)
+        ),
+        "places-with-another-provider": (
+            f'[vpn]\n{BASE.replace("mullvad", "nordvpn")}exits = {{ malmo = {{ country = "Sweden", city = "Malmö" }} }}\n'
+        ),
+        "places-for-feeds": f'[vpn]\n{BASE}uses = ["feeds"]\nexits = {{ malmo = {{ country = "Sweden", city = "Malmö" }} }}\n',
+        "owned-only": f'[vpn]\n{BASE}owned_only = true\ncities = ["Warsaw"]\nexits = {{ malmo = ["se-mma-wg-101"] }}\n',
+        "owned-only-false": f"[vpn]\n{BASE}owned_only = false\n",
+        "owned-only-quoted-false": f'[vpn]\n{BASE}owned_only = "false"\nhost_exits = {{ pl = "default" }}\n',
+        "owned-only-zero": f"[vpn]\n{BASE}owned_only = 0\n",
+        "owned-only-a-list": f"[vpn]\n{BASE}owned_only = []\n",
+        "owned-only-with-another-provider": (
+            f'[vpn]\n{BASE.replace("mullvad", "nordvpn")}owned_only = true\nexits = {{ malmo = ["se-mma-wg-101"] }}\n'
+        ),
+        "owned-only-false-with-another-provider": f'[vpn]\n{BASE.replace("mullvad", "nordvpn")}owned_only = false\n',
+        "owned-only-with-custom": (
+            f'[vpn]\n{CUSTOM}owned_only = 1\nendpoint = "192.0.2.10:51820"\npublic_key = "{KEY}"\n'
+        ),
         "endpoint-with-a-named-provider": f'[vpn]\n{BASE}endpoint = "nonsense"\npublic_key = "nonsense"\n',
     }
 
@@ -5693,14 +5769,25 @@ class TestTheVpnReader:
         if not vpn.enabled:
             assert read == {}
             return
+        from istota.sandbox.vpn_route import Place
+
         route = vpn.route("browser")
         assert read["hosts"] == ",".join(route.hosts)
-        exits = {"exits": {n: list(r) for n, r in route.exits}, "hosts": dict(route.host_exits)}
-        assert read["exits"] == (json.dumps(exits, separators=(",", ":")) if any(exits.values()) else "")
+        exits = {
+            "exits": {n: dataclasses.asdict(e) if isinstance(e, Place) else list(e) for n, e in route.exits},
+            "hosts": dict(route.host_exits), "owned_only": route.owned_only,
+        }
+        assert read["exits"] == (
+            json.dumps(exits, separators=(",", ":")) if route.exits or route.host_exits else ""
+        )
         # For `vpn status`, whichever part uses them and whoever the provider is.
         assert read.get("exit_names", "") == ",".join(vpn.exits)
-        for name, relays in vpn.exits.items():
-            assert read[f"exit_relays_{name}"] == ",".join(relays)
+        for name, written in vpn.exits.items():
+            shown = (read.get(f"exit_place_{name}"), read.get(f"exit_relays_{name}"))
+            if isinstance(written, dict):
+                assert shown == (", ".join(filter(None, (written["city"], written["country"]))), None)
+            else:
+                assert shown == (None, ",".join(written))
         hosts: dict[str, list[str]] = {}
         for host, name in vpn.host_exits.items():
             key = f"exit_hosts_{name}" if name == "default" or name in vpn.exits else "exit_unknown"
@@ -5728,6 +5815,7 @@ class TestTheVpnReader:
         }
         for name in ("relays", "countries", "cities"):
             assert read.get(name, "") == ",".join(exits.get(name, [])), name
+        assert read.get("owned_only") == ("1" if vpn.owned_only else None)
         endpoint = f"{read['endpoint_ip']}:{read['endpoint_port']}" if custom else ""
         assert endpoint == (vpn.endpoint if custom else "")
         assert read.get("public_key", "") == (vpn.public_key if custom else "")
@@ -5752,6 +5840,7 @@ class TestTheVpnReader:
         assert json.loads(answers["exits"]["exits"]) == {
             "exits": {"malmo": ["se-mma-wg-101", "se-mma-wg-102"], "oslo": ["no-osl-wg-001"]},
             "hosts": {"pl": "malmo", "example.com": "oslo", "uk": "default", "2001:db8::1": "oslo"},
+            "owned_only": False,
         }
         assert answers["exits-beside-hosts"]["sites"] == "a.example,pl,uk,!bank.pl"
         assert answers["exits-alone"]["sites"] == "" and answers["exits-alone-for-feeds"]["exits"] == ""
@@ -5761,6 +5850,23 @@ class TestTheVpnReader:
             "b": "nobody", "c": "", "d": "", "e": "", "f": "", "g": "",
         }
         assert json.loads(answers["host-exits-twice"]["exits"])["hosts"] == {"pl": "", "uk": "a"}
+        assert json.loads(answers["places-as-exits"]["exits"])["exits"] == {
+            "malmo": {"country": "Sweden", "city": "Malmö"}, "norway": {"country": "Norway", "city": ""},
+            "new_york": {"country": "USA", "city": "New York, NY"}, "blank": {"country": "Côte d'Ivoire", "city": ""},
+            "relay": ["se-mma-wg-101"],
+        }
+        assert answers["places-as-exits"]["exit_place_malmo"] == "Malmö, Sweden"
+        assert answers["places-as-exits"]["exit_place_norway"] == "Norway"
+        bad = json.loads(answers["places-as-exits-bad"]["exits"])["exits"]
+        assert len(bad) == 12 and not any(bad.values())
+        assert [n for n, e in json.loads(answers["places-as-exits-too-long"]["exits"])["exits"].items() if e] == ["fits"]
+        assert len(json.loads(answers["places-over-the-limit"]["exits"])["exits"]) == 16
+        assert json.loads(answers["places-with-another-provider"]["exits"])["exits"] == {"malmo": []}
+        for name in ("owned-only", "owned-only-quoted-false", "owned-only-zero", "owned-only-a-list"):
+            assert answers[name]["owned_only"] == "1", name
+        assert json.loads(answers["owned-only"]["exits"])["owned_only"] is True
+        assert "owned_only" not in answers["owned-only-false"]
+        assert "owned_only" in answers["owned-only-with-custom"]["problem"]
         # It becomes an environment variable that compose reads.
         assert not any("$" in a.get("exits", "") for a in answers.values())
 

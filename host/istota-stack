@@ -663,7 +663,7 @@ compose() {
     fi
     # Every variable is set on every call, empty included, so .env supplies none.
     local line vpn_hosts="" vpn_exits="" vpn_provider="" vpn_address="" vpn_relays="" vpn_countries="" vpn_cities="" \
-        vpn_endpoint_ip="" vpn_endpoint_port="" vpn_public_key="" vpn_key_set=0 vpn_psk_set=0 vpn_psk_file=""
+        vpn_owned_only="" vpn_endpoint_ip="" vpn_endpoint_port="" vpn_public_key="" vpn_key_set=0 vpn_psk_set=0 vpn_psk_file=""
     while IFS= read -r line; do
         case "$line" in
             hosts=*) vpn_hosts="${line#*=}" ;;
@@ -673,6 +673,7 @@ compose() {
             relays=*) vpn_relays="${line#*=}" ;;
             countries=*) vpn_countries="${line#*=}" ;;
             cities=*) vpn_cities="${line#*=}" ;;
+            owned_only=1) vpn_owned_only=on ;;
             endpoint_ip=*) vpn_endpoint_ip="${line#*=}" ;;
             endpoint_port=*) vpn_endpoint_port="${line#*=}" ;;
             public_key=*) vpn_public_key="${line#*=}" ;;
@@ -710,6 +711,7 @@ compose() {
         export VPN_HOSTS="$vpn_hosts" VPN_EXITS="$vpn_exits" ISTOTA_VPN_ADDR="${browser_prefix}.3" \
             ISTOTA_VPN_PROVIDER="$vpn_provider" ISTOTA_VPN_ADDRESS="$vpn_address" \
             ISTOTA_VPN_RELAYS="$vpn_relays" ISTOTA_VPN_COUNTRIES="$vpn_countries" ISTOTA_VPN_CITIES="$vpn_cities" \
+            ISTOTA_VPN_OWNED_ONLY="$vpn_owned_only" \
             ISTOTA_VPN_ENDPOINT_IP="$vpn_endpoint_ip" ISTOTA_VPN_ENDPOINT_PORT="$vpn_endpoint_port" \
             ISTOTA_VPN_PUBLIC_KEY="$vpn_public_key" ISTOTA_VPN_PRESHARED_KEY_FILE="$vpn_psk_file" \
             ISTOTA_VPN_KEY_SET="$vpn_key_set" ISTOTA_VPN_PRESHARED_KEY_SET="$vpn_psk_set" \
@@ -1442,7 +1444,7 @@ PARTS = ("browser", "web_fetch", "feeds")
 WHEN_DOWN = ("direct", "block")
 EXIT_NAME = r"[a-z][a-z0-9_]{0,31}"
 EXIT_RELAY = r"[a-z]{2}-[a-z]{3}-wg-[0-9]{3}"
-MAX_EXITS, MAX_EXIT_RELAYS = 16, 10
+MAX_EXITS, MAX_EXIT_RELAYS, MAX_PLACE_CHARS = 16, 10, 64
 # Root reading a file uid 10001 writes: no link followed, and no FIFO to hang on.
 fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
 if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -1487,7 +1489,19 @@ def table_of(name):
 def text(value):
     return value.strip() if isinstance(value, str) else ""
 
+def exit_place(raw):
+    """An exit's table as {country, city}, or None when anything in it is wrong."""
+    if not set(raw) <= {"country", "city"} or not all(isinstance(v, str) for v in raw.values()):
+        return None
+    country, city = text(raw.get("country", "")), text(raw.get("city", ""))
+    for value in (country, city) if city else (country,):
+        if len(value) > MAX_PLACE_CHARS or not is_place(value.replace(",", " ")):
+            return None
+    return {"country": country, "city": city}
+
 provider = single("provider")
+# Anything written that is not a boolean is on, since off is the looser answer.
+owned_only = table.get("owned_only", False) is not False
 
 # As the loader's `_settle_vpn_exits`: an exit with no relay, and a host whose
 # value is no exit's name, are kept, so that reads through them fail.
@@ -1498,7 +1512,7 @@ for name, raw in table_of("exits").items():
     relays = [text(v) for v in raw] if isinstance(raw, list) else []
     relays = list(dict.fromkeys(v for v in relays if re.fullmatch(EXIT_RELAY, v)))
     if len(relays) <= MAX_EXIT_RELAYS and len(named) < MAX_EXITS:
-        named[name] = relays
+        named[name] = (exit_place(raw) if isinstance(raw, dict) else None) or relays
 host_exits = {}
 for written, raw in table_of("host_exits").items():
     name, exit_name = host(written), text(raw)
@@ -1546,12 +1560,18 @@ if provider == "custom":
 else:
     for name in ["relays"] if exits["relays"] else ["countries", "cities"]:
         settings[name] = ",".join(exits[name])
+# Only when it is on: `vpn_state settings` hashes these lines, and another one drops
+# the outage a stack was updated in.
+if owned_only:
+    settings["owned_only"] = "1"
 
 def problem():
     if provider not in PROVIDERS:
         return "[vpn] provider is not set or not a known one"
     if "address" not in settings:
         return "[vpn] address is not one IPv4 address"
+    if owned_only and provider != "mullvad":
+        return "[vpn] owned_only needs provider mullvad"
     if provider == "custom":
         if "endpoint_port" not in settings:
             return "[vpn] endpoint is not an IPv4 address and port"
@@ -1571,11 +1591,14 @@ print("when_down=" + when_down)
 print("sites=" + ",".join(sites))
 # The browser's own list, which it gets as VPN_HOSTS.
 print("hosts=" + (",".join(sites) if "browser" in uses else ""))
-# The named exits as written, for `vpn status`: each one's relays and hosts.
+# The named exits as written, for `vpn status`: each one's relays or place, and hosts.
 if named or host_exits:
     print("exit_names=" + ",".join(named))
-    for name, relays in named.items():
-        print(f"exit_relays_{name}=" + ",".join(relays))
+    for name, written in named.items():
+        if isinstance(written, dict):
+            print(f"exit_place_{name}=" + ", ".join(filter(None, (written["city"], written["country"]))))
+        else:
+            print(f"exit_relays_{name}=" + ",".join(written))
     of_exit = {}
     for name, exit_name in host_exits.items():
         known = exit_name == "default" or exit_name in named
@@ -1586,7 +1609,8 @@ if named or host_exits:
 if "browser" in uses and (named or host_exits):
     if provider != "mullvad":
         named, host_exits = dict.fromkeys(named, ()), dict.fromkeys(host_exits, "")
-    print("exits=" + json.dumps({"exits": named, "hosts": host_exits}, separators=(",", ":")))
+    browsers = {"exits": named, "hosts": host_exits, "owned_only": owned_only}
+    print("exits=" + json.dumps(browsers, separators=(",", ":")))
 else:
     print("exits=")
 if problem():
