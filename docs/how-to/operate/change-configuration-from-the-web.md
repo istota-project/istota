@@ -29,7 +29,7 @@ The first line of `config.toml` says what wrote it last. Up to version 0.58.0, a
 
 ## Edit a table, or the whole file
 
-A table such as `[models.aliases]` is edited as TOML that holds that one key. To go back to what Istota ships, choose Reset. An empty list is something else: `shared_blocks = []` means no shared blocks.
+A table such as `[models.aliases]` is edited as TOML that holds that one key. Its first line is the last part of the name in brackets, here `[aliases]`. To go back to what Istota ships, choose Reset. An empty list is something else: `shared_blocks = []` means no shared blocks.
 
 To edit all of `config.toml`, choose Edit as text at the bottom of the page. First submit or discard your changes to the fields, since the two cannot be combined. The text replaces the whole file, so a setting that you delete goes back to its default. Credentials read `"<unchanged>"`. Leave that to keep the stored value.
 
