@@ -36,6 +36,8 @@ import uuid
 
 import pytest
 
+from .conftest import wait_for_default_rooms
+
 pytestmark = pytest.mark.full
 
 FULL = pytest.mark.profile("full")
@@ -383,6 +385,7 @@ class TestProvisionRoomsAgainstARealServer:
         as idempotence: every per-room claim is inside a loop, so a run that
         reported nothing at all would satisfy all of them.
         """
+        wait_for_default_rooms(stack)
         nextcloud = stack.service("nextcloud")
         before = {
             room["token"]: room.get("displayName", "")

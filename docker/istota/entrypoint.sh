@@ -226,11 +226,13 @@ elif [ -n "$ENSURED" ]; then
     log "Ensured the first admin, ${FIRST_ADMIN}, from the config."
 fi
 
+set --
 if [ -n "$TALK_CONFIGURED" ] && [ -n "$FIRST_ADMIN" ]; then
-    # Best-effort: a Nextcloud that is down at boot costs the rooms until the
-    # next restart, not the daemon.
+    # One try here, so the rooms are there when the daemon starts. The daemon
+    # tries again for those that are missing, so a slow Nextcloud delays nothing.
+    set -- "--talk-rooms-for=$FIRST_ADMIN"
     istota -c "$CONFIG_FILE" nextcloud provision-rooms --user "$FIRST_ADMIN" \
-        || log "Warning: Talk room provisioning for ${FIRST_ADMIN} failed; it is retried on the next boot."
+        || log "Warning: Talk room provisioning for ${FIRST_ADMIN} failed; the daemon tries again."
 fi
 
 # --- Claude Code ---
@@ -243,4 +245,4 @@ istota -c "$CONFIG_FILE" cli-auth sync-credentials-file \
 # From the venv, never through `uv run`, which would try to sync the read-only
 # root. The image puts /app/.venv/bin first on PATH.
 log "Starting scheduler daemon..."
-exec istota-scheduler --daemon -c "$CONFIG_FILE"
+exec istota-scheduler --daemon -c "$CONFIG_FILE" "$@"
