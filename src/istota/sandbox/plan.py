@@ -836,7 +836,8 @@ def build_mount_plan(
     # `_build_network_allowlist` for the package registries and the forge, and on
     # `devbox` not being withheld. `developer` is `egress: local` and the container
     # has open egress, so a task limited to approved hosts binds this only with a
-    # `skill:devbox` grant.
+    # `skill:devbox` grant. The user must have a devbox as well: a former devbox
+    # user's directory outlives it as an empty mount point.
     #
     # **The gate is about the mechanism, not caution.** The retired docker
     # socket proxy this replaced was bound into every sandbox ungated, and that
@@ -857,6 +858,7 @@ def build_mount_plan(
     # another user's repositories.
     if (
         istota_config.devbox_container_backend(config)
+        and istota_config.user_has_devbox(config, task.user_id)
         and "developer" in (authorized_skills or ())
         and "devbox" not in withheld_scopes
     ):

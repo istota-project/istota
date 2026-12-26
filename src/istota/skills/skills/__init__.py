@@ -172,7 +172,10 @@ def _guard_skill(name: str, ctx: dict) -> str | None:
     if meta is None:
         return f"unknown skill: {name!r}"
     if name in ctx["disabled"]:
-        missing = sorted(set(meta.requires_capability) - ctx["config"].available_capabilities())
+        missing = sorted(
+            set(meta.requires_capability)
+            - ctx["config"].available_capabilities(ctx["user_id"])
+        )
         if missing:
             return f"skill {name!r} is unavailable: {', '.join(missing)} is not configured here"
         return f"skill {name!r} is disabled"

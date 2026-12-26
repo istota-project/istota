@@ -645,16 +645,14 @@ async def _bind(ctx: DevboxProxyContext, sock_path: Path) -> asyncio.AbstractSer
 def wanted_users(config) -> list[str]:
     """The users the daemon binds a listener for, in config order.
 
-    ``[devbox] users`` names the devboxes the stack runs; the bare-metal role
-    leaves it empty and runs a systemd unit per user instead, so an empty list
-    is also what keeps the two from binding the same socket.
+    ``[devbox] users`` names the devboxes the stack runs, so an empty list
+    binds nothing.
     """
-    devbox = getattr(config, "devbox", None)
-    if not getattr(devbox, "enabled", False):
-        return []
+    from istota.config import devbox_users
+
     if not getattr(config.developer, "devbox_proxy_enabled", True):
         return []
-    return [u for u in (getattr(devbox, "users", None) or []) if isinstance(u, str)]
+    return [u for u in devbox_users(config) if isinstance(u, str)]
 
 
 async def start_listeners(config, users: list[str] | None = None) -> list[Listener]:

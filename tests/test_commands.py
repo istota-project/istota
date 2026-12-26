@@ -1805,11 +1805,16 @@ class TestCmdSkills:
         from istota.config import BrowserConfig, DevboxConfig
         config = make_config(
             browser=BrowserConfig(enabled=True),
-            devbox=DevboxConfig(enabled=True),
+            devbox=DevboxConfig(enabled=True, users=["alice"]),
         )
         result = await _skills(config)
         assert "- **browse**:" in result  # Available render (bold name)
         assert "- **devbox**:" in result
+
+        config.devbox.users = ["bob"]
+        result = await _skills(config)
+        assert "- **browse**:" in result
+        assert "- devbox —" in result  # this user has none
 
     async def test_skill_detail_view(self, make_config):
         result = await _skills(make_config(), "calendar")

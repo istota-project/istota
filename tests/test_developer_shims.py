@@ -77,7 +77,7 @@ def _make_config(tmp_path: Path, *, devbox: bool = True, **container) -> Config:
     )
     # Where development work runs is derived, so `[devbox] enabled` is the
     # switch these tests turn.
-    config.devbox = DevboxConfig(enabled=devbox)
+    config.devbox = DevboxConfig(enabled=devbox, users=["alice"])
     config.security = SecurityConfig(skill_proxy_enabled=True)
     return config
 
@@ -137,6 +137,34 @@ class TestTheCorrectedGate:
         _run_hook(config, tmp_path)
 
         assert not (_shim_dir(user_temp) / "cargo").exists()
+
+    def test_a_user_with_no_devbox_gets_no_shims(self, tmp_path):
+        """#1512: on an install where somebody else has a devbox."""
+        config = _make_config(tmp_path)
+
+        env, user_temp = _run_hook(config, tmp_path, user_id="bob")
+
+        assert not _shim_dir(user_temp).exists()
+        assert SHIM_DIR_NAME not in env.get("ISTOTA_PATH_PREPEND", "")
+
+    def test_a_user_taken_off_the_list_loses_their_shims(self, tmp_path):
+        config = _make_config(tmp_path)
+        _, user_temp = _run_hook(config, tmp_path)
+        assert (_shim_dir(user_temp) / "node").is_file()
+
+        config.devbox.users = ["bob"]
+        _run_hook(config, tmp_path)
+
+        assert not (_shim_dir(user_temp) / "node").exists()
+
+    def test_a_listed_user_keeps_the_shims_with_no_socket(self, tmp_path):
+        """Configuration, never availability: a stopped devbox has to fail at
+        the shim, not move the build out of the container."""
+        config = _make_config(tmp_path, exec_socket_dir=str(tmp_path / "nothing-here"))
+
+        _, user_temp = _run_hook(config, tmp_path)
+
+        assert (_shim_dir(user_temp) / "npm").is_file()
 
     def test_narrowing_the_list_removes_the_shim_it_dropped(self, tmp_path):
         config = _make_config(tmp_path)
@@ -278,6 +306,7 @@ class TestBothPathsAreBakedIn:
         """The parent holds every user's socket; mounting or naming it would be
         arbitrary command execution against another user's repositories."""
         config = _make_config(tmp_path)
+        config.devbox.users = ["alice", "bob"]
 
         _, alice_temp = _run_hook(config, tmp_path, user_id="alice")
         _, bob_temp = _run_hook(config, tmp_path, user_id="bob")

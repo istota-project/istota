@@ -484,7 +484,7 @@ def _make_config(case: Case, world: dict[str, Path]) -> Config:
             repos_dir=str(world["repos"]) if case.repos_dir else "",
             container=ContainerConfig(exec_socket_dir=str(world["exec_root"])),
         ),
-        devbox=DevboxConfig(enabled=case.devbox_enabled),
+        devbox=DevboxConfig(enabled=case.devbox_enabled, users=[case.user_id]),
     )
 
 

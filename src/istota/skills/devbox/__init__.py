@@ -213,6 +213,7 @@ def _transport_settings() -> "tuple[_Transport | None, str | None]":
 
         config = config_module.load_config()
         backend = config_module.container_backend(config)
+        listed = config_module.user_has_devbox(config, uid)
         path = config_module.exec_socket_path(config, uid)
         budget = getattr(
             getattr(getattr(config, "developer", None), "container", None),
@@ -229,6 +230,12 @@ def _transport_settings() -> "tuple[_Transport | None, str | None]":
             "together with developer.enabled and developer.repos_dir; turn them "
             "on and re-run the deploy. This is a deployment setting; a task "
             "cannot change it."
+        )
+    if not listed:
+        return None, (
+            "This user has no devbox: they are not listed in [devbox] users. "
+            "Nothing is down, and retrying will not help. This is a deployment "
+            "setting; a task cannot change it."
         )
     if path is None:
         return None, (
@@ -811,11 +818,13 @@ def cmd_status(args) -> dict:
     `hostname` and `started_at` say which box and since when.
     """
     info: dict = {"status": "ok"}
-    container = _container_name()
-    if container:
-        info["container"] = container
     try:
-        reply = _converse(proto.encode_stat_request())
+        transport = _require_transport()
+        # Not before that line: it refuses a user who has no container to name.
+        container = _container_name()
+        if container:
+            info["container"] = container
+        reply = _converse(proto.encode_stat_request(), transport=transport)
     except (_Refused, proto.ProtocolError, OSError) as e:
         message = getattr(e, "message", None) or str(e)
         info["transport"] = {"reachable": False, "error": message}

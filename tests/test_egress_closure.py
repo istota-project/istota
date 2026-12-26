@@ -553,7 +553,7 @@ class TestTheDevboxExecSocket:
             enabled=True, repos_dir=str(tmp_path / "repos"),
             container=ContainerConfig(exec_socket_dir=str(exec_root)),
         )
-        config.devbox = DevboxConfig(enabled=True)
+        config.devbox = DevboxConfig(enabled=True, users=[USER])
 
     def _mount_reasons(self, config, task, reach, tmp_path):
         from istota.sandbox.plan import SandboxProfile, build_mount_plan
@@ -600,7 +600,7 @@ class TestTheDevboxExecSocket:
     def test_the_model_env_does_not_name_the_container(self, config, index, limited, tmp_path):
         from istota.config import DevboxConfig
 
-        config.devbox = DevboxConfig(enabled=True)
+        config.devbox = DevboxConfig(enabled=True, users=[USER])
         reach = _reach(config, index, limited)
         runtime, _ = _runtime(config, index, limited, reach, tmp_path)
         assert "ISTOTA_DEVBOX_CONTAINER" not in runtime.env

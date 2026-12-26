@@ -217,6 +217,7 @@ class TestDevboxFold:
     def test_devbox_visible_when_enabled(self, ctx, tmp_path, capsys):
         self._add_devbox(ctx, tmp_path)
         ctx.devbox.enabled = True
+        ctx.devbox.users = ["alice"]
         from istota.skills.skills import cmd_list, cmd_show
 
         cmd_list(argparse.Namespace())
@@ -226,6 +227,20 @@ class TestDevboxFold:
         cmd_show(argparse.Namespace(name="devbox"))
         out = capsys.readouterr().out
         assert "Run things." in out
+
+    def test_devbox_hidden_from_a_user_who_has_none(self, ctx, tmp_path, capsys):
+        self._add_devbox(ctx, tmp_path)
+        ctx.devbox.enabled = True
+        ctx.devbox.users = ["bob"]
+        from istota.skills.skills import cmd_list, cmd_show
+
+        cmd_list(argparse.Namespace())
+        names = {s["name"] for s in json.loads(capsys.readouterr().out)["skills"]}
+        assert "devbox" not in names
+
+        with pytest.raises(SystemExit):
+            cmd_show(argparse.Namespace(name="devbox"))
+        assert "devbox is not configured" in json.loads(capsys.readouterr().out)["error"]
 
 
 class TestServarrOutsideTheDaemon:

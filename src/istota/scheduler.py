@@ -8452,7 +8452,7 @@ def sandbox_cache_sweep_targets(
     * `(repos_dir, every user in config.users)`, whenever the developer branch
       is on. **Every user, not only the derived ones**: the devbox sets
       `UV_CACHE_DIR` to `{repos_dir}/{user}/.package-caches` for each user in
-      `istota_devbox_users`, with no admin gate, so a non-admin can have a
+      `[devbox] users`, with no admin gate, so a non-admin can have a
       cache there that no task wrote. **The list is passed rather than
       enumerated**, because `repos_dir` is bound read-write into every admin
       developer task and a directory name found there is not evidence of a user
@@ -13670,9 +13670,10 @@ def run_daemon(
     if istota_config.devbox_container_backend(config):
         logger.info(
             "SECURITY Development container: %s — %s command(s) route into the "
-            "user's devbox over the exec transport",
+            "devbox over the exec transport, for %d user(s) in [devbox] users",
             _container_backend,
             len(config.developer.container.shim_commands),
+            len(istota_config.devbox_users(config)),
         )
     else:
         logger.info(

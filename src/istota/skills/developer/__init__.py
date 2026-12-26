@@ -364,8 +364,8 @@ def _install_exec_transport(ctx, dev, dev_bin: Path) -> str:
     deployment is not routing development work into a container.
 
     **Gated on configuration alone** — ``developer.enabled``, a non-empty
-    ``repos_dir``, and ``backend = devbox`` — which is this hook's existing
-    self-gate plus one key. Not on skill *selection*: ``developer`` declares no
+    ``repos_dir``, ``[devbox] enabled`` and the task's user in ``[devbox]
+    users``. Not on skill *selection*: ``developer`` declares no
     ``always_include`` and no ``source_types``, so it reaches
     ``selected_skills`` only through sticky skills, which is to say on the
     **second** turn of a conversation and not the first. A gate on selection
@@ -392,17 +392,20 @@ def _install_exec_transport(ctx, dev, dev_bin: Path) -> str:
     Liveness is a property of the deployment, so it lives in ``doctor``.
     """
     shim_dir = dev_bin / _SHIM_DIR_NAME
-    if not istota_config.devbox_container_backend(ctx.config):
-        # Backend off (or turned off since the last task on this user's temp
-        # directory, which persists). Take the shims away rather than leaving
-        # them to route a build into a socket nobody is serving.
+    user_id = _ctx_user_id(ctx)
+    if not (
+        istota_config.devbox_container_backend(ctx.config)
+        and istota_config.user_has_devbox(ctx.config, user_id)
+    ):
+        # Backend off, or no devbox for this user (the heartbeat's task has no
+        # user at all). The temp directory persists, so take away shims an
+        # earlier task left: they route a build into a socket nobody serves.
         _remove_shims(shim_dir, keep=set())
         return ""
 
-    socket_path = istota_config.exec_socket_path(ctx.config, _ctx_user_id(ctx))
+    socket_path = istota_config.exec_socket_path(ctx.config, user_id)
     if socket_path is None:
-        # No user to scope to — the heartbeat builds a task with no user id.
-        # There is no per-user socket to name, so there is nothing to write.
+        # No `exec_socket_dir`, so there is no socket to name in a shim.
         _remove_shims(shim_dir, keep=set())
         return ""
 

@@ -324,7 +324,7 @@ A `command:` of the form `istota-skill <name> [arguments]`, with no shell charac
 
 ## The devbox
 
-Where devboxes are on, a task reaches the user's [devbox](stack.md#devboxes) through a socket. They are on where `[developer] enabled`, `[developer] repos_dir` and `[devbox] enabled` are all set.
+Where devboxes are on, a task reaches the user's [devbox](stack.md#devboxes) through a socket. They are on where `[developer] enabled`, `[developer] repos_dir` and `[devbox] enabled` are all set, for the users in `[devbox] users`.
 
 | Inside the devbox | Rule |
 |---|---|

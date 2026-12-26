@@ -7764,10 +7764,10 @@ def check_developer_container(config: "Config", probe: bool) -> list[CheckResult
             f"development commands run on the host: {why}",
         )
 
-    users = sorted(getattr(config, "users", {}) or {})
+    users = config_module.devbox_users(config)
     if not users:
         return results + _container_results(
-            names[1:], SKIP, "no users are configured, so there is no devbox to reach",
+            names[1:], SKIP, "[devbox] users names nobody, so there is no devbox to reach",
         )
     if not probe:
         return results + _container_results(
@@ -7908,27 +7908,19 @@ def _container_probe_results(config: "Config", config_module, users: list[str]) 
     cache_ok: list[str] = []
     reaper_bad: list[str] = []
     reaper_ok: list[str] = []
-    without_a_devbox: list[str] = []
+    without_a_devbox = sorted(set(getattr(config, "users", {}) or {}) - set(users))
 
     for user_id in users:
         socket_path = config_module.exec_socket_path(config, user_id)
         if socket_path is None:
             transport_bad.append(f"{user_id}: no socket path could be composed")
             continue
-        # **Which users have a devbox is not in the daemon's config.** The list
-        # lives in Ansible (`istota_devbox_users`) and reaches neither
-        # `config.users` nor `DevboxConfig`, so iterating every configured user
-        # would FAIL this check permanently on the reference shape — one admin
-        # with a container, several other users without — and `check_doctor`'s
-        # hourly sweep would alert every admin on the transition. A check that
-        # cries wolf is one nobody reads.
-        #
-        # The per-user socket *directory* is the discriminator available here:
-        # the role creates it only for `istota_devbox_users`, both in the play
-        # and in the tmpfiles snippet that recreates it at boot. Its absence is
-        # "no devbox for this user", not "the devbox is broken".
+        # Its own arm because the cause differs: the volume is not mounted, so
+        # the devbox was listed and the stack not started with it since.
         if not socket_path.parent.is_dir():
-            without_a_devbox.append(user_id)
+            transport_bad.append(
+                f"{user_id}: no socket directory at {socket_path.parent}"
+            )
             continue
         frames, error = _exec_transport_request(
             socket_path, proto.encode_ping_request(), timeout
@@ -7989,7 +7981,8 @@ def _container_probe_results(config: "Config", config_module, users: list[str]) 
         else:
             cache_ok.append(user_id)
 
-    results = [_transport_result(reachable, transport_bad, without_a_devbox)]
+    unknown = sorted(set(users) - set(getattr(config, "users", {}) or {}))
+    results = [_transport_result(reachable, transport_bad, without_a_devbox, unknown)]
     results.append(_identity_result(identity_ok, identity_bad, reachable))
     results.append(_uv_cache_result(repos_root_cfg, cache_ok, cache_bad, reachable))
     results.append(_reaper_result(reaper_ok, reaper_bad, reachable))
@@ -8054,11 +8047,19 @@ def _fleet_result(
 
 
 def _transport_result(
-    reachable: list[str], bad: list[str], without_a_devbox: list[str]
+    reachable: list[str], bad: list[str], without_a_devbox: list[str], unknown: list[str]
 ) -> CheckResult:
     detail = f"the exec transport answered a ping for {len(reachable)} devbox user(s)"
     if without_a_devbox:
         detail += f"; {len(without_a_devbox)} configured user(s) have no devbox"
+    # Membership is an exact match, so a mistyped entry moves the user it meant
+    # back to the sandbox with nothing else to say so.
+    if unknown and not bad:
+        return CheckResult(
+            f"{CONTAINER_GROUP}.transport", WARN,
+            f"[devbox] users names {', '.join(unknown)}, which is no configured user",
+            remedy="Write each entry as the user's id, in the same case, or remove it.",
+        )
     return _fleet_result(
         f"{CONTAINER_GROUP}.transport",
         bad=bad,
@@ -8068,13 +8069,11 @@ def _transport_result(
             "Check the devbox container is up and its exec server is running "
             "(`docker logs devbox-<user>`), that ISTOTA_EXEC_SOCKET and "
             "ISTOTA_EXEC_REPOS_ROOT are set on the service, and that the "
-            "socket directory is mounted into it."
+            "socket directory is mounted into it. A user added to [devbox] users "
+            "has no socket directory until `istota-stack update` has run."
         ),
         skip=not reachable,
-        skip_detail=(
-            f"{len(without_a_devbox)} configured user(s) have no devbox socket "
-            f"directory, so none of them routes development work into a container"
-        ),
+        skip_detail="no devbox was asked",
         ok_detail=detail,
     )
 
@@ -8284,7 +8283,9 @@ def check_devbox_netfilter(config: "Config", probe: bool) -> CheckResult:
     devbox_on = getattr(getattr(config, "devbox", None), "enabled", False)
     if not devbox_on:
         return CheckResult(name, SKIP, "devbox is disabled ([devbox] enabled)")
-    users = list(getattr(getattr(config, "devbox", None), "users", None) or [])
+    from .config import devbox_users  # noqa: PLC0415 - a cycle at module scope
+
+    users = devbox_users(config)
     if not users:
         return CheckResult(
             name, SKIP,

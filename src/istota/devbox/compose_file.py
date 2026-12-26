@@ -106,11 +106,10 @@ def _under_state(path: str, what: str) -> PurePosixPath:
 
 def devbox_users(config) -> list[str]:
     """The users to render a devbox for, validated and in config order."""
-    devbox = getattr(config, "devbox", None)
-    if not getattr(devbox, "enabled", False):
-        return []
+    from istota.config import devbox_users as configured_users
+
     users: list[str] = []
-    for user in getattr(devbox, "users", None) or []:
+    for user in configured_users(config):
         if not isinstance(user, str) or not _USER_ID.match(user):
             raise ComposeFileError(
                 f"[devbox] users entry {user!r} is not a usable user id "

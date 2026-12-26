@@ -153,7 +153,7 @@ The `code_review` skill: one reviewer reads the change, and the code around it i
 
 ### `[developer.container]`
 
-The connection that runs builds in a user's [devbox](#devbox). Builds go there when `[developer] enabled`, `[developer] repos_dir` and `[devbox] enabled` are all set, and otherwise run in the task's sandbox.
+The connection that runs builds in a user's [devbox](#devbox). A user's builds go there when `[developer] enabled`, `[developer] repos_dir` and `[devbox] enabled` are all set and `[devbox] users` lists the user. Otherwise they run in the task's sandbox.
 
 | Setting | Default | Description |
 |---|---|---|
@@ -176,8 +176,8 @@ A Linux container for each listed user, in which the bot installs packages and b
 
 | Setting | Default | Description |
 |---|---|---|
-| `enabled` | `false` | Turn on the devbox skill, and with `[developer]` set up, builds in the container |
-| `users` | `[]` | The users who get one |
+| `enabled` | `false` | Turn on the devbox skill for the listed users, and with `[developer]` set up, their builds in the container |
+| `users` | `[]` | The users who get one. Everyone else is not offered the skill, and their builds run in the task's sandbox. An empty list is nobody |
 | `forge_users` | `[]` | The users whose devbox may fetch `[developer] gitlab_token` and `github_token`. Any code in that devbox can read and copy them, so the token should allow as little as possible. A task's own `git`, `gh` and `glab` do not need this. A build that clones a private dependency does |
 | `container_prefix` | `"devbox-"` | A container is named `{prefix}{user_id}` |
 | `max_output_bytes` | `102400` | Most output returned from each stream of a command |

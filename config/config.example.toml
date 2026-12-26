@@ -1389,6 +1389,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # from — with it on (plus [developer] enabled and a repos_dir) project code
 # builds and runs in the user's container instead of on the host. They used to
 # be separate keys and the separation only produced states nobody wanted.
+# Both are for the users in `users` alone; an empty list is nobody.
 #
 # What this does NOT bound is what the model may do inside the container: `dev`
 # has passwordless sudo there, so a task with access is already root in it. The

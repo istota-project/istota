@@ -5575,7 +5575,7 @@ def sandbox_cache_is_derived(config: Config, user_id: str) -> bool:
     Gating on less than that was ISSUE-320. The derived cache's parent,
     ``{repos_dir}/{user_id}``, is model-writable — through the repos bind for an
     admin, and through the devbox's read-write mount of the same directory for
-    anyone the operator lists in ``istota_devbox_users``, which has no admin gate
+    anyone the operator lists in ``[devbox] users``, which has no admin gate
     and reaches a task via the exec socket, itself bound on ``"developer" in
     authorized_skills`` with no admin gate either. So a *non-admin* took a cache
     bind inside a directory they could write, with no covering bind over it,
@@ -9710,7 +9710,7 @@ def execute_task(
     user_resource_types = {r.resource_type for r in user_resources}
     # Instance-wide + per-user disabled skills, plus the capability gate: a
     # skill whose `requires_capability` (e.g. browse→browser, devbox→devbox)
-    # isn't available in this deployment is folded into the disabled set so it
+    # isn't available to this user is folded into the disabled set so it
     # drops from both selection and the on-demand menu (no wasted pull /
     # confusing CLI failure). See config.available_capabilities().
     from istota.rooms.scopes import INCOGNITO_DISABLED_SKILLS

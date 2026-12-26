@@ -669,7 +669,7 @@ def effective_disabled_skills(
 
     Unions ``config.disabled_skills``, the user's per-user ``disabled_skills``,
     any skill whose ``requires_capability`` isn't in
-    ``config.available_capabilities()``, and the skills a restricted task withholds
+    ``config.available_capabilities(user_id)``, and the skills a restricted task withholds
     (``room_scopes.withheld_for_task``; the synthetic scopes name no skill
     and fall out of the intersection). This is the single place the executor
     and the ``skills`` CLI both call so their view of "disabled" can't drift;
@@ -683,7 +683,9 @@ def effective_disabled_skills(
     user_config = config.get_user(user_id)
     if user_config and include_user:
         disabled |= set(user_config.disabled_skills)
-    disabled |= capability_disabled_skills(skill_index, config.available_capabilities())
+    disabled |= capability_disabled_skills(
+        skill_index, config.available_capabilities(user_id)
+    )
     if "contacts" in skill_index and not config.carddav_url:
         from istota import db
         from istota.credentials.google_scopes import levels_from_scopes
