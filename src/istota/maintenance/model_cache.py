@@ -1,9 +1,10 @@
 """What `istota local-models` lists and deletes in the Hugging Face cache.
 
 The cache may be shared with other programs, on a developer's machine above
-all. So only the repositories in `lib/local_models.LOCAL_MODELS` are ever read
-or deleted from, a file in one of them that Istota does not know stays, and a
-repository outside the registry is never shown.
+all. So only repositories Istota downloads from are ever read or deleted from:
+the registry's, those of a speech model an operator configured
+(`local_models.resolved_models`), and those of `RETIRED_MODELS`. A file in one
+that Istota does not know stays, and any other repository is never shown.
 
 Deleting goes through `huggingface_hub`'s own cache scan and `DeleteCacheStrategy`,
 because revisions of a repository share their blobs. A link that somebody
@@ -20,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from istota.lib import local_models
-from istota.lib.local_models import LocalModel
+from istota.lib.local_models import LocalModel, RetiredModel
 
 logger = logging.getLogger("istota.maintenance.model_cache")
 
@@ -34,6 +35,8 @@ class Usage:
     never: dict[str, str]
     #: For a model in use, what happens without its files.
     takeover: dict[str, str] = field(default_factory=dict)
+    #: A configured model nobody has resolved yet, so its size is not known.
+    unresolved: str | None = None
 
 
 class InUseError(RuntimeError):
@@ -45,26 +48,46 @@ class DamagedCacheError(OSError):
 
 
 def usage(config) -> Usage:
-    """The machine's whole memory decides, not what is free this minute, so the
-    answer is the same from one run to the next."""
     from istota.skills.whisper import models as speech
 
-    in_use, never = speech.usage()
-    takeover = {name: speech.takeover(name) for name in in_use}
+    in_use, never, takeover, unresolved = set(), {}, {}, None
+    off = speech.turned_off(config)
+    if off is not None:
+        never |= {name: off for name in known_models() if name != local_models.EMBEDDING.name}
+    elif speech.why_not_wanted(config) is None and config.transcription.problem() is None:
+        name = config.transcription.model
+        in_use |= {name, local_models.LANGUAGE_DETECTOR.name}
+        takeover[name] = "Nothing is transcribed without it. Istota downloads it again when it next starts."
+        takeover[local_models.LANGUAGE_DETECTOR.name] = (
+            "Without it, speech in a language the model does not know comes back as wrong text. "
+            "Istota downloads it again when it next starts."
+        )
+        if name not in known_models():
+            unresolved = name
     embedding = local_models.EMBEDDING.name
     if config.memory_search.enabled:
-        in_use = in_use | {embedding}
+        in_use.add(embedding)
         takeover[embedding] = (
             "The next memory search downloads it again, and searches by keyword only if it cannot."
         )
     else:
-        never = {**never, embedding: "memory search is off"}
-    return Usage(frozenset(in_use), never, takeover)
+        never[embedding] = "memory search is off"
+    return Usage(frozenset(in_use), never, takeover, unresolved)
+
+
+def known_models() -> dict[str, LocalModel]:
+    """The registry, and the speech models outside it that were resolved here."""
+    return {**local_models.resolved_models(), **local_models.LOCAL_MODELS}
 
 
 def list_models(usage: Usage) -> list[dict]:
     rows = []
-    for name, model in local_models.LOCAL_MODELS.items():
+    if usage.unresolved:
+        rows.append({
+            "name": usage.unresolved, "state": "not installed", "installed": False, "wanted": True,
+            "size": None, "memory_gb": None, "use": "speech to text",
+        })
+    for name, model in known_models().items():
         installed = local_models.local_copy(model) is not None
         wanted = name in usage.in_use
         if not installed:
@@ -86,42 +109,48 @@ def list_models(usage: Usage) -> list[dict]:
 
 
 def remove_model(name: str, usage: Usage, *, force: bool = False) -> dict:
-    """Delete one model's files. Raises KeyError for a name outside the
-    registry and `InUseError` for a model in use without `force`."""
-    model = local_models.LOCAL_MODELS[name]
+    """Delete one model's files. Raises KeyError for a name Istota does not know
+    and `InUseError` for a model in use without `force`.
+
+    For a model outside the registry it also forgets the commit its id stood
+    for, so that the next download takes the newest one.
+    """
+    model = known_models()[name]
     result = {"name": name, "removed": False, "freed": 0, "takeover": usage.takeover.get(name, "")}
     scan = _scan(model)
     revision = _revision(scan, model.revision)
-    if revision is None:
-        return result
     if name in usage.in_use and not force and local_models.local_copy(model) is not None:
         raise InUseError(f"{name} is in use. {result['takeover']}".strip())
-    strategy = _delete_model(scan, revision, model)
+    strategy = _delete_model(scan, revision, model) if revision is not None else None
+    if strategy is not None and not _execute(strategy):
+        raise OSError(f"{name} could not be deleted completely")
+    local_models.forget_resolved(name)
     if strategy is None:
         return result
-    if not _execute(strategy):
-        raise OSError(f"{name} could not be deleted completely")
     return {**result, "removed": True, "freed": strategy.expected_freed_size}
 
 
 def prune(usage: Usage, *, apply: bool = False) -> list[dict]:
-    """What the registry's repositories hold that nothing uses.
+    """What Istota's repositories hold that nothing uses.
 
-    Deletable: a revision other than the pinned one, files an earlier release
-    loaded, and a model the settings and memory can never pick. A model that is
+    Deletable: a retired model, a revision other than the pinned one, files an
+    earlier release loaded, and a model the settings can never pick. A model that is
     only not in use is listed as such and kept: somebody downloaded it, and
     `remove_model` is how it goes.
     """
     items = []
-    for model in local_models.LOCAL_MODELS.values():
-        for item in _unused(model, usage):
+    known = known_models()
+    # Two models can share a repository, each at its own commit.
+    pinned = {(model.repo, model.revision) for model in known.values()}
+    for model in (*known.values(), *local_models.RETIRED_MODELS):
+        for item in _unused(model, usage, pinned):
             if apply and item["deletable"]:
                 item["deleted"] = _apply(model, item)
             items.append(item)
     return items
 
 
-def _unused(model: LocalModel, usage: Usage) -> list[dict]:
+def _unused(model: LocalModel | RetiredModel, usage: Usage, pinned: set[tuple[str, str]]) -> list[dict]:
     try:
         scan = _scan(model)
     except DamagedCacheError as e:
@@ -131,7 +160,17 @@ def _unused(model: LocalModel, usage: Usage) -> list[dict]:
     (repo,) = scan.repos
     items = []
     for revision in sorted(repo.revisions, key=lambda r: r.commit_hash):
+        if isinstance(model, RetiredModel):
+            items.append(_item(
+                model, "retired", True, "Istota no longer uses this model",
+                _delete_revision(scan, revision).expected_freed_size, revision.commit_hash,
+            ))
+            continue
         if revision.commit_hash != model.revision:
+            # A repository outside the registry is an operator's choice, and may
+            # hold revisions another program downloaded.
+            if model.name not in local_models.LOCAL_MODELS or (model.repo, revision.commit_hash) in pinned:
+                continue
             items.append(_item(
                 model, "revision", True, f"revision {revision.commit_hash[:12]}, which Istota does not use",
                 _delete_revision(scan, revision).expected_freed_size, revision.commit_hash,
@@ -151,21 +190,23 @@ def _unused(model: LocalModel, usage: Usage) -> list[dict]:
     return items
 
 
-def _item(model: LocalModel, kind: str, deletable: bool, why: str, size: int, revision: str | None = None) -> dict:
+def _item(model: LocalModel | RetiredModel, kind: str, deletable: bool, why: str, size: int, revision: str | None = None) -> dict:
     return {
         "name": model.name, "kind": kind, "deletable": deletable, "why": why, "size": size,
-        "revision": revision or model.revision,
+        "revision": revision or getattr(model, "revision", ""),
     }
 
 
-def _apply(model: LocalModel, item: dict) -> bool:
+def _apply(model: LocalModel | RetiredModel, item: dict) -> bool:
     """Delete one item. Scans again, since an earlier item of the same
     repository may have held the last other link to a blob."""
     scan = _scan(model)
     revision = _revision(scan, item["revision"])
     if revision is None:
         return False
-    if item["kind"] == "superseded":
+    if isinstance(model, RetiredModel):
+        strategy = _delete_revision(scan, revision)
+    elif item["kind"] == "superseded":
         strategy = _delete_files(scan, revision, set(model.superseded))
     elif item["kind"] == "model":
         strategy = _delete_model(scan, revision, model)
@@ -187,7 +228,7 @@ def _execute(strategy) -> bool:
     return not left
 
 
-def _scan(model: LocalModel):
+def _scan(model: LocalModel | RetiredModel):
     """The Hub client's view of the cache, narrowed to this model's repository,
     or None when that is not there. Raises `DamagedCacheError` when it is there
     and the client leaves it out of its scan.

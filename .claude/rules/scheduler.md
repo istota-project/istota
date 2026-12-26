@@ -18,6 +18,8 @@ paths:
    - `_check_host_pressure` feeds `pool.update_pressure()`; on a `snapshot_trigger` crossing it writes one `host_pressure_snapshot` plus one alert per cooldown.
 8. `pool.shutdown()`, `runtime.stop(timeout=10)`, release lock.
 
+**The speech model's download** starts just before the `WorkerPool` (`skills/whisper/background_fetch.start`) on a thread that waits for a child, and is stopped with the daemon (#1511). Nothing waits for it, and `istota doctor` says what is missing.
+
 ### The interval gate table (F33)
 
 `build_interval_gates(config, *, pool, background_checks, doctor_state, pressure_state, backup_state)` returns `IntervalGate` rows in loop order; `seed_interval_clocks` builds the clocks. Readers: `_tick_interval_gates` (daemon; `background` rows go through `_spawn_background_check`, clock advances at spawn) and `_run_interval_gates_once` (`run_scheduler`; the `one_shot` rows, synchronously, no clocks). Load-bearing order: `shared-files` before `tasks-file-poll`; `backup-stale-alert` right after `db-backup`. A grep guard fails if a loop restates a gate.

@@ -116,7 +116,7 @@ def no_transcribe(monkeypatch):
     """Never spawn whisper: audio tests say what they want back."""
     monkeypatch.setattr(
         executor, "transcribe_audio_out_of_process",
-        lambda path, timeout=None, **identity: {
+        lambda path, model, timeout=None, **identity: {
             "status": "error", "error": "stubbed",
         },
     )
@@ -214,7 +214,7 @@ class TestEffectivePrompt:
             # mount and temp dir since ISSUE-447 — a double narrower than the
             # thing it stands in for turns a live call into a TypeError the
             # caller swallows at debug.
-            lambda path, timeout=None, **identity: {
+            lambda path, model, timeout=None, **identity: {
                 "status": "ok", "text": "buy more milk",
             },
         )
@@ -251,7 +251,7 @@ class TestEffectivePrompt:
             # mount and temp dir since ISSUE-447 — a double narrower than the
             # thing it stands in for turns a live call into a TypeError the
             # caller swallows at debug.
-            lambda path, timeout=None, **identity: {
+            lambda path, model, timeout=None, **identity: {
                 "status": "ok", "text": "buy more milk",
             },
         )

@@ -1,14 +1,8 @@
 """Run a transcription in a child process, so its memory leaves with it.
 
-`import faster_whisper` costs roughly 293 MB of resident set, and each
-construct-transcribe-drop cycle leaves about 450 MB behind on glibc's free
-lists after Python has collected the model. That memory is reclaimable —
-`malloc_trim(0)` returns it in full — but the daemon never calls `malloc_trim`
-and no `MALLOC_TRIM_THRESHOLD_` is set anywhere, so it is never returned. It is
-an allocator high-water mark rather than a leak, which is why it looks like it
-is flattening: the next transcription of a similar size is served from the free
-lists and costs nothing extra, while a longer recording pushes the mark up
-again. Nothing bounds it.
+A model takes one to two gigabytes while it runs, and an engine loaded into the
+daemon leaves memory behind that glibc never returns: the one it had then
+left about 450 MB for each transcription. Nothing bounds it.
 
 Measured on the production host over one 66-hour run, five voice messages moved
 the scheduler's RSS from 820 MB to 2894 MB in four discrete steps, each landing
@@ -24,7 +18,7 @@ code into itself instead of spawning it.
 
 This module is the seam between the two, and it imports nothing heavy on
 purpose. Keeping it stdlib-only is what makes the boundary real rather than a
-matter of habit: nothing here can pull `faster_whisper` back into the caller.
+matter of habit: nothing here can pull the speech engine into the caller.
 """
 
 from __future__ import annotations
@@ -34,25 +28,25 @@ import logging
 import os
 import subprocess
 import sys
-import time
 
 from istota.sandbox.child_env import clean_env
 from istota.sandbox.process_group import kill_group_if_live
+from istota.skills.whisper.models import MODEL_VAR
 
 __all__ = ["transcribe_audio_out_of_process", "DEFAULT_TIMEOUT_SECONDS"]
 
 logger = logging.getLogger("istota.whisper_out_of_process")
 
-#: `voice.py` writes it to the child's stderr before it loads the native runtime.
-#: A child killed by a signal after that may do better on Whisper alone.
-STARTED = "istota-voice: trying cohere"
-
-# A voice message is normally seconds of audio and `WHISPER_MAX_MODEL` caps the
-# model, so this is a backstop against a wedged child rather than a
-# budget anyone should hit. The in-process version had no bound at all: a hung
-# transcription held the worker thread until the daemon restarted, and having a
-# separate process is what makes a bound enforceable in the first place.
+# A voice message is normally seconds of audio, so this is a backstop against a
+# wedged child rather than a budget anyone should hit. The in-process version
+# had no bound at all: a hung transcription held the worker thread until the
+# daemon restarted, and having a separate process is what makes a bound
+# enforceable in the first place.
 DEFAULT_TIMEOUT_SECONDS = 900.0
+
+# How long before the timeout the child gives up by itself, starting Python
+# included.
+_CHILD_MARGIN_SECONDS = 10.0
 
 # How long to wait for a killed child to be reaped. The process group is
 # already dead by then, so this only covers the kernel getting around to it.
@@ -63,9 +57,9 @@ _REAP_TIMEOUT_SECONDS = 10.0
 _ERROR_DETAIL_MAX_CHARS = 500
 
 
-#: What the transcription child takes from this process's environment. Fetching
-#: a model needs `HOME` and the Hugging Face cache locations, the proxy and the
-#: CA bundle; the rest picks the model and the thread count. A Hugging Face
+#: What the transcription child takes from this process's environment, and the
+#: one that downloads the model (`background_fetch`). Fetching needs `HOME` and
+#: the Hugging Face cache locations, the proxy and the CA bundle. A Hugging Face
 #: token is left out: the models are public. The task identity is in no entry,
 #: so an unsupplied one is absent rather than the daemon's.
 CHILD_ENV = (
@@ -76,8 +70,7 @@ CHILD_ENV = (
     "https_proxy", "http_proxy", "all_proxy", "no_proxy",
     "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
     "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
-    "CT2_FORCE_CPU_ISA", "CT2_VERBOSE",
-    "WHISPER_MAX_MODEL", "RAM_HEADROOM_MB",
+    "RAM_HEADROOM_MB",
 )
 
 
@@ -100,9 +93,8 @@ def _identity_env(
     `whisper transcribe`'s path argument is scoped against the allowlist the
     *child's* environment names (ISSUE-447), so a spawn that names none hands
     the child an empty allowlist, which refuses everything.
-    `executor._pre_transcribe_attachments` logs a failed transcription at
-    **debug** and carries on, so that would have stopped voice messages being
-    transcribed with nothing above debug saying why.
+    `executor._pre_transcribe_attachments` logs a failed transcription and
+    carries on, so that would have stopped voice messages being transcribed.
 
     The general rule, which applies to any future daemon-side spawn of a
     skill CLI: **pass the task identity, or the CLI refuses every path.** A
@@ -126,28 +118,29 @@ def _identity_env(
 
 
 def _child_env(
+    model: str,
     user_id: str | None,
     mount_path: str | os.PathLike[str] | None,
     deferred_dir: str | os.PathLike[str] | None,
 ) -> dict[str, str]:
-    """`CHILD_ENV` out of this process's environment, and the task identity."""
+    """`CHILD_ENV` out of this process's environment, the model and the task identity."""
     return clean_env(
         CHILD_ENV,
         PYTHONIOENCODING="utf-8",
+        **{MODEL_VAR: model},
         **_identity_env(user_id, mount_path, deferred_dir),
     )
 
 
 def transcribe_audio_out_of_process(
     path: str,
-    model: str = "auto",
+    model: str,
     language: str | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     *,
     user_id: str | None = None,
     mount_path: str | os.PathLike[str] | None = None,
     deferred_dir: str | os.PathLike[str] | None = None,
-    voice_message: bool = True,
 ) -> dict:
     """Transcribe `path` in a child process and return the CLI's result dict.
 
@@ -160,15 +153,14 @@ def transcribe_audio_out_of_process(
     caller that has no task — a script, a test — gets the honest answer that
     nothing is allowed rather than a widened allowlist.
 
-    `voice_message` lets the child use Cohere Transcribe (`voice.py`). A child a
-    signal killed after it tried to is run once more without: its native runtime
-    can abort, and takes the child's own fallback to Whisper with it.
+    `model` is `[transcription] model`. The text leaves out fillers and false
+    starts, since it stands for what the sender typed.
 
     Never raises. Every failure — a child that cannot be spawned, one that
     times out, one that writes nothing parseable — comes back as an error dict,
     because the caller in the daemon treats transcription as best-effort
     enrichment of a prompt it can send perfectly well without it. A missing
-    `faster-whisper` install arrives the same way, as an ordinary error result
+    engine arrives the same way, as an ordinary error result
     from the child rather than as an ImportError here.
     """
     if not sys.executable:
@@ -187,21 +179,16 @@ def transcribe_audio_out_of_process(
         "-m",
         "istota.skills.whisper",
         "transcribe",
-        "--model",
-        model,
         "--output",
         "json",
-        # The caller wants `text`; `segments` is one dict per *word*, because
-        # `transcribe_audio` asks for word timestamps. Pretty-printed at
-        # indent=2 that is megabytes for a long recording, and `communicate`
-        # has no size cap — so the daemon would buffer it, decode it into tens
-        # of thousands of transient dicts and floats, and read one key off the
-        # result. Smaller than the 450 MB this module exists to remove, and the
-        # same mechanism on the same allocator in the same process.
+        # The caller wants `text`. Timings take longer to work out, and a long
+        # recording has megabytes of them to buffer and parse here.
         "--no-segments",
+        "--clean",
+        # A run cancelled a little early comes back as an error that says so.
+        "--within",
+        f"{max(timeout - _CHILD_MARGIN_SECONDS, 1.0):.0f}",
     ]
-    if voice_message:
-        argv += ["--voice-message", f"{timeout:.0f}"]
     if language:
         argv += ["--language", language]
     # Last, behind `--`. The path is built from a sender-supplied attachment
@@ -211,7 +198,6 @@ def transcribe_audio_out_of_process(
     # the file.
     argv += ["--", path]
 
-    started = time.monotonic()
     try:
         proc = subprocess.Popen(
             argv,
@@ -229,7 +215,7 @@ def transcribe_audio_out_of_process(
             # worth more than no transcript.
             encoding="utf-8",
             errors="replace",
-            env=_child_env(user_id, mount_path, deferred_dir),
+            env=_child_env(model, user_id, mount_path, deferred_dir),
             # Never the daemon's stdin. Under systemd that is /dev/null and
             # this changes nothing, but `istota serve` in a terminal would hand
             # the child the operator's tty — and a child that reads from it (an
@@ -237,7 +223,7 @@ def transcribe_audio_out_of_process(
             # with nothing in the log to say why.
             stdin=subprocess.DEVNULL,
             # Its own session, so the timeout path can signal the whole group.
-            # faster-whisper decodes in-process today and spawns nothing, but a
+            # The engine runs in-process and spawns nothing today, but a
             # grandchild that inherited the pipes would otherwise survive the
             # kill and keep `communicate()` blocked on a read that never ends.
             start_new_session=True,
@@ -250,7 +236,7 @@ def transcribe_audio_out_of_process(
         stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         # A hang here is most likely *after* the answer: the CLI prints its
-        # JSON and only then tears down ctranslate2's worker threads and
+        # JSON and only then tears down the runtime's worker threads and
         # whatever the HF client registered at exit. `communicate()` after a
         # timeout returns everything buffered so far, so the reap often holds a
         # perfectly good transcript — throwing it away would report total
@@ -291,12 +277,6 @@ def transcribe_audio_out_of_process(
         proc.returncode,
         _tail(detail),
     )
-    if voice_message and STARTED in (stderr or "") and (proc.returncode or 0) < 0:
-        return transcribe_audio_out_of_process(
-            path, model, language, max(timeout - (time.monotonic() - started), 1.0),
-            user_id=user_id, mount_path=mount_path, deferred_dir=deferred_dir,
-            voice_message=False,
-        )
     error = f"transcription process exited {proc.returncode} without a usable result"
     if detail:
         error = f"{error}: {_tail(detail)}"
@@ -337,7 +317,7 @@ def _parse_cli_json(stdout: str) -> dict | None:
     """Pull the CLI's result object out of `stdout`, or None if it isn't there.
 
     The CLI prints exactly one JSON document, but it is not guaranteed to be
-    alone on the stream: ctranslate2 and huggingface_hub both warn from code
+    alone on the stream: the runtime and huggingface_hub both write from code
     that writes to the process's stdout directly rather than through Python's
     `sys.stderr`, so a model-download line can land ahead of the result.
 

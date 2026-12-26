@@ -13868,6 +13868,11 @@ def run_daemon(
             config, talk_rooms_for, should_stop=lambda: _shutdown_requested,
         )
 
+    # The speech model, in a child process: messages are answered while it
+    # downloads, and get no transcript until it is there.
+    from .skills.whisper import background_fetch
+    stop_speech_model_fetch = background_fetch.start(config)
+
     # Create worker pool for per-user concurrent task processing
     pool = WorkerPool(config)
 
@@ -13973,6 +13978,7 @@ def run_daemon(
 
     # Stop the stall watchdog before tearing the rest down.
     watchdog.stop()
+    stop_speech_model_fetch()
 
     # Shutdown workers before releasing lock
     pool.shutdown()

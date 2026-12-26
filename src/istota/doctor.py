@@ -385,6 +385,67 @@ def check_memory_vector_search(config: "Config", probe: bool) -> CheckResult:
     )
 
 
+def check_speech_model(config: "Config", probe: bool) -> CheckResult:
+    """Which speech model is configured, and whether it can transcribe here (#1511).
+
+    There is no second model behind it, so while it is missing or does not fit,
+    voice messages reach the bot without a transcript. Looks at files and sizes,
+    makes no request and loads no engine, so `probe` changes nothing.
+    """
+    from .lib import local_models
+    from .skills.whisper import models as speech
+
+    name = "runtime.speech_model"
+    if (problem := config.transcription.problem()) is not None:
+        return CheckResult(
+            name, FAIL, f"{problem}. No recording is transcribed",
+            remedy="Correct [transcription] model in config.toml and restart Istota.", scope=DEPLOYMENT,
+        )
+    if (reason := speech.why_not_wanted(config)) is not None:
+        return CheckResult(name, SKIP, f"speech transcription is off: {reason}", scope=DEPLOYMENT)
+    configured = config.transcription.model
+    fetch = (
+        "Istota downloads it in the background after it starts, and logs why when it cannot. "
+        "To do it now, run `istota local-models download {}` on the server."
+    )
+    try:
+        model = speech.configured_model(configured)
+        downloaded = local_models.local_copy(model) is not None
+        detector = speech.detector_weights() is not None
+    except speech.ModelUnavailable:
+        model, downloaded, detector = None, False, False
+    except OSError as e:
+        return CheckResult(
+            name, WARN, f"the model files cannot be read ({type(e).__name__})",
+            remedy="Check the Hugging Face cache directory of the user Istota runs as.", scope=DEPLOYMENT,
+        )
+    if model is None or not downloaded:
+        return CheckResult(
+            name, WARN, f"{configured} is configured and not downloaded, so no recording is transcribed",
+            remedy=fetch.format(configured), scope=DEPLOYMENT,
+        )
+    total = speech.get_total_memory_gb()
+    if model.memory_gb > total:
+        return CheckResult(
+            name, WARN,
+            f"{configured} needs {model.memory_gb:g} GB of memory and this machine has {total:.1f} GB, "
+            "so no recording is transcribed",
+            remedy=f"Set a smaller model in [transcription] model, such as {local_models.COHERE_NANO.name}.",
+            scope=DEPLOYMENT,
+        )
+    if not detector:
+        return CheckResult(
+            name, WARN,
+            f"{configured} is downloaded and {local_models.LANGUAGE_DETECTOR.name} is not, so speech in a "
+            "language the model does not know comes back as wrong text",
+            remedy=fetch.format(local_models.LANGUAGE_DETECTOR.name), scope=DEPLOYMENT,
+        )
+    return CheckResult(
+        name, OK, f"{configured} is downloaded, and needs {model.memory_gb:g} GB of memory while it runs",
+        scope=DEPLOYMENT,
+    )
+
+
 def _reachable_kinds(config: "Config") -> frozenset[str]:
     """The brain kinds a task on this deployment could run under.
 
@@ -13072,6 +13133,7 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("models.catalogue", check_models_catalogue),
     ("runtime.pdf_tools", check_pdf_tools),
     ("memory.vector_search", check_memory_vector_search),
+    ("runtime.speech_model", check_speech_model),
     ("runtime.framework_db", check_framework_db),
     ("runtime.task_failure_rate", check_task_failure_rate),
     ("runtime.writable_dirs", check_writable_dirs),
@@ -13333,6 +13395,8 @@ CHECK_SCOPES: dict[str, str] = {
     # Deployment: whether the GIF decoder is installed is a fact about the
     # host's extras, and a bare image has no WhatsApp configured to need it.
     "whatsapp.gif_decoder": DEPLOYMENT,
+    # Deployment: a setting, and a file the daemon downloads once it runs.
+    "runtime.speech_model": DEPLOYMENT,
     # Deployment: one reads in-process counters that only the daemon has,
     # the other a paired credential on disk. A bare `docker run` has
     # neither.

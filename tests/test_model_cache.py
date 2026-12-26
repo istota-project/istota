@@ -7,11 +7,11 @@ Every test works on a cache under `tmp_path`, scanned and deleted through
 import argparse
 import hashlib
 import json
-from types import SimpleNamespace
 
 import pytest
 
 from istota import cli
+from istota.config import Config
 from istota.lib import local_models
 from istota.lib.local_models import LocalModel, ModelFile
 from istota.maintenance import model_cache
@@ -43,6 +43,7 @@ def cache(tmp_path, monkeypatch):
     root = tmp_path / "hub"
     root.mkdir()
     monkeypatch.setattr(constants, "HF_HUB_CACHE", str(root))
+    monkeypatch.setattr(constants, "HF_HOME", str(tmp_path))
     speech = _model("speech", "org/speech", SPEECH_FILES)
     embed = _model("embed", "org/embed", EMBED_FILES, superseded=("model.safetensors",))
     monkeypatch.setattr(local_models, "LOCAL_MODELS", {"speech": speech, "embed": embed})
@@ -140,11 +141,11 @@ class TestRemove:
 
     def test_the_model_in_use_needs_force(self, cache):
         folder = put(cache, "org/speech", PINNED, SPEECH_FILES)
-        usage = Usage(frozenset({"speech"}), {}, takeover={"speech": "Whisper takes over."})
-        with pytest.raises(model_cache.InUseError, match="Whisper takes over"):
+        usage = Usage(frozenset({"speech"}), {}, takeover={"speech": "Nothing is transcribed."})
+        with pytest.raises(model_cache.InUseError, match="Nothing is transcribed"):
             model_cache.remove_model("speech", usage)
         assert folder.exists()
-        assert model_cache.remove_model("speech", usage, force=True)["takeover"] == "Whisper takes over."
+        assert model_cache.remove_model("speech", usage, force=True)["takeover"] == "Nothing is transcribed."
         assert not folder.exists()
 
     def test_a_model_that_is_not_there(self, cache):
@@ -272,46 +273,123 @@ class TestPrune:
         assert b"torch" not in tree(cache).values()
 
 
+class TestRetired:
+    """The Whisper models of earlier releases, which nothing loads any more."""
+
+    REPO = "Systran/faster-whisper-small"
+
+    def test_prune_offers_and_deletes_them(self, cache):
+        old = put(cache, self.REPO, OLDER, SPEECH_FILES, ref="main")
+        other = put(cache, "Systran/faster-whisper-medium.en", OLDER, SPEECH_FILES, ref="main")
+        (item,) = model_cache.prune(NOTHING_USED)
+        assert (item["name"], item["deletable"]) == ("whisper-small", True)
+        assert item["size"] == sum(map(len, SPEECH_FILES.values())) and old.exists()
+        (item,) = model_cache.prune(NOTHING_USED, apply=True)
+        assert item["deleted"] and not old.exists()
+        assert other.exists(), "Istota never downloaded that one"
+
+    def test_a_link_to_another_repositorys_copy_goes_without_it(self, cache):
+        other = put(cache, "someone/else", PINNED, SPEECH_FILES)
+        old = put(cache, self.REPO, OLDER, {"config.json": b"{}"})
+        (old / "snapshots" / OLDER / "model.bin").symlink_to(
+            (other / "snapshots" / PINNED / "model.bin").resolve())
+        before = tree(other)
+        model_cache.prune(NOTHING_USED, apply=True)
+        assert not old.exists() and tree(other) == before
+
+
+class TestAConfiguredFile:
+    """`[transcription] model` naming a file outside the registry."""
+
+    ID = "someone/speech-gguf/model.gguf"
+    FILES = {"model.gguf": b"their weights"}
+
+    @pytest.fixture
+    def resolved(self, tmp_path):
+        content = self.FILES["model.gguf"]
+        record = {"commit": PINNED, "sha256": hashlib.sha256(content).hexdigest(), "size": len(content)}
+        path = tmp_path / "istota-models.json"
+        path.write_text(json.dumps({self.ID: record}))
+        return path
+
+    def test_it_is_listed_before_it_is_downloaded(self, cache):
+        usage = Usage(frozenset({self.ID}), {}, unresolved=self.ID)
+        rows = {row["name"]: row for row in model_cache.list_models(usage)}
+        assert (rows[self.ID]["wanted"], rows[self.ID]["installed"], rows[self.ID]["size"]) == (True, False, None)
+
+    def test_in_use_it_stays_and_removing_it_forgets_its_commit(self, cache, resolved):
+        put(cache, "someone/speech-gguf", PINNED, self.FILES)
+        usage = Usage(frozenset({self.ID}), {})
+        assert {row["name"]: row["state"] for row in model_cache.list_models(usage)}[self.ID] == "in use"
+        assert model_cache.prune(usage, apply=True) == []
+        assert model_cache.remove_model(self.ID, usage, force=True)["removed"]
+        assert json.loads(resolved.read_text()) == {}
+
+    def test_prune_leaves_the_rest_of_its_repository(self, cache, resolved):
+        put(cache, "someone/speech-gguf", PINNED, self.FILES)
+        put(cache, "someone/speech-gguf", OLDER, {"model.gguf": b"a version somebody else downloaded"})
+        before = tree(cache)
+        items = model_cache.prune(NOTHING_USED, apply=True)
+        assert [(item["name"], item["deletable"]) for item in items] == [(self.ID, False)]
+        assert tree(cache) == before
+
+    def test_a_file_of_a_registry_repository_at_another_commit(self, cache, tmp_path):
+        """Another size of a model Istota knows, from the same repository."""
+        content = b"another size"
+        name = "org/speech/big.gguf"
+        (tmp_path / "istota-models.json").write_text(json.dumps({name: {
+            "commit": OLDER, "sha256": hashlib.sha256(content).hexdigest(), "size": len(content),
+        }}))
+        put(cache, "org/speech", OLDER, {"big.gguf": content})
+        assert model_cache.prune(Usage(frozenset({name}), {}), apply=True) == []
+
+
 class TestUsage:
-    """What the settings and this machine's memory pick, `model_cache.usage`."""
+    """What the settings pick, `model_cache.usage`."""
 
     @pytest.fixture(autouse=True)
-    def machine(self, monkeypatch):
+    def machine(self, monkeypatch, tmp_path):
         monkeypatch.undo()
+        from huggingface_hub import constants
+
         from istota.skills.whisper import models
 
-        monkeypatch.setattr(models, "engine_installed", lambda module: module == "faster_whisper")
-        monkeypatch.setattr(models, "get_total_memory_gb", lambda: 8.0)
-        monkeypatch.setattr(local_models, "local_copy", lambda model: None)
-        monkeypatch.delenv("WHISPER_MAX_MODEL", raising=False)
-        monkeypatch.delenv("RAM_HEADROOM_MB", raising=False)
+        monkeypatch.setattr(constants, "HF_HOME", str(tmp_path))
+        monkeypatch.setattr(models, "engine_installed", lambda: True)
         self.models, self.monkeypatch = models, monkeypatch
 
-    def _usage(self, memory_search=True):
-        return model_cache.usage(SimpleNamespace(memory_search=SimpleNamespace(enabled=memory_search)))
+    def _usage(self, memory_search=True, model="cohere-2b", disabled=()):
+        config = Config()
+        config.memory_search.enabled = memory_search
+        config.transcription.model = model
+        config.disabled_skills = frozenset(disabled)
+        return model_cache.usage(config)
 
     def test_the_defaults(self):
         usage = self._usage()
-        assert usage.in_use == {"all-MiniLM-L6-v2", "whisper-small"}
-        assert set(usage.never) == {"whisper-large-v3"}
+        assert usage.in_use == {"all-MiniLM-L6-v2", "cohere-2b", "language-detector"}
         assert set(usage.takeover) == usage.in_use
+        assert (usage.never, usage.unresolved) == ({}, None)
 
     def test_memory_search_off(self):
         usage = self._usage(memory_search=False)
         assert "all-MiniLM-L6-v2" in usage.never and "all-MiniLM-L6-v2" not in usage.in_use
 
-    def test_a_raised_maximum_and_a_small_machine(self):
-        self.monkeypatch.setenv("WHISPER_MAX_MODEL", "medium")
-        assert "whisper-medium" in self._usage().in_use
-        self.monkeypatch.setattr(self.models, "get_total_memory_gb", lambda: 2.0)
-        assert "whisper-base" in self._usage().in_use
-        assert {"whisper-small", "whisper-medium", "whisper-large-v3"} <= set(self._usage().never)
+    @pytest.mark.parametrize("off", [{"model": ""}, {"disabled": ["whisper"]}])
+    def test_transcription_off(self, off):
+        usage = self._usage(**off)
+        assert usage.in_use == {"all-MiniLM-L6-v2"}
+        assert set(usage.never) == {"cohere-2b", "cohere-nano", "language-detector"}
 
     def test_without_the_transcription_packages(self):
-        self.monkeypatch.setattr(self.models, "engine_installed", lambda module: False)
+        self.monkeypatch.setattr(self.models, "engine_installed", lambda: False)
         usage = self._usage()
         assert usage.in_use == {"all-MiniLM-L6-v2"}
-        assert "whisper-small" not in usage.never, "missing packages are no reason to delete a model"
+        assert usage.never == {}, "missing packages are no reason to delete a model"
+
+    def test_a_file_nobody_has_resolved_yet(self):
+        usage = self._usage(model="org/repo/model.gguf")
+        assert usage.unresolved == "org/repo/model.gguf" and usage.unresolved in usage.in_use
 
 
 class TestCommand:
@@ -338,9 +416,9 @@ class TestCommand:
 
     def test_remove_in_use_and_unknown(self, cache, monkeypatch, capsys):
         folder = put(cache, "org/speech", PINNED, SPEECH_FILES)
-        usage = Usage(frozenset({"speech"}), {}, takeover={"speech": "Whisper takes over."})
+        usage = Usage(frozenset({"speech"}), {}, takeover={"speech": "Nothing is transcribed."})
         code, _, err = self._run(monkeypatch, capsys, usage, local_models_action="remove", name="speech", force=False)
-        assert code == 1 and "--force" in err and "Whisper takes over." in err and folder.exists()
+        assert code == 1 and "--force" in err and "Nothing is transcribed." in err and folder.exists()
         code, _, err = self._run(monkeypatch, capsys, local_models_action="remove", name="zzz", force=True)
         assert code == 1 and "embed, speech" in err
 
@@ -355,6 +433,25 @@ class TestCommand:
         monkeypatch.setattr(local_models, "fetch_model", fail)
         code, _, err = self._run(monkeypatch, capsys, local_models_action="download", name="speech")
         assert code == 1 and "wrong digest" in err
+
+    def test_the_configured_file_before_it_was_ever_downloaded(self, cache, monkeypatch, capsys):
+        name = "someone/speech-gguf/model.gguf"
+        usage = Usage(frozenset({name}), {}, unresolved=name)
+        _, out, _ = self._run(monkeypatch, capsys, usage, local_models_action="list")
+        assert name in out and "not downloaded yet" in out
+        resolved = _model(name, "someone/speech-gguf", {"model.gguf": b"w"})
+        fetched = []
+        monkeypatch.setattr(local_models, "resolve", lambda ref: resolved)
+        monkeypatch.setattr(local_models, "fetch_model", lambda model: fetched.append(model) or {})
+        code, _, _ = self._run(monkeypatch, capsys, usage, local_models_action="download", name=name)
+        assert (code, fetched) == (0, [resolved])
+        code, out, _ = self._run(monkeypatch, capsys, usage, local_models_action="remove", name=name, force=False)
+        assert code == 0 and "not installed" in out
+
+    def test_a_file_that_is_not_configured_is_no_name(self, cache, monkeypatch, capsys):
+        code, _, err = self._run(
+            monkeypatch, capsys, local_models_action="download", name="someone/speech-gguf/model.gguf")
+        assert code == 1 and "no model is called" in err
 
     def test_the_parser_knows_the_verbs(self):
         args = cli.build_parser().parse_args(["local-models", "remove", "speech", "--force"])
