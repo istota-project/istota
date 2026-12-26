@@ -1,0 +1,179 @@
+"""A relic's HTML as it is served, and what in it a browser would not load.
+
+`compose` puts `storage.js` in front of the relic's own scripts, called with
+the saved data. The content policy is in a header, so a script put in the wrong
+place could break saving and never the sandbox.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Iterator, Mapping
+from html.parser import HTMLParser
+from pathlib import Path
+
+from istota.relics.store import MAX_DATA_BYTES, MAX_DATA_KEYS
+
+_STORAGE_JS = Path(__file__).with_name("storage.js").read_text(encoding="utf-8")
+# From the function on, without the comment above it.
+_STORAGE_FUNCTION = _STORAGE_JS[_STORAGE_JS.index("(function"):].rstrip()
+
+# `<!-->` and `<!--->` are whole comments, and `--!>` ends one too.
+_COMMENT = re.compile(r"<!--(?:-?>|.*?--!?>)", re.S)
+
+_MAX_REF_CHARS = 200
+
+
+def compose(html: str, data: Mapping[str, str]) -> bytes:
+    """``html`` with the storage script in front of its own scripts."""
+    at = _script_position(html)
+    return (html[:at] + _storage_script(data) + html[at:]).encode("utf-8")
+
+
+def _storage_script(data: Mapping[str, str]) -> str:
+    # Pairs rather than an object, where a key named `__proto__` is not a key.
+    # `json.dumps` leaves ASCII only, so nothing but `<` can matter to the parser.
+    saved = json.dumps(list(data.items())).replace("<", "\\u003c").replace(">", "\\u003e")
+    return f"<script>{_STORAGE_FUNCTION}({saved}, {MAX_DATA_BYTES}, {MAX_DATA_KEYS});</script>"
+
+
+def _script_position(html: str) -> int:
+    """Just after the doctype, or the top when there is none.
+
+    A script before the doctype would put the page in quirks mode. Only what a
+    parser allows in front of one is skipped, in a loop because a pattern over
+    it backtracks.
+    """
+    top = 1 if html.startswith("\ufeff") else 0
+    at = top
+    while at < len(html):
+        if html[at] in " \t\n\f\r":
+            at += 1
+            continue
+        if html.startswith("<!--", at):
+            comment = _COMMENT.match(html, at)
+            if comment is None:
+                return top
+            at = comment.end()
+            continue
+        is_doctype = html[at:at + 9].lower() == "<!doctype"
+        if is_doctype or html.startswith("<?", at):
+            end = html.find(">", at) + 1
+            if end == 0:
+                return top
+            if is_doctype:
+                return end
+            at = end
+            continue
+        return top
+    return top
+
+
+# --- what will not load ------------------------------------------------------
+
+_FRAMES = frozenset({"iframe", "frame", "embed"})
+_HREF_LOADS = frozenset({"link", "image", "feimage", "use", "script"})
+
+# Each branch ends at the end of the text too, so nothing is scanned twice.
+_CSS = re.compile(
+    r"""/\*.*?(?:\*/|\Z)"""
+    r"""|@import\s*(?:url\(\s*)?["']?(?P<imported>[^"');\s]*)["']?"""
+    r"""|url\(\s*(?:"(?P<double>(?:\\.|[^"\\])*)"|'(?P<single>(?:\\.|[^'\\])*)'|(?P<bare>[^)]*))"""
+    r"""|"(?:\\.|[^"\\\n])*|'(?:\\.|[^'\\\n])*""",
+    re.S | re.I,
+)
+_SRCSET_ENTRY = re.compile(r"[\s,]*(\S+)([^,]*)")
+
+
+def unloadable_refs(html: str) -> list[str]:
+    """Everything ``html`` asks a browser for that the document's policy refuses.
+
+    A relic loads what is inside it: `data:` and `blob:` addresses, and a
+    script or a stylesheet only as an element's text. Links to other sites are
+    not listed. A script that fetches is not found, since scripts are not read.
+    """
+    finder = _RefFinder()
+    finder.feed(html)
+    finder.close()
+    finder.finish_style()
+    return list(dict.fromkeys(finder.found))
+
+
+def _is_inline(address: str) -> bool:
+    return address.lower().startswith(("data:", "blob:", "#"))
+
+
+def _described(kind: str, address: str) -> str:
+    if len(address) > _MAX_REF_CHARS:
+        address = address[:_MAX_REF_CHARS] + "..."
+    return f"{kind} {address}"
+
+
+def _css_refs(css: str) -> Iterator[str]:
+    for match in _CSS.finditer(css):
+        if match["imported"]:
+            # `style-src` has no `data:`, so an import never loads.
+            yield _described("@import", match["imported"])
+            continue
+        address = (match["double"] or match["single"] or match["bare"] or "").strip()
+        if address and not _is_inline(address):
+            yield _described("url()", address)
+
+
+def _srcset_refs(value: str) -> Iterator[str]:
+    at = 0
+    while match := _SRCSET_ENTRY.match(value, at):
+        address = match[1]
+        # A comma straight after an address ends its entry; there is no size.
+        at = match.end(1) if address.endswith(",") else match.end()
+        yield address.rstrip(",")
+
+
+def _loads(tag: str, name: str, value: str, rel: str) -> bool:
+    """Whether the document's policy lets this attribute's address load."""
+    if name == "src" and tag in _FRAMES or name == "data":
+        return value.lower() == "about:blank"
+    if tag == "script" or (tag == "link" and "stylesheet" in rel):
+        return False
+    return _is_inline(value)
+
+
+class _RefFinder(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.found: list[str] = []
+        self.style: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "style":
+            self.style = []
+        rel = next((value or "" for name, value in attrs if name == "rel"), "").lower()
+        for name, value in attrs:
+            value = (value or "").strip()
+            if not value:
+                continue
+            if name == "style":
+                self.found += _css_refs(value)
+            elif name == "srcset":
+                self.found += [_described(f"<{tag} srcset>", address)
+                               for address in _srcset_refs(value) if not _is_inline(address)]
+            elif (
+                name in ("src", "poster")
+                or (name == "data" and tag == "object")
+                or (name in ("href", "xlink:href") and tag in _HREF_LOADS)
+            ) and not _loads(tag, name, value, rel):
+                self.found.append(_described(f"<{tag} {name}>", value))
+
+    def handle_data(self, data: str) -> None:
+        if self.style is not None:
+            self.style.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "style":
+            self.finish_style()
+
+    def finish_style(self) -> None:
+        if self.style is not None:
+            self.found += _css_refs("".join(self.style))
+            self.style = None

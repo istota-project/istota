@@ -23473,6 +23473,22 @@ app.include_router(_ocm_routes.router)
 app.dependency_overrides[_ocm_routes.current_config] = lambda: _config
 app.dependency_overrides[_ocm_routes.client_address] = _client_ip
 
+# Relics: a page's HTML and its saved data, outside `/istota/api/` because the
+# viewer's policy names the path. No session is a 404 there, not a 401.
+from istota.relics import routes as _relic_routes
+
+
+def _relic_user(request: Request) -> str | None:
+    try:
+        return _require_api_auth(request)["username"]
+    except _UnauthorizedException:
+        return None
+
+
+app.include_router(_relic_routes.router)
+app.dependency_overrides[_relic_routes.current_config] = lambda: _config
+app.dependency_overrides[_relic_routes.signed_in_user] = _relic_user
+
 # Serve SvelteKit build as static files (catch-all for SPA routing)
 if _STATIC_DIR.is_dir():
     app.mount(
