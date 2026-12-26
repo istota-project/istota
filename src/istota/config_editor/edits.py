@@ -226,9 +226,10 @@ def _snippet_value(path: tuple[str, ...], snippet: Any) -> Any:
     except tomllib.TOMLDecodeError as exc:
         raise ChangeError(f"the TOML for {secrets.label(path)} does not parse: {exc}") from None
     if list(parsed) != [path[-1]]:
+        name = secrets.label(path[-1:])
         raise ChangeError(
-            f"the TOML for {secrets.label(path)} must define {secrets.label(path[-1:])} "
-            "and nothing else"
+            f"the TOML for {secrets.label(path)} must define {name} and nothing else: "
+            f"start a table with the line [{name}], or each entry of a list with [[{name}]]"
         )
     return parsed[path[-1]]
 

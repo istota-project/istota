@@ -206,7 +206,7 @@ def ocs_request_full(
     except OcsError:
         raise
     except Exception as e:
-        raise OcsError(f"Could not reach Nextcloud: {e}", None, None, path) from e
+        raise OcsError(f"Could not reach Nextcloud: {str(e) or type(e).__name__}", None, None, path) from e
 
     raw_status = getattr(resp, "status_code", None)
     http_status = raw_status if isinstance(raw_status, int) else None
@@ -433,7 +433,7 @@ def dav_request(
             timeout=timeout,
         )
     except Exception as e:
-        raise OcsError(f"Could not reach Nextcloud: {e}", None, None, url) from e
+        raise OcsError(f"Could not reach Nextcloud: {str(e) or type(e).__name__}", None, None, url) from e
 
     raw_status = getattr(resp, "status_code", None)
     if not isinstance(raw_status, int):

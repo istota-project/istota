@@ -79,8 +79,12 @@ transcribe = [
 ]
 memory-search = [
     "sqlite-vec>=0.1.7",
-    "sentence-transformers>=3.0.0",
-    "torch>=2.0.0",
+    # What the embedding model runs on. `memory/search.py` imports each itself,
+    # so none is left to arrive through another package.
+    "onnxruntime>=1.24",
+    "tokenizers>=0.22",
+    "huggingface-hub>=1.0",
+    "numpy>=2.0",
 ]
 whisper = [
     "faster-whisper>=1.1.0",
@@ -167,7 +171,7 @@ garmin = [
 # toolchain is npm, in `docs-site/`; nothing Python builds it.
 # Lean footprint for a local single-user install (`uv tool install 'istota[local]'`):
 # core agent + web UI + light pure-Python modules. Heavy modules (money, health,
-# location, memory-search/torch, whisper, transcribe) stay opt-in. See
+# location, memory-search, whisper, transcribe) stay opt-in. See
 # docs/development/setup.md. The `claude` CLI is an external prereq for the default brain.
 local = [
     "istota[web]",
@@ -201,11 +205,11 @@ all = [
 # scripts/setup.sh, docker/test/Dockerfile and the docs, which is a list that
 # drifts.
 #
-# `memory-search` (torch, sentence-transformers) and `whisper` (faster-whisper,
-# av, onnxruntime) are together about 750 MB of the 1.1 GB an `--all-extras`
+# `memory-search` (onnxruntime, tokenizers) and `whisper` (faster-whisper, av,
+# onnxruntime) are together about 180 MB of the 570 MB an `--all-extras`
 # venv costs, and the suite does not need them: every heavy import in src/ is
 # inside a function, deliberately, so nothing pulls them in at collection. The
-# one test that needs one at run time carries the `ml` marker and is deselected
+# few tests that need one at run time carry the `ml` marker and are deselected
 # by default. This matters because the venv is per-worktree and per-container,
 # so the difference is paid again on every checkout.
 #
@@ -357,23 +361,13 @@ markers = [
     "full: end-to-end against the full compose stack incl. a real Nextcloud (needs a Docker daemon and minutes to boot, run with -n0; deselected by default)",
     "testbed: in-process wire tests against a real mail server (needs a Docker daemon but no istota image, run with -n0; deselected by default)",
     "vm: boots a Lima VM provisioned by host/provision.sh and runs the stack in it (needs limactl and tens of minutes on a first run, run with -n0; deselected by default; run via scripts/test-vm.sh)",
-    "ml: needs a heavy ML extra, memory-search (torch) or whisper (faster-whisper); deselected by default, run via `uv sync --all-extras` then `-m ml`",
+    "ml: needs a heavy ML extra, memory-search (onnxruntime) or whisper (faster-whisper); deselected by default, run via `uv sync --all-extras` then `-m ml`",
     "requires_dac: needs POSIX permission bits to constrain the process (skipped as root)",
     "profile: which testbed profile the `stack` fixture should hand this test (default \"base\"; `fresh=True` for a private stack)",
     "script: the turns the scripted model endpoint should replay for this test",
 ]
 addopts = "-m 'not integration and not live and not linux and not image and not smoke and not full and not testbed and not vm and not ml' -n auto"
 asyncio_mode = "auto"
-
-[tool.uv.sources]
-torch = [
-    { index = "pytorch-cpu" },
-]
-
-[[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
-explicit = true
 
 [dependency-groups]
 dev = [
