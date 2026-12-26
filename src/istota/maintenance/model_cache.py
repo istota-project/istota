@@ -226,7 +226,7 @@ def _named(revision, paths: set[str]) -> set:
 
 
 def _own(repo, file) -> bool:
-    return file.blob_path.is_relative_to(repo.repo_path.resolve())
+    return file.blob_path.parent == repo.repo_path / "blobs"
 
 
 def _delete_revision(scan, revision):
