@@ -2623,12 +2623,12 @@ class TestVpnConfig:
     def test_a_bad_host_is_dropped_and_the_rest_are_normalised(self, tmp_path):
         vpn, problems = self._load(
             tmp_path,
-            'hosts = [" Example.COM. ", "example.com", "https://example.org", "*.example.net",'
+            'hosts = [" Example.COM. ", "example.com", "https://example.org", "www.*.example.net",'
             ' "example.net:443", "", "a.example\\n"]\n',
         )
         assert vpn.hosts == ["example.com", "a.example"]
         assert [(kind, name) for kind, name, _ in problems] == [("discarded", "hosts")]
-        assert "https://example.org" in problems[0][2] and "*.example.net" in problems[0][2]
+        assert "https://example.org" in problems[0][2] and "www.*.example.net" in problems[0][2]
 
     def test_place_names_keep_their_letters_and_refuse_a_separator(self, tmp_path):
         good = ["Bosnia and Herzegovina", "São Paulo", "St. John's", "Frankfurt-Main"]
