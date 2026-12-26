@@ -920,7 +920,7 @@ class TestSchedulerIntegration:
         skill on, `security.sandbox_cache_dir` is blank and the caches are at
         `{repos_dir}/{user_id}/.package-caches` — so a sweep still gated on the
         blank key does nothing at all, silently, while roughly 1.8 GB per
-        `uv sync --all-extras` accumulates on the volume the worktree reaper is
+        large `uv sync` accumulates on the volume the worktree reaper is
         already fighting for.
         """
         from istota.config import DeveloperConfig, UserConfig

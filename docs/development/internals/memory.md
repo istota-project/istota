@@ -62,7 +62,9 @@ Filters that apply before indexing:
 - The user's own namespace takes only the user's own turns (`rooms.scopes.turn_author`). A guest's or a correspondent's turn is never indexed there; the `channel:{token}` namespace takes every turn except a guest's.
 - A scheduled job answering connected-account mail in its correspondent posture (`rooms.scopes.in_job_mail_posture`) is indexed in neither namespace, because a stranger's mail steered its answer. `reindex_all` and both sleep cycles leave it out too.
 
-`index_conversation()` chunks the text, content-hash dedupes, inserts into `memory_chunks` (FTS5 syncs via trigger), and embeds + writes `memory_chunks_vec` rows when `sqlite-vec` and `sentence-transformers` are both available. Indexing failures are caught and logged but never affect task completion.
+`index_conversation()` chunks the text, content-hash dedupes, inserts into `memory_chunks` (FTS5 syncs via trigger), and embeds + writes `memory_chunks_vec` rows when `sqlite-vec` and the embedding model are both available. Indexing failures are caught and logged but never affect task completion.
+
+The embedding model is `all-MiniLM-L6-v2`, run by `onnxruntime` in the calling process. `lib/local_models.py` pins its repository, commit and SHA-256, and downloads it (90 MB) into the Hugging Face cache on first use. It reads the first 256 tokens of a text and returns 384 values.
 
 ### Nightly extraction (sleep cycle)
 
@@ -241,7 +243,7 @@ The graph stores temporal validity in dedicated columns and not in the object st
 
 - **`sqlite-vec` missing**: `enable_vec_extension()` returns False; search degrades to BM25-only. Indexing skips the vec write but still inserts `memory_chunks` and `memory_chunks_fts`.
 - **`sqlite-vec` installed but failing to load** (a wrong-architecture library, or a Python whose `sqlite3` cannot load extensions): the same degradation, cached for the process and logged once at WARNING. `istota doctor`'s `memory.vector_search` check reports it with the load error. `enable_vec_extension()` turns extension loading on for the one load and off again.
-- **`sentence-transformers` missing**: `_get_model()` returns None; same degradation as above.
+- **Embedding model unavailable**: `_get_model()` returns None and search is BM25-only, as above. Either a package of the `memory-search` extra is missing, or the model file is not in the local cache and Hugging Face cannot be reached. The failure is not cached, so the next call tries again.
 - **Sleep cycle brain unavailable or timeout**: extraction is skipped for that user or channel and its state is not advanced, so a later poll tries the same window again. A `usage_limit` or `not_found` failure opens the availability breaker, which holds every further attempt off until its cooldown. (State does advance when the window has no data, or when the output is the no-new-memories sentinel or has no bullets.)
 - **Curation JSON parse failure**: logged with the raw output truncated; nothing is written, no audit entry. The next night re-attempts.
 - **Indexing exception**: caught and logged; never affects task completion.

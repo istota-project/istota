@@ -188,17 +188,6 @@ class TestEmbedding:
         assert embed_text("hello") is None
 
     @patch("istota.memory.search._get_model")
-    def test_embed_text_with_model(self, mock_model):
-        np = pytest.importorskip("numpy")
-        mock = MagicMock()
-        mock.encode.return_value = np.array([0.1, 0.2, 0.3])
-        mock_model.return_value = mock
-        result = embed_text("hello")
-        assert result is not None
-        assert len(result) == 3
-        mock.encode.assert_called_once_with("hello", normalize_embeddings=True, show_progress_bar=False)
-
-    @patch("istota.memory.search._get_model")
     def test_embed_batch_returns_none_when_no_model(self, mock_model):
         mock_model.return_value = None
         assert embed_batch(["hello", "world"]) is None
@@ -206,16 +195,6 @@ class TestEmbedding:
     @patch("istota.memory.search._get_model")
     def test_embed_batch_empty_list(self, mock_model):
         assert embed_batch([]) == []
-
-    @patch("istota.memory.search._get_model")
-    def test_embed_batch_with_model(self, mock_model):
-        np = pytest.importorskip("numpy")
-        mock = MagicMock()
-        mock.encode.return_value = np.array([[0.1, 0.2], [0.3, 0.4]])
-        mock_model.return_value = mock
-        result = embed_batch(["hello", "world"])
-        assert result is not None
-        assert len(result) == 2
 
 
 class TestVecExtensionLoad:
@@ -328,7 +307,7 @@ class TestVecExtensionLoad:
 
     def test_status_says_loaded_with_the_version(self, _reset_cache, monkeypatch):
         search_mod = _reset_cache
-        monkeypatch.setattr(search_mod, "_embeddings_installed", lambda: True)
+        monkeypatch.setattr(search_mod, "_missing_embedding_packages", list)
 
         def load(conn):
             conn.create_function("vec_version", 0, lambda: "v0.1.9")
@@ -336,106 +315,51 @@ class TestVecExtensionLoad:
         with patch.dict(sys.modules, {"sqlite_vec": self._fake_sqlite_vec(load)}):
             assert search_mod.vector_search_status() == ("loaded", "v0.1.9")
 
-    def test_status_without_sentence_transformers(self, _reset_cache, monkeypatch):
+    def test_status_without_the_embedding_packages(self, _reset_cache, monkeypatch):
         search_mod = _reset_cache
-        monkeypatch.setattr(search_mod, "_embeddings_installed", lambda: False)
+        monkeypatch.setattr(search_mod, "_missing_embedding_packages", lambda: ["tokenizers"])
 
         def load(conn):
             conn.create_function("vec_version", 0, lambda: "v0.1.9")
 
         with patch.dict(sys.modules, {"sqlite_vec": self._fake_sqlite_vec(load)}):
-            state, _ = search_mod.vector_search_status()
+            state, detail = search_mod.vector_search_status()
 
         assert state == "no_embeddings"
+        assert "tokenizers" in detail
 
 
-class TestModelLoadIsSerialized:
-    """ISSUE-273.
+class _FakeTokenizer:
+    """One token per word, its id the word's length. Padded to the batch's longest."""
 
-    `WorkerPool` workers are threads in the daemon, so several tasks can finish
-    memory-indexing in the same second. With no lock they all saw `_model is
-    None`, all built a `SentenceTransformer`, and the last assignment won — the
-    journal showed three `BertModel LOAD REPORT` blocks within two seconds, and
-    80 MB resident against 34 MB for a single load, 46 MB of which survived gc
-    and `malloc_trim`. The orphaned copies are unreachable, so nothing ever
-    frees them.
-    """
+    def __init__(self):
+        self.max_length = None
+        self.batches = []
 
-    @pytest.fixture(autouse=True)
-    def _reset_singleton(self):
-        from istota.memory import search as search_mod
+    def enable_truncation(self, max_length):
+        self.max_length = max_length
 
-        before = search_mod._model
-        search_mod._model = None
-        yield search_mod
-        search_mod._model = None if before is None else before
+    def enable_padding(self):
+        pass
 
-    def _fake_sentence_transformers(self, loads):
-        """A stand-in module whose constructor is slow enough to overlap.
-
-        Injected rather than patched so the test never imports torch — the
-        280 MB the real import costs is the thing under discussion.
-        """
-        import types
-
-        module = types.ModuleType("sentence_transformers")
-
-        class SentenceTransformer:
-            def __init__(self, name, **kwargs):
-                loads.append(name)
-                # Every thread arrives here only if the lock let it through.
-                # Waiting widens the window a second caller would need.
-                time.sleep(0.05)
-                self.name = name
-
-        module.SentenceTransformer = SentenceTransformer
-        return module
-
-    def test_concurrent_callers_construct_the_model_once(self, _reset_singleton):
-        search_mod = _reset_singleton
-        loads = []
-        fake = self._fake_sentence_transformers(loads)
-
-        start = threading.Barrier(8)
-        results = []
-
-        def worker():
-            start.wait(timeout=10)
-            results.append(search_mod._get_model())
-
-        with patch.dict(sys.modules, {"sentence_transformers": fake, **_fake_hf_libraries([])}):
-            threads = [threading.Thread(target=worker) for _ in range(8)]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join(timeout=30)
-
-        assert loads == ["all-MiniLM-L6-v2"], f"model built {len(loads)} times"
-        assert len(results) == 8
-        assert all(r is results[0] for r in results), "callers got different model objects"
-
-    def test_a_failed_load_does_not_wedge_later_callers(self, _reset_singleton):
-        """The lock must not turn a transient import failure into a permanent
-        one — `_get_model` has always retried, and it still does."""
-        search_mod = _reset_singleton
-
-        broken = MagicMock()
-        broken.SentenceTransformer.side_effect = RuntimeError("no weights")
-        with patch.dict(sys.modules, {"sentence_transformers": broken, **_fake_hf_libraries([])}):
-            assert search_mod._get_model() is None
-
-        loads = []
-        fake = self._fake_sentence_transformers(loads)
-        with patch.dict(sys.modules, {"sentence_transformers": fake, **_fake_hf_libraries([])}):
-            assert search_mod._get_model() is not None
-        assert loads == ["all-MiniLM-L6-v2"]
+    def encode_batch(self, texts):
+        self.batches.append(list(texts))
+        rows = [[len(word) for word in text.split()][:self.max_length] for text in texts]
+        width = max(len(row) for row in rows)
+        return [
+            SimpleNamespace(
+                ids=row + [0] * (width - len(row)),
+                attention_mask=[1] * len(row) + [0] * (width - len(row)),
+            )
+            for row in rows
+        ]
 
 
-def _fake_hf_libraries(calls):
-    """The Hub's and transformers' logging switches, recording each call.
+def _fake_model_libraries(calls, *, build=None):
+    """onnxruntime, tokenizers and the Hub's switches, recording each call.
 
-    Injected beside a fake `sentence_transformers` so the loader never imports
-    the real libraries, and torch with them, in the default suite.
+    Injected so the loader never imports the real libraries in the default suite.
+    `build` runs in place of a session's construction.
     """
     import types
 
@@ -447,130 +371,233 @@ def _fake_hf_libraries(calls):
     hub_utils.logging = hub_logging
     hub.utils = hub_utils
 
-    tf = types.ModuleType("transformers")
-    tf_utils = types.ModuleType("transformers.utils")
-    tf_logging = types.ModuleType("transformers.utils.logging")
-    tf_logging.disable_progress_bar = lambda: calls.append("tf_bars_off")
-    tf_logging.set_verbosity_error = lambda: calls.append("tf_quiet")
-    tf_utils.logging = tf_logging
-    tf.utils = tf_utils
+    ort = types.ModuleType("onnxruntime")
+    ort.set_default_logger_severity = lambda level: calls.append("ort_quiet")
+    ort.SessionOptions = SimpleNamespace
+
+    class InferenceSession:
+        def __init__(self, path, options, providers):
+            calls.append(("load", path))
+            self.options = options
+            if build is not None:
+                build()
+
+        def run(self, _outputs, feeds):
+            # Each token's vector is (its id, 1). Padding gets a value that a
+            # mean without the mask would pick up.
+            ids = feeds["input_ids"][..., None]
+            hidden = ids.repeat(2, axis=2).astype("float32")
+            hidden[..., 1] = 1.0
+            hidden[feeds["attention_mask"] == 0] = 1000.0
+            return [hidden]
+
+    ort.InferenceSession = InferenceSession
+
+    tok = types.ModuleType("tokenizers")
+    tok.Tokenizer = SimpleNamespace(from_file=lambda path: _FakeTokenizer())
 
     return {
         "huggingface_hub": hub,
         "huggingface_hub.utils": hub_utils,
         "huggingface_hub.utils.logging": hub_logging,
-        "transformers": tf,
-        "transformers.utils": tf_utils,
-        "transformers.utils.logging": tf_logging,
+        "onnxruntime": ort,
+        "tokenizers": tok,
     }
 
 
+@pytest.fixture
+def _fresh_model(monkeypatch):
+    """The search module with no model loaded and its files standing by."""
+    from istota.memory import search as search_mod
+
+    monkeypatch.setattr(search_mod, "_model", None)
+    monkeypatch.setattr(
+        search_mod.local_models, "fetch_model",
+        lambda model: {file.path: Path("/models") / file.path for file in model.files},
+    )
+    return search_mod
+
+
+def _loads(calls):
+    return [c for c in calls if isinstance(c, tuple)]
+
+
+class TestModelLoadIsSerialized:
+    """ISSUE-273.
+
+    `WorkerPool` workers are threads in the daemon, so several tasks can finish
+    memory-indexing in the same second. With no lock they all saw `_model is
+    None` and all built a copy. The orphaned ones are unreachable, so nothing
+    ever frees them.
+    """
+
+    def test_concurrent_callers_construct_the_model_once(self, _fresh_model):
+        calls = []
+        # Slow enough that a second caller would overlap without the lock.
+        fakes = _fake_model_libraries(calls, build=lambda: time.sleep(0.05))
+        start = threading.Barrier(8)
+        results = []
+
+        def worker():
+            start.wait(timeout=10)
+            results.append(_fresh_model._get_model())
+
+        with patch.dict(sys.modules, fakes):
+            threads = [threading.Thread(target=worker) for _ in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=30)
+
+        assert len(_loads(calls)) == 1, f"model built {len(_loads(calls))} times"
+        assert len(results) == 8 and results[0] is not None
+        assert all(r is results[0] for r in results), "callers got different model objects"
+
+    def test_a_failed_load_does_not_wedge_later_callers(self, _fresh_model, caplog):
+        """The lock must not turn a transient failure into a permanent one."""
+        def broken():
+            raise RuntimeError("no weights")
+
+        with patch.dict(sys.modules, _fake_model_libraries([], build=broken)), \
+                caplog.at_level(logging.WARNING, "istota.memory_search"):
+            assert _fresh_model._get_model() is None
+        assert "no weights" in caplog.text
+
+        with patch.dict(sys.modules, _fake_model_libraries([])):
+            assert _fresh_model._get_model() is not None
+
+    def test_a_model_that_cannot_be_fetched_leaves_search_without_vectors(
+        self, _fresh_model, monkeypatch, caplog,
+    ):
+        def offline(model):
+            raise OSError("cannot reach the Hub")
+
+        monkeypatch.setattr(_fresh_model.local_models, "fetch_model", offline)
+        with patch.dict(sys.modules, _fake_model_libraries([])), \
+                caplog.at_level(logging.WARNING, "istota.memory_search"):
+            assert _fresh_model.embed_text("hello") is None
+            assert _fresh_model.embed_batch(["hello"]) is None
+        assert "cannot reach the Hub" in caplog.text
+
+    def test_an_install_without_the_packages_has_no_model(self, _fresh_model):
+        with patch.dict(sys.modules, {"onnxruntime": None}):
+            assert _fresh_model._get_model() is None
+
+
 class TestModelLoadIsQuiet:
-    """ISSUE-1277: each `memory_search` call is a fresh process, so the load
-    ran every time and printed the Hub's server warning and transformers'
-    weight-loading bars, about 30 KB, into the model's tool output."""
+    """ISSUE-1277: each `memory_search` call is a fresh process, so whatever the
+    load prints goes into the model's tool output every time."""
 
-    @pytest.fixture(autouse=True)
-    def _reset_singleton(self):
-        from istota.memory import search as search_mod
-
-        before = search_mod._model
-        search_mod._model = None
-        yield search_mod
-        search_mod._model = None if before is None else before
+    def test_bars_and_library_warnings_are_off_before_the_load(self, _fresh_model, monkeypatch):
+        calls = []
+        fetch = _fresh_model.local_models.fetch_model
+        monkeypatch.setattr(
+            _fresh_model.local_models, "fetch_model",
+            lambda model: calls.append("fetch") or fetch(model),
+        )
+        with patch.dict(sys.modules, _fake_model_libraries(calls)):
+            assert _fresh_model._get_model() is not None
+        assert set(calls[:calls.index("fetch")]) == {"hub_bars_off", "hub_quiet", "ort_quiet"}
+        assert _loads(calls) == [("load", "/models/onnx/model.onnx")]
 
     @staticmethod
-    def _fakes(calls, *, cached=True):
-        import types
+    def _write_during_the_discard(*, threads):
+        import subprocess
 
-        st = types.ModuleType("sentence_transformers")
+        code = (
+            "import os, sys, threading\n"
+            "from istota.memory.search import _native_stderr_discarded\n"
+            "done = threading.Event()\n"
+            f"for _ in range({threads}): threading.Thread(target=done.wait).start()\n"
+            "with _native_stderr_discarded(): os.write(2, b'during ')\n"
+            "os.write(2, b'after')\n"
+            "done.set()\n"
+        )
+        return subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, timeout=180,
+        ).stderr
 
-        class SentenceTransformer:
-            def __init__(self, name, **kwargs):
-                calls.append(("load", kwargs.get("local_files_only", False)))
-                if kwargs.get("local_files_only") and not cached:
-                    raise OSError("not in the local cache")
+    def test_a_library_writing_past_python_is_discarded_in_a_one_shot_process(self):
+        assert self._write_during_the_discard(threads=0) == "after"
 
-        st.SentenceTransformer = SentenceTransformer
-
-        return {"sentence_transformers": st, **_fake_hf_libraries(calls)}
-
-    def test_bars_and_library_warnings_are_off_before_the_load(self, _reset_singleton):
-        calls = []
-        with patch.dict(sys.modules, self._fakes(calls)):
-            assert _reset_singleton._get_model() is not None
-        first_load = calls.index(("load", True))
-        assert {"hub_bars_off", "hub_quiet", "tf_bars_off", "tf_quiet"} <= set(calls[:first_load])
-
-    def test_a_cached_model_loads_without_asking_the_hub(self, _reset_singleton):
-        calls = []
-        with patch.dict(sys.modules, self._fakes(calls, cached=True)):
-            assert _reset_singleton._get_model() is not None
-        assert [c for c in calls if isinstance(c, tuple)] == [("load", True)]
-
-    def test_an_uncached_model_is_downloaded(self, _reset_singleton):
-        calls = []
-        with patch.dict(sys.modules, self._fakes(calls, cached=False)):
-            assert _reset_singleton._get_model() is not None
-        assert [c for c in calls if isinstance(c, tuple)] == [("load", True), ("load", False)]
-
-    def test_a_cached_model_that_fails_is_not_loaded_again(self, _reset_singleton, caplog):
-        calls = []
-        fakes = self._fakes(calls)
-
-        def broken(name, **kwargs):
-            calls.append(("load", kwargs.get("local_files_only", False)))
-            raise RuntimeError("weights do not match")
-
-        fakes["sentence_transformers"].SentenceTransformer = broken
-        with patch.dict(sys.modules, fakes), caplog.at_level(logging.WARNING, "istota.memory_search"):
-            assert _reset_singleton._get_model() is None
-        assert [c for c in calls if isinstance(c, tuple)] == [("load", True)]
-        assert "weights do not match" in caplog.text
-
-    def test_the_cache_miss_warning_is_quiet_only_for_the_local_attempt(self, _reset_singleton):
-        st_logger = logging.getLogger("sentence_transformers")
-        levels = []
-        calls = []
-        fakes = self._fakes(calls, cached=False)
-        real = fakes["sentence_transformers"].SentenceTransformer
-
-        def recording(name, **kwargs):
-            levels.append((kwargs.get("local_files_only", False), st_logger.level))
-            return real(name, **kwargs)
-
-        fakes["sentence_transformers"].SentenceTransformer = recording
-        before = st_logger.level
-        with patch.dict(sys.modules, fakes):
-            assert _reset_singleton._get_model() is not None
-        assert levels == [(True, logging.ERROR), (False, before)]
-        assert st_logger.level == before
-
-    def test_a_real_load_failure_still_reaches_the_log(self, _reset_singleton, caplog):
-        calls = []
-        fakes = self._fakes(calls, cached=False)
-
-        def broken(name, **kwargs):
-            raise RuntimeError("no weights anywhere")
-
-        fakes["sentence_transformers"].SentenceTransformer = broken
-        with patch.dict(sys.modules, fakes), caplog.at_level(logging.WARNING, "istota.memory_search"):
-            assert _reset_singleton._get_model() is None
-        assert "no weights anywhere" in caplog.text
+    def test_a_process_with_other_threads_keeps_its_stderr(self):
+        assert self._write_during_the_discard(threads=1) == "during after"
 
     @pytest.mark.ml
     def test_a_fresh_process_search_prints_nothing_to_stderr(self, tmp_path):
         """The real libraries, one load in a new process, as the CLI does it."""
         import subprocess
 
-        pytest.importorskip("sentence_transformers")
+        pytest.importorskip("tokenizers")
         code = "from istota.memory.search import embed_text; assert len(embed_text('hello')) == 384"
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("HF_", "TRANSFORMERS_"))}
+        env = {k: v for k, v in os.environ.items() if k == "HF_HOME" or not k.startswith("HF_")}
         proc = subprocess.run(
             [sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=300,
         )
         assert proc.returncode == 0, proc.stderr[-2000:]
         assert proc.stderr == ""
+
+
+class TestEmbeddingVectors:
+    """What istota does around the model: cut, pad, average, normalise."""
+
+    @pytest.fixture
+    def embed(self, _fresh_model, monkeypatch):
+        # Not `patch.dict`: on exit it would also drop numpy, first imported
+        # inside, and numpy cannot be imported twice in one process.
+        for name, module in _fake_model_libraries([]).items():
+            monkeypatch.setitem(sys.modules, name, module)
+        return _fresh_model
+
+    @staticmethod
+    def _expected(*ids):
+        mean = sum(ids) / len(ids)
+        length = (mean**2 + 1) ** 0.5
+        return pytest.approx([mean / length, 1 / length], abs=1e-6)
+
+    def test_a_vector_is_the_unit_mean_of_the_texts_own_tokens(self, embed):
+        assert embed.embed_text("a bbb") == self._expected(1, 3)
+
+    def test_padding_does_not_reach_a_shorter_texts_vector(self, embed):
+        long, short = embed.embed_batch(["aaaa " * 9, "bb"])
+        assert long == self._expected(4)
+        assert short == self._expected(2)
+
+    def test_more_than_one_batch_keeps_the_callers_order(self, embed):
+        texts = ["x" * (1 + (i * 7) % 70) for i in range(70)]
+        assert embed.embed_batch(texts) == [self._expected(len(t)) for t in texts]
+        batches = embed._get_model().tokenizer.batches
+        assert [len(b) for b in batches] == [32, 32, 6]
+
+    def test_a_text_is_cut_at_the_models_limit(self, embed):
+        assert embed.embed_text("a " * 256 + "bbbbbbbbb " * 300) == self._expected(1)
+
+    def test_the_session_keeps_no_arena_and_names_its_threads(self, embed):
+        options = embed._get_model().session.options
+        assert options.enable_cpu_mem_arena is False
+        assert 1 <= options.intra_op_num_threads <= 4
+
+    @pytest.mark.ml
+    def test_vectors_match_the_ones_already_stored(self):
+        """Against sentence-transformers, which made the vectors in every index
+        built before onnxruntime. A wrong mask or cut-off raises nothing and
+        only makes search worse."""
+        import base64
+        import struct
+
+        pytest.importorskip("tokenizers")
+        path = Path(__file__).parent / "fixtures" / "embedding_reference" / "minilm_l6_v2.json"
+        reference = json.loads(path.read_text())
+        texts = reference["texts"]
+
+        def assert_same(name, vector, stored):
+            want = struct.unpack("<384f", base64.b64decode(stored))
+            assert vector == pytest.approx(want, abs=1e-5), name
+
+        for name, text in texts.items():
+            assert_same(name, embed_text(text), reference["single"][name])
+        for name, vector in zip(texts, embed_batch(list(texts.values())), strict=True):
+            assert_same(name, vector, reference["batch"][name])
 
 
 class TestInsertAndSearch:
