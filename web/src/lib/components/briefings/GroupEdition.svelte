@@ -84,7 +84,7 @@
     >
       {#snippet meta()}
         {@const at = run!.published_at || run!.created_at || ''}
-        <p class="caption edition-meta">
+        <p class="description edition-meta">
           <span class="group-label"><Icon icon={Users} size="sm" />{groupLabel}</span>
           <Timestamp
             value={at}
@@ -101,9 +101,8 @@
 </LoadState>
 
 <style>
-  .group-label {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-1);
+  .group-label :global(.ui-icon) {
+    margin-right: var(--space-1);
+    vertical-align: text-bottom;
   }
 </style>
