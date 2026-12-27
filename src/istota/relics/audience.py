@@ -8,17 +8,34 @@ caller's connection, and a database error raises.
 from __future__ import annotations
 
 import sqlite3
+import unicodedata
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from typing import Literal
 
+from istota.confirmations import flatten
 from istota.db import get_group, is_group_member, list_user_groups
 from istota.groups.policy import user_label
 from istota.groups.service import is_enabled_user
 from istota.groups.system import ALL_USERS
+from istota.lib.visible_text import visible_line
 from istota.relics.store import Reader, Share, lets_in
 
 #: Whether an entry lets anybody in now, and why not.
 State = Literal["ok", "archived", "left", "disabled"]
+
+_MAX_NAME_CHARS = 80
+
+
+class NotResolved(ValueError):
+    """A name that stands for nobody a relic can be shared with, or for more than one of them."""
+
+    def __init__(
+        self, reason: Literal["unknown_recipient", "ambiguous", "not_needed"], name: str,
+        candidates: tuple[Reader, ...] = (),
+    ) -> None:
+        super().__init__(reason)
+        self.reason, self.name, self.candidates = reason, name, candidates
 
 
 def options(conn: sqlite3.Connection, config, user_id: str) -> list[Reader]:
@@ -32,6 +49,76 @@ def options(conn: sqlite3.Connection, config, user_id: str) -> list[Reader]:
     return [Reader("user", name) for name in users] + [
         Reader("group", group_id) for group_id in list_user_groups(conn, user_id)
     ]
+
+
+def resolve(conn: sqlite3.Connection, config, user_id: str, asked: Iterable[str]) -> tuple[Reader, ...]:
+    """Whom ``user_id`` means by each name in ``asked``, among those they may share with. Each is found once.
+
+    A name is an id or a display name, whatever its case. ``user:`` or
+    ``group:`` before it says which, and an exact id after one is always that
+    id. Raises `NotResolved`; only ``ambiguous`` names anybody.
+    """
+    owner = Reader("user", user_id)
+    among = [owner, *options(conn, config, user_id)]
+    found: dict[Reader, None] = {}
+    for name in asked:
+        matches = _matches(conn, config, among, name)
+        others = tuple(reader for reader in matches if reader != owner)
+        if len(matches) > 1:
+            raise NotResolved("ambiguous", name, others)
+        if not others:
+            raise NotResolved("not_needed" if matches else "unknown_recipient", name)
+        found[others[0]] = None
+    return tuple(found)
+
+
+def resolve_held(conn: sqlite3.Connection, config, share: Share, asked: Iterable[str]) -> tuple[Reader, ...]:
+    """`resolve` among those ``share`` has, the ones it lets in no more included."""
+    found: dict[Reader, None] = {}
+    for name in asked:
+        matches = _matches(conn, config, share.readers, name)
+        if len(matches) > 1:
+            raise NotResolved("ambiguous", name, matches)
+        if not matches:
+            raise NotResolved("unknown_recipient", name)
+        found[matches[0]] = None
+    return tuple(found)
+
+
+def _matches(conn: sqlite3.Connection, config, among: Sequence[Reader], asked: str) -> tuple[Reader, ...]:
+    kind, colon, rest = asked.partition(":")
+    forced = _folded(kind) if colon else ""
+    if forced in ("user", "group"):
+        among, asked = [reader for reader in among if reader.kind == forced], rest.strip()
+        exact = tuple(reader for reader in among if reader.name == asked)
+        if exact:
+            return exact
+    wanted = _folded(asked)
+    if not wanted:
+        return ()
+    return tuple(
+        reader for reader in among if wanted in (_folded(reader.name), _folded(label(conn, config, reader)))
+    )
+
+
+def _folded(name: str) -> str:
+    return " ".join(unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold()).split())
+
+
+def names(conn: sqlite3.Connection, config, user_id: str, readers: Iterable[Reader]) -> list[str]:
+    """What to call ``readers`` in text for ``user_id``: one safe line each, with the id where a name is not enough."""
+    taken = {reader: {_folded(reader.name), _folded(_shown(conn, config, reader))}
+             for reader in (Reader("user", user_id), *options(conn, config, user_id))}
+    said = []
+    for reader in readers:
+        name = _shown(conn, config, reader)
+        namesake = any(_folded(name) in names_of for other, names_of in taken.items() if other != reader)
+        said.append(f"{name} ({reader.name})" if namesake else name)
+    return said
+
+
+def _shown(conn: sqlite3.Connection, config, reader: Reader) -> str:
+    return visible_line(flatten(label(conn, config, reader)))[:_MAX_NAME_CHARS] or reader.name
 
 
 def label(conn: sqlite3.Connection, config, reader: Reader) -> str:

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
 
 from istota.lib.date_parse import iso_utc
 from istota.relics import audience, store
@@ -34,13 +36,80 @@ def _tell(conn: sqlite3.Connection, config, before: store.Share | None, share: s
     from istota.notifications.resolvers import relic_share
     from istota.notifications.store import hand_to_daemon
 
+    if before:
+        _close_rows(conn, config, before, share)
     try:
-        if before:
-            relic_share.close(conn, share.id, audience.people(conn, config, before) - audience.people(conn, config, share))
         told = sorted(audience.newly_reached(conn, config, before, share))
         hand_to_daemon(conn, [relic_share.write(conn, user, share.id) for user in told])
     except Exception as exc:
         logger.warning("relic %s: the bell was not told of its share: %s", share.relic_id, type(exc).__name__)
+
+
+def _close_rows(conn: sqlite3.Connection, config, before: store.Share, after: store.Share) -> None:
+    """Close the bell row of whoever the share opens for no more. Never raises."""
+    from istota.notifications.resolvers import relic_share
+
+    try:
+        gone = audience.people(conn, config, before) - audience.people(conn, config, after)
+        relic_share.close(conn, before.id, gone)
+    except Exception as exc:
+        logger.warning("relic %s: the bell kept rows of its share: %s", before.relic_id, type(exc).__name__)
+
+
+def take_out(
+    conn: sqlite3.Connection, config, share: store.Share, readers: Iterable[store.Reader],
+) -> tuple[store.Reader, ...]:
+    """Take ``readers`` out of ``share``, read in the caller's transaction, and return the ones left.
+
+    With none left and no link the share has ended (`store.remove_readers`).
+    """
+    going = set(readers)
+    left = tuple(reader for reader in share.readers if reader not in going)
+    store.remove_readers(conn, share.relic_id, going)
+    if left or share.by_link:
+        _close_rows(conn, config, share, replace(share, readers=left))
+    return left
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """What a one-use link would share a relic with, beside the audience it has now."""
+
+    #: Whom the link names, as far as they can still be given access. Empty for a public link.
+    readers: tuple[store.Reader, ...]
+    #: Everybody the relic is shared with now.
+    held: tuple[store.Reader, ...]
+    #: Whether it has a public link now.
+    has_link: bool
+    together: bool
+
+    def choices(self) -> dict:
+        """The audience for `make`: the one there is, with what is proposed added to it."""
+        return {
+            "readers": (*self.held, *self.readers), "by_link": self.has_link or not self.readers,
+            "together": self.together,
+        }
+
+
+def proposed(
+    conn: sqlite3.Connection, config, user_id: str, relic_id: str, asked: Sequence[Sequence[str]] | None,
+) -> Proposal | None:
+    """What a link that names ``asked`` proposes now, or the public link for ``None``.
+
+    None when nobody it names can be given access any more: it then proposes
+    nothing, and never the public link instead.
+    """
+    readers: tuple[store.Reader, ...] = ()
+    if asked is not None:
+        named = {(kind, name) for kind, name in asked}
+        readers = tuple(option for option in audience.options(conn, config, user_id)
+                        if (option.kind, option.name) in named)
+        if not readers:
+            return None
+    share = store.share_of(config.db_path, user_id, relic_id)
+    if share is None:
+        return Proposal(readers=readers, held=(), has_link=False, together=False)
+    return Proposal(readers=readers, held=share.readers, has_link=share.by_link, together=share.together)
 
 
 def address(config, token: str) -> str | None:
