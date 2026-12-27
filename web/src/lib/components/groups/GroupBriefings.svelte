@@ -2,7 +2,8 @@
   import { onMount } from 'svelte';
   import { base } from '$app/paths';
   import { Newspaper } from '@lucide/svelte';
-  import { Icon, Button, EmptyState, Card } from '@minot/ui';
+  import { Badge, Button, EmptyState, Card } from '@minot/ui';
+  import IndexRow from '$lib/components/workspace/IndexRow.svelte';
   import { getGroupBriefings, type GroupBriefingDefinition } from '$lib/api';
   import { formatDateTime } from '@minot/ui/dateFormat';
 
@@ -30,7 +31,7 @@
 
   function status(item: GroupBriefingDefinition): string {
     const channel = CHANNEL_LABELS[item.channel] ?? item.channel;
-    if (!item.enabled) return `${channel} · Draft`;
+    if (!item.enabled) return channel;
     const last = item.last_run?.published_at;
     return last
       ? `${channel} · Last ${formatDateTime(last, { dateStyle: 'medium' })}`
@@ -64,58 +65,34 @@
   {:else if loaded && !items.length}
     <EmptyState size="sm">No briefings for this group yet.</EmptyState>
   {:else}
-    <ul class="briefings list-reset">
+    <ul class="list-reset">
       {#each items as item (item.id)}
         {@const href = readUrl(item)}
-        <li>
-          <span class="entry-icon" aria-hidden="true"><Icon icon={Newspaper} size="md" /></span>
-          <span class="text">
-            {#if href}<a class="name link-quiet" {href}>{item.title || item.name}</a>{:else}<span
-                class="name">{item.title || item.name}</span
+        {#snippet draft()}<Badge size="sm">Draft</Badge>{/snippet}
+        {#snippet edit()}<a class="edit caption" href={settingsUrl(item.name)}>Edit</a>{/snippet}
+        <IndexRow
+          flush
+          icon={Newspaper}
+          badges={item.enabled ? undefined : draft}
+          trailing={canAuthor ? edit : undefined}
+        >
+          {#snippet name()}
+            {#if href}<a class="index-name" {href}>{item.title || item.name}</a>{:else}<span
+                class="index-name">{item.title || item.name}</span
               >{/if}
-            <span class="caption">{status(item)}</span>
-          </span>
-          {#if canAuthor}<a class="edit caption" href={settingsUrl(item.name)}>Edit</a>{/if}
-        </li>
+          {/snippet}
+          <span class="caption">{status(item)}</span>
+        </IndexRow>
       {/each}
     </ul>
   {/if}
 </Card>
 
 <style>
-  .briefings li {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding-block: var(--space-2);
-    border-bottom: 1px solid var(--border-subtle);
-  }
-  .briefings li:last-child {
-    border-bottom: none;
-  }
-  .entry-icon {
-    display: flex;
-    flex-shrink: 0;
-    color: var(--accent-amber);
-  }
-  .text {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-width: 0;
-  }
-  .name {
-    color: var(--text-primary);
-    text-decoration: none;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
   .edit:hover {
     text-decoration: underline;
   }
   .edit {
-    flex-shrink: 0;
     text-decoration: none;
   }
 </style>
