@@ -119,6 +119,7 @@ Two users of one install do not wait for each other. A site sees them as one add
 | Sort order | By publication, or by when it was added |
 | Images, Text | Hides pictures and videos, or text. Not on a phone |
 | Grid view, List view | The grid shows the start of each post. The list shows posts whole |
+| A click on a post | Opens it in the grid. In the list only the expand button at its bottom right does |
 | A click on a picture | Opens the post in the grid, and enlarges the picture in the list or in an open post |
 | The date on a post | Opens the original page in a new tab |
 | `f` | Star the post under the pointer, or the open one |

@@ -17,6 +17,7 @@
     onViewed,
     onStarToggle,
     onOpen,
+    openOnClick = true,
   }: {
     entry: FeedEntry;
     /** Zoom a picture. Without it a click on one opens the post, as a click
@@ -25,21 +26,25 @@
     onViewed?: (id: number) => void;
     onStarToggle?: (id: number, starred: boolean) => void;
     onOpen?: () => void;
+    /** Off where the card shows the whole post: only the expand button opens it. */
+    openOnClick?: boolean;
   } = $props();
+
+  const cardOpen = $derived(openOnClick ? onOpen : undefined);
 
   // Open the reader on a plain card click, but let the controls and links on
   // the card keep their own behaviour.
   function handleCardClick(e: MouseEvent) {
-    if (!onOpen) return;
+    if (!cardOpen) return;
     if ((e.target as HTMLElement).closest('a, button')) return;
-    onOpen();
+    cardOpen();
   }
 
   function handleCardKey(e: KeyboardEvent) {
-    if (!onOpen || e.target !== e.currentTarget) return;
+    if (!cardOpen || e.target !== e.currentTarget) return;
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      onOpen();
+      cardOpen();
     }
   }
 
@@ -234,7 +239,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <article
   class="card {hasHero ? 'image' : 'text'} feed-{feedSlug}"
-  class:openable={!!onOpen}
+  class:openable={!!cardOpen}
   class:repeats-title={repeatsTitle}
   class:caption-only={captionOnly}
   data-published={entry.published_at}
@@ -242,8 +247,8 @@
   use:trackView
   onclick={handleCardClick}
   onkeydown={handleCardKey}
-  role={onOpen ? 'button' : undefined}
-  tabindex={onOpen ? 0 : undefined}
+  role={cardOpen ? 'button' : undefined}
+  tabindex={cardOpen ? 0 : undefined}
 >
   {#if player}
     <!-- Playable media. The thumbnail is a play surface rather than a

@@ -81,7 +81,7 @@ Remove in the menu of the label deletes all its feeds here, with their posts. Th
 
 ## Read
 
-Choose a feed, a category, Unread or Starred in the sidebar. On a phone, open it with the button at the top left. Click a post to read all of it, or choose List view at the top right, which shows posts whole. The arrow keys go from one open post to the next. A post counts as read when it was on the screen for a second and a half.
+Choose a feed, a category, Unread or Starred in the sidebar. On a phone, open it with the button at the top left. Click a post to read all of it, or choose List view at the top right, which shows posts whole. In the list, the expand button at the bottom right of a post opens it. The arrow keys go from one open post to the next. A post counts as read when it was on the screen for a second and a half.
 
 - The star keeps a post. **A starred post is never cleaned up. Any other is, one day.**
 - "Mark every feed as read" asks first, and cannot be undone. With a feed open, it is only that feed.

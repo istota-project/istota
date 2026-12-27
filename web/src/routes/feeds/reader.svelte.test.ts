@@ -395,6 +395,34 @@ it('opens the post from its picture in the grid, and zooms the picture in the li
   viewMode.set('grid');
 });
 
+it('opens a post in the list from its expand button alone, and closes onto the last one', async () => {
+  const first = (await api.getFeeds()).entries[0];
+  api.getFeeds.mockResolvedValue({
+    entries: [first, { ...first, id: 2, title: 'Second', content: '<p>Second body</p>' }],
+    total: 2,
+  } as never);
+  viewMode.set('list');
+  try {
+    render(Page);
+    await fireEvent.click(await screen.findByText('Gallery body'));
+    const card = document.querySelector('[data-entry-id="1"] > .card') as HTMLElement;
+    await fireEvent.keyDown(card, { key: 'Enter' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(card).not.toHaveAttribute('role');
+    expect(card).not.toHaveAttribute('tabindex');
+
+    await fireEvent.click(within(card).getByRole('button', { name: 'Open post' }));
+    const reader = screen.getByRole('dialog', { name: 'Example feed' });
+    await fireEvent.click(within(reader).getAllByRole('button', { name: 'Next post' })[0]);
+    await fireEvent.keyDown(reader, { key: 'Escape' });
+    await waitFor(() =>
+      expect(document.querySelector('[data-entry-id="2"] .expand-btn')).toHaveFocus(),
+    );
+  } finally {
+    viewMode.set('grid');
+  }
+});
+
 it('follows the reader in the URL and closes onto the card last read', async () => {
   const first = (await api.getFeeds()).entries[0];
   api.getFeeds.mockResolvedValue({
