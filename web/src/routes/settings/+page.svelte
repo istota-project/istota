@@ -261,7 +261,7 @@
         <Field
           label="Document languages"
           badge={managedBadge(profile, 'document_languages')}
-          hint={`The languages text in your pictures and scans is read in. Choose up to ${documentLanguageMax}, the most common first. English is always read too. With none chosen, your language above is used.`}
+          hint={`The languages text in your pictures and scans is read in. Choose up to ${documentLanguageMax}, the most common first. English is always read too. With none chosen, the language Istota writes its own messages to you in is used.`}
         >
           <MultiSelect
             value={profile.document_languages ?? []}
