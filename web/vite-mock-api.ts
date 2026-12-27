@@ -676,6 +676,36 @@ const mockNotifications = [
     status_note: null,
     dismissed: false,
   },
+  // Erin's "Weekend shopping" of `MOCK_RELICS_READ`, which is in the user's
+  // "Shared with you". `mockRedirects` sends its link on, as the server does.
+  {
+    id: 142,
+    source: 'relic_share',
+    severity: 'info' as const,
+    actionable: false,
+    title: 'A relic was shared with you',
+    body: 'Weekend shopping\nShared by Erin',
+    link: null,
+    occurrences: 1,
+    created_at: new Date(Date.now() - 25 * 60_000).toISOString(),
+    updated_at: new Date(Date.now() - 25 * 60_000).toISOString(),
+    seen_at: null,
+    object_type: 'relic_share',
+    object_id: 'mock-share',
+    actions: [
+      {
+        id: 'open',
+        label: 'Open relics',
+        kind: 'primary' as const,
+        method: 'LINK' as const,
+        endpoint: null,
+        href: '/files/relics',
+      },
+    ],
+    status_note: null,
+    dismissible: true,
+    dismissed: false,
+  },
   {
     id: 92,
     source: 'cron_job',
@@ -7174,11 +7204,12 @@ const notificationsHandler: MockHandler = ({ url, method, body }) => {
     return { ok: true };
   }
   if (path === '/istota/api/notifications/seen' && method === 'POST') {
-    // Only `task_alert` auto-resolves on seen, and only when the client's
+    // Only these two auto-resolve on seen, and only when the client's
     // `updated_at` still matches -- the same version check the store makes.
     for (const seen of body?.seen ?? []) {
       const row = mockNotifications.find((n) => n.id === seen.id);
-      if (row && row.source === 'task_alert' && row.updated_at === seen.updated_at) {
+      const closes = row?.source === 'task_alert' || row?.source === 'relic_share';
+      if (row && closes && row.updated_at === seen.updated_at) {
         row.dismissed = true;
       }
     }
@@ -26198,11 +26229,24 @@ function emptyMoneyRead(ctx: MockReq, body: unknown): unknown {
   return emptyArrays(body);
 }
 
+/** Addresses a notification links to, which the server answers with a redirect. */
+const mockRedirects: Record<string, string> = {
+  '/istota/files/relics': '/istota/files?view=relics',
+  '/istota/files/shares': '/istota/files?view=shares',
+};
+
 export function mockApi(): Plugin {
   return {
     name: 'istota-mock-api',
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
+        const target = mockRedirects[req.url ?? ''];
+        if (target) {
+          res.statusCode = 302;
+          res.setHeader('Location', target);
+          res.end();
+          return;
+        }
         // Money's routes live under /istota/api/money, already covered by the
         // /istota/api/ prefix — kept explicit so the intent survives a refactor.
         if (

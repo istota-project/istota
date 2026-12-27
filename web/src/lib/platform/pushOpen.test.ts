@@ -93,11 +93,11 @@ it('opens a validated notification route under the deployment base', async () =>
   stop = startPushOpenHandling();
   await vi.waitFor(() => expect(goto).toHaveBeenCalledWith('/istota/settings/notifications'));
 });
-it('uses full navigation for server redirect routes', async () => {
-  pending = { kind: 'notification', link: '/chat/r/room-one' };
+it.each(['/chat/r/room-one', '/files/relics'])('uses full navigation for %s', async (link) => {
+  pending = { kind: 'notification', link };
   const navigate = vi.fn();
   stop = startPushOpenHandling(navigate);
-  await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/istota/chat/r/room-one'));
+  await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith(`/istota${link}`));
   expect(goto).not.toHaveBeenCalled();
 });
 it('opens the notifications panel in place for an inbox tap', async () => {
