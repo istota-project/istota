@@ -7,6 +7,11 @@ vi.mock('$lib/api', () => api);
 await fillApiDouble(api);
 const wait = vi.hoisted(() => ({ waitForMailAccountTest: vi.fn() }));
 vi.mock('$lib/mailAccountTest', () => wait);
+const notices = vi.hoisted(() => ({ notifyError: vi.fn() }));
+vi.mock('@minot/ui/stores/notices', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@minot/ui/stores/notices')>()),
+  notifyError: notices.notifyError,
+}));
 import MailAccountsCard from './MailAccountsCard.svelte';
 import {
   AuthError,
@@ -169,7 +174,7 @@ it('shows a test result under its account, failures with each step', async () =>
   mount(settings());
   await choose('Test connection');
   expect(await screen.findByText('Testing the connection…')).toBeInTheDocument();
-  expect(wait.waitForMailAccountTest).toHaveBeenCalledWith(12);
+  expect(wait.waitForMailAccountTest).toHaveBeenCalledWith(12, expect.any(AbortSignal));
   answer({
     ok: false,
     message: 'The server refused the username or password.',
@@ -185,6 +190,21 @@ it('says when the daemon has not answered after two minutes', async () => {
   mount(settings());
   await choose('Test connection');
   expect(await screen.findByText(/has not been answered after two minutes/)).toBeInTheDocument();
+});
+
+it('stops waiting for a test when the page goes, and reports nothing', async () => {
+  let fail!: (e: Error) => void;
+  wait.waitForMailAccountTest.mockReturnValue(new Promise((_, reject) => (fail = reject)));
+  const props = mount(settings());
+  await choose('Test connection');
+  const signal = wait.waitForMailAccountTest.mock.calls[0][1] as AbortSignal;
+  expect(signal.aborted).toBe(false);
+  cleanup();
+  expect(signal.aborted).toBe(true);
+  fail(new Error('API error: 500'));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(notices.notifyError).not.toHaveBeenCalled();
+  expect(props.onError).not.toHaveBeenCalled();
 });
 
 it('shows a first load that failed with a retry', async () => {

@@ -6,6 +6,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
 import { render, cleanup, screen, fireEvent, waitFor } from '@testing-library/svelte';
 import type { SharedBlock, SharedBlockRunAnswer, User } from '$lib/api';
+import { answerFetch, STALLED } from '$lib/test/fetchAnswers';
 
 const api = vi.hoisted(() => ({}) as ApiDouble);
 vi.mock('$lib/api', () => api);
@@ -304,6 +305,57 @@ describe('Shared block Run now', () => {
     );
     expect(notices.notifyWarning).toHaveBeenCalledTimes(1);
     api.getSharedBlocks.mockImplementation(listing);
+  }, 15_000);
+
+  it('goes on past a listing nobody sends and one that is dropped, for both waits', async () => {
+    notices.notifyWarning.mockClear();
+    notices.notifyError.mockClear();
+    const listed = (
+      answer: SharedBlockRunAnswer | null,
+      agent: Partial<NonNullable<SharedBlock['status']['agent']>> | null,
+    ) => {
+      const b = block(answer);
+      b.status.agent = agent && ({ task_id: 7, captured: false, ...agent } as never);
+      return {
+        shared_blocks: [b],
+        allowed_source_kinds: ['markets'],
+        render_modes: ['agent'],
+        shared_block_timezone: 'UTC',
+      };
+    };
+    const queued = { id: 'req-2', outcome: 'queued' as const, at: '2026-10-27T12:50:00Z' };
+    answerFetch(
+      listed(null, null),
+      STALLED,
+      new TypeError('Failed to fetch'),
+      listed(queued, {}),
+      STALLED,
+      new TypeError('Failed to fetch'),
+      listed(queued, { captured: true, outcome: 'kept_prior' }),
+    );
+    const real = await vi.importActual<typeof import('$lib/api')>('$lib/api');
+    const listing = api.getSharedBlocks.getMockImplementation()!;
+    api.getSharedBlocks.mockImplementation(real.getSharedBlocks);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      page.url = new URL('http://localhost/istota/briefings/settings?view=shared');
+      render(Harness, { component: Page, user: admin });
+      await pressRunNow();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await screen.findByText(/Agent: queued, task #7/)).toBeTruthy();
+      expect(notices.notifyWarning).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(20_000);
+      await waitFor(() =>
+        expect(notices.notifyWarning).toHaveBeenCalledExactlyOnceWith(
+          expect.stringMatching(/^mk: The task gave no usable answer/),
+        ),
+      );
+      expect(notices.notifyError).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      api.getSharedBlocks.mockImplementation(listing);
+    }
   }, 15_000);
 
   it('reports nothing when the page goes while a delete is in flight', async () => {

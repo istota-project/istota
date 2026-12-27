@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { __history } from '../../../../vitest-stubs/app-navigation';
 import { page } from '../../../../vitest-stubs/app-state.svelte';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
+import { answerFetch, STALLED } from '$lib/test/fetchAnswers';
 const api = vi.hoisted(() => ({}) as ApiDouble);
 vi.mock('$lib/api', () => api);
 vi.mock('$app/paths', () => ({ base: '/istota' }));
@@ -1127,6 +1128,39 @@ describe('the form', () => {
       api.getScheduledJobs.mockRejectedValueOnce(new Error('nope'));
       await vi.advanceTimersByTimeAsync(5_000);
       expect(notices.notifyError).not.toHaveBeenCalled();
+    });
+
+    it('goes on past a read nobody answers', async () => {
+      await created();
+      const real = await vi.importActual<typeof import('$lib/api')>('$lib/api');
+      api.getScheduledJobs.mockImplementation(real.getScheduledJobs);
+      answerFetch(STALLED, listing([job({ name: 'morning' })]));
+      await vi.advanceTimersByTimeAsync(20_000);
+      vi.unstubAllGlobals();
+      expect(await screen.findByRole('link', { name: 'morning' })).toBeInTheDocument();
+      expect(notices.notifyError).not.toHaveBeenCalled();
+    });
+
+    it('says the list could not be read when no read after the save succeeds', async () => {
+      open(`${LIST}?job=new`);
+      await screen.findByRole('heading', { name: 'New job' });
+      await fillNew();
+      api.getScheduledJobs.mockRejectedValue(Object.assign(new Error('boom'), { status: 500 }));
+      await save();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(notices.notifyError).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(notices.notifyError).toHaveBeenCalledExactlyOnceWith(
+        'Scheduled jobs could not be loaded.',
+      );
+    });
+
+    it('hands an expired session on once, and reads no more', async () => {
+      const reads = await created();
+      api.getScheduledJobs.mockRejectedValue(new api.AuthError());
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(expireSession).toHaveBeenCalledOnce();
+      expect(api.getScheduledJobs).toHaveBeenCalledTimes(reads + 1);
     });
 
     it('stops when the page goes', async () => {

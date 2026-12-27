@@ -15,10 +15,10 @@
    */
   import { onDestroy, untrack } from 'svelte';
   import { AuthError, createRelicDeviceLink, getRelics, type Relic } from '$lib/api';
-  import type { RelicDeviceLink } from '$lib/api';
+  import type { RelicDevice, RelicDeviceLink } from '$lib/api';
   import { Alert, Button, CopyField, Modal } from '@minot/ui';
   import QrCode from '$lib/components/QrCode.svelte';
-  import { pause } from '$lib/doctorRun';
+  import { pause, waitForAnswer } from '$lib/waitForAnswer';
 
   interface Props {
     open: boolean;
@@ -90,31 +90,26 @@
   /** Reads until a device is added, and once more at the end before calling the link expired. */
   async function follow(id: string, link: RelicDeviceLink, deadline: number, signal: AbortSignal) {
     const known = new Set(link.devices.map((device) => device.id));
-    for (let last = false; !last;) {
-      const left = deadline - Date.now();
-      last = left <= POLL_MS;
-      await pause(Math.min(POLL_MS, Math.max(0, left)), signal);
+    let added: RelicDevice | null = null;
+    try {
+      added = await waitForAnswer(
+        getRelics,
+        ({ relics }) =>
+          relics
+            .find((listed) => listed.id === id)
+            ?.devices.find((device) => !known.has(device.id)),
+        { pollMs: POLL_MS, deadlineMs: deadline - Date.now(), signal },
+      );
+    } catch (e) {
       if (signal.aborted) return;
-      try {
-        const { relics } = await getRelics();
-        if (signal.aborted) return;
-        const added = relics
-          .find((listed) => listed.id === id)
-          ?.devices.find((device) => !known.has(device.id));
-        if (added) {
-          run?.abort();
-          view = { kind: 'added', label: added.label };
-          void onChanged();
-          return;
-        }
-      } catch (e) {
-        if (signal.aborted) return;
-        if (e instanceof AuthError) return onAuthLost();
-        // The link works whether or not this read did.
-      }
+      if (e instanceof AuthError) return onAuthLost();
+      // The link works whether or not the list can be read.
+      await pause(deadline - Date.now(), signal);
     }
+    if (signal.aborted) return;
     run?.abort();
-    view = { kind: 'expired' };
+    view = added ? { kind: 'added', label: added.label } : { kind: 'expired' };
+    if (added) void onChanged();
   }
 
   function stop() {

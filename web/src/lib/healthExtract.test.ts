@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { extractEncounters, extractHealthPanel } from './api';
+import { answerFetch, STALLED } from './test/fetchAnswers';
 
 function jsonResponse(status: number, body: unknown): Response {
   return {
@@ -47,6 +48,36 @@ describe('health extraction hand-off', () => {
         ),
     );
     await expect(extractHealthPanel(3)).rejects.toThrow('panel not found');
+  });
+
+  it('goes on past a read nobody answers and one that is dropped', async () => {
+    vi.useFakeTimers();
+    const result = { biomarkers: [], warnings: [] };
+    answerFetch({ id: 'p2' }, STALLED, new TypeError('Failed to fetch'), {
+      state: 'answered',
+      result,
+    });
+    const pending = extractHealthPanel(3);
+    await vi.advanceTimersByTimeAsync(40_000);
+    await expect(pending).resolves.toEqual(result);
+  });
+
+  it('stops when the page that asked goes', async () => {
+    vi.useFakeTimers();
+    const fetch = answerFetch({ id: 'p3' }, { state: 'pending' });
+    const caller = new AbortController();
+    const settled = expect(extractHealthPanel(3, caller.signal)).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(100);
+    const reads = fetch.mock.calls.length;
+    caller.abort();
+    await settled;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fetch).toHaveBeenCalledTimes(reads);
+  });
+
+  it('ends with the reason when the server refuses the read', async () => {
+    answerFetch({ id: 'p4' }, Response.json({ detail: 'health is off' }, { status: 403 }));
+    await expect(extractHealthPanel(3)).rejects.toThrow('health is off');
   });
 
   it('throws when the request is unknown', async () => {

@@ -6,6 +6,8 @@ import {
   type Picked,
 } from '$lib/platform/nativePicker';
 import { noteTransport } from '$lib/stores/connectivity';
+import { limitRequest, POLL_TIMEOUT_MS, type RequestLimits } from '$lib/requestLimits';
+import { waitForAnswer } from '$lib/waitForAnswer';
 import type { BasemapSpec } from '$lib/basemap';
 import type { OutboundPolicy } from '$lib/mail/outboundPolicy';
 
@@ -59,12 +61,6 @@ async function errorMessage(resp: Response, body?: unknown): Promise<string> {
   return fallback;
 }
 
-/**
- * The limit on a small read the app repeats by itself. Without one, a read left
- * hanging by a dead connection stops its own poll for good (ISSUE-1502).
- */
-const POLL_TIMEOUT_MS = 10_000;
-
 /** The limit on a chat read the user is waiting for. The one `getMe()` has. */
 export const LOAD_TIMEOUT_MS = 20_000;
 
@@ -74,17 +70,9 @@ async function apiFetch<T>(path: string, init?: RequestInit, timeoutMs = 0): Pro
   // minutes or never. A caller whose own state machine is blocked on the
   // result — the chat room stream's recovery routine — passes a bound so the
   // request rejects and the state is released, and so a late resolve can never
-  // clobber whatever replaced it in the meantime.
-  let controller: AbortController | null = null;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let timedOut = false;
-  if (timeoutMs > 0 && !init?.signal) {
-    controller = new AbortController();
-    timer = setTimeout(() => {
-      timedOut = true;
-      controller?.abort();
-    }, timeoutMs);
-  }
+  // clobber whatever replaced it in the meantime. The caller's own signal
+  // cancels the request beside it.
+  const limits = limitRequest({ timeoutMs, signal: init?.signal ?? undefined });
   try {
     let resp: Response;
     try {
@@ -95,7 +83,7 @@ async function apiFetch<T>(path: string, init?: RequestInit, timeoutMs = 0): Pro
         cache: 'no-store',
         ...init,
         credentials: 'same-origin',
-        ...(controller ? { signal: controller.signal } : {}),
+        ...(limits.signal ? { signal: limits.signal } : {}),
       });
     } catch (e) {
       // Every request in the app comes through here, which makes this the one
@@ -103,10 +91,9 @@ async function apiFetch<T>(path: string, init?: RequestInit, timeoutMs = 0): Pro
       // `fetch` rejection is a transport failure or an abort, and only the
       // first is evidence about the server: a caller that cancelled its own
       // request has said nothing about the connection, so it must not raise
-      // the offline banner. No caller passes a signal today — the same
-      // condition the timeout guard above is written against — and the check
-      // is here so the first one to do so cannot introduce that quietly.
-      if (!init?.signal?.aborted) noteTransport(false, timedOut ? 'timeout' : 'unreachable');
+      // the offline banner. The limit counts even if the caller cancels too.
+      if (limits.timedOut()) noteTransport(false, 'timeout');
+      else if (!init?.signal?.aborted) noteTransport(false, 'unreachable');
       throw e;
     }
     // Whatever it says, something answered. A 401 or a 500 is a server, and
@@ -139,12 +126,17 @@ async function apiFetch<T>(path: string, init?: RequestInit, timeoutMs = 0): Pro
     } catch (e) {
       // Only our own abort. A body that is not JSON is an error page, which
       // the status already described, and says nothing about the connection.
-      if (timedOut) noteTransport(false, 'timeout');
+      if (limits.timedOut()) noteTransport(false, 'timeout');
       throw e;
     }
   } finally {
-    if (timer) clearTimeout(timer);
+    limits.release();
   }
+}
+
+/** A read that `waitForAnswer` repeats under its own limits. */
+function limitedRead<T>(path: string, { timeoutMs, signal }: RequestLimits): Promise<T> {
+  return apiFetch<T>(path, { signal }, timeoutMs);
 }
 
 export interface NextcloudTokenStatus {
@@ -1414,8 +1406,8 @@ export interface DoctorReport {
  * The daemon's last doctor runs. Nothing is checked in the web process: on the
  * Docker stack it is another container, without the daemon's sandbox.
  */
-export async function getAdminDoctor(): Promise<DoctorReport> {
-  return apiFetch<DoctorReport>('/admin/doctor');
+export async function getAdminDoctor(limits: RequestLimits = {}): Promise<DoctorReport> {
+  return limitedRead('/admin/doctor', limits);
 }
 
 /**
@@ -2932,9 +2924,9 @@ export async function createMobilePairing(): Promise<MobilePairing> {
 
 export function getMobilePairing(
   id: number,
-  signal?: AbortSignal,
+  limits: RequestLimits = {},
 ): Promise<{ status: PairingStatus }> {
-  return apiFetch(`/mobile/pairings/${id}`, signal ? { signal } : undefined);
+  return limitedRead(`/mobile/pairings/${id}`, limits);
 }
 
 /** Withdraw a code nobody has scanned. The server answers 204 whether or not one was live. */
@@ -3053,8 +3045,8 @@ export interface RelicShareChoices {
 }
 
 /** The caller's relics, the last saved first, and those shared with them. 404 while `[relics]` is off. */
-export function getRelics(): Promise<RelicList> {
-  return apiFetch('/relics');
+export function getRelics(limits: RequestLimits = {}): Promise<RelicList> {
+  return limitedRead('/relics', limits);
 }
 
 /** Delete a relic with its saved data and its devices. */
@@ -3655,27 +3647,16 @@ export interface HistorySummary {
   medications: Medication[];
 }
 
-async function healthFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(`${base}/api/health${path}`, {
-    ...init,
-    credentials: 'same-origin',
-  });
-  if (resp.status === 401) throw new AuthError();
-  if (!resp.ok) {
-    let body: { error?: string } = {};
-    try {
-      body = await resp.json();
-    } catch {
-      // ignore
-    }
-    throw new Error(body.error || `Health API error: ${resp.status}`);
-  }
-  return resp.json();
+function healthFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  return apiFetch<T>(`/health${path}`, init);
 }
 
 /** How often, and for how long, the page waits on a daemon extraction. */
 const EXTRACT_POLL_MS = 1500;
 const EXTRACT_DEADLINE_MS = 10 * 60 * 1000;
+/** Long for one read: the server deletes an answer as it sends it, so giving up
+ *  on a slow one loses minutes of work. */
+const EXTRACT_READ_TIMEOUT_MS = 30_000;
 
 type ExtractState<T> =
   | { state: 'pending' }
@@ -3685,23 +3666,32 @@ type ExtractState<T> =
 /**
  * Start a document extraction and wait for the daemon's answer. The extract
  * routes only hand off (ISSUE-697): the daemon runs the model, and the answer
- * is read back from `/extract-requests/{id}`.
+ * is read back from `/extract-requests/{id}`. Aborting `signal` ends the wait
+ * with its reason; the daemon still finishes.
  */
-async function runHealthExtraction<T>(path: string, init: RequestInit): Promise<T> {
+async function runHealthExtraction<T>(
+  path: string,
+  init: RequestInit,
+  signal?: AbortSignal,
+): Promise<T> {
   const { id } = await healthFetch<{ id: string }>(path, init);
-  const deadline = Date.now() + EXTRACT_DEADLINE_MS;
-  while (Date.now() < deadline) {
-    const answer = await healthFetch<ExtractState<T>>(
-      `/extract-requests/${encodeURIComponent(id)}`,
-    );
-    if (answer.state === 'answered') {
-      if (answer.result.error) throw new Error(answer.result.error);
-      return answer.result;
-    }
-    if (answer.state === 'unknown') throw new Error('The extraction request was lost.');
-    await new Promise((resolve) => setTimeout(resolve, EXTRACT_POLL_MS));
-  }
-  throw new Error('The extraction is taking too long. Try again later.');
+  const answer = await waitForAnswer(
+    (limits) =>
+      limitedRead<ExtractState<T>>(`/health/extract-requests/${encodeURIComponent(id)}`, limits),
+    (state) => (state.state === 'pending' ? undefined : state),
+    {
+      pollMs: EXTRACT_POLL_MS,
+      readAtOnce: true,
+      deadlineMs: EXTRACT_DEADLINE_MS,
+      readTimeoutMs: () => EXTRACT_READ_TIMEOUT_MS,
+      signal,
+    },
+  );
+  signal?.throwIfAborted();
+  if (!answer) throw new Error('The extraction is taking too long. Try again later.');
+  if (answer.state === 'unknown') throw new Error('The extraction request was lost.');
+  if (answer.result.error) throw new Error(answer.result.error);
+  return answer.result;
 }
 
 export async function listHealthStats(
@@ -3845,7 +3835,10 @@ export async function uploadHealthPanel(
   return healthFetch('/panels/upload', { method: 'POST', body: form });
 }
 
-export async function extractHealthPanel(panelId: number): Promise<{
+export async function extractHealthPanel(
+  panelId: number,
+  signal?: AbortSignal,
+): Promise<{
   biomarkers: Partial<Biomarker>[];
   drawn_at: string | null;
   lab_name: string | null;
@@ -3854,7 +3847,7 @@ export async function extractHealthPanel(panelId: number): Promise<{
   warnings: string[];
   raw_text: string;
 }> {
-  return runHealthExtraction(`/panels/${panelId}/extract`, { method: 'POST' });
+  return runHealthExtraction(`/panels/${panelId}/extract`, { method: 'POST' }, signal);
 }
 
 export function healthPanelSourceUrl(panelId: number): string {
@@ -4036,7 +4029,10 @@ export interface ParsedEncounter {
   confidence: 'high' | 'medium' | 'low' | 'manual';
 }
 
-export async function extractEncounters(file: File): Promise<{
+export async function extractEncounters(
+  file: File,
+  signal?: AbortSignal,
+): Promise<{
   rows: ParsedEncounter[];
   mode: 'text' | 'vision';
   warnings: string[];
@@ -4045,7 +4041,7 @@ export async function extractEncounters(file: File): Promise<{
 }> {
   const form = new FormData();
   form.append('file', file);
-  return runHealthExtraction('/encounters/extract', { method: 'POST', body: form });
+  return runHealthExtraction('/encounters/extract', { method: 'POST', body: form }, signal);
 }
 
 export async function bulkInsertEncounters(
@@ -4271,7 +4267,10 @@ export async function parseImmunizations(text: string): Promise<{ rows: ParsedIm
   });
 }
 
-export async function extractImmunizations(file: File): Promise<{
+export async function extractImmunizations(
+  file: File,
+  signal?: AbortSignal,
+): Promise<{
   rows: ParsedImmunization[];
   mode: 'text' | 'vision';
   warnings: string[];
@@ -4280,7 +4279,7 @@ export async function extractImmunizations(file: File): Promise<{
 }> {
   const form = new FormData();
   form.append('file', file);
-  return runHealthExtraction('/immunizations/extract', { method: 'POST', body: form });
+  return runHealthExtraction('/immunizations/extract', { method: 'POST', body: form }, signal);
 }
 
 export async function bulkInsertImmunizations(
@@ -6811,8 +6810,8 @@ export interface SharedBlockOption {
   source: 'config' | 'custom';
 }
 
-export async function getSharedBlocks(): Promise<SharedBlocksResponse> {
-  return apiFetch('/briefings/shared-blocks');
+export async function getSharedBlocks(limits: RequestLimits = {}): Promise<SharedBlocksResponse> {
+  return limitedRead('/briefings/shared-blocks', limits);
 }
 
 export async function putSharedBlock(
@@ -7532,8 +7531,8 @@ export interface ScheduledJobs {
   /** Your Sending mail setting as it resolves now; null where it could not be read. */
   sending_mail?: string | null;
 }
-export function getScheduledJobs(): Promise<ScheduledJobs> {
-  return apiFetch('/settings/jobs');
+export function getScheduledJobs(limits: RequestLimits = {}): Promise<ScheduledJobs> {
+  return limitedRead('/settings/jobs', limits);
 }
 /** What the model picker offers a job, on the lane it runs on. */
 export type JobModelChoices = Pick<
@@ -7996,8 +7995,14 @@ export function requestMailAccountTest(id: number): Promise<{ request_id: string
   return apiFetch(`/settings/mail-accounts/${id}/test`, { method: 'POST' });
 }
 /** An answered test is removed once read, so a second read of it is `unknown`. */
-export function getMailAccountTest(requestId: string): Promise<MailAccountTestState> {
-  return apiFetch(`/settings/mail-accounts/test-requests/${encodeURIComponent(requestId)}`);
+export function getMailAccountTest(
+  requestId: string,
+  limits: RequestLimits = {},
+): Promise<MailAccountTestState> {
+  return limitedRead(
+    `/settings/mail-accounts/test-requests/${encodeURIComponent(requestId)}`,
+    limits,
+  );
 }
 
 /** A calendar the user shared with Istota by its feed address. The address never comes back. */
@@ -9437,8 +9442,9 @@ export function getGroupBriefingRun(
   group: string,
   name: string,
   run: number,
+  limits: RequestLimits = {},
 ): Promise<GroupBriefingRun> {
-  return apiFetch(groupBriefingPath(group, name) + `/runs/${run}`);
+  return limitedRead(groupBriefingPath(group, name) + `/runs/${run}`, limits);
 }
 
 export interface BriefingDelivery {

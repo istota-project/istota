@@ -9,7 +9,8 @@ vi.mock('$lib/api', () => api);
 await fillApiDouble(api);
 
 import RequestProgress from './RequestProgress.svelte';
-import { NOT_PICKED_UP_MS, POLL_MS, POLL_TIMEOUT_MS, RESTART_DEADLINE_MS } from './progress';
+import { POLL_TIMEOUT_MS } from '$lib/requestLimits';
+import { NOT_PICKED_UP_MS, POLL_MS, RESTART_DEADLINE_MS } from './progress';
 
 const FINISHED = '2026-10-12T08:06:00Z';
 
@@ -110,6 +111,35 @@ describe('following a request', () => {
     await advance(2_000);
     expect(screen.getByText(/The host refused the change/)).toBeInTheDocument();
     expect(screen.getByText('apply: refused')).toBeInTheDocument();
+  });
+});
+
+describe('a read the server refuses', () => {
+  const refused = (status: number, message: string) =>
+    Object.assign(new Error(message), { status });
+
+  it('stops the page following a change it no longer knows', async () => {
+    api.getConfigRequest.mockRejectedValue(refused(404, 'No such request.'));
+    const props = mount();
+    await advance(0);
+    expect(screen.getByText(/can no longer follow this change/)).toBeInTheDocument();
+    expect(screen.getByText('No such request.')).toBeInTheDocument();
+    expect(screen.queryByText(/still trying/)).toBeNull();
+    await advance(60_000);
+    expect(api.getConfigRequest).toHaveBeenCalledTimes(1);
+    await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(props.onDismiss).toHaveBeenCalledOnce();
+  });
+
+  it('is not reported as Istota staying away after the restart', async () => {
+    statuses({ status: 'applied', finished_at: FINISHED });
+    api.getAdminConfig.mockRejectedValue(refused(403, 'admin only'));
+    const props = mount();
+    await advance(0);
+    expect(screen.getByText(/can no longer follow this change/)).toBeInTheDocument();
+    await advance(RESTART_DEADLINE_MS + 20_000);
+    expect(screen.queryByText(/has not come back/)).toBeNull();
+    expect(props.onApplied).not.toHaveBeenCalled();
   });
 });
 

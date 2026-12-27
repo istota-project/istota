@@ -5,6 +5,7 @@
  * what it wrote and starts the stack, with nothing left to report progress.
  * The page polls the address the stack will answer at instead.
  */
+import { limitRequest, POLL_TIMEOUT_MS } from '$lib/requestLimits';
 
 export const POLL_INTERVAL_MS = 3000;
 /** After this long the screen says so and names what to run on the server. */
@@ -42,12 +43,15 @@ export function setupStateUrl(loginUrl: string): string | null {
 export async function stackAnswers(loginUrl: string): Promise<boolean> {
   const url = setupStateUrl(loginUrl);
   if (!url) return false;
+  // The stack is starting, so a request can be left on a connection nobody answers.
+  const { signal, release } = limitRequest({ timeoutMs: POLL_TIMEOUT_MS });
+  const init: RequestInit = { cache: 'no-store', credentials: 'omit', signal };
   try {
     if (new URL(url).origin !== window.location.origin) {
-      const resp = await fetch(url, { mode: 'no-cors', cache: 'no-store', credentials: 'omit' });
+      const resp = await fetch(url, { ...init, mode: 'no-cors' });
       return resp.type === 'opaque' || resp.ok;
     }
-    const resp = await fetch(url, { cache: 'no-store', credentials: 'omit' });
+    const resp = await fetch(url, init);
     if (!resp.ok) return false;
     const body: unknown = await resp.json();
     return (
@@ -57,6 +61,8 @@ export async function stackAnswers(loginUrl: string): Promise<boolean> {
     );
   } catch {
     return false;
+  } finally {
+    release();
   }
 }
 

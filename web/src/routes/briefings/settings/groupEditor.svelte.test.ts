@@ -1,6 +1,7 @@
-import { it, expect, vi, afterEach, beforeEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
+import { answerFetch, STALLED } from '$lib/test/fetchAnswers';
 import { page } from '../../../../vitest-stubs/app-state.svelte';
 import type { User } from '$lib/api';
 import { get } from 'svelte/store';
@@ -371,6 +372,63 @@ it('retries failed deliveries from the saved edition after a duplicate warning',
     expect(api.retryGroupBriefingDelivery).toHaveBeenCalledWith('research', 'news', 3, true),
   );
   expect(api.runGroupBriefing).not.toHaveBeenCalled();
+});
+
+describe('a run that was just started', () => {
+  const run = (state: string) => ({
+    id: 4,
+    run_id: 4,
+    group_id: 'research',
+    definition_id: 7,
+    mode: 'preview',
+    state,
+    created_at: '2026-10-15T07:00:00Z',
+    published_at: null,
+    body_md: 'The finished preview',
+  });
+
+  async function startPreview() {
+    api.runGroupBriefing.mockResolvedValue(run('queued'));
+    await openEditor();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    await waitFor(() => expect(api.runGroupBriefing).toHaveBeenCalled());
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    api.getGroupBriefingRun.mockReset();
+  });
+
+  it('is followed past a read nobody answers and one that is dropped', async () => {
+    const real = await vi.importActual<typeof import('$lib/api')>('$lib/api');
+    api.getGroupBriefingRun.mockImplementation(real.getGroupBriefingRun);
+    answerFetch(STALLED, new TypeError('Failed to fetch'), run('generating'), run('preview_ready'));
+    clearNotices();
+    await startPreview();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await screen.findByText('The finished preview')).toBeInTheDocument();
+    expect(get(currentNotice)).toBeNull();
+  });
+
+  it('says so when the server refuses the read', async () => {
+    api.getGroupBriefingRun.mockRejectedValue(Object.assign(new Error('gone'), { status: 404 }));
+    await startPreview();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await screen.findByText('You can no longer edit this briefing')).toBeInTheDocument();
+    expect(api.getGroupBriefingRun).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not followed once the page has gone', async () => {
+    api.getGroupBriefingRun.mockResolvedValue(run('generating'));
+    await startPreview();
+    await vi.advanceTimersByTimeAsync(2_000);
+    const reads = api.getGroupBriefingRun.mock.calls.length;
+    expect(reads).toBeGreaterThan(0);
+    cleanup();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(api.getGroupBriefingRun).toHaveBeenCalledTimes(reads);
+  });
 });
 
 it('creates a group briefing as a disabled prompt draft from New briefing', async () => {

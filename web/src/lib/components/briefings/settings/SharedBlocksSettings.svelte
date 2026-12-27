@@ -10,7 +10,9 @@
     type SharedBlock,
     type SharedBlockAgentRun,
     type SharedBlockRunAnswer,
+    type SharedBlocksResponse,
   } from '$lib/api';
+  import { waitForAnswer } from '$lib/waitForAnswer';
   import {
     Badge,
     Button,
@@ -74,14 +76,16 @@
   let sharedRunning = $state<Set<string>>(new Set());
   // An outcome landing after unmount is dropped (ISSUE-803): its notice would
   // land on whatever page the user went to, and the daemon finishes the run.
-  let active = true;
-  onMount(() => () => {
-    active = false;
-  });
+  const unmounted = new AbortController();
+  const { signal } = unmounted;
+  onMount(() => () => unmounted.abort());
   const confirmSharedDelete = createConfirm<string>();
 
   async function reloadSharedBlocks() {
-    const resp = await getSharedBlocks();
+    showSharedBlocks(await getSharedBlocks());
+  }
+
+  function showSharedBlocks(resp: SharedBlocksResponse) {
     sharedBlocks = resp.shared_blocks;
     if (resp.allowed_source_kinds?.length) sharedAllowedKinds = resp.allowed_source_kinds;
     if (resp.render_modes?.length) sharedRenderModes = resp.render_modes;
@@ -217,10 +221,10 @@
     sharedRunning = new Set(sharedRunning).add(name);
     try {
       const asked = await runSharedBlock(name);
-      if (!active) return;
+      if (signal.aborted) return;
       await waitForSharedRun(name, asked.id);
     } catch (e) {
-      if (active) notifyError((e as Error).message || 'Run failed');
+      if (!signal.aborted) notifyError((e as Error).message || 'Run failed');
     } finally {
       const next = new Set(sharedRunning);
       next.delete(name);
@@ -235,7 +239,7 @@
     try {
       await waitForSharedRun(name, id);
     } catch (e) {
-      if (active) notifyError((e as Error).message || 'Run failed');
+      if (!signal.aborted) notifyError((e as Error).message || 'Run failed');
     } finally {
       const next = new Set(sharedRunning);
       next.delete(name);
@@ -244,59 +248,69 @@
   }
 
   async function waitForSharedRun(name: string, id: string) {
-    const until = Date.now() + SHARED_RUN_WAIT_MS;
-    while (Date.now() < until) {
-      await new Promise((resolve) => setTimeout(resolve, SHARED_RUN_POLL_MS));
-      if (!active) return;
-      await reloadSharedBlocks();
-      if (!active) return;
-      const block = sharedBlocks.find((b) => b.name === name);
-      if (!block) {
-        notifyWarning(`${name}: ${SHARED_RUN_OUTCOMES.not_found}`);
-        return;
-      }
-      const answer = block.status.run_answered;
-      if (answer?.id === id) {
-        if (answer.outcome === 'queued' || answer.outcome === 'in_flight') {
-          const taskId = block.status.agent?.task_id;
-          if (taskId !== undefined) await waitForAgentRun(name, taskId);
-          return;
-        }
-        const message = SHARED_RUN_OUTCOMES[answer.outcome];
-        if (answer.outcome === 'failed') notifyError(`${name}: ${message}`);
-        else if (message) notifyWarning(`${name}: ${message}`);
-        return;
-      }
-    }
-    notifyWarning(
-      `${name}: the daemon has not answered yet. It may still be generating; ` +
-        'if this persists, check that the daemon is running.',
+    const settled = await waitForAnswer(
+      getSharedBlocks,
+      (listing) => {
+        showSharedBlocks(listing);
+        const block = sharedBlocks.find((b) => b.name === name);
+        if (!block) return 'deleted';
+        return block.status.run_answered?.id === id ? block : undefined;
+      },
+      { pollMs: SHARED_RUN_POLL_MS, deadlineMs: SHARED_RUN_WAIT_MS, signal },
     );
+    if (signal.aborted) return;
+    if (!settled) {
+      notifyWarning(
+        `${name}: the daemon has not answered yet. It may still be generating; ` +
+          'if this persists, check that the daemon is running.',
+      );
+      return;
+    }
+    if (settled === 'deleted') {
+      notifyWarning(`${name}: ${SHARED_RUN_OUTCOMES.not_found}`);
+      return;
+    }
+    const { run_answered: answer, agent } = settled.status;
+    const outcome = answer?.outcome ?? '';
+    if (outcome === 'queued' || outcome === 'in_flight') {
+      if (agent) await waitForAgentRun(name, agent.task_id);
+      return;
+    }
+    const message = SHARED_RUN_OUTCOMES[outcome];
+    if (outcome === 'failed') notifyError(`${name}: ${message}`);
+    else if (message) notifyWarning(`${name}: ${message}`);
   }
 
   async function waitForAgentRun(name: string, taskId: number) {
-    const until = Date.now() + AGENT_RUN_WAIT_MS;
-    while (Date.now() < until) {
-      const block = sharedBlocks.find((b) => b.name === name);
-      if (!block) {
-        notifyWarning(`${name}: ${SHARED_RUN_OUTCOMES.not_found}`);
-        return;
-      }
-      const run = block.status.agent;
-      // A later run replaced this one; the block's own line reports it.
-      if (!run || run.task_id !== taskId) return;
-      if (run.captured) {
-        const message = run.outcome ? AGENT_RUN_OUTCOMES[run.outcome] : undefined;
-        if (run.outcome === 'failed') notifyError(`${name}: ${message}`);
-        else if (message) notifyWarning(`${name}: ${message}`);
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, AGENT_RUN_POLL_MS));
-      if (!active) return;
-      await reloadSharedBlocks();
-      if (!active) return;
-    }
+    // The listing on screen can hold the outcome already.
+    if (reportAgentRun(name, taskId)) return;
+    const over = await waitForAnswer(
+      getSharedBlocks,
+      (listing) => {
+        showSharedBlocks(listing);
+        return reportAgentRun(name, taskId) || undefined;
+      },
+      { pollMs: AGENT_RUN_POLL_MS, deadlineMs: AGENT_RUN_WAIT_MS, signal },
+    );
+    if (over || signal.aborted) return;
     notifyWarning(`${name}: task #${taskId} is still running. Its outcome will show on the block.`);
+  }
+
+  /** Whether the listing says the task is over, reported if it did not succeed. */
+  function reportAgentRun(name: string, taskId: number): boolean {
+    const block = sharedBlocks.find((b) => b.name === name);
+    if (!block) {
+      notifyWarning(`${name}: ${SHARED_RUN_OUTCOMES.not_found}`);
+      return true;
+    }
+    const run = block.status.agent;
+    // A later run replaced this one; the block's own line reports it.
+    if (!run || run.task_id !== taskId) return true;
+    if (!run.captured) return false;
+    const message = run.outcome ? AGENT_RUN_OUTCOMES[run.outcome] : undefined;
+    if (run.outcome === 'failed') notifyError(`${name}: ${message}`);
+    else if (message) notifyWarning(`${name}: ${message}`);
+    return true;
   }
 
   async function doDeleteShared(name: string) {
@@ -304,7 +318,7 @@
       await deleteSharedBlock(name);
       await reloadSharedBlocks();
     } catch (e) {
-      if (active) notifyError((e as Error).message || 'Delete failed');
+      if (!signal.aborted) notifyError((e as Error).message || 'Delete failed');
     } finally {
       confirmSharedDelete.cancel();
     }
