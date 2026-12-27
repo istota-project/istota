@@ -128,6 +128,9 @@ def _validate_profile(conn, config, user, fields, existing):
             elif name == "language":
                 from istota.i18n.languages import normalize
                 normalize(value)
+            elif name == "document_languages":
+                from istota.i18n.document_languages import canonical_list
+                canonical_list(value)
             elif name == "quick_notes_folder" and value and (
                 existing is None or value != existing.quick_notes_folder
             ):

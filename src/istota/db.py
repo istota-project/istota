@@ -938,6 +938,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         # The language istota's own messages use, a normalized BCP 47 tag. ''
         # for existing rows: English, as every user had before.
         "language": "TEXT NOT NULL DEFAULT ''",
+        # The languages of the user's documents, for OCR. JSON array of tags;
+        # empty follows `language`, and English where that is unset too.
+        "document_languages": "TEXT NOT NULL DEFAULT '[]'",
         # Folder below My files that quick notes are written to. NULL is unset,
         # and a create then answers `notes_folder_unset`.
         "quick_notes_folder": "TEXT",

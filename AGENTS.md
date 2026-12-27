@@ -40,7 +40,7 @@ Subsystems:
 - `search.md` — unified web search: source scope, query matching, deadlines, result links and the search dialog
 - `notifications.md` — the notifications table, the resolver seam, and the shipped sources
 - `push.md` — native APNs registration, delayed chat alerts, inbox dispatch and app badges
-- `i18n.md` — per-user language and the translated string catalog: the template registry, the `i18n_strings` store, render, the translator job and its checks, the translated surfaces (held-draft notices and acks, the `/secret` pages and link messages, the `&lang=` hint), Admin › Languages
+- `i18n.md` — per-user language and the translated string catalog: the template registry, the `i18n_strings` store, render, the translator job and its checks, the translated surfaces (held-draft notices and acks, the `/secret` pages and link messages, the `&lang=` hint), Admin › Languages, and the document languages OCR reads in
 - `briefings.md` — personal/group briefings, source grants, common editions and delivery, All users/default/publisher migration, shared blocks and HTML email
 - `health.md` — health module schema, documents store, OCR/explainer, serialisers, surfaces
 - `location.md` — GPS pings, place detection, visits, Overland/Garmin ingest
@@ -197,7 +197,7 @@ src/istota/
 ├── workspace/            # Places, task reach, safe listing/writes, personal pins and the Recent index → web-ui.md
 ├── google/               # drive.py: the read-only Google Drive listing for the workspace page → web-ui.md
 ├── search/               # Federated web search: core, provider registry, framework sources and links → search.md
-├── i18n/                 # Per-user language and the string catalog: languages (the setting, `language_for`), registry (the English templates), validate (the checks every translation passes), store (`i18n_strings`), render, dates (Babel), translate (the `i18n-translate` job) → i18n.md
+├── i18n/                 # Per-user language and the string catalog: languages (the setting, `language_for`), registry (the English templates), validate (the checks every translation passes), store (`i18n_strings`), render, dates (Babel), translate (the `i18n-translate` job); and document_languages, the languages text in pictures is read in → i18n.md
 ├── notifications/        # Delivery, the inbox behind the bell, and its sources → notifications.md
 │   ├── delivery.py       # Talk / Email / ntfy dispatcher, distinct from the inbox below
 │   ├── store.py          # The `notifications` table: the durable open set behind the bell → notifications.md

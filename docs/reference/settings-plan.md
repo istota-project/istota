@@ -89,6 +89,7 @@ A user who does not exist is created. A user the plan does not name is left alon
 | Field | Meaning |
 |---|---|
 | `language` | Language of Istota's own messages, such as `"pl"`. Empty is English |
+| `document_languages` | Up to 3 [languages of the user's pictures and scans](languages.md#document-languages), such as `["pl", "de"]`. Empty follows `language` |
 | `default_room` | The [default room](delivery-routing.md#the-default-room) |
 | `relay_delivery` | Where questions from other users arrive |
 | `calendar_delivery` | How events in Istota's calendar arrive |

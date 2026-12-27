@@ -81,6 +81,7 @@ PLAN_FIELDS = {
     "display_name": "display name",
     "timezone": "timezone",
     "language": "language",
+    "document_languages": "document languages",
     "timezone_follow_location": "travel timezone setting",
     "email_addresses": "email addresses",
     "sms_phone_number": "SMS number",
