@@ -8551,6 +8551,7 @@ const searchHandler: MockHandler = ({ url }) => {
     ['rooms', 'Rooms', '/chat/', { room: mockChatRooms[1].token }],
     ['memory', 'Memory', '', {}],
     ['facts', 'Facts', '', {}],
+    ['relics', 'Relics', '', {}],
     ['briefings', 'Briefings', '/briefings/', { id: '1' }],
     ['feeds', 'Feeds', '/feeds/', { entry: '1' }],
     ['health', 'Health', '/health/documents/', { id: '1' }],
@@ -8582,9 +8583,11 @@ const searchHandler: MockHandler = ({ url }) => {
                 link:
                   source === 'memory'
                     ? { type: 'file', path: '/Users/alice/memories/example.md' }
-                    : path
-                      ? { type: 'route', path, params: linkParams }
-                      : null,
+                    : source === 'relics'
+                      ? { type: 'relic', id: mockRelics[0]?.id ?? '' }
+                      : path
+                        ? { type: 'route', path, params: linkParams }
+                        : null,
               },
             ],
     }));

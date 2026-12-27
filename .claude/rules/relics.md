@@ -108,6 +108,7 @@ A page with no origin has no `localStorage`, so `storage.js` stands in: reads co
 - `save` renames the file into place inside the row's `BEGIN IMMEDIATE`. A crash leaves a file without a row or a row behind its file, never a torn file, and the hourly `relics-reconcile` gate repairs both.
 - **Foreign keys are off on framework connections**, so the schema's `ON DELETE CASCADE` does nothing. Whatever deletes a relic deletes its devices and shares by hand: `store.remove`, `reconcile` and `removal_archive.archive_relics`. A share goes through `store.end_shares`, which takes its `secrets` row too. A fourth table needs a line in all three.
 - The directory is under `db_path.parent`, which every sandbox masks. The `save` verb is the only way in. The database snapshots do not hold the HTML files; a row without its file is `missing`, and the owner is told to have it saved again.
+- The Relics page is the one list of a user's relics. The Files sidebar links to it (`BotSection`'s `relicsHref`) and web search finds a relic by title and name (`search/framework.py`).
 - No log line has a title, a saved value, a token, a key or a source path. Lines name the relic's id and a reason.
 
 **`save` checks the page in a child** (`check.py`, over `sandbox/child_pipe`). `html.parser` takes time that grows with the square of some input, and a mail or a web page can have steered the file. The parent kills the child at 15 seconds, the child's own alarm ends it if the parent is gone, and on Linux its memory is capped. A check that does not finish refuses the page.

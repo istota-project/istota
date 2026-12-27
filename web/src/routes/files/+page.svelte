@@ -746,6 +746,7 @@
           warnings={scriptWarnings}
           current={botCurrent}
           viewOpen={view !== null}
+          relicsHref={identity.user?.features?.relics ? `${base}/relics/` : undefined}
           {href}
           {viewHref}
           onNavigate={navigate}

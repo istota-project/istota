@@ -106,7 +106,9 @@ You can also ask the bot. The file that the relic was made from stays in your fi
 
 ## Check that it worked
 
-Open Relics in the web app. The relic is there with the time it was saved, and under it are its devices and whether it is shared.
+Open Relics in the web app, from the menu or from the sidebar of Files. The relic is there with the time it was saved, and under it are its devices and whether it is shared.
+
+[Search](search.md) finds a relic by its title.
 
 If a page does not open, it says why:
 

@@ -8034,7 +8034,9 @@ export function setCredentialBackup(
 }
 
 export type SearchLink =
-  { type: 'route'; path: string; params: Record<string, string> } | { type: 'file'; path: string };
+  | { type: 'route'; path: string; params: Record<string, string> }
+  | { type: 'file'; path: string }
+  | { type: 'relic'; id: string };
 export interface SearchHit {
   cursor?: { ts: string; id: number } | null;
   id: string;

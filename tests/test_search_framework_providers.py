@@ -130,3 +130,49 @@ def test_fact_calendar_dates_stay_dates(ctx):
     with db.get_db(ctx.config.db_path) as conn:
         conn.execute("INSERT INTO knowledge_facts (user_id,subject,predicate,object,valid_from) VALUES ('alice','falcon','is','current','2026-01-04')")
     assert facts(ctx, parse_query("falcon"), "strict", 5, 0).hits[0].date == "2026-01-04"
+
+
+def relic(conn, relic_id, user, slug, title, saved="2026-12-01 10:00:00"):
+    conn.execute(
+        "INSERT INTO relics (id, user_id, slug, title, source_path, size, digest, updated_at) "
+        "VALUES (?, ?, ?, ?, '/srv/falcon.html', 1, '', ?)",
+        (relic_id * 16, user, slug, title, saved),
+    )
+
+
+def test_relics_match_by_title_and_name_for_their_owner(ctx):
+    from istota.search.framework import relics
+    with db.get_db(ctx.config.db_path) as conn:
+        relic(conn, "a", "alice", "trip-plan", "Wycieczka do Łodzi")
+        relic(conn, "b", "alice", "reading-log", "Books", "2026-12-02 10:00:00")
+        relic(conn, "c", "bob", "trip-plan", "Wycieczka do Łodzi")
+    [hit] = relics(ctx, parse_query("lodz"), "strict", 5, 0).hits
+    assert (hit.id, hit.title, hit.snippet, hit.date) == (
+        "relics:" + "a" * 16, "Wycieczka do Łodzi", "Wycieczka do Łodzi", "2026-12-01T10:00:00Z")
+    assert [hit.snippet[lo:hi] for lo, hi in hit.highlights] == ["Łodz"]
+    assert hit.link == {"type": "relic", "id": "a" * 16}
+    [hit] = relics(ctx, parse_query("reading"), "strict", 5, 0).hits
+    assert (hit.title, hit.snippet, hit.highlights) == ("Books", "reading-log", [[0, 7]])
+    # One word in the title, one in the name; and the path is not searched.
+    assert len(relics(ctx, parse_query("lodz trip"), "strict", 5, 0).hits) == 1
+    assert relics(ctx, parse_query("falcon"), "strict", 5, 0).hits == []
+
+
+def test_relics_page_with_the_last_saved_first(ctx):
+    from istota.search.framework import relics
+    with db.get_db(ctx.config.db_path) as conn:
+        for n, letter in enumerate("abc", start=1):
+            relic(conn, letter, "alice", f"log-{letter}", "Log", f"2026-12-0{n} 10:00:00")
+    first = relics(ctx, parse_query("log"), "strict", 2, 0)
+    rest = relics(ctx, parse_query("log"), "strict", 2, 2)
+    assert [h.id[-1] for h in first.hits] == ["c", "b"] and first.has_more
+    assert [h.id[-1] for h in rest.hits] == ["a"] and not rest.has_more
+
+
+def test_relics_switched_off_are_not_found(ctx):
+    from istota.search.framework import relics
+    with db.get_db(ctx.config.db_path) as conn:
+        relic(conn, "a", "alice", "trip-plan", "Trip")
+    assert len(relics(ctx, parse_query("trip"), "strict", 5, 0).hits) == 1
+    ctx.config.relics.enabled = False
+    assert relics(ctx, parse_query("trip"), "strict", 5, 0).hits == []

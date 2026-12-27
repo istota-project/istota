@@ -115,10 +115,18 @@ def like_predicate(columns: list[str], terms: list[Term], mode: str) -> tuple[st
     return (" AND " if mode == "strict" else " OR ").join(predicates), params
 
 
-def text_matches(text: str | None, terms: list[Term], mode: str) -> bool:
+def text_matches(text: str | None, terms: list[Term], mode: str, *, fold: bool = False) -> bool:
+    """Whether every term (``relaxed``: some term) is somewhere in ``text``.
+    ``fold=True`` compares through ``fold_text``, and a term that folds to
+    nothing is left out."""
     _check_mode(mode)
     if not text or not terms:
         return False
+    if fold:
+        folded = fold_text(text)
+        needles = [needle for needle in (fold_text(term.text) for term in terms) if needle]
+        found = [needle in folded for needle in needles]
+        return bool(found) and (all(found) if mode == "strict" else any(found))
     value = text.translate(_ASCII_LOWER)
     matches = [term.text.translate(_ASCII_LOWER) in value for term in terms]
     return all(matches) if mode == "strict" else any(matches)

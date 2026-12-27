@@ -6,7 +6,9 @@ import type { WorkspacePlace } from '$lib/api';
 import Files from './+page.svelte';
 
 const api = vi.hoisted(() => ({}) as ApiDouble);
-const identity = vi.hoisted(() => ({ user: { username: 'alice', bot_name: 'Helper' } }));
+const identity = vi.hoisted(() => ({
+  user: { username: 'alice', bot_name: 'Helper', features: { relics: false } },
+}));
 vi.mock('$lib/api', () => api);
 vi.mock('$lib/fileViewer/store.svelte', () => ({ viewer: { openFile: vi.fn() } }));
 vi.mock('$lib/userContext', () => ({ getCurrentUser: () => identity }));
@@ -52,6 +54,7 @@ const configFiles = [
 
 beforeEach(() => {
   vi.clearAllMocks();
+  identity.user.features.relics = false;
   localStorage.clear();
   __history.reset('/istota/files');
   api.getWorkspacePins.mockResolvedValue({ pins: [] });
@@ -93,6 +96,17 @@ it('collects the bot folder entries under one section named for the bot', async 
   expect(within(sidebar).queryByText('USER.md')).toBeNull();
   expect(within(sidebar).queryByText('notes')).toBeNull();
   expect(within(sidebar).getByRole('button', { name: /Linked folders/ })).toBeTruthy();
+});
+
+it('links to the Relics page last, where relics are on', async () => {
+  identity.user.features.relics = true;
+  render(Files);
+  const section = await botSection();
+  const link = within(section).getByRole('link', { name: 'Relics' });
+  expect(link).toHaveAttribute('href', '/relics/');
+  expect(link).not.toHaveAttribute('aria-current');
+  await within(section).findByRole('link', { name: 'Scripts' });
+  expect(within(section).getAllByRole('link').at(-1)).toBe(link);
 });
 
 async function openIndex(name: string) {

@@ -124,6 +124,34 @@ it('filters, appends a second page, and explicitly requests transactions', async
     ),
   );
 });
+it('opens a relic with a full page load and offers its source where relics are on', async () => {
+  const navigate = vi.fn();
+  const id = 'a1b2c3d4e5f60718';
+  api.search.mockResolvedValue({
+    query: 'hello',
+    groups: [group('relics', [{ ...hit('Trip plan'), link: { type: 'relic', id } }])],
+  });
+  render(SearchDialog, {
+    open: true,
+    userId: 'alice',
+    controller,
+    features: { relics: true },
+    navigate,
+  });
+  await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'hello' } });
+  await screen.findByRole('option');
+  await chooseSource('Relics');
+  await waitFor(() =>
+    expect(api.search).toHaveBeenLastCalledWith(
+      'hello',
+      expect.objectContaining({ sources: ['relics'] }),
+    ),
+  );
+  await fireEvent.click(await screen.findByRole('option', { name: /Trip plan/ }));
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith(`${base}/relics/${id}/`));
+  expect(navigation.goto).not.toHaveBeenCalled();
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
 it('opens files through the viewer and skips results with refused routes', async () => {
   await open([
     group('memory', [

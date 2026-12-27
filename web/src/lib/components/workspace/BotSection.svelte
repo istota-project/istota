@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Icon, CategoryGroup, ListRow } from '@minot/ui';
   import {
+    AppWindow,
     BookOpen,
     FileCode,
     FileText,
@@ -24,6 +25,7 @@
     warnings = {},
     current,
     viewOpen,
+    relicsHref,
     href,
     viewHref,
     onNavigate,
@@ -38,6 +40,8 @@
     current: IndexView | 'home' | null;
     /** False while a room or group folder is open: its index entry is then an ancestor, not the page. */
     viewOpen: boolean;
+    /** The Relics page, which is not part of this one; absent where relics are off. */
+    relicsHref?: string;
     href: (place: string, path?: string) => string;
     viewHref: (view: IndexView) => string;
     onNavigate: (event: MouseEvent, place: string, path?: string) => void;
@@ -92,6 +96,13 @@
         {/snippet}
       </ListRow>
     {/each}
+    {#if relicsHref}
+      <ListRow href={relicsHref}>
+        {#snippet icon()}<span class="entry-icon"><Icon icon={AppWindow} size="sm" /></span
+          >{/snippet}
+        Relics
+      </ListRow>
+    {/if}
   </CategoryGroup>
 </section>
 
