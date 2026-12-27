@@ -77,7 +77,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Development tasks are told to keep repository copies, package caches and trial installs on disk. A sandbox's `/tmp` is held in memory, and one task that built its test setup there took 2.8 GB and set off the host memory notice.
 - Posts in Feeds no longer show the code of a script or stylesheet as text. Feed posts and newsletters are now cleaned with `nh3`, which is maintained and faster, in place of `bleach`, which is not maintained any more.
 - Deleting one day of a repeating all-day event is saved in the form other calendar apps expect. Some of them could still show the day.
-- A calendar feed whose name has a comma or semicolon in it is read and shared with its right name, without a stray backslash.
 
 ## [0.59.0] - 2026-12-25
 

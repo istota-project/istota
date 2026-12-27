@@ -362,7 +362,7 @@ enable_error_code = ["ignore-without-code"]
 [[tool.mypy.overrides]]
 # Installed, with no types of their own. Named, so a misspelled import of
 # anything else is still an error.
-module = ["lxml.*", "pyrage.*", "requests.*"]
+module = ["lxml.*", "pyrage.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
