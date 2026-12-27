@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isPicturePost, postTitle, titleRepeatsBody } from './title';
+import { isPicturePost, postTitle, titleRepeatsBody, titleStandsForBody } from './title';
 
 describe('postTitle', () => {
   it('drops a file name standing in for a title on a picture', () => {
@@ -31,9 +31,21 @@ describe('titleRepeatsBody', () => {
   });
 });
 
+const post = (content: string, images = ['/a.jpg']) => ({ title: '', images, content });
+
 it('tells a captioned picture from an article that has one', () => {
-  const post = (content: string, images = ['/a.jpg']) => ({ title: '', images, content });
   expect(isPicturePost(post('<p>Oak. 1910.</p>'))).toBe(true);
   expect(isPicturePost(post(`<p>${'Long story. '.repeat(60)}</p>`))).toBe(false);
   expect(isPicturePost(post('<p>Oak. 1910.</p>', []))).toBe(false);
+});
+
+it('lets the title stand for a caption, not for an article that opens with it', () => {
+  const title = 'The harbour in winter: part two';
+  const story = '<p>Long story. '.repeat(60);
+  const standsFor = (own: string, content: string) =>
+    titleStandsForBody({ ...post(content), title: own });
+  expect(standsFor(title, `<p>${title}</p>`)).toBe(true);
+  expect(standsFor('The harbour in…', `<p>${title}</p>${story}`)).toBe(true);
+  expect(standsFor(title, `<h1>${title}</h1>${story}`)).toBe(false);
+  expect(standsFor(title, story)).toBe(false);
 });

@@ -1,4 +1,4 @@
-"""Cleaning a newsletter's mail body before it is sanitized (`feeds/newsletters/clean.py`)."""
+"""Cleaning a mail body before it is sanitized (`feeds/mail/clean.py`)."""
 
 import ast
 import time
@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from istota.feeds.newsletters import clean
-from istota.feeds.newsletters.clean import clean_newsletter
+from istota.feeds.mail import clean
+from istota.feeds.mail.clean import clean_mail
 from istota.feeds.poller import body_fields
 from istota.lib.mail_links import strip_tracking_params
 
@@ -16,7 +16,7 @@ READER = "reader@example.com"
 
 
 def _html(html, plain="", **kwargs):
-    return clean_newsletter(html, plain, own_address=READER, **kwargs).html
+    return clean_mail(html, plain, own_address=READER, **kwargs).html
 
 
 def _stored(html, plain="", **kwargs):
@@ -49,7 +49,7 @@ ISSUE = """<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "x.dtd
 
 class TestAnIssue:
     def test_what_is_left_is_the_article(self):
-        cleaned = clean_newsletter(ISSUE, "", own_address=READER)
+        cleaned = clean_mail(ISSUE, "", own_address=READER)
         body = body_fields(cleaned.html)
         assert body.content_text == (
             "The tide table Barbarella Kane walked the pier for a week, and wrote down what "
@@ -60,7 +60,7 @@ class TestAnIssue:
         assert cleaned.web_url == "https://click.example.net/x9"
 
     def test_the_uncleaned_text_keeps_what_the_cleaning_took(self):
-        text = clean_newsletter(ISSUE, "Plain  part\nhere", own_address=READER).text
+        text = clean_mail(ISSUE, "Plain  part\nhere", own_address=READER).text
         assert "Boats, tides and a lost key" in text
         assert "Sent to reader@example.com by Harbour Notes, 1 Pier Road. Unsubscribe" in text
         assert text.endswith("Plain part here")
@@ -126,6 +126,270 @@ class TestPixels:
     ])
     def test_a_picture_stays(self, attributes):
         assert "<img" in _html(f"<p>words</p><img {attributes}>")
+
+
+def _substack(transforms, name="a_1100x600.jpeg"):
+    source = f"https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2F{name}"
+    return f"https://substackcdn.com/image/fetch/$s_!AbCd!,{transforms},f_auto,q_auto:good/{source}"
+
+
+class TestSubstack:
+    PHOTO = _substack("x", "photo_400x400.jpeg").replace(",x,", ",")
+    LOGO = _substack("w_72,h_72,c_fill")
+    BANNER = _substack("w_1100,c_limit", "banner_1100x220.png")
+    FIRST = _substack("w_1100,c_limit", "first.jpeg")
+    SECOND = _substack("w_1100,c_limit", "second.jpeg")
+    BUTTON = (
+        "https://substackcdn.com/image/fetch/$s_!AbCd!,w_366,c_limit,f_auto/"
+        "https%3A%2F%2Fsubstack.com%2Fimg%2Femail%2Fstart-your-substack-button%402x.png"
+    )
+    TITLE = (
+        '<h1><a href="https://substack.com/app-link/post?publication_id=1&amp;post_id=2">'
+        "The tide table</a></h1>"
+    )
+
+    def _post(self, *pictures, above=(), end="", **kwargs):
+        body = "".join(f'<div><img src="{src}"></div><p>words</p>' for src in pictures)
+        head = "".join(f'<div><a href="https://example.com/"><img src="{src}"></a></div>' for src in above)
+        byline = f'<a href="https://substack.com/@kane"><img src="{self.PHOTO}"></a>'
+        foot = f'<p><a href="https://example.com/start"><img src="{self.BUTTON}"></a></p>'
+        head += '<div>Forwarded this email? <a href="https://example.com/s">Subscribe here</a> for more</div>'
+        app = '<div><a href="https://open.substack.com/pub/kane/p/tide">READ IN APP</a></div>'
+        bar = "".join(
+            f'<div><a href="https://substack.com/app-link/post?post_id=2">{label}</a></div>'
+            for label in ("Like", "Comment")
+        )
+        html = f"{head}{self.TITLE}<h3>A subtitle</h3><div>{byline}</div><div>Dec 25</div>{app}{body}{end}{bar}"
+        return _stored(html + "<p>© 2026 Barbarella Kane</p><p>1 Pier Road</p>" + foot, **kwargs)
+
+    @pytest.mark.parametrize("above", ["", "LOGO", "BANNER"])
+    def test_the_first_picture_of_the_text_leads(self, above):
+        post = self._post(self.FIRST, self.SECOND, above=[getattr(self, above)] if above else [])
+        assert post.image_urls == [self.FIRST]
+        assert post.content_html.count("<img") == 1
+        assert self.SECOND in post.content_html
+
+    def test_the_text_starts_below_the_title(self):
+        post = self._post(self.FIRST, above=[self.BANNER])
+        assert post.content_text == "The tide table A subtitle words"
+        assert self._post(self.FIRST, subject="The tide table").content_text == "A subtitle words"
+
+    @pytest.mark.parametrize("end", [
+        '<p>You\'re currently a free subscriber to <a href="https://example.com/">Harbour Notes</a>. '
+        'For the full experience, <a href="https://example.com/u">upgrade your subscription.</a></p>'
+        '<p><a href="https://example.com/u"><span>Upgrade to paid</span></a></p>',
+        "<h3>Invite your friends and earn rewards</h3><p>If you enjoy Harbour Notes, share it with "
+        "your friends and earn rewards when they subscribe.</p>",
+        "<p>Thanks for reading Harbour Notes! Subscribe for free to receive new posts and support my work.</p>",
+    ])
+    def test_an_offer_is_left_out(self, end):
+        post = self._post(self.FIRST, subject="The tide table", end=end)
+        assert post.content_text == "A subtitle words"
+        assert "<p></p>" not in post.content_html and "<h3></h3>" not in post.content_html
+
+    @pytest.mark.parametrize("line", [
+        "Subscribe to Harbour Notes to unlock the rest.", "Keep reading with a 7-day free trial",
+    ])
+    def test_a_post_cut_off_says_so(self, line):
+        end = (
+            f'<h2>{line}</h2><p>Become a paying subscriber.</p><p><a href="https://example.com/u">'
+            "Start trial</a></p><h3>A subscription gets you:</h3><ul><li>All posts</li></ul>"
+        )
+        post = self._post(self.FIRST, subject="The tide table", end=end)
+        assert post.content_text == f"A subtitle words {line}"
+
+    def test_the_words_of_the_author_stay(self):
+        end = (
+            '<p>Please <a href="https://example.com/s">share</a> this, or '
+            '<a href="https://example.com/p">subscribe</a>.</p><p>I read in app stores.</p>'
+        )
+        post = self._post(self.FIRST, subject="The tide table", end=end)
+        assert post.content_text == "A subtitle words Please share this, or subscribe . I read in app stores."
+
+    def test_a_chat_thread_is_its_message(self):
+        html = (
+            "<div><p>Barbarella Kane just started a thread</p></div>"
+            '<p>Join the chat for <a href="https://example.com/">Harbour Notes</a> now in the '
+            '<a href="https://substack.com/app/app-store-redirect">Substack app</a>.</p>'
+            "<div>From the Harbour Notes chat</div>"
+            "<div><strong>Barbarella Kane</strong> <span>High water at noon.</span></div>"
+            '<div><a href="https://open.substack.com/chat/posts/1">Join chat</a></div>'
+        )
+        assert _html(html) == "<div> <span>High water at noon.</span></div>"
+
+    def test_another_publisher_keeps_its_words(self):
+        html = '<p>Kane just started a thread</p><p><a href="https://example.com/">Share</a></p>'
+        assert _html(html) == html
+
+    def test_a_post_with_no_picture_has_none(self):
+        post = self._post(above=[self.LOGO])
+        assert post.image_urls == []
+        assert "<img" not in post.content_html
+
+    def test_the_only_picture_leads_from_above_the_title(self):
+        assert self._post(above=[self.BANNER]).image_urls == [self.BANNER]
+
+    def test_a_picture_before_a_heading_of_the_text_stays(self):
+        html = f'<img src="{self.FIRST}"><h1>Part one</h1><img src="{self.SECOND}">'
+        assert _html(html) == html
+
+    @pytest.mark.parametrize("src", [
+        _substack("w_188,c_limit"), _substack("w_1300,h_650,c_fill"), _substack("w_140,c_limit"),
+        "https://substackcdn.com/image/youtube/w_728,c_limit/l_play,w_120/abc",
+        "https://substackcdn.com/image/fetch/",
+        "https://example.com/image/fetch/f_auto/a.jpg",
+    ])
+    def test_a_picture_of_the_text_stays(self, src):
+        assert "<img" in _html(f'<p>words</p><img src="{src}">')
+
+
+class TestSemafor:
+    PICTURE = "https://img.semafor.com/0a1b-1340x760.png?w=1152"
+    SHARE = "".join(
+        f'<div><a href="https://semafor.com/s/a"><img src="https://static.semafor.com/_app/static/images/{name}.png"></a></div>'
+        for name in ("x-post", "email-link", "link")
+    )
+    AD = (
+        '<div><a href="https://sli.semafor.com/click?s=1"><img src="https://sli.semafor.com/imp?s=1"></a></div>'
+    )
+    MASTHEAD = (
+        '<div><img src="https://img.semafor.com/0c0d-1200x195.png"></div><div>Oslo</div><div>December 17, 2026</div>'
+        '<div><a href="https://semafor.com/s/b"><span>Sign up for our free email briefings</span><span>→</span></a></div>'
+    )
+    FOOTER = (
+        "<div>You’re receiving this email because you signed up for briefings.</div>"
+        '<div><a href="https://www.liveintent.com/ad-choices/"><img src="https://c.licasd.com/ads/1/2.png"></a></div>'
+    )
+
+    def _item(self, label, text):
+        return f"<div><span>↓</span></div><div><span>{label}</span></div>{text}{self.SHARE}"
+
+    def test_the_items_are_left(self):
+        post = _stored(
+            f'{self.MASTHEAD}{self.AD}<h2>The World Today</h2><img src="{self.PICTURE}">'
+            + self._item("1", "<h2>High water</h2><p>The pier flooded.</p>"
+                "<p>For the latest from the coast, subscribe to Semafor’s "
+                '<a href="https://semafor.com/s/c">Energy briefing</a>. →</p>')
+            + self.AD + self._item("Plug", "<p>Read a magazine.</p>")
+            + self._item("Flagging", "<p>12</p><p>A vote on Monday.</p>") + self.FOOTER
+        )
+        assert post.image_urls == [self.PICTURE]
+        assert post.content_text == (
+            "The World Today High water The pier flooded. Flagging 12 A vote on Monday."
+        )
+        assert "<img" not in post.content_html and "<p></p>" not in post.content_html
+
+    def test_another_publisher_keeps_its_words(self):
+        html = "<div>↓</div><div>1</div><p>You’re receiving this email because you asked.</p>"
+        assert _html(html) == html
+
+    @pytest.mark.parametrize("src", [
+        "https://img.semafor.com/0a1b-5320x3992.png?rect=0,1,5320,3990",
+        "https://img.semafor.com/0a1b.png", "https://example.com/0a1b-1200x100.png",
+    ])
+    def test_a_picture_of_the_text_stays(self, src):
+        assert "<img" in _html(f'<p>words</p><img src="{src}">')
+
+
+class TestTheServicesThatSendNewsletters:
+    """Mailchimp, Buttondown and beehiiv (``mail/platforms.py``)."""
+
+    ADDRESS = "<p>Harbour Notes</p><p>12 Quay Street</p><p>Port Example</p>"
+
+    def _text(self, html, subject="Low tide"):
+        return " | ".join(_stored(html, subject=subject).content_text.split("\n"))
+
+    def _post(self, html, subject="Low tide"):
+        return _stored(html, subject=subject)
+
+    def test_mailchimp(self):
+        post = self._post(
+            '<p>NOTE: This may be cut short. <a href="https://mailchi.mp/harbour/12">View it in full</a>.</p>'
+            '<p>If a friend forwarded it to you, <a href="https://harbour.us2.list-manage.com/subscribe">'
+            "subscribe here</a>.</p>"
+            "<p>The water was low.</p>"
+            "<p><em>Copyright © 2026 Harbour Notes</em></p><p>Our mailing address is:</p>" + self.ADDRESS +
+            "<p>Want to change how you receive these emails?</p>"
+            '<img src="https://cdn-images.mailchimp.com/monkey_rewards/a.png">')
+        assert post.content_text.strip() == "The water was low."
+        assert post.image_urls == []
+
+    def test_a_long_reason_for_the_mail_starts_the_footer(self):
+        text = self._text(
+            '<p>The <a href="https://us.list-manage.com/a">water</a> was low.</p>'
+            f"<p>You're receiving this email because you subscribed. {'It comes on Sundays. ' * 30}</p>"
+            + self.ADDRESS)
+        assert text.strip() == "The water was low."
+
+    def test_buttondown(self):
+        text = self._text(
+            "<h1>Harbour Notes</h1><p>A blog about tides.</p><h2>Low tide</h2><p>The water was low.</p>"
+            "<h2>Share and subscribe:</h2>"
+            '<p>Received this email from a friend? <a href="https://buttondown.com/harbour">Subscribe here.</a></p>'
+            '<p>Powered by <a href="https://buttondown.com/refer/harbour">Buttondown</a>.</p>',
+            subject="[Harbour Notes] Low tide")
+        assert text.strip() == "The water was low."
+
+    def test_beehiiv(self):
+        link = "https://link.mail.beehiiv.com/ss/c/1"
+        picture = "https://media.beehiiv.com/uploads/asset/file/tide.jpg"
+        post = self._post(
+            '<img src="https://media.beehiiv.com/uploads/asset/file/logo.png"><h1>Low tide</h1>'
+            f'<p>In partnership with</p><p><a href="{link}"><img src="https://media.beehiiv.com/ad.png"></a></p>'
+            f'<p>The water was low.</p><img src="{picture}"><p>Yours, Barbarella</p>'
+            f'<p>Update your email preferences or unsubscribe <a href="{link}">here</a></p>'
+            f'<p>© 2026 Harbour Notes</p>{self.ADDRESS}<p><a href="{link}">Powered by beehiiv</a></p>')
+        assert " ".join(post.content_text.split()) == "The water was low. Yours, Barbarella"
+        assert post.image_urls == [picture] and "ad.png" not in post.content_html
+
+    def test_the_only_picture_is_kept_above_the_title(self):
+        picture = "https://media.beehiiv.com/uploads/asset/file/tide.jpg"
+        assert self._post(f'<img src="{picture}"><h1>Low tide</h1><p>words</p>').image_urls == [picture]
+
+    def test_a_footer_line_with_a_paragraph_below_it_is_no_footer(self):
+        text = self._text(
+            '<p><a href="https://mailchi.mp/a">Tides</a></p><p>Our mailing address is new.</p>'
+            f"<p>{'The harbour office moved. ' * 20}</p>")
+        assert "Our mailing address is new." in text and "The harbour office moved." in text
+
+    def test_other_mail_keeps_the_same_words(self):
+        assert "Our mailing address is new." in self._text("<p>words</p><p>Our mailing address is new.</p>")
+
+
+def test_an_ad_slot_is_not_the_hero():
+    picture = "https://harbour.example.com/tide.jpg"
+    post = _stored(
+        f'<img src="https://sli.harbour.example.com/imp?s=1&amp;li=2"><p>words</p><img src="{picture}">')
+    assert post.image_urls == [picture] and "/imp" not in post.content_html
+
+
+def test_the_senders_photo_of_buy_me_a_coffee_is_not_the_hero():
+    photo = "https://cdn.buymeacoffee.com/uploads/profile_pictures/2026/01/a.jpg@300w_0e.jpg"
+    picture = "https://cdn.buymeacoffee.com/uploads/project_updates/2026/01/b.jpg"
+    post = _stored(f'<img src="{photo}"><p>words</p><img src="{picture}">')
+    assert post.image_urls == [picture]
+
+
+class TestARepeatedTitle:
+    @pytest.mark.parametrize("heading", [
+        "<h1>Grand tour: part 2</h1>",
+        '<h2><a href="https://example.com/2"> Grand <b>Tour</b>: Part&nbsp;2 </a></h2>',
+    ])
+    def test_the_first_heading_is_left_out(self, heading):
+        out = _html(f"<div>{heading}<p>Hello</p></div>", subject="\U0001f30a Grand Tour: Part 2")
+        assert out == "<div><p>Hello</p></div>"
+
+    @pytest.mark.parametrize("html", [
+        "<h1>Grand Tour: Part 1</h1><p>Hello</p>",
+        "<h1>Harbour Notes</h1><h2>Grand Tour: Part 2</h2><p>Hello</p>",
+        '<h1><img src="https://example.com/a.jpg">Grand Tour: Part 2</h1><p>Hello</p>',
+        "<p>Grand Tour: Part 2</p>",
+    ])
+    def test_anything_else_stays(self, html):
+        assert _html(html, subject="Grand Tour: Part 2") == html
+
+    def test_a_subject_of_signs_matches_nothing(self):
+        assert _html("<h1>***</h1><p>Hello</p>", subject="!!!") == "<h1>***</h1><p>Hello</p>"
 
 
 class TestLinks:
@@ -214,7 +478,7 @@ class TestWebVersion:
     ])
     def test_from_the_label(self, label):
         html = f'<p>words of the issue</p><p><a href="https://example.com/p/1?utm_source=m">{label}</a></p>'
-        cleaned = clean_newsletter(html, "", own_address=READER)
+        cleaned = clean_mail(html, "", own_address=READER)
         assert cleaned.web_url == "https://example.com/p/1"
         assert cleaned.html == "<p>words of the issue</p>"
 
@@ -224,7 +488,7 @@ class TestWebVersion:
     ])
     def test_not_from_another_link(self, label):
         html = f'<p><a href="https://example.com/p/1">{label}</a></p>'
-        cleaned = clean_newsletter(html, "", own_address=READER)
+        cleaned = clean_mail(html, "", own_address=READER)
         assert cleaned.web_url is None
         assert label in cleaned.html
 
@@ -234,18 +498,18 @@ class TestWebVersion:
             '<a href="https://example.com/1">View online</a>'
             '<a href="https://example.com/2">View online</a>'
         )
-        assert clean_newsletter(html, "", own_address=READER).web_url == "https://example.com/1"
+        assert clean_mail(html, "", own_address=READER).web_url == "https://example.com/1"
 
     def test_list_post_comes_first(self):
         html = '<p>words</p><a href="https://example.com/1">View online</a>'
         post = "<mailto:post@example.com>, <https://example.com/p/tides?utm_source=x>"
-        cleaned = clean_newsletter(html, "", own_address=READER, list_post=post)
+        cleaned = clean_mail(html, "", own_address=READER, list_post=post)
         assert cleaned.web_url == "https://example.com/p/tides"
 
     @pytest.mark.parametrize("post", [None, "", "NO", "<mailto:post@example.com>", "<javascript:x>"])
     def test_a_list_post_that_is_no_web_address(self, post):
         html = '<p>words</p><a href="https://example.com/1">View online</a>'
-        cleaned = clean_newsletter(html, "", own_address=READER, list_post=post)
+        cleaned = clean_mail(html, "", own_address=READER, list_post=post)
         assert cleaned.web_url == "https://example.com/1"
 
 
@@ -308,7 +572,7 @@ class TestOwnAddress:
         assert 'href="https://example.com/a?id=1"' in out
 
     def test_removed_from_the_web_version_and_the_plain_part(self):
-        cleaned = clean_newsletter(
+        cleaned = clean_mail(
             "", f"For {READER}: hello", own_address=READER,
             list_post=f"<https://example.com/p?to={READER}>",
         )
@@ -316,7 +580,7 @@ class TestOwnAddress:
         assert cleaned.html == "<p>For : hello</p>"
 
     def test_no_address_removes_nothing(self):
-        assert clean_newsletter("<p>a@example.com</p>", "", own_address="").html == "<p>a@example.com</p>"
+        assert clean_mail("<p>a@example.com</p>", "", own_address="").html == "<p>a@example.com</p>"
 
 
 class TestEmptyBlocks:
@@ -351,7 +615,7 @@ class TestFallback:
 
     def test_too_big(self):
         html = "<p>" + "x" * clean.MAX_INPUT_CHARS + "</p>"
-        cleaned = clean_newsletter(html, self.PLAIN, own_address=READER)
+        cleaned = clean_mail(html, self.PLAIN, own_address=READER)
         assert cleaned.html == self.AS_HTML
         assert cleaned.text == "One <b> line Two & more"
 
@@ -374,7 +638,7 @@ class TestFallback:
         assert _html(f"<p>x&#{'1' * 5000};</p>", self.PLAIN) == self.AS_HTML
 
     def test_neither_part(self):
-        cleaned = clean_newsletter(None, None, own_address=READER)
+        cleaned = clean_mail(None, None, own_address=READER)
         assert (cleaned.html, cleaned.text, cleaned.web_url) == (None, "", None)
 
     def test_an_unclosed_style_does_not_take_the_rest(self):
@@ -440,7 +704,7 @@ def test_no_module_runs_a_css_selector_on_a_parsed_document():
         path for path in SRC.rglob("*.py")
         if "from bs4" in (text := path.read_text(encoding="utf-8")) or "import bs4" in text
     ]
-    assert SRC / "feeds/newsletters/clean.py" in users
+    assert SRC / "feeds/mail/clean.py" in users
     selectors = {"select", "select_one", "css", "soupsieve"}
     for path in users:
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -453,5 +717,5 @@ def test_no_module_runs_a_css_selector_on_a_parsed_document():
 def test_a_link_whose_target_holds_the_readers_address_keeps_its_target():
     link = ("https://click.example.net/c?url=https%3A%2F%2Fexample.com%2Fa%3Fid%3D7%26u%3D"
             + READER.replace("@", "%2540"))
-    html = clean_newsletter(f'<p><a href="{link}">Read it</a></p>', "", own_address=READER).html
+    html = clean_mail(f'<p><a href="{link}">Read it</a></p>', "", own_address=READER).html
     assert 'href="https://example.com/a?id=7"' in html

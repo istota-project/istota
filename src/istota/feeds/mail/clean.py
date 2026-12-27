@@ -1,4 +1,4 @@
-"""A newsletter's mail body as HTML worth reading, before ``sanitize_html``.
+"""A mail body as HTML worth reading, before ``sanitize_html``.
 
 Sanitizing decides what is safe and keeps no ``style``, ``width`` or
 ``height``, so whatever needs those is decided here: what is hidden, what is a
@@ -30,6 +30,8 @@ from bs4.builder import ParserRejectedMarkup
 from bs4.builder._htmlparser import BeautifulSoupHTMLParser, HTMLParserTreeBuilder
 from bs4.element import PreformattedString, Tag
 
+from istota.feeds.mail import platforms, semafor, substack
+from istota.feeds.mail.blocks import letters
 from istota.feeds.models import safe_http_url
 from istota.feeds.sanitize import ALLOWED_ATTRS, ALLOWED_TAGS
 from istota.lib.html_clean import (
@@ -66,18 +68,20 @@ class Cleaned:
     #: for a split's phrase in it; it is never shown. The plain part alone when
     #: the HTML could not be read.
     text: str
-    #: The issue on the publisher's site.
+    #: The mail's own page on the sender's site.
     web_url: str | None
 
 
-def clean_newsletter(
-    html: str | None, plain: str | None, *, own_address: str, list_post: str | None = None,
+def clean_mail(
+    html: str | None, plain: str | None, *, own_address: str,
+    subject: str = "", list_post: str | None = None,
 ) -> Cleaned:
     """Clean one message, given its decoded HTML and plain text parts.
 
-    ``list_post`` is the ``List-Post`` header, which some publishers point at
-    the issue's own page. HTML that is too big, too deep or empty once cleaned
-    falls back to the plain part.
+    A first heading that repeats ``subject`` is left out. ``list_post`` is the
+    ``List-Post`` header, which some publishers point at the mail's own page.
+    HTML that is too big, too deep or empty once cleaned falls back to the
+    plain part.
     """
     html, plain = html or "", (plain or "")[:MAX_INPUT_CHARS]
     address = own_address.strip()
@@ -92,6 +96,10 @@ def clean_newsletter(
         except RecursionError:
             pass
         else:
+            substack.drop_chrome(out)
+            semafor.drop_chrome(out)
+            platforms.drop_chrome(out, subject)
+            _drop_repeated_title(out, subject)
             body = "".join(out).strip() if found.shown else None
             text = "".join(survey.text)
             web_url = web_url or survey.web_url
@@ -137,7 +145,7 @@ def _plain_as_html(plain: str, address: str) -> str:
 
 
 class _TooBig(Exception):
-    """More nesting or more elements than a newsletter has."""
+    """More nesting or more elements than mail has."""
 
 
 class _Soup(BeautifulSoup):
@@ -279,6 +287,30 @@ def _is_pixel(img: Tag, style: dict[str, str]) -> bool:
     except ValueError:
         return False
     return bool(_OPEN_PATH_RE.search(path))
+
+
+_HEADING_RE = re.compile(r"<(h[1-6])[ >]")
+
+
+def _drop_repeated_title(out: list[str], title: str) -> None:
+    """Take out the first heading when it says what the subject says, since the
+    post has the subject as its title."""
+    wanted = letters(title)
+    if not wanted:
+        return
+    for start, piece in enumerate(out):
+        heading = _HEADING_RE.match(piece)
+        if not heading:
+            continue
+        closing = f"</{heading[1]}>"
+        end = next((i for i in range(start, len(out)) if out[i] == closing), None)
+        if end is None:
+            return
+        words = "".join(p for p in out[start:end] if not p.startswith("<"))
+        has_picture = any(p.startswith(("<img", "<video")) for p in out[start:end])
+        if not has_picture and letters(html_module.unescape(words)) == wanted:
+            out[start:end + 1] = []
+        return
 
 
 class _Label(NamedTuple):
@@ -467,7 +499,12 @@ def _write(tag: Tag, writer: _Writer, around: _Around) -> _Found:
         writer.out.append(_open_tag(tag, "source", writer.address))
         return _NOTHING
     if name == "img":
-        if not tag.get("src", "").strip() or _is_pixel(tag, style):
+        src = tag.get("src", "")
+        if (
+            not src.strip() or _is_pixel(tag, style)
+            or substack.is_chrome_picture(src) or semafor.is_chrome_picture(src)
+            or platforms.is_chrome_picture(src)
+        ):
             return _NOTHING
         writer.out.append(_open_tag(tag, "img", writer.address))
         return _Found(shown=True, media=True)

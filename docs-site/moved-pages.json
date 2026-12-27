@@ -1250,5 +1250,33 @@
       "credential-proxy": "/reference/environment-variables#a-tasks-environment",
       "the-stack": "/reference/environment-variables#hostenv-and-env"
     }
+  },
+  {
+    "from": "/reference/modules/feeds",
+    "to": "/reference/modules/feeds",
+    "anchors": {
+      "newsletters-from-gmail": "/reference/modules/feeds#gmail-labels"
+    }
+  },
+  {
+    "from": "/how-to/records/follow-feeds",
+    "to": "/how-to/records/follow-feeds",
+    "anchors": {
+      "add-newsletters-from-gmail": "/how-to/records/follow-feeds#read-a-gmail-label-as-feeds"
+    }
+  },
+  {
+    "from": "/reference/google-workspace",
+    "to": "/reference/google-workspace",
+    "anchors": {
+      "newsletters-for-the-feed-reader": "/reference/google-workspace#gmail-labels-in-the-feed-reader"
+    }
+  },
+  {
+    "from": "/development/internals/feeds",
+    "to": "/development/internals/feeds",
+    "anchors": {
+      "newsletters-from-gmail": "/development/internals/feeds#gmail-labels"
+    }
   }
 ]

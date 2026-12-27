@@ -1,19 +1,19 @@
-"""Which newsletter a message belongs to, and which mail is not an issue."""
+"""Which feed a message belongs to, and which mail is left out."""
 
 from datetime import datetime, timezone
 
 import pytest
 
 from istota.feeds import db as feeds_db
-from istota.feeds.newsletters.clean import clean_newsletter
-from istota.feeds.newsletters.identity import (
+from istota.feeds.mail.clean import clean_mail
+from istota.feeds.mail.identity import (
     SKIP_AUTH,
     SKIP_TRANSACTIONAL,
     Identity,
-    newsletter_identity,
+    mail_identity,
     skip_reason,
 )
-from istota.feeds.sources import add_source, list_newsletters, route_identity, split_newsletter
+from istota.feeds.sources import add_source, list_mail_feeds, route_identity, split_mail_feed
 
 NOW = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
 
@@ -32,7 +32,7 @@ class TestIdentity:
         ("Harbour\r\n Notes <harbour.\r\n example.com>", Identity("list:harbour.example.com", "Harbour Notes")),
     ])
     def test_a_list_id_with_a_phrase(self, list_id, expected):
-        assert newsletter_identity(_headers(list_id=list_id, **{"from": "x@example.com"})) == expected
+        assert mail_identity(_headers(list_id=list_id, **{"from": "x@example.com"})) == expected
 
     @pytest.mark.parametrize("list_id", [
         "<8b7a1e2f1fmc.1234567.list-id.example.net>",
@@ -43,19 +43,50 @@ class TestIdentity:
         "8b7a1e2f1fmc.1234567.list-id.example.net",
     ])
     def test_a_phrase_that_is_an_id_is_not_a_title(self, list_id):
-        found = newsletter_identity(_headers(
+        found = mail_identity(_headers(
             list_id=list_id, **{"from": '"Harbour Notes" <news@example.com>'},
         ))
         assert found == Identity("list:8b7a1e2f1fmc.1234567.list-id.example.net", "Harbour Notes")
 
-    def test_substack_is_one_newsletter_under_varying_from_names(self):
+    def test_mailchimp_adds_letters_to_the_id_in_the_phrase(self):
+        found = mail_identity(_headers(
+            list_id="8b7a1e2f1fmc list <8b7a1e2f1f.1234567.list-id.example.net>",
+            **{"from": '"Harbour Notes" <news@example.com>'},
+        ))
+        assert found == Identity("list:8b7a1e2f1f.1234567.list-id.example.net", "Harbour Notes")
+
+    def test_substack_is_one_mail_feed_under_varying_from_names(self):
         found = {
-            newsletter_identity(_headers(
+            mail_identity(_headers(
                 list_id="<slowcinema.substack.com>", **{"from": f"{name} <slowcinema@substack.com>"},
             ))
             for name in ("Slow Cinema", "Barbarella Kane from Slow Cinema", "Slow Cinema Podcast")
         }
-        assert found == {Identity("list:slowcinema.substack.com", "slowcinema")}
+        assert {identity.value for identity in found} == {"list:slowcinema.substack.com"}
+
+    @pytest.mark.parametrize("name, text, title", [
+        ("Slow Cinema", "", "Slow Cinema"),
+        ("Barbarella Kane from Slow Cinema", "", "Slow Cinema"),
+        ('Barbarella Kane from \\"Slow Cinema...\\"', "", "Slow Cinema..."),
+        ("Barbarella Kane", "You're currently a free subscriber to Slow Cinema.... For the full experience, upgrade",
+         "Slow Cinema..."),
+        ("Barbarella Kane", "Join the chat for Slow Cinema now in the Substack app", "Slow Cinema"),
+        ("Barbarella Kane", "the end. Subscribe to Slow Cinema to unlock the rest. Become", "Slow Cinema"),
+        ("kane@example.com", "", "slowcinema"),
+        ("", "", "slowcinema"),
+    ])
+    def test_a_substack_feed_has_the_name_of_the_newsletter(self, name, text, title):
+        headers = _headers(
+            list_id="<slowcinema.substack.com>", **{"from": f'"{name}" <slowcinema@substack.com>'},
+        )
+        assert mail_identity(headers, text).title == title
+
+    def test_a_newsletter_with_from_in_its_name(self):
+        headers = _headers(
+            list_id="<lettersfromtheharbour.substack.com>",
+            **{"from": "Letters from the Harbour <x@substack.com>"},
+        )
+        assert mail_identity(headers).title == "Letters from the Harbour"
 
     @pytest.mark.parametrize("sender, expected", [
         ('"Harbour Notes" <News@Example.com>', Identity("from:news@example.com", "Harbour Notes")),
@@ -63,20 +94,20 @@ class TestIdentity:
         ("", Identity("from:unknown sender", "unknown sender")),
     ])
     def test_without_a_list_id_the_sender(self, sender, expected):
-        assert newsletter_identity(_headers(**{"from": sender})) == expected
+        assert mail_identity(_headers(**{"from": sender})) == expected
 
     def test_an_empty_list_id_is_none(self):
-        found = newsletter_identity(_headers(list_id=" <> ", **{"from": "news@example.com"}))
+        found = mail_identity(_headers(list_id=" <> ", **{"from": "news@example.com"}))
         assert found.value == "from:news@example.com"
 
     def test_no_headers(self):
-        assert newsletter_identity({}).value == "from:unknown sender"
+        assert mail_identity({}).value == "from:unknown sender"
 
 
-def test_one_address_with_two_newsletters_splits_on_a_footer_line(tmp_path):
+def test_one_address_with_two_mail_feeds_splits_on_a_footer_line(tmp_path):
     """The line that tells them apart is one the cleaning removes."""
     def issue(letter):
-        return clean_newsletter(
+        return clean_mail(
             f"<p>Words of this issue.</p><p>You get <b>{letter}</b>&nbsp;weekly. "
             '<a href="https://click.example.net/1">Unsubscribe</a></p>',
             "", own_address="reader@example.com",
@@ -84,7 +115,7 @@ def test_one_address_with_two_newsletters_splits_on_a_footer_line(tmp_path):
 
     path = tmp_path / "feeds.db"
     feeds_db.init_db(path)
-    who = newsletter_identity(_headers(**{"from": "Pier Press <news@example.com>"}))
+    who = mail_identity(_headers(**{"from": "Pier Press <news@example.com>"}))
     with feeds_db.connect(path) as conn:
         source = add_source(conn, "gmail:Newsletters")
 
@@ -95,8 +126,8 @@ def test_one_address_with_two_newsletters_splits_on_a_footer_line(tmp_path):
             )
 
         first = route("Harbour Notes")
-        [newsletter] = list_newsletters(conn, source.id)
-        split_newsletter(conn, newsletter.id, match_text="You get The Weekly Ledger weekly", title="The Weekly Ledger")
+        [mail_feed] = list_mail_feeds(conn, source.id)
+        split_mail_feed(conn, mail_feed.id, match_text="You get The Weekly Ledger weekly", title="The Weekly Ledger")
         assert route("Harbour Notes") == first
         assert route("The Weekly Ledger") != first
     assert "Weekly Ledger" not in issue("The Weekly Ledger").html
@@ -132,9 +163,20 @@ ISSUES = [
 class TestSkipReason:
     @pytest.mark.parametrize("subject", AUTH)
     @pytest.mark.parametrize("skip_transactional", [True, False])
-    def test_sign_in_mail_is_always_skipped(self, subject, skip_transactional):
+    def test_sign_in_mail_is_skipped_unless_the_source_keeps_it(self, subject, skip_transactional):
         headers = _headers(subject=subject)
         assert skip_reason(headers, skip_transactional=skip_transactional) == SKIP_AUTH
+        assert skip_reason(
+            headers, skip_auth=False, skip_transactional=skip_transactional) is None
+
+    @pytest.mark.parametrize("subject", [
+        "$30.00 payment to Example Inc. was unsuccessful", "30,00 € payment to Example was unsuccessful again",
+        "Your payment for Harbour Notes was unsuccessful",
+    ])
+    def test_a_failed_payment_is_skipped_from_a_mailing_list_too(self, subject):
+        headers = _headers(subject=subject, list_id="<harbour.example.com>")
+        assert skip_reason(headers) == SKIP_TRANSACTIONAL
+        assert skip_reason(headers, skip_transactional=False) is None
 
     @pytest.mark.parametrize("subject", TRANSACTIONAL)
     def test_receipts_are_skipped_unless_the_source_keeps_them(self, subject):

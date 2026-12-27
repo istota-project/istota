@@ -27,11 +27,17 @@ from istota.sandbox.vpn_route import VpnRoute
 PROVIDER_SCHEMES = ("tumblr:", "arena:")
 
 # ``gmail:<label>`` is not in the list above: it names a row in
-# ``feed_sources``, which makes one feed per newsletter, and never a feed.
+# ``feed_sources``, which makes feeds, and never a feed itself.
 GMAIL_SOURCE_SCHEME = "gmail:"
-# ``gmail-newsletter:<id>`` is the stored URL of one such feed. Only
+# ``gmail-feed:<id>`` is the stored URL of one such feed. Only
 # ``feeds/sources.py`` writes it; no user may name one.
-NEWSLETTER_FEED_SCHEME = "gmail-newsletter:"
+MAIL_FEED_SCHEME = "gmail-feed:"
+
+# How a source's mail is made into feeds: one for each sender or mailing list,
+# or one for all of it.
+GROUP_BY_SENDER = "sender"
+GROUP_BY_LABEL = "label"
+SOURCE_GROUPINGS = (GROUP_BY_SENDER, GROUP_BY_LABEL)
 
 # Default poll cadence and error-backoff cap (minutes).
 DEFAULT_POLL_INTERVAL_MINUTES = 30
@@ -320,7 +326,7 @@ class FeedRecord:
     # A lease held by whichever process is fetching this feed now. Bounded, so
     # a process that dies mid-fetch delays the feed rather than stranding it.
     poll_claimed_until: str | None = None
-    # The source that made this feed, for a newsletter's. Such a feed is never
+    # The source that made this feed, for a mail feed. Such a feed is never
     # polled by itself and is not part of the settings save.
     source_id: int | None = None
 
@@ -349,25 +355,27 @@ class SourceRecord:
     last_error: str | None
     last_error_reason: str | None
     error_count: int
+    group_by: str               # one of SOURCE_GROUPINGS
+    skip_auth: bool
 
 
 @dataclass
-class NewsletterRecord:
-    """One newsletter of a source, with what its feed holds.
+class MailFeedRecord:
+    """What mail of a source goes to which feed, with what that feed holds.
 
     After a merge several of these have the same ``feed_id``, and with it the
-    same title, category and last issue.
+    same title, category and last post.
     """
     id: int
     source_id: int
-    identity: str               # list:<id> or from:<address>
+    identity: str               # list:<id>, from:<address> or label:all
     match_text: str             # what a split looks for; '' for the rest
     title: str
     feed_id: int | None
     category_id: int | None
-    last_issue_at: str | None
+    last_post_at: str | None
     # Not `removed_at is not None`: a feed deleted some other way leaves no
-    # time until the newsletter's next issue arrives.
+    # time until its next mail arrives.
     removed: bool
     removed_at: str | None
 
@@ -503,7 +511,7 @@ def detect_source_type(url: object) -> str:
         return "tumblr"
     if lo.startswith("arena:"):
         return "arena"
-    if lo.startswith((GMAIL_SOURCE_SCHEME, NEWSLETTER_FEED_SCHEME)):
+    if lo.startswith((GMAIL_SOURCE_SCHEME, MAIL_FEED_SCHEME)):
         return "gmail"
     return "rss"
 
@@ -513,9 +521,9 @@ def is_source_url(url: object) -> bool:
     return _as_text(url).lower().startswith(GMAIL_SOURCE_SCHEME)
 
 
-def is_newsletter_feed_url(url: object) -> bool:
+def is_mail_feed_url(url: object) -> bool:
     """Whether this is the stored URL of a feed a source made."""
-    return _as_text(url).lower().startswith(NEWSLETTER_FEED_SCHEME)
+    return _as_text(url).lower().startswith(MAIL_FEED_SCHEME)
 
 
 def parse_gmail_source(value: object) -> str:

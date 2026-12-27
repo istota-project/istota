@@ -4,7 +4,7 @@ This page covers the code of the feeds module, `src/istota/feeds/`. The behaviou
 
 ## Storage
 
-A user's data is in `feeds.db` at `Config.module_db_path(user_id, "feeds")`: `feed_categories`, `feeds`, `feed_entries`, `entry_images`, `feed_sources`, `feed_newsletters`, `feed_source_queue`, `schema_meta`, and the full-text index `feed_entries_fts`. Settings are rows under `feeds_settings.*` in `schema_meta`.
+A user's data is in `feeds.db` at `Config.module_db_path(user_id, "feeds")`: `feed_categories`, `feeds`, `feed_entries`, `entry_images`, `feed_sources`, `mail_feeds`, `feed_source_queue`, `schema_meta`, and the full-text index `feed_entries_fts`. Settings are rows under `feeds_settings.*` in `schema_meta`.
 
 A poll refreshes an entry that it holds. A field is replaced only by a value that is not empty, and read state and stars are never touched. Only new rows count as new.
 
@@ -18,17 +18,17 @@ A 429 is not an error. It sets `feeds.last_throttled_at`, which the next good fe
 
 The fetch goes through `sandbox/guarded_http.py`: each hop is checked, and private addresses need a grant.
 
-## Newsletters from Gmail
+## Gmail labels
 
-A source is polled once and fills many feeds, one per newsletter. `sources.py` has the store and the operations, as plain functions over a connection that never commit. `providers/gmail.py` polls. `newsletters/identity.py` decides which newsletter a message belongs to and which messages are skipped, and `newsletters/clean.py` turns a message into an entry's HTML.
+A source is a Gmail label. It is polled once and fills one feed per sender or list, or one for the whole label (`feed_sources.group_by`). `sources.py` has the store and the operations, as plain functions over a connection that never commit. `providers/gmail.py` polls. `mail/identity.py` decides which feed a message belongs to and which messages are skipped, and `mail/clean.py` turns a message into an entry's HTML.
 
 One poll lists what Gmail's history shows since the cursor, and writes the ids and the new cursor in one transaction. Then it reads the queued messages one at a time, each stored or dropped in a transaction of its own. A run that is killed loses nothing and stores nothing twice. A cursor that Gmail no longer knows is replaced by a search from `last_read_at`, less ten minutes.
 
 A message that Gmail answers with a 5xx is passed over, and the attempt counts if Gmail answers for another message in that run. Two such failures in a row end the run as an outage.
 
-A message goes to the newsletter with its identity whose `match_text` it contains, else to the one with an empty `match_text`, else to a new one. A row with `removed_at` set, or without a feed, drops it.
+A message goes to the row in `mail_feeds` with its identity whose `match_text` it contains, else to the one with an empty `match_text`, else to a new one. With `group_by = 'label'` the identity is `label:all` for all mail. A row with `removed_at` set, or without a feed, drops it.
 
-`gmail_access.py` makes the token. It runs in the poll process and, for the label list, in the web process, and the token goes no further. Its access reasons (`not_connected`, `access_not_granted`, `reconnect_needed`) are not counted as errors, so the poll goes on at the usual interval. The mark check for Istota's own sign-in mail fails closed: the source keeps its cursor and queue, and stores nothing.
+`gmail_access.py` makes the token. It runs in the poll process and, for the label list, in the web process, and the token goes no further. Its access reasons (`not_connected`, `access_not_granted`, `reconnect_needed`) are not counted as errors, so the poll goes on at the usual interval. `skip_auth` and `skip_transactional` turn the two subject filters off for a source. The mark check for Istota's own sign-in mail cannot be turned off, and it fails closed: the source keeps its cursor and queue, and stores nothing.
 
 Feeds and sources share one run of 180 seconds. While a source is due, feeds stop starting 60 seconds before its end.
 

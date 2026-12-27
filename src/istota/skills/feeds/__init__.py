@@ -121,6 +121,8 @@ def cmd_add(args):
         cli_args += ["--category", args.category]
     if args.poll_interval_minutes is not None:
         cli_args += ["--poll-interval-minutes", str(args.poll_interval_minutes)]
+    if args.group_by:
+        cli_args += ["--group-by", args.group_by]
     _output(_run(cli_args))
 
 
@@ -133,8 +135,8 @@ def cmd_remove(args):
     _output(_run(cli_args))
 
 
-def cmd_newsletters(args):
-    cli_args = ["newsletters", args.action]
+def cmd_mail_feeds(args):
+    cli_args = ["mail-feeds", args.action]
     if args.action != "list":
         cli_args += ["--id", str(args.id)]
     if args.action == "merge":
@@ -194,7 +196,7 @@ def cmd_export_opml(args):
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="python -m istota.skills.feeds",
-        description="Native feeds (RSS / Atom / Tumblr / Are.na / Gmail newsletters)",
+        description="Native feeds (RSS / Atom / Tumblr / Are.na / Gmail labels)",
     )
     sub = parser.add_subparsers(dest="command")
 
@@ -214,26 +216,30 @@ def build_parser():
     p_ent.add_argument("--order", choices=["published_at", "created_at", "id"])
     p_ent.add_argument("--direction", choices=["asc", "desc"])
 
-    p_add = sub.add_parser("add", help="Subscribe to a feed, or to the newsletters under a Gmail label")
+    p_add = sub.add_parser("add", help="Subscribe to a feed, or make feeds of the mail under a Gmail label")
     p_add.add_argument("--url", required=True, help="Feed URL, tumblr:NAME, arena:SLUG or gmail:LABEL")
     p_add.add_argument("--title", help="Not for a Gmail label")
     p_add.add_argument("--category")
     p_add.add_argument("--poll-interval-minutes", type=int)
+    p_add.add_argument(
+        "--group-by", choices=["sender", "label"],
+        help="For a Gmail label: a feed for each sender (default), or one for the label",
+    )
 
-    p_rm = sub.add_parser("remove", help="Unsubscribe from a feed, a newsletter or a Gmail label")
+    p_rm = sub.add_parser("remove", help="Unsubscribe from a feed, a mail feed or a Gmail label")
     p_rm.add_argument("--url", help="gmail:LABEL removes the label with all its feeds")
     p_rm.add_argument("--id", type=int, help="Feed id")
 
-    p_news = sub.add_parser("newsletters", help="The newsletters found under Gmail labels")
+    p_news = sub.add_parser("mail-feeds", help="The feeds made from Gmail labels")
     news = p_news.add_subparsers(dest="action", required=True)
-    news.add_parser("list", help="List newsletters, removed ones too")
-    p_restore = news.add_parser("restore", help="Bring a removed newsletter back, with an empty feed")
-    p_merge = news.add_parser("merge", help="Move a newsletter and its issues to another's feed")
-    p_split = news.add_parser("split", help="Send later issues that contain a text to their own feed")
+    news.add_parser("list", help="List mail feeds, removed ones too")
+    p_restore = news.add_parser("restore", help="Bring a removed mail feed back, with an empty feed")
+    p_merge = news.add_parser("merge", help="Move a mail feed and its posts into another")
+    p_split = news.add_parser("split", help="Send later mail that contains a text to a feed of its own")
     for p in (p_restore, p_merge, p_split):
-        p.add_argument("--id", type=int, required=True, help="Newsletter id, not a feed id")
-    p_merge.add_argument("--into", type=int, required=True, help="Newsletter id whose feed is kept")
-    p_split.add_argument("--match-text", required=True, help="Text only the issues to split off contain")
+        p.add_argument("--id", type=int, required=True, help="Mail feed id, not a feed id")
+    p_merge.add_argument("--into", type=int, required=True, help="Id of the mail feed that is kept")
+    p_split.add_argument("--match-text", required=True, help="Text only the mail to split off contains")
     p_split.add_argument("--title", required=True, help="Title of the new feed")
 
     p_ref = sub.add_parser("refresh", help="Mark feeds as due for next poll")
@@ -295,7 +301,7 @@ def main(argv=None):
         "entries": cmd_entries,
         "add": cmd_add,
         "remove": cmd_remove,
-        "newsletters": cmd_newsletters,
+        "mail-feeds": cmd_mail_feeds,
         "refresh": cmd_refresh,
         "poll": cmd_poll,
         "run-scheduled": cmd_run_scheduled,

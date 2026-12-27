@@ -1,4 +1,4 @@
-"""Which newsletter a message is an issue of, and which mail is not an issue.
+"""Who a message is from, for grouping, and which mail is left out.
 
 Both read headers and nothing else: a mapping of lower-cased header names to
 their values in wire order, decoded and unfolded. Fixed rules, no model call.
@@ -19,15 +19,23 @@ SKIP_TRANSACTIONAL = "transactional"
 
 @dataclass(frozen=True)
 class Identity:
-    """``value`` is ``list:<id>`` or ``from:<address>``; ``title`` names the
-    feed made for an identity not seen before."""
+    """``value`` is ``list:<id>``, ``from:<address>`` or ``label:all``;
+    ``title`` names the feed made for an identity not seen before."""
 
     value: str
     title: str
 
 
-def newsletter_identity(headers: Headers) -> Identity:
-    """The ``List-Id`` when there is one, otherwise the From address."""
+def label_identity(label_name: str) -> Identity:
+    """The one identity of all mail of a source that is grouped by its label."""
+    return Identity("label:all", label_name)
+
+
+def mail_identity(headers: Headers, text: str = "") -> Identity:
+    """The ``List-Id`` when there is one, otherwise the From address.
+
+    ``text`` is the words of the mail, where Substack names the newsletter.
+    """
     name, address = _sender(headers)
     list_id, phrase = _list_id(headers)
     if not list_id:
@@ -35,12 +43,32 @@ def newsletter_identity(headers: Headers) -> Identity:
     if phrase and not _is_machine_phrase(phrase, list_id):
         title = phrase
     else:
-        # The one publisher rule: Substack changes the From name from issue to
-        # issue ("Ellen from Harbour Notes") and gives the list no phrase.
-        title = list_id.removesuffix(".substack.com")
-        if title == list_id:
-            title = name or address
+        slug = list_id.removesuffix(".substack.com")
+        title = (_substack_title(slug, name, text) if slug != list_id else name) or address
     return Identity(f"list:{list_id}", title)
+
+
+# The lines Substack writes itself, with the newsletter's name in them.
+_SUBSTACK_NAME_RES = (
+    re.compile(r"\bcurrently a free subscriber to (\S.{0,99}?)\. For the full experience"),
+    re.compile(r"\bJoin the chat for (\S.{0,99}?) now in the\b"),
+    re.compile(r"\bSubscribe to (\S.{0,99}?) to unlock the rest\b"),
+)
+
+
+def _substack_title(slug: str, name: str, text: str) -> str:
+    """Substack gives the list no phrase and changes the From name from issue to
+    issue: the author, the newsletter, or "Ellen from Harbour Notes"."""
+    for pattern in _SUBSTACK_NAME_RES:
+        found = pattern.search(text)
+        if found:
+            return found[1].strip()
+    _, joined, newsletter = name.partition(" from ")
+    # "Letters from the Harbour" is a whole name, and its address says so.
+    is_whole = "".join(filter(str.isalnum, name.casefold())) == slug.replace("-", "")
+    if joined and not is_whole:
+        name = newsletter.strip().strip('"“”').strip()
+    return slug if not name or "@" in name else name
 
 
 def _first(headers: Headers, name: str) -> str:
@@ -66,7 +94,8 @@ def _list_id(headers: Headers) -> tuple[str, str]:
     return list_id, phrase.strip().strip('"').strip()
 
 
-# "8b7a1e2f1fmc list" in front of <8b7a1e2f1fmc.1234567.list-id.example.net>.
+# "8b7a1e2f1fmc list" in front of <8b7a1e2f1f.1234567.list-id.example.net>, the
+# "mc" being Mailchimp's own addition.
 _MACHINE_WORD_RE = re.compile(r"(?=[^\s]*\d)(?=[^\s]*[a-z])[a-z0-9_-]{8,}")
 
 
@@ -77,7 +106,7 @@ def _is_machine_phrase(phrase: str, list_id: str) -> bool:
         # "harbour" is a name although it is in harbour.example.com.
         return "." in words[0] or "@" in words[0] or not words[0].isalpha()
     return bool(_MACHINE_WORD_RE.fullmatch(words[0])) and (
-        len(words) == 1 or words[0] in list_id
+        len(words) == 1 or words[0].removesuffix("mc") in list_id
     )
 
 
@@ -93,7 +122,7 @@ _SECRET = (
 
 # Each is anchored to the start of the subject or is a whole phrase that mail
 # of the kind uses, because a miss costs one stray entry and a wrong match
-# costs an issue nobody is told about.
+# costs a message nobody is told about.
 _AUTH_SUBJECT_RE = re.compile(
     r"^(?:sign|log)[- ]?in to\b"
     r"|^(?:finish|complete|continue) (?:signing|logging) in\b"
@@ -125,19 +154,29 @@ _TRANSACTIONAL_SUBJECT_RE = re.compile(
     rf"|^your {_NAME}(?:subscription|membership) (?:will renew|renews|has been renewed|was renewed)\b"
 )
 
+# "$30.00 payment to Example was unsuccessful again". Said of a mailing list too:
+# Substack sends its own payment mail under the newsletter's List-Id.
+_PAYMENT_FAILED_RE = re.compile(
+    r"^(?:your|\S{0,4}\d[\d.,]*\S{0,4}(?: \S{1,4})?) payment (?:to|for) .{1,200}? (?:was|is) unsuccessful\b"
+)
 
-def skip_reason(headers: Headers, *, skip_transactional: bool = True) -> str | None:
-    """Why this message is not an issue, or ``None`` when it is one.
 
-    Mail with a ``List-Id`` always is. Sign-in mail from any service is always
-    skipped, because a task that may read feeds could otherwise read a login
-    link; receipts only with ``skip_transactional``.
+def skip_reason(
+    headers: Headers, *, skip_auth: bool = True, skip_transactional: bool = True,
+) -> str | None:
+    """Why this message is left out, or ``None`` when it is not.
+
+    Mail with a ``List-Id`` never is, a failed payment excepted. ``skip_auth`` is for the sign-in mail of
+    any service, since a task that may read feeds could otherwise read a login
+    link. Istota's own is left out before this is asked (``mail.marks``).
     """
-    if _list_id(headers)[0]:
-        return None
     subject = _first(headers, "subject")[:_SUBJECT_MAX_CHARS].lower()
     subject = _SUBJECT_PREFIX_RE.sub("", subject)
-    if _AUTH_SUBJECT_RE.search(subject):
+    if skip_transactional and _PAYMENT_FAILED_RE.search(subject):
+        return SKIP_TRANSACTIONAL
+    if _list_id(headers)[0]:
+        return None
+    if skip_auth and _AUTH_SUBJECT_RE.search(subject):
         return SKIP_AUTH
     if skip_transactional and _TRANSACTIONAL_SUBJECT_RE.search(subject):
         return SKIP_TRANSACTIONAL

@@ -134,7 +134,7 @@ class TestGmailLabels:
         return synthesize_feeds_context(user, tmp_path / user)
 
     def _with_a_label(self, tmp_path):
-        """A label in a category with one newsletter in it, beside a feed."""
+        """A label in a category with one mail feed in it, beside a feed."""
         ctx = self._ctx(tmp_path)
         import_opml(ctx, """<opml version="2.0"><body>
           <outline text="Post"><outline type="rss" text="x" xmlUrl="gmail:News/Weekly?"/></outline>
@@ -157,11 +157,11 @@ class TestGmailLabels:
                 [(f.url, f.title, cats.get(f.category_id)) for f in feeds_db.list_subscriptions(conn)],
             )
 
-    def test_export_has_the_label_and_not_its_newsletters(self, tmp_path):
+    def test_export_has_the_label_and_not_its_mail_feeds(self, tmp_path):
         xml = export_opml(self._with_a_label(tmp_path))
         assert xml.count("gmail:") == 1
         assert 'xmlUrl="gmail:News/Weekly?"' in xml
-        assert "gmail-newsletter:" not in xml
+        assert "gmail-feed:" not in xml
         assert "Harbour Notes" not in xml
 
     def test_it_round_trips_to_another_install(self, tmp_path):
@@ -203,7 +203,7 @@ class TestGmailLabels:
     def test_what_names_no_label_is_skipped_and_the_rest_imported(self, tmp_path):
         ctx = self._ctx(tmp_path)
         result = import_opml(ctx, """<opml version="2.0"><body>
-          <outline type="rss" text="a" xmlUrl="gmail-newsletter:3"/>
+          <outline type="rss" text="a" xmlUrl="gmail-feed:3"/>
           <outline type="rss" text="b" xmlUrl="gmail:"/>
           <outline type="rss" text="c" xmlUrl="gmail:harbour@example.com"/>
           <outline type="rss" text="Example" xmlUrl="https://example.com/feed.xml"/>

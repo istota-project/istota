@@ -24,16 +24,16 @@ import {
   getFeedsConfig,
   getGmailLabels,
   getModuleServices,
-  mergeNewsletter,
+  mergeMailFeed,
   putFeedsConfig,
   refreshFeedSource,
   refreshFeeds,
-  removeNewsletter,
-  restoreNewsletter,
-  splitNewsletter,
+  removeMailFeed,
+  restoreMailFeed,
+  splitMailFeed,
   updateFeedSource,
-  updateNewsletter,
-  type FeedNewsletter,
+  updateMailFeed,
+  type MailFeed,
   type FeedSource,
   type GmailAccess,
 } from '$lib/api';
@@ -43,14 +43,14 @@ import Page from './+page.svelte';
 
 afterEach(cleanup);
 
-function newsletter(id: number, title: string, changes: Partial<FeedNewsletter> = {}) {
+function mailFeed(id: number, title: string, changes: Partial<MailFeed> = {}) {
   return {
     id,
     feed_id: 100 + id,
     title,
     category: 'blogs',
     match_text: '',
-    last_issue_at: '2026-12-20T08:00:00Z',
+    last_post_at: '2026-12-20T08:00:00Z',
     removed: false,
     ...changes,
   };
@@ -63,6 +63,8 @@ function source(changes: Partial<FeedSource> = {}): FeedSource {
     label: 'Reading',
     category: 'blogs',
     poll_interval_minutes: 15,
+    group_by: 'sender',
+    skip_auth: true,
     skip_transactional: true,
     last_fetched_at: '2026-12-26T08:00:00Z',
     last_throttled_at: null,
@@ -70,7 +72,7 @@ function source(changes: Partial<FeedSource> = {}): FeedSource {
     last_error_reason: null,
     error_count: 0,
     skipped: { transactional: 0, auth: 0, unreadable: 0 },
-    newsletters: [newsletter(1, 'Alpha Letter'), newsletter(2, 'Beta Letter')],
+    feeds: [mailFeed(1, 'Alpha Letter'), mailFeed(2, 'Beta Letter')],
     ...changes,
   };
 }
@@ -103,13 +105,12 @@ beforeEach(() => {
 
 async function mountPage() {
   render(Page);
-  await screen.findByRole('heading', { name: 'Newsletters from Gmail' });
+  await screen.findByRole('heading', { name: 'Gmail labels' });
   await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull());
 }
 
 const block = (label = 'Reading') => screen.getByRole('region', { name: label });
-const table = (label = 'Reading') =>
-  screen.getByRole('table', { name: `Newsletters under ${label}` });
+const table = (label = 'Reading') => screen.getByRole('table', { name: `Feeds from ${label}` });
 
 async function choose(menu: string, item: string) {
   await fireEvent.keyDown(screen.getByRole('button', { name: `Actions for ${menu}` }), {
@@ -131,7 +132,7 @@ const type = (label: string, value: string) =>
 const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 
 describe('the labels', () => {
-  it('lists each label with its newsletters and what was left out', async () => {
+  it('lists each label with its feeds and what was left out', async () => {
     vi.mocked(getFeedSources).mockResolvedValue(
       answer([source({ skipped: { transactional: 2, auth: 1, unreadable: 0 } })]),
     );
@@ -157,14 +158,14 @@ describe('the labels', () => {
     expect(block()).toHaveTextContent(`Checked every ${said}.`);
   });
 
-  it('draws merged newsletters as one row, and tells a split one by its text', async () => {
+  it('draws merged feeds as one row, and tells a split one by its text', async () => {
     vi.mocked(getFeedSources).mockResolvedValue(
       answer([
         source({
-          newsletters: [
-            newsletter(1, 'Alpha Letter', { feed_id: 50 }),
-            newsletter(2, 'Alpha Letter', { feed_id: 50 }),
-            newsletter(3, 'Alpha Letter', { match_text: 'garden edition' }),
+          feeds: [
+            mailFeed(1, 'Alpha Letter', { feed_id: 50 }),
+            mailFeed(2, 'Alpha Letter', { feed_id: 50 }),
+            mailFeed(3, 'Alpha Letter', { match_text: 'garden edition' }),
           ],
         }),
       ]),
@@ -172,8 +173,18 @@ describe('the labels', () => {
     await mountPage();
     const rows = within(table()).getAllByRole('row').slice(1);
     expect(rows).toHaveLength(2);
-    expect(rows[0]).toHaveTextContent('2 newsletters, merged');
-    expect(rows[1]).toHaveTextContent('Issues that contain “garden edition”');
+    expect(rows[0]).toHaveTextContent('2 feeds, merged');
+    expect(rows[1]).toHaveTextContent('Mail that contains “garden edition”');
+  });
+
+  it('says when a label is one feed, and how to get it back once removed', async () => {
+    const whole = mailFeed(1, 'Reading', { feed_id: null, removed: true });
+    vi.mocked(getFeedSources).mockResolvedValue(
+      answer([source({ group_by: 'label', feeds: [whole] })]),
+    );
+    await mountPage();
+    expect(block()).toHaveTextContent('One feed for the whole label. Category Blogs.');
+    expect(block()).toHaveTextContent('Restore it below to read this label');
   });
 
   it('shows a problem of the label itself, and not one of access that is over', async () => {
@@ -231,13 +242,14 @@ describe('the labels', () => {
         id: 2,
         label_id: 'Label_2',
         label: 'Travel',
-        newsletters: [],
+        feeds: [],
         last_fetched_at: null,
       }),
     );
     await mountPage();
     await press('+ Add a label');
     await pick('Gmail label', 'Travel');
+    await pick('Make feeds', 'One for the whole label');
     await pick('Category', 'News');
     await type('Check every (minutes)', '60');
     await press('Add');
@@ -245,6 +257,8 @@ describe('the labels', () => {
       expect(addFeedSource).toHaveBeenCalledWith('Label_2', {
         category: 'news',
         poll_interval_minutes: 60,
+        group_by: 'label',
+        skip_auth: true,
         skip_transactional: true,
       }),
     );
@@ -290,11 +304,14 @@ describe('the labels', () => {
     await choose('the label Reading', 'Edit');
     await type('Check every (minutes)', '30');
     await fireEvent.click(screen.getByLabelText('Skip receipts and payment notices'));
+    await fireEvent.click(screen.getByLabelText('Skip sign-in mail'));
     await press('Save');
     await waitFor(() =>
       expect(updateFeedSource).toHaveBeenCalledWith(1, {
         category: 'blogs',
         poll_interval_minutes: 30,
+        group_by: 'sender',
+        skip_auth: false,
         skip_transactional: false,
       }),
     );
@@ -306,7 +323,7 @@ describe('the labels', () => {
     await mountPage();
     await choose('the label Reading', 'Remove');
     const dialog = await screen.findByRole('dialog', { name: 'Remove label' });
-    expect(dialog).toHaveTextContent('deleted here with every stored issue');
+    expect(dialog).toHaveTextContent('deleted here with every post');
     expect(dialog).toHaveTextContent('The mail stays in Gmail.');
     expect(deleteFeedSource).not.toHaveBeenCalled();
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
@@ -324,10 +341,10 @@ describe('the labels', () => {
   });
 });
 
-describe('the newsletters', () => {
+describe('the feeds of a label', () => {
   it('renames one and moves it to another category', async () => {
-    vi.mocked(updateNewsletter).mockResolvedValue(
-      source({ newsletters: [newsletter(1, 'Alpha', { category: 'news' })] }),
+    vi.mocked(updateMailFeed).mockResolvedValue(
+      source({ feeds: [mailFeed(1, 'Alpha', { category: 'news' })] }),
     );
     await mountPage();
     await choose('Alpha Letter', 'Edit');
@@ -335,31 +352,31 @@ describe('the newsletters', () => {
     await pick('Category', 'News');
     await press('Save');
     await waitFor(() =>
-      expect(updateNewsletter).toHaveBeenCalledWith(1, 1, { title: 'Alpha', category: 'news' }),
+      expect(updateMailFeed).toHaveBeenCalledWith(1, 1, { title: 'Alpha', category: 'news' }),
     );
     await waitFor(() => expect(table()).toHaveTextContent('News'));
   });
 
   it('splits one by a text, once the text is long enough', async () => {
-    vi.mocked(splitNewsletter).mockResolvedValue(
+    vi.mocked(splitMailFeed).mockResolvedValue(
       source({
-        newsletters: [
-          newsletter(1, 'Alpha Letter'),
-          newsletter(3, 'Alpha Garden', { match_text: 'garden edition' }),
+        feeds: [
+          mailFeed(1, 'Alpha Letter'),
+          mailFeed(3, 'Alpha Garden', { match_text: 'garden edition' }),
         ],
       }),
     );
     await mountPage();
     await choose('Alpha Letter', 'Split');
     await type('Text to look for', 'abc');
-    await type('Title of the new newsletter', 'Alpha Garden');
+    await type('Title of the new feed', 'Alpha Garden');
     await press('Split');
     expect(await screen.findByText('Use at least 4 characters.')).toBeInTheDocument();
-    expect(splitNewsletter).not.toHaveBeenCalled();
+    expect(splitMailFeed).not.toHaveBeenCalled();
     await type('Text to look for', ' garden edition ');
     await press('Split');
     await waitFor(() =>
-      expect(splitNewsletter).toHaveBeenCalledWith(1, 1, {
+      expect(splitMailFeed).toHaveBeenCalledWith(1, 1, {
         match_text: 'garden edition',
         title: 'Alpha Garden',
       }),
@@ -368,11 +385,11 @@ describe('the newsletters', () => {
   });
 
   it('merges one into another of the same label', async () => {
-    vi.mocked(mergeNewsletter).mockResolvedValue(
+    vi.mocked(mergeMailFeed).mockResolvedValue(
       source({
-        newsletters: [
-          newsletter(1, 'Beta Letter', { feed_id: 102 }),
-          newsletter(2, 'Beta Letter', { feed_id: 102 }),
+        feeds: [
+          mailFeed(1, 'Beta Letter', { feed_id: 102 }),
+          mailFeed(2, 'Beta Letter', { feed_id: 102 }),
         ],
       }),
     );
@@ -381,31 +398,31 @@ describe('the newsletters', () => {
     expect(screen.getByRole('button', { name: 'Merge' })).toBeDisabled();
     await pick('Merge into', 'Beta Letter');
     await press('Merge');
-    await waitFor(() => expect(mergeNewsletter).toHaveBeenCalledWith(1, 1, 2));
+    await waitFor(() => expect(mergeMailFeed).toHaveBeenCalledWith(1, 1, 2));
     await waitFor(() => expect(within(table()).getAllByRole('row')).toHaveLength(2));
   });
 
   it('keeps the dialog open with the reason of a refusal', async () => {
-    vi.mocked(updateNewsletter).mockRejectedValue(new Error('A title must be shorter.'));
+    vi.mocked(updateMailFeed).mockRejectedValue(new Error('A title must be shorter.'));
     await mountPage();
     await choose('Alpha Letter', 'Edit');
     await press('Save');
-    const dialog = screen.getByRole('dialog', { name: 'Edit newsletter' });
+    const dialog = screen.getByRole('dialog', { name: 'Edit feed' });
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('A title must be shorter.');
   });
 
   it('removes one once confirmed, and restores it from the Removed list', async () => {
-    const gone = newsletter(1, 'Alpha Letter', { feed_id: null, removed: true });
-    vi.mocked(removeNewsletter).mockResolvedValue(
-      source({ newsletters: [gone, newsletter(2, 'Beta Letter')] }),
+    const gone = mailFeed(1, 'Alpha Letter', { feed_id: null, removed: true });
+    vi.mocked(removeMailFeed).mockResolvedValue(
+      source({ feeds: [gone, mailFeed(2, 'Beta Letter')] }),
     );
-    vi.mocked(restoreNewsletter).mockResolvedValue(source());
+    vi.mocked(restoreMailFeed).mockResolvedValue(source());
     await mountPage();
     await choose('Alpha Letter', 'Remove');
-    const dialog = await screen.findByRole('dialog', { name: 'Remove newsletter' });
-    expect(dialog).toHaveTextContent('You will still get them by mail.');
+    const dialog = await screen.findByRole('dialog', { name: 'Remove feed' });
+    expect(dialog).toHaveTextContent('It still arrives in Gmail.');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
-    await waitFor(() => expect(removeNewsletter).toHaveBeenCalledWith(1, 1));
+    await waitFor(() => expect(removeMailFeed).toHaveBeenCalledWith(1, 1));
 
     expect(await screen.findByText('Removed (1)')).toBeInTheDocument();
     expect(within(table()).queryByText('Alpha Letter')).toBeNull();
@@ -413,7 +430,7 @@ describe('the newsletters', () => {
     await fireEvent.click(
       screen.getByRole('button', { name: 'Restore Alpha Letter', hidden: true }),
     );
-    await waitFor(() => expect(restoreNewsletter).toHaveBeenCalledWith(1, 1));
+    await waitFor(() => expect(restoreMailFeed).toHaveBeenCalledWith(1, 1));
     await waitFor(() => expect(within(table()).getByText('Alpha Letter')).toBeInTheDocument());
     expect(screen.queryByText(/^Removed/)).toBeNull();
   });
@@ -422,9 +439,9 @@ describe('the newsletters', () => {
     vi.mocked(getFeedSources).mockResolvedValue(
       answer([
         source({
-          newsletters: [
-            newsletter(1, 'Alpha Letter', { feed_id: 50 }),
-            newsletter(2, 'Alpha Letter', { feed_id: 50 }),
+          feeds: [
+            mailFeed(1, 'Alpha Letter', { feed_id: 50 }),
+            mailFeed(2, 'Alpha Letter', { feed_id: 50 }),
           ],
         }),
       ]),
@@ -442,13 +459,11 @@ describe('beside the page’s own draft', () => {
     fireEvent.input(screen.getByLabelText('Title for blogs'), { target: { value } });
 
   it('neither dirties nor loses the draft', async () => {
-    vi.mocked(removeNewsletter).mockResolvedValue(
-      source({ newsletters: [newsletter(2, 'Beta Letter')] }),
-    );
+    vi.mocked(removeMailFeed).mockResolvedValue(source({ feeds: [mailFeed(2, 'Beta Letter')] }));
     await mountPage();
     await rename('Mine');
     await choose('Alpha Letter', 'Remove');
-    const dialog = await screen.findByRole('dialog', { name: 'Remove newsletter' });
+    const dialog = await screen.findByRole('dialog', { name: 'Remove feed' });
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(within(table()).queryByText('Alpha Letter')).toBeNull());
     expect(screen.getByLabelText('Title for blogs')).toHaveValue('Mine');
@@ -488,7 +503,7 @@ describe('beside the page’s own draft', () => {
     await type('URL', 'gmail:Reading');
     await press('Add');
     const dialog = screen.getByRole('dialog', { name: 'Add subscription' });
-    expect(within(dialog).getByText(/under Newsletters from Gmail/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/on the Gmail labels card/)).toBeInTheDocument();
     await type('URL', 'https://example.com/other.xml');
     await press('Add');
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());

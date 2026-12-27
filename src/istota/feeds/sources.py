@@ -1,8 +1,9 @@
-"""Sources: one polled row that makes one feed per newsletter.
+"""Sources: one polled row that makes any number of feeds.
 
-A source (``feed_sources``) is a Gmail label. Each newsletter found under it is
-a row in ``feed_newsletters``, which maps an identity read from a message to an
-ordinary ``feeds`` row, or to "removed". The reader treats such a feed as any
+A source (``feed_sources``) is a Gmail label. Each mail feed under it is a row
+in ``mail_feeds``, which maps an identity read from a message to an ordinary
+``feeds`` row, or to "removed". The identity is the message's sender or mailing
+list, or the same for all mail when the source is grouped by its label. The reader treats such a feed as any
 other; ``feeds.source_id`` is what keeps it out of polling and out of the
 settings save.
 
@@ -22,12 +23,14 @@ from istota.feeds import db as feeds_db
 from istota.feeds.models import (
     DEFAULT_SOURCE_POLL_INTERVAL_MINUTES,
     GMAIL_SOURCE_SCHEME,
+    GROUP_BY_SENDER,
     MAX_SOURCE_POLL_INTERVAL_MINUTES,
     MIN_SOURCE_POLL_INTERVAL_MINUTES,
-    NEWSLETTER_FEED_SCHEME,
+    MAIL_FEED_SCHEME,
     POLL_CLAIM_SECONDS,
+    SOURCE_GROUPINGS,
     FetchedItem,
-    NewsletterRecord,
+    MailFeedRecord,
     SourceRecord,
     default_poll_interval_for,
     parse_gmail_source,
@@ -53,6 +56,8 @@ def add_source(
     *,
     category_id: int | None = None,
     poll_interval_minutes: int = DEFAULT_SOURCE_POLL_INTERVAL_MINUTES,
+    group_by: str = GROUP_BY_SENDER,
+    skip_auth: bool = True,
     skip_transactional: bool = True,
     label_id: str | None = None,
 ) -> SourceRecord:
@@ -65,6 +70,7 @@ def add_source(
     """
     label = parse_gmail_source(url)
     _check_interval(poll_interval_minutes)
+    _check_group_by(group_by)
     if label_id is None:
         known = find_source(conn, url)
         if known is not None:
@@ -81,15 +87,15 @@ def add_source(
         """
         INSERT INTO feed_sources(
             url, provider, label_id, label_name, category_id,
-            skip_transactional, poll_interval_minutes
+            group_by, skip_auth, skip_transactional, poll_interval_minutes
         )
-        VALUES (?, 'gmail', ?, ?, ?, ?, ?)
+        VALUES (?, 'gmail', ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT DO NOTHING
         RETURNING *
         """,
         (
             stored_url, label_id, label, category_id,
-            int(skip_transactional), poll_interval_minutes,
+            group_by, int(skip_auth), int(skip_transactional), poll_interval_minutes,
         ),
     ).fetchone()
     if row is None:
@@ -135,14 +141,17 @@ def update_source(
     *,
     category_id: Any = UNCHANGED,
     poll_interval_minutes: Any = UNCHANGED,
+    group_by: Any = UNCHANGED,
+    skip_auth: Any = UNCHANGED,
     skip_transactional: Any = UNCHANGED,
 ) -> SourceRecord:
     """Change a source's settings; one not named is kept.
 
-    A new category also takes the newsletters still in the old one. Those the
-    user moved elsewhere stay. ``category_id=None`` is no category. Raises
-    :class:`SourceError` for an interval out of range, ``LookupError``
-    for a source that does not exist.
+    A new category also takes the mail feeds still in the old one. Those the
+    user moved elsewhere stay. ``category_id=None`` is no category. A new
+    ``group_by`` is for later mail: the feeds there are stay as they are. Raises
+    :class:`SourceError` for a value that is refused, ``LookupError`` for a
+    source that does not exist.
     """
     source = _require_source(conn, source_id)
     if category_id is UNCHANGED:
@@ -151,7 +160,12 @@ def update_source(
         poll_interval_minutes = source.poll_interval_minutes
     if skip_transactional is UNCHANGED:
         skip_transactional = source.skip_transactional
+    if skip_auth is UNCHANGED:
+        skip_auth = source.skip_auth
+    if group_by is UNCHANGED:
+        group_by = source.group_by
     _check_interval(poll_interval_minutes)
+    _check_group_by(group_by)
     # IS, not =, since "no category" is NULL.
     conn.execute(
         "UPDATE feeds SET category_id = ? WHERE source_id = ? AND category_id IS ?",
@@ -160,11 +174,15 @@ def update_source(
     row = conn.execute(
         """
         UPDATE feed_sources
-        SET category_id = ?, poll_interval_minutes = ?, skip_transactional = ?
+        SET category_id = ?, poll_interval_minutes = ?, group_by = ?,
+            skip_auth = ?, skip_transactional = ?
         WHERE id = ?
         RETURNING *
         """,
-        (category_id, poll_interval_minutes, int(skip_transactional), source_id),
+        (
+            category_id, poll_interval_minutes, group_by,
+            int(skip_auth), int(skip_transactional), source_id,
+        ),
     ).fetchone()
     return _row_to_source(row)
 
@@ -193,6 +211,11 @@ def _check_interval(minutes: int) -> None:
             "The longest time between two checks is "
             f"{MAX_SOURCE_POLL_INTERVAL_MINUTES // (24 * 60)} days."
         )
+
+
+def _check_group_by(group_by: str) -> None:
+    if group_by not in SOURCE_GROUPINGS:
+        raise SourceError(f"Mail is grouped by one of: {', '.join(SOURCE_GROUPINGS)}.")
 
 
 # -- polling ------------------------------------------------------------------
@@ -438,10 +461,10 @@ def count_failed_attempt(
         count_skipped(conn, source_id, "unreadable")
 
 
-def store_issue(
+def store_message(
     conn: sqlite3.Connection, feed_id: int, item: FetchedItem, *, now: datetime,
 ) -> int:
-    """Store one issue in the feed :func:`route_identity` gave. Returns how many are new.
+    """Store one message in the feed :func:`route_identity` gave. Returns how many are new.
 
     The feed's observation marker and the entry's get the same time, which is
     what the retention rules read (``retention.py``).
@@ -458,7 +481,7 @@ def store_issue(
     return new
 
 
-# -- newsletters --------------------------------------------------------------
+# -- mail feeds --------------------------------------------------------------
 
 
 def route_identity(
@@ -474,7 +497,7 @@ def route_identity(
     """The feed this message belongs in, or ``None`` when it is to be dropped.
 
     ``text`` is the message before any cleaning, since the line that tells two
-    newsletters apart is often one the cleaning removes. An identity not seen
+    kinds of mail apart is often one the cleaning removes. An identity not seen
     before gets its feed here, in the source's category and named ``title``.
 
     A row whose feed something else deleted is taken as removed, so a deletion
@@ -482,18 +505,18 @@ def route_identity(
     gone.
     """
     rows = conn.execute(
-        "SELECT id, match_text, feed_id, removed_at FROM feed_newsletters "
+        "SELECT id, match_text, feed_id, removed_at FROM mail_feeds "
         "WHERE source_id = ? AND identity = ? ORDER BY LENGTH(match_text) DESC, id",
         (source_id, identity),
     ).fetchall()
     row = next((r for r in rows if _matches(r["match_text"], subject, text)), None)
     if row is None:
-        return _add_newsletter(conn, source_id, identity=identity, title=title)
+        return _add_mail_feed(conn, source_id, identity=identity, title=title)
     if row["removed_at"]:
         return None
     if row["feed_id"] is None:
         conn.execute(
-            "UPDATE feed_newsletters SET removed_at = ? WHERE id = ?",
+            "UPDATE mail_feeds SET removed_at = ? WHERE id = ?",
             (feeds_db._utc_iso(now), row["id"]),
         )
         return None
@@ -505,7 +528,7 @@ def _matches(match_text: str, subject: str, text: str) -> bool:
     return wanted in subject.casefold() or wanted in text.casefold()
 
 
-def _add_newsletter(
+def _add_mail_feed(
     conn: sqlite3.Connection,
     source_id: int,
     *,
@@ -513,11 +536,11 @@ def _add_newsletter(
     title: str,
     match_text: str = "",
 ) -> int:
-    """Store a newsletter and make its feed. Returns the feed's id."""
+    """Store a mail feed and make its feed. Returns the feed's id."""
     source = _require_source(conn, source_id)
     title = title.strip() or identity.partition(":")[2]
     cur = conn.execute(
-        "INSERT INTO feed_newsletters(source_id, identity, match_text, title) "
+        "INSERT INTO mail_feeds(source_id, identity, match_text, title) "
         "VALUES (?, ?, ?, ?) RETURNING id",
         (source_id, identity, match_text, title),
     )
@@ -525,12 +548,12 @@ def _add_newsletter(
 
 
 def _make_feed(
-    conn: sqlite3.Connection, source: SourceRecord, newsletter_id: int, title: str,
+    conn: sqlite3.Connection, source: SourceRecord, mail_feed_id: int, title: str,
 ) -> int:
-    """Give a newsletter without a feed a new one, in the source's category."""
+    """Give a mail feed without a feed a new one, in the source's category."""
     feed_id = feeds_db.upsert_feed(
         conn,
-        url=f"{NEWSLETTER_FEED_SCHEME}{newsletter_id}",
+        url=f"{MAIL_FEED_SCHEME}{mail_feed_id}",
         title=title,
         site_url=None,
         source_type=source.provider,
@@ -539,143 +562,143 @@ def _make_feed(
         source_id=source.id,
     )
     conn.execute(
-        "UPDATE feed_newsletters SET feed_id = ?, removed_at = NULL WHERE id = ?",
-        (feed_id, newsletter_id),
+        "UPDATE mail_feeds SET feed_id = ?, removed_at = NULL WHERE id = ?",
+        (feed_id, mail_feed_id),
     )
     return feed_id
 
 
-# -- newsletter operations ----------------------------------------------------
+# -- mail feed operations ----------------------------------------------------
 #
-# Each raises LookupError for a newsletter that does not exist, and SourceError
+# Each raises LookupError for a mail feed that does not exist, and SourceError
 # for a change that is refused.
 
 
-_NEWSLETTER_SELECT = """
+_MAIL_FEED_SELECT = """
     SELECT n.*, f.category_id,
            n.feed_id IS NULL OR n.removed_at IS NOT NULL AS removed,
            (SELECT MAX(COALESCE(e.published_at, e.fetched_at))
-            FROM feed_entries e WHERE e.feed_id = n.feed_id) AS last_issue_at
-    FROM feed_newsletters n LEFT JOIN feeds f ON f.id = n.feed_id
+            FROM feed_entries e WHERE e.feed_id = n.feed_id) AS last_post_at
+    FROM mail_feeds n LEFT JOIN feeds f ON f.id = n.feed_id
 """
 
 
-def list_newsletters(
+def list_mail_feeds(
     conn: sqlite3.Connection, source_id: int | None = None,
-) -> list[NewsletterRecord]:
-    """The newsletters of one source, or of every source, removed ones too."""
+) -> list[MailFeedRecord]:
+    """The mail feeds of one source, or of every source, removed ones too."""
     rows = conn.execute(
-        f"{_NEWSLETTER_SELECT} WHERE ? IS NULL OR n.source_id = ? "
+        f"{_MAIL_FEED_SELECT} WHERE ? IS NULL OR n.source_id = ? "
         "ORDER BY n.title COLLATE NOCASE, n.id",
         (source_id, source_id),
     ).fetchall()
-    return [_row_to_newsletter(r) for r in rows]
+    return [_row_to_mail_feed(r) for r in rows]
 
 
-def get_newsletter(
-    conn: sqlite3.Connection, newsletter_id: int,
-) -> NewsletterRecord | None:
-    row = conn.execute(f"{_NEWSLETTER_SELECT} WHERE n.id = ?", (newsletter_id,)).fetchone()
-    return _row_to_newsletter(row) if row else None
+def get_mail_feed(
+    conn: sqlite3.Connection, mail_feed_id: int,
+) -> MailFeedRecord | None:
+    row = conn.execute(f"{_MAIL_FEED_SELECT} WHERE n.id = ?", (mail_feed_id,)).fetchone()
+    return _row_to_mail_feed(row) if row else None
 
 
-def update_newsletter(
+def update_mail_feed(
     conn: sqlite3.Connection,
-    newsletter_id: int,
+    mail_feed_id: int,
     *,
     title: Any = UNCHANGED,
     category_id: Any = UNCHANGED,
-) -> NewsletterRecord:
-    """Retitle a newsletter's feed or move it to another category.
+) -> MailFeedRecord:
+    """Retitle a mail feed's feed or move it to another category.
 
-    What is not named is kept. Newsletters merged into the same feed share the
+    What is not named is kept. Mail feeds merged into the same feed share the
     result, since it is the feed that has a title and a category.
     """
-    newsletter = _require_present(conn, newsletter_id)
+    mail_feed = _require_present(conn, mail_feed_id)
     if title is not UNCHANGED:
         title = _checked_title(title)
         conn.execute(
-            "UPDATE feeds SET title = ? WHERE id = ?", (title, newsletter.feed_id),
+            "UPDATE feeds SET title = ? WHERE id = ?", (title, mail_feed.feed_id),
         )
         conn.execute(
-            "UPDATE feed_newsletters SET title = ? WHERE feed_id = ?",
-            (title, newsletter.feed_id),
+            "UPDATE mail_feeds SET title = ? WHERE feed_id = ?",
+            (title, mail_feed.feed_id),
         )
     if category_id is not UNCHANGED:
         conn.execute(
             "UPDATE feeds SET category_id = ? WHERE id = ?",
-            (category_id, newsletter.feed_id),
+            (category_id, mail_feed.feed_id),
         )
-    return _require_newsletter(conn, newsletter_id)
+    return _require_mail_feed(conn, mail_feed_id)
 
 
-def remove_newsletter(
-    conn: sqlite3.Connection, newsletter_id: int, *, now: datetime,
+def remove_mail_feed(
+    conn: sqlite3.Connection, mail_feed_id: int, *, now: datetime,
 ) -> None:
-    """Delete a newsletter's feed with its entries, and drop its later issues.
+    """Delete a mail feed's feed with its entries, and drop its later mail.
 
-    Every newsletter merged into that feed is removed with it. Removing one
+    Every mail feed merged into that feed is removed with it. Removing one
     twice keeps the first time.
     """
-    newsletter = _require_newsletter(conn, newsletter_id)
+    mail_feed = _require_mail_feed(conn, mail_feed_id)
     conn.execute(
-        "UPDATE feed_newsletters SET removed_at = COALESCE(removed_at, ?), feed_id = NULL "
+        "UPDATE mail_feeds SET removed_at = COALESCE(removed_at, ?), feed_id = NULL "
         "WHERE id = ? OR feed_id = ?",
-        (feeds_db._utc_iso(now), newsletter_id, newsletter.feed_id),
+        (feeds_db._utc_iso(now), mail_feed_id, mail_feed.feed_id),
     )
-    conn.execute("DELETE FROM feeds WHERE id = ?", (newsletter.feed_id,))
+    conn.execute("DELETE FROM feeds WHERE id = ?", (mail_feed.feed_id,))
 
 
-def restore_newsletter(conn: sqlite3.Connection, newsletter_id: int) -> int:
-    """Give a removed newsletter an empty feed with its last title.
+def restore_mail_feed(conn: sqlite3.Connection, mail_feed_id: int) -> int:
+    """Give a removed mail feed an empty feed with its last title.
 
     Returns the feed's id, which is the present one when it was not removed.
-    Newsletters that were merged come back one at a time, each with its own.
+    Mail feeds that were merged come back one at a time, each with its own.
     """
-    newsletter = _require_newsletter(conn, newsletter_id)
-    if newsletter.feed_id is not None:
-        return newsletter.feed_id
-    source = _require_source(conn, newsletter.source_id)
-    return _make_feed(conn, source, newsletter_id, newsletter.title)
+    mail_feed = _require_mail_feed(conn, mail_feed_id)
+    if mail_feed.feed_id is not None:
+        return mail_feed.feed_id
+    source = _require_source(conn, mail_feed.source_id)
+    return _make_feed(conn, source, mail_feed_id, mail_feed.title)
 
 
-def merge_newsletter(conn: sqlite3.Connection, newsletter_id: int, *, into: int) -> int:
-    """Move a newsletter, with its entries, to the feed of ``into``.
+def merge_mail_feed(conn: sqlite3.Connection, mail_feed_id: int, *, into: int) -> int:
+    """Move a mail feed, with its entries, to the feed of ``into``.
 
     Returns that feed's id. Whatever was merged into the emptied feed earlier
-    moves along, or its next issue would find no feed and count as removed.
+    moves along, or its next mail would find no feed and count as removed.
     Entry ids do not change, so stars, read state, image rows and the search
     index stay as they are.
     """
-    if newsletter_id == into:
-        raise SourceError("A newsletter cannot be merged into itself.")
-    newsletter = _require_present(conn, newsletter_id)
+    if mail_feed_id == into:
+        raise SourceError("A feed cannot be merged into itself.")
+    mail_feed = _require_present(conn, mail_feed_id)
     target = _require_present(conn, into)
-    if newsletter.source_id != target.source_id:
-        raise SourceError("Only newsletters under the same label can be merged.")
-    if newsletter.feed_id == target.feed_id:
-        raise SourceError("These newsletters are already merged.")
+    if mail_feed.source_id != target.source_id:
+        raise SourceError("Only feeds of the same label can be merged.")
+    if mail_feed.feed_id == target.feed_id:
+        raise SourceError("These feeds are already merged.")
     conn.execute(
-        "UPDATE feed_newsletters SET feed_id = ?, title = ? WHERE feed_id = ?",
-        (target.feed_id, target.title, newsletter.feed_id),
+        "UPDATE mail_feeds SET feed_id = ?, title = ? WHERE feed_id = ?",
+        (target.feed_id, target.title, mail_feed.feed_id),
     )
     conn.execute(
         "UPDATE feed_entries SET feed_id = ? WHERE feed_id = ?",
-        (target.feed_id, newsletter.feed_id),
+        (target.feed_id, mail_feed.feed_id),
     )
     # After the two moves: deleting it takes what still points at it.
-    conn.execute("DELETE FROM feeds WHERE id = ?", (newsletter.feed_id,))
+    conn.execute("DELETE FROM feeds WHERE id = ?", (mail_feed.feed_id,))
     return target.feed_id
 
 
-def split_newsletter(
-    conn: sqlite3.Connection, newsletter_id: int, *, match_text: str, title: str,
+def split_mail_feed(
+    conn: sqlite3.Connection, mail_feed_id: int, *, match_text: str, title: str,
 ) -> int:
-    """Send later issues that contain ``match_text`` to a feed of their own.
+    """Send later mail that contains ``match_text`` to a feed of its own.
 
-    Returns the new feed's id. Stored issues stay where they are.
+    Returns the new feed's id. What is stored stays where it is.
     """
-    newsletter = _require_present(conn, newsletter_id)
+    mail_feed = _require_present(conn, mail_feed_id)
     # As the text of a message is, which it is looked for in.
     match_text = " ".join(match_text.split())
     if len(match_text) < MIN_MATCH_TEXT_LENGTH:
@@ -686,46 +709,47 @@ def split_newsletter(
     # Compared here because the table's own constraint is case-sensitive, and
     # matching a message is not.
     siblings = conn.execute(
-        "SELECT match_text, title FROM feed_newsletters WHERE source_id = ? AND identity = ?",
-        (newsletter.source_id, newsletter.identity),
+        "SELECT match_text, title FROM mail_feeds WHERE source_id = ? AND identity = ?",
+        (mail_feed.source_id, mail_feed.identity),
     ).fetchall()
     for sibling in siblings:
         if sibling["match_text"].casefold() == match_text.casefold():
             raise SourceError(f'This text is already used for "{sibling["title"]}".')
-    return _add_newsletter(
-        conn, newsletter.source_id,
-        identity=newsletter.identity, title=title, match_text=match_text,
+    return _add_mail_feed(
+        conn, mail_feed.source_id,
+        identity=mail_feed.identity, title=title, match_text=match_text,
     )
 
 
-def _require_newsletter(conn: sqlite3.Connection, newsletter_id: int) -> NewsletterRecord:
-    newsletter = get_newsletter(conn, newsletter_id)
-    if newsletter is None:
-        raise LookupError(f"newsletter {newsletter_id} does not exist")
-    return newsletter
+def _require_mail_feed(conn: sqlite3.Connection, mail_feed_id: int) -> MailFeedRecord:
+    mail_feed = get_mail_feed(conn, mail_feed_id)
+    if mail_feed is None:
+        raise LookupError(f"mail feed {mail_feed_id} does not exist")
+    return mail_feed
 
 
-def _require_present(conn: sqlite3.Connection, newsletter_id: int) -> NewsletterRecord:
-    newsletter = _require_newsletter(conn, newsletter_id)
-    if newsletter.removed:
-        raise SourceError(f'"{newsletter.title}" is removed. Restore it first.')
-    return newsletter
+def _require_present(conn: sqlite3.Connection, mail_feed_id: int) -> MailFeedRecord:
+    mail_feed = _require_mail_feed(conn, mail_feed_id)
+    if mail_feed.removed:
+        raise SourceError(f'"{mail_feed.title}" is removed. Restore it first.')
+    return mail_feed
 
 
 def _checked_title(title: str) -> str:
     title = title.strip()
     if not title:
-        raise SourceError("A newsletter needs a title.")
+        raise SourceError("A feed needs a title.")
     return title
 
 
-def _row_to_newsletter(row: sqlite3.Row) -> NewsletterRecord:
-    values = {f.name: row[f.name] for f in fields(NewsletterRecord)}
+def _row_to_mail_feed(row: sqlite3.Row) -> MailFeedRecord:
+    values = {f.name: row[f.name] for f in fields(MailFeedRecord)}
     values["removed"] = bool(values["removed"])
-    return NewsletterRecord(**values)
+    return MailFeedRecord(**values)
 
 
 def _row_to_source(row: sqlite3.Row) -> SourceRecord:
     values = {f.name: row[f.name] for f in fields(SourceRecord)}
+    values["skip_auth"] = bool(values["skip_auth"])
     values["skip_transactional"] = bool(values["skip_transactional"])
     return SourceRecord(**values)

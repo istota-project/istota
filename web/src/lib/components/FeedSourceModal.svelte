@@ -5,6 +5,7 @@
     getGmailLabels,
     updateFeedSource,
     type FeedSource,
+    type SourceGrouping,
     type GmailLabel,
   } from '$lib/api';
   import {
@@ -41,7 +42,14 @@
   let labelId = $state('');
   let category = $state(start?.category ?? '');
   let interval: string | number | null = $state(String(start?.poll_interval_minutes ?? 15));
+  let groupBy: SourceGrouping = $state(start?.group_by ?? 'sender');
+  let skipAuth = $state(start?.skip_auth ?? true);
   let skipTransactional = $state(start?.skip_transactional ?? true);
+
+  const GROUPINGS: SelectOption[] = [
+    { value: 'sender', label: 'One per sender or mailing list' },
+    { value: 'label', label: 'One for the whole label' },
+  ];
 
   let labels: GmailLabel[] = $state([]);
   let loadingLabels = $state(!start);
@@ -89,6 +97,8 @@
     const settings = {
       category: category || null,
       poll_interval_minutes: minutes,
+      group_by: groupBy,
+      skip_auth: skipAuth,
       skip_transactional: skipTransactional,
     };
     try {
@@ -124,8 +134,8 @@
   >
     {#snippet emptyState()}
       <p class="caption">
-        Your Gmail has no labels yet. Make one in Gmail, put the newsletters you want to read here
-        under it, then come back.
+        Your Gmail has no labels yet. Make one in Gmail, put the mail you want to read here under
+        it, then come back.
       </p>
     {/snippet}
     <FormStack>
@@ -144,10 +154,18 @@
         </Field>
       {/if}
       <Field
+        label="Make feeds"
+        description={start
+          ? 'A change is for later mail. The feeds you have stay, and can be merged.'
+          : 'One feed for the whole label shows the sender on each post.'}
+      >
+        <Select bind:value={groupBy} options={GROUPINGS} fullWidth />
+      </Field>
+      <Field
         label="Category"
         description={start
-          ? 'New newsletters go here. Those still in the old category move too.'
-          : 'New newsletters go here. Each one can be moved later.'}
+          ? 'New feeds go here. Those still in the old category move too.'
+          : 'New feeds go here. Each one can be moved later.'}
       >
         <Select bind:value={category} options={categoryOptions} fullWidth />
       </Field>
@@ -158,10 +176,11 @@
       >
         <Input type="number" min={MIN_INTERVAL} max={MAX_INTERVAL} bind:value={interval} />
       </Field>
+      <Checkbox bind:checked={skipTransactional} label="Skip receipts and payment notices" />
       <Checkbox
-        bind:checked={skipTransactional}
-        label="Skip receipts and payment notices"
-        description="Sign-in mail is left out either way."
+        bind:checked={skipAuth}
+        label="Skip sign-in mail"
+        description="Login links, codes and password resets, told by their subject. If you keep them, a task that reads your feeds can read them too. Istota's own sign-in mail is always left out."
       />
     </FormStack>
   </LoadState>

@@ -7,6 +7,7 @@ test also holds that no request changes the mailbox.
 from __future__ import annotations
 
 import ast
+import json
 import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
@@ -60,6 +61,11 @@ class Feeds:
                 "now": self.now, **over}
         return gmail.poll_due_sources(self.ctx, **args)
 
+    def change(self, **settings):
+        with feeds_db.connect(self.path) as conn:
+            sources.update_source(conn, self.source_id, **settings)
+            conn.commit()
+
     def rows(self, sql, *args):
         with feeds_db.connect(self.path) as conn:
             return [dict(r) for r in conn.execute(sql, args)]
@@ -103,7 +109,7 @@ def _issues(mailbox, count, start=1, at=1_772_362_800, **over):
 # ---------------------------------------------------------------------------
 
 
-def test_a_first_poll_makes_a_feed_for_each_newsletter(feeds, mailbox):
+def test_a_first_poll_makes_a_feed_for_each_mail_feed(feeds, mailbox):
     mailbox.add(newsletter(subject="Issue 12", headers=LEDGER))
     mailbox.add(newsletter(subject="Low tide"))
     mailbox.add(newsletter(subject="Not under the label"), labels=("INBOX", "Label_2"))
@@ -362,6 +368,30 @@ def test_an_issue_is_stored_as_the_reader_wants_it(feeds, mailbox):
     assert entry["last_seen_at"] == entry["fetched_at"] == marker["last_items_seen_at"]
 
 
+def test_a_logo_on_top_of_every_post_is_not_the_hero(feeds, mailbox):
+    def add(n, *pictures):
+        html = "".join(
+            f'<img src="https://harbour.example.com/{p}.png"><p>words</p>' for p in pictures)
+        mailbox.add(newsletter(subject=f"Issue {n}", html=html), at=1_772_362_800 + n)
+
+    add(1, "logo", "one")
+    add(2, "logo", "two", "a", "b", "three")
+    # The picture was in the post before, but far down.
+    add(3, "logo", "three")
+    add(4, "logo")
+    feeds.poll()
+    entries = {e["title"]: e for e in feeds.entries()}
+    heroes = {
+        title: [url.rsplit("/", 1)[1] for url in json.loads(e["image_urls"] or "[]")]
+        for title, e in entries.items()
+    }
+    assert heroes == {
+        "Issue 1": ["logo.png"], "Issue 2": ["two.png"], "Issue 3": ["three.png"], "Issue 4": [],
+    }
+    assert "logo.png" not in entries["Issue 2"]["content_html"]
+    assert "a.png" in entries["Issue 2"]["content_html"]
+
+
 def test_the_web_version_is_the_address(feeds, mailbox):
     mailbox.add(newsletter(headers=[*LEDGER, ("List-Post", "<https://ledger.example.com/p/12>")]))
     mailbox.add(newsletter(html="", plain="Only words."))
@@ -383,12 +413,57 @@ def test_mail_that_is_no_issue_is_counted_and_not_stored(feeds, mailbox):
     assert source["last_error"] is None and feeds.queue() == []
 
 
-def test_a_removed_newsletter_stays_away(feeds, mailbox):
+def test_sign_in_mail_of_others_is_kept_when_the_label_says_so(feeds, mailbox):
+    feeds.change(skip_auth=False)
+    mailbox.add(newsletter(subject="Password reset does not work"))
+    mailbox.add(newsletter(subject="Your receipt from Harbour Notes"))
+    feeds.poll()
+    assert feeds.titles() == ["Password reset does not work"]
+    assert (feeds.source()["skipped_auth"], feeds.source()["skipped_transactional"]) == (0, 1)
+
+
+def test_a_label_can_be_one_feed(feeds, mailbox):
+    feeds.change(group_by="label")
+    mailbox.add(newsletter(subject="Crash on start", sender="Max Renn <max@example.com>"))
+    mailbox.add(newsletter(subject="Blank page", sender="nicki@example.com"))
+    mailbox.add(newsletter(subject="Weekly digest", headers=LEDGER))
+    feeds.poll()
+    assert [(e["feed"], e["title"], e["author"]) for e in feeds.entries()] == [
+        ("Newsletters", "Crash on start", "Max Renn"),
+        ("Newsletters", "Blank page", "nicki@example.com"),
+        ("Newsletters", "Weekly digest", "Harbour Notes")]
+    assert len(feeds.rows("SELECT id FROM feeds")) == 1
+
+    with feeds_db.connect(feeds.path) as conn:
+        [whole] = sources.list_mail_feeds(conn)
+        sources.split_mail_feed(conn, whole.id, match_text="crash", title="Crashes")
+        conn.commit()
+    mailbox.add(newsletter(subject="Another crash", html="<p>It did crash again.</p>"))
+    mailbox.add(newsletter(subject="A wish"))
+    feeds.poll()
+    assert [(e["feed"], e["title"]) for e in feeds.entries()][3:] == [
+        ("Crashes", "Another crash"), ("Newsletters", "A wish")]
+
+
+def test_a_new_grouping_is_for_later_mail(feeds, mailbox):
+    _issues(mailbox, 1)
+    feeds.poll()
+    feeds.change(group_by="label")
+    _issues(mailbox, 1, start=2)
+    feeds.poll()
+    feeds.change(group_by="sender")
+    _issues(mailbox, 1, start=3)
+    feeds.poll()
+    assert [(e["feed"], e["title"]) for e in feeds.entries()] == [
+        ("Harbour Notes", "Issue 1"), ("Newsletters", "Issue 2"), ("Harbour Notes", "Issue 3")]
+
+
+def test_a_removed_mail_feed_stays_away(feeds, mailbox):
     _issues(mailbox, 1)
     feeds.poll()
     with feeds_db.connect(feeds.path) as conn:
-        [listed] = sources.list_newsletters(conn)
-        sources.remove_newsletter(conn, listed.id, now=feeds.now)
+        [listed] = sources.list_mail_feeds(conn)
+        sources.remove_mail_feed(conn, listed.id, now=feeds.now)
         conn.commit()
     _issues(mailbox, 1, start=2)
     [result] = feeds.poll()
@@ -411,14 +486,14 @@ def test_a_message_gone_from_the_label_is_dropped(feeds, mailbox, change):
 
 
 def test_a_message_nobody_can_read_is_given_up_after_three_runs(feeds, mailbox, monkeypatch):
-    real = gmail.clean_newsletter
+    real = gmail.clean_mail
 
     def clean(html, *args, **kwargs):
         if "broken" in html:
             raise RuntimeError("Issue 1 at https://harbour.example.com/broken")
         return real(html, *args, **kwargs)
 
-    monkeypatch.setattr(gmail, "clean_newsletter", clean)
+    monkeypatch.setattr(gmail, "clean_mail", clean)
     [broken] = _issues(mailbox, 1, html="<p>broken</p>")
     _issues(mailbox, 1, start=2)
     [result] = feeds.poll()
@@ -471,7 +546,11 @@ CARRIED = {
 
 @pytest.mark.parametrize("shape", CARRIED)
 @pytest.mark.parametrize("kind", ["code", "reset"])
-def test_a_sign_in_mail_is_never_stored(feeds, mailbox, store, shape, kind):  # noqa: F811
+@pytest.mark.parametrize("skip_auth", [True, False])
+def test_a_sign_in_mail_is_never_stored(
+    feeds, mailbox, store, shape, kind, skip_auth,  # noqa: F811
+):
+    feeds.change(skip_auth=skip_auth)
     message = CARRIED[shape](_auth_message(store["config"], kind))
     message["List-Id"] = "Harbour <harbour.example.com>"
     mailbox.add(message)
@@ -691,9 +770,9 @@ def test_nothing_is_locked_while_gmail_is_asked_or_a_message_cleaned(feeds, mail
         assert claimed, "the claim is not visible to other processes"
         seen.append(what)
 
-    answer, clean = mailbox.answer, gmail.clean_newsletter
+    answer, clean = mailbox.answer, gmail.clean_mail
     monkeypatch.setattr(mailbox, "answer", lambda r: (check("request"), answer(r))[1])
-    monkeypatch.setattr(gmail, "clean_newsletter", lambda *a, **k: (check("clean"), clean(*a, **k))[1])
+    monkeypatch.setattr(gmail, "clean_mail", lambda *a, **k: (check("clean"), clean(*a, **k))[1])
     _issues(mailbox, 2)
     feeds.poll()
     _issues(mailbox, 1, start=3)
@@ -708,7 +787,7 @@ def test_an_issue_is_stored_whole_or_not_at_all(feeds, mailbox, monkeypatch):
         raise KeyboardInterrupt
 
     with monkeypatch.context() as broken:
-        broken.setattr(sources, "store_issue", died)
+        broken.setattr(sources, "store_message", died)
         with pytest.raises(KeyboardInterrupt):
             feeds.poll()
     assert feeds.rows("SELECT * FROM feeds") == [] and len(feeds.queue()) == 1
@@ -716,7 +795,7 @@ def test_an_issue_is_stored_whole_or_not_at_all(feeds, mailbox, monkeypatch):
 
 def test_a_source_removed_during_its_poll_stops_it(feeds, mailbox, monkeypatch):
     _issues(mailbox, 3)
-    clean = gmail.clean_newsletter
+    clean = gmail.clean_mail
 
     def remove(*args, **kwargs):
         with feeds_db.connect(feeds.path) as conn:
@@ -724,7 +803,7 @@ def test_a_source_removed_during_its_poll_stops_it(feeds, mailbox, monkeypatch):
             conn.commit()
         return clean(*args, **kwargs)
 
-    monkeypatch.setattr(gmail, "clean_newsletter", remove)
+    monkeypatch.setattr(gmail, "clean_mail", remove)
     assert feeds.poll() == []
     assert len(mailbox.asked("message")) == 1
     assert feeds.rows("SELECT * FROM feeds") == [] and feeds.rows("SELECT * FROM feed_sources") == []
@@ -759,7 +838,7 @@ def test_nothing_about_the_mail_reaches_the_log_or_the_error(feeds, mailbox, cap
     def clean(*args, **kwargs):
         raise ValueError("Issue 9 from notes@harbour.example.com https://harbour.example.com")
 
-    monkeypatch.setattr(gmail, "clean_newsletter", clean)
+    monkeypatch.setattr(gmail, "clean_mail", clean)
     _issues(mailbox, 1, start=9)
     feeds.poll()
     mailbox.failures["history"] = 500

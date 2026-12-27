@@ -493,7 +493,7 @@ class TestManyEscapes:
 
     @pytest.mark.parametrize("before", [0, 254, 255])
     def test_a_host_among_the_first_keeps_its_link(self, before):
-        html = "&nbsp;" * before + '<a href="https://col\xb7legi.test/?a=1&amp;b=2">x</a>'
+        html = "x" + "&nbsp;" * before + '<a href="https://col\xb7legi.test/?a=1&amp;b=2">x</a>'
         assert sanitize_html(html) == html
 
     def test_nothing_is_lost(self):
@@ -550,6 +550,29 @@ class TestManyEscapes:
             f'<a href="{spelling}">x</a>',
             tags={"a"}, attributes={"a": {"href"}}, url_schemes={"https"},
         ) == "<a>x</a>"
+
+
+class TestLeadingBlanks:
+    @pytest.mark.parametrize("html, expected", [
+        ("\n  <p>words</p>", "<p>words</p>"),
+        ("<div>&nbsp;<div><span>&nbsp;</span></div><h2>Today</h2></div>", "<div><h2>Today</h2></div>"),
+        ("<br><br><p>\u200b\u034f &nbsp;</p><p>&nbsp;words<br>more</p>", "<p>words<br>more</p>"),
+        ("<ul><li></li><li>one</li></ul>", "<ul><li>one</li></ul>"),
+        ("<div>&nbsp;</div>", ""),
+        ("words <br><br> more &nbsp;", "words <br><br> more &nbsp;"),
+        ("<p>one</p><p>&nbsp;</p><p>two</p>", "<p>one</p><p>&nbsp;</p><p>two</p>"),
+        ("<pre>  indented</pre>", "<pre>  indented</pre>"),
+        ('<p> <img src="https://example.com/a.png"></p>', '<p><img src="https://example.com/a.png"></p>'),
+        ("<table><tbody><tr><td></td><td>1</td></tr></tbody></table>",
+         "<table><tbody><tr><td></td><td>1</td></tr></tbody></table>"),
+    ])
+    def test_a_body_starts_with_its_first_words(self, html, expected):
+        assert sanitize_html(html) == expected
+        assert (sanitize_html(expected) or "") == expected
+
+    def test_a_link_with_a_bracket_in_its_address(self):
+        html = sanitize_html('<p>&nbsp;<a href="https://example.com/?a=1>2" title="a > b">words</a></p>')
+        assert html.startswith("<p><a ") and html.endswith(">words</a></p>")
 
 
 class TestHtmlToText:

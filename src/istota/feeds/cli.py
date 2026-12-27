@@ -26,11 +26,12 @@ from istota.feeds import db as feeds_db
 from istota.feeds import sources
 from istota.feeds._migrate import ensure_initialised
 from istota.feeds.models import (
+    SOURCE_GROUPINGS,
     default_poll_interval_for,
     FeedsContext,
     detect_source_type,
     http_image_url,
-    is_newsletter_feed_url,
+    is_mail_feed_url,
     is_source_url,
     normalize_feed_url,
     safe_http_url,
@@ -128,7 +129,7 @@ def _category_fields(cats: dict, category_id: int | None) -> dict:
 def cmd_list(ctx: FeedsContext) -> None:
     """List subscribed feeds and Gmail labels.
 
-    A newsletter's feed carries ``source``, the label it came from. Whether it
+    A mail feed carries ``source``, the label it came from. Whether it
     is being read, and any error, is on that label under ``sources``.
     """
     with feeds_db.connect(ctx.db_path) as conn:
@@ -402,16 +403,23 @@ def cmd_mark_read(
 @click.option("--title", help="Display title (not for a Gmail label)")
 @click.option("--category", help="Category slug (creates if missing)")
 @click.option("--poll-interval-minutes", type=int, help="Override per-feed poll interval")
+@click.option(
+    "--group-by", type=click.Choice(SOURCE_GROUPINGS),
+    help="For a Gmail label: a feed for each sender (default), or one for the label",
+)
 @pass_ctx
-def cmd_add(ctx: FeedsContext, url, title, category, poll_interval_minutes) -> None:
-    """Subscribe to a feed, or have the newsletters under a Gmail label read."""
-    if is_newsletter_feed_url(url):
+def cmd_add(ctx: FeedsContext, url, title, category, poll_interval_minutes, group_by) -> None:
+    """Subscribe to a feed, or have the mail under a Gmail label made into feeds."""
+    if is_mail_feed_url(url):
         _output(_err(
-            "A newsletter's feed is made from its Gmail label. Add that, as gmail:<label>."
+            "A mail feed is made from its Gmail label. Add that, as gmail:<label>."
         ))
         return
     if is_source_url(url):
-        _add_gmail_label(ctx, url, title, category, poll_interval_minutes)
+        _add_gmail_label(ctx, url, title, category, poll_interval_minutes, group_by)
+        return
+    if group_by:
+        _output(_err("--group-by is for a Gmail label."))
         return
 
     # Canonicalize before anything looks at it, including the existence check:
@@ -459,13 +467,17 @@ def cmd_add(ctx: FeedsContext, url, title, category, poll_interval_minutes) -> N
     _output(_ok(feed=feed_payload))
 
 
-def _add_gmail_label(ctx: FeedsContext, url, title, category, poll_interval_minutes) -> None:
+def _add_gmail_label(
+    ctx: FeedsContext, url, title, category, poll_interval_minutes, group_by,
+) -> None:
     if title:
-        _output(_err("A Gmail label takes no title: it makes one feed per newsletter."))
+        _output(_err("A Gmail label takes no title: its feeds are named by their mail."))
         return
     given = {}
     if poll_interval_minutes is not None:
         given["poll_interval_minutes"] = poll_interval_minutes
+    if group_by:
+        given["group_by"] = group_by
     with feeds_db.connect(ctx.db_path) as conn:
         cat_id = feeds_db.ensure_category(conn, category) if category else None
         try:
@@ -480,6 +492,7 @@ def _add_gmail_label(ctx: FeedsContext, url, title, category, poll_interval_minu
             "url": source.url,
             "category": category or None,
             "poll_interval_minutes": source.poll_interval_minutes,
+            "group_by": source.group_by,
         },
         message="The label is read by the next scheduled run, within about five "
         "minutes. If it cannot be read, `feeds list` then says why under `sources`.",
@@ -493,8 +506,8 @@ def _add_gmail_label(ctx: FeedsContext, url, title, category, poll_interval_minu
 def cmd_remove(ctx: FeedsContext, url, feed_id) -> None:
     """Unsubscribe by URL or DB id.
 
-    A Gmail label goes with the feeds of its newsletters. The feed of one
-    newsletter is remembered as removed, so its next issue does not bring it
+    A Gmail label goes with all its feeds. A single one of them is
+    remembered as removed, so its next mail does not bring it
     back.
     """
     if not url and not feed_id:
@@ -542,43 +555,43 @@ def cmd_remove(ctx: FeedsContext, url, feed_id) -> None:
             url = resolved
 
         feed = feeds_db.get_feed_by_url(conn, url)
-        newsletters = []
+        mail_feeds = []
         if feed.source_id is not None:
-            newsletters = [
-                n for n in sources.list_newsletters(conn, feed.source_id)
+            mail_feeds = [
+                n for n in sources.list_mail_feeds(conn, feed.source_id)
                 if n.feed_id == feed.id
             ]
-            for newsletter in newsletters:
-                sources.remove_newsletter(conn, newsletter.id, now=datetime.now(timezone.utc))
+            for mail_feed in mail_feeds:
+                sources.remove_mail_feed(conn, mail_feed.id, now=datetime.now(timezone.utc))
         feeds_db.delete_feed(conn, url)
         conn.commit()
 
     result = _ok(removed_url=url)
-    if newsletters:
-        result["removed_newsletters"] = [
-            {"id": n.id, "title": n.title} for n in newsletters
+    if mail_feeds:
+        result["removed_mail_feeds"] = [
+            {"id": n.id, "title": n.title} for n in mail_feeds
         ]
     _output(result)
 
 
 # ---------------------------------------------------------------------------
-# newsletters
+# mail feeds
 # ---------------------------------------------------------------------------
 
 
-@cli.group("newsletters")
-def newsletters_group() -> None:
-    """The newsletters found under Gmail labels, by newsletter id."""
+@cli.group("mail-feeds")
+def mail_feeds_group() -> None:
+    """The feeds made from Gmail labels, by mail feed id."""
 
 
-@newsletters_group.command("list")
+@mail_feeds_group.command("list")
 @pass_ctx
-def cmd_newsletters_list(ctx: FeedsContext) -> None:
-    """List newsletters, removed ones too. Merged ones share a feed_id."""
+def cmd_mail_feeds_list(ctx: FeedsContext) -> None:
+    """List mail feeds, removed ones too. Merged ones share a feed_id."""
     with feeds_db.connect(ctx.db_path) as conn:
         cats = {c.id: c for c in feeds_db.list_categories(conn)}
         label_urls = {s.id: s.url for s in sources.list_sources(conn)}
-        newsletters = sources.list_newsletters(conn)
+        mail_feeds = sources.list_mail_feeds(conn)
     rows = [
         {
             "id": n.id,
@@ -588,52 +601,52 @@ def cmd_newsletters_list(ctx: FeedsContext) -> None:
             "match_text": n.match_text,
             "feed_id": n.feed_id,
             **_category_fields(cats, n.category_id),
-            "last_issue_at": n.last_issue_at,
+            "last_post_at": n.last_post_at,
             "removed": n.removed,
         }
-        for n in newsletters
+        for n in mail_feeds
     ]
-    _output(_ok(count=len(rows), newsletters=rows))
+    _output(_ok(count=len(rows), mail_feeds=rows))
 
 
-def _change_newsletter(ctx: FeedsContext, change, newsletter_id: int, **given) -> None:
+def _change_mail_feed(ctx: FeedsContext, change, mail_feed_id: int, **given) -> None:
     """Make one change of ``sources``, and answer with the feed it leads to."""
     with feeds_db.connect(ctx.db_path) as conn:
         try:
-            feed_id = change(conn, newsletter_id, **given)
+            feed_id = change(conn, mail_feed_id, **given)
         except (LookupError, sources.SourceError) as e:
             _output(_err(str(e)))
             return
         conn.commit()
-    _output(_ok(id=newsletter_id, feed_id=feed_id))
+    _output(_ok(id=mail_feed_id, feed_id=feed_id))
 
 
-@newsletters_group.command("restore")
-@click.option("--id", "newsletter_id", type=int, required=True, help="Newsletter id")
+@mail_feeds_group.command("restore")
+@click.option("--id", "mail_feed_id", type=int, required=True, help="Mail feed id")
 @pass_ctx
-def cmd_newsletters_restore(ctx: FeedsContext, newsletter_id) -> None:
-    """Give a removed newsletter an empty feed, which its next issue fills."""
-    _change_newsletter(ctx, sources.restore_newsletter, newsletter_id)
+def cmd_mail_feeds_restore(ctx: FeedsContext, mail_feed_id) -> None:
+    """Give a removed mail feed an empty feed, which its next mail fills."""
+    _change_mail_feed(ctx, sources.restore_mail_feed, mail_feed_id)
 
 
-@newsletters_group.command("merge")
-@click.option("--id", "newsletter_id", type=int, required=True, help="Newsletter id")
-@click.option("--into", type=int, required=True, help="Id of the newsletter whose feed is kept")
+@mail_feeds_group.command("merge")
+@click.option("--id", "mail_feed_id", type=int, required=True, help="Mail feed id")
+@click.option("--into", type=int, required=True, help="Id of the mail feed that is kept")
 @pass_ctx
-def cmd_newsletters_merge(ctx: FeedsContext, newsletter_id, into) -> None:
-    """Move a newsletter and its issues to the feed of another."""
-    _change_newsletter(ctx, sources.merge_newsletter, newsletter_id, into=into)
+def cmd_mail_feeds_merge(ctx: FeedsContext, mail_feed_id, into) -> None:
+    """Move a mail feed and its posts into another."""
+    _change_mail_feed(ctx, sources.merge_mail_feed, mail_feed_id, into=into)
 
 
-@newsletters_group.command("split")
-@click.option("--id", "newsletter_id", type=int, required=True, help="Newsletter id")
-@click.option("--match-text", required=True, help="Text only the issues to split off contain")
+@mail_feeds_group.command("split")
+@click.option("--id", "mail_feed_id", type=int, required=True, help="Mail feed id")
+@click.option("--match-text", required=True, help="Text only the mail to split off contains")
 @click.option("--title", required=True, help="Title of the new feed")
 @pass_ctx
-def cmd_newsletters_split(ctx: FeedsContext, newsletter_id, match_text, title) -> None:
-    """Send later issues that contain a text to a feed of their own."""
-    _change_newsletter(
-        ctx, sources.split_newsletter, newsletter_id, match_text=match_text, title=title,
+def cmd_mail_feeds_split(ctx: FeedsContext, mail_feed_id, match_text, title) -> None:
+    """Send later mail that contains a text to a feed of their own."""
+    _change_mail_feed(
+        ctx, sources.split_mail_feed, mail_feed_id, match_text=match_text, title=title,
     )
 
 
@@ -655,7 +668,7 @@ def cmd_refresh(ctx: FeedsContext, feed_id) -> None:
     is the one command whose whole purpose is "poll this now", so it is also
     the manual release for a lease whose process is gone.
 
-    A newsletter's feed is never polled by itself, so its Gmail label is made
+    A mail feed is never polled by itself, so its Gmail label is made
     due in its place.
     """
     feeds_db.init_db(ctx.db_path)
