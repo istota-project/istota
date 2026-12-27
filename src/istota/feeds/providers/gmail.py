@@ -583,6 +583,7 @@ def _read_message(
         return _NoIssue(skipped)
     cleaned = clean_mail(
         mail.body_html, mail.body_text, own_address=source.mailbox or "",
+        subject=mail.subject,
         list_post=(headers.get("list-post") or [None])[0],
     )
     body = body_fields(cleaned.html)

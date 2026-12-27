@@ -76,7 +76,7 @@ The subject is compared with English phrases. A mail in another language, or one
 | Remove a feed | Deletes its posts, starred ones too, and leaves out later mail |
 | Restore | Gives a removed feed back, empty and with its last title |
 
-A mail is cleaned for reading: layout tables, hidden text and tracking pictures go. The other pictures are loaded by your browser from the sender's server. The date on the post opens its web version, or the mail in Gmail if it has none.
+A mail is cleaned for reading: layout tables, hidden text and tracking pictures go. So does a first heading that repeats the subject. A Substack newsletter also loses its header, the author's photo, the offers and the buttons, and one that is cut off for readers who do not pay keeps the line that says so. A Semafor briefing loses its masthead, ads, share buttons, offers and footer. The other pictures are loaded by your browser from the sender's server. The date on the post opens its web version, or the mail in Gmail if it has none.
 
 Without a working connection the labels and posts stay, and nothing new is read.
 

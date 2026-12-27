@@ -30,6 +30,7 @@ from bs4.builder import ParserRejectedMarkup
 from bs4.builder._htmlparser import BeautifulSoupHTMLParser, HTMLParserTreeBuilder
 from bs4.element import PreformattedString, Tag
 
+from istota.feeds.mail import semafor, substack
 from istota.feeds.models import safe_http_url
 from istota.feeds.sanitize import ALLOWED_ATTRS, ALLOWED_TAGS
 from istota.lib.html_clean import (
@@ -71,11 +72,12 @@ class Cleaned:
 
 
 def clean_mail(
-    html: str | None, plain: str | None, *, own_address: str, list_post: str | None = None,
+    html: str | None, plain: str | None, *, own_address: str,
+    subject: str = "", list_post: str | None = None,
 ) -> Cleaned:
     """Clean one message, given its decoded HTML and plain text parts.
 
-    ``list_post`` is the ``List-Post`` header, which some publishers point at
+    A first heading that repeats ``subject`` is left out. ``list_post`` is the ``List-Post`` header, which some publishers point at
     the mail's own page. HTML that is too big, too deep or empty once cleaned
     falls back to the plain part.
     """
@@ -92,6 +94,9 @@ def clean_mail(
         except RecursionError:
             pass
         else:
+            substack.drop_chrome(out)
+            semafor.drop_chrome(out)
+            _drop_repeated_title(out, subject)
             body = "".join(out).strip() if found.shown else None
             text = "".join(survey.text)
             web_url = web_url or survey.web_url
@@ -281,6 +286,34 @@ def _is_pixel(img: Tag, style: dict[str, str]) -> bool:
     return bool(_OPEN_PATH_RE.search(path))
 
 
+_HEADING_RE = re.compile(r"<(h[1-6])[ >]")
+
+
+def _drop_repeated_title(out: list[str], title: str) -> None:
+    """Take out the first heading when it says what the subject says, since the
+    post has the subject as its title."""
+    wanted = _letters(title)
+    if not wanted:
+        return
+    for start, piece in enumerate(out):
+        heading = _HEADING_RE.match(piece)
+        if not heading:
+            continue
+        closing = f"</{heading[1]}>"
+        end = next((i for i in range(start, len(out)) if out[i] == closing), None)
+        if end is None:
+            return
+        words = "".join(p for p in out[start:end] if not p.startswith("<"))
+        has_picture = any(p.startswith(("<img", "<video")) for p in out[start:end])
+        if not has_picture and _letters(html_module.unescape(words)) == wanted:
+            out[start:end + 1] = []
+        return
+
+
+def _letters(text: str) -> str:
+    return re.sub(r"[\W_]+", "", text).casefold()
+
+
 class _Label(NamedTuple):
     #: Whether all of the link was read. A long one is not a label.
     whole: bool
@@ -467,7 +500,11 @@ def _write(tag: Tag, writer: _Writer, around: _Around) -> _Found:
         writer.out.append(_open_tag(tag, "source", writer.address))
         return _NOTHING
     if name == "img":
-        if not tag.get("src", "").strip() or _is_pixel(tag, style):
+        src = tag.get("src", "")
+        if (
+            not src.strip() or _is_pixel(tag, style)
+            or substack.is_chrome_picture(src) or semafor.is_chrome_picture(src)
+        ):
             return _NOTHING
         writer.out.append(_open_tag(tag, "img", writer.address))
         return _Found(shown=True, media=True)
