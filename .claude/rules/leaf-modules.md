@@ -497,3 +497,7 @@ The rules for a skill plugin's entry point, which package runs a skill, and the 
 - **`PLUGIN_SITE_DIR`** (`/app/plugins/installed/site`) is where the overlay's bind puts the synced tree; `tests/test_docker_plugins.py` holds the bind target to its parent's parent and the Dockerfile to writing no `.pth`. `python -P -m istota.lib.skill_module run SITE MODULE [ARG...]` and `import SITE MODULE` refuse a module failing `valid_plugin_value` with 64, as they do a malformed argv.
 
 stdlib-only leaf, imports nothing from istota; `check_tree` and the resolver never raise.
+
+## lib/visible_text.py
+
+`visible_line` writes a zero-width, tag, bidi or control character as `\u{200b}`, a line break included; `visible_text` keeps the line breaks. For text a model may have chosen and a person approves or is sent by the host: a job's declared requests (`rooms/egress.py`, which re-exports both) and a relic's title. It is here because a skill may not import `rooms.egress` (`tests/test_egress_grants.py`). A stdlib-only leaf.

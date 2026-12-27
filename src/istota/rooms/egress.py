@@ -34,13 +34,13 @@ import json
 import logging
 import re
 import sqlite3
-import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from istota.credentials.names import VAULT_NAME_RE
 from istota.lib.date_parse import iso_utc
+from istota.lib.visible_text import visible_line, visible_text
 from istota.sandbox.net_guard import normal_host
 
 if TYPE_CHECKING:
@@ -144,13 +144,6 @@ _MAX_HOST_CHARS = 253
 #: A job's text is model-writable and the page compares it on every read.
 _MAX_COMPARED_CHARS = 100_000
 _MAX_COMPARED_LINES = 2_000
-_UNDRAWN_CATEGORIES = frozenset({"Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp"})
-#: Unicode's Default_Ignorable_Code_Point ranges the categories above miss: a renderer
-#: draws them as nothing, and a variation selector after each letter can carry a payload.
-_UNDRAWN_RANGES = (
-    (0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F),
-    (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFFA0, 0xFFA0), (0xE0100, 0xE01EF),
-)
 #: The text fields `describe_subject` shows, all digested, in the order `istota egress list` prints them.
 SHOWN_COLUMNS = (
     "prompt", "command", "skill", "skill_args", "publish_shared_kv", "send_mail", "precheck",
@@ -357,27 +350,6 @@ def job_text_changes(approved: Mapping, current: "Mapping | sqlite3.Row") -> lis
         diff = difflib.unified_diff(before.split("\n"), after.split("\n"), n=2, lineterm="")
         changes.append({"field": column, "lines": [visible_line(line) for line in list(diff)[2:]]})
     return changes
-
-
-def visible_line(line: str) -> str:
-    """A line with what a browser or a terminal would not draw spelled out, a line
-    break included. A model reads a zero-width or tag character and the owner approving
-    the text does not see it, and an escape sequence can redraw what a terminal shows."""
-    return "".join(f"\\u{{{ord(char):04x}}}" if _undrawn(char) else char for char in line)
-
-
-def _undrawn(char: str) -> bool:
-    if char == "\t":
-        return False
-    if unicodedata.category(char) in _UNDRAWN_CATEGORIES:
-        return True
-    point = ord(char)
-    return any(low <= point <= high for low, high in _UNDRAWN_RANGES)
-
-
-def visible_text(text: str) -> str:
-    """`visible_line` over text of several lines, keeping its line breaks."""
-    return "\n".join(visible_line(line) for line in text.split("\n"))
 
 
 def cron_subject(job_name: str) -> str:

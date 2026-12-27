@@ -3009,7 +3009,7 @@ def _answer_relic_share(token: object, action: str, follows: bool, days: int | N
     from istota.i18n.languages import language_for
     from istota.relics import sharing, store
     from istota.rooms import private_replies
-    from istota.rooms.egress import visible_line
+    from istota.lib.visible_text import visible_line
     from istota.webui import secret_links
 
     with db.get_db(_config.db_path) as conn:

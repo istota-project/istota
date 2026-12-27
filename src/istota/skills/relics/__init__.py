@@ -26,8 +26,8 @@ import os
 from typing import TYPE_CHECKING, NoReturn
 
 from istota.confirmations import flatten
+from istota.lib.visible_text import visible_line
 from istota.relics import check, document, sharing, store
-from istota.rooms.egress import visible_line
 from istota.sandbox.host_paths import open_resolved, user_workspace_root
 from istota.skills._cli import error_envelope, parse_and_resolve, run_skill_cli
 from istota.skills._hostpath import EGRESS, host_path

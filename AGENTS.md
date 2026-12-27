@@ -283,6 +283,7 @@ src/istota/
 │   ├── markdown_plain.py # Markdown flattened to the words a reader sees, for the iOS chat push preview → leaf-modules.md
 │   ├── markdown_headings.py # Headings in somebody else's text pushed below the section it sits under: skill overlays, the assignment charter → leaf-modules.md
 │   ├── text_match.py     # Literal query terms, FTS/LIKE matching and plain snippets → search.md
+│   ├── visible_text.py   # Text shown to a person who approves something, with undrawn characters spelled out → leaf-modules.md
 │   ├── date_parse.py     # Loose date parsing for text a model or a person typed, validated → leaf-modules.md
 │   ├── addresses.py      # The email addresses a person wrote in free text: one bounded pattern, ASCII only → leaf-modules.md
 │   ├── attachment_names.py  # A task's prompt with its attachments' file names cut out: relay's clean turn and the `own_send` address → leaf-modules.md
