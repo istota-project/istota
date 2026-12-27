@@ -36,12 +36,12 @@ from istota.feeds.image_dedupe import (
 from istota.feeds.models import (
     GMAIL_SOURCE_SCHEME,
     FeedsContext,
-    NewsletterRecord,
+    MailFeedRecord,
     SourceRecord,
     default_poll_interval_for,
     detect_source_type,
     http_image_url,
-    is_newsletter_feed_url,
+    is_mail_feed_url,
     is_source_url,
     normalize_feed_url,
     safe_http_url,
@@ -105,9 +105,15 @@ def _map_entry(
     # protocol-relative URL is resolved.
     stored = [raw for raw in (entry.image_urls or []) if http_image_url(raw)]
     images = [http_image_url(raw) for raw in stored if raw not in hidden]
+    # Who sent a mail, where the feed's own name does not say it: a feed for a
+    # whole label, or a merged one.
+    sender = (entry.author or "") if feed and feed.source_id is not None else ""
+    if sender and sender.casefold() == (feed.title or "").casefold():
+        sender = ""
     return {
         "id": entry.id,
         "title": entry.title or "",
+        "sender": sender,
         "url": safe_http_url(entry.url) or "",
         # Stored bodies were sanitised under whatever rules held when they
         # were written, so they are sanitised again here (ISSUE-780).
@@ -678,11 +684,11 @@ async def api_import_opml(
 
 
 # ---------------------------------------------------------------------------
-# Sources — newsletters from Gmail
+# Sources — Gmail labels
 #
 # These act at once and are not part of the save above. A change answers with
 # the source as it then stands, in the shape the list has. The mailbox and a
-# newsletter's identity are in no answer, since both are mail addresses.
+# mail feed's identity are in no answer, since both are mail addresses.
 # ---------------------------------------------------------------------------
 
 
@@ -699,15 +705,15 @@ class _NoGmail(Exception):
         self.reason = reason
 
 
-def _newsletter_payload(newsletter: NewsletterRecord, slugs: dict[int, str]) -> dict:
+def _mail_feed_payload(mail_feed: MailFeedRecord, slugs: dict[int, str]) -> dict:
     return {
-        "id": newsletter.id,
-        "feed_id": newsletter.feed_id,
-        "title": newsletter.title,
-        "category": slugs.get(newsletter.category_id or 0),
-        "match_text": newsletter.match_text,
-        "last_issue_at": newsletter.last_issue_at,
-        "removed": newsletter.removed,
+        "id": mail_feed.id,
+        "feed_id": mail_feed.feed_id,
+        "title": mail_feed.title,
+        "category": slugs.get(mail_feed.category_id or 0),
+        "match_text": mail_feed.match_text,
+        "last_post_at": mail_feed.last_post_at,
+        "removed": mail_feed.removed,
     }
 
 
@@ -720,6 +726,8 @@ def _source_payload(
         "label": source.label_name,
         "category": slugs.get(source.category_id or 0),
         "poll_interval_minutes": source.poll_interval_minutes,
+        "group_by": source.group_by,
+        "skip_auth": source.skip_auth,
         "skip_transactional": source.skip_transactional,
         "last_fetched_at": source.last_fetched_at,
         "last_throttled_at": source.last_throttled_at,
@@ -731,8 +739,8 @@ def _source_payload(
             "auth": source.skipped_auth,
             "unreadable": source.skipped_unreadable,
         },
-        "newsletters": [
-            _newsletter_payload(n, slugs) for n in sources.list_newsletters(conn, source.id)
+        "feeds": [
+            _mail_feed_payload(n, slugs) for n in sources.list_mail_feeds(conn, source.id)
         ],
     }
 
@@ -762,10 +770,13 @@ def _source_settings(body: dict) -> dict:
         if isinstance(minutes, bool) or not isinstance(minutes, int):
             raise sources.SourceError("poll_interval_minutes must be a whole number.")
         given["poll_interval_minutes"] = minutes
-    if "skip_transactional" in body:
-        if not isinstance(body["skip_transactional"], bool):
-            raise sources.SourceError("skip_transactional must be true or false.")
-        given["skip_transactional"] = body["skip_transactional"]
+    if "group_by" in body:
+        given["group_by"] = _text(body, "group_by")
+    for name in ("skip_auth", "skip_transactional"):
+        if name in body:
+            if not isinstance(body[name], bool):
+                raise sources.SourceError(f"{name} must be true or false.")
+            given[name] = body[name]
     return given
 
 
@@ -796,7 +807,7 @@ def _refused_source_change(error: Exception) -> JSONResponse:
         )
     if isinstance(error, LookupError):
         return JSONResponse(
-            {"error": "There is no such label or newsletter."}, status_code=404,
+            {"error": "There is no such label or feed."}, status_code=404,
         )
     return JSONResponse({"error": str(error)}, status_code=400)
 
@@ -808,7 +819,7 @@ async def _change_source(
 
     def _apply() -> dict:
         with feeds_db.connect(ctx.db_path) as conn:
-            # The lock before the first read, so that a poll's issue is stored
+            # The lock before the first read, so that a poll's message is stored
             # either before the change or after it.
             conn.execute("BEGIN IMMEDIATE")
             source = sources.get_source(conn, work(conn))
@@ -826,15 +837,15 @@ async def _change_source(
     return {"status": status, "source": payload}
 
 
-async def _change_newsletter(
-    ctx: FeedsContext, source_id: int, newsletter_id: int,
+async def _change_mail_feed(
+    ctx: FeedsContext, source_id: int, mail_feed_id: int,
     work: Callable[[sqlite3.Connection], object],
 ) -> dict | JSONResponse:
-    """:func:`_change_source`, for a newsletter that is this source's own."""
+    """:func:`_change_source`, for a mail feed that is this source's own."""
 
     def _checked(conn: sqlite3.Connection) -> int:
-        newsletter = sources.get_newsletter(conn, newsletter_id)
-        if newsletter is None or newsletter.source_id != source_id:
+        mail_feed = sources.get_mail_feed(conn, mail_feed_id)
+        if mail_feed is None or mail_feed.source_id != source_id:
             raise LookupError
         work(conn)
         return source_id
@@ -857,7 +868,7 @@ def _own_gmail_labels(config, user_id: str) -> list[dict]:
 async def api_sources(
     ctx: FeedsContext = Depends(get_user_context), config=Depends(request_config),
 ):
-    """The sources with their newsletters, the saved categories and ``access``,
+    """The sources with their mail feeds, the saved categories and ``access``,
     which is what is on record: this is a page load, and Google is not asked."""
 
     def _read() -> dict:
@@ -933,7 +944,7 @@ async def api_update_source(
     _csrf: None = Depends(verify_origin),
     ctx: FeedsContext = Depends(get_user_context),
 ):
-    """Change the settings the body names: category, interval, skip setting."""
+    """Change the settings the body names: category, interval, grouping, what is left out."""
     try:
         body = await _json_object(request)
         given = _source_settings(body)
@@ -978,97 +989,97 @@ async def api_refresh_source(
     return await _change_source(ctx, _due, status="queued")
 
 
-@router.patch("/sources/{source_id}/newsletters/{newsletter_id}")
-async def api_update_newsletter(
+@router.patch("/sources/{source_id}/feeds/{mail_feed_id}")
+async def api_update_mail_feed(
     source_id: RowId,
-    newsletter_id: RowId,
+    mail_feed_id: RowId,
     request: Request,
     _csrf: None = Depends(verify_origin),
     ctx: FeedsContext = Depends(get_user_context),
 ):
-    """Change a newsletter's title or category, whichever the body names."""
+    """Change a mail feed's title or category, whichever the body names."""
     try:
         body = await _json_object(request)
         given = {"title": _text(body, "title")} if "title" in body else {}
     except sources.SourceError as e:
         return _refused_source_change(e)
-    return await _change_newsletter(
-        ctx, source_id, newsletter_id,
-        lambda conn: sources.update_newsletter(
-            conn, newsletter_id, **given, **_named_category(conn, body),
+    return await _change_mail_feed(
+        ctx, source_id, mail_feed_id,
+        lambda conn: sources.update_mail_feed(
+            conn, mail_feed_id, **given, **_named_category(conn, body),
         ),
     )
 
 
-@router.post("/sources/{source_id}/newsletters/{newsletter_id}/remove")
-async def api_remove_newsletter(
+@router.post("/sources/{source_id}/feeds/{mail_feed_id}/remove")
+async def api_remove_mail_feed(
     source_id: RowId,
-    newsletter_id: RowId,
+    mail_feed_id: RowId,
     _csrf: None = Depends(verify_origin),
     ctx: FeedsContext = Depends(get_user_context),
 ):
-    return await _change_newsletter(
-        ctx, source_id, newsletter_id,
-        lambda conn: sources.remove_newsletter(
-            conn, newsletter_id, now=datetime.now(timezone.utc),
+    return await _change_mail_feed(
+        ctx, source_id, mail_feed_id,
+        lambda conn: sources.remove_mail_feed(
+            conn, mail_feed_id, now=datetime.now(timezone.utc),
         ),
     )
 
 
-@router.post("/sources/{source_id}/newsletters/{newsletter_id}/restore")
-async def api_restore_newsletter(
+@router.post("/sources/{source_id}/feeds/{mail_feed_id}/restore")
+async def api_restore_mail_feed(
     source_id: RowId,
-    newsletter_id: RowId,
+    mail_feed_id: RowId,
     _csrf: None = Depends(verify_origin),
     ctx: FeedsContext = Depends(get_user_context),
 ):
-    return await _change_newsletter(
-        ctx, source_id, newsletter_id,
-        lambda conn: sources.restore_newsletter(conn, newsletter_id),
+    return await _change_mail_feed(
+        ctx, source_id, mail_feed_id,
+        lambda conn: sources.restore_mail_feed(conn, mail_feed_id),
     )
 
 
-@router.post("/sources/{source_id}/newsletters/{newsletter_id}/merge")
-async def api_merge_newsletter(
+@router.post("/sources/{source_id}/feeds/{mail_feed_id}/merge")
+async def api_merge_mail_feed(
     source_id: RowId,
-    newsletter_id: RowId,
+    mail_feed_id: RowId,
     request: Request,
     _csrf: None = Depends(verify_origin),
     ctx: FeedsContext = Depends(get_user_context),
 ):
-    """Move the newsletter into the feed of ``into``, another one of this source."""
+    """Move the mail feed into the feed of ``into``, another one of this source."""
     try:
         into = (await _json_object(request)).get("into")
         if isinstance(into, bool) or not isinstance(into, int):
-            raise sources.SourceError("into must be a newsletter's id.")
+            raise sources.SourceError("into must be the id of a feed of this label.")
     except sources.SourceError as e:
         return _refused_source_change(e)
     if not 0 < into <= _MAX_ID:
         return _refused_source_change(LookupError())
-    return await _change_newsletter(
-        ctx, source_id, newsletter_id,
-        lambda conn: sources.merge_newsletter(conn, newsletter_id, into=into),
+    return await _change_mail_feed(
+        ctx, source_id, mail_feed_id,
+        lambda conn: sources.merge_mail_feed(conn, mail_feed_id, into=into),
     )
 
 
-@router.post("/sources/{source_id}/newsletters/{newsletter_id}/split")
-async def api_split_newsletter(
+@router.post("/sources/{source_id}/feeds/{mail_feed_id}/split")
+async def api_split_mail_feed(
     source_id: RowId,
-    newsletter_id: RowId,
+    mail_feed_id: RowId,
     request: Request,
     _csrf: None = Depends(verify_origin),
     ctx: FeedsContext = Depends(get_user_context),
 ):
-    """Send later issues that contain ``match_text`` to a new feed, ``title``."""
+    """Send later mail that contains ``match_text`` to a new feed, ``title``."""
     try:
         body = await _json_object(request)
         match_text, title = _text(body, "match_text"), _text(body, "title")
     except sources.SourceError as e:
         return _refused_source_change(e)
-    return await _change_newsletter(
-        ctx, source_id, newsletter_id,
-        lambda conn: sources.split_newsletter(
-            conn, newsletter_id, match_text=match_text, title=title,
+    return await _change_mail_feed(
+        ctx, source_id, mail_feed_id,
+        lambda conn: sources.split_mail_feed(
+            conn, mail_feed_id, match_text=match_text, title=title,
         ),
     )
 
@@ -1090,8 +1101,8 @@ def _validate_feeds_config(cfg: dict) -> str | None:
         raw_url = str(f.get("url") or "").strip()
         if not raw_url:
             return "every feed needs a non-empty url"
-        if is_source_url(raw_url) or is_newsletter_feed_url(raw_url):
-            return "A Gmail label is added under Newsletters from Gmail, not as a subscription."
+        if is_source_url(raw_url) or is_mail_feed_url(raw_url):
+            return "A Gmail label is added on the Gmail labels card, not as a subscription."
         # A provider identifier that normalizes away — `arena:`, `arena:/` —
         # is refused here rather than skipped in the apply loop (ISSUE-432).
         # The save is wholesale-replace, so a skipped feed is also a *deleted*

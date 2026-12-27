@@ -403,42 +403,46 @@ class TestGmailLabels:
         assert run("poll")[1]["sources"][0]["status"] == "scheduled"
         assert run("refresh", "--id", str(ledger))[1]["sources"] == ["gmail:Newsletters"]
 
-        [gone] = run("remove", "--id", str(ledger))[1]["removed_newsletters"]
-        ids = {n["title"]: n["id"] for n in run("newsletters", "list")[1]["newsletters"]}
+        [gone] = run("remove", "--id", str(ledger))[1]["removed_mail_feeds"]
+        ids = {n["title"]: n["id"] for n in run("mail-feeds", "list")[1]["mail_feeds"]}
         assert ids["Weekly Ledger"] == gone["id"]
         assert self._issue(istota_config, "list:ledger.example.com", "Weekly Ledger") is None
 
-        assert run("newsletters", "restore", "--id", str(gone["id"]))[0] == 0
+        assert run("mail-feeds", "restore", "--id", str(gone["id"]))[0] == 0
         code, split = run(
-            "newsletters", "split", "--id", str(gone["id"]),
+            "mail-feeds", "split", "--id", str(gone["id"]),
             "--match-text", "Ledger at the weekend", "--title", "Weekend Ledger",
         )
         assert code == 0
         code, merged = run(
-            "newsletters", "merge", "--id", str(gone["id"]), "--into", str(ids["Harbour Notes"]),
+            "mail-feeds", "merge", "--id", str(gone["id"]), "--into", str(ids["Harbour Notes"]),
         )
         assert code == 0
-        rows = run("newsletters", "list")[1]["newsletters"]
+        rows = run("mail-feeds", "list")[1]["mail_feeds"]
         assert {n["title"] for n in rows if n["feed_id"] == split["feed_id"]} == {"Weekend Ledger"}
         assert {n["id"] for n in rows if n["feed_id"] == merged["feed_id"]} == {
             gone["id"], ids["Harbour Notes"],
         }
 
         assert run("remove", "--url", "gmail:Newsletters")[1]["removed_url"] == "gmail:Newsletters"
-        assert run("newsletters", "list")[1]["count"] == 0
+        assert run("mail-feeds", "list")[1]["count"] == 0
 
     @pytest.mark.parametrize("args, error", [
-        (("newsletters", "restore", "--id", "99"), "newsletter 99 does not exist"),
+        (("mail-feeds", "restore", "--id", "99"), "mail feed 99 does not exist"),
         (("add", "--url", "gmail:"), "Give the name of a Gmail label, as in gmail:Newsletters."),
     ])
     def test_a_refusal_reads_as_its_own_text(self, run, args, error):
         assert run(*args) == (1, {"status": "error", "error": error})
 
-    def test_newsletters_needs_a_verb(self, istota_config):
+    def test_the_grouping_reaches_the_label(self, run):
+        code, added = run("add", "--url", "gmail:Bugs", "--group-by", "label")
+        assert (code, added["source"]["group_by"]) == (0, "label")
+
+    def test_mail_feeds_needs_a_verb(self, istota_config):
         from istota.skills.feeds import main
 
         with pytest.raises(SystemExit) as exc_info:
-            main(["newsletters"])
+            main(["mail-feeds"])
         assert exc_info.value.code == 2
 
     def test_a_job_limited_in_its_reach_adds_no_label(self, run, monkeypatch):

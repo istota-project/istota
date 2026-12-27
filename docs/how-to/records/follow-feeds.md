@@ -4,7 +4,7 @@ sidebar_label: Follow feeds
 
 # How to follow feeds
 
-This guide shows you how to subscribe to websites, blogs and channels, read your newsletters from Gmail beside them, and move your list in or out.
+This guide shows you how to subscribe to websites, blogs and channels, read the mail under a Gmail label beside them, and move your list in or out.
 
 ## Subscribe
 
@@ -38,36 +38,42 @@ Istota refuses a feed at a private address, with "The feed's address is not an h
 
 If the host is in the table already, `"feeds"` goes into its list. A second line for the same host is an error. See [`[private_hosts]`](../../reference/configuration/core.md#private_hosts).
 
-## Add newsletters from Gmail
+## Read a Gmail label as feeds
 
-Istota can read the newsletters under a Gmail label. Each one becomes a feed of its own, with a new one added by its first issue.
+Istota can turn the mail under a Gmail label into feeds: newsletters, bug reports, notices from a service. Each mail is a post.
 
 1. [Connect your Google account](../connect/connect-your-google-account.md) with Gmail at Read-only or more.
-2. In Gmail, make a label for newsletters and put them under it. A Gmail filter with "Apply the label" does that for mail that comes later.
-3. In the feed settings, find Newsletters from Gmail, choose "+ Add a label" and pick the label. Choose a category, then Add. This card applies changes at once, without Save.
+2. In Gmail, make a label and put the mail under it. A Gmail filter with "Apply the label" does that for mail that comes later.
+3. In the feed settings, find Gmail labels, choose "+ Add a label" and pick the label.
+4. Under "Make feeds", choose how the mail is sorted:
+   - "One per sender or mailing list" suits newsletters. A new sender gets a feed with their first mail.
+   - "One for the whole label" suits mail on one subject from many people, such as bug reports. Each post shows who sent it.
+5. Choose a category, then Add. This card applies changes at once, without Save.
 
 The first read is within about five minutes. It takes in the mail of the last 30 days, 100 at most, and later mail follows as it arrives.
 
-**Everything under the label becomes part of your feeds, and any task of yours that can read your feeds can read it.** Put only newsletters there, and no other mail. Istota changes nothing in Gmail: the mail stays there, unread if it was unread.
+**Everything under the label becomes part of your feeds, and any task of yours that can read your feeds can read it.** Put no other mail there. Istota changes nothing in Gmail: the mail stays there, unread if it was unread.
 
-Sign-in mail is left out, and so are receipts and payment notices, unless you clear "Skip receipts and payment notices" at the label. Istota tells them by their subject, so it can miss one. The card counts what was left out.
+Sign-in mail, receipts and payment notices are left out. Istota tells them by their subject, so it can miss one, or leave out a mail you wanted. The card counts what was left out. To keep them, clear "Skip sign-in mail" or "Skip receipts and payment notices" at the label. **If you keep sign-in mail, a task that reads your feeds can read the login links and codes in it.** The mail Istota itself sends you to sign in is left out always.
 
-### Put the newsletters right
+Files attached to a mail are not in the post, and each reply in a conversation is a post of its own.
 
-In the menu of a newsletter:
+### Put the feeds right
+
+In the menu of a feed on the card:
 
 - Edit changes its title and category.
-- Merge into is for one newsletter that came as two. The issues of both are then in one feed. **It cannot be undone.**
-- Split is for two newsletters in one feed, which happens when a publisher sends both from one address. Enter a line that only one of them has, such as a line of its footer. New issues with that line go to a feed of their own, and stored issues stay where they are. Split before you merge: a feed merged from two senders cannot be split.
-- Remove deletes the feed with its stored issues, the starred ones too, and leaves out later ones. You still get them by mail. Restore, under Removed, starts it again with an empty feed.
+- Merge into is for one sender that came as two feeds. The posts of both are then in one. **It cannot be undone.**
+- Split takes some of the mail out of a feed, such as one of two newsletters that a publisher sends from the same address. Enter a text that only this mail has, such as a line of its footer. New mail with that text goes to a feed of its own, and stored posts stay where they are. Split before you merge: a feed merged from two senders cannot be split.
+- Remove deletes the feed with its stored posts, the starred ones too, and leaves out later mail. You still get it in Gmail. Restore, under Removed, starts it again with an empty feed.
 
-Remove in the menu of the label deletes all its newsletters here, with their issues. The mail stays in Gmail.
+Remove in the menu of the label deletes all its feeds here, with their posts. The mail stays in Gmail.
 
 ### If nothing comes
 
 | The card shows | What to do |
 |---|---|
-| "Google is not connected", or "not with access to Gmail" | Follow the button on the card. The labels and the stored issues stay in the meantime |
+| "Google is not connected", or "not with access to Gmail" | Follow the button on the card. The labels and the stored posts stay in the meantime |
 | "Google no longer accepts the connection" | Reconnect Google, with the button on the card |
 | "No label named … in Gmail." | The label was deleted. Make it again, or remove it here. A label that you rename in Gmail goes on working |
 | "Gmail could not be read." | Nothing. Istota tries again, less often each time |
@@ -85,13 +91,13 @@ Choose a feed, a category, Unread or Starred in the sidebar. On a phone, open it
 
 ## Move your subscriptions in or out
 
-At the bottom of the feed settings, "Import OPML…" adds the feeds of a file from another reader. It removes none, and a feed that you have already is updated. If the page has unsaved changes, it asks first, since the import drops them. "Download OPML" gives you the list. It has the feeds and categories, and not the posts, stars or what you read. An address with a password in it is in the file as it is. A Gmail label is in the file as `gmail:` and its name, without the titles, removals, merges and splits of its newsletters.
+At the bottom of the feed settings, "Import OPML…" adds the feeds of a file from another reader. It removes none, and a feed that you have already is updated. If the page has unsaved changes, it asks first, since the import drops them. "Download OPML" gives you the list. It has the feeds and categories, and not the posts, stars or what you read. An address with a password in it is in the file as it is. A Gmail label is in the file as `gmail:` and its name, without its settings and without the titles, removals, merges and splits of its feeds.
 
 ## Unsubscribe
 
 In the row's menu choose Delete, then save. **All posts of the feed go with it, the starred ones too.** If you add the feed again, you get only what it still offers. Deleting a category keeps its feeds.
 
-For a newsletter from Gmail, use [its menu](#put-the-newsletters-right).
+For a feed from a Gmail label, use [its menu on the card](#put-the-feeds-right).
 
 The bot can remove a feed, or import a list, without asking you first.
 

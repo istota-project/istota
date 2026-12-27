@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The text in pictures and scans is read in your language, where it was always read as English before. Under Document languages in Settings you can choose up to 3 languages, and the bot can read one picture again in another. The image holds the data for every language Debian packages, which adds about 340 MB to it.
 
 - **Relics.** Istota can make you a page that opens at its own address on your phone, tablet or computer: a report, an itinerary, a dashboard, a tool or a game. Only you can open it until you share it by link, and Relics in the Files sidebar lists them, adds a device with a QR code and stops a share. What you enter in one is on all your devices, and an open page says when it was changed on another. Search finds a relic by its title. In Safari, in Firefox and on an iPhone or iPad, code in such a page could send out what that page holds, so keep secrets out of it.
-- **Newsletters from Gmail.** Pick a Gmail label in the feed settings, and each newsletter under it becomes a feed you can read, star and sort into categories. Istota reads that label only and changes nothing in Gmail, where the mail stays. What is under the label can be read by any task that can read your feeds, so keep other mail out of it.
+- **Gmail labels as feeds.** Pick a Gmail label in the feed settings, and the mail under it becomes posts in Feeds: a feed for each sender or mailing list, which suits newsletters, or one for the whole label, which suits bug reports. Istota reads that label only and changes nothing in Gmail. What is under the label can be read by any task that can read your feeds, so keep other mail out of it.
 
 ### Changed
 

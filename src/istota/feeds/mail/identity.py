@@ -1,4 +1,4 @@
-"""Which newsletter a message is an issue of, and which mail is not an issue.
+"""Who a message is from, for grouping, and which mail is left out.
 
 Both read headers and nothing else: a mapping of lower-cased header names to
 their values in wire order, decoded and unfolded. Fixed rules, no model call.
@@ -19,14 +19,19 @@ SKIP_TRANSACTIONAL = "transactional"
 
 @dataclass(frozen=True)
 class Identity:
-    """``value`` is ``list:<id>`` or ``from:<address>``; ``title`` names the
-    feed made for an identity not seen before."""
+    """``value`` is ``list:<id>``, ``from:<address>`` or ``label:all``;
+    ``title`` names the feed made for an identity not seen before."""
 
     value: str
     title: str
 
 
-def newsletter_identity(headers: Headers) -> Identity:
+def label_identity(label_name: str) -> Identity:
+    """The one identity of all mail of a source that is grouped by its label."""
+    return Identity("label:all", label_name)
+
+
+def mail_identity(headers: Headers) -> Identity:
     """The ``List-Id`` when there is one, otherwise the From address."""
     name, address = _sender(headers)
     list_id, phrase = _list_id(headers)
@@ -93,7 +98,7 @@ _SECRET = (
 
 # Each is anchored to the start of the subject or is a whole phrase that mail
 # of the kind uses, because a miss costs one stray entry and a wrong match
-# costs an issue nobody is told about.
+# costs a message nobody is told about.
 _AUTH_SUBJECT_RE = re.compile(
     r"^(?:sign|log)[- ]?in to\b"
     r"|^(?:finish|complete|continue) (?:signing|logging) in\b"
@@ -126,18 +131,20 @@ _TRANSACTIONAL_SUBJECT_RE = re.compile(
 )
 
 
-def skip_reason(headers: Headers, *, skip_transactional: bool = True) -> str | None:
-    """Why this message is not an issue, or ``None`` when it is one.
+def skip_reason(
+    headers: Headers, *, skip_auth: bool = True, skip_transactional: bool = True,
+) -> str | None:
+    """Why this message is left out, or ``None`` when it is not.
 
-    Mail with a ``List-Id`` always is. Sign-in mail from any service is always
-    skipped, because a task that may read feeds could otherwise read a login
-    link; receipts only with ``skip_transactional``.
+    Mail with a ``List-Id`` never is. ``skip_auth`` is for the sign-in mail of
+    any service, since a task that may read feeds could otherwise read a login
+    link. Istota's own is left out before this is asked (``mail.marks``).
     """
     if _list_id(headers)[0]:
         return None
     subject = _first(headers, "subject")[:_SUBJECT_MAX_CHARS].lower()
     subject = _SUBJECT_PREFIX_RE.sub("", subject)
-    if _AUTH_SUBJECT_RE.search(subject):
+    if skip_auth and _AUTH_SUBJECT_RE.search(subject):
         return SKIP_AUTH
     if skip_transactional and _TRANSACTIONAL_SUBJECT_RE.search(subject):
         return SKIP_TRANSACTIONAL

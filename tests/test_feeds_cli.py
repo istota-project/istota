@@ -949,7 +949,7 @@ class TestStoredUnsafeLinksAreNotPassedOn:
 
 
 # ---------------------------------------------------------------------------
-# Gmail labels and the newsletters under them
+# Gmail labels and the mail feeds under them
 # ---------------------------------------------------------------------------
 
 
@@ -972,8 +972,8 @@ def _run_refused(ctx, *args):
     return out["error"]
 
 
-def _newsletter(ctx, source_url, title, *, sender=None, issues=0):
-    """A newsletter with stored issues, as a poll leaves it. Returns its row."""
+def _mail_feed(ctx, source_url, title, *, sender=None, issues=0):
+    """A mail feed with stored issues, as a poll leaves it. Returns its row."""
     sender = sender or title.split()[0].lower()
     with feeds_db.connect(ctx.db_path) as conn:
         source = sources.find_source(conn, source_url)
@@ -988,7 +988,7 @@ def _newsletter(ctx, source_url, title, *, sender=None, issues=0):
                 (feed_id, f"gmail:{sender}{n}"),
             )
         conn.commit()
-        return next(n for n in sources.list_newsletters(conn) if n.feed_id == feed_id)
+        return next(n for n in sources.list_mail_feeds(conn) if n.feed_id == feed_id)
 
 
 def _stored(ctx, sql):
@@ -998,11 +998,11 @@ def _stored(ctx, sql):
 
 @pytest.fixture
 def label(ctx):
-    """A label with two newsletters, beside one ordinary feed."""
+    """A label with two mail feeds, beside one ordinary feed."""
     _run_ok(ctx, "add", "--url", "https://example.com/feed.xml")
     _run_ok(ctx, "add", "--url", "gmail:Newsletters", "--category", "post")
-    ledger = _newsletter(ctx, "gmail:Newsletters", "Weekly Ledger", issues=2)
-    harbour = _newsletter(ctx, "gmail:Newsletters", "Harbour Notes", issues=1)
+    ledger = _mail_feed(ctx, "gmail:Newsletters", "Weekly Ledger", issues=2)
+    harbour = _mail_feed(ctx, "gmail:Newsletters", "Harbour Notes", issues=1)
     return ledger, harbour
 
 
@@ -1031,13 +1031,30 @@ class TestAddGmailLabel:
         )
         assert out["source"]["poll_interval_minutes"] == 60
 
+    def test_one_feed_for_the_whole_label(self, ctx):
+        assert _run_ok(ctx, "add", "--url", "gmail:News")["source"]["group_by"] == "sender"
+        out = _run_ok(ctx, "add", "--url", "gmail:Bugs", "--group-by", "label")
+        assert out["source"]["group_by"] == "label"
+        assert _stored(ctx, "SELECT group_by, skip_auth FROM feed_sources") == [
+            ("sender", 1), ("label", 1)]
+        assert "for a Gmail label" in _run_refused(
+            ctx, "add", "--url", "https://example.com/feed.xml", "--group-by", "label")
+
+    def test_only_the_settings_page_lets_sign_in_mail_through(self):
+        """A model runs these commands, and mail it reads can tell it to."""
+        from istota.skills.feeds import build_parser
+
+        assert not [o for o in cli.commands["add"].params if "auth" in o.name]
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(["add", "--url", "gmail:News", "--keep-auth"])
+
     @pytest.mark.parametrize("args, said", [
         (["--url", "gmail:"], "name of a Gmail label"),
         (["--url", "gmail:harbour@example.com"], "add a Gmail filter"),
         (["--url", "gmail:News", "--poll-interval-minutes", "1"], "5 minutes"),
-        (["--url", "gmail:News", "--title", "Mine"], "one feed per newsletter"),
-        (["--url", "gmail-newsletter:3"], "gmail:<label>"),
-        (["--url", "GMAIL-Newsletter:3"], "gmail:<label>"),
+        (["--url", "gmail:News", "--title", "Mine"], "takes no title"),
+        (["--url", "gmail-feed:3"], "gmail:<label>"),
+        (["--url", "GMAIL-Feed:3"], "gmail:<label>"),
     ])
     def test_what_is_refused_stores_nothing(self, ctx, args, said):
         assert said in _run_refused(ctx, "add", "--category", "post", *args)
@@ -1086,7 +1103,7 @@ class TestRemoveGmail:
         assert out["removed_url"] == "gmail:Newsletters"
         assert out["feeds_removed"] == 2
         assert _stored(ctx, "SELECT url FROM feeds") == [("https://example.com/feed.xml",)]
-        for table in ("feed_sources", "feed_newsletters", "feed_entries"):
+        for table in ("feed_sources", "mail_feeds", "feed_entries"):
             assert _stored(ctx, f"SELECT COUNT(*) FROM {table}") == [(0,)]
 
     def test_a_label_renamed_in_gmail_goes_by_either_name(self, ctx, label):
@@ -1096,23 +1113,23 @@ class TestRemoveGmail:
         assert _run_ok(ctx, "remove", "--url", "gmail:Reading")["removed_url"] == "gmail:Newsletters"
         assert _stored(ctx, "SELECT COUNT(*) FROM feed_sources") == [(0,)]
 
-    @pytest.mark.parametrize("url", ["gmail:Other", "gmail:", "gmail-newsletter:99"])
+    @pytest.mark.parametrize("url", ["gmail:Other", "gmail:", "gmail-feed:99"])
     def test_an_unknown_one_errors(self, ctx, label, url):
         assert url in _run_refused(ctx, "remove", "--url", url)
         assert _stored(ctx, "SELECT COUNT(*) FROM feed_sources") == [(1,)]
 
     @pytest.mark.parametrize("how", ["id", "url"])
-    def test_a_removed_newsletter_stays_removed(self, ctx, label, how):
+    def test_a_removed_mail_feed_stays_removed(self, ctx, label, how):
         ledger, _ = label
         args = (
             ("--id", str(ledger.feed_id)) if how == "id"
-            else ("--url", f"gmail-newsletter:{ledger.id}")
+            else ("--url", f"gmail-feed:{ledger.id}")
         )
         out = _run_ok(ctx, "remove", *args)
 
-        assert out["removed_newsletters"] == [{"id": ledger.id, "title": "Weekly Ledger"}]
+        assert out["removed_mail_feeds"] == [{"id": ledger.id, "title": "Weekly Ledger"}]
         [(removed_at,)] = _stored(
-            ctx, f"SELECT removed_at FROM feed_newsletters WHERE id = {ledger.id}",
+            ctx, f"SELECT removed_at FROM mail_feeds WHERE id = {ledger.id}",
         )
         assert removed_at
         with feeds_db.connect(ctx.db_path) as conn:
@@ -1121,11 +1138,11 @@ class TestRemoveGmail:
                 subject="Issue 2", text="", now=NOW,
             ) is None
 
-    def test_a_merged_feed_names_every_newsletter_it_took(self, ctx, label):
+    def test_a_merged_feed_names_every_mail_feed_it_took(self, ctx, label):
         ledger, harbour = label
-        _run_ok(ctx, "newsletters", "merge", "--id", str(ledger.id), "--into", str(harbour.id))
+        _run_ok(ctx, "mail-feeds", "merge", "--id", str(ledger.id), "--into", str(harbour.id))
         out = _run_ok(ctx, "remove", "--id", str(harbour.feed_id))
-        assert {n["id"] for n in out["removed_newsletters"]} == {ledger.id, harbour.id}
+        assert {n["id"] for n in out["removed_mail_feeds"]} == {ledger.id, harbour.id}
 
 
 class TestRefreshGmail:
@@ -1149,7 +1166,7 @@ class TestRefreshGmail:
         assert self._due(ctx, "feeds") == ["https://example.com/feed.xml"]
         assert self._due(ctx, "feed_sources") == ["gmail:Newsletters"]
 
-    def test_a_newsletters_feed_makes_its_label_due(self, ctx, label):
+    def test_a_mail_feeds_feed_makes_its_label_due(self, ctx, label):
         out = _run_ok(ctx, "refresh", "--id", str(label[0].feed_id))
         assert out["reset_count"] == 1
         assert out["sources"] == ["gmail:Newsletters"]
@@ -1172,23 +1189,23 @@ def test_poll_leaves_a_label_to_the_scheduled_run(ctx):
     assert _stored(ctx, "SELECT next_poll_at, last_error FROM feed_sources") == [(None, None)]
 
 
-class TestNewsletters:
+class TestMailFeeds:
     def _rows(self, ctx):
-        return {n["id"]: n for n in _run_ok(ctx, "newsletters", "list")["newsletters"]}
+        return {n["id"]: n for n in _run_ok(ctx, "mail-feeds", "list")["mail_feeds"]}
 
     def test_list(self, ctx, label):
         ledger, harbour = label
         _run_ok(ctx, "remove", "--id", str(harbour.feed_id))
 
-        out = _run_ok(ctx, "newsletters", "list")
+        out = _run_ok(ctx, "mail-feeds", "list")
 
         assert out["count"] == 2
-        rows = {n["id"]: n for n in out["newsletters"]}
+        rows = {n["id"]: n for n in out["mail_feeds"]}
         assert rows[ledger.id] == {
             "id": ledger.id, "source": "gmail:Newsletters", "title": "Weekly Ledger",
             "identity": "from:weekly@example.com", "match_text": "",
             "feed_id": ledger.feed_id, "category": "post", "category_slug": "post",
-            "last_issue_at": "2026-03-01T12:00:00+00:00", "removed": False,
+            "last_post_at": "2026-03-01T12:00:00+00:00", "removed": False,
         }
         assert rows[harbour.id]["removed"] is True
         assert rows[harbour.id]["feed_id"] is None
@@ -1202,14 +1219,14 @@ class TestNewsletters:
     def test_restore(self, ctx, label):
         ledger, _ = label
         _run_ok(ctx, "remove", "--id", str(ledger.feed_id))
-        out = _run_ok(ctx, "newsletters", "restore", "--id", str(ledger.id))
+        out = _run_ok(ctx, "mail-feeds", "restore", "--id", str(ledger.id))
         row = self._rows(ctx)[ledger.id]
         assert (row["removed"], row["feed_id"]) == (False, out["feed_id"])
 
     def test_merge(self, ctx, label):
         ledger, harbour = label
         out = _run_ok(
-            ctx, "newsletters", "merge", "--id", str(ledger.id), "--into", str(harbour.id),
+            ctx, "mail-feeds", "merge", "--id", str(ledger.id), "--into", str(harbour.id),
         )
         assert out["feed_id"] == harbour.feed_id
         assert {n["feed_id"] for n in self._rows(ctx).values()} == {harbour.feed_id}
@@ -1219,20 +1236,20 @@ class TestNewsletters:
 
     def test_split(self, ctx, label):
         out = _run_ok(
-            ctx, "newsletters", "split", "--id", str(label[0].id),
+            ctx, "mail-feeds", "split", "--id", str(label[0].id),
             "--match-text", "Ledger at the weekend", "--title", "Weekend Ledger",
         )
         [row] = [n for n in self._rows(ctx).values() if n["feed_id"] == out["feed_id"]]
         assert (row["title"], row["match_text"]) == ("Weekend Ledger", "Ledger at the weekend")
 
     @pytest.mark.parametrize("args, said", [
-        (["restore", "--id", "99"], "newsletter 99 does not exist"),
-        (["merge", "--id", "1", "--into", "99"], "newsletter 99 does not exist"),
+        (["restore", "--id", "99"], "mail feed 99 does not exist"),
+        (["merge", "--id", "1", "--into", "99"], "mail feed 99 does not exist"),
         (["merge", "--id", "1", "--into", "1"], "cannot be merged into itself"),
         (["split", "--id", "1", "--match-text", "abc", "--title", "T"], "at least 4 characters"),
         (["split", "--id", "1", "--match-text", "abcd", "--title", " "], "needs a title"),
     ])
     def test_a_refusal_is_the_error_envelope_and_changes_nothing(self, ctx, label, args, said):
         before = self._rows(ctx)
-        assert said in _run_refused(ctx, "newsletters", *args)
+        assert said in _run_refused(ctx, "mail-feeds", *args)
         assert self._rows(ctx) == before

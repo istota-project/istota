@@ -1,4 +1,4 @@
-"""The Gmail token a scheduled feeds poll reads newsletters with.
+"""The Gmail token a scheduled feeds poll reads labels with.
 
 The daemon mints it in ``scheduler._execute_skill_task`` and hands it to one
 child process. What is held here: who gets it, what it may do, what the child

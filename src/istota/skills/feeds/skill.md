@@ -1,7 +1,7 @@
 ---
 name: feeds
-triggers: [feed, feeds, rss, subscribe, subscription, add feed, remove feed, unsubscribe, opml, newsletter, newsletters]
-description: Native RSS/Atom/Tumblr/Are.na feed manager (in-tree), which also reads the newsletters under a Gmail label as feeds
+triggers: [feed, feeds, rss, subscribe, subscription, add feed, remove feed, unsubscribe, opml, newsletter, newsletters, gmail label]
+description: Native RSS/Atom/Tumblr/Are.na feed manager (in-tree), which also reads the mail under a Gmail label as feeds
 cli: true
 companion_skills: [untrusted_input]
 env: [{"var":"FEEDS_USER","from":"user_id"},{"var":"TUMBLR_API_KEY","from":"secret","service":"feeds","key":"tumblr_api_key","sensitive":true,"fallback_var":"TUMBLR_API_KEY"}]
@@ -9,7 +9,7 @@ egress: local
 ---
 # Feeds (native)
 
-Manage RSS/Atom/Tumblr/Are.na feed subscriptions, and newsletters filed under a Gmail label, through the in-tree feeds module. Subscriptions, categories, entries and read state live in a per-user SQLite database the CLI opens for you; exports and other files stay under `{workspace}/{BOT_DIR}/feeds/`. The database itself is on local disk outside your sandbox: go through this CLI, there is nothing to read directly.
+Manage RSS/Atom/Tumblr/Are.na feed subscriptions, and the mail under a Gmail label (newsletters, bug reports, notices), through the in-tree feeds module. Subscriptions, categories, entries and read state live in a per-user SQLite database the CLI opens for you; exports and other files stay under `{workspace}/{BOT_DIR}/feeds/`. The database itself is on local disk outside your sandbox: go through this CLI, there is nothing to read directly.
 
 ## CLI
 
@@ -19,12 +19,12 @@ Run `istota-skill feeds --help` for the live list. Output is JSON.
 istota-skill feeds list                                  # List feeds, and Gmail labels under `sources`
 istota-skill feeds categories                            # List categories
 istota-skill feeds entries [--status unread|read|removed] [--feed-id N] [--category SLUG] [--limit N] [--offset N] [--after-value V --after-id N]
-istota-skill feeds add --url URL [--title T] [--category SLUG] [--poll-interval-minutes N]
+istota-skill feeds add --url URL [--title T] [--category SLUG] [--poll-interval-minutes N] [--group-by sender|label]
 istota-skill feeds remove --url URL                      # or --id N
-istota-skill feeds newsletters list                      # Newsletters under Gmail labels, removed ones too
-istota-skill feeds newsletters restore --id N
-istota-skill feeds newsletters merge --id N --into M
-istota-skill feeds newsletters split --id N --match-text TEXT --title T
+istota-skill feeds mail-feeds list                       # Feeds of the Gmail labels, removed ones too
+istota-skill feeds mail-feeds restore --id N
+istota-skill feeds mail-feeds merge --id N --into M
+istota-skill feeds mail-feeds split --id N --match-text TEXT --title T
 istota-skill feeds refresh [--id N]                      # Clear next_poll_at to mark feeds due now
 istota-skill feeds poll [--limit N]                      # Poll every feed whose next_poll_at is past
 istota-skill feeds run-scheduled [--limit N]             # Scheduler module-job; caps its burst at 50 by default
@@ -40,27 +40,34 @@ Pass `--title` only when the user gave one. Without it the feed's own title is u
 - `https?://...`: RSS/Atom feed (parsed via `feedparser`).
 - `tumblr:USERNAME`: Tumblr blog via the API v2 provider.
 - `arena:CHANNEL_SLUG`: Are.na channel via the Are.na API provider.
-- `gmail:LABEL`: the newsletters under one of the user's own Gmail labels, one feed for each (below).
+- `gmail:LABEL`: the mail under one of the user's own Gmail labels, as a feed for each sender or one for the label (below).
 
 Both OPML paths are host paths and must be **inside your own workspace**: `$NEXTCLOUD_MOUNT_PATH/Users/$ISTOTA_USER_ID/...`. Anywhere else is refused and nothing is read or written.
 
-OPML imports automatically rewrite bridger URLs (`http://127.0.0.1:8900/{provider}/{id}/feed.xml`) to the bare `{provider}:{id}` form so old exports import cleanly on fresh machines. A Gmail label is exported and imported as `gmail:LABEL`; removals, merges, splits and titles are not in the file.
+OPML imports automatically rewrite bridger URLs (`http://127.0.0.1:8900/{provider}/{id}/feed.xml`) to the bare `{provider}:{id}` form so old exports import cleanly on fresh machines. A Gmail label is exported and imported as `gmail:LABEL`; its settings, removals, merges, splits and titles are not in the file.
 
-## Newsletters from Gmail
+## Gmail labels
 
-`feeds add --url "gmail:LABEL" --category SLUG` adds a label. Each newsletter under it gets a feed of its own in that category, a new one with its first issue. It takes no `--title`. Only mail under the label is read, and nothing in Gmail changes. Google has to be connected with Gmail access, in Settings.
+`feeds add --url "gmail:LABEL" --category SLUG` adds a label, whose feeds go in that category. It takes no `--title`. `--group-by` says how feeds are made:
+
+- `sender` (the default): one for each sender or mailing list, a new one with its first mail. For newsletters.
+- `label`: one for the whole label, named after it. For mail on one subject from many people, such as bug reports. `entries` has the sender of each post as `author`.
+
+An existing label's grouping is changed on the feed settings page. Only mail under the label is read, and nothing in Gmail changes. Google has to be connected with Gmail access, in Settings.
 
 Tell the user when you add one: what is under the label becomes part of their feeds, so any task that can read feeds can read it, also one that cannot read their mail.
 
 - A new label is read by the next scheduled run, within about five minutes. `feeds poll` does not read labels and lists them as `scheduled`. `feeds refresh` makes them due.
 - `feeds list` has the labels under `sources`. When one cannot be read, `last_error` says why.
-- `feeds remove --url gmail:LABEL` deletes the label's feeds with all stored issues. `feeds remove --id N` on one newsletter's feed deletes that feed and leaves out its later issues. The mail stays in Gmail in both cases.
+- `feeds remove --url gmail:LABEL` deletes the label's feeds with all stored issues. `feeds remove --id N` on one of its feeds deletes that feed and leaves out its later mail. The mail stays in Gmail in both cases.
+- Sign-in mail and receipts are left out, by their subject. If a mail the user expects is missing, that can be why. Only the user can turn either filter off, on the feed settings page.
+- Attached files are not in the posts.
 
-The `newsletters` verbs take the ids of `newsletters list`, which are not feed ids:
+The `mail-feeds` verbs take the ids of `mail-feeds list`, which are not feed ids:
 
-- `restore`: brings a removed newsletter back with an empty feed, which its next issue fills.
-- `merge`: for one newsletter that came as two. Moves the issues of `--id` to the feed of `--into`, and later ones go there too. Both rows then have the same `feed_id`.
-- `split`: for two newsletters in one feed. Later issues that contain `--match-text` in the subject or text go to a new feed called `--title`. Use a line that only those issues have, such as one from the footer. Stored issues stay where they are.
+- `restore`: brings a removed feed back empty. Its next mail fills it.
+- `merge`: for one sender that came as two feeds. Moves the posts of `--id` to the feed of `--into`, and later ones go there too. Both rows then have the same `feed_id`.
+- `split`: takes some of the mail out of a feed. Later mail that contains `--match-text` in the subject or text goes to a new feed called `--title`. Use a text that only this mail has, such as a line of a newsletter's footer. Stored posts stay where they are.
 
 ## Environment variables
 
