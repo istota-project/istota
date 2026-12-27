@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Plus } from '@lucide/svelte';
   import { latest } from '@minot/ui/ui/latest';
   import { base } from '$app/paths';
   import { page } from '$app/state';
@@ -7,23 +8,29 @@
     getImmunizationExplainer,
     listImmunizations,
     listImmunizationRefs,
+    deleteImmunization,
     type CoverageEntry,
     type Immunization,
     type ImmunizationExplainer,
     type ImmunizationRef,
-    type ImmunizationStatus,
   } from '$lib/api';
   import {
     Badge,
     Button,
     Card,
+    ConfirmDialog,
     EmptyState,
-    KebabMenu,
     LoadState,
     PageHeader,
     Timestamp,
     Disclosure,
   } from '@minot/ui';
+  import { createConfirm } from '@minot/ui/ui/confirm.svelte';
+  import { formatDate } from '@minot/ui/dateFormat';
+  import DoseFormModal from '$lib/components/health/DoseFormModal.svelte';
+  import DoseTable from '$lib/components/health/DoseTable.svelte';
+  import { humanize } from '$lib/health/encounters';
+  import { dueText } from '$lib/health/immunizations';
   import { immunizationStatusLabel, immunizationStatusVariant } from '$lib/health/status';
 
   let name = $derived(page.url.searchParams.get('name') || '');
@@ -40,9 +47,7 @@
   async function load() {
     if (!name) return;
     const current = loads.next();
-    loading = true;
     error = '';
-    explainer = null;
     try {
       const [refResp, cov, hist] = await Promise.all([
         listImmunizationRefs(),
@@ -60,7 +65,9 @@
       if (current()) loading = false;
     }
 
-    if (entry && current()) {
+    // Kept over a reload of the same vaccine: only the doses changed.
+    if (explainer?.name !== name) explainer = null;
+    if (entry && !explainer && current()) {
       explainerLoading = true;
       try {
         const next = await getImmunizationExplainer(name);
@@ -73,16 +80,50 @@
     }
   }
 
+  let formOpen = $state(false);
+  // null while the form logs a new one.
+  let editing: Immunization | null = $state(null);
+
+  function openForm(dose: Immunization | null) {
+    editing = dose;
+    formOpen = true;
+  }
+
+  const deleting = createConfirm<Immunization>();
+
+  async function performDelete() {
+    if (!deleting.target) return;
+    await deleteImmunization(deleting.target.id);
+    await load();
+  }
+
   $effect(() => {
     if (name) load();
   });
 </script>
+
+{#snippet headerActions()}
+  <Button icon={Plus} onclick={() => openForm(null)}>Log dose</Button>
+{/snippet}
+
+{#snippet status()}
+  {#if entry}
+    <Badge variant={immunizationStatusVariant(entry.status)}
+      >{immunizationStatusLabel(entry.status)}</Badge
+    >
+  {/if}
+{/snippet}
 
 <LoadState {loading} {error} empty={!ref}>
   {#snippet header()}
     <PageHeader
       title={ref?.display_name || name}
       back={{ href: `${base}/health/immunizations`, label: 'Immunizations' }}
+      description={ref
+        ? [humanize(ref.category), ref.schedule].filter(Boolean).join(' · ')
+        : undefined}
+      badge={entry ? status : undefined}
+      actions={ref ? headerActions : undefined}
     />
   {/snippet}
   {#snippet emptyState()}
@@ -90,56 +131,48 @@
     >
   {/snippet}
   {#if ref}
-    <div class="vaccine">
-      <Card class="coverage-card">
+    <div class="vstack sections">
+      <Card>
         {#if entry}
-          <div class="status-row">
-            <Badge variant={immunizationStatusVariant(entry.status)}
-              >{immunizationStatusLabel(entry.status)}</Badge
-            >
-            <span class="caption">{ref.category} · {ref.schedule}</span>
-          </div>
           <dl class="kv-stacked">
             <div>
-              <dt>Last given</dt>
-              <dd><Timestamp value={entry.last_given} empty="—" /></dd>
+              <dt>Last dose</dt>
+              <dd><Timestamp value={entry.last_given} empty="None on record" /></dd>
             </div>
             <div>
               <dt>Doses recorded</dt>
               <dd>{entry.dose_count}</dd>
             </div>
-            <div>
-              <dt>Next due</dt>
-              <dd><Timestamp value={entry.next_due} empty="—" /></dd>
-            </div>
-            {#if entry.days_until_due !== null}
+            {#if entry.next_due}
               <div>
-                <dt>
-                  {entry.days_until_due < 0 ? 'Days overdue' : 'Days until due'}
-                </dt>
-                <dd>{Math.abs(entry.days_until_due)}</dd>
+                <dt>Next due</dt>
+                <dd>
+                  <Timestamp value={entry.next_due} />
+                  <span class="caption">{dueText(entry.days_until_due)}</span>
+                </dd>
+              </div>
+            {/if}
+            {#if ref.typical_age_range}
+              <div>
+                <dt>Typical age</dt>
+                <dd>{ref.typical_age_range}</dd>
               </div>
             {/if}
           </dl>
         {/if}
         {#if ref.description}
-          <p class="ref-description">{ref.description}</p>
-        {/if}
-        {#if ref.typical_age_range}
-          <p class="caption">Typical age range: {ref.typical_age_range}</p>
+          <p class="reading muted">{ref.description}</p>
         {/if}
       </Card>
 
       {#if explainerLoading}
-        <Card class="coverage-card explainer-placeholder">
-          <h2 class="micro-label">About this vaccine</h2>
+        <Card title="About this vaccine">
           <p class="caption">Loading…</p>
         </Card>
       {:else if explainer && explainer.summary}
-        <Disclosure variant="card" class="explainer">
-          {#snippet summary()}<span class="micro-label">About this vaccine</span>{/snippet}
-          <div class="content">
-            <p class="summary">{explainer.summary}</p>
+        <Disclosure variant="card" summary="About this vaccine">
+          <div class="vstack reading">
+            <p>{explainer.summary}</p>
             {#if explainer.why_it_matters.length > 0}
               <h3 class="micro-label">Why it matters</h3>
               <ul>
@@ -149,120 +182,62 @@
               </ul>
             {/if}
             {#if explainer.disclaimer}
-              <p class="disclaimer">{explainer.disclaimer}</p>
+              <p class="caption">{explainer.disclaimer}</p>
             {/if}
           </div>
         </Disclosure>
       {/if}
 
-      <section class="history">
-        <h2 class="micro-label">Dose history</h2>
+      <Card title="Doses{history.length ? ` (${history.length})` : ''}">
         {#if history.length === 0}
           <EmptyState size="sm">No doses recorded yet.</EmptyState>
         {:else}
-          <div class="table-scroll">
-            <table class="table">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Product</th>
-                  <th>Dose label</th>
-                  <th>Facility</th>
-                  <th>Notes</th>
-                  <th class="col-actions"></th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each history as i (i.id)}
-                  <tr>
-                    <td><Timestamp value={i.date_given} empty="—" /></td>
-                    <td>{i.product_name || '—'}</td>
-                    <td>{i.dose_label || '—'}</td>
-                    <td>{i.facility || '—'}</td>
-                    <td class="notes cell-truncate">{i.notes || '—'}</td>
-                    <td class="col-actions">
-                      <KebabMenu
-                        ariaLabel="Immunization actions"
-                        items={[
-                          { label: 'Edit', href: `${base}/health/immunizations/detail?id=${i.id}` },
-                        ]}
-                      />
-                    </td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
+          <DoseTable
+            doses={history}
+            label="Doses"
+            onEdit={openForm}
+            onDelete={(dose) => deleting.ask(dose)}
+          />
         {/if}
-      </section>
+      </Card>
     </div>
   {/if}
 </LoadState>
 
+<DoseFormModal
+  bind:open={formOpen}
+  dose={editing}
+  refs={ref ? [ref] : []}
+  vaccine={name}
+  onSaved={load}
+/>
+
+<ConfirmDialog
+  bind:open={deleting.open}
+  title="Delete immunization"
+  message={deleting.target
+    ? `Delete the dose of ${formatDate(deleting.target.date_given)}? This cannot be undone.`
+    : ''}
+  confirmLabel="Delete"
+  busyLabel="Deleting…"
+  onConfirm={performDelete}
+/>
+
 <style>
-  .vaccine :global(.coverage-card) {
-    margin-bottom: var(--space-4);
+  .sections {
+    --vstack-gap: var(--space-4);
   }
-  .status-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-  }
-  dd {
-    color: var(--text-primary);
-  }
-  .ref-description {
-    margin: 0;
+  .reading {
+    max-width: 75ch;
     font-size: var(--text-sm);
-    color: var(--text-secondary);
     line-height: var(--leading-relaxed);
-    max-width: 75ch;
   }
-
-  .vaccine :global(.explainer) {
-    margin-bottom: var(--space-4);
-  }
-  .content h3 {
-    margin: var(--space-3) 0 var(--space-2);
-  }
-  .content .summary {
+  .reading p,
+  .reading h3 {
     margin: 0;
-    font-size: var(--text-base);
-    color: var(--text-secondary);
-    line-height: var(--leading-relaxed);
-    max-width: 75ch;
   }
-  .content ul {
+  .reading ul {
     margin: 0;
-    padding-left: 1.1rem;
-    font-size: var(--text-base);
-    color: var(--text-secondary);
-    line-height: var(--leading-relaxed);
+    padding-left: var(--space-4);
   }
-  .content li {
-    margin: 0.2rem 0;
-    /* Same measure as .summary above, applied to the item rather than the
-		   list: the <ul>'s marker indent would otherwise eat into the width and
-		   wrap each bullet a little earlier than the paragraph. */
-    max-width: 75ch;
-  }
-  .content .disclaimer {
-    margin: var(--space-3) 0 0;
-    font-size: var(--text-xs);
-    color: var(--text-dim);
-    font-style: italic;
-  }
-  .vaccine :global(.explainer-placeholder) {
-    opacity: 0.7;
-  }
-
-  .history h2 {
-    margin: 0 0 var(--space-2);
-  }
-  td.notes {
-    max-width: 260px;
-    color: var(--text-muted);
-  }
-
-  /* Light theme overrides — dark rules above untouched. */
 </style>

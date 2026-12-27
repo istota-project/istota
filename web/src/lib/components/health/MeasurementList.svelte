@@ -1,13 +1,16 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import {
+    Card,
     ConfirmDialog,
+    DataTable,
     EmptyState,
     KebabMenu,
     LoadMore,
     LoadState,
     Select,
     Timestamp,
+    type DataTableColumn,
   } from '@minot/ui';
   import { createConfirm } from '@minot/ui/ui/confirm.svelte';
   import { latest } from '@minot/ui/ui/latest';
@@ -123,6 +126,26 @@
     return stat.source === 'manual' ? '' : stat.source;
   }
 
+  const columns: DataTableColumn<HealthStat>[] = [
+    { key: 'metric', label: 'Metric', value: (s) => s.metric, primary: true, grow: true },
+    { key: 'value', label: 'Value', value: (s) => s.value, width: '20%', cardHidden: true },
+    {
+      key: 'measured',
+      label: 'Measured',
+      value: (s) => s.measured_at,
+      width: '25%',
+      cardHidden: true,
+    },
+    { key: 'source', label: 'Source', value: sourceText, width: '15%', cardHidden: true },
+    {
+      key: 'actions',
+      label: '',
+      value: () => null,
+      width: 'var(--table-actions-width)',
+      class: 'col-actions',
+    },
+  ];
+
   const deleteTarget = createConfirm<HealthStat>();
 
   async function performDelete() {
@@ -135,63 +158,68 @@
   }
 </script>
 
-<section class="measurements" aria-label="Measurements">
-  <div class="heading">
-    <h2 class="title-section">Measurements</h2>
-    <Select
-      value={metric}
-      options={metricOptions}
-      onValueChange={(v) => (metric = v)}
-      ariaLabel="Show measurements of"
-    />
-  </div>
-  <LoadState
-    scope="card"
-    {loading}
-    {error}
-    hasData={rows.length > 0}
-    empty={rows.length === 0}
-    onRetry={load}
-  >
-    {#snippet emptyState()}
-      <EmptyState>No measurements in this range.</EmptyState>
-    {/snippet}
-    <div class="table-scroll table--cards">
-      <table class="table" aria-label="Measurements">
-        <thead>
-          <tr>
-            <th>Metric</th>
-            <th class="num">Value</th>
-            <th>Measured</th>
-            <th>Source</th>
-            <th class="col-grow">Notes</th>
-            <th class="col-actions"></th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each rows as stat (stat.id)}
-            <tr>
-              <td class="cell-primary">{metricLabel(stat.metric)}</td>
-              <td class="num">{valueText(stat)}</td>
-              <td><Timestamp value={stat.measured_at} format={dateFormatOf(stat)} /></td>
-              <td class:card-hidden={!sourceText(stat)}>{sourceText(stat)}</td>
-              <td class="cell-wrap" class:card-hidden={!stat.notes}>{stat.notes ?? ''}</td>
-              <td class="col-actions">
-                <KebabMenu
-                  ariaLabel="Actions for {metricLabel(stat.metric)} {valueText(stat)}"
-                  items={[
-                    { label: 'Delete', danger: true, onSelect: () => deleteTarget.ask(stat) },
-                  ]}
-                />
-              </td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
+{#snippet cell(stat: HealthStat, col: DataTableColumn<HealthStat>)}
+  {#if col.key === 'metric'}
+    <div class="hstack metric">
+      <span class="title-card">{metricLabel(stat.metric)}</span>
+      <span class="card-only num">{valueText(stat)}</span>
     </div>
-    <LoadMore onload={loadMore} {hasMore} loading={loadingMore} error={moreError} />
-  </LoadState>
-</section>
+    <p class="caption card-only">
+      <Timestamp value={stat.measured_at} format={dateFormatOf(stat)} />{sourceText(stat)
+        ? ` · ${sourceText(stat)}`
+        : ''}
+    </p>
+    {#if stat.notes}<p class="caption">{stat.notes}</p>{/if}
+  {:else if col.key === 'value'}
+    <span class="num">{valueText(stat)}</span>
+  {:else if col.key === 'measured'}
+    <Timestamp value={stat.measured_at} format={dateFormatOf(stat)} />
+  {:else if col.key === 'source'}
+    {sourceText(stat)}
+  {:else}
+    <KebabMenu
+      ariaLabel="Actions for {metricLabel(stat.metric)} {valueText(stat)}"
+      items={[{ label: 'Delete', danger: true, onSelect: () => deleteTarget.ask(stat) }]}
+    />
+  {/if}
+{/snippet}
+
+<div class="measurements">
+  <Card title="Measurements">
+    {#snippet actions()}
+      <Select
+        value={metric}
+        options={metricOptions}
+        onValueChange={(v) => (metric = v)}
+        ariaLabel="Show measurements of"
+      />
+    {/snippet}
+    <LoadState
+      scope="card"
+      {loading}
+      {error}
+      hasData={rows.length > 0}
+      empty={rows.length === 0}
+      onRetry={load}
+    >
+      {#snippet emptyState()}
+        <EmptyState size="sm">No measurements in this range.</EmptyState>
+      {/snippet}
+      <DataTable
+        {rows}
+        {columns}
+        {cell}
+        label="Measurements"
+        rowKey={(stat) => stat.id}
+        dense
+        cards
+        onCard
+        bleed
+      />
+      <LoadMore onload={loadMore} {hasMore} loading={loadingMore} error={moreError} />
+    </LoadState>
+  </Card>
+</div>
 
 {#if deleteTarget.target}
   {@const stat = deleteTarget.target}
@@ -223,17 +251,11 @@
 
 <style>
   .measurements {
-    margin-top: var(--space-6);
+    margin-top: var(--space-4);
   }
-  .heading {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
+  /* The value stands at the row's end on a phone, where the columns are gone. */
+  .metric {
+    align-items: baseline;
     justify-content: space-between;
-    gap: var(--space-2);
-    margin-bottom: var(--space-2);
-  }
-  .heading h2 {
-    margin: 0;
   }
 </style>

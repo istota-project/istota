@@ -143,8 +143,8 @@ describe('compact control touch targets', () => {
     expect(source).toMatch(new RegExp(`<Chip\\s+size="xs"\\s+removable\\s+class="${chip} `));
   });
 
-  it('asks IconButton for the shared target on the lab panel delete', () => {
-    const source = readFileSync(resolve(SRC, 'routes/health/labs/panel/+page.svelte'), 'utf8');
-    expect(source).toMatch(/class="del"\s+touchTarget/);
+  it('asks IconButton for the shared target on the Remove of a marker', () => {
+    const source = readFileSync(resolve(SRC, 'lib/components/health/MarkerEditor.svelte'), 'utf8');
+    expect(source).toMatch(/<IconButton\s+touchTarget/);
   });
 });

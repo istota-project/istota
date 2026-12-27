@@ -1,6 +1,7 @@
 <script lang="ts">
   import { createConfirm } from '@minot/ui/ui/confirm.svelte';
   import { onMount } from 'svelte';
+  import { Plus } from '@lucide/svelte';
   import { base } from '$app/paths';
   import {
     createDiagnosis,
@@ -12,39 +13,34 @@
     type Encounter,
   } from '$lib/api';
   import {
-    Alert,
-    Badge,
-    Icon,
     Button,
     Card,
     ConfirmDialog,
+    Disclosure,
     EmptyState,
     Field,
     FormGrid,
-    FormStack,
-    KebabMenu,
+    FormModal,
+    Input,
+    LoadState,
     Modal,
+    PageHeader,
     Select,
+    TextArea,
     type KebabItem,
     type SelectOption,
-    Input,
-    TextArea,
-    Chip,
-    LoadState,
-    PageHeader,
-    getShellScrollRoot,
   } from '@minot/ui';
   import {
     encounterOptionLabel,
     linkableEncounterOptions,
     resolveById,
   } from '$lib/health/conditions';
-  import { severityVariant } from '$lib/health/status';
+  import { encounterTypeLabel } from '$lib/health/encounters';
+  import ConditionRow from '$lib/components/health/ConditionRow.svelte';
   import DocumentList from '$lib/components/health/DocumentList.svelte';
-  import { Paperclip } from '@lucide/svelte';
+  import LinkPicker from '$lib/components/health/LinkPicker.svelte';
   import { formatDate, localDateISO } from '@minot/ui/dateFormat';
-
-  const getScrollRoot = getShellScrollRoot();
+  import { notifyError } from '@minot/ui/stores/notices';
 
   const statusOptions: SelectOption[] = [
     { value: 'active', label: 'Active' },
@@ -65,8 +61,6 @@
   let documentsFor: Diagnosis | null = $state(null);
   let encounters: Encounter[] = $state([]);
 
-  let showResolved = $state(false);
-
   // Add / edit form. `editing` is the record being edited; null = adding.
   let formOpen = $state(false);
   let editing: Diagnosis | null = $state(null);
@@ -78,15 +72,11 @@
   // A condition is seen at several visits, so this is a set the form builds up
   // rather than a single value.
   let formEncounterIds = $state<number[]>([]);
-  let formEncounterPick = $state('');
   let formSeverity = $state<'' | 'mild' | 'moderate' | 'severe'>('');
   let formNotes = $state('');
-  let saving = $state(false);
-  let formError = $state('');
   const deleteTarget = createConfirm<Diagnosis>();
 
   async function load() {
-    loading = true;
     error = '';
     try {
       const [allResp, encResp] = await Promise.all([
@@ -96,7 +86,7 @@
       diagnoses = allResp.diagnoses;
       encounters = encResp.encounters;
     } catch (e) {
-      error = e instanceof Error ? e.message : 'Failed to load diagnoses';
+      error = e instanceof Error ? e.message : 'Failed to load conditions';
     } finally {
       loading = false;
     }
@@ -106,24 +96,14 @@
   const chronic = $derived(diagnoses.filter((d) => d.status === 'chronic'));
   const resolved = $derived(diagnoses.filter((d) => d.status === 'resolved'));
 
-  const encounterLabelFor = (e: Encounter) => encounterOptionLabel(e, formatDate, (t) => t);
+  const encounterLabelFor = (e: Encounter) =>
+    encounterOptionLabel(e, formatDate, encounterTypeLabel);
 
   const encounterOptions: SelectOption[] = $derived(
     linkableEncounterOptions(encounters, formEncounterIds, encounterLabelFor),
   );
 
   const stagedEncounters = $derived(resolveById(encounters, formEncounterIds));
-
-  function stageEncounter(v: string) {
-    const id = Number(v);
-    if (!Number.isFinite(id) || formEncounterIds.includes(id)) return;
-    formEncounterIds = [...formEncounterIds, id];
-    formEncounterPick = '';
-  }
-
-  function unstageEncounter(id: number) {
-    formEncounterIds = formEncounterIds.filter((x) => x !== id);
-  }
 
   function resetForm() {
     editing = null;
@@ -133,20 +113,13 @@
     formDateDiagnosed = localDateISO();
     formDateResolved = '';
     formEncounterIds = [];
-    formEncounterPick = '';
     formSeverity = '';
     formNotes = '';
-    formError = '';
   }
 
-  function toggleForm() {
-    if (formOpen) {
-      formOpen = false;
-      resetForm();
-    } else {
-      resetForm();
-      formOpen = true;
-    }
+  function startAdd() {
+    resetForm();
+    formOpen = true;
   }
 
   function startEdit(d: Diagnosis) {
@@ -157,56 +130,40 @@
     formDateDiagnosed = d.date_diagnosed ?? '';
     formDateResolved = d.date_resolved ?? '';
     formEncounterIds = [...d.encounter_ids];
-    formEncounterPick = '';
     formSeverity = d.severity ?? '';
     formNotes = d.notes ?? '';
-    formError = '';
     formOpen = true;
-    // The form lives at the top of the page, so a kebab clicked from a card
-    // further down would otherwise open it out of view.
-    getScrollRoot?.()?.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
-  async function submit(e: Event) {
-    e.preventDefault();
-    formError = '';
-    saving = true;
-    try {
-      if (editing) {
-        // Send explicit nulls rather than dropping the key: the API clears a
-        // field only when it is present and null, so an emptied ICD-10 has to
-        // be sent to actually take. `encounter_ids` is likewise a full
-        // replacement, so an emptied list clears the links.
-        await updateDiagnosis(editing.id, {
-          name: formName,
-          status: formStatus,
-          icd10: formIcd10 || null,
-          date_diagnosed: formDateDiagnosed || null,
-          date_resolved: formStatus === 'resolved' ? formDateResolved || null : null,
-          encounter_ids: formEncounterIds,
-          severity: formSeverity || null,
-          notes: formNotes || null,
-        });
-      } else {
-        await createDiagnosis({
-          name: formName,
-          status: formStatus,
-          icd10: formIcd10 || undefined,
-          date_diagnosed: formDateDiagnosed || undefined,
-          date_resolved: formDateResolved || undefined,
-          encounter_ids: formEncounterIds,
-          severity: formSeverity || undefined,
-          notes: formNotes || undefined,
-        });
-      }
-      formOpen = false;
-      resetForm();
-      await load();
-    } catch (e) {
-      formError = e instanceof Error ? e.message : 'Failed to save';
-    } finally {
-      saving = false;
+  async function submit() {
+    if (editing) {
+      // Send explicit nulls rather than dropping the key: the API clears a
+      // field only when it is present and null, so an emptied ICD-10 has to
+      // be sent to actually take. `encounter_ids` is likewise a full
+      // replacement, so an emptied list clears the links.
+      await updateDiagnosis(editing.id, {
+        name: formName,
+        status: formStatus,
+        icd10: formIcd10 || null,
+        date_diagnosed: formDateDiagnosed || null,
+        date_resolved: formStatus === 'resolved' ? formDateResolved || null : null,
+        encounter_ids: formEncounterIds,
+        severity: formSeverity || null,
+        notes: formNotes || null,
+      });
+    } else {
+      await createDiagnosis({
+        name: formName,
+        status: formStatus,
+        icd10: formIcd10 || undefined,
+        date_diagnosed: formDateDiagnosed || undefined,
+        date_resolved: formDateResolved || undefined,
+        encounter_ids: formEncounterIds,
+        severity: formSeverity || undefined,
+        notes: formNotes || undefined,
+      });
     }
+    await load();
   }
 
   // The status-transition action differs per section (active → resolve,
@@ -231,7 +188,7 @@
       });
       await load();
     } catch (e) {
-      error = e instanceof Error ? e.message : 'Failed to resolve';
+      notifyError(e instanceof Error ? e.message : 'Failed to resolve');
     }
   }
 
@@ -240,224 +197,138 @@
       await updateDiagnosis(d.id, { status: 'active', date_resolved: null });
       await load();
     } catch (e) {
-      error = e instanceof Error ? e.message : 'Failed to reactivate';
+      notifyError(e instanceof Error ? e.message : 'Failed to reactivate');
     }
   }
 
   async function confirmDeletion() {
     if (!deleteTarget.target) return;
-    const id = deleteTarget.target.id;
-    deleteTarget.cancel();
-    try {
-      await deleteDiagnosis(id);
-      await load();
-    } catch (e) {
-      error = e instanceof Error ? e.message : 'Failed to delete';
-    }
+    await deleteDiagnosis(deleteTarget.target.id);
+    await load();
   }
 
-  function encounterLabel(id: number | null): string {
-    if (!id) return '';
-    const e = encounters.find((x) => x.id === id);
-    if (!e) return `#${id}`;
-    return `${formatDate(e.encounter_date)} · ${e.encounter_type}`;
+  function encounterLinks(d: Diagnosis): { label: string; href: string }[] {
+    return d.encounter_ids.map((id) => {
+      const e = encounters.find((x) => x.id === id);
+      return {
+        label: e
+          ? `${encounterTypeLabel(e.encounter_type)} ${formatDate(e.encounter_date)}`
+          : `encounter #${id}`,
+        href: `${base}/health/history/encounter?id=${id}`,
+      };
+    });
   }
 
   onMount(load);
 </script>
 
-{#if !loading && !error}
-  <!-- Held back while loading so the pane shows nothing but the centered
-       loading message, rather than centering it in the space left under
-       this header. -->
-  <PageHeader
-    title="Conditions"
-    back={{ href: `${base}/health/history`, label: 'Medical history' }}
-    align="start"
-  >
-    {#snippet actions()}
-      <Button onclick={toggleForm}>
-        {formOpen ? 'Cancel' : '+ Add diagnosis'}
-      </Button>
-    {/snippet}
-  </PageHeader>
-{/if}
-
-{#if formOpen}
-  <div class="entry-form">
-    <Card>
-      <FormStack as="form" onsubmit={submit}>
-        {#if editing}
-          <div class="form-title muted">Editing <strong>{editing.name}</strong></div>
-        {/if}
-        <FormGrid>
-          <Field label="Name" required class="grid-full">
-            <Input type="text" bind:value={formName} required placeholder="e.g. Hypertension" />
-          </Field>
-          <Field label="Status">
-            <Select
-              value={formStatus}
-              options={statusOptions}
-              onValueChange={(v) => (formStatus = v as 'active' | 'chronic' | 'resolved')}
-              ariaLabel="Status"
-              fullWidth
-            />
-          </Field>
-          <Field label="ICD-10">
-            <Input type="text" bind:value={formIcd10} placeholder="K64.0" />
-          </Field>
-          <Field label="Severity">
-            <Select
-              value={formSeverity}
-              options={severityOptions}
-              onValueChange={(v) => (formSeverity = v as '' | 'mild' | 'moderate' | 'severe')}
-              ariaLabel="Severity"
-              fullWidth
-            />
-          </Field>
-          <Field label="Date diagnosed">
-            <Input type="date" bind:value={formDateDiagnosed} />
-          </Field>
-          {#if formStatus === 'resolved'}
-            <Field label="Date resolved">
-              <Input type="date" bind:value={formDateResolved} />
-            </Field>
-          {/if}
-        </FormGrid>
-        <!-- Not a <label>: the control is a Select whose trigger is a button, and
-         wrapping it would make clicking the field name open the dropdown. -->
-        <div class="encounters-field">
-          <span class="field-label caption">Linked encounters</span>
-          {#if stagedEncounters.length}
-            <ul class="staged">
-              {#each stagedEncounters as e (e.id)}
-                <li>
-                  <Chip
-                    size="xs"
-                    removable
-                    removeLabel="Remove {encounterLabelFor(e)}"
-                    onremove={() => unstageEncounter(e.id)}>{encounterLabelFor(e)}</Chip
-                  >
-                </li>
-              {/each}
-            </ul>
-          {/if}
-          <Select
-            value={formEncounterPick}
-            options={encounterOptions}
-            onValueChange={stageEncounter}
-            placeholder={encounterOptions.length ? 'Link an encounter…' : 'No encounters to link'}
-            disabled={encounterOptions.length === 0}
-            ariaLabel="Link an encounter"
-            fullWidth
-          />
-        </div>
-        <Field label="Notes">
-          <TextArea bind:value={formNotes} rows={3} />
-        </Field>
-        {#if formError}
-          <Alert appearance="inline" variant="danger" role="alert">{formError}</Alert>
-        {/if}
-        <div class="form-actions">
-          <Button variant="primary" type="submit" loading={saving}>
-            {editing ? 'Save changes' : 'Save'}
-          </Button>
-        </div>
-      </FormStack>
-    </Card>
-  </div>
-{/if}
-
-{#snippet conditionCard(d: Diagnosis, transition: 'resolve' | 'reactivate' | null)}
-  <li>
-    <!-- The kebab is a sibling of the name rather than of the whole card body,
-         so it pins to the top-right corner however tall the card grows. -->
-    <div class="card-head">
-      <h3 class="name title-card">{d.name}</h3>
-      <KebabMenu items={diagnosisMenu(d, transition)} ariaLabel="Diagnosis actions" />
-    </div>
-    {#if d.icd10 || d.severity || (d.document_count ?? 0) > 0}
-      <div class="hstack wrap">
-        {#if d.icd10}<span class="icd code-chip">{d.icd10}</span>{/if}
-        {#if d.severity}<Badge size="sm" variant={severityVariant(d.severity)}>{d.severity}</Badge
-          >{/if}
-        {#if (d.document_count ?? 0) > 0}
-          <button
-            type="button"
-            class="docs"
-            onclick={() => (documentsFor = d)}
-            title="{d.document_count} attached document{d.document_count === 1 ? '' : 's'}"
-          >
-            <Icon icon={Paperclip} size="xs" />
-            {d.document_count}
-          </button>
-        {/if}
-      </div>
-    {/if}
-    <div class="d-meta caption">
-      {#if transition === 'reactivate'}
-        {#if d.date_resolved}<span>Resolved {formatDate(d.date_resolved)}</span>{/if}
-      {:else}
-        {#if d.date_diagnosed}<span>Dx {formatDate(d.date_diagnosed)}</span>{/if}
-        <!-- Every visit this condition was seen at, not just the first. -->
-        {#each d.encounter_ids as eid (eid)}
-          <a href="{base}/health/history/encounter?id={eid}" class="enc">
-            {encounterLabel(eid)}
-          </a>
-        {/each}
-      {/if}
-    </div>
-    {#if d.notes}<p class="notes muted">{d.notes}</p>{/if}
-  </li>
+{#snippet headerActions()}
+  <Button icon={Plus} onclick={startAdd}>Add condition</Button>
 {/snippet}
 
-<LoadState {loading} {error}>
-  <section>
-    <h2 class="micro-label">Active <span class="count">{active.length}</span></h2>
-    {#if active.length === 0}
-      <EmptyState size="sm">No active conditions on file.</EmptyState>
-    {:else}
-      <ul class="list">
-        {#each active as d (d.id)}
-          {@render conditionCard(d, 'resolve')}
-        {/each}
-      </ul>
-    {/if}
-  </section>
+{#snippet conditions(list: Diagnosis[], transition: 'resolve' | 'reactivate' | null)}
+  <ul class="divided-list">
+    {#each list as d (d.id)}
+      <ConditionRow
+        condition={d}
+        menu={diagnosisMenu(d, transition)}
+        encounters={encounterLinks(d)}
+        onDocuments={() => (documentsFor = d)}
+      />
+    {/each}
+  </ul>
+{/snippet}
 
-  <section>
-    <h2 class="micro-label">Chronic <span class="count">{chronic.length}</span></h2>
-    {#if chronic.length === 0}
-      <EmptyState size="sm">No chronic conditions on file.</EmptyState>
-    {:else}
-      <ul class="list">
-        {#each chronic as d (d.id)}
-          {@render conditionCard(d, null)}
-        {/each}
-      </ul>
-    {/if}
-  </section>
-
-  <section>
-    <h2 class="micro-label">
-      Resolved <span class="count">{resolved.length}</span>
-      <button class="toggle" type="button" onclick={() => (showResolved = !showResolved)}>
-        {showResolved ? 'hide' : 'show'}
-      </button>
-    </h2>
-    {#if showResolved}
-      {#if resolved.length === 0}
-        <EmptyState size="sm">Nothing resolved yet.</EmptyState>
-      {:else}
-        <ul class="list resolved">
-          {#each resolved as d (d.id)}
-            {@render conditionCard(d, 'reactivate')}
-          {/each}
-        </ul>
+<LoadState {loading} {error} hasData={diagnoses.length > 0} onRetry={load}>
+  {#snippet header()}
+    <PageHeader
+      title="Conditions"
+      back={{ href: `${base}/health/history`, label: 'Medical history' }}
+      actions={headerActions}
+    />
+  {/snippet}
+  {#if diagnoses.length === 0}
+    <EmptyState actionLabel="Add condition" onaction={startAdd}>No conditions on file.</EmptyState>
+  {:else}
+    <div class="vstack sections">
+      <Card title="Active{active.length ? ` (${active.length})` : ''}">
+        {#if active.length === 0}
+          <EmptyState size="sm">No active conditions on file.</EmptyState>
+        {:else}
+          {@render conditions(active, 'resolve')}
+        {/if}
+      </Card>
+      {#if chronic.length > 0}
+        <Card title="Chronic ({chronic.length})">
+          {@render conditions(chronic, null)}
+        </Card>
       {/if}
-    {/if}
-  </section>
+      {#if resolved.length > 0}
+        <Disclosure variant="card" summary="Resolved ({resolved.length})">
+          {@render conditions(resolved, 'reactivate')}
+        </Disclosure>
+      {/if}
+    </div>
+  {/if}
 </LoadState>
+
+<FormModal
+  bind:open={formOpen}
+  title={editing ? 'Edit condition' : 'Add condition'}
+  width="34rem"
+  canSubmit={!!formName.trim()}
+  onSubmit={submit}
+  onCancel={() => (formOpen = false)}
+>
+  <div class="vstack">
+    <FormGrid min="max(8rem, 34%)">
+      <Field label="Name" required wide class="grid-full">
+        <Input type="text" bind:value={formName} required placeholder="Hypertension" />
+      </Field>
+      <Field label="Status">
+        <Select
+          value={formStatus}
+          options={statusOptions}
+          onValueChange={(v) => (formStatus = v as 'active' | 'chronic' | 'resolved')}
+          ariaLabel="Status"
+          fullWidth
+        />
+      </Field>
+      <Field label="Severity">
+        <Select
+          value={formSeverity}
+          options={severityOptions}
+          onValueChange={(v) => (formSeverity = v as '' | 'mild' | 'moderate' | 'severe')}
+          ariaLabel="Severity"
+          fullWidth
+        />
+      </Field>
+      <Field label="ICD-10">
+        <Input type="text" bind:value={formIcd10} placeholder="K64.0" />
+      </Field>
+      <Field label="Date diagnosed">
+        <Input type="date" bind:value={formDateDiagnosed} />
+      </Field>
+      {#if formStatus === 'resolved'}
+        <Field label="Date resolved">
+          <Input type="date" bind:value={formDateResolved} />
+        </Field>
+      {/if}
+    </FormGrid>
+    <LinkPicker
+      label="Linked encounters"
+      picked={stagedEncounters.map((e) => ({ id: e.id, label: encounterLabelFor(e) }))}
+      options={encounterOptions}
+      placeholder="Link an encounter…"
+      empty="No encounters to link"
+      onAdd={(id) => (formEncounterIds = [...formEncounterIds, id])}
+      onRemove={(id) => (formEncounterIds = formEncounterIds.filter((x) => x !== id))}
+    />
+    <Field label="Notes" wide>
+      <TextArea bind:value={formNotes} rows={3} />
+    </Field>
+  </div>
+</FormModal>
 
 {#if documentsFor}
   <Modal
@@ -480,7 +351,8 @@
 {#if deleteTarget.target}
   <ConfirmDialog
     bind:open={deleteTarget.open}
-    title="Delete diagnosis"
+    title="Delete condition"
+    busyLabel="Deleting…"
     confirmLabel="Delete"
     onConfirm={confirmDeletion}
   >
@@ -494,159 +366,7 @@
 {/if}
 
 <style>
-  h2 {
-    margin: var(--space-6) 0 var(--space-2);
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-  }
-  .count {
-    font-size: var(--text-xs);
-    color: var(--text-dim);
-    font-weight: var(--weight-regular);
-    letter-spacing: 0;
-    text-transform: none;
-  }
-  .toggle {
-    margin-left: auto;
-    font-size: var(--text-xs);
-    background: transparent;
-    border: none;
-    color: var(--text-muted);
-    cursor: pointer;
-    padding: 0;
-    text-transform: none;
-    letter-spacing: 0;
-  }
-  .toggle:hover {
-    color: var(--text-primary);
-    text-decoration: underline;
-  }
-
-  .entry-form {
-    margin-bottom: var(--space-4);
-  }
-  .form-title {
-    font-size: var(--text-sm);
-  }
-  .form-title strong {
-    color: var(--text-primary);
-    font-weight: var(--weight-medium);
-  }
-  .encounters-field {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-    min-width: 0;
-  }
-  .staged {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-  }
-  /* A long label wraps inside its chip rather than running past the page
-     gutter on a phone. */
-  .staged li {
-    min-width: 0;
-    max-width: 100%;
-  }
-
-  /* Each condition group sizes its card grid by its own width, in
-     CardGrid's steps. */
-  section {
-    container: conditions / inline-size;
-  }
-  .list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-2);
-  }
-  @container conditions (min-width: 40rem) {
-    .list {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-  @container conditions (min-width: 64rem) {
-    .list {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-  }
-  .list li {
-    padding: var(--space-3) var(--space-4);
-    background: var(--surface-card);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-card);
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-    min-width: 0;
-  }
-  .list.resolved li {
-    opacity: 0.7;
-  }
-  /* flex-start: a long diagnosis name wraps to a second line. */
-  .list .card-head {
-    align-items: flex-start;
-  }
-  .name {
-    margin: 0;
-    color: var(--text-primary);
-    line-height: var(--leading-snug);
-    /* Long condition names wrap rather than pushing the kebab out of the
-       corner. */
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-  .icd {
-    color: var(--text-muted);
-  }
-  .d-meta {
-    /* Date and source stay on one line together, directly under the tags —
-       the card's content stacks from the top rather than being spread to fill
-       the (stretched) card height. */
-    display: flex;
-    align-items: baseline;
-    gap: var(--space-3);
-    flex-wrap: wrap;
-  }
-  .d-meta .enc {
-    color: var(--text-muted);
-    text-decoration: none;
-  }
-  .d-meta .enc:hover {
-    color: var(--accent-blue);
-    text-decoration: underline;
-  }
-  .notes {
-    margin: 0;
-    font-size: var(--text-sm);
-    white-space: pre-wrap;
-    line-height: var(--leading-snug);
-  }
-
-  .docs {
-    /* A button does not inherit font, so without this the em-relative
-       sizing resolves against the UA default and stops tracking the
-       text-scale preference. */
-    font: inherit;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.2rem;
-    font-size: var(--text-xs);
-    color: var(--text-muted);
-    background: var(--surface-raised);
-    border: none;
-    padding: 0.05rem var(--space-2);
-    border-radius: var(--radius-sm);
-    cursor: pointer;
-  }
-  .docs:hover {
-    color: var(--accent-blue);
+  .sections {
+    --vstack-gap: var(--space-4);
   }
 </style>

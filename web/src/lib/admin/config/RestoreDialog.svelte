@@ -10,7 +10,7 @@
     type ConfigRestoreUpload,
     type StepUpProof,
   } from '$lib/api';
-  import { Alert, Button, Checkbox, Field, FormStack, Input, Modal } from '@minot/ui';
+  import { Alert, Button, Checkbox, Field, FileDropZone, FormStack, Input, Modal } from '@minot/ui';
   import { latest } from '@minot/ui/ui/latest';
   import ReviewDialog from './ReviewDialog.svelte';
   import { looksEncrypted, toBase64 } from './backupFile';
@@ -56,8 +56,10 @@
   let openedFor = $state('');
   let busy = $state(false);
   let refusal = $state('');
-  let pickerVersion = $state(0);
   let hasKeyfile = $state(false);
+  // What the zones show.
+  let backup = $state<File | null>(null);
+  let keyfile = $state<File | null>(null);
   // Plain variables, not state: neither is drawn, and neither should outlive the dialog.
   let fileData: string | null = null;
   let keyfileData: string | null = null;
@@ -103,6 +105,7 @@
     forgetPreview();
     reads.invalidate();
     fileData = keyfileData = null;
+    backup = keyfile = null;
     hasKeyfile = false;
     format = null;
     password = '';
@@ -120,12 +123,13 @@
     reads.dispose();
   });
 
-  async function readFile(file: File | undefined): Promise<Uint8Array | null> {
+  async function readFile(file: File | null): Promise<Uint8Array | null> {
     if (!file) return null;
     return new Uint8Array(await file.arrayBuffer());
   }
 
-  async function chooseFile(file: File | undefined) {
+  async function chooseFile(file: File | null) {
+    backup = file;
     forgetPreview();
     refusal = '';
     fileData = null;
@@ -139,7 +143,8 @@
     format = looksEncrypted(bytes) ? 'kdbx' : 'toml';
   }
 
-  async function chooseKeyfile(file: File | undefined) {
+  async function chooseKeyfile(file: File | null) {
+    keyfile = file;
     forgetPreview();
     keyfileData = null;
     const bytes = await readFile(file);
@@ -275,39 +280,37 @@
     review the change before anything is sent to the host.
   </p>
 
-  {#key pickerVersion}
-    <Field label="Backup file">
-      <!-- A file input is not a primitive, so it names itself. -->
-      <input
-        type="file"
-        accept=".toml,.kdbx"
-        aria-label="Backup file"
+  <Field label="Backup file">
+    <FileDropZone
+      bind:file={() => backup, (file) => void chooseFile(file)}
+      label="Backup file"
+      accept=".toml,.kdbx"
+      types="TOML or KDBX"
+      disabled={busy || !!opened}
+    />
+  </Field>
+  {#if format === 'kdbx'}
+    <Field label="Backup password">
+      <Input
+        type="password"
+        bind:value={password}
+        autocomplete="off"
+        revealable
         disabled={busy || !!opened}
-        onchange={(event) => void chooseFile(event.currentTarget.files?.[0])}
       />
     </Field>
-    {#if format === 'kdbx'}
-      <Field label="Backup password">
-        <Input
-          type="password"
-          bind:value={password}
-          autocomplete="off"
-          revealable
-          disabled={busy || !!opened}
-        />
-      </Field>
-      <Field label="Key file" optional hint="Only needed if the backup was made with a key file.">
-        <input
-          type="file"
-          aria-label="Key file (optional)"
-          disabled={busy || !!opened}
-          onchange={(event) => void chooseKeyfile(event.currentTarget.files?.[0])}
-        />
-      </Field>
-    {:else if format === 'toml'}
-      <p class="caption">A plain backup restores the configuration only.</p>
-    {/if}
-  {/key}
+    <Field label="Key file" optional hint="Only needed if the backup was made with a key file.">
+      <FileDropZone
+        bind:file={() => keyfile, (file) => void chooseKeyfile(file)}
+        label="Key file (optional)"
+        accept=""
+        types="Any file"
+        disabled={busy || !!opened}
+      />
+    </Field>
+  {:else if format === 'toml'}
+    <p class="caption">A plain backup restores the configuration only.</p>
+  {/if}
 
   {#if opened && format === 'kdbx'}
     <FormStack legend="What to restore" gap={2}>
@@ -363,7 +366,6 @@
         onclick={() => {
           clear();
           refusal = '';
-          pickerVersion += 1;
         }}>Choose another file</Button
       >
     {/if}

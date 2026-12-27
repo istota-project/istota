@@ -21,10 +21,24 @@
     type BiomarkerExplainer,
     type BiomarkerRef,
     type BiomarkerTrend,
+    type BiomarkerTrendPoint,
   } from '$lib/api';
   import { formatDate } from '@minot/ui/dateFormat';
   import LabFlag from '$lib/components/health/LabFlag.svelte';
-  import { Alert, Badge, Button, EmptyState, LoadState, PageHeader } from '@minot/ui';
+  import RecordColumns from '$lib/components/health/RecordColumns.svelte';
+  import { formatRange, markerText } from '$lib/health/labs';
+  import {
+    Alert,
+    Badge,
+    Button,
+    Card,
+    DataTable,
+    EmptyState,
+    LoadState,
+    PageHeader,
+    Spinner,
+    type DataTableColumn,
+  } from '@minot/ui';
 
   Chart.register(
     LineController,
@@ -42,8 +56,8 @@
 
   let loading = $state(true);
   let error = $state('');
-  let trend: BiomarkerTrend | null = $state(null);
-  let ref: BiomarkerRef | null = $state(null);
+  let trend = $state<BiomarkerTrend | null>(null);
+  let ref = $state<BiomarkerRef | null>(null);
   let related: BiomarkerRef[] = $state([]);
 
   let chartCanvas: HTMLCanvasElement | undefined = $state();
@@ -249,27 +263,47 @@
     untrack(loadExplainer);
   });
 
-  function formatRange(low: number | null, high: number | null): string {
-    if (low == null && high == null) return '—';
-    if (low == null) return `≤ ${high}`;
-    if (high == null) return `≥ ${low}`;
-    return `${low} – ${high}`;
-  }
-
   function encodeMarker(n: string): string {
     return encodeURIComponent(n);
   }
 
+  /** "Up 7.3% over 4 measurements", from the first to the last. */
   function trendSummary(): string {
     if (!trend || trend.points.length < 2) return '';
     const first = trend.points[0].value;
     const last = trend.points[trend.points.length - 1].value;
-    const diff = last - first;
-    const pct = first !== 0 ? (diff / first) * 100 : 0;
-    const sign = diff > 0 ? '+' : '';
-    const dir = Math.abs(pct) < 1 ? 'flat' : pct > 0 ? 'up' : 'down';
-    return `${dir} · ${sign}${Math.round(pct * 10) / 10}% over ${trend.points.length} measurements`;
+    const pct = first !== 0 ? ((last - first) / first) * 100 : 0;
+    const change =
+      Math.abs(pct) < 1
+        ? 'Steady'
+        : `${pct > 0 ? 'Up' : 'Down'} ${Math.abs(Math.round(pct * 10) / 10)}%`;
+    return `${change} over ${trend.points.length} measurements`;
   }
+
+  const history = $derived([...(trend?.points ?? [])].reverse());
+
+  const latestText = $derived.by(() => {
+    const point = history[0];
+    return point ? `${point.value} ${point.unit}, ${formatDate(point.drawn_at)}` : '';
+  });
+
+  const facts = $derived.by(() => {
+    if (!trend) return [];
+    const range = formatRange(trend.ref_range_low, trend.ref_range_high);
+    return [
+      { label: 'Latest', value: latestText },
+      { label: 'Trend', value: trendSummary() },
+      { label: 'Reference range', value: range && `${range} ${trend.unit ?? ''}`.trim() },
+      { label: 'Category', value: ref?.category },
+      { label: 'Also called', value: ref?.aliases.join(', ') },
+    ].filter((f) => f.value);
+  });
+
+  const columns: DataTableColumn<BiomarkerTrendPoint>[] = [
+    { key: 'date', label: 'Date', value: (p) => p.drawn_at, primary: true, grow: true },
+    { key: 'value', label: 'Value', value: (p) => p.value, width: '45%' },
+    { key: 'flag', label: 'Flag', value: (p) => p.flag, width: '5rem' },
+  ];
 
   onMount(load);
   onDestroy(() => {
@@ -278,252 +312,125 @@
   });
 </script>
 
-<LoadState {loading} {error}>
+{#snippet cell(p: BiomarkerTrendPoint, col: DataTableColumn<BiomarkerTrendPoint>)}
+  {#if col.key === 'date'}
+    {formatDate(p.drawn_at)}
+  {:else if col.key === 'value'}
+    <span class="num">{p.value}</span> <span class="muted">{p.unit}</span>
+  {:else if p.flag}
+    <LabFlag flag={p.flag} />
+  {/if}
+{/snippet}
+
+<LoadState {loading} {error} onRetry={load}>
   {#if trend}
     <PageHeader
-      title={ref?.display_name || trend.name}
+      title={ref?.display_name || markerText(trend.name)}
       back={{ href: `${base}/health/labs`, label: 'Labs' }}
-    >
-      <div class="meta muted">
-        {#if ref}<Badge tone="subtle" uppercase={false}>{ref.category}</Badge>{/if}
-        {#if trend.unit}<span class="unit">{trend.unit}</span>{/if}
-        {#if trend.points.length > 0}
-          <span class="summary caption">{trendSummary()}</span>
-        {/if}
-      </div>
-    </PageHeader>
+      badge={latestDirection() ? status : undefined}
+    />
 
-    {#if related.length > 0}
-      <div class="related">
-        <span class="related-label caption">Related:</span>
-        {#each related as r (r.name)}
-          <Button size="sm" href="{base}/health/labs/marker?name={encodeMarker(r.name)}"
-            >{r.display_name}</Button
+    <div class="vstack sections">
+      <Card>
+        {#if trend.points.length === 0}
+          <EmptyState>No measurements recorded for this biomarker yet.</EmptyState>
+        {:else}
+          {#if trend.unit_mismatch}
+            <Alert appearance="inline" variant="warn">
+              Measurements use different units across panels. The chart shows raw values without
+              conversion.
+            </Alert>
+          {/if}
+          <div class="chart-wrap"><canvas bind:this={chartCanvas}></canvas></div>
+        {/if}
+      </Card>
+
+      <RecordColumns>
+        {#if latestDirection()}
+          <Card
+            title="What a {latestDirection()} reading can indicate"
+            description={explainer?.disclaimer}
           >
-        {/each}
-      </div>
-    {/if}
-
-    {#if latestDirection()}
-      <section class="alert alert-{latestDirection()}">
-        <header>
-          <Badge variant={latestDirection() === 'high' ? 'danger' : 'info'}
-            >{latestDirection() === 'high' ? 'Above range' : 'Below range'}</Badge
-          >
-          <span class="alert-title">
-            What a {latestDirection()}
-            {ref?.display_name || trend.name} reading can indicate
-          </span>
-          {#if explainer?.source === 'fallback'}
-            <Badge size="sm" tone="subtle" title="LLM unavailable — generic copy">generic</Badge>
-          {:else if explainer?.source === 'generated'}
-            <Badge size="sm" tone="subtle" title="Freshly generated">new</Badge>
-          {/if}
-        </header>
-        {#if explainerLoading}
-          <div class="loading">Generating context…</div>
-        {:else if explainerError}
-          <div class="error-text">{explainerError}</div>
-        {:else if explainer}
-          <p class="summary caption">{explainer.summary}</p>
-          {#if explainer.causes.length > 0}
-            <div class="block">
-              <h3 class="micro-label">What might contribute</h3>
-              <ul>
-                {#each explainer.causes as c}<li>{c}</li>{/each}
-              </ul>
-            </div>
-          {/if}
-          {#if explainer.mitigations.length > 0}
-            <div class="block">
-              <h3 class="micro-label">Things to consider</h3>
-              <ul>
-                {#each explainer.mitigations as m}<li>{m}</li>{/each}
-              </ul>
-            </div>
-          {/if}
-          <footer class="disclaimer">{explainer.disclaimer}</footer>
+            {#if explainerLoading}
+              <Spinner size="sm" label="Generating context…" />
+            {:else if explainerError}
+              <Alert appearance="inline" variant="danger">{explainerError}</Alert>
+            {:else if explainer}
+              <p>{explainer.summary}</p>
+              {#if explainer.causes.length > 0}
+                <h3>What might contribute</h3>
+                <ul class="points">
+                  {#each explainer.causes as c}<li>{c}</li>{/each}
+                </ul>
+              {/if}
+              {#if explainer.mitigations.length > 0}
+                <h3>Things to consider</h3>
+                <ul class="points">
+                  {#each explainer.mitigations as m}<li>{m}</li>{/each}
+                </ul>
+              {/if}
+            {/if}
+          </Card>
         {/if}
-      </section>
-    {/if}
-
-    <section class="chart-card">
-      {#if trend.points.length === 0}
-        <EmptyState>No measurements recorded for this biomarker yet.</EmptyState>
-      {:else}
-        {#if trend.unit_mismatch}
-          <Alert appearance="inline" variant="warn">
-            Measurements use different units across panels — the chart shows raw values without
-            conversion.
-          </Alert>
+        {#if history.length > 0}
+          <Card title="History ({history.length})">
+            <DataTable
+              rows={history}
+              {columns}
+              {cell}
+              label="History"
+              rowKey={(p) => history.indexOf(p)}
+              onCard
+              bleed
+            />
+          </Card>
         {/if}
-        <div class="chart-wrap"><canvas bind:this={chartCanvas}></canvas></div>
-      {/if}
-    </section>
-
-    {#if ref?.description}
-      <section class="about">
-        <h2 class="title-section">About this marker</h2>
-        <p class="description">{ref.description}</p>
-        <dl class="kv">
-          <dt class="micro-label">Reference range</dt>
-          <dd>
-            {formatRange(trend.ref_range_low, trend.ref_range_high)}
-            {#if trend.unit}{trend.unit}{/if}
-          </dd>
-          {#if ref.aliases.length > 0}
-            <dt class="micro-label">Also called</dt>
-            <dd>{ref.aliases.join(', ')}</dd>
+        {#snippet aside()}
+          <Card title="About this marker">
+            {#if ref?.description}<p>{ref.description}</p>{/if}
+            <dl class="kv">
+              {#each facts as f (f.label)}
+                <dt>{f.label}</dt>
+                <dd>{f.value}</dd>
+              {/each}
+            </dl>
+          </Card>
+          {#if related.length > 0}
+            <Card title="Related markers">
+              <div class="hstack wrap">
+                {#each related as r (r.name)}
+                  <Button size="sm" href="{base}/health/labs/marker?name={encodeMarker(r.name)}"
+                    >{r.display_name}</Button
+                  >
+                {/each}
+              </div>
+            </Card>
           {/if}
-          <dt class="micro-label">Category</dt>
-          <dd>{ref.category}</dd>
-        </dl>
-      </section>
-    {/if}
-
-    {#if trend.points.length > 0}
-      <section class="history">
-        <h2 class="title-section">History</h2>
-        <table class="table">
-          <thead>
-            <tr>
-              <th>Date</th>
-              <th class="num">Value</th>
-              <th>Unit</th>
-              <th>Flag</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each [...trend.points].reverse() as p}
-              <tr class:is-danger={p.flag}>
-                <td>{formatDate(p.drawn_at)}</td>
-                <td class="num">{p.value}</td>
-                <td>{p.unit}</td>
-                <td>
-                  {#if p.flag}<LabFlag flag={p.flag} />{/if}
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </section>
-    {/if}
+        {/snippet}
+      </RecordColumns>
+    </div>
   {/if}
 </LoadState>
 
-<style>
-  .meta {
-    display: flex;
-    gap: var(--space-3);
-    align-items: baseline;
-    margin-top: var(--space-1);
-    font-size: var(--text-sm);
-  }
-  .unit {
-    color: var(--text-dim);
-  }
-  .related {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-    align-items: baseline;
-    margin-bottom: var(--space-4);
-  }
-  .alert {
-    background: rgba(204, 102, 102, 0.08);
-    border: 1px solid rgba(204, 102, 102, 0.35);
-    border-radius: var(--radius-card);
-    padding: var(--space-4) 1.25rem;
-    margin-bottom: var(--space-4);
-  }
-  .alert-low {
-    background: rgba(122, 163, 216, 0.08);
-    border-color: rgba(122, 163, 216, 0.35);
-  }
-  .alert header {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    margin-bottom: var(--space-2);
-    flex-wrap: wrap;
-  }
-  .alert-title {
-    font-size: var(--text-base);
-    font-weight: var(--weight-medium);
-    color: var(--text-primary);
-  }
-  .alert .summary {
-    font-size: var(--text-sm);
-    line-height: var(--leading-normal);
-    color: var(--text-primary);
-    margin: 0 0 var(--space-3);
-  }
-  .alert .block {
-    margin-bottom: var(--space-3);
-  }
-  .alert .block h3 {
-    margin: 0 0 var(--space-2);
-  }
-  .alert ul {
-    margin: 0;
-    padding-left: 1.1rem;
-    color: var(--text-primary);
-    font-size: var(--text-sm);
-    line-height: var(--leading-normal);
-  }
-  .alert ul li {
-    margin-bottom: 0.2rem;
-  }
-  .alert .disclaimer {
-    margin-top: var(--space-2);
-    padding-top: var(--space-2);
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
-    font-size: var(--text-xs);
-    color: var(--text-dim);
-    font-style: italic;
-  }
-  .alert .loading {
-    color: var(--text-muted);
-    font-size: var(--text-sm);
-    font-style: italic;
-  }
-  .alert .error-text {
-    color: var(--status-danger-fg);
-    font-size: var(--text-sm);
-  }
+{#snippet status()}
+  <Badge size="sm" variant={latestDirection() === 'high' ? 'danger' : 'info'}
+    >{latestDirection() === 'high' ? 'Above range' : 'Below range'}</Badge
+  >
+{/snippet}
 
-  .chart-card {
-    background: var(--surface-card);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-card);
-    padding: var(--space-4);
-    margin-bottom: var(--space-4);
+<style>
+  .sections {
+    --vstack-gap: var(--space-4);
   }
   .chart-wrap {
     height: 340px;
   }
-  .about {
-    background: var(--surface-card);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-card);
-    padding: var(--space-4);
-    margin-bottom: var(--space-4);
+  .points {
+    padding-left: var(--space-4);
   }
-  .about h2,
-  .history h2 {
-    margin: 0 0 var(--space-2);
-  }
-  .about p {
-    line-height: var(--leading-relaxed);
-    margin: 0 0 var(--space-3);
-  }
-  .about dd {
-    color: var(--text-primary);
-  }
-  .history {
-    background: var(--surface-card);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-card);
-    padding: var(--space-4);
+  @media (max-width: 768px) {
+    .chart-wrap {
+      height: 240px;
+    }
   }
 </style>

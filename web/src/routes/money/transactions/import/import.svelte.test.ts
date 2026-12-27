@@ -756,7 +756,7 @@ describe('a statement that needs converting', () => {
     await dropFile();
     await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(cancelConversion).toHaveBeenCalledWith(31));
-    expect(await screen.findByText(/Drop a statement here/)).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /Choose a file/ })).toBeTruthy();
     expect(screen.getByText('Recent imports')).toBeTruthy();
   });
 

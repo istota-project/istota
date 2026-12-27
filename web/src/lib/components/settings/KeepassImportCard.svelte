@@ -6,7 +6,7 @@
     type KeepassImportPreview,
     type KeepassImportItem,
   } from '$lib/api';
-  import { Button, Field, FormStack, Input, Card, Checkbox } from '@minot/ui';
+  import { Button, Field, FileDropZone, FormStack, Input, Card, Checkbox } from '@minot/ui';
   import { latest } from '@minot/ui/ui/latest';
 
   let { onImported }: { onImported?: () => void } = $props();
@@ -18,7 +18,6 @@
   let error = $state('');
   let result = $state('');
   let busy = $state(false);
-  let pickerVersion = $state(0);
   let pending: AbortController | null = null;
   const runs = latest();
   const groups: { status: KeepassImportItem['status']; label: string }[] = [
@@ -38,7 +37,6 @@
     preview = null;
     selected = [];
     busy = false;
-    pickerVersion += 1;
   }
   onDestroy(() => {
     clear();
@@ -92,38 +90,30 @@
 
 <Card
   title="Import from KeePass"
-  description="Choose entries from a KeePass file to copy into your credentials."
+  description="Copy entries from a KeePass file into your credentials. You select them in a preview before anything is imported."
 >
-  {#key pickerVersion}
-    <Field
+  <Field label="KeePass file">
+    <FileDropZone
+      bind:file
       label="KeePass file"
-      hint="Choose a .kdbx file. Preview lets you select entries before anything is imported."
-    >
-      <!-- A file input is not a primitive, so it names itself. -->
-      <input
-        type="file"
-        accept=".kdbx"
-        aria-label="KeePass file"
-        disabled={busy || !!preview}
-        onchange={(event) => {
-          file = event.currentTarget.files?.[0] ?? null;
-        }}
-      />
-    </Field>
-    <Field
+      accept=".kdbx"
+      types="KDBX"
+      disabled={busy || !!preview}
+    />
+  </Field>
+  <Field
+    label="Key file"
+    optional
+    hint="Only needed if the source KeePass file requires a key file as well as its passphrase."
+  >
+    <FileDropZone
+      bind:file={keyfile}
       label="Source key file (optional)"
-      hint="Only needed if the source KeePass file requires a key file as well as its passphrase."
-    >
-      <input
-        type="file"
-        aria-label="Source key file (optional)"
-        disabled={busy || !!preview}
-        onchange={(event) => {
-          keyfile = event.currentTarget.files?.[0] ?? null;
-        }}
-      />
-    </Field>
-  {/key}
+      accept=""
+      types="Any file"
+      disabled={busy || !!preview}
+    />
+  </Field>
   <Field
     label="File passphrase"
     hint="The passphrase that unlocks this KeePass file. It is not saved with your credentials."

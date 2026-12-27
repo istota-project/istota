@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { X } from '@lucide/svelte';
   import { goto } from '$app/navigation';
   import { base } from '$app/paths';
   import {
@@ -11,22 +12,24 @@
     type ParsedImmunization,
   } from '$lib/api';
   import {
-    Alert,
     Badge,
     Button,
     Card,
-    FileDropZone,
-    Select,
-    type SelectOption,
+    IconButton,
     Input,
+    Select,
     TextArea,
     ToggleGroup,
-    PageHeader,
-    Spinner,
+    type DataTableColumn,
+    type SelectOption,
   } from '@minot/ui';
-  import { confidenceVariant } from '$lib/health/status';
+  import EditTable from '$lib/components/health/EditTable.svelte';
+  import ImportPage from '$lib/components/health/ImportPage.svelte';
+  import { confidenceLabel, confidenceVariant } from '$lib/health/status';
 
   type Mode = 'file' | 'paste';
+  /** A read row, with an id of this page's own to key it by. */
+  type Row = ParsedImmunization & { id: number };
   let mode: Mode = $state('file');
 
   // File path
@@ -35,7 +38,6 @@
   // row carries the card that proves it. Null on the paste-text path.
   let documentId: number | null = $state(null);
   let extracting = $state(false);
-  let extractMode: 'text' | 'vision' | null = $state(null);
 
   // Paste path
   let raw = $state('');
@@ -45,7 +47,7 @@
   let importing = $state(false);
   let error = $state('');
   let warnings: string[] = $state([]);
-  let parsed: ParsedImmunization[] = $state([]);
+  let parsed: Row[] = $state([]);
   let refs: ImmunizationRef[] = $state([]);
 
   const nameOptions: SelectOption[] = $derived([
@@ -62,23 +64,23 @@
     }
   });
 
+  function take(rows: ParsedImmunization[], nothing: string) {
+    parsed = rows.map((row, id) => ({ ...row, id }));
+    if (rows.length === 0) error = nothing;
+  }
+
   async function doExtract() {
-    if (!file) {
-      error = 'Pick a file first.';
-      return;
-    }
+    if (!file) return;
     error = '';
     warnings = [];
     parsed = [];
-    extractMode = null;
     documentId = null;
     extracting = true;
     try {
       const out = await extractImmunizations(file);
       documentId = out.document_id;
-      parsed = out.rows;
       warnings = out.warnings || [];
-      extractMode = out.mode;
+      take(out.rows, 'No immunizations were found in this file.');
     } catch (e) {
       error = e instanceof Error ? e.message : 'Extraction failed';
     } finally {
@@ -93,7 +95,7 @@
     documentId = null;
     try {
       const out = await parseImmunizations(raw);
-      parsed = out.rows;
+      take(out.rows, 'No immunizations were found in this text.');
     } catch (e) {
       error = e instanceof Error ? e.message : 'Failed to parse';
     } finally {
@@ -105,12 +107,15 @@
     error = '';
     const missing = parsed.filter((r) => !r.date_given);
     if (missing.length > 0) {
-      error = `${missing.length} row(s) need a date before import. Edit or remove them first.`;
+      error = `${missing.length === 1 ? 'One row needs' : `${missing.length} rows need`} a date. Fill it in or remove the row.`;
       return;
     }
     importing = true;
     try {
-      const out = await bulkInsertImmunizations(parsed, documentId);
+      const out = await bulkInsertImmunizations(
+        parsed.map(({ id: _id, ...row }) => row),
+        documentId,
+      );
       if (out.status === 'ok') {
         await goto(`${base}/health/immunizations`);
       }
@@ -121,243 +126,161 @@
     }
   }
 
-  function removeRow(i: number) {
-    parsed = parsed.filter((_, idx) => idx !== i);
-  }
-
-  function switchMode(m: Mode) {
-    if (m === mode) return;
-    mode = m;
+  // The file stays picked, so going back is not starting over.
+  function startOver() {
     parsed = [];
     warnings = [];
     error = '';
-    extractMode = null;
     documentId = null;
   }
+
+  function switchMode(m: Mode) {
+    mode = m;
+    startOver();
+  }
+
+  const rowName = (row: Row) => row.product_name || row.name;
+
+  const columns: DataTableColumn<Row>[] = [
+    {
+      key: 'name',
+      label: 'Vaccine',
+      value: (r) => r.name,
+      primary: true,
+      cardLabel: true,
+    },
+    {
+      key: 'date',
+      label: 'Date',
+      value: (r) => r.date_given,
+      width: '10rem',
+      cardLabel: true,
+      class: 'half',
+    },
+    {
+      key: 'product',
+      label: 'Product',
+      value: (r) => r.product_name,
+      width: '30%',
+      cardLabel: true,
+      class: 'half',
+    },
+    { key: 'confidence', label: 'Reading', value: (r) => r.confidence, width: '9rem' },
+    {
+      key: 'remove',
+      label: '',
+      value: () => null,
+      width: 'var(--table-actions-width)',
+      class: 'col-actions',
+    },
+  ];
 </script>
 
-<div class="import-page">
-  <PageHeader
-    title="Import immunizations"
-    back={{ href: `${base}/health/immunizations`, label: 'Immunizations' }}
-  />
-
-  <ToggleGroup
-    label="Import from"
-    class="import-mode"
-    value={mode}
-    onValueChange={(m) => switchMode(m as Mode)}
-    options={[
-      { value: 'file', label: 'Screenshot or PDF' },
-      { value: 'paste', label: 'Paste text' },
-    ]}
-  />
-
-  {#if mode === 'file'}
-    <Card as="div" class="import-card">
-      <FileDropZone bind:file onClear={() => (documentId = null)}>
-        <p>Drop, paste, or pick a screenshot or PDF of your immunization list.</p>
-        <p class="caption">
-          The LLM extracts vaccine name + date and matches each row to a canonical family. You'll
-          review the table before anything is saved.
-        </p>
-      </FileDropZone>
-
-      <div class="actions hstack">
-        <Button
-          variant="primary"
-          disabled={!file || extracting}
-          onclick={doExtract}
-          loading={extracting}
-          loadingLabel="Extracting…">Extract</Button
-        >
-      </div>
-    </Card>
+{#snippet cell(row: Row, col: DataTableColumn<Row>)}
+  {#if col.key === 'name'}
+    <Select
+      value={row.name}
+      options={nameOptions}
+      onValueChange={(v) => (row.name = v)}
+      ariaLabel="Vaccine of {rowName(row)}"
+      fullWidth
+    />
+    {#if row.source_line}<p class="caption line">{row.source_line}</p>{/if}
+  {:else if col.key === 'date'}
+    <Input
+      type="date"
+      aria-label="Date of {rowName(row)}"
+      aria-invalid={!row.date_given}
+      bind:value={row.date_given}
+    />
+  {:else if col.key === 'product'}
+    <Input
+      aria-label="Product of {rowName(row)}"
+      value={row.product_name || ''}
+      oninput={(e) => (row.product_name = e.currentTarget.value || null)}
+    />
+  {:else if col.key === 'confidence'}
+    {@const label = confidenceLabel(row.confidence)}
+    {#if label}<Badge size="sm" variant={confidenceVariant(row.confidence)}>{label}</Badge>{/if}
   {:else}
-    <Card as="div" class="import-card">
-      <p class="caption">
-        Paste a MyChart / EHR vaccine list below. Lines like
-        <code>"Influenza (Given 11/28/2025)"</code> are recognised and matched to a canonical vaccine
-        family. Review the table before importing.
-      </p>
-      <TextArea
-        monospace
-        rows={10}
-        aria-label="Immunization list to import"
-        bind:value={raw}
-        placeholder={'INFS Pres Free 6mos-Adult (Fluzone trivalent) (influenza) (Given 11/28/2025)\nTdap (Tetanus, diphtheria, acellular pertussis) (Given 12/1/2016)\nTYDvi (Typhoid, ViCPs) (Given 10/23/2023)'}
-      />
-      <div class="actions hstack">
-        <Button
-          variant="primary"
-          disabled={!raw.trim() || parsing}
-          onclick={doParse}
-          loading={parsing}
-          loadingLabel="Parsing…">Parse</Button
-        >
-      </div>
-    </Card>
+    <IconButton
+      touchTarget
+      size="sm"
+      danger
+      label="Remove {rowName(row)}"
+      onclick={() => (parsed = parsed.filter((r) => r.id !== row.id))}
+      icon={X}
+    />
   {/if}
+{/snippet}
 
-  {#if error}
-    <Alert appearance="inline" variant="danger" role="alert">{error}</Alert>
-  {/if}
+{#snippet pasted()}
+  <TextArea
+    monospace
+    rows={5}
+    aria-label="Immunization list to import"
+    bind:value={raw}
+    disabled={parsing}
+    placeholder={'Influenza (Given 11/28/2025)\nTdap (Given 12/1/2016)'}
+  />
+{/snippet}
 
-  {#if extracting}
-    <Card as="div" class="import-card">
-      <div class="extracting muted">
-        <Spinner />
-        Extracting immunizations from the source — this can take a few seconds.
-      </div>
-    </Card>
-  {/if}
-
-  {#if warnings.length > 0}
-    <Alert appearance="inline" variant="warn">
-      <ul>
-        {#each warnings as w (w)}
-          <li>{w}</li>
-        {/each}
-      </ul>
-    </Alert>
-  {/if}
-
-  {#if parsed.length > 0}
-    <div class="review-head">
-      <h2 class="micro-label">Review {parsed.length} row{parsed.length === 1 ? '' : 's'}</h2>
-      {#if extractMode}
-        <span class="caption"
-          >Extracted via {extractMode === 'vision' ? 'vision' : 'text'} mode</span
-        >
-      {/if}
-    </div>
-
-    {#if documentId !== null && file}
-      <p class="attach-note caption">
-        <strong>{file.name}</strong> will be kept as proof and attached to the rows below.
-      </p>
-    {/if}
-
-    <div class="table-scroll">
-      <table class="table">
-        <thead>
-          <tr>
-            <th>Vaccine</th>
-            <th>Date</th>
-            <th>Product</th>
-            <th>Confidence</th>
-            {#if mode === 'paste'}
-              <th>Source line</th>
-            {/if}
-            <th class="col-actions"></th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each parsed as row, i (i)}
-            <tr class:is-warn={row.name === 'Unknown' || !row.date_given}>
-              <td>
-                <Select
-                  value={row.name}
-                  options={nameOptions}
-                  onValueChange={(v) => (row.name = v)}
-                  ariaLabel="Vaccine"
-                  fullWidth
-                />
-              </td>
-              <td>
-                <Input
-                  type="date"
-                  dense
-                  aria-label="Row {i + 1} date given"
-                  bind:value={row.date_given}
-                />
-              </td>
-              <td>
-                <Input
-                  type="text"
-                  dense
-                  aria-label="Row {i + 1} product"
-                  value={row.product_name || ''}
-                  oninput={(e) =>
-                    (row.product_name = (e.currentTarget as HTMLInputElement).value || null)}
-                />
-              </td>
-              <td>
-                <Badge variant={confidenceVariant(row.confidence)}>{row.confidence}</Badge>
-              </td>
-              {#if mode === 'paste'}
-                <td class="src cell-truncate">{row.source_line}</td>
-              {/if}
-              <td class="col-actions">
-                <Button size="sm" onclick={() => removeRow(i)}>Remove</Button>
-              </td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
-
-    <div class="actions hstack">
-      <Button variant="primary" loading={importing} loadingLabel="Importing…" onclick={doImport}>
-        Import {parsed.length} rows
-      </Button>
-    </div>
-  {/if}
-</div>
+<ImportPage
+  title="Import immunizations"
+  back={{ href: `${base}/health/immunizations`, label: 'Immunizations' }}
+  about={mode === 'file'
+    ? 'A vaccine card or a list from a clinic. The vaccines and dates are read from it, and you check them before anything is saved.'
+    : 'A vaccine list copied from a patient portal, one per line. You check the vaccines and dates before anything is saved.'}
+  bind:file
+  reviewing={parsed.length > 0}
+  reading={extracting ? 'Reading the list…' : parsing ? 'Reading the text…' : undefined}
+  ready={mode === 'file' ? !!file : !!raw.trim()}
+  readLabel={mode === 'file' ? 'Read file' : 'Read text'}
+  onread={mode === 'file' ? doExtract : doParse}
+  onclear={startOver}
+  instead={mode === 'paste' ? pasted : undefined}
+  {error}
+  {warnings}
+>
+  {#snippet choices()}
+    <ToggleGroup
+      label="Import from"
+      value={mode}
+      disabled={extracting || parsing}
+      onValueChange={(m) => switchMode(m as Mode)}
+      options={[
+        { value: 'file', label: 'File' },
+        { value: 'paste', label: 'Pasted text' },
+      ]}
+    />
+  {/snippet}
+  <Card
+    title="Immunizations ({parsed.length})"
+    description={documentId !== null && file
+      ? `${file.name} is kept and attached to each one.`
+      : 'Check each one before it is saved.'}
+  >
+    <EditTable
+      rows={parsed}
+      {columns}
+      {cell}
+      label="Immunizations to import"
+      rowKey={(r) => r.id}
+      rowTone={(r) => (r.name === 'Unknown' || !r.date_given ? 'warn' : null)}
+      rowToneLabel={(r) => (r.date_given ? 'Vaccine not recognised' : 'Needs a date')}
+    />
+  </Card>
+  {#snippet actions()}
+    <Button disabled={importing} onclick={startOver}>Back</Button>
+    <Button variant="primary" loading={importing} loadingLabel="Importing…" onclick={doImport}
+      >Import {parsed.length} immunization{parsed.length === 1 ? '' : 's'}</Button
+    >
+  {/snippet}
+</ImportPage>
 
 <style>
-  h2 {
-    margin: 0;
-  }
-
-  .import-page :global(.import-mode) {
-    margin-bottom: var(--space-3);
-  }
-
-  .import-page :global(.import-card) {
-    margin-bottom: var(--space-3);
-  }
-
-  /* Typography is the global .caption; only the <p> reset stays here. */
-  p.caption {
-    margin: 0;
-  }
-
-  .import-page :global(.import-card .actions) {
-    margin-top: var(--space-1);
-  }
-
-  .extracting {
-    /* `flex-direction` with no `display: flex` is inert, so the spinner sat
-       above its label on this page and beside it on labs/upload, which
-       had the declaration. */
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: var(--text-sm);
-  }
-
-  .attach-note {
-    margin: 0 0 var(--space-3);
-  }
-  .review-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--space-2);
-    margin: var(--space-3) 0 var(--space-2);
-  }
-  code {
-    background: var(--surface-raised);
-    padding: 0 var(--space-1);
-    border-radius: var(--radius-sm);
-  }
-
-  td.src {
-    max-width: 260px;
-    font-family: var(--font-mono);
-    font-size: 0.78rem;
-    color: var(--text-dim);
+  .line {
+    margin: var(--space-1) 0 0;
+    overflow-wrap: anywhere;
   }
 </style>

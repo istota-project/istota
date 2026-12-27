@@ -16966,7 +16966,36 @@ const handlers: MockHandler[] = [
         reason: 'High cholesterol',
         start_date: daysAgo(120),
         active: true,
+        encounter_id: 1,
         source: 'agent',
+      },
+      {
+        ...medicationBase,
+        id: nextMedicationId++,
+        name: 'Triamcinolone acetonide 0.1% cream',
+        dose: 'Thin layer',
+        frequency: 'twice_daily',
+        route: 'topical',
+        category: 'prescription',
+        prescriber: 'Dr. Anna Holm, Riverside Dermatology',
+        pharmacy: 'Corner Pharmacy',
+        reason: 'Contact dermatitis on both hands',
+        start_date: daysAgo(9),
+        active: true,
+        notes: 'Two weeks on, one week off.',
+      },
+      {
+        ...medicationBase,
+        id: nextMedicationId++,
+        name: 'Levothyroxine',
+        dose: '75',
+        dose_unit: 'mcg',
+        frequency: 'before breakfast, except Sundays',
+        route: 'oral',
+        category: 'prescription',
+        prescriber: 'Dr. Patel',
+        start_date: daysAgo(1900),
+        active: true,
       },
       {
         ...medicationBase,
@@ -16977,6 +17006,7 @@ const handlers: MockHandler[] = [
         frequency: 'daily',
         route: 'oral',
         category: 'supplement',
+        reason: 'Low vitamin D',
         start_date: daysAgo(60),
         active: true,
       },
@@ -17003,7 +17033,26 @@ const handlers: MockHandler[] = [
         start_date: daysAgo(400),
         active: false,
       },
+      {
+        ...medicationBase,
+        id: nextMedicationId++,
+        name: 'Prednisone',
+        dose: '10',
+        dose_unit: 'mg',
+        frequency: 'daily',
+        route: 'oral',
+        category: 'prescription',
+        prescriber: 'Dr. Patel',
+        reason: 'Sinusitis',
+        start_date: daysAgo(218),
+        end_date: daysAgo(208),
+        active: false,
+      },
     ];
+    documentLinks.push(
+      { document_id: 1, entity_type: 'medication', entity_id: 2 },
+      { document_id: 2, entity_type: 'medication', entity_id: 2 },
+    );
     const MEDICATION_CATEGORIES = ['prescription', 'otc', 'supplement'] as const;
     const MEDICATION_TEXT_FIELDS = [
       'name',
@@ -17657,6 +17706,23 @@ const handlers: MockHandler[] = [
           notes: body.notes ?? null,
           encounter_id: body.encounter_id ?? null,
           specimen: body.specimen || null,
+        };
+        panels.push(p);
+        return { status: 'ok', id: p.id };
+      }
+      if (url === '/istota/api/health/panels/upload' && method === 'POST') {
+        const p: Panel = {
+          id: panels.length + 1,
+          drawn_at: new Date().toISOString().slice(0, 10),
+          lab_name: null,
+          panel_type: null,
+          source_file: 'upload',
+          source_mime: null,
+          ocr_text: null,
+          draft: true,
+          notes: null,
+          encounter_id: null,
+          specimen: null,
         };
         panels.push(p);
         return { status: 'ok', id: p.id };
