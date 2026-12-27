@@ -330,6 +330,7 @@
             label={category}
             count={catFeeds.length}
             collapsible
+            storageKey={`feeds:section:${catId}`}
             active={catId !== 0 && $selectedCategoryId === catId}
             onSelect={catId !== 0 ? () => handleCategoryClick(catId) : undefined}
           >

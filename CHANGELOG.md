@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - In the feed grid, a click on a picture opens the post, where it enlarged the picture before. Star and a new expand button are at the bottom right of each card, and the date opens the original page. A check there marks a post you have seen. The list still enlarges pictures.
 - Feed cards give the title its own row under the picture, and text that does not fit fades out. Large headings in a post no longer outgrow its title.
+- Sidebar sections stay open or closed as you left them: feed categories, accounts in Money, saved places and email threads in chat. Each browser remembers its own. Files did this already.
 - An open feed post is one narrow column. A tall picture is made to fit the screen instead of filling the width, and the arrow keys keep the address and the place in the feed up to date.
 - The address `/r/` belongs to shared relics, so a folder named `r` in `SITE_DIR` can no longer be opened. If you run a proxy in front of Istota, keep `/r/` and `/istota/relics/` out of its access log.
 - `istota` commands show only warnings and errors beside their own output, no longer log lines such as `alias overrides`. `-v` brings them back, the log file still gets them, and `istota run` and `istota serve` log as before.

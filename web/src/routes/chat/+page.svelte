@@ -5,6 +5,7 @@
   import { codeSpans, describeRoomOff } from '$lib/roomOff';
   import { latest } from '@minot/ui/ui/latest';
   import { createDrawerClose } from '@minot/ui/ui/drawerClose';
+  import { loadSetting } from '@minot/ui/ui/persisted';
   import {
     Plus,
     MessageSquare,
@@ -185,8 +186,10 @@
   // Opened by the user, or by a hidden room *becoming* the one on screen.
   // Keyed on a boolean, not on `hiddenRooms`: that is a new array on every
   // room update, and the effect would reopen a group the user closed. A
-  // derived boolean notifies only when it flips.
-  let threadsOpen = $state(false);
+  // derived boolean notifies only when it flips. Only the user's own toggle
+  // is saved.
+  const THREADS_KEY = 'chat:section:email-threads';
+  let threadsOpen = $state(loadSetting<unknown>(THREADS_KEY, false) === true);
   const activeIsHidden = $derived(hiddenRooms.some((r) => r.id === $activeRoomId));
   $effect(() => {
     if (activeIsHidden) threadsOpen = true;
@@ -1783,6 +1786,7 @@
             count={hiddenRooms.length}
             collapsible
             defaultOpen={false}
+            storageKey={THREADS_KEY}
             bind:open={threadsOpen}
           >
             {#each hiddenRooms as room (room.id)}
