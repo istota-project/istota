@@ -46,7 +46,7 @@ A profile is a named shape plus the services it runs plus any extra config. `Sta
 | `no-forge` | lean | model, gitlab | the negative control, on an image with the forge binaries removed |
 | `network` | lean | model, gitlab, tls | parity rows 2 and 3: the network sandbox on, the TLS stub and the forge stub allowlisted and the model endpoint not |
 | `notify` | lean | model, ntfy | a push leaving the container with its headers intact |
-| `feeds` | lean | model, feeds | the poller against real HTTP, with `ISTOTA_FEEDS_ENABLED` in `Profile.config` |
+| `feeds` | lean | model, feeds | the poller against real HTTP; no `Profile.config`, since the module is on by default and the stub's `config()` lists its own host in `[feeds] private_hosts` |
 | `mail` | lean | model, mail | the deployed email round trip, no Nextcloud; a user's connected mail account (Maddy's third mailbox, `me@personal.test`, with `mail` in the old `[mail_accounts] private_hosts`, deliberately) |
 | `signaling` | lean | model, signaling | the Talk signaling wire protocol against a real HPB |
 | `browser` | lean | model, signaling | parity row 17: the `browser` and `signaling` compose profiles booted from the shipped file |

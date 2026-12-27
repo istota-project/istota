@@ -43,6 +43,7 @@ Overland is an app for iPhone and Android that sends points to an address.
 Open Location. On a phone, the list of places is behind the Places button at the top.
 
 - For a new place, choose "+ New place" and click on the map. Give it a name and a radius. A new place has a radius of 25 metres. That is small for a phone indoors, so make it larger for a home or an office.
+- For a shop, a cafe or another public place, zoom in to street level, where the map shows its name, and click the name. The form opens with the name, the position and often a category filled in. This works on the default map. CARTO's map and OpenStreetMap's own tiles are pictures, so their names cannot be clicked.
 - To name a place where you were often, open History, choose a range such as "This month", and choose Discover. Click a yellow circle to name it. Dismiss hides one that you do not want.
 
 Naming a place also keeps its position from being looked up. When you open a day, Istota sends each stop that is at no saved place [to OpenStreetMap](../../reference/modules/location.md#what-leaves-the-server), to find its address. So name your home first.

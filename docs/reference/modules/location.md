@@ -116,6 +116,7 @@ One bad point in a batch is left out and logged without its values. The others a
 | Rule | |
 |---|---|
 | Radius | 25 to 500 metres in the form, 25 for a new place |
+| A name on the map | From zoom level 16, the default map labels shops, cafes and other named places. A click on one opens the form for a new place with its name, position and, for common kinds, category. A saved place or a yellow circle under the click goes first. [`carto` and `osm`](../configuration/core.md#webmap) are pictures, so their names cannot be clicked |
 | A visit begins | With two points in a row inside |
 | A visit ends | When a point is elsewhere for `visit_exit_minutes`. A silent phone does not end it |
 | Inexact points | Worse than `accuracy_threshold_m`, 100 metres by default: stored and drawn, and count for no place |
