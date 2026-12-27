@@ -13,6 +13,7 @@
   } from '$lib/api';
   import {
     Alert,
+    Badge,
     Icon,
     Button,
     Card,
@@ -38,6 +39,7 @@
     linkableEncounterOptions,
     resolveById,
   } from '$lib/health/conditions';
+  import { severityVariant } from '$lib/health/status';
   import DocumentList from '$lib/components/health/DocumentList.svelte';
   import { Paperclip } from '@lucide/svelte';
   import { formatDate, localDateISO } from '@minot/ui/dateFormat';
@@ -377,7 +379,8 @@
     {#if d.icd10 || d.severity || (d.document_count ?? 0) > 0}
       <div class="hstack wrap">
         {#if d.icd10}<span class="icd code-chip">{d.icd10}</span>{/if}
-        {#if d.severity}<span class="sev sev-{d.severity}">{d.severity}</span>{/if}
+        {#if d.severity}<Badge size="sm" variant={severityVariant(d.severity)}>{d.severity}</Badge
+          >{/if}
         {#if (d.document_count ?? 0) > 0}
           <button
             type="button"
@@ -602,28 +605,6 @@
   }
   .icd {
     color: var(--text-muted);
-  }
-  .sev {
-    display: inline-flex;
-    align-items: center;
-    font-size: var(--text-xs);
-    text-transform: uppercase;
-    letter-spacing: var(--tracking-caps);
-    padding: 0.05rem var(--space-2);
-    border-radius: var(--radius-pill);
-    font-weight: var(--weight-medium);
-  }
-  .sev-mild {
-    background: hsla(145, 40%, 55%, 0.18);
-    color: var(--status-success-fg);
-  }
-  .sev-moderate {
-    background: hsla(35, 60%, 60%, 0.22);
-    color: var(--status-warn-fg);
-  }
-  .sev-severe {
-    background: hsla(0, 60%, 55%, 0.28);
-    color: var(--status-danger-fg);
   }
   .d-meta {
     /* Date and source stay on one line together, directly under the tags —

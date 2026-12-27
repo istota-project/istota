@@ -17,6 +17,7 @@
     type HealthPanel,
     type Specimen,
   } from '$lib/api';
+  import LabFlag from '$lib/components/health/LabFlag.svelte';
   import {
     Alert,
     Badge,
@@ -384,7 +385,7 @@
                       {/if}
                     </td>
                     <td>
-                      {#if b.flag}<span class="flag flag-{b.flag}">{b.flag}</span>{/if}
+                      {#if b.flag}<LabFlag flag={b.flag} />{/if}
                     </td>
                     {#if editing}
                       <td>
@@ -511,33 +512,6 @@
   /* Placement only: the cell editors are `Input dense`. */
   .biomarker-table :global(.cell-input) {
     max-width: 9rem;
-  }
-  .flag {
-    display: inline-flex;
-    justify-content: center;
-    align-items: center;
-    min-width: 1.5rem;
-    padding: 0 var(--space-2);
-    border-radius: var(--radius-pill);
-    font-size: var(--text-xs);
-    font-weight: var(--weight-medium);
-  }
-  .flag-H {
-    background: var(--status-danger-bg);
-    color: var(--status-danger-fg);
-  }
-  .flag-L {
-    background: var(--status-info-bg);
-    color: var(--status-info-fg);
-  }
-  /* Critical is a step above High, so it keeps a solid saturated fill rather
-	   than the tinted chip. Both halves of the pair live in app.css. */
-  .flag-C {
-    background: var(--status-critical-bg);
-    color: var(--status-critical-fg);
-  }
-  .add {
-    margin-top: var(--space-2);
   }
   .source {
     display: flex;

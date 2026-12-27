@@ -77,14 +77,14 @@
       label: 'Category',
       value: (row) => categoryTitle(row.newsletters[0].category),
       width: '9rem',
-      class: 'newsletter-fact newsletter-category',
+      class: 'truncate newsletter-fact newsletter-category',
     },
     {
       key: 'last_issue',
       label: 'Last issue',
       value: (row) => row.newsletters[0].last_issue_at,
       width: '8rem',
-      class: 'newsletter-fact',
+      class: 'truncate newsletter-fact',
     },
     {
       key: 'actions',
@@ -423,7 +423,7 @@
         <ul class="divided-list">
           {#each removed as newsletter (newsletter.id)}
             <li class="removed">
-              <div class="removed-title">
+              <div class="removed-title description">
                 {newsletter.title}
                 {#if matchNote(newsletter)}<div class="caption">{matchNote(newsletter)}</div>{/if}
               </div>
@@ -504,11 +504,6 @@
     overflow-wrap: anywhere;
   }
 
-  .removed-title {
-    color: var(--text-muted);
-    font-size: var(--text-sm);
-  }
-
   /* Two lines, then an ellipsis: a mail's own title can be a sentence. */
   .newsletter-title {
     display: -webkit-box;
@@ -517,11 +512,6 @@
     -webkit-box-orient: vertical;
     overflow: hidden;
     overflow-wrap: anywhere;
-  }
-
-  .newsletters :global(td.newsletter-fact) {
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   /* As cards, the date and the category share the line under the title, the
@@ -534,7 +524,6 @@
     .newsletters :global(td.newsletter-fact) {
       flex: 0 1 auto;
       color: var(--text-muted);
-      font-size: var(--text-xs);
     }
     .newsletters :global(td.newsletter-category) {
       order: 1;
