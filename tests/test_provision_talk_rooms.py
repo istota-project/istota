@@ -1495,6 +1495,7 @@ class TestTheDaemonIsTold:
         from istota.rooms import provision as pr
         from tests.test_background_checks import _run_daemon_isolated
 
+        monkeypatch.setattr(sched, "_shutdown_requested", False)
         started = []
         monkeypatch.setattr(
             pr, "start_room_retry", lambda config, user_id, **kw: started.append(user_id),
