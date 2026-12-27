@@ -17,18 +17,24 @@
 # release runs `scripts/update-anthropic-catalog.py --check` and refuses on a
 # stale file. A models.dev outage only warns. --skip-catalog-check bypasses it.
 #
-# Usage: scripts/release.sh 0.7.0 [--codename "Name"] [--no-announcement] [--skip-catalog-check]
+# The lock files must hold no known advisory that scripts/accepted-advisories.toml
+# does not accept: the release runs `scripts/check-advisories.py` and refuses on
+# one, and also when PyPI or npm gave no answer. --skip-advisory-check bypasses it.
+#
+# Usage: scripts/release.sh 0.7.0 [--codename "Name"] [--no-announcement] [--skip-catalog-check] [--skip-advisory-check]
 
 set -euo pipefail
 
 REQUIRE_ANNOUNCEMENT=1
 CHECK_CATALOG=1
+CHECK_ADVISORIES=1
 NEW=""
 CODENAME=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-announcement) REQUIRE_ANNOUNCEMENT=0 ;;
     --skip-catalog-check) CHECK_CATALOG=0 ;;
+    --skip-advisory-check) CHECK_ADVISORIES=0 ;;
     --codename)
       [ $# -ge 2 ] || { echo "--codename needs a name" >&2; exit 1; }
       CODENAME="$2"; shift ;;
@@ -83,6 +89,22 @@ if [ "$CHECK_CATALOG" = 1 ]; then
       exit 1 ;;
     *)
       echo "warning: could not check the Anthropic model catalogue (exit $catalog_status); releasing with the committed file" >&2 ;;
+  esac
+fi
+if [ "$CHECK_ADVISORIES" = 1 ]; then
+  advisory_status=0
+  python3 scripts/check-advisories.py || advisory_status=$?
+  case "$advisory_status" in
+    0) ;;
+    3)
+      echo "the lock files hold known advisories: update the packages, or accept what has to stay in scripts/accepted-advisories.toml with a reason and a date, and commit it (or pass --skip-advisory-check)" >&2
+      exit 1 ;;
+    4)
+      echo "some packages were not checked for advisories: run python3 scripts/check-advisories.py until PyPI and npm answer (or pass --skip-advisory-check)" >&2
+      exit 1 ;;
+    *)
+      echo "the advisory check failed (exit $advisory_status): python3 scripts/check-advisories.py says why (or pass --skip-advisory-check)" >&2
+      exit 1 ;;
   esac
 fi
 if ! grep -q '^## \[Unreleased\]$' CHANGELOG.md; then

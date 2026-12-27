@@ -3,6 +3,9 @@ paths:
   - "scripts/release.sh"
   - "CHANGELOG.md"
   - ".github/workflows/release.yml"
+  - ".github/workflows/advisories.yml"
+  - "scripts/check-advisories.py"
+  - "scripts/accepted-advisories.toml"
 ---
 
 # Cutting a release, and the announcement that opens one
@@ -23,6 +26,19 @@ paths:
 4. Keep the old private key offline. It can sign the same record again if the record is ever lost from the tree, and nothing else.
 
 **The first rotation has an order.** An install follows a record only if its installed `istota-stack` has the walk, so the release that ships rotation support goes out first with `host/release-keys/` empty and signed by the old key, and its announcement says the key will change in a later release and that installs on it or later follow on their own. Wait until the installs that matter run it; the Mac app must ship that release before the rotated one, since a VM's installed script verifies the bundle. Then rotate and cut the next release, whose announcement says installs older than the first one must run `istota-stack update v<that release>` first. istota-mac then moves its `ISTOTA_RELEASE_KEY` at the pin that reaches the rotated release and takes the two new usage lines (`trust-signer [--force] KEY`, `release-key [--json]`) in its contract test.
+
+## Known advisories in the lock files
+
+`release.sh` runs `scripts/check-advisories.py` before it writes anything and refuses the cut unless the script exits 0. The script reads `uv.lock`, `docker/browser/requirements.txt` and the three `package-lock.json` files; a test compares that list with the lock files git tracks. Python packages are looked up per version in PyPI's JSON API, the npm locks go through `npm audit --package-lock-only`. The report comes from the live services, so two runs on one commit can differ. `.github/workflows/advisories.yml` runs it every Monday and on dispatch, since an advisory usually appears while nobody is changing a lock.
+
+- **Exit 3 is an advisory nobody accepted, or an entry past its date.** Update the package, or accept the advisory in `scripts/accepted-advisories.toml` and commit that. An entry is `id`, `package`, `reason` and `review_by`. Any id the report prints for the advisory works. The entry holds for every lock file that has the package, so the reason has to be true of all of them. An entry past `review_by` fails even when the advisory is gone.
+- **Exit 4 is "not checked":** PyPI or npm gave no usable answer for something, and nothing was found in the rest. It is never reported as clean. Run it again later.
+- **Exit 1** is a lock file or the accepted file that cannot be read, or a script that failed.
+- `--skip-advisory-check` passes all three, for a release that cannot wait. It leaves no record in the release.
+
+**npm's exit status does not say which case it is**: 1 means findings and also a failed request, so the script reads the shape of the report. An `offline = true` in any npmrc is worse, since npm then asks nobody and exits 0 with an empty report. The audit therefore runs on a copy of the lock in a scratch directory, with none of the caller's npm settings.
+
+Not covered: a package from a source other than PyPI and npm (the report names it; `@minot/ui` is one), what the browser image installs beyond the lines of its requirements file, the programs the Dockerfiles pin themselves (Claude Code, Chrome, `gh`, `glab`, `gitleaks`, `gws`, Go), and the Debian packages in the images.
 
 ## Codenames
 
