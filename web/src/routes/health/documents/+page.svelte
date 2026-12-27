@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { X } from '@lucide/svelte';
   import { createConfirm } from '@minot/ui/ui/confirm.svelte';
   /**
    * Every uploaded health document, and what it is attached to (ISSUE-423).
@@ -41,7 +40,6 @@
     type Medication,
   } from '$lib/api';
   import {
-    Icon,
     Badge,
     Alert,
     Chip,
@@ -474,21 +472,18 @@
             <td class="links-column">
               <div class="links">
                 {#each unfolded[doc.id] ? attachments : attachments.slice(0, SHOWN_LINKS) as link (`${link.entity_type}:${link.entity_id}`)}
-                  <span
-                    class="link-chip"
-                    data-kind={link.entity_type}
+                  <Chip
+                    size="xs"
+                    removable
+                    class="link-chip kind-{link.entity_type}"
                     title="{entityTypeLabel(link.entity_type)}: {link.label}"
+                    disabled={busy.has(doc.id)}
+                    removeLabel="Detach from {link.label}"
+                    onremove={() => detach(doc, link)}
+                    ><span class="visually-hidden">{entityTypeLabel(link.entity_type)}</span><span
+                      class="link-label truncate">{link.label}</span
+                    ></Chip
                   >
-                    <span class="visually-hidden">{entityTypeLabel(link.entity_type)}</span>
-                    <span class="link-label">{link.label}</span>
-                    <button
-                      type="button"
-                      class="detach touch-target"
-                      disabled={busy.has(doc.id)}
-                      onclick={() => detach(doc, link)}
-                      aria-label="Detach from {link.label}"><Icon icon={X} size="xs" /></button
-                    >
-                  </span>
                 {/each}
                 {#if attachments.length > SHOWN_LINKS}
                   {@const hidden = attachments.length - SHOWN_LINKS}
@@ -665,67 +660,41 @@
     font-size: var(--text-xs);
   }
 
-  .link-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-1);
-    font-size: var(--text-xs);
-    background: var(--surface-raised);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-pill);
-    padding: 0 var(--space-1) 0 var(--space-2);
-    min-height: var(--control-height-sm);
-    max-width: 100%;
-    min-width: 0;
+  /* The colour names the kind of record; the chip is minot's, less its outline. */
+  .links :global(.link-chip) {
+    box-shadow: none;
   }
-
-  .link-chip[data-kind='encounter'] {
+  .links :global(.link-chip.kind-encounter) {
     background: var(--category-blue-bg);
     color: var(--category-blue-fg);
   }
-
-  .link-chip[data-kind='diagnosis'] {
+  .links :global(.link-chip.kind-diagnosis) {
     background: var(--category-purple-bg);
     color: var(--category-purple-fg);
   }
-
-  .link-chip[data-kind='immunization'] {
+  .links :global(.link-chip.kind-immunization) {
     background: var(--category-teal-bg);
     color: var(--category-teal-fg);
   }
-
-  .link-label {
+  .links :global(.link-chip .chip-remove) {
     color: inherit;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
-  .detach,
+  .link-label {
+    display: block;
+  }
+
   .attach {
     flex-shrink: 0;
     font: inherit;
     background: none;
-    border: none;
     cursor: pointer;
     color: var(--text-dim);
-    padding: 0 var(--space-1);
     border-radius: var(--radius-pill);
-  }
-
-  .detach {
-    display: inline-flex;
-    color: inherit;
-  }
-
-  .detach:hover:not(:disabled) {
-    color: var(--status-danger-fg);
-  }
-
-  .attach {
     font-size: var(--text-xs);
     border: 1px dashed var(--border-default);
-    padding: var(--space-1) var(--space-2);
+    min-height: var(--control-height-sm);
+    padding: 0 var(--space-2);
   }
 
   .attach:hover:not(:disabled) {
@@ -733,7 +702,6 @@
     color: var(--text-muted);
   }
 
-  .detach:disabled,
   .attach:disabled {
     cursor: default;
     opacity: var(--disabled-opacity);
@@ -751,7 +719,7 @@
 
   /* The card layout is the table family's (.table--cards); these are this
      record's own: the name on a line of its own above the badge and the
-     size-and-date line, a wider gap before the attachments, squarer chips. */
+     size-and-date line, a wider gap before the attachments. */
   @container (max-width: 40rem) {
     .documents-grid tr {
       row-gap: var(--space-2);
@@ -762,9 +730,6 @@
     }
     .name {
       flex-basis: 100%;
-    }
-    .link-chip {
-      border-radius: var(--radius-sm);
     }
   }
 </style>

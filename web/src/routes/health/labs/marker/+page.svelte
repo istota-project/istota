@@ -23,7 +23,8 @@
     type BiomarkerTrend,
   } from '$lib/api';
   import { formatDate } from '@minot/ui/dateFormat';
-  import { Alert, Badge, EmptyState, LoadState, PageHeader } from '@minot/ui';
+  import LabFlag from '$lib/components/health/LabFlag.svelte';
+  import { Alert, Badge, Button, EmptyState, LoadState, PageHeader } from '@minot/ui';
 
   Chart.register(
     LineController,
@@ -284,7 +285,7 @@
       back={{ href: `${base}/health/labs`, label: 'Labs' }}
     >
       <div class="meta muted">
-        {#if ref}<span class="cat">{ref.category}</span>{/if}
+        {#if ref}<Badge tone="subtle" uppercase={false}>{ref.category}</Badge>{/if}
         {#if trend.unit}<span class="unit">{trend.unit}</span>{/if}
         {#if trend.points.length > 0}
           <span class="summary caption">{trendSummary()}</span>
@@ -296,7 +297,9 @@
       <div class="related">
         <span class="related-label caption">Related:</span>
         {#each related as r (r.name)}
-          <a href="{base}/health/labs/marker?name={encodeMarker(r.name)}">{r.display_name}</a>
+          <Button size="sm" href="{base}/health/labs/marker?name={encodeMarker(r.name)}"
+            >{r.display_name}</Button
+          >
         {/each}
       </div>
     {/if}
@@ -397,7 +400,7 @@
                 <td class="num">{p.value}</td>
                 <td>{p.unit}</td>
                 <td>
-                  {#if p.flag}<span class="flag flag-{p.flag}">{p.flag}</span>{/if}
+                  {#if p.flag}<LabFlag flag={p.flag} />{/if}
                 </td>
               </tr>
             {/each}
@@ -416,13 +419,6 @@
     margin-top: var(--space-1);
     font-size: var(--text-sm);
   }
-  .cat {
-    padding: 0 var(--space-2);
-    background: var(--surface-raised);
-    border-radius: var(--radius-pill);
-    font-size: var(--text-xs);
-    color: var(--text-muted);
-  }
   .unit {
     color: var(--text-dim);
   }
@@ -432,19 +428,6 @@
     gap: var(--space-2);
     align-items: baseline;
     margin-bottom: var(--space-4);
-  }
-  .related a {
-    font-size: var(--text-xs);
-    color: var(--text-muted);
-    padding: 0.15rem 0.55rem;
-    background: var(--surface-card);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-pill);
-    text-decoration: none;
-  }
-  .related a:hover {
-    color: var(--text-primary);
-    border-color: var(--border-hover);
   }
   .alert {
     background: rgba(204, 102, 102, 0.08);
@@ -543,30 +526,4 @@
     border-radius: var(--radius-card);
     padding: var(--space-4);
   }
-  .flag {
-    display: inline-flex;
-    justify-content: center;
-    align-items: center;
-    min-width: 1.5rem;
-    padding: 0 var(--space-2);
-    border-radius: var(--radius-pill);
-    font-size: var(--text-xs);
-    font-weight: var(--weight-medium);
-  }
-  .flag-H {
-    background: var(--status-danger-bg);
-    color: var(--status-danger-fg);
-  }
-  .flag-L {
-    background: var(--status-info-bg);
-    color: var(--status-info-fg);
-  }
-  /* Critical is a step above High, so it keeps a solid saturated fill rather
-	   than the tinted chip. Both halves of the pair live in app.css. */
-  .flag-C {
-    background: var(--status-critical-bg);
-    color: var(--status-critical-fg);
-  }
-
-  /* Light theme overrides — dark rules above untouched. */
 </style>

@@ -27,7 +27,7 @@
     Trash2,
     X,
   } from '@lucide/svelte';
-  import { Icon, IconButton, Menu, type MenuItem } from '@minot/ui';
+  import { Chip, Icon, IconButton, Menu, type MenuItem } from '@minot/ui';
   import { pinViewportZoom, releaseViewportZoom } from '$lib/zoomPin';
   import {
     uploadChatAttachment,
@@ -1154,20 +1154,20 @@
            server, so it is muted the way a queued row is: the file is staged,
            it is just not anywhere yet. -->
       {#each attachments as att (attachKey(att))}
-        <span class="attach-chip" class:pending={!!att.pendingBlobId}>
-          <Icon icon={isAudio(att.name) ? Mic : Paperclip} size="xs" />
-          <span class="attach-name">{att.name}</span>
-          <button
-            class="attach-x touch-target"
-            onclick={() => removeAttachment(attachKey(att))}
-            type="button"
-            aria-label="Remove {att.name}"
-          >
-            <Icon icon={X} size="xs" />
-          </button>
-        </span>
+        <Chip
+          size="xs"
+          removable
+          class="attach-chip {att.pendingBlobId ? 'pending' : ''}"
+          removeLabel="Remove {att.name}"
+          onremove={() => removeAttachment(attachKey(att))}
+          ><span class="attach-label"
+            ><Icon icon={isAudio(att.name) ? Mic : Paperclip} size="xs" /><span class="attach-name"
+              >{att.name}</span
+            ></span
+          ></Chip
+        >
       {/each}
-      {#if uploading}<span class="attach-chip uploading">Uploading…</span>{/if}
+      {#if uploading}<Chip size="xs" removable class="attach-chip uploading">Uploading…</Chip>{/if}
     </div>
   {/if}
   <!-- Refusals, wherever they come from: an oversized file, a recorder that
@@ -1634,21 +1634,11 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* Raised fill, not --surface-card: the dock behind these now paints the pane
-	   fill (which *is* --surface-card in the dark theme), so a card-filled chip
-	   would read as bare text on it. Matches the pill below. */
-  .attach-chip {
-    display: inline-flex;
+  .attach-label {
+    display: flex;
     align-items: center;
-    max-width: 100%;
     min-width: 0;
     gap: var(--space-1);
-    font-size: var(--text-xs);
-    color: var(--text-secondary);
-    background: var(--surface-raised);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-pill);
-    padding: 0.15rem var(--space-2);
   }
   .attach-name {
     flex: 1 1 auto;
@@ -1660,23 +1650,9 @@
   /* Both the in-flight chip and the held-offline one are the same statement —
 	   this file is not on the server — so they read the same. Muted, not
 	   coloured: nothing has gone wrong. */
-  .attach-chip.uploading,
-  .attach-chip.pending {
+  .attach-row :global(.attach-chip.uploading),
+  .attach-row :global(.attach-chip.pending) {
     color: var(--text-muted);
-  }
-  .attach-x {
-    display: inline-flex;
-    flex: 0 0 auto;
-    background: none;
-    border: none;
-    color: var(--text-muted);
-    cursor: pointer;
-    padding: 0;
-  }
-  @media (hover: hover) {
-    .attach-x:hover {
-      color: var(--text-primary);
-    }
   }
   /* Upload / recorder failures. Chip-shaped like the attachment row above it:
 	   floating over the transcript, bare colored text had no backdrop of its own
