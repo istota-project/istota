@@ -68,6 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Alerts, the log, notifications and briefings no longer go to a room you have left, even when a setting still names it. A briefing for such a room does not run, and its page says why. They start again when you are back in the room, and for a default room once you have written there.
 - Chat leaves offline mode by itself once the server can be reached again. After a dropped connection the "Offline" notice could keep coming back until you reloaded the app. The notice now waits until a gap has lasted three seconds, so a weak connection no longer makes it flicker.
 - An email address that Istota takes from a user's Nextcloud account is now saved in their settings, and only if it is no other user's. This happens once, when a user from `config.toml` is first added to the database without an address, so one you remove stays removed. If two users' accounts have the same address, neither gets it and the log names both.
+- Development tasks are told to keep repository copies, package caches and trial installs on disk. A sandbox's `/tmp` is held in memory, and one task that built its test setup there took 2.8 GB and set off the host memory notice.
 
 ## [0.59.0] - 2026-12-25
 

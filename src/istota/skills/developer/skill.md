@@ -64,6 +64,15 @@ Five things do change, and none is guessable from the error you get.
 - **Do not rely on a background process outliving the command that started it.** The container kills the whole process group when the command ends, so `npm run dev &` is gone when that command returns and `nohup` does not save it. Start and use anything long-running inside one command.
 - **Some exit statuses are the transport reporting rather than your command.** Each prints one stderr line starting `istota-devbox-exec:`, which is what tells them apart, including `141` and `130`, which the shim can produce standing in for a command that never ran. `120`, nothing ran: either the container could not be reached, or it refused the request. Read the stderr line: a refusal naming the working directory means you are outside `$DEVELOPER_REPOS_DIR`, so `cd` into the worktree and re-run; a refusal saying the command is routed into the container and not installed there means exactly that: it ran nowhere, and the fix is to install it in the container rather than to look for a host copy (the image ships `uv`, Node, Go and Python; a Rust toolchain is an on-demand `rustup` install and does not survive a `devbox reset`); an unreachable container is worth reporting rather than retrying, and a job limited to approved hosts has none unless its owner added `skill:devbox`. `121`, the two halves of the transport are different versions, which is an operator problem. `122`, a malformed reply. `123`, the connection dropped after the command had started, so **what it did is unknown**: say exactly that rather than reporting success or failure, and read the tree's state before repeating anything that writes.
 
+### Where scratch work goes
+
+**`/tmp` is memory, not disk.** In the sandbox, every byte under it counts against this task's memory limit and is taken from the machine that every other task shares, until this task ends. Notes, a script and command output are fine there. A repository copy, a virtual environment, a package cache or a trial install is not: together they come to gigabytes.
+
+- **To try a change on a repository**, make a worktree with its own slug (see "Creating a Worktree for Development"), not a copy under `/tmp`.
+- **For any other large throwaway tree**, use `$DEVELOPER_REPOS_DIR/scratch-$ISTOTA_TASK_ID`, which is on disk. Nothing sweeps it, so remove that one directory before you finish.
+- **Leave `UV_CACHE_DIR`, `XDG_CACHE_HOME` and `npm_config_cache` as they are.** They already name a cache on disk that is kept between tasks and trimmed for you. One moved to `/tmp` downloads everything again, into memory.
+- **pytest keeps its temporary directories under `/tmp` too.** For a suite that writes a lot, create the scratch directory above and set `TMPDIR` to it in the same call as the run.
+
 ### Installing a project's dependencies
 
 Nothing here says *when* to install; only what this deployment does that a plain `npm install` will not tell you.
@@ -121,6 +130,7 @@ $DEVELOPER_REPOS_DIR/
 ├── namespace/project.git/                    # bare clone
 ├── namespace/project--{BOT_DIR}-42-add-auth/  # worktree for task 42
 ├── namespace/project--{BOT_DIR}-55-fix-bug/   # worktree for task 55
+├── scratch-42/                               # task 42's throwaway files; that task removes it
 └── .package-caches/                          # uv + npm caches; leave it alone
 ```
 
