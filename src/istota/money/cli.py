@@ -890,7 +890,8 @@ def _sync_monarch_ledgers(ctx, dry_run: bool, ledger: str | None) -> dict:
                 import asyncio
                 from istota.money.core.transactions import fetch_monarch_transactions
                 lookback = max(p.sync.lookback_days for p in matching)
-                txns = asyncio.run(fetch_monarch_transactions(config, lookback))
+                with config_store.monarch_session_watch(ctx.db_path):
+                    txns = asyncio.run(fetch_monarch_transactions(config, lookback))
                 from istota.money.core.models import MonarchConfig as MC
                 # Ahead of the loop: see load_import_rules_for_ledgers.
                 rules_by_ledger = load_import_rules_for_ledgers(
@@ -1182,8 +1183,7 @@ def debug_monarch(ctx):
     if not (creds.session_id and creds.csrftoken):
         _output({
             "status": "error", "auth_ok": False,
-            "error": "Missing session_id and/or csrftoken cookies. "
-                     "Set them via the money settings page.",
+            "error": "Not signed in to Monarch. Sign in on the money settings page.",
         })
         return
 

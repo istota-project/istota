@@ -179,14 +179,14 @@
 {#snippet statusPill()}
   {#if status?.enabled}
     {#if status.connected && status.refused}
-      <Badge tone="subtle" uppercase={false} variant="danger">Reconnect needed</Badge>
+      <Badge variant="danger">Reconnect needed</Badge>
     {:else}
-      <Badge tone="subtle" uppercase={false} variant={status.connected ? 'success' : 'neutral'}>
+      <Badge variant={status.connected ? 'success' : 'neutral'}>
         {status.connected ? 'Connected' : 'Not connected'}
       </Badge>
     {/if}
     {#if status.connected && !status.refused && status.missing_scopes.length > 0}
-      <Badge tone="subtle" uppercase={false} variant="warn">Reconnect needed</Badge>
+      <Badge variant="warn">Reconnect needed</Badge>
     {/if}
   {/if}
 {/snippet}

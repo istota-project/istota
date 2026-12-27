@@ -77,8 +77,8 @@ def load_user_secrets(user_id: str, istota_config) -> dict:
         return {}
 
     monarch: dict[str, str] = {}
-    # Cookie pair is the only credential — paste once from browser DevTools
-    # and it lasts months on a trusted-device login.
+    # The cookie pair is the only credential: the settings page's sign-in
+    # stores it, and it lasts months.
     env_vars = {
         "session_id": "MONARCH_SESSION_ID",
         "csrftoken": "MONARCH_CSRFTOKEN",

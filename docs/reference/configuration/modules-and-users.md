@@ -37,7 +37,7 @@ This table has no settings. A feed on a private, loopback or reserved address is
 
 ## `[money]`
 
-See [money](../modules/money.md). Ledgers are the `*.beancount` files at the top of `money/ledgers/` in the user's bot folder. Monarch's sign-in is a [credential](../credentials.md) of the user, with the keys `session_id` and `csrftoken`:
+See [money](../modules/money.md). Ledgers are the `*.beancount` files at the top of `money/ledgers/` in the user's bot folder. Monarch's sign-in is a [credential](../credentials.md) of the user, with the keys `session_id` and `csrftoken`. The user signs in under Money settings, Connections, which stores both. Where Monarch blocks a sign-in from the server, take them from a browser that is signed in to Monarch, where they are the cookies of `https://api.monarch.com`. **They are as good as the password for the Monarch account.**
 
 ```bash
 istota secret ensure --user alice --service monarch --key session_id --value …

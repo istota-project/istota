@@ -52,8 +52,5 @@
   },
   "src/routes/money/business/work/+page.svelte": {
     "off-scale-space": 1
-  },
-  "src/routes/money/settings/+page.svelte": {
-    "off-scale-space": 2
   }
 }

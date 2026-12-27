@@ -2,6 +2,7 @@ export { default as StepUpDialog } from './StepUpDialog.svelte';
 export { default as ConfirmStepUpDialog, isStepUpRefusal } from './ConfirmStepUpDialog.svelte';
 export { default as ServiceCard } from './ServiceCard.svelte';
 export { default as GarminCard } from './GarminCard.svelte';
+export { default as MonarchConnectionCard } from './MonarchConnectionCard.svelte';
 export { default as GoogleWorkspaceCard } from './GoogleWorkspaceCard.svelte';
 export { default as NextcloudCard } from './NextcloudCard.svelte';
 export { default as SecurityCard } from './SecurityCard.svelte';

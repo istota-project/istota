@@ -174,8 +174,8 @@ class MonarchEmailOTPRequired(Exception):
 class MonarchCloudflareBlocked(Exception):
     """Raised when Cloudflare challenges the request before it reaches Monarch.
 
-    Server-side IPs (especially cloud providers) get this regularly. The user
-    has to fall back to the browser cookie-paste workflow.
+    Server-side IPs (especially cloud providers) get this regularly. What is
+    left is a session taken from a browser and stored with `istota secret`.
     """
 
 
@@ -202,9 +202,16 @@ class MonarchCaptchaRequired(Exception):
 
     Monarch trips this on accounts / IPs it has previously rate-limited or
     flagged as automated. Once tripped, the gate stays sticky for that
-    (account, IP) pair and there is no programmatic path through it. The
-    user must use the browser cookie-paste workflow.
+    (account, IP) pair and there is no programmatic path through it. What is
+    left is a session taken from a browser and stored with `istota secret`.
     """
+
+
+def _refused_login(status: int, detail: object) -> str:
+    """What the settings page shows for a refused login: Monarch's own reason,
+    never the response body, which is in the log."""
+    said = f": {detail}" if isinstance(detail, str) and detail else "."
+    return f"Monarch refused the sign-in (HTTP {status}){said}"
 
 
 def _safe_json(text: str) -> dict[str, Any]:
@@ -561,6 +568,16 @@ class MonarchClient:
                 client, "POST", GRAPHQL_URL, self._headers(),
                 timeout_seconds=self._timeout_seconds, body=body,
             )
+        if _looks_like_cloudflare(status, text):
+            # Not an answer about the session: the settings page says a refused
+            # one needs a new sign-in, which would not help here.
+            logger.warning(
+                "monarch_api_cloudflare_blocked operation=%s status=%s",
+                operation, status,
+            )
+            raise MonarchCloudflareBlocked(
+                f"Cloudflare blocked the request to Monarch (HTTP {status})."
+            )
         if status in (401, 403):
             snippet = text[:_MAX_BODY_LOG_CHARS]
             logger.warning(
@@ -627,8 +644,8 @@ class MonarchClient:
         supplied, ``MonarchMFARequired`` is raised.
 
         Server-side login from cloud IPs is often blocked by Cloudflare;
-        ``MonarchCloudflareBlocked`` is raised so callers can route the user
-        to the cookie-paste workflow with a useful message.
+        ``MonarchCloudflareBlocked`` is raised so a caller can tell it from a
+        wrong password.
 
         The client version is read from ``VERSION_URL`` before the attempt
         (cached process-wide thereafter) and re-read once if Monarch rejects it
@@ -767,9 +784,10 @@ class MonarchClient:
                 status, snippet,
             )
             raise MonarchCloudflareBlocked(
-                "Monarch login blocked by Cloudflare. Programmatic "
-                "login from this host is unavailable; paste browser "
-                "cookies (session_id + csrftoken) instead."
+                "Cloudflare blocked the sign-in before it reached Monarch, "
+                "so your password was not checked. Try again later. If it "
+                "keeps happening, whoever runs this server can store a "
+                "Monarch session from a browser."
             )
 
         if status == 403:
@@ -811,7 +829,7 @@ class MonarchClient:
                 "monarch_login_403 body=%s", snippet,
             )
             raise MonarchAuthError(
-                f"Monarch login rejected (403): {snippet}"
+                _refused_login(status, detail)
             )
 
         # 429 with CAPTCHA_REQUIRED is Monarch's bot-protection gate
@@ -827,9 +845,9 @@ class MonarchClient:
                 "monarch_login_captcha_required body=%s", snippet,
             )
             raise MonarchCaptchaRequired(
-                "Monarch requires a CAPTCHA we can't solve "
-                "programmatically. Use \"Paste cookies from your "
-                "browser\" on the money settings page instead."
+                "Monarch asks for a CAPTCHA, which Istota cannot answer. "
+                "Whoever runs this server can store a Monarch session "
+                "from a browser instead."
             )
 
         # Monarch returns 404 (not 401) for "Invalid email and
@@ -841,7 +859,7 @@ class MonarchClient:
                 status, snippet,
             )
             raise MonarchAuthError(
-                f"Monarch login failed (HTTP {status}): {snippet}"
+                _refused_login(status, parsed.get("detail"))
             )
 
         # 2xx — pull session_id + csrftoken out of what was set.

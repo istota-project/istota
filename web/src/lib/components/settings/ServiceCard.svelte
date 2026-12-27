@@ -123,7 +123,7 @@
 
 <Card title={service.label} description={service.hint || undefined} data-status={service.status}>
   {#snippet status()}
-    <Badge tone="subtle" uppercase={false} variant={STATUS_VARIANT[service.status]}>
+    <Badge variant={STATUS_VARIANT[service.status]}>
       {statusLabel(service.status)}
     </Badge>
   {/snippet}
@@ -154,7 +154,7 @@
   <!--
     This card is the writable-fields shape. A service whose auth is a flow
     rather than a set of fields declares `custom_ui` and gets its own component
-    (GarminCard, GoogleWorkspaceCard) — the generic Connect/Disconnect branch
+    (GarminCard, GoogleWorkspaceCard, MonarchConnectionCard) — the generic Connect/Disconnect branch
     that used to live here served exactly one service, which outgrew it.
   -->
   {#if service.fields.length === 0}

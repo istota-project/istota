@@ -16,6 +16,8 @@ from unittest.mock import patch
 import pytest
 
 from istota.money import config_store, intake_ops, monarch_intake
+from istota.money._vendor.monarch_client import MonarchAuthError
+from istota.money.core.transactions import sync_all_profiles
 from istota.money.db import get_db, init_db
 
 FETCH = "istota.money.core.transactions.fetch_monarch_transactions"
@@ -302,6 +304,31 @@ class TestSyncToStore:
         assert result == {"status": "skipped", "reason": "busy"}
         fetch.assert_not_called()
         assert stored(db_path) == []
+
+    def test_a_refused_session_is_recorded_until_a_fetch_works(self, db_path):
+        store_mode(db_path)
+        ctx = make_ctx(db_path)
+        with patch(FETCH, side_effect=MonarchAuthError("HTTP 401")):
+            assert monarch_intake.sync_to_store(ctx)["status"] == "error"
+        assert config_store.monarch_session_refused_since(db_path, "2000-01-01 00:00:00")
+        # A sign-in after the refusal: the stored session has not been tried.
+        assert not config_store.monarch_session_refused_since(db_path, "2999-01-01 00:00:00")
+
+        # Any other failure says nothing about the session.
+        with patch(FETCH, side_effect=RuntimeError("timeout")):
+            monarch_intake.sync_to_store(ctx)
+        assert config_store.monarch_session_refused_since(db_path, "2000-01-01 00:00:00")
+
+        sync(ctx, [])
+        assert not config_store.monarch_session_refused_since(db_path, "2000-01-01 00:00:00")
+
+    def test_the_profile_sync_records_a_refused_session_too(self, db_path):
+        add_profile(db_path)
+        config = config_store.load_monarch(db_path)
+        with patch(FETCH, side_effect=MonarchAuthError("HTTP 401")):
+            result = sync_all_profiles(config, ledgers(db_path), dry_run=True, db_path=db_path)
+        assert result["status"] == "error"
+        assert config_store.monarch_session_refused_since(db_path, "2000-01-01 00:00:00")
 
     def test_a_fetch_error_is_returned_not_raised(self, db_path):
         map_card(db_path)

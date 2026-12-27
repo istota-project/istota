@@ -148,6 +148,8 @@ MODULE_SERVICE_SCHEMA: dict[str, dict[str, dict]] = {
         "monarch": {
             "label": "Monarch Money",
             "used_by": ("money",),
+            # custom_ui: the card is a sign-in, and never shows these fields.
+            "custom_ui": True,
             # Monarch's API enforces Django CSRF on /graphql; the cookie pair
             # is the only credential we store. Email/password login is a
             # transient input flow handled by /api/money/monarch/login — those

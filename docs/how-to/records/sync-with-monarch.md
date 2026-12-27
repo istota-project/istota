@@ -11,12 +11,12 @@ Istota only reads from Monarch. Nothing you change in Istota goes back.
 ## Sign in
 
 1. Open Money and choose Money settings, the cog at the top. The page is Connections. On a phone, "Settings sections" opens the list of the other pages.
-2. Under "Connect to Monarch Money", open "Log in with email and password" and enter both. Your password is used once and is not stored. What is stored, encrypted, is the session that Monarch returns.
-3. Choose "Login & save cookies". If Monarch asks for a code, enter the one from your mail or your authenticator and choose "Verify code".
+2. Under "Monarch Money", enter the email and password of your Monarch account. If the account uses an authenticator app, enter its current code under "MFA code". Your password is used once and is not stored. What is stored, encrypted, is the session that Monarch returns.
+3. Choose "Sign in". If Monarch sends a code to your mail, enter it under "MFA code" and choose "Sign in" again.
 
-If Monarch blocks the sign-in, open "Paste cookies from your browser" and follow the steps there. **The two values are as good as your password for your Monarch account.** Paste them there and nowhere else, not into a chat.
+"Connected" beside the name means that it worked.
 
-"Logged in" means that it worked.
+Monarch can block a sign-in that comes from a server. The page says so if it happens. The person who runs the server can then [store a session from a browser](../../reference/configuration/modules-and-users.md#money).
 
 ## Start the first sync
 
@@ -75,7 +75,7 @@ The first shows the same plan as the page, and what still fails. `backfill` book
 
 ## Check that it worked
 
-Money > Transactions > Import lists the syncs under Recent imports, with a time and a count. The newest is from today. Compare an account in Money > Reports > Balance sheet with Monarch. If no sync appears after 8:00, ask the bot to check the Monarch connection. If it says that the session is not accepted, sign in again.
+Money > Transactions > Import lists the syncs under Recent imports, with a time and a count. The newest is from today. Compare an account in Money > Reports > Balance sheet with Monarch. If no sync appears after 8:00, look at Money settings, Connections. "Reconnect needed" means that Monarch no longer accepts the session: sign in again there. If it says "Connected", ask the bot to check the Monarch connection.
 
 ## Related
 

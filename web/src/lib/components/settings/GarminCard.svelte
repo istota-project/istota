@@ -9,7 +9,7 @@
     importGarminTracks,
     type GarminStatus,
   } from '$lib/api';
-  import { Alert, Button, Card, ConfirmDialog, Field, Input, Timestamp } from '@minot/ui';
+  import { Alert, Badge, Button, Card, ConfirmDialog, Field, Input, Timestamp } from '@minot/ui';
 
   let loading = $state(true);
   let busy = $state(false);
@@ -149,9 +149,23 @@
   onMount(refresh);
 </script>
 
+<!-- By name: a snippet called `status` would shadow the loaded payload. -->
+{#snippet statusPill()}
+  {#if !loading}
+    {#if status.connected && status.error === 'token_expired'}
+      <Badge variant="danger">Reconnect needed</Badge>
+    {:else}
+      <Badge variant={status.connected ? 'success' : 'neutral'}>
+        {status.connected ? 'Connected' : 'Not connected'}
+      </Badge>
+    {/if}
+  {/if}
+{/snippet}
+
 <Card
   title="Garmin Connect"
   description="Connect once for both Health and Location. Sync daily summaries (sleep, stress, body battery, steps, SpO₂, HRV, VO₂ max, resting HR, body composition) into your stats, and import GPS tracks from watch-recorded runs, hikes, and walks into your location history."
+  status={statusPill}
 >
   {#if loading}
     <p class="caption">Loading…</p>

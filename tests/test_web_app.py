@@ -2868,6 +2868,8 @@ class TestSettingsEndpoints:
         services = {s["service"]: s for s in body["services"]}
         assert "monarch" in services
         assert services["monarch"]["used_by"] == ["money"]
+        assert services["monarch"]["custom_ui"] is True
+        assert services["monarch"]["refused"] is False
 
         resp = await client.get(
             "/istota/api/settings/module-services/location", cookies=cookies,
@@ -2881,6 +2883,37 @@ class TestSettingsEndpoints:
             "/istota/api/settings/module-services/bogus", cookies=cookies,
         )
         assert resp.status_code == 404
+
+    async def test_monarch_card_says_a_refused_session_until_a_new_sign_in(
+        self, tmp_path, client, app,
+    ):
+        from istota.credentials import store as secrets_store
+        from istota.money import config_store
+
+        cfg = self._make_test_config(tmp_path)
+        _patch_app(cfg)
+        cookies = await self._login_alice(client, app)
+        money_db = cfg.module_db_path("alice", "money")
+        money_db.parent.mkdir(parents=True, exist_ok=True)
+
+        async def refused() -> bool:
+            resp = await client.get(
+                "/istota/api/settings/module-services/money", cookies=cookies,
+            )
+            return resp.json()["services"][0]["refused"]
+
+        config_store.set_meta(
+            money_db, config_store.MONARCH_SESSION_REFUSED_AT, "2999-01-01 00:00:00",
+        )
+        # Nothing stored, so there is no session to have been refused.
+        assert await refused() is False
+        for key in ("session_id", "csrftoken"):
+            secrets_store.set_secret(self._db_path, "alice", "monarch", key, "v")
+        assert await refused() is True
+        config_store.set_meta(
+            money_db, config_store.MONARCH_SESSION_REFUSED_AT, "2000-01-01 00:00:00",
+        )
+        assert await refused() is False
 
     async def test_module_services_disabled_module(self, tmp_path, client, app):
         cfg = self._make_test_config(tmp_path)

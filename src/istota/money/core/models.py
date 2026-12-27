@@ -19,8 +19,7 @@ class MonarchCredentials:
 
     Monarch's API enforces Django CSRF on `/graphql`, so every request needs
     session cookies plus a matching `X-Csrftoken` header. The cookie pair is
-    the only durable credential — paste once from browser DevTools and it
-    lasts months on a trusted-device login.
+    the only durable credential, and it lasts months.
 
     Programmatic email/password login is handled separately by
     ``MonarchClient.login_with_credentials`` and only ever produces these

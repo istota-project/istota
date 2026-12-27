@@ -2537,10 +2537,11 @@ export interface ServiceCard {
   // what setting it changes. Absent for most services.
   hint?: string;
   oauth?: boolean; // auth is an OAuth redirect rather than writable fields
-  // Render a bespoke card (garmin, google_workspace) instead of fields.
+  // Render a bespoke card (garmin, google_workspace, monarch) instead of fields.
   custom_ui?: boolean;
   connected?: boolean; // google_workspace OAuth state
   enabled?: boolean; // google_workspace module flag
+  refused?: boolean; // monarch: the last sync was turned away
 }
 
 export interface ServicesResponse {
