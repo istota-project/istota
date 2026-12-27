@@ -98,18 +98,49 @@ it('collects the bot folder entries under one section named for the bot', async 
   expect(within(sidebar).getByRole('button', { name: /Linked folders/ })).toBeTruthy();
 });
 
-it('links to the Relics page below Groups, where relics are on', async () => {
+it('has the relics below Groups, where relics are on', async () => {
   identity.user.features.relics = true;
   render(Files);
   const section = await botSection();
   const link = within(section).getByRole('link', { name: 'Relics' });
-  expect(link).toHaveAttribute('href', '/relics/');
-  expect(link).not.toHaveAttribute('aria-current');
+  expect(link).toHaveAttribute('href', '/files?view=relics');
   await within(section).findByRole('link', { name: 'Scripts' });
   const labels = within(section)
     .getAllByRole('link')
     .map((row) => row.querySelector('.ui-list-row-label')?.textContent?.trim());
   expect(labels.slice(2, 6)).toEqual(['Rooms', 'Groups', 'Relics', 'Configuration']);
+});
+
+const tripPlan = {
+  id: '0123456789abcdef',
+  name: 'trip-plan',
+  title: 'Trip plan',
+  address: '/relics/0123456789abcdef/',
+  source_path: 'trips/plan.html',
+  saved_at: '2026-12-20T10:00:00Z',
+  missing: false,
+  devices: [],
+  share: null,
+};
+
+it('lists the relics, and shows the folder one was made in', async () => {
+  identity.user.features.relics = true;
+  api.getRelics.mockResolvedValue({ relics: [tripPlan], max_devices: 10 });
+  render(Files);
+  const index = await openIndex('Relics');
+  expect(await within(index).findByRole('link', { name: 'Trip plan' })).toBeTruthy();
+  await fireEvent.click(within(index).getByRole('button', { name: 'Actions for Trip plan' }));
+  await fireEvent.click(await screen.findByRole('menuitem', { name: 'Reveal source file' }));
+  await waitFor(() => expect(api.getWorkspaceListing).toHaveBeenLastCalledWith('home', 'trips'));
+});
+
+it('is the relics alone where the user has no files', async () => {
+  identity.user.features.relics = true;
+  api.getRelics.mockResolvedValue({ relics: [tripPlan], max_devices: 10 });
+  api.getWorkspacePlaces.mockResolvedValue({ places: [], notes: [] });
+  api.getWorkspaceConfigFiles.mockResolvedValue({ files: [] });
+  render(Files);
+  expect(await screen.findByRole('link', { name: 'Trip plan' })).toBeTruthy();
 });
 
 async function openIndex(name: string) {

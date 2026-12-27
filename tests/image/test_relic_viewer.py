@@ -193,6 +193,7 @@ def _said(relic_said):
 def test_what_a_page_saves_reaches_the_server_and_comes_back(report):
     works = report["works"]
     assert (works["first"], works["saved"]) == ("count null", 204)
+    assert works["added"] == "by button;by Enter;"
     # The session's own storage works, and ends with the page.
     assert works["session"] == "session yes"
     assert works["after_reload"] == ["count 1", "session null"]

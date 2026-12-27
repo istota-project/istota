@@ -23,6 +23,8 @@
   } from '@minot/ui';
   import { File, Folder, Inbox } from '@lucide/svelte';
   import { createConfirm } from '@minot/ui/ui/confirm.svelte';
+  import FirstLine from '$lib/components/workspace/FirstLine.svelte';
+  import RowText from '$lib/components/workspace/RowText.svelte';
   import { accessLabel, folderName, shareCaption, sharedFrom } from './folderShares';
 
   // Shares and offers over Open Cloud Mesh, on the Settings card and the Files
@@ -148,24 +150,30 @@
     {#each ocm.pending as offer (offer.id)}
       {@const from = sharedFrom(offer)}
       <li class={rowClass}>
-        <div class="shared-row-main">
-          <span class="share-name"
-            >{#if indexed}<Icon icon={Inbox} size="sm" />{/if}<span class="share-label"
-              >{folderName(offer)}</span
-            ></span
-          >
+        <RowText>
+          {#snippet name()}
+            <span class="share-name"
+              >{#if indexed}<FirstLine accent><Icon icon={Inbox} size="sm" /></FirstLine>{/if}<span
+                class="share-label">{folderName(offer)}</span
+              ></span
+            >
+          {/snippet}
+          {#snippet badges()}
+            {#if offer.signed === false}
+              <Badge size="sm" variant="warn">Not signed</Badge>
+            {:else if offer.signed === true}
+              <Badge size="sm" variant="neutral">Signed by server</Badge>
+            {/if}
+            <Badge size="sm" variant="info">{offer.reoffer ? 'Offered again' : 'Waiting'}</Badge>
+          {/snippet}
           <span class="caption"
-            >from {from ? `${from} · ` : ''}{offer.host}{#if offer.created_at}
-              · offered <Timestamp value={offer.created_at} format="relative" />{/if}</span
+            >from {from ? `${from} · ` : ''}{offer.host}{#if offer.created_at}{' '}· offered <Timestamp
+                value={offer.created_at}
+                format="relative"
+              />{/if}</span
           >
-        </div>
-        {#if offer.signed === false}
-          <Badge size="sm" variant="warn">Not signed</Badge>
-        {:else if offer.signed === true}
-          <Badge size="sm" variant="neutral">Signed by server</Badge>
-        {/if}
-        <Badge size="sm" variant="info">{offer.reoffer ? 'Offered again' : 'Waiting'}</Badge>
-        <div class="row-actions">
+        </RowText>
+        <FirstLine below>
           <Button
             variant="primary"
             size="sm"
@@ -179,7 +187,7 @@
             ariaLabel="Decline {folderName(offer)}"
             onclick={() => declining.ask(offer)}>Decline</Button
           >
-        </div>
+        </FirstLine>
       </li>
     {/each}
   </ul>
@@ -188,40 +196,47 @@
   <ul class={listClass} aria-label="Shared folders">
     {#each folderShares as share (share.id)}
       <li class={rowClass}>
-        <div class="shared-row-main">
-          {#if open}
-            <a
-              class="share-name share-link"
-              href={open.href(share)}
-              onclick={(event) => open!.onOpen(event, share)}
-              >{#if indexed}<Icon
-                  icon={share.kind === 'file' ? File : Folder}
-                  size="sm"
-                />{/if}<span class="share-label">{folderName(share)}</span></a
+        <RowText>
+          {#snippet name()}
+            {#if open}
+              <a
+                class="share-name share-link"
+                href={open.href(share)}
+                onclick={(event) => open!.onOpen(event, share)}
+                >{#if indexed}<FirstLine accent
+                    ><Icon icon={share.kind === 'file' ? File : Folder} size="sm" /></FirstLine
+                  >{/if}<span class="share-label">{folderName(share)}</span></a
+              >
+            {:else}
+              <span class="share-name"><span class="share-label">{folderName(share)}</span></span>
+            {/if}
+          {/snippet}
+          {#snippet badges()}
+            <Badge size="sm" variant={share.access === 'write' ? 'info' : 'neutral'}
+              >{accessLabel(share.access)}</Badge
             >
-          {:else}
-            <span class="share-name"><span class="share-label">{folderName(share)}</span></span>
-          {/if}
+            {#if share.state === 'error'}<Badge size="sm" variant="warn">Not reachable</Badge>{/if}
+          {/snippet}
           <span class="caption"
-            >{shareCaption(share)}{#if share.accepted_at}
-              · accepted <Timestamp value={share.accepted_at} format="relative" />{/if}</span
+            >{shareCaption(share)}{#if share.accepted_at}{' '}· accepted <Timestamp
+                value={share.accepted_at}
+                format="relative"
+              />{/if}</span
           >
           {#if !indexed}<span class="caption mono">share:{share.id}</span>{/if}
-        </div>
-        <Badge size="sm" variant={share.access === 'write' ? 'info' : 'neutral'}
-          >{accessLabel(share.access)}</Badge
-        >
-        {#if share.state === 'error'}<Badge size="sm" variant="warn">Not reachable</Badge>{/if}
-        <KebabMenu
-          items={[
-            {
-              label: 'Remove',
-              danger: true,
-              onSelect: () => removingFolder.ask(share),
-            },
-          ]}
-          ariaLabel="Actions for {folderName(share)}"
-        />
+        </RowText>
+        <FirstLine>
+          <KebabMenu
+            items={[
+              {
+                label: 'Remove',
+                danger: true,
+                onSelect: () => removingFolder.ask(share),
+              },
+            ]}
+            ariaLabel="Actions for {folderName(share)}"
+          />
+        </FirstLine>
       </li>
     {/each}
   </ul>
@@ -288,17 +303,10 @@
     align-items: center;
     gap: var(--space-2);
   }
-  .row-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-  }
-  .shared-row-main {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-width: 0;
-    overflow-wrap: anywhere;
+  @media (max-width: 640px) {
+    .shared-row {
+      flex-wrap: wrap;
+    }
   }
   /* The Files page's index: a record row (table.css), ruled like the file table beside it. */
   .index-row {
@@ -316,10 +324,6 @@
     gap: var(--space-2);
     min-width: 0;
     color: var(--text-primary);
-  }
-  .share-name :global(svg) {
-    flex-shrink: 0;
-    color: var(--accent-amber);
   }
   .share-link {
     align-self: flex-start;

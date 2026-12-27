@@ -25,7 +25,6 @@
     warnings = {},
     current,
     viewOpen,
-    relicsHref,
     href,
     viewHref,
     onNavigate,
@@ -40,8 +39,6 @@
     current: IndexView | 'home' | null;
     /** False while a room or group folder is open: its index entry is then an ancestor, not the page. */
     viewOpen: boolean;
-    /** The Relics page, which is not part of this one; absent where relics are off. */
-    relicsHref?: string;
     href: (place: string, path?: string) => string;
     viewHref: (view: IndexView) => string;
     onNavigate: (event: MouseEvent, place: string, path?: string) => void;
@@ -49,13 +46,11 @@
   } = $props();
 
   type Entry = { view: IndexView; label: string; icon: typeof House };
-  // Relics goes between the two.
-  const PLACE_ENTRIES: Entry[] = [
+  const ENTRIES: Entry[] = [
     { view: 'recent', label: 'Recent', icon: History },
     { view: 'rooms', label: 'Rooms', icon: MessageSquare },
     { view: 'groups', label: 'Groups', icon: Users },
-  ];
-  const FILE_ENTRIES: Entry[] = [
+    { view: 'relics', label: 'Relics', icon: AppWindow },
     { view: 'config', label: 'Configuration', icon: SlidersHorizontal },
     { view: 'skills', label: 'Skill instructions', icon: BookOpen },
     { view: 'scripts', label: 'Scripts', icon: FileCode },
@@ -63,28 +58,6 @@
     { view: 'shares', label: 'From other servers', icon: Globe },
   ];
 </script>
-
-{#snippet rows(entries: Entry[])}
-  {#each entries.filter((entry) => views.includes(entry.view)) as entry (entry.view)}
-    <ListRow
-      href={viewHref(entry.view)}
-      active={current === entry.view}
-      aria-current={current === entry.view ? (viewOpen ? 'page' : 'location') : undefined}
-      onclick={(event) => onNavigateView(event, entry.view)}
-    >
-      {#snippet icon()}<span class="entry-icon"><Icon icon={entry.icon} size="sm" /></span
-        >{/snippet}
-      {entry.label}
-      {#snippet badge()}
-        {#if warnings[entry.view]}
-          <span class="view-warning">
-            <Icon icon={TriangleAlert} size="sm" label={warnings[entry.view]} />
-          </span>
-        {/if}
-      {/snippet}
-    </ListRow>
-  {/each}
-{/snippet}
 
 <section aria-label={label}>
   <CategoryGroup {label} collapsible defaultOpen storageKey="workspace:section:bot">
@@ -103,15 +76,25 @@
         {/snippet}
       </ListRow>
     {/if}
-    {@render rows(PLACE_ENTRIES)}
-    {#if relicsHref}
-      <ListRow href={relicsHref}>
-        {#snippet icon()}<span class="entry-icon"><Icon icon={AppWindow} size="sm" /></span
+    {#each ENTRIES.filter((entry) => views.includes(entry.view)) as entry (entry.view)}
+      <ListRow
+        href={viewHref(entry.view)}
+        active={current === entry.view}
+        aria-current={current === entry.view ? (viewOpen ? 'page' : 'location') : undefined}
+        onclick={(event) => onNavigateView(event, entry.view)}
+      >
+        {#snippet icon()}<span class="entry-icon"><Icon icon={entry.icon} size="sm" /></span
           >{/snippet}
-        Relics
+        {entry.label}
+        {#snippet badge()}
+          {#if warnings[entry.view]}
+            <span class="view-warning">
+              <Icon icon={TriangleAlert} size="sm" label={warnings[entry.view]} />
+            </span>
+          {/if}
+        {/snippet}
       </ListRow>
-    {/if}
-    {@render rows(FILE_ENTRIES)}
+    {/each}
   </CategoryGroup>
 </section>
 

@@ -3,7 +3,8 @@
 Runs host-side through the skill proxy, with the daemon's view of the
 filesystem. `save` is the only way a relic gets into the store.
 
-Every verb refuses unless the calling task is its user's own: their turn, or
+Every verb but `starter`, which prints a file of the package, refuses unless the
+calling task is its user's own: their turn, or
 their own scheduled job. That is read from the task's row and from what the
 proxy withholds, never from the command line, and a task that cannot be read is
 refused. A guest's and a correspondent's turn, a task nobody asked in a shared
@@ -23,6 +24,7 @@ import argparse
 import json
 import logging
 import os
+import sys
 from typing import TYPE_CHECKING, NoReturn
 
 from istota.confirmations import flatten
@@ -165,6 +167,11 @@ def _refuse(reason: str, limit: int) -> NoReturn:
     raise Refusal(reason) from None
 
 
+def cmd_starter(args: argparse.Namespace) -> None:
+    """The page itself and no envelope, for the task to redirect into a file."""
+    sys.stdout.write(document.STARTER.read_text(encoding="utf-8"))
+
+
 def cmd_save(args: argparse.Namespace) -> dict:
     config, user_id = _caller()
     content = _read_page(args.file)
@@ -284,7 +291,7 @@ def cmd_link(args: argparse.Namespace) -> dict:
     task_id = _own_turn(config, user_id)
     if len(store.list_devices(config.db_path, user_id, relic.id)) >= store.MAX_DEVICES:
         raise Refusal("too_many_devices", f"{store.MAX_DEVICES} devices can open this relic already, the most it "
-                                          "may have; the user has to remove one in the web app, under Relics")
+                                          "may have; the user has to remove one in the web app, under Files > Relics")
     return _send_link(config, relic, task_id, "relic_device", "link.relic.device")
 
 
@@ -328,6 +335,7 @@ def build_parser() -> argparse.ArgumentParser:
     host_path(save, "file", mode=EGRESS, help="The HTML file, in the user's folder")
     save.add_argument("--name", required=True, help="Short name; the same name again replaces the page")
     save.add_argument("--title", required=True, help="What the user sees as its title")
+    verbs.add_parser("starter", help="Print a page to start from: `relics starter > page.html`")
     verbs.add_parser("list", help="The user's relics, the last saved first")
     link = verbs.add_parser("link", help="Send the user a one-use link that opens a relic without signing in")
     link.add_argument("name")
@@ -342,6 +350,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_and_resolve(build_parser(), argv)
-    verbs = {"save": cmd_save, "list": cmd_list, "link": cmd_link, "share": cmd_share,
+    verbs = {"starter": cmd_starter, "save": cmd_save, "list": cmd_list, "link": cmd_link, "share": cmd_share,
              "unshare": cmd_unshare, "remove": cmd_remove}
     run_skill_cli(verbs, args, on_exception=_on_exception)
