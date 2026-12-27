@@ -217,7 +217,7 @@ def _jwt(exp: float) -> str:
         return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
     return ".".join([
-        part({"alg": "none"}),
+        part({"alg": "RS256"}),
         part({"exp": int(exp), "client_id": "c", "pad": "x" * 400}),
         "sig",
     ])
