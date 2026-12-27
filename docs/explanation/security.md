@@ -101,13 +101,21 @@ A domain of its own for relics is the usual answer to this problem. It would mea
 
 This risk is accepted. The alternative was to turn off code in relics outside Chrome, and then no game or tool would work on an iPhone. Saving a relic refuses a page that uses either way openly. That catches a careless page and not a clever one. So do not put a password in a relic, and think before you type something private into one that was made from a web page or a mail.
 
-**It is yours alone until you share it.** Istota makes a relic without asking, because nobody else can open it. Sharing is when something leaves, so a person has to press Share, on a page that shows what will be shared. Istota can ask you to, and cannot do it for you. If a newer version is saved while you look, nothing is shared.
+**It is yours alone until you share it.** Istota makes a relic without asking, because nobody else can open it. Sharing is when something leaves, so a person has to press Share, on a page that shows what will be shared. Istota can ask you to, and cannot do it for you. If a newer version is saved while you look, nothing is shared. Taking somebody out needs no approval, since it lets nobody in.
 
-**"This and later versions" gives that check up.** An instruction hidden in a mail could make a later task save something private into a page that others can open. A shared dashboard needs this choice, so it exists, and "This version" is the default. The default time is 30 days, because forgotten links are how things usually leak.
+**Access is checked on every opening and every save.** Somebody you picked opens the relic with their own sign-in. A share names the group and copies nobody from it, so a person who leaves the group, or whose account is switched off, is out with the next request. An admin gets no access by being an admin.
 
-**A device gets one relic, not your account.** A child's tablet can open one game and nothing else. "Sign out everywhere" ends these devices, since they open pages in your name. It leaves public links alone, since a visitor does nothing in your name. Removing or disabling an account ends both.
+**A group stands for whoever is in it at that moment.** People who join later can open what was shared before, and nobody asks you again. You have to be in the group as well. When you leave it, its members can no longer open your relics, so nobody goes on publishing into a group they left.
 
-**What people enter stays apart.** Your entries are on the server, and no command lets the model read them. A visitor of a shared relic does not get them. What a visitor enters stays in the visitor's browser.
+**A public link asks nobody.** Whoever has it can open the page, also after it was passed on. Between users of one install it is seldom needed.
+
+**"This and later versions" gives that check up.** An instruction hidden in a mail could make a later task save something private into a page that others can open. That holds for people you picked as much as for a link. A shared dashboard needs this choice, so it exists, and "This version" is the default. The default time is 30 days, because forgotten links are how things usually leak.
+
+**A device gets one relic, not your account.** A child's tablet can open one game and nothing else. "Sign out everywhere" ends these devices, since they open pages in your name. It leaves shares alone, since nobody they let in acts in your name. Removing or disabling an account closes both.
+
+**What people enter stays apart, unless you choose otherwise.** Your entries are on the server, and no command lets the model read them. Nobody you share a relic with gets them, and what the others enter stays in their own browser. "Used together" changes that for the people and groups you picked. All of them can then read, change and delete every entry, also those from before, and the relic does not record who wrote what. A public link never gets them, or everyone who has the address could change your data with no name behind it.
+
+**The code of a relic runs in the browser of everybody who opens it.** It is held there as it is in yours: it cannot act as that reader either. The limit is the same too. In Safari, in Firefox and on an iPhone or iPad it could send out what that reader enters, or what all of you entered, where entries are used together. A reader did not ask Istota for the page and may not know how it was made. So tell them what not to type in.
 
 ## The browser
 

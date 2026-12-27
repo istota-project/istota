@@ -132,7 +132,7 @@ The phone shows the decrypted preview as its iOS settings say, on the lock scree
 
 Under `relay`, a phone with iOS 15 or 16 gets no push. Neither way sends an alert a second time.
 
-The alert for a chat message that carries a one-use link never has the message's text in it, whatever the settings. That covers a link to enter a secret, to review a held mail and to approve a job's requests.
+The alert for a chat message that carries a one-use link never has the message's text in it, whatever the settings. That covers a link to enter a secret, to open or share a relic, to review a held mail and to approve a job's requests. The message with the address of a relic you shared is treated the same way.
 
 The formats are [private push version 1](protocols/private-push-v1.md) and [version 2](protocols/private-push-v2.md), which also protects against a later quantum computer. A phone keeps the version it enrolled with.
 

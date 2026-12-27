@@ -87,7 +87,7 @@ The responsive SvelteKit web app is a primary interface. Use chat to delegate wo
 | Health | Measurements, bloodwork, biomarker trends, encounters, immunizations, source documents, and Garmin data. |
 | Location | Maps, GPS history, detected visits, and saved places. |
 | Money | A Beancount ledger with transaction and account views, financial reports, portfolio history, invoices, and work records. |
-| Files and relics | A file browser with previews and editing, and relics: pages, dashboards, and small apps the agent makes for you, which you can open on a phone or share by link. |
+| Files and relics | A file browser with previews and editing, and relics: pages, dashboards, and small apps the agent makes for you, which you can open on a phone and share with other users, with groups or by link. |
 | Search and notifications | Search across configured sources and an inbox for failures, pending work, and other items that need attention. |
 | Settings and administration | Preferences, delivery, connections, credentials, and wallet; for admins, service health, usage, logs, and configuration editing. |
 

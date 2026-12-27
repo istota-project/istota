@@ -127,7 +127,7 @@ All of them start with `/istota`. Without a sign-in, they lead to the sign-in pa
 | `/google/connected` | Google was connected from a link | Whoever has the link |
 | `/setup` | [First setup](setup-questions.md), only while it runs | Whoever has the setup code |
 
-A [relic](../how-to/chat/make-a-small-app.md) has an address of its own, `/istota/relics/<id>/`. It opens for its owner, and in the browsers they let in. One that was shared by a link is at `/r/<token>`, without `/istota`, and opens for anyone who has the address.
+A [relic](../how-to/chat/make-a-small-app.md) has an address of its own, `/istota/relics/<id>/`. It opens for its owner, in the browsers they let in, and for the people and groups they share it with, once those are signed in. One that has a public link is at `/r/<token>` too, without `/istota`, and opens there for anyone who has the address.
 
 An address without its module leads to no data. A link in a notification, `/chat/r/<room>`, opens the room for its members and the chat page for others.
 

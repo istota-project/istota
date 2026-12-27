@@ -34,7 +34,7 @@ Any member can press "Edit notebook" on the group's page, or tell the bot: "reme
 
 If another member saved while you were writing, your save is refused and theirs stays. Copy your text, reload and add it again.
 
-For documents, use Upload under Shared files. Every member can change and delete them.
+For documents, use Upload under Shared files. Every member can change and delete them. A page or a small app that the bot made for you can be [shared with the group](make-a-small-app.md#share-it-with-other-people) too.
 
 ## Choose where the bot uses it
 
