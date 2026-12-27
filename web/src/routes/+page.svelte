@@ -3,6 +3,7 @@
   import { getProfile } from '$lib/api';
   import { onMount } from 'svelte';
   import {
+    AppWindow,
     FolderOpen,
     HeartPulse,
     MapPin,
@@ -113,6 +114,12 @@
         <Card href="{base}/groups/" class="feature-card">
           <div class="feature-title title-section"><Users aria-hidden="true" />Groups</div>
           <div class="feature-desc description">Notebooks, members, rooms</div>
+        </Card>
+      {/if}
+      {#if user.features.relics}
+        <Card href="{base}/relics/" class="feature-card">
+          <div class="feature-title title-section"><AppWindow aria-hidden="true" />Relics</div>
+          <div class="feature-desc description">Pages made for you</div>
         </Card>
       {/if}
       {#if user.features.briefings}

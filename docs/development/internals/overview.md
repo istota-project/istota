@@ -166,6 +166,7 @@ See [Memory](memory.md).
 | `shared_file_organizer.py` | Scans for files shared with the bot, auto-organizes by owner |
 | `nextcloud/` | Nextcloud OCS + WebDAV client: `_http.py` holds the shared plumbing (`ocs_request`, `dav_request`, `OcsError`); `compat.py` keeps variants that return `None` instead of raising, for four best-effort paths |
 | `nextcloud/user_metadata.py` | Reads each user's name, time zone and address from the Nextcloud OCS API at startup. An address is stored in a new profile or not used |
+| `relics/` | Pages Istota makes for a user: the file and row, the script put in front, the headers that confine a page, the routes |
 | `sharing/` | Shared with Istota over open protocols: ICS feeds, Istota's own calendar, Open Cloud Mesh |
 | `devbox/` | The daemon's side of the development container: the exec transport and the per-user credential proxy |
 | `browser/` | Admission to the browser container, its profiles, and rendering a document to an image |

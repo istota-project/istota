@@ -31,6 +31,7 @@ On WhatsApp you can also:
 - **send a photo**, with your question under it. The bot sees the picture and keeps a copy in `inbox/` in your files. Send it as a photo and not as a document.
 - **send a voice note.** The bot writes down what you say and answers that. A spoken "yes" or "stop" is part of a request, and never an answer or a command.
 - **ask for a picture**, such as a chart, if your install is linked by pairing.
+- **ask for a page**, such as an itinerary or a game. The bot sends a link that [opens it on the phone](make-a-small-app.md#open-it-on-your-phone).
 
 By text there are no pictures. A picture you send gets "MMS is not supported. Please resend the request as text."
 

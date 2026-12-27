@@ -264,6 +264,7 @@ const sidebars: SidebarsConfig = {
             'how-to/chat/steer-stop-or-retry-a-task',
             'how-to/chat/choose-a-model-for-a-room',
             'how-to/chat/start-an-incognito-room',
+            'how-to/chat/make-a-small-app',
             'how-to/chat/search',
             'how-to/chat/export-a-conversation',
             'how-to/chat/change-your-language',

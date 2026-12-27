@@ -43,6 +43,9 @@ def site(tmp_path):
     (root / "css" / "site.css").write_text("body { color: black; }\n")
     (root / ".git").mkdir()
     (root / ".git" / "config").write_text("[core]\n")
+    # A folder of that name in the site does not take the address of a shared relic.
+    (root / "r").mkdir()
+    (root / "r" / "shared").write_text("operator's own\n")
     root.chmod(0o755)
     for path in root.rglob("*"):
         path.chmod(0o755 if path.is_dir() else 0o644)
@@ -109,7 +112,7 @@ def test_a_site_with_no_index_is_404_at_the_root(network, site):
         _docker("rm", "-f", name, web, check=False)
 
 
-@pytest.mark.parametrize("path", ["/istota/chat", "/webhooks/overland"])
+@pytest.mark.parametrize("path", ["/istota/chat", "/webhooks/overland", "/r/shared"])
 def test_the_apps_locations_still_reach_web(nginx_with_a_site, path):
     status, _, body = _get(nginx_with_a_site, path)
     assert status == 200

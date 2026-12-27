@@ -214,6 +214,8 @@ RUNS_IN_AN_IMAGE = {
     "tests/image/egress_guard_run.py": "docker/browser/requirements.txt",
     "tests/image/page_signals_run.py": "docker/browser/requirements.txt",
     "tests/image/pdf_text_run.py": "docker/browser/requirements.txt",
+    "tests/image/relic_sandbox_run.py": "docker/browser/requirements.txt",
+    "tests/image/relic_viewer_run.py": "docker/browser/requirements.txt",
 }
 
 

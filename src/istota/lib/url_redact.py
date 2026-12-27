@@ -27,6 +27,11 @@ _ONE_USE_ADDRESS = re.compile(
     r"(/istota/[^\s?#]{0,200}[?#])(?=(?:[\w\-.~%&=;+]{0,300}?[&;])?token=)[\w\-.~%&=;+]*[\w\-~%=]"
 )
 
+# A relic's address as its home-screen icon opens it, with that device's launch key.
+_LAUNCH_ADDRESS = re.compile(
+    r"(/istota/relics/[^\s?#]{0,64}[?#])(?=(?:[\w\-.~%&=;+]{0,300}?[&;])?k=)[\w\-.~%&=;+]*[\w\-~%=]"
+)
+
 
 def _cut_starts() -> str:
     """What is left of a one-use address when a search preview cuts its front."""
@@ -119,10 +124,11 @@ def redact_web_addresses(text: str) -> str:
 
 
 def redact_one_use_links(text: str) -> str:
-    """`text` with the query of each one-use link of this app replaced.
+    """`text` with the query of each one-use link of this app replaced, and of a relic's launch address.
 
     Any other address stays whole: this is for text a model works with, where
     `redact_web_addresses` would break every ordinary link that has a query.
     """
     text = _ONE_USE_ADDRESS.sub(rf"\1{REDACTED}", text)
+    text = _LAUNCH_ADDRESS.sub(rf"\1{REDACTED}", text)
     return _CUT_ONE_USE_ADDRESS.sub(rf"\1{REDACTED}", text)

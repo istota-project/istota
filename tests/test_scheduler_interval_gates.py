@@ -130,6 +130,8 @@ EXPECTED_BINDINGS: list[tuple[str, str | None]] = [
     ("vault-retire", None),
     ("credential-backup", "credential_backup_interval"),
     ("credential-maintenance", None),
+    # Added after the baseline extraction: relic files and rows brought into step.
+    ("relics-reconcile", None),
     ("operator-persona", None),
     ("db-backup", "db_backup_interval"),
     ("backup-stale-alert", None),
@@ -159,6 +161,7 @@ EXPECTED_BACKGROUND = {
     "push-dispatch",
     "credential-backup",
     "credential-maintenance",
+    "relics-reconcile",
     "whatsapp-requests",
     "room-notices",
     "phone-room-backfill",
@@ -311,6 +314,21 @@ class TestTheFieldBindings:
         assert gate.background
         assert not gate.overlap_expected
         assert gate.one_shot
+
+    def test_relics_are_reconciled_every_hour_in_the_background(self, monkeypatch, tmp_path):
+        from istota.relics import store
+
+        config = Config(db_path=tmp_path / "istota.db")
+        gate = _by_name(config)["relics-reconcile"]
+        assert gate.interval(config) == 3600
+        assert gate.background and not gate.one_shot
+        seen = []
+        monkeypatch.setattr(store, "reconcile", lambda path: seen.append(path))
+        gate.run(0.0)
+        assert seen == [config.db_path]
+        # Off stops making and opening them; what is on disk is still kept in step.
+        config.relics.enabled = False
+        assert gate.enabled(config) is True
 
     def test_the_model_catalogue_gate_looks_every_fifteen_minutes_in_the_background(self, monkeypatch):
         from istota.llm import discovery

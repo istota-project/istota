@@ -211,7 +211,7 @@ PUBLIC_JOB_KEPT_SKILLS = PUBLIC_KEPT_SKILLS | {"sensitive_actions"}
 #: CHANNEL.md. Not scopes: withholding one would give the task a restricted
 #: temp dir, which is for input somebody else wrote.
 INCOGNITO_DISABLED_SKILLS = frozenset(
-    {"memory_search", "kv", "relay", "room", "rooms", "assignment"}
+    {"memory_search", "kv", "relay", "room", "rooms", "assignment", "relics"}
 )
 
 

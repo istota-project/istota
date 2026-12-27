@@ -18,13 +18,14 @@ from istota.lib.markdown_plain import to_plain_text
 from istota.notifications import sources, store
 from istota.push import delivery, devices, envelope, preferences
 from istota.rooms.private_replies import (
-    is_draft_review_reference, is_job_approval_reference, is_secret_link_reference,
+    is_draft_review_reference, is_job_approval_reference, is_relic_share_reference, is_secret_link_reference,
 )
 
 logger = logging.getLogger(__name__)
 # Enough source for 180 characters of preview, and a bound on the flattening work.
 _PREVIEW_SOURCE_MAX = 4000
 SECRET_LINK_PUSH_BODY = "A link you asked for is in the chat"
+RELIC_SHARE_PUSH_BODY = "The link to a page you shared is in the chat"
 DRAFT_REVIEW_PUSH_BODY = "An email is waiting for your approval"
 JOB_APPROVAL_PUSH_BODY = "A scheduled job is waiting for your approval"
 _warned_unavailable = False
@@ -58,6 +59,8 @@ def _chat_pushes(rows: list[dict], badge: int, preview: bool, oldest: float):
         elif is_secret_link_reference(newest.get("delivery_reference")):
             # The row's body is a live link; the lock screen is outside the room.
             body = SECRET_LINK_PUSH_BODY
+        elif is_relic_share_reference(newest.get("delivery_reference")):
+            body = RELIC_SHARE_PUSH_BODY
         elif is_draft_review_reference(newest.get("delivery_reference")):
             # A held mail notice carries live review links, for the same reason.
             # `unread_rooms_since` already leaves it out (#1332); kept as a backstop.

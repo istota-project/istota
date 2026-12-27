@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { renderDocument, renderEntries } from './build';
+import { renderDocument, renderEntries, viewerProblem } from './build';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -30,5 +30,22 @@ describe('the render build', () => {
     expect(html.match(/<\/script>/g)).toHaveLength(1);
     expect(html.match(/<\/style>/g)).toHaveLength(1);
     expect(html).not.toContain('<!--');
+  });
+});
+
+describe('the relic viewer’s build', () => {
+  const files = ['viewer.js', 'viewer.css'];
+
+  it('is one script and one stylesheet', () => {
+    expect(viewerProblem(files, 'run()', '.a{color:red}')).toBeNull();
+    expect(viewerProblem(['viewer.js'], 'run()', '')).toMatch(/viewer\.css/);
+    expect(viewerProblem([...files, 'mark.webp'], 'run()', '')).toMatch(/mark\.webp/);
+  });
+
+  it('refuses what the viewer’s content policy would not let run or load', () => {
+    expect(viewerProblem(files, 'run()', '.a{background:url(data:image/png;base64,x)}')).toMatch(
+      /url\(/,
+    );
+    expect(viewerProblem(files, 'const t = `<p style="color:red">x</p>`', '')).toMatch(/style=/);
   });
 });

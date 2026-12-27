@@ -15,6 +15,7 @@ At 1,024 pixels or wider, the bar at the top has a link for each area. Below tha
 | Chat | Everyone |
 | Files | Everyone with a workspace, a Drive connection or folders shared from another server |
 | Groups | Members of a group, and admins |
+| Relics | Everyone, unless relics are [turned off](configuration/core.md#relics) |
 | Briefings, Feeds, Location, Money, Health | Users with that [module](configuration/modules-and-users.md) |
 | Admin | Admins |
 
@@ -33,6 +34,7 @@ All of them start with `/istota`. Without a sign-in, they lead to the sign-in pa
 | `/files` | [Files](files/workspace.md#the-files-page) | Everyone with files |
 | `/notes/new` | [New note](files/workspace.md#quick-notes) | Everyone |
 | `/groups` | [Groups](groups.md) | Members and admins |
+| `/relics` | Your [relics](configuration/core.md#relics): open or share one, add or remove a device, remove one | Everyone, with relics on |
 | `/briefings` | The latest [briefings](briefings.md) and the archive | Briefings |
 | `/briefings/settings` | Their content, schedule and delivery | Briefings |
 | `/feeds` | [Feed](modules/feeds.md) reader | Feeds |

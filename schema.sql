@@ -3225,24 +3225,73 @@ CREATE TABLE IF NOT EXISTS auth_mail_ids (
 );
 
 -- One-purpose links that let a user enter a secret, answer one held outbound
--- draft, or decide a scheduled job's declared requests, without a web session (istota.webui.secret_links). Only
--- token digests are stored, and params never holds a secret. Not joined to web_auth_identities, so a user with no
+-- draft, decide a scheduled job's declared requests, or open one relic on a device or share it, without a web session
+-- (istota.webui.secret_links). Only token digests are stored, and params never holds a secret. Not joined to web_auth_identities, so a user with no
 -- native web login can still be sent one.
 CREATE TABLE IF NOT EXISTS secret_links (
     id INTEGER PRIMARY KEY,
     token_hash TEXT NOT NULL UNIQUE,
     user_id TEXT NOT NULL,
-    intent TEXT NOT NULL CHECK (intent IN ('credential', 'google_connect', 'draft_review', 'job_approval')),
+    intent TEXT NOT NULL CHECK (intent IN ('credential', 'google_connect', 'draft_review', 'job_approval', 'relic_device', 'relic_share')),
     params TEXT NOT NULL DEFAULT '{}',
     task_id INTEGER NOT NULL,
     room_token TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     expires_at TEXT NOT NULL,
     used_at TEXT,
-    outcome TEXT CHECK (outcome IN ('stored', 'cancelled', 'failed', 'superseded', 'consent_started', 'connected', 'sent', 'discarded', 'approved', 'denied')),
+    outcome TEXT CHECK (outcome IN ('stored', 'cancelled', 'failed', 'superseded', 'consent_started', 'connected', 'sent', 'discarded', 'approved', 'denied', 'allowed', 'shared')),
     failures INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_secret_links_user ON secret_links(user_id, used_at, expires_at);
+
+-- Relics: self-contained pages istota made for a user (istota.relics.store).
+-- The HTML is `{db_path.parent}/relics/<id>.html`, never here.
+CREATE TABLE IF NOT EXISTS relics (
+    id TEXT PRIMARY KEY,               -- 16 random hex characters, in the address; not a secret
+    user_id TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    title TEXT NOT NULL,
+    source_path TEXT NOT NULL,         -- workspace path it was last saved from
+    size INTEGER NOT NULL,
+    digest TEXT NOT NULL,              -- sha256 of the current file
+    data TEXT NOT NULL DEFAULT '{}',   -- what the page saved, a JSON object of strings
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, slug)
+);
+
+-- Browsers a relic's owner let in for that relic alone. Digests only, looked up
+-- by. Foreign keys are off on this database's connections, so whatever deletes
+-- a relic deletes these too.
+CREATE TABLE IF NOT EXISTS relic_devices (
+    id INTEGER PRIMARY KEY,
+    relic_id TEXT NOT NULL REFERENCES relics(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL,             -- the owner
+    cookie_hash TEXT NOT NULL UNIQUE,
+    launch_hash TEXT NOT NULL UNIQUE,  -- of the key a home-screen icon opens with
+    label TEXT NOT NULL,
+    epoch INTEGER NOT NULL,            -- the owner's credential epoch when allowed
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    last_used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_relic_devices_relic ON relic_devices(relic_id);
+
+-- The one link a relic is shared by. The token is a `secrets` row, service
+-- `relic_share` under this id, and only its digest is here. Deleted with the
+-- relic by hand too, together with that row and the copy on disk.
+CREATE TABLE IF NOT EXISTS relic_shares (
+    relic_id TEXT PRIMARY KEY REFERENCES relics(id) ON DELETE CASCADE,
+    id TEXT NOT NULL UNIQUE,           -- 16 random hex characters, public: a visitor's entries are kept under it
+    user_id TEXT NOT NULL,             -- the owner
+    token_hash TEXT NOT NULL UNIQUE,   -- what people open
+    frame_hash TEXT NOT NULL UNIQUE,   -- what the document is loaded with
+    title TEXT NOT NULL,               -- of the version that was shared
+    follows INTEGER NOT NULL,          -- 1 serves the current version, 0 the copy
+    digest TEXT NOT NULL,              -- sha256 of the version that was shared
+    expires_at TEXT,                   -- NULL until it is stopped
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_via TEXT NOT NULL CHECK (created_via IN ('web', 'link'))
+);
 
 -- Things a user shared with Istota through an open protocol
 -- (istota.sharing.sources): an ICS feed or an OCM folder share. The bearer

@@ -156,6 +156,12 @@ export function routeFor(request: RoutableRequest, origin: string): Strategy {
     return 'passthrough';
   }
 
+  // A relic's address can carry the key its home-screen icon opens with, and
+  // everything under it is answered `no-store`. `/relics/` itself is the app's
+  // own page, which lists them.
+  if (url.pathname.startsWith(`${base}/relics/`) && url.pathname !== `${base}/relics/`)
+    return 'passthrough';
+
   // Content-hashed, so a cache hit is by construction the right bytes.
   if (url.pathname.startsWith(`${base}/_app/immutable/`)) return 'cache-first';
 

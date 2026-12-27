@@ -804,7 +804,8 @@
     "what-stays-open",
     "read-next",
     "the-vpn-for-web-reads",
-    "a-public-name-for-a-local-install"
+    "a-public-name-for-a-local-install",
+    "pages-that-istota-makes"
   ],
   "/explanation/shared-rooms/": [
     "whose-assistant-it-is",
@@ -1382,6 +1383,18 @@
     "related"
   ],
   "/how-to/chat/mail/": [],
+  "/how-to/chat/make-a-small-app/": [
+    "ask-for-it",
+    "open-it-on-your-phone",
+    "put-it-on-the-home-screen",
+    "add-a-tablet",
+    "share-it-with-other-people",
+    "keep-a-dashboard-current",
+    "remove-one",
+    "ask-by-text-message",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/chat/reply-privately-from-a-shared-room/": [
     "get-a-private-answer",
     "ask-more-about-the-room",
@@ -1993,7 +2006,8 @@
     "if-the-network-range-is-taken",
     "take-a-devbox-away",
     "check-that-it-worked",
-    "related"
+    "related",
+    "build-javascript-projects-without-a-devbox"
   ],
   "/how-to/operate/run-the-browser-container/": [
     "turn-it-on",
@@ -2476,7 +2490,8 @@
     "caldav",
     "experimental",
     "used-by",
-    "vpn"
+    "vpn",
+    "relics"
   ],
   "/reference/configuration/integrations/": [
     "nextcloud",

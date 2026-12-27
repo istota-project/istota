@@ -3,8 +3,8 @@
 The stack loads its secrets into the daemon's environment, and a child inherits
 that unless it is given one. `clean_env` is built from nothing: a search path,
 a UTF-8 locale, and the variables the caller names. A child that parses a file
-somebody else made (`credentials/kdbx_worker`, `sandbox/decode_worker`, the
-whisper runner) is spawned with it.
+somebody else made (`credentials/kdbx_worker`, `sandbox/decode_worker`,
+`relics/check`, the whisper runner) is spawned with it.
 
 Every caller passes a literal allowlist. A name that holds a credential belongs
 in none of them; `tests/test_child_env.py` checks the ones in the tree.
