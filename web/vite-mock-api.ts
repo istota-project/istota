@@ -9534,7 +9534,7 @@ const relicPageHandler: MockHandler = ({ url, method, body }) => {
             : { state: path === '/r/mock-old' ? 'old_browser' : 'ended', bot_name: 'Istota' };
   return text(
     `<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#1a1a1a"><title>${title}</title>
 <link rel="stylesheet" href="/istota/relics/viewer.css">
 <script type="module" src="/istota/relics/viewer.js"></script></head>
 <body><main data-view='${JSON.stringify(view)}'></main></body></html>`,

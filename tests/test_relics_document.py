@@ -57,6 +57,22 @@ def test_many_comments_before_the_page_are_read_once():
     assert page.startswith("<script>(function")
 
 
+# --- the phone's safe areas ---------------------------------------------------
+
+
+@pytest.mark.parametrize("css, served", [
+    ("padding: max(1rem, env(safe-area-inset-top))", "padding: max(1rem, 0px)"),
+    ("padding: ENV( safe-area-inset-bottom , 20px )", "padding: 0px"),
+    ("padding: env(safe-area-inset-left,)", "padding: 0px"),
+    ("top: env(titlebar-area-height, 0px)", "top: env(titlebar-area-height, 0px)"),
+    ("top: env(safe-area-inset-top", "top: env(safe-area-inset-top"),
+])
+def test_a_page_has_no_insets_since_its_frame_lies_inside_them(css, served):
+    html = "<!doctype html><style>p { %s }</style>"
+    assert _composed(html % css).endswith(f"<style>p {{ {served} }}</style>")
+    assert document.compose_for_visitor(html % css).decode().endswith(f"<style>p {{ {served} }}</style>")
+
+
 # --- the data in it ----------------------------------------------------------
 
 

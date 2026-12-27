@@ -42,6 +42,12 @@ Each layer closes something the others do not:
 
 The page's title is the agent's text and reaches the viewer as escaped JSON in one attribute. The viewer takes four message types (`messages.ts`), checks `event.source` against its own frame, and draws nothing from a message as markup. An outside link opens only from the viewer's own anchor, off for 600 ms after its address changes, so that a page cannot put it under a finger on its way down. It is a real `<a target="_blank">`, since the iOS app refuses `window.open`.
 
+### The window on a phone
+
+- **The viewer keeps the frame inside the safe areas, and the page knows nothing of them.** The viewer's viewport has `viewport-fit=cover`; without it the iOS app reports every inset as 0 and draws the page under the clock. WebKit then gives the frame's page the insets of the window, wherever the frame lies (iOS 26.5 simulator), so `document.compose` puts `0px` for each `env(safe-area-inset-*)`, or a page that pads by them would do it twice.
+- **`way-back.ts` decides whether there is a bar with a way back**: in the iOS app, which has no Back button, and in Istota on a home screen, for a relic opened from it. A relic's own icon and a browser get none. The address is the page the relic was opened from, and never `history.back()`, since the frame's page can add entries and hold the reader there. WebKit has no referrer after a reload, so it is kept in `history.state`. Going back saves first and asks before it loses something, as Reload does.
+- The iOS app lays its keyboard over the page. The viewer ends above it (`onKeyboardGeometry`), and `storage.js` scrolls the focused field into view when the frame gets shorter.
+
 ### What was measured (2026-12-26)
 
 "Out" means a listener on another port received something from the relic.

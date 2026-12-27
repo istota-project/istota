@@ -74,14 +74,16 @@ it('records recents only on result opening and tolerates unavailable storage', a
   expect(localStorage.getItem('istota.search.recent:alice')).toBeNull();
   store.rememberQuery();
   expect(JSON.parse(localStorage.getItem('istota.search.recent:alice')!)).toEqual(['hello']);
-  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
     throw new Error('disabled');
   });
-  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+  const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
     throw new Error('disabled');
   });
   expect(() => createSearch('alice').rememberQuery()).not.toThrow();
+  expect(getItem).toHaveBeenCalled();
   expect(() => store.rememberQuery()).not.toThrow();
+  expect(setItem).toHaveBeenCalled();
   store.close();
 });
 it('keeps each user their own recent searches', () => {
