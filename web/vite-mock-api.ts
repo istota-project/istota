@@ -556,7 +556,7 @@ interface MockChatTask {
   roomToken: string;
   prompt: string;
   createdAt: number;
-  variant?: 'simple' | 'multiround' | 'table' | 'images' | 'cron';
+  variant?: 'simple' | 'multiround' | 'actions' | 'table' | 'images' | 'cron';
   /** Milliseconds to stall after `task_started`, before any output.
    *
    * The send queue is only reachable while a turn is running, and an ordinary
@@ -1428,9 +1428,59 @@ function mockCronTaskEvents(task: MockChatTask) {
   return events;
 }
 
+// A turn of 120 tool calls: a hundred that arrive in a burst, then twenty slow
+// enough to watch one at a time. The descriptions mix short ones, ones that wrap
+// on a phone, an unbroken token, one with no emoji and two failures.
+const MANY_ACTIONS = [
+  '📄 Reading scheduler.py',
+  '⚙️ Check which of the nightly backup snapshots are missing a row count and list them by date',
+  "🔍 Searching for 'def (resolve|resolve_for_daemon|resolve_route)\\(.*conversation_token.*\\)'",
+  '✏️ Editing notes.md',
+  '⚙️ Running a command',
+  '🌐 Using WebFetch',
+  '⚙️ Compare sha256:a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90 with the published digest',
+  'mcp__calendar__list_events',
+  '📝 Writing weekly-summary.md',
+  '🐙 Delegating: read the three vendor quotes and pull out the delivery dates, the deposit each one asks for and anything that differs from what was agreed by email',
+];
+function mockManyActionsTaskEvents(_task: MockChatTask) {
+  const events: { seq: number; kind: string; payload: Record<string, unknown>; at: number }[] = [];
+  let seq = 1;
+  let at = 0;
+  const push = (kind: string, payload: Record<string, unknown>, dt: number) => {
+    at += dt;
+    events.push({ seq: seq++, kind, payload, at });
+  };
+  push('task_started', { text: 'On it...' }, 0);
+  for (let i = 0; i < 120; i++) {
+    const id = `c${i}`;
+    const slow = i >= 100;
+    push(
+      'tool_start',
+      {
+        tool_name: 'Tool',
+        description: MANY_ACTIONS[i % MANY_ACTIONS.length],
+        tool_call_id: id,
+      },
+      slow ? 600 : 20,
+    );
+    push(
+      'tool_end',
+      { tool_name: 'Tool', tool_call_id: id, success: i !== 97 && i !== 104 },
+      slow ? 5000 : 20,
+    );
+  }
+  const answer = 'Done. That took 120 actions, two of which failed and were retried.';
+  push('text_delta', { text: answer }, 100);
+  push('result', { text: answer, truncated: false }, 100);
+  push('done', { stop_reason: 'completed', duration_seconds: at / 1000 }, 200);
+  return events;
+}
+
 function mockTaskEventsRaw(task: MockChatTask) {
   if (task.variant === 'cron') return mockCronTaskEvents(task);
   if (task.variant === 'multiround') return mockMultiRoundTaskEvents(task);
+  if (task.variant === 'actions') return mockManyActionsTaskEvents(task);
   if (task.variant === 'table') return mockTableTaskEvents(task);
   if (task.variant === 'images') return mockImageTaskEvents(task);
   // A multi-paragraph markdown answer, chunked into small deltas so the live
@@ -1559,6 +1609,7 @@ const MOCK_TASK_DONE_MS = 8000;
  * its own stream was still holding — the room would show a finished answer
  * with Stop still up beside it. */
 function mockTaskDoneMs(t: MockChatTask): number {
+  if (t.variant === 'actions') return mockTaskEvents(t).at(-1)!.at;
   return MOCK_TASK_DONE_MS + (t.holdMs ?? 0);
 }
 
@@ -2767,7 +2818,12 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
     const id = ++mockChatTaskSeq;
     // Type a message containing "multiround" to stream the multi-step shape
     // (chip → intermediate prose → chip → final) live, not just in history.
-    const variant: 'simple' | 'multiround' = /multiround/i.test(text) ? 'multiround' : 'simple';
+    // "many actions" runs 120 tool calls, for the activity chip's long list.
+    const variant = /multiround/i.test(text)
+      ? 'multiround'
+      : /many actions/i.test(text)
+        ? 'actions'
+        : 'simple';
     // Type a message containing "slow" to hold the turn open long enough to
     // queue a second one behind it (see MockChatTask.holdMs).
     const holdMs = /\bslow\b/i.test(text) ? SLOW_HOLD_MS : 0;

@@ -80,6 +80,12 @@ beforeEach(() => {
   viewer.close();
 });
 afterEach(cleanup);
+/** The row's badges, read from the element right after the name. */
+function badgesBesideName(row: HTMLElement): (string | null)[] {
+  const beside = row.querySelector('.index-name')!.parentElement!.nextElementSibling;
+  if (!beside?.classList.contains('badges')) return [];
+  return [...beside.children].map((el) => el.textContent);
+}
 async function edit() {
   await fireEvent.click(await screen.findByRole('button', { name: 'Edit notebook' }));
   const box = await screen.findByRole('textbox', { name: 'Group notebook' });
@@ -171,8 +177,13 @@ it('shows every card on one overview, from a pre-overview view link too', async 
     expect(screen.getByRole('heading', { name })).toBeTruthy();
   expect(screen.queryByRole('navigation', { name: 'Group view' })).toBeNull();
   await screen.findByText('Bob');
-  for (const role of ['Owner', 'Member'])
+  for (const [name, role] of [
+    ['Alice', 'Member'],
+    ['Bob', 'Owner'],
+  ]) {
     expect(screen.getByText(role).classList.contains('badge')).toBe(true);
+    expect(badgesBesideName(screen.getByText(name).closest('li')!)).toEqual([role]);
+  }
   expect(screen.queryByRole('button', { name: 'Add member' })).toBeNull();
   expect(screen.getByRole('button', { name: 'Leave group' })).toBeTruthy();
 });
@@ -199,6 +210,7 @@ it('orders linked rooms by latest activity and shows unread counts', async () =>
       .getAllByRole('link')
       .map((link) => link.textContent),
   ).toEqual(['Busy room', 'Quiet room', 'Unlisted room']);
+  expect(badgesBesideName(within(card).getByText('Busy room').closest('li')!)).toEqual(['3']);
 });
 it('lists the newest shared files and opens one in the viewer', async () => {
   api.getWorkspacePlaces.mockResolvedValue({
@@ -225,7 +237,7 @@ it('lists the newest shared files and opens one in the viewer', async () => {
     'href',
     '/files?place=group%3Ateam&path=plans',
   );
-  const names = [...card.querySelectorAll('.name')].map((el) => el.textContent);
+  const names = [...card.querySelectorAll('.index-name')].map((el) => el.textContent);
   expect(names).toEqual(['plans', 'new.md', 'old.md']);
   await fireEvent.click(within(card).getByRole('button', { name: 'new.md' }));
   expect(viewer.state).toEqual({
@@ -571,7 +583,11 @@ it('opens group briefings through Groups when personal Briefings is disabled', a
     '/briefings/?group=team&briefing=digest&run=9',
   );
   expect(screen.queryByRole('link', { name: 'Research' })).toBeNull();
-  expect(screen.getByText('In app · Draft')).toBeTruthy();
+  const draft = screen.getByText('Research').closest('li')!;
+  expect(badgesBesideName(draft)).toEqual(['Draft']);
+  expect(within(draft).getByText('In app')).toBeTruthy();
+  const published = screen.getByText('Team digest').closest('li')!;
+  expect(badgesBesideName(published)).toEqual([]);
   expect(screen.getAllByRole('link', { name: 'Edit' })[0]).toHaveAttribute(
     'href',
     '/briefings/settings/?group=team&briefing=digest',
@@ -596,8 +612,8 @@ it('labels the group’s own rooms apart from linked ones', async () => {
   await within(card).findByText('Planning');
   const own = within(card).getByText('Planning').closest('li')!;
   const linked = within(card).getByText('Side room').closest('li')!;
-  expect(within(own).getByText('Group room')).toBeTruthy();
-  expect(within(linked).getByText('Linked')).toBeTruthy();
+  expect(badgesBesideName(own)).toEqual(['Group room']);
+  expect(badgesBesideName(linked)).toEqual(['Linked']);
   // Only an owner creates a room.
   expect(within(card).queryByRole('button', { name: 'Create room' })).toBeNull();
 });

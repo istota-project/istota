@@ -719,6 +719,14 @@
     "what-this-does-not-protect-against",
     "read-next"
   ],
+  "/explanation/feeds/": [
+    "one-list",
+    "what-stays-behind",
+    "why-mail-comes-by-label",
+    "what-the-others-can-see",
+    "leaving",
+    "related"
+  ],
   "/explanation/location/": [
     "silence-is-not-departure",
     "why-one-point-is-not-enough",

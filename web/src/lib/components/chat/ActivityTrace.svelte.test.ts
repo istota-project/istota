@@ -113,4 +113,78 @@ describe('ActivityTrace', () => {
     // The expanded head carries a static label instead of the live action.
     expect(container.textContent).toContain('Activity');
   });
+
+  async function openRows(steps: Segment[], streaming: boolean) {
+    const { container, getByRole } = render(ActivityTrace, { steps, streaming });
+    await fireEvent.click(getByRole('button'));
+    await tick();
+    return [...container.querySelectorAll('li')];
+  }
+  const activeOf = (rows: Element[]) =>
+    rows.filter((r) => r.getAttribute('aria-current') === 'step').map((r) => r.textContent?.trim());
+
+  it('marks only the latest row active when the brain never reports an end', async () => {
+    const rows = await openRows(
+      [
+        toolStep('one', 't1', { running: true }),
+        toolStep('two', 't2', { running: true }),
+        toolStep('three', 't3', { running: true }),
+      ],
+      true,
+    );
+    expect(activeOf(rows)).toEqual(['three']);
+  });
+
+  it('marks every call still running once ends are reported', async () => {
+    const rows = await openRows(
+      [
+        toolStep('one', 't1', { success: true }),
+        toolStep('two', 't2', { running: true }),
+        toolStep('three', 't3', { running: true }),
+      ],
+      true,
+    );
+    expect(activeOf(rows)).toEqual(['two', 'three']);
+  });
+
+  it('keeps the latest row active between two calls, and none once the turn is over', async () => {
+    const steps = [
+      toolStep('one', 't1', { success: true }),
+      toolStep('two', 't2', { success: true }),
+    ];
+    expect(activeOf(await openRows(steps, true))).toEqual(['two']);
+    cleanup();
+    const rows = await openRows(steps, false);
+    expect(activeOf(rows)).toEqual([]);
+    expect(document.querySelector('.sweep')).toBeNull();
+  });
+
+  it('animates one line however long the list is', async () => {
+    const steps = Array.from({ length: 150 }, (_, i) =>
+      toolStep(`step ${i}`, `t${i}`, i === 149 ? { running: true } : { success: true }),
+    );
+    const rows = await openRows(steps, true);
+    expect(rows).toHaveLength(150);
+    const sweeps = document.querySelectorAll('.sweep');
+    expect(sweeps).toHaveLength(1);
+    expect(sweeps[0].closest('li')).toBe(rows[149]);
+  });
+
+  it('moves the leading emoji to the gutter and keeps the whole description', async () => {
+    const long = 'check every snapshot '.repeat(20).trim();
+    const [first, second, third] = await openRows(
+      [
+        toolStep(`⚙️ ${long}`, 't1', { success: true }),
+        toolStep('3 files checked', 't2', { success: true }),
+        toolStep('📄 Reading notes.md', 't3', { success: false }),
+      ],
+      false,
+    );
+    expect(first.querySelector('.gutter')?.textContent?.trim()).toBe('⚙️');
+    expect(first.querySelector('.full')?.textContent).toBe(long);
+    // A digit carries the Unicode Emoji property and is not a glyph here.
+    expect(second.querySelector('.full')?.textContent).toBe('3 files checked');
+    expect(third.querySelector('.gutter')?.textContent).toContain('Failed:');
+    expect(third.querySelector('.full')?.textContent).toBe('Reading notes.md');
+  });
 });

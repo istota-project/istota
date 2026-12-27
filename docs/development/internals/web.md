@@ -140,7 +140,7 @@ A sent message becomes a `source_type="web"` task with `output_target="web"`. It
 
 The live view streams:
 
-- **Tool use** — a single activity chip showing the active tool while it runs and a "✓ N tool calls" summary when done; expand it for the full list.
+- **Tool use** — a single activity chip showing the latest call and how many there have been; expand it for the whole list, each description in full and the running call marked while the turn is live.
 - **Real reasoning** — the model's thinking surfaces as its own activity-chip segment.
 - **Answer text** — streamed token-by-token, by the native brain and by the Claude Code brain (through `--include-partial-messages`). Short lead-in narration ("Let me check…") is held back by the narration gate (`scheduler.stream_text_gate_chars`) so it can't leak into the answer area.
 
