@@ -377,19 +377,17 @@
                 <td class="card-hidden">{i.facility || ''}</td>
                 <td class="notes card-hidden cell-truncate">{i.notes || ''}</td>
                 <td class="col-actions">
-                  <div class="row-actions-inner">
-                    <KebabMenu
-                      ariaLabel="Immunization actions"
-                      items={[
-                        { label: 'Edit', href: `${base}/health/immunizations/detail?id=${i.id}` },
-                        {
-                          label: 'Delete',
-                          danger: true,
-                          onSelect: () => deleteTargetId.ask(i.id),
-                        },
-                      ]}
-                    />
-                  </div>
+                  <KebabMenu
+                    ariaLabel="Immunization actions"
+                    items={[
+                      { label: 'Edit', href: `${base}/health/immunizations/detail?id=${i.id}` },
+                      {
+                        label: 'Delete',
+                        danger: true,
+                        onSelect: () => deleteTargetId.ask(i.id),
+                      },
+                    ]}
+                  />
                 </td>
               </tr>
             {/each}
@@ -471,11 +469,6 @@
     max-width: 260px;
     color: var(--text-muted);
   }
-  .row-actions-inner {
-    display: flex;
-    justify-content: flex-end;
-    gap: var(--space-1);
-  }
   a.link {
     color: var(--text-primary);
     text-decoration: none;
@@ -507,15 +500,17 @@
     td.date {
       color: var(--text-muted);
     }
+    /* One line of the name beside it, which is larger here. */
+    td.col-actions {
+      display: grid;
+      align-items: center;
+      height: calc(var(--text-base) * var(--leading-normal));
+    }
     td.vaccine,
     td.date {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-    }
-    .row-actions-inner {
-      min-height: var(--touch-min);
-      align-items: center;
     }
   }
 </style>

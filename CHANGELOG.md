@@ -59,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The menu button at the end of a table row is level with the row, where it sat a little above it. In a briefing's settings on a phone it is beside the title, no longer alone on a line below.
+- An open briefing's title is the size of every other page title, and on a phone the line under it no longer breaks in the middle of a fact.
 - An approval opened from the bell shows the question. A long answer was cut off before it, so you saw only how the answer began. Open now takes you to the message in the chat that the approval is about.
 - `f` stars the feed post that is open. It starred the one under the pointer in the page behind it.
 - A long article in the feed list is marked as read. One more than two screens tall never was.
