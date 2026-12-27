@@ -184,7 +184,9 @@ Keep `env` inside `uv run`, and keep `-n0`. On a machine where `uv` runs in a de
 | `fake_talk` | The Talk double, behind every place the daemon gets its client |
 | `fake_talk_web` | The same double, also behind the clients that the web process builds |
 
-Some fixtures apply to every test. They remove credentials and settings from the environment, refuse lookups over the network, and reset what one process keeps between tests, such as the event loop, the pooled HTTP client and the warnings that print once.
+Some fixtures apply to every test. They remove credentials and settings from the environment, refuse lookups over the network, put a `claude` that refuses to run first on `PATH`, and reset what one process keeps between tests, such as the event loop, the pooled HTTP client and the warnings that print once.
+
+So a test never starts your own Claude Code, except in the `live` tier. A test that needs an answer from the model patches the completer or puts its own `claude` ahead of the refusing one.
 
 ## Testing skills
 
