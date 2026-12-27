@@ -39,6 +39,7 @@ const mount = () =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
   __history.reset('/istota/money/transactions/');
   selectedAccount.set('');
   selectedYear.set(2026);
@@ -61,6 +62,18 @@ beforeEach(() => {
   });
 });
 afterEach(cleanup);
+
+it('keeps a collapsed account group collapsed on the next visit', async () => {
+  mount();
+  await fireEvent.click(await screen.findByRole('button', { name: 'Show Assets' }));
+  expect(screen.queryByRole('button', { name: 'Checking' })).toBeNull();
+  cleanup();
+
+  mount();
+  const caret = await screen.findByRole('button', { name: 'Show Assets' });
+  expect(caret).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByRole('button', { name: 'Checking' })).toBeNull();
+});
 
 it('starts another account at the top of the list', async () => {
   vi.mocked(getTransactions).mockResolvedValue({

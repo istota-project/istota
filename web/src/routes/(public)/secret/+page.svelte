@@ -4,7 +4,8 @@
    * `/istota/secret?token=` with this document whatever the token: a
    * credential link, a held-mail review link (`draft_review`), a Google
    * connect link (`google_connect`), a scheduled job's approval link
-   * (`job_approval`), or a dead one.
+   * (`job_approval`), a link that opens a relic on one device
+   * (`relic_device`), one that shares it (`relic_share`), or a dead one.
    *
    * The token comes from the address. `getSecretLink` says which link it is,
    * and that link's own component reads its view and answers. A link that died
@@ -26,6 +27,8 @@
   import DraftReviewLink from '$lib/components/public/DraftReviewLink.svelte';
   import GoogleLink from '$lib/components/public/GoogleLink.svelte';
   import JobApprovalLink from '$lib/components/public/JobApprovalLink.svelte';
+  import RelicDevice from '$lib/components/public/RelicDevice.svelte';
+  import RelicShare from '$lib/components/public/RelicShare.svelte';
   import { translator, type Strings } from '$lib/i18n/strings';
   import { getSecretLink, type SecretLinkIntent } from '$lib/publicApi';
 
@@ -103,6 +106,10 @@
   <GoogleLink {token} />
 {:else if intent === 'job_approval'}
   <JobApprovalLink {token} />
+{:else if intent === 'relic_device'}
+  <RelicDevice {token} />
+{:else if intent === 'relic_share'}
+  <RelicShare {token} />
 {:else}
   <PublicPage {botName} {mark} title={shown.heading} {t} {lang}>
     <Alert variant={shown.variant} role="note">

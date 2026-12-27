@@ -87,6 +87,9 @@ async def test_route_scopes_real_framework_sources(tmp_path, monkeypatch):
             db.add_message(conn, user + "room", role="user", body="falcon message " + user, origin_surface="web", author_user_id=user)
             chunk(conn, user, "memory_file", "falcon memory " + user)
             conn.execute("INSERT INTO knowledge_facts (user_id,subject,predicate,object) VALUES (?, 'falcon', 'owner', ?)", (user, user))
+            conn.execute(
+                "INSERT INTO relics (id, user_id, slug, title, source_path, size, digest) VALUES (?, ?, 'falcon', ?, 'x', 1, '')",
+                (("a" if user == "alice" else "b") * 16, user, "falcon page " + user))
     web._oauth.nextcloud.authorize_access_token = AsyncMock(return_value={"user_id": "alice"})
     async with AsyncClient(transport=ASGITransport(app=app), base_url="https://example.com") as client:
         assert (await client.get("/istota/api/search?q=falcon")).status_code == 401
@@ -94,7 +97,7 @@ async def test_route_scopes_real_framework_sources(tmp_path, monkeypatch):
         response = await client.get("/istota/api/search?q=falcon&user_id=bob")
         assert response.status_code == 200
         data = response.json()
-        assert [g["source"] for g in data["groups"]] == ["chats", "rooms", "memory", "facts"]
+        assert [g["source"] for g in data["groups"]] == ["chats", "rooms", "memory", "facts", "relics"]
         assert all(len(g["results"]) == 1 and g["error"] is None for g in data["groups"])
         assert "bob" not in json.dumps(data)
         for params in ({"q": "x" * 201}, {"limit": 26}, {"offset": 501}, {"limit": 0}):

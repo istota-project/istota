@@ -14,12 +14,15 @@
     userId,
     controller = createSearch(userId),
     features = {},
+    navigate = (url: string) => window.location.assign(url),
   }: {
     open?: boolean;
     /** Whose recent searches to show. Read once: remount the dialog for another user. */
     userId: string;
     features?: Partial<User['features']>;
     controller?: ReturnType<typeof createSearch>;
+    /** A full page load, for a relic: its address is the server's, not the router's. */
+    navigate?: (url: string) => void;
   } = $props();
   const sourceOptions = $derived.by(() => {
     const options = [
@@ -30,6 +33,7 @@
       { value: 'facts', label: 'Facts' },
     ];
     const modules = [
+      ['relics', 'Relics'],
       ['briefings', 'Briefings'],
       ['feeds', 'Feeds'],
       ['health', 'Health'],
@@ -75,7 +79,8 @@
     controller.rememberQuery();
     open = false;
     await tick();
-    if (href) await goto(href);
+    if (href && hit.link?.type === 'relic') navigate(href);
+    else if (href) await goto(href);
     else if (file) viewer.openFile(file);
   }
 

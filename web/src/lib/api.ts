@@ -215,7 +215,7 @@ export interface User {
     health: boolean;
     briefings: boolean;
     workspace?: boolean;
-    /** The Files page: a workspace, a connection, or shares from other servers (#849). */
+    /** The Files page: a workspace, a connection, relics, or shares from other servers (#849). */
     files?: boolean;
     groups?: boolean;
     google_workspace: boolean;
@@ -227,6 +227,8 @@ export interface User {
     sharing_ocm?: boolean;
     /** Settings > Assignments; absent on a server that predates it. */
     assignments?: boolean;
+    /** The Relics view of Files; absent on a server that predates it. */
+    relics?: boolean;
   };
   // null when the operator hasn't enabled encrypted token storage.
   nextcloud_token?: NextcloudTokenStatus | null;
@@ -2786,6 +2788,119 @@ export function getMobilePairing(
 /** Withdraw a code nobody has scanned. The server answers 204 whether or not one was live. */
 export function cancelMobilePairing(id: number): Promise<void> {
   return apiFetch(`/mobile/pairings/${id}`, { method: 'DELETE' });
+}
+
+/** A browser allowed to open one relic without signing in. */
+export interface RelicDevice {
+  id: number;
+  label: string;
+  added_at: string;
+  last_used_at: string | null;
+}
+
+/** A relic's public link, as the list says it: not where it opens. */
+export interface RelicShare {
+  /** Serves later versions too, rather than a copy of the one shared. */
+  follows: boolean;
+  /** Visitors get an earlier version than the relic has now. */
+  older: boolean;
+  /** What it serves is gone, so it opens nothing until it is shared again. */
+  missing: boolean;
+  /** Null until somebody stops it. */
+  expires_at: string | null;
+  shared_at: string;
+}
+
+/** A page Istota made for the user. */
+export interface Relic {
+  id: string;
+  name: string;
+  title: string;
+  /** Where it opens, a path on this origin. The server's page, not the app's. */
+  address: string;
+  /** The file it was saved from: below the user's folder, or absolute. */
+  source_path: string;
+  saved_at: string;
+  /** Its file is gone, so it opens nothing until it is saved again. */
+  missing: boolean;
+  devices: RelicDevice[];
+  share: RelicShare | null;
+}
+
+export interface RelicList {
+  relics: Relic[];
+  max_devices: number;
+}
+
+/** A one-use link that lets one browser open a relic. */
+export interface RelicDeviceLink {
+  /** Gives access: shown in the dialog, and in no log, address or store. */
+  address: string;
+  /** Seconds left at receipt; counted from receipt, so clock skew does not matter. */
+  expires_in: number;
+  /** The server has no address another device could reach. */
+  this_computer_only: boolean;
+  /** The devices there were when the link was made: a later one came through it. */
+  devices: RelicDevice[];
+}
+
+/** What the relic is now, and its share with the address. */
+export interface RelicShareState {
+  /** Names the version sharing would share; null when its file is gone. */
+  digest: string | null;
+  share: (RelicShare & { address: string | null }) | null;
+  this_computer_only: boolean;
+}
+
+/** The caller's relics, the last saved first. 404 while `[relics]` is off. */
+export function getRelics(): Promise<RelicList> {
+  return apiFetch('/relics');
+}
+
+/** Delete a relic with its saved data and its devices. */
+export function removeRelic(id: string): Promise<void> {
+  return apiFetch(`/relics/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+/** Shut one browser out of a relic, at once. */
+export function removeRelicDevice(id: string, deviceId: number): Promise<void> {
+  return apiFetch(`/relics/${encodeURIComponent(id)}/devices/${deviceId}`, { method: 'DELETE' });
+}
+
+/** Make a link for one more device. It ends the relic's last unused one. */
+export function createRelicDeviceLink(id: string): Promise<RelicDeviceLink> {
+  return apiFetch(`/relics/${encodeURIComponent(id)}/device-link`, { method: 'POST' });
+}
+
+/** A relic's HTML as text, for a link. */
+export function relicSourceAddress(id: string): string {
+  return `${base}/api/relics/${encodeURIComponent(id)}/source`;
+}
+
+export function getRelicShare(id: string): Promise<RelicShareState> {
+  return apiFetch(`/relics/${encodeURIComponent(id)}/share`);
+}
+
+/**
+ * Give a relic a public link, or its link another version or end. 409 `changed`
+ * when `digest` is not the version it has now.
+ */
+export function shareRelic(
+  id: string,
+  digest: string,
+  version: 'this' | 'later',
+  days: 7 | 30 | null,
+): Promise<RelicShareState> {
+  return apiFetch(`/relics/${encodeURIComponent(id)}/share`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ digest, version, days }),
+  });
+}
+
+/** End a relic's public link for good. */
+export function unshareRelic(id: string): Promise<void> {
+  return apiFetch(`/relics/${encodeURIComponent(id)}/share`, { method: 'DELETE' });
 }
 
 /** Revoke one device token, leaving the phone's location token alone. 404 for a row that is not the caller's. */
@@ -7919,7 +8034,9 @@ export function setCredentialBackup(
 }
 
 export type SearchLink =
-  { type: 'route'; path: string; params: Record<string, string> } | { type: 'file'; path: string };
+  | { type: 'route'; path: string; params: Record<string, string> }
+  | { type: 'file'; path: string }
+  | { type: 'relic'; id: string };
 export interface SearchHit {
   cursor?: { ts: string; id: number } | null;
   id: string;

@@ -15,7 +15,7 @@ So what matters most is where Istota encrypts to a classical public key and some
 
 | What | Primitive | Quantum exposure |
 |---|---|---|
-| Stored credentials: connected services, mail account passwords, Garmin tokens, Open Cloud Mesh secrets, calendar feed addresses, config changes waiting to be applied, and the Google OAuth tokens in their own table | Fernet (AES-128-CBC with HMAC-SHA256). The key is scrypt of `ISTOTA_SECRET_KEY` under a fixed salt, N=2^14, r=8, p=1 | None from Shor. Grover leaves AES-128 at category 1 |
+| Stored credentials: connected services, mail account passwords, Garmin tokens, Open Cloud Mesh secrets, calendar feed addresses, the public links of relics, config changes waiting to be applied, and the Google OAuth tokens in their own table | Fernet (AES-128-CBC with HMAC-SHA256). The key is scrypt of `ISTOTA_SECRET_KEY` under a fixed salt, N=2^14, r=8, p=1 | None from Shor. Grover leaves AES-128 at category 1 |
 | Web OAuth tokens, only with `[web] token_storage = "encrypted"` | Fernet under a second key, `ISTOTA_WEB_TOKEN_KEY`, with the same scrypt parameters | As above |
 | Credential backup archive | The KeePass file and its `PASSWORD.txt` in a tar, encrypted with age to an X25519 recipient | Yes. X25519 alone protects the archive, and the user keeps the file wherever they like |
 | KeePass export and installation backup | KDBX 4, ChaCha20 with a 256-bit key, Argon2id: 256 MiB and 8 iterations for an interactive export, 64 MiB and 2 for a backup | None |
@@ -25,7 +25,8 @@ So what matters most is where Istota encrypts to a classical public key and some
 | Config copies, without a master key | None. A credential still written in `config.toml` leaves the machine readable | Not encrypted |
 | Key files: the master key, the web token key, the stack's secret files, the push signing key, the APNs key, the credential broker's CA key, relay capability files, the paired WhatsApp session | Plain files, protected by mode and location | Does not apply |
 | The password in `rclone.conf` | rclone's "obscure": AES-256-CTR under a key published in rclone's source, so anyone who can read the file can reverse it. The file is 0600 on the machine, outside every container, where doctor cannot see it | Does not apply |
-| Tokens and links: location ingest, calendar feed, web sign-in, secret links, one-use links | 256 random bits, stored as SHA-256 | None |
+| Tokens and links: location ingest, calendar feed, web sign-in, secret links, one-use links, devices that open a relic, public links of relics | 256 random bits, stored as SHA-256 | None |
+| Two addresses of a relic: the one its icon on a home screen opens, and the one the page inside a public link is loaded from | HMAC-SHA256 of the device's or link's token, stored as SHA-256 | None |
 | Web passwords | scrypt, N=32768, r=8, p=1, a 16-byte salt, 32-byte output | None |
 
 Snapshots and config copies are encrypted whenever a master key is set, and there is no switch. When the key is refused or a file cannot be encrypted, that copy is not made, and no plain one is written in its place. A snapshot made under an older master key is skipped for the next older one, or refused when a restore names its `--date`. [Backups](backups.md#encryption) shows how to open one by hand.

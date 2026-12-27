@@ -1,0 +1,370 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
+import Viewer from './Viewer.svelte';
+import type { OpenView, SharedView } from './view';
+
+const VIEW: OpenView = {
+  state: 'open',
+  title: 'Words',
+  sandbox: 'allow-scripts allow-modals',
+  version: 'v1',
+  document: '/istota/relics/0123456789abcdef/document',
+  data: '/istota/relics/0123456789abcdef/data',
+  check: '/istota/relics/0123456789abcdef/version',
+  sign_in: '/istota/login?next=relic-0123456789abcdef',
+  device: false,
+};
+
+let status = { data: 204, check: 200 };
+let version = 'v1';
+const requests = vi.fn(async (address: string, _init?: RequestInit) => {
+  if (address === VIEW.data) return new Response(null, { status: status.data });
+  return new Response(JSON.stringify({ version }), { status: status.check });
+});
+const saves = () =>
+  requests.mock.calls
+    .filter(([address]) => address === VIEW.data)
+    .map(([, init]) => JSON.parse(String(init?.body)));
+
+function open(reload = vi.fn(), view: OpenView | SharedView = VIEW) {
+  render(Viewer, { view, reload });
+  const frame = document.querySelector('iframe')!;
+  return { frame, reload };
+}
+
+async function say(data: unknown, source: MessageEventSource | null) {
+  window.dispatchEvent(new MessageEvent('message', { data, source, origin: 'null' }));
+  await tick();
+}
+
+function visibility(state: 'visible' | 'hidden') {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(state);
+  document.dispatchEvent(new Event('visibilitychange'));
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal('fetch', requests);
+  requests.mockClear();
+  status = { data: 204, check: 200 };
+  version = 'v1';
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe('the frame', () => {
+  it('has its sandbox before it has an address, and starts after the viewer listens', () => {
+    const steps: string[] = [];
+    const real = window.addEventListener.bind(window);
+    vi.spyOn(window, 'addEventListener').mockImplementation(((type: string, ...rest: unknown[]) => {
+      if (type === 'message') steps.push('listen');
+      return (real as (...args: unknown[]) => void)(type, ...rest);
+    }) as typeof window.addEventListener);
+    const setAttribute = Element.prototype.setAttribute;
+    vi.spyOn(Element.prototype, 'setAttribute').mockImplementation(function (
+      this: Element,
+      name: string,
+      value: string,
+    ) {
+      if (this.tagName === 'IFRAME' && (name === 'sandbox' || name === 'src')) steps.push(name);
+      return setAttribute.call(this, name, value);
+    });
+    const { frame } = open();
+    expect(steps).toEqual(['listen', 'sandbox', 'src']);
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-modals');
+    expect(frame.getAttribute('src')).toBe(VIEW.document);
+    expect(frame.getAttribute('referrerpolicy')).toBe('no-referrer');
+    expect(frame.title).toBe('Words');
+  });
+});
+
+describe('messages', () => {
+  it('counts only when they come from the frame itself', async () => {
+    const { frame } = open();
+    const other = document.body.appendChild(document.createElement('iframe'));
+    for (const source of [window, other.contentWindow, null]) {
+      await say({ type: 'set', key: 'a', value: '1' }, source);
+      await say({ type: 'open', url: 'https://example.com/' }, source);
+    }
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(saves()).toEqual([]);
+    expect(screen.queryByText('Open example.com?')).toBeNull();
+
+    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(saves()).toEqual([{ set: { a: '1' } }]);
+    other.remove();
+  });
+
+  it('are not acted on when they are of another kind', async () => {
+    const { frame } = open();
+    await say({ type: 'navigate', url: 'https://example.com/' }, frame.contentWindow);
+    await say({ type: 'open', url: 'javascript:alert(1)' }, frame.contentWindow);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(requests).not.toHaveBeenCalled();
+  });
+});
+
+describe('a link out', () => {
+  it('opens from the viewer’s own link, which shows the whole address', async () => {
+    const opened = vi.spyOn(window, 'open');
+    const { frame } = open();
+    const url = 'https://example.com/a?data=<b>1</b>';
+    await say({ type: 'open', url }, frame.contentWindow);
+    const shown = 'https://example.com/a?data=%3Cb%3E1%3C/b%3E';
+    expect(screen.getByText(shown)).toBeInTheDocument();
+    // Not at once: a tap meant for the page must not land on it.
+    expect(screen.queryByRole('link', { name: 'Open' })).toBeNull();
+    await vi.advanceTimersByTimeAsync(600);
+    const link = screen.getByRole('link', { name: 'Open' });
+    expect(link).toHaveAttribute('href', shown);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(opened).not.toHaveBeenCalled();
+
+    link.addEventListener('click', (event) => event.preventDefault());
+    await fireEvent.click(link);
+    // Still in the page while the browser follows it.
+    expect(link.isConnected).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.queryByText(shown)).toBeNull();
+  });
+
+  it('cannot be swapped under a finger', async () => {
+    const { frame } = open();
+    await say({ type: 'open', url: 'https://example.com/' }, frame.contentWindow);
+    await vi.advanceTimersByTimeAsync(600);
+    await say({ type: 'open', url: 'https://evil.example/?data' }, frame.contentWindow);
+    expect(screen.getByText('Open evil.example?')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Open' })).toBeNull();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(screen.getByRole('link', { name: 'Open' })).toHaveAttribute(
+      'href',
+      'https://evil.example/?data',
+    );
+  });
+
+  it('can be refused', async () => {
+    const { frame } = open();
+    await say({ type: 'open', url: 'https://example.com/' }, frame.contentWindow);
+    await fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    expect(screen.queryByText('Open example.com?')).toBeNull();
+  });
+});
+
+describe('saving', () => {
+  it('puts the change where the server takes it', async () => {
+    const { frame } = open();
+    await say({ type: 'clear' }, frame.contentWindow);
+    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+    await vi.advanceTimersByTimeAsync(500);
+    const [address, init] = requests.mock.calls[0];
+    expect(address).toBe(VIEW.data);
+    expect(init).toMatchObject({ method: 'PUT', redirect: 'error', keepalive: true });
+    // A `mode` other than the default would send `Origin: null` under no-referrer.
+    expect(init).not.toHaveProperty('mode');
+    expect(saves()).toEqual([{ clear: true, set: { a: '1' } }]);
+  });
+
+  it('leaves a large change out of keepalive, which has a cap', async () => {
+    const { frame } = open();
+    await say({ type: 'set', key: 'a', value: 'ł'.repeat(40_000) }, frame.contentWindow);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(requests.mock.calls[0][1]).toMatchObject({ keepalive: false });
+  });
+
+  it('shows a mark while a change is not saved, and takes it away', async () => {
+    const { frame } = open();
+    status.data = 500;
+    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+    expect(screen.queryByText('Not saved')).toBeNull();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(screen.getByText('Not saved')).toBeInTheDocument();
+    status.data = 204;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(screen.queryByText('Not saved')).toBeNull();
+    expect(saves()).toEqual([{ set: { a: '1' } }, { set: { a: '1' } }]);
+  });
+
+  it('offers to sign in when access is gone, and keeps the page and the change', async () => {
+    const { frame } = open();
+    status.data = 401;
+    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+    await vi.advanceTimersByTimeAsync(500);
+    const link = screen.getByRole('link', { name: 'Sign in' });
+    expect(link).toHaveAttribute('href', VIEW.sign_in);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(frame.isConnected).toBe(true);
+    // Back from signing in, in the other tab.
+    status.data = 204;
+    visibility('visible');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves()).toHaveLength(2);
+    expect(screen.queryByRole('link', { name: 'Sign in' })).toBeNull();
+  });
+
+  it('tells a device that was removed how to come back, not to sign in', async () => {
+    const { frame } = open(undefined, { ...VIEW, device: true });
+    status.data = 401;
+    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(screen.getByText('This device can no longer open this page')).toBeInTheDocument();
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(frame.isConnected).toBe(true);
+    // Back from the new link, in the other tab.
+    status.data = 204;
+    visibility('visible');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves()).toEqual([{ set: { a: '1' } }, { set: { a: '1' } }]);
+    expect(screen.queryByText('This device can no longer open this page')).toBeNull();
+  });
+
+  it('does not wait when the page is put away', async () => {
+    const { frame } = open();
+    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+    visibility('hidden');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves()).toEqual([{ set: { a: '1' } }]);
+  });
+});
+
+describe('a newer version', () => {
+  it('is looked for every five minutes and when the page comes back', async () => {
+    open();
+    await vi.advanceTimersByTimeAsync(299_000);
+    expect(requests).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(requests).toHaveBeenCalledTimes(1);
+    visibility('hidden');
+    await vi.advanceTimersByTimeAsync(900_000);
+    expect(requests).toHaveBeenCalledTimes(1);
+    visibility('visible');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('Updated')).toBeNull();
+  });
+
+  it('is offered and never loaded by itself, and a reload saves first', async () => {
+    const { frame, reload } = open();
+    version = 'v2';
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.getByText('Updated')).toBeInTheDocument();
+    expect(reload).not.toHaveBeenCalled();
+    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+    reload.mockImplementation(() => expect(saves()).toEqual([{ set: { a: '1' } }]));
+    await fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('reloads though the save never ends', async () => {
+    const { frame, reload } = open();
+    version = 'v2';
+    await vi.advanceTimersByTimeAsync(300_000);
+    requests.mockImplementationOnce(() => new Promise(() => {}));
+    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+    await fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not offered twice after it was put off, until there is another', async () => {
+    open();
+    version = 'v2';
+    await vi.advanceTimersByTimeAsync(300_000);
+    await fireEvent.click(screen.getByRole('button', { name: 'Later' }));
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.queryByText('Updated')).toBeNull();
+    version = 'v3';
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.getByText('Updated')).toBeInTheDocument();
+  });
+
+  it('says nothing when the check fails, and offers to sign in when access is gone', async () => {
+    open();
+    requests.mockRejectedValueOnce(new TypeError('no network'));
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.queryByRole('status')).toBeNull();
+    status.check = 401;
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.getByRole('link', { name: 'Sign in' })).toBeInTheDocument();
+    status.check = 200;
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.queryByRole('link', { name: 'Sign in' })).toBeNull();
+  });
+});
+
+describe('a relic somebody shared', () => {
+  const KEY = 'istota:relic-share:fedcba9876543210';
+  const SHARED: SharedView = {
+    state: 'open',
+    shared: 'fedcba9876543210',
+    title: 'Words',
+    sandbox: VIEW.sandbox,
+    document: '/r/the-key/document',
+    bot_name: 'Zoe',
+  };
+
+  beforeEach(() => localStorage.clear());
+
+  it('says so under the frame, where the page cannot reach', () => {
+    const { frame } = open(undefined, SHARED);
+    const line = screen.getByText('Shared from Zoe');
+    expect(line.compareDocumentPosition(frame)).toBe(Node.DOCUMENT_POSITION_PRECEDING);
+    expect(frame.parentElement!.contains(line)).toBe(false);
+  });
+
+  it('starts with what this browser entered before, and keeps more of it', async () => {
+    localStorage.setItem(KEY, '[["a","1"]]');
+    const { frame } = open(undefined, SHARED);
+    expect(frame.name).toBe('[["a","1"]]');
+    await say({ type: 'set', key: 'b', value: '2' }, frame.contentWindow);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(localStorage.getItem(KEY)).toBe('[["a","1"],["b","2"]]');
+    expect(screen.queryByText('Not saved')).toBeNull();
+  });
+
+  it('asks the server for nothing, however long it is open', async () => {
+    const { frame } = open(undefined, SHARED);
+    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+    await vi.advanceTimersByTimeAsync(600_000);
+    visibility('hidden');
+    visibility('visible');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).not.toHaveBeenCalled();
+    expect(screen.queryByRole('link', { name: 'Sign in' })).toBeNull();
+  });
+
+  it('works and says so when the browser keeps nothing', async () => {
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError');
+    });
+    const { frame } = open(undefined, SHARED);
+    expect(frame.name).toBe('[]');
+    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(screen.getByText('Not saved')).toBeInTheDocument();
+    expect(screen.getByText(/gone when you close the page/)).toBeInTheDocument();
+  });
+
+  it('is in the owner’s preview a page that keeps nothing anywhere', async () => {
+    localStorage.setItem('istota:relic-share:null', '[["a","1"]]');
+    const { frame } = open(undefined, { ...SHARED, shared: null });
+    expect(frame.hasAttribute('name')).toBe(false);
+    await say({ type: 'set', key: 'b', value: '2' }, frame.contentWindow);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(localStorage).toHaveLength(1);
+    expect(localStorage.getItem('istota:relic-share:null')).toBe('[["a","1"]]');
+    expect(requests).not.toHaveBeenCalled();
+    expect(screen.queryByText('Not saved')).toBeNull();
+    expect(screen.getByText('Preview: what anyone with the link would see')).toBeInTheDocument();
+    expect(screen.queryByText(/Shared from/)).toBeNull();
+  });
+});

@@ -1,0 +1,403 @@
+"""The viewer, the relic's document, its version and its saved data, for a signed-in owner, on the real app."""
+
+import html
+import json
+import re
+from unittest.mock import AsyncMock
+
+import pytest
+
+from tests.test_web_app import _make_config, _needs_web_deps, _patch_app
+
+pytestmark = _needs_web_deps
+
+try:
+    from httpx import ASGITransport, AsyncClient
+except ImportError:  # pragma: no cover - covered by _needs_web_deps
+    pass
+
+from fastapi import Response
+
+from istota.config import UserConfig, WebConfig
+from istota.relics import policy, store
+
+ORIGIN = {"origin": "https://example.com"}
+FRAMED = {"sec-fetch-dest": "iframe", "sec-fetch-site": "same-origin"}
+PAGE = "<!doctype html><h1>Słowa</h1>"
+UNKNOWN = "0123456789abcdef"
+
+
+@pytest.fixture
+def config(tmp_path):
+    cfg = _make_config(tmp_path, users={
+        "alice": UserConfig(display_name="Alice"), "bob": UserConfig(display_name="Bob"),
+    })
+    cfg.admin_users = {"bob"}
+    return cfg
+
+
+@pytest.fixture
+def relic(config):
+    return store.save(config.db_path, "alice", slug="words", title="Words", source_path="words.html",
+                      content=PAGE.encode(), max_per_user=50)
+
+
+@pytest.fixture
+async def client(config):
+    async with AsyncClient(transport=ASGITransport(app=_patch_app(config)), base_url="https://example.com") as c:
+        yield c
+
+
+async def _login(client, user_id="alice"):
+    import istota.webui.app as mod
+
+    mod._oauth.nextcloud.authorize_access_token = AsyncMock(return_value={"user_id": user_id})
+    response = await client.get("/istota/callback", follow_redirects=False)
+    client.cookies.clear()
+    return response.cookies
+
+
+def _url(relic_id, what):
+    return f"/istota/relics/{relic_id}/{what}"
+
+
+async def _get(client, path, cookies=None, headers=None):
+    client.cookies.clear()
+    return await client.get(path, cookies=cookies, headers=headers, follow_redirects=False)
+
+
+async def _document(client, relic_id, cookies=None, headers=FRAMED):
+    client.cookies.clear()
+    return await client.get(_url(relic_id, "document"), cookies=cookies, headers=headers, follow_redirects=False)
+
+
+async def _put(client, relic_id, body, cookies=None, headers=ORIGIN):
+    client.cookies.clear()
+    kind = {"content": body} if isinstance(body, bytes) else {"json": body}
+    return await client.put(_url(relic_id, "data"), cookies=cookies, headers=headers, **kind)
+
+
+def _seen(answer):
+    """Everything a browser gets but the renewal of its own session."""
+    headers = {k: v for k, v in answer.headers.items() if k not in ("set-cookie", "vary")}
+    return answer.status_code, headers, answer.content
+
+
+# --- the viewer --------------------------------------------------------------
+
+# What a browser sends when the address is opened.
+OPENED = {"sec-fetch-dest": "document", "sec-fetch-site": "none"}
+
+
+@pytest.fixture(autouse=True)
+def bundle(tmp_path, monkeypatch):
+    folder = tmp_path / "render" / "relic-viewer"
+    folder.mkdir(parents=True)
+    (folder / "viewer.js").write_text("run()")
+    (folder / "viewer.css").write_text("a{}")
+    monkeypatch.setenv("ISTOTA_WEB_RENDER_DIR", str(tmp_path / "render"))
+    return folder
+
+
+async def _viewer(client, relic_id, cookies=None, headers=OPENED):
+    return await _get(client, f"/istota/relics/{relic_id}/", cookies, headers)
+
+
+def _view(answer):
+    return json.loads(html.unescape(re.search(r'data-view="([^"]*)"', answer.text)[1]))
+
+
+async def test_the_viewer_frames_its_own_document_and_no_other(client, config, relic):
+    answer = await _viewer(client, relic.id, await _login(client))
+    assert (answer.status_code, answer.headers["content-type"]) == (200, "text/html; charset=utf-8")
+    for name, value in policy.viewer_headers("https://example.com", _url(relic.id, "document")).items():
+        assert answer.headers.get_list(name) == [value], name
+    view = _view(answer)
+    assert view == {
+        "state": "open", "title": "Words", "sandbox": policy.FRAME_SANDBOX, "version": relic.digest,
+        "document": _url(relic.id, "document"), "data": _url(relic.id, "data"),
+        "check": _url(relic.id, "version"), "sign_in": f"/istota/login?next=relic-{relic.id}",
+        "device": False,
+    }
+    # Nothing it holds is the page's content or what was saved.
+    assert "Słowa" not in answer.text
+
+
+async def test_a_title_stays_text(client, config):
+    title = "</title><script>alert(1)</script>"
+    made = store.save(config.db_path, "alice", slug="x", title=title, source_path="x", content=b"x", max_per_user=50)
+    answer = await _viewer(client, made.id, await _login(client))
+    assert _view(answer)["title"] == title
+    assert "<script>" not in answer.text
+    assert f"<title>{html.escape(title)}</title>" in answer.text
+
+
+async def test_every_refusal_of_the_viewer_reads_the_same(client, config, relic):
+    alice, bob = await _login(client), await _login(client, "bob")
+
+    async def both(cookies):
+        return [await _viewer(client, relic_id, cookies) for relic_id in (relic.id, UNKNOWN)]
+
+    answers = [*await both(None), *await both(bob), (await both(alice))[1]]
+    # An old browser is told so only about a page it may open.
+    answers.append(await _viewer(client, relic.id, bob, {}))
+    config.relics.enabled = False
+    answers.append(await _viewer(client, relic.id, alice))
+
+    # The way back after signing in names the id that was asked for.
+    asked = [json.dumps(_seen(a), default=repr).replace(UNKNOWN, relic.id) for a in answers]
+    assert len(set(asked)) == 1
+    first = answers[0]
+    assert first.status_code == 404
+    assert _view(first) == {
+        "state": "refused", "bot_name": config.bot_name, "sign_in": f"/istota/login?next=relic-{relic.id}"}
+    for name, value in policy.message_headers().items():
+        assert first.headers.get_list(name) == [value], name
+
+
+async def test_an_address_that_is_no_id_is_refused_without_repeating_it(client, config):
+    answer = await _viewer(client, "a.b;c", await _login(client))
+    assert answer.status_code == 404
+    assert _view(answer)["sign_in"] == "/istota/login"
+    assert "a.b" not in answer.text
+
+
+@pytest.mark.parametrize("headers", [{}, {"sec-fetch-site": "none"}, {"sec-fetch-dest": "document"}])
+async def test_a_browser_whose_frame_would_be_refused_is_told_so(client, config, relic, headers):
+    answer = await _viewer(client, relic.id, await _login(client), headers)
+    assert answer.status_code == 200
+    assert _view(answer) == {"state": "old_browser", "bot_name": config.bot_name}
+    assert "frame-src" not in answer.headers["content-security-policy"]
+
+
+async def test_the_owner_of_a_relic_with_no_file_is_told_to_save_it_again(client, config, relic):
+    store.delete_files(config.db_path, relic.id)
+    answer = await _viewer(client, relic.id, await _login(client))
+    assert _view(answer) == {"state": "missing", "bot_name": config.bot_name}
+
+
+async def test_a_checkout_without_the_bundle_says_so_whoever_asks(client, config, relic, bundle):
+    (bundle / "viewer.js").unlink()
+    alice = await _viewer(client, relic.id, await _login(client))
+    nobody = await _viewer(client, UNKNOWN)
+    assert _seen(alice) == _seen(nobody)
+    assert (alice.status_code, alice.headers["content-type"]) == (503, "text/plain; charset=utf-8")
+    assert "build the web app" in alice.text
+
+
+@pytest.mark.parametrize(("hostname", "public", "base", "origin"), [
+    ("localhost", "", "http://localhost:8080", "http://localhost:8080"),
+    ("localhost:8181", "", "http://127.0.0.1:8181", "http://127.0.0.1:8181"),
+    ("localhost:8181", "relics.example.com", "https://relics.example.com", "https://relics.example.com"),
+])
+def test_the_frame_is_named_at_the_address_the_browser_is_at(client, config, hostname, public, base, origin):
+    from istota.webui import app as web
+
+    config.site.hostname, config.site.public_hostname = hostname, public
+    assert web._page_origin(_request(base)) == origin
+
+
+def _request(base):
+    from starlette.requests import Request
+
+    return Request({"type": "http", "method": "GET", "path": "/", "query_string": b"",
+                    "headers": [(b"host", base.partition("//")[2].encode())]})
+
+
+async def test_without_sign_in_the_viewer_opens_on_loopback(client, config, relic):
+    config.users.pop("bob")
+    config.web = WebConfig(enabled=True, auth=["none"], port=8766)
+    client.base_url = "http://127.0.0.1:8766"
+    answer = await _viewer(client, relic.id)
+    assert _view(answer)["state"] == "open"
+    assert f"frame-src http://127.0.0.1:8766{_url(relic.id, 'document')};" in answer.headers["content-security-policy"]
+
+
+async def test_the_viewers_files_are_kept_by_the_browser_that_asked(client, relic):
+    page = (await _viewer(client, relic.id, await _login(client))).text
+    script = re.search(r'src="([^"]+)"', page)[1]
+    style = re.search(r'<link rel="stylesheet" href="([^"]+)"', page)[1]
+    for path, body, kind in ((script, "run()", "text/javascript"), (style, "a{}", "text/css")):
+        answer = await _get(client, path)
+        assert (answer.status_code, answer.text) == (200, body)
+        assert answer.headers["content-type"].startswith(kind)
+        # `private`: a cache in front of the install would store it with a renewed session cookie.
+        assert answer.headers["cache-control"] == "private, max-age=31536000, immutable"
+    for wrong in (script.replace("viewer-", "viewer-0"), script.replace(".js", ".html"), script[:-6] + "000.js"):
+        assert (await _get(client, wrong)).status_code == 404
+
+
+# --- the version -------------------------------------------------------------
+
+
+async def test_an_open_page_learns_of_a_newer_version(client, config, relic):
+    cookies = await _login(client)
+    opened = _view(await _viewer(client, relic.id, cookies))
+    answer = await _get(client, opened["check"], cookies)
+    assert (answer.status_code, answer.json()) == (200, {"version": opened["version"], "device": False})
+    assert answer.headers["cache-control"] == "private, no-store"
+    store.merge_data(config.db_path, "alice", relic.id, store.DataChange(set={"a": "1"}))
+    assert (await _get(client, opened["check"], cookies)).json()["version"] == opened["version"]
+    store.save(config.db_path, "alice", slug="words", title="Words", source_path="words.html",
+               content=b"<h1>new</h1>", max_per_user=50)
+    assert (await _get(client, opened["check"], cookies)).json()["version"] != opened["version"]
+
+
+async def test_nobody_else_learns_the_version_and_each_reads_the_same(client, config, relic):
+    alice, bob = await _login(client), await _login(client, "bob")
+    answers = [
+        await _get(client, _url(relic.id, "version")),
+        await _get(client, _url(relic.id, "version"), bob),
+        await _get(client, _url(UNKNOWN, "version"), alice),
+        await _get(client, _url("words", "version"), alice),
+    ]
+    config.relics.enabled = False
+    answers.append(await _get(client, _url(relic.id, "version"), alice))
+    assert {json.dumps(_seen(a), default=repr) for a in answers} == {json.dumps(_seen(answers[0]), default=repr)}
+    assert (answers[0].status_code, answers[0].json()) == (401, {"error": "unauthorized"})
+
+
+# --- the way back after signing in -------------------------------------------
+
+
+async def test_signing_in_from_a_relic_lands_on_it(client, relic):
+    import istota.webui.app as mod
+
+    client.cookies.clear()
+    mod._oauth.nextcloud.authorize_redirect = AsyncMock(return_value=Response("hop"))
+    await client.get(f"/istota/login?go=1&next=relic-{relic.id}")
+    mod._oauth.nextcloud.authorize_access_token = AsyncMock(return_value={"user_id": "alice"})
+    answer = await client.get("/istota/callback", follow_redirects=False)
+    assert answer.headers["location"] == f"/istota/relics/{relic.id}/"
+
+
+@pytest.mark.parametrize("key", [
+    "relic-", "relic-words", "relic-../../../etc", "relic-0123456789abcdef/x", "relic-0123456789ABCDEF",
+    "relic-0123456789abcdef\n", "https://evil.example", "xrelic-0123456789abcdef"])
+def test_nothing_but_an_id_becomes_an_address(key):
+    from istota.webui.app import _post_login_target
+
+    assert _post_login_target(key) == "/istota/"
+
+
+# --- the document ------------------------------------------------------------
+
+
+async def test_the_owner_gets_the_page_with_the_saved_data_in_front(client, config, relic):
+    store.merge_data(config.db_path, "alice", relic.id, store.DataChange(set={"word": "</script>kot"}))
+    answer = await _document(client, relic.id, await _login(client))
+    assert answer.status_code == 200
+    assert answer.headers["content-type"] == "text/html; charset=utf-8"
+    assert answer.text.startswith("<!doctype html><script>(function")
+    assert answer.text.endswith("</script><h1>Słowa</h1>")
+    assert "\\u003c/script\\u003ekot" in answer.text
+    for name, value in policy.document_headers().items():
+        assert answer.headers.get_list(name) == [value], name
+
+
+async def test_every_refusal_of_access_reads_the_same(client, config, relic):
+    alice, bob = await _login(client), await _login(client, "bob")
+    refused = {
+        "nobody": await _document(client, relic.id),
+        "another user, an admin": await _document(client, relic.id, bob),
+        "an unknown id": await _document(client, UNKNOWN, alice),
+        "an unknown id, nobody": await _document(client, UNKNOWN),
+        "not an id": await _document(client, "words", alice),
+        "opened by its address": await _document(
+            client, relic.id, alice, {"sec-fetch-dest": "document", "sec-fetch-site": "none"}),
+        "no fetch metadata": await _document(client, relic.id, alice, {}),
+        "framed by another site": await _document(
+            client, relic.id, alice, {**FRAMED, "sec-fetch-site": "cross-site"}),
+    }
+    store.delete_files(config.db_path, relic.id)
+    refused["the file is missing"] = await _document(client, relic.id, alice)
+    config.relics.enabled = False
+    refused["switched off"] = await _document(client, relic.id, alice)
+
+    assert {_seen(a)[0] for a in refused.values()} == {404}
+    first = _seen(refused["nobody"])
+    assert {who: _seen(a) for who, a in refused.items() if _seen(a) != first} == {}
+    assert first[1]["content-security-policy"] == policy.document_headers()["Content-Security-Policy"]
+    assert "location" not in first[1]
+
+
+async def test_the_page_is_not_served_after_signing_out_everywhere(client, config, relic):
+    from istota.webui import auth
+
+    cookies = await _login(client)
+    assert (await _document(client, relic.id, cookies)).status_code == 200
+    from istota import db
+
+    with db.get_db(config.db_path) as conn:
+        auth.retire_sessions_in(conn, "alice")
+    assert (await _document(client, relic.id, cookies)).status_code == 404
+
+
+async def test_without_sign_in_the_one_local_user_is_the_owner(client, config, relic):
+    config.users.pop("bob")
+    config.web = WebConfig(enabled=True, auth=["none"], port=8766)
+    client.base_url = "http://127.0.0.1:8766"
+    assert (await _document(client, relic.id)).status_code == 200
+    assert (await _document(client, UNKNOWN)).status_code == 404
+
+
+# --- the saved data ----------------------------------------------------------
+
+
+async def test_a_change_is_merged_by_key(client, config, relic):
+    cookies = await _login(client)
+    first = await _put(client, relic.id, {"set": {"a": "1", "b": "2"}}, cookies)
+    assert (first.status_code, first.content) == (204, b"")
+    assert first.headers["cache-control"] == "private, no-store"
+    assert (await _put(client, relic.id, {"set": {"c": "3"}, "remove": ["a"]}, cookies)).status_code == 204
+    assert store.read_data(config.db_path, "alice", relic.id) == {"b": "2", "c": "3"}
+    assert (await _put(client, relic.id, {"clear": True, "set": {"d": "4"}}, cookies)).status_code == 204
+    assert store.read_data(config.db_path, "alice", relic.id) == {"d": "4"}
+
+
+async def test_nobody_else_can_write_and_each_reads_the_same(client, config, relic):
+    alice, bob = await _login(client), await _login(client, "bob")
+    change = {"set": {"a": "1"}}
+    answers = [
+        await _put(client, relic.id, change),
+        await _put(client, relic.id, change, bob),
+        await _put(client, UNKNOWN, change, alice),
+        await _put(client, "words", change, alice),
+        # Refused before the body is looked at.
+        await _put(client, relic.id, b"not json", bob),
+    ]
+    config.relics.enabled = False
+    answers.append(await _put(client, relic.id, change, alice))
+    assert {(a.status_code, a.content) for a in answers} == {(401, answers[0].content)}
+    assert store.read_data(config.db_path, "alice", relic.id) == {}
+
+
+@pytest.mark.parametrize("headers", [{}, {"origin": "null"}, {"origin": "https://evil.example"}])
+async def test_a_write_from_another_origin_is_refused(client, config, relic, headers):
+    answer = await _put(client, relic.id, {"set": {"a": "1"}}, await _login(client), headers)
+    assert answer.status_code == 403
+    assert store.read_data(config.db_path, "alice", relic.id) == {}
+
+
+@pytest.mark.parametrize("body", [
+    b"", b"not json", b"\xff", b"[]", b"{}", b'"set"', b"null", b"[" * 200_000,
+    b'{"set": []}', b'{"set": {"a": 1}}', b'{"set": {"a": null}}', b'{"remove": "a"}', b'{"remove": [1]}',
+    b'{"clear": 1}', b'{"clear": null, "set": {}}', b'{"set": {"a": "b"}, "other": 1}',
+    b'{"set": {"a": "b"}, "remove": ["a"]}',
+])
+async def test_anything_but_a_change_is_refused(client, config, relic, body):
+    answer = await _put(client, relic.id, body, await _login(client))
+    assert (answer.status_code, answer.json()) == (400, {"error": "bad_request"})
+    assert store.read_data(config.db_path, "alice", relic.id) == {}
+
+
+async def test_over_a_cap_is_too_large_and_changes_nothing(client, config, relic):
+    cookies = await _login(client)
+    await _put(client, relic.id, {"set": {"kept": "1"}}, cookies)
+    # The most a full copy can take on the wire: every character escaped.
+    full = {"kept": "\x01" * (store.MAX_DATA_BYTES - 4)}
+    assert (await _put(client, relic.id, {"set": full}, cookies)).status_code == 204
+    for body in ({"set": {"b": "1"}}, b'{"set": {"b": "' + b"x" * (7 * store.MAX_DATA_BYTES) + b'"}}'):
+        answer = await _put(client, relic.id, body, cookies)
+        assert (answer.status_code, answer.json()) == (413, {"error": "too_large"})
+    assert store.read_data(config.db_path, "alice", relic.id) == full

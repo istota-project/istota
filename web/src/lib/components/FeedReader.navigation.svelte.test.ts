@@ -178,3 +178,28 @@ it('renders no dialog for an invalid selection and names a titleless entry', asy
   await rerender({ index: 0 });
   expect(screen.getByRole('dialog', { name: 'Feed entry' })).toBeTruthy();
 });
+
+it('stars the post on screen with f, and leaves the key alone under the image zoom', async () => {
+  api.updateEntryStarred.mockResolvedValue(undefined);
+  const onSelect = vi.fn();
+  render(Fixture, { entries: [entry(1), entry(2)], onSelect });
+  await open();
+  await fireEvent.click(next());
+  expect(onSelect.mock.calls).toEqual([[2]]);
+  await fireEvent.keyDown(reader(), { key: 'f' });
+  expect(api.updateEntryStarred.mock.calls).toEqual([[2, true]]);
+
+  await fireEvent.click(reader().querySelector('.hero-img') as HTMLButtonElement);
+  await fireEvent.keyDown(screen.getByRole('dialog', { name: 'Image viewer' }), { key: 'f' });
+  expect(api.updateEntryStarred).toHaveBeenCalledTimes(1);
+});
+
+it('leaves out a title the caption already says', async () => {
+  const item = entry(1);
+  item.title = 'Oak. The book of decorative furniture. 1910.';
+  item.content = '<p>Oak. <b>The book of decorative furniture.</b> 1910. Internet Archive</p>';
+  render(Fixture, { entries: [item] });
+  await open();
+  expect(within(reader()).queryByRole('heading', { level: 1 })).toBeNull();
+  expect(within(reader()).getByText(/Internet Archive/)).toBeTruthy();
+});

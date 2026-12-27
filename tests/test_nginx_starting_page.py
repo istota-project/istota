@@ -64,7 +64,7 @@ def test_the_page_loads_nothing_from_elsewhere():
 WEB_UI_LOCATIONS = {"/istota/", "/istota/auth/"}
 # Under /istota/ but not pages: the chat stream and the browser console's
 # websocket are APIs, and set-password's, a secret link's, the signed-out
-# pages' calls and the calendar feed's access logs are off, which an internal
+# pages' calls, the calendar feed's and a relic's access logs are off, which an internal
 # redirect to the page would undo.
 NOT_WEB_UI_PAGES = {
     "/istota/api/chat/",
@@ -74,6 +74,7 @@ NOT_WEB_UI_PAGES = {
     "^~ /istota/public/api/",
     "= /istota/public/api/credential-link",
     "^~ /istota/calendar/",
+    "^~ /istota/relics/",
 }
 
 

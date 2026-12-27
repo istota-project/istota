@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Icon, CategoryGroup, ListRow } from '@minot/ui';
   import {
+    AppWindow,
     BookOpen,
     FileCode,
     FileText,
@@ -44,10 +45,12 @@
     onNavigateView: (event: MouseEvent, view: IndexView) => void;
   } = $props();
 
-  const ENTRIES: { view: IndexView; label: string; icon: typeof House }[] = [
+  type Entry = { view: IndexView; label: string; icon: typeof House };
+  const ENTRIES: Entry[] = [
     { view: 'recent', label: 'Recent', icon: History },
     { view: 'rooms', label: 'Rooms', icon: MessageSquare },
     { view: 'groups', label: 'Groups', icon: Users },
+    { view: 'relics', label: 'Relics', icon: AppWindow },
     { view: 'config', label: 'Configuration', icon: SlidersHorizontal },
     { view: 'skills', label: 'Skill instructions', icon: BookOpen },
     { view: 'scripts', label: 'Scripts', icon: FileCode },

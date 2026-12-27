@@ -270,16 +270,18 @@
       {/snippet}
       {#snippet tools()}
         {#if !onSettings}
-          <ToggleGroup
-            label="Layout"
-            iconOnly
-            value={$viewMode}
-            onValueChange={(mode) => viewMode.set(mode as 'grid' | 'list')}
-            options={[
-              { value: 'grid', label: 'Grid view', icon: LayoutGrid },
-              { value: 'list', label: 'List view', icon: List },
-            ]}
-          />
+          <span class="view-toggle">
+            <ToggleGroup
+              label="Layout"
+              iconOnly
+              value={$viewMode}
+              onValueChange={(mode) => viewMode.set(mode as 'grid' | 'list')}
+              options={[
+                { value: 'grid', label: 'Grid view', icon: LayoutGrid },
+                { value: 'list', label: 'List view', icon: List },
+              ]}
+            />
+          </span>
           <Chip
             icon
             onclick={handleMarkAllRead}
@@ -328,6 +330,7 @@
             label={category}
             count={catFeeds.length}
             collapsible
+            storageKey={`feeds:section:${catId}`}
             active={catId !== 0 && $selectedCategoryId === catId}
             onSelect={catId !== 0 ? () => handleCategoryClick(catId) : undefined}
           >
@@ -371,6 +374,14 @@
     gap: var(--chip-gap);
     /* Preserve the separation the sort dropdown's old margin-right gave. */
     margin-left: var(--space-2);
+  }
+
+  /* The bar's icon chips stand one gap apart, the pair in the group included. */
+  .view-toggle {
+    display: contents;
+  }
+  .view-toggle :global(.ui-toggle-group) {
+    gap: var(--chip-gap);
   }
 
   /* The Images / Text chips are a desktop affordance: on a phone a feed is a

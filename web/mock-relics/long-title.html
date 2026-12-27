@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Household budget</title>
+    <style id="starter"></style>
+    <style>
+      figure svg {
+        display: block;
+        width: 100%;
+      }
+      figcaption {
+        font-weight: 600;
+        margin-bottom: 0.5rem;
+      }
+      svg text {
+        fill: var(--soft);
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      .key {
+        gap: 0.25rem 1rem;
+        margin-bottom: 0.5rem;
+        font-size: 0.875rem;
+      }
+      .key i {
+        width: 0.75rem;
+        height: 0.75rem;
+        border-radius: 0.125rem;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="wide">
+      <header>
+        <h1>Household budget</h1>
+        <p class="soft">January to June, in euros. The numbers are from the ledger on 30 June.</p>
+      </header>
+      <dl class="stats" id="stats"></dl>
+      <div class="grid">
+        <figure class="card">
+          <figcaption>Spending by month</figcaption>
+          <div class="row key" id="key"></div>
+          <svg
+            id="months"
+            viewBox="0 0 360 250"
+            role="img"
+            aria-label="Spending by month. The table below has the numbers."
+          ></svg>
+        </figure>
+        <figure class="card">
+          <figcaption>Left over each month</figcaption>
+          <svg
+            id="left"
+            viewBox="0 0 360 250"
+            role="img"
+            aria-label="What was left over each month. The table below has the numbers."
+          ></svg>
+        </figure>
+      </div>
+      <h2>The numbers</h2>
+      <div class="scroll"><table id="table"></table></div>
+    </main>
+    <script>
+      'use strict';
+      const data = {
+        months: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun'],
+        income: [4200, 4200, 4350, 4200, 4200, 4900],
+        spending: {
+          'Rent and bills': [1650, 1640, 1610, 1580, 1540, 1530],
+          Food: [720, 690, 760, 710, 745, 780],
+          Transport: [240, 210, 260, 390, 230, 250],
+          'Everything else': [510, 380, 640, 1720, 420, 560],
+        },
+      };
+      const euros = new Intl.NumberFormat('en-IE', {
+        style: 'currency',
+        currency: 'EUR',
+        maximumFractionDigits: 0,
+      });
+      const names = Object.keys(data.spending);
+      const spent = data.months.map((_, month) =>
+        names.reduce((sum, name) => sum + data.spending[name][month], 0),
+      );
+      const left = data.income.map((income, month) => income - spent[month]);
+      const sum = (numbers) => numbers.reduce((total, number) => total + number, 0);
+
+      function make(tag, text, className) {
+        const node = document.createElement(tag);
+        if (text) node.textContent = text;
+        if (className) node.className = className;
+        return node;
+      }
+      function draw(parent, tag, attributes, text) {
+        const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+        for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+        if (text) node.textContent = text;
+        parent.append(node);
+        return node;
+      }
+
+      for (const [name, value] of [
+        ['Came in', euros.format(sum(data.income))],
+        ['Went out', euros.format(sum(spent))],
+        ['Left over', euros.format(sum(left))],
+        ['Months below zero', String(left.filter((amount) => amount < 0).length)],
+      ]) {
+        const pair = make('div');
+        pair.append(make('dt', name), make('dd', value));
+        document.getElementById('stats').append(pair);
+      }
+
+      names.forEach((name, index) => {
+        const swatch = make('i');
+        swatch.style.background = `var(--chart-${index + 1})`;
+        const entry = make('span', '', 'row');
+        entry.append(swatch, name);
+        document.getElementById('key').append(entry);
+      });
+
+      const area = { left: 44, right: 356, top: 20, bottom: 220 };
+      const step = (area.right - area.left) / data.months.length;
+      const middle = (month) => area.left + step * (month + 0.5);
+      function axis(svg, low, high, every) {
+        const y = (value) =>
+          area.bottom - ((value - low) / (high - low)) * (area.bottom - area.top);
+        for (let value = low; value <= high; value += every) {
+          draw(svg, 'line', {
+            x1: area.left,
+            x2: area.right,
+            y1: y(value),
+            y2: y(value),
+            stroke: value === 0 ? 'var(--edge)' : 'var(--line)',
+          });
+          draw(
+            svg,
+            'text',
+            { x: area.left - 8, y: y(value) + 4, 'text-anchor': 'end' },
+            value.toLocaleString('en-IE'),
+          );
+        }
+        data.months.forEach((name, month) =>
+          draw(
+            svg,
+            'text',
+            { x: middle(month), y: area.bottom + 20, 'text-anchor': 'middle' },
+            name,
+          ),
+        );
+        return y;
+      }
+
+      const months = document.getElementById('months');
+      const yMonths = axis(months, 0, 5000, 1000);
+      data.months.forEach((name, month) => {
+        let below = 0;
+        names.forEach((kind, index) => {
+          const amount = data.spending[kind][month];
+          const top = yMonths(below + amount);
+          const bar = draw(months, 'rect', {
+            x: middle(month) - 11,
+            y: top + 1,
+            width: 22,
+            height: Math.max(yMonths(below) - top - 2, 1),
+            fill: `var(--chart-${index + 1})`,
+          });
+          draw(bar, 'title', {}, `${name}, ${kind}: ${euros.format(amount)}`);
+          below += amount;
+        });
+      });
+
+      const leftOver = document.getElementById('left');
+      const yLeft = axis(leftOver, -500, 2000, 500);
+      left.forEach((amount, month) => {
+        const top = yLeft(Math.max(amount, 0));
+        const bar = draw(leftOver, 'rect', {
+          x: middle(month) - 11,
+          y: top,
+          width: 22,
+          height: yLeft(Math.min(amount, 0)) - top,
+          fill: amount < 0 ? 'var(--chart-2)' : 'var(--chart-1)',
+        });
+        draw(bar, 'title', {}, `${data.months[month]}: ${euros.format(amount)}`);
+        draw(
+          leftOver,
+          'text',
+          {
+            x: middle(month),
+            y: amount < 0 ? yLeft(amount) + 14 : top - 6,
+            'text-anchor': 'middle',
+          },
+          amount.toLocaleString('en-IE'),
+        );
+      });
+
+      const table = document.getElementById('table');
+      const head = table.createTHead().insertRow();
+      head.append(make('th', 'Month'));
+      for (const name of ['Came in', ...names, 'Left over']) head.append(make('th', name, 'num'));
+      const body = table.createTBody();
+      data.months.forEach((name, month) => {
+        const row = body.insertRow();
+        row.append(make('td', name));
+        for (const amount of [
+          data.income[month],
+          ...names.map((kind) => data.spending[kind][month]),
+          left[month],
+        ])
+          row.append(make('td', euros.format(amount), 'num'));
+      });
+    </script>
+  </body>
+</html>

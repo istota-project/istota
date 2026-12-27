@@ -34,11 +34,12 @@ The profile of their browser is moved to `removed/<archive>/profile` on the brow
 | Questions relayed to and from other users | An open one is cancelled first, and whoever asked it is told. See below for what the other person keeps |
 | The record of messages received and sent, and of token use | See below for what stays |
 | Files and module databases | |
+| [Relics](configuration/core.md#relics), with what was saved in them | The HTML file of each one is deleted. The file it was made from is with the user's files, if it was made there |
 
 | Deleted and not archived | |
 |---|---|
 | Credentials | The user's sign-in and sessions, Google and Nextcloud connections, mail accounts, stored credentials with their history, wallet cards and phones |
-| Addresses that need no sign-in | Secret links, location tokens, device tokens, the address of their calendar feed |
+| Addresses that need no sign-in | Secret links, location tokens, device tokens, the address of their calendar feed, the public links of their relics and the devices that could open one |
 | Connections | WhatsApp binding, shared sources, network approvals |
 | Istota's own calendar | The user's events in it |
 | Location sharing | It stops. A position already posted in a room stays in its message |

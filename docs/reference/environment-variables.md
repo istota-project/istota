@@ -328,6 +328,7 @@ Only the program of the named skill gets the variable, and the model gets none. 
 | `SMTP_PASSWORD`, `IMAP_PASSWORD` | `email` | The bot's mailbox |
 | `GITLAB_TOKEN`, `GITHUB_TOKEN` | `developer` | `[developer]`. Admins only. A task may also ask the proxy for them by name, which git's credential helper does |
 | `GOOGLE_WORKSPACE_CLI_TOKEN` | `google_workspace` | The user's Google account |
+| `RELICS_SHARE_TOKENS` | `relics` | The links of the relics the user shares, on their own turn alone |
 | `GOOGLE_CONTACTS_TOKEN`, `GOOGLE_CONTACTS_SCOPES` | `contacts` | The user's Google account |
 | `KARAKEEP_API_KEY` | `bookmarks` | The user's own key |
 | `MONARCH_SESSION_ID`, `MONARCH_CSRFTOKEN` | `money` | The user's own session |

@@ -139,7 +139,7 @@ The published ports are `NGINX_PUBLISH` and `NGINX_PUBLISH_TLS` in `.env`, which
 
 In `direct` mode, before the first certificate exists, nginx serves only the ACME challenge and the redirect on port 80, and `istota doctor`'s `web.tls` reports a failure.
 
-`/` redirects to `/istota/`, unless `SITE_DIR` in `host.env` names a directory of static files. Every other path outside the app answers 404. nginx mounts `SITE_DIR` read-only, and no other container does. The app keeps `/istota/`, `/webhooks/`, `/standalone-signaling/`, `/.well-known/ocm`, `/ocm-provider` and `/ocm/`. A path with a part that starts with a dot is a 404. `istota-stack` ignores, with a warning, a `SITE_DIR` that is missing, or that is inside or contains the workspace mount, `data/`, `config/`, `secrets/`, `requests/`, `src/`, the setup directories, Docker's data directory or rclone's cache.
+`/` redirects to `/istota/`, unless `SITE_DIR` in `host.env` names a directory of static files. Every other path outside the app answers 404. nginx mounts `SITE_DIR` read-only, and no other container does. The app keeps `/istota/`, `/webhooks/`, `/r/`, `/standalone-signaling/`, `/.well-known/ocm`, `/ocm-provider` and `/ocm/`. A path with a part that starts with a dot is a 404. `istota-stack` ignores, with a warning, a `SITE_DIR` that is missing, or that is inside or contains the workspace mount, `data/`, `config/`, `secrets/`, `requests/`, `src/`, the setup directories, Docker's data directory or rclone's cache.
 
 ### The public address of a local install
 
@@ -152,7 +152,7 @@ With `[site] public_hostname`, an install with `local` ingress answers at that n
 | Another `Host` | 421 from the listener for the tunnel. At the local address, the web app answers 403 when `[web] auth` has `local_code` |
 | A visitor who came over plain HTTP | Through the stack's tunnel, sent on to `https`. A front of your own has to do that itself |
 | The local sign-in codes | Refused at the public name |
-| Not in nginx's access log | `/webhooks/location`, `/webhooks/whatsapp`, `/istota/calendar/`, `/istota/secret`, `/istota/auth/set-password` and `/istota/public/api/`, at any name |
+| Not in nginx's access log | `/webhooks/location`, `/webhooks/whatsapp`, `/istota/calendar/`, `/istota/relics/`, `/r/`, `/istota/secret`, `/istota/auth/set-password` and `/istota/public/api/`, at any name |
 
 ### The tunnel container
 

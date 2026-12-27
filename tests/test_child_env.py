@@ -10,6 +10,7 @@ import threading
 
 import pytest
 
+from istota.relics import check
 from istota.sandbox import decode_child, decode_worker
 from istota.sandbox.child_env import clean_env
 from istota.skills.whisper import background_fetch
@@ -102,6 +103,12 @@ class TestTheSpawnedChildren:
         monkeypatch.setattr(background_fetch.subprocess, "Popen", lambda _argv, **kw: real(argv, **kw))
         assert background_fetch.fetch_once("cohere-2b", threading.Event()) is None
         self._assert_clean(out, whisper.CHILD_ENV)
+
+    def test_the_check_of_a_relic(self, tmp_path, monkeypatch, daemon_env):
+        argv, out = _report(tmp_path, {"found": [], "more": 0})
+        monkeypatch.setattr(check, "_command", lambda _timeout: argv)
+        assert check.unloadable(b"<p>") == check.Unloadable()
+        self._assert_clean(out, ())
 
 
 @pytest.mark.parametrize("allow", [*decode_child.ENVIRONMENT.values(), whisper.CHILD_ENV])

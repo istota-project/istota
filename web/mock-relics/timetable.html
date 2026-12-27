@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>School timetable</title>
+    <style id="starter"></style>
+    <style>
+      table {
+        min-width: 46rem;
+      }
+      th:first-child {
+        position: sticky;
+        left: 0;
+        background: var(--page);
+      }
+      td.today {
+        background: var(--card);
+      }
+      :is(th, td):not(:first-child) {
+        padding-left: 0.5rem;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="wide">
+      <header>
+        <h1>School timetable</h1>
+        <p class="soft">Class 5b, from the school's page on 2 September.</p>
+      </header>
+      <h2 id="day"></h2>
+      <ul class="list" id="lessons"></ul>
+      <h2>The whole week</h2>
+      <div class="scroll" tabindex="0" role="region" aria-label="The whole week">
+        <table id="week"></table>
+      </div>
+      <p class="soft small">On Wednesdays, pick up at the side gate.</p>
+    </main>
+    <script>
+      'use strict';
+      const times = ['08:15', '09:10', '10:20', '11:15', '12:10', '13:20'];
+      const week = {
+        Monday: ['Maths', 'German', 'English', 'English', 'Art', ''],
+        Tuesday: ['Sport', 'Sport', 'Maths', 'Biology', 'German', 'Choir'],
+        Wednesday: ['German', 'Maths', 'Geography', 'Music', '', ''],
+        Thursday: ['English', 'Biology', 'German', 'Maths', 'History', 'Chess club'],
+        Friday: ['Maths', 'English', 'Religion or ethics', 'German', 'Class meeting', ''],
+      };
+      const days = Object.keys(week);
+      const now = new Date().getDay() - 1;
+      const today = now >= 0 && now < days.length ? now : 0;
+
+      function make(tag, text, className) {
+        const node = document.createElement(tag);
+        if (text) node.textContent = text;
+        if (className) node.className = className;
+        return node;
+      }
+
+      document.getElementById('day').textContent =
+        today === now ? `Today, ${days[today]}` : `Next, ${days[today]}`;
+      week[days[today]].forEach((lesson, index) => {
+        if (lesson)
+          document.getElementById('lessons').append(make('li', `${times[index]} ${lesson}`));
+      });
+
+      const table = document.getElementById('week');
+      const head = table.createTHead().insertRow();
+      head.append(make('th', 'Starts'), ...days.map((day) => make('th', day)));
+      const body = table.createTBody();
+      times.forEach((time, index) => {
+        const row = body.insertRow();
+        row.append(
+          make('th', time),
+          ...days.map((day, at) => make('td', week[day][index], at === today ? 'today' : '')),
+        );
+      });
+    </script>
+  </body>
+</html>
