@@ -157,7 +157,7 @@ describe('GoogleWorkspaceCard', () => {
   it('puts the connection pill in the card header', async () => {
     await mount(status({ connected: true }));
     const pill = await screen.findByText('Connected');
-    expect(pill).toHaveClass('badge', 'badge-subtle');
+    expect(pill).toHaveClass('badge', 'badge-success');
     expect(pill.closest('.ui-card-head')).not.toBeNull();
   });
 
