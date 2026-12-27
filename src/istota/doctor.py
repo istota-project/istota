@@ -706,9 +706,9 @@ def _legacy_native_sources(config: "Config") -> list:
     path = getattr(config, "config_path", None)
     if path:
         try:
-            import tomllib
+            import tomli
 
-            document = tomllib.loads(Path(path).read_text())
+            document = tomli.loads(Path(path).read_text())
         except Exception:  # noqa: BLE001 - an unreadable file names no legacy source
             document = {}
     try:
@@ -886,9 +886,9 @@ def _config_document(config: "Config") -> dict:
     if not path:
         return {}
     try:
-        import tomllib
+        import tomli
 
-        document = tomllib.loads(Path(path).read_text())
+        document = tomli.loads(Path(path).read_text())
     except Exception:  # noqa: BLE001 - an unreadable file says nothing here
         return {}
     return document if isinstance(document, dict) else {}
@@ -4781,12 +4781,12 @@ def check_inline_credentials(config: "Config", probe: bool) -> CheckResult:
         return CheckResult(name, SKIP, "this process built its config in memory, so there "
                            "is no config.toml to read", scope=DEPLOYMENT)
     try:
-        import tomllib  # noqa: PLC0415
+        import tomli  # noqa: PLC0415
 
         from istota.config_editor.edits import inline_file_credentials  # noqa: PLC0415
 
         with open(path, "rb") as handle:
-            document = tomllib.load(handle)
+            document = tomli.load(handle)
         inline = inline_file_credentials(document)
     except Exception as exc:
         return CheckResult(
@@ -7940,13 +7940,11 @@ def _container_backend_result(config: "Config", backend: str, config_module) -> 
             f"this process built its config in memory, so there is no rendered "
             f"file to compare backend={backend!r} against",
         )
-    try:
-        import tomllib  # noqa: PLC0415
-    except ModuleNotFoundError:  # pragma: no cover - 3.10 and older
-        import tomli as tomllib  # type: ignore[no-redef]  # noqa: PLC0415
+    import tomli  # noqa: PLC0415
+
     try:
         with open(path, "rb") as handle:
-            data = tomllib.load(handle)
+            data = tomli.load(handle)
     except (OSError, ValueError) as exc:
         return CheckResult(
             name, WARN,

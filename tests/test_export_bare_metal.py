@@ -228,6 +228,24 @@ class TestTheStoppedExport:
         assert "stop mount-nextcloud" in host.system_calls()
         assert not host.mounted.exists()
 
+    def test_a_config_only_the_installs_own_parser_reads_is_exported(self, host):
+        config_file = host.home / "istota" / "config" / "config.toml"
+        with config_file.open("a") as f:
+            f.write('\n[models.aliases]\nquick = {model = "example-model",}\n')
+        host.disable_cron()
+        result = host.run()
+        assert result.returncode == 0, result.stderr.decode()
+
+    def test_a_broken_config_is_named_with_its_line(self, host):
+        config_file = host.home / "istota" / "config" / "config.toml"
+        config_file.write_text("a = 1\nb = \n")
+        host.disable_cron()
+        result = host.run()
+        assert result.returncode == 1 and result.stdout == b""
+        assert f"REFUSE: {config_file} could not be read".encode() in result.stderr
+        assert b"at line 2, column " in result.stderr
+        assert host.system_calls() == []
+
     def test_the_devbox_users_are_read_off_their_home_volumes(self, host):
         host.disable_cron()
         docker = host.stubs / "docker"

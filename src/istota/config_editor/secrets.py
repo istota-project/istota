@@ -7,7 +7,7 @@ always-secret field such as `[brain.native.extra_headers]`, whatever a header
 there is called. Redaction, the raw editor's sentinels, stored requests and
 diffs all decide by it.
 
-A document here is what `tomllib` returns: tables are dicts, arrays are lists.
+A document here is what `tomli` returns: tables are dicts, arrays are lists.
 Nothing in this module mutates its input.
 """
 
@@ -29,7 +29,7 @@ __all__ = [
 #: request. On the way back in it means "keep the value stored now".
 SENTINEL = "<unchanged>"
 
-_BARE = re.compile(r"^[A-Za-z0-9_-]+$")
+_BARE = re.compile(r"[A-Za-z0-9_-]+")
 
 
 class SentinelError(ValueError):
@@ -49,7 +49,7 @@ def label(path: tuple | list) -> str:
     parts = []
     for segment in path:
         text = str(segment)
-        parts.append(text if _BARE.match(text) else toml_write.toml_string(text))
+        parts.append(text if _BARE.fullmatch(text) else toml_write.toml_string(text))
     return ".".join(parts)
 
 
@@ -59,13 +59,13 @@ def parse_label(text: str) -> tuple[str, ...] | None:
     Read by parsing `text` as a TOML key and writing it back: only text that
     comes back identical names a path, so nothing beside the key gets through.
     """
-    import tomllib
+    import tomli
 
     if not isinstance(text, str) or not text:
         return None
     try:
-        parsed = tomllib.loads(f"{text} = 0")
-    except (tomllib.TOMLDecodeError, ValueError):
+        parsed = tomli.loads(f"{text} = 0")
+    except (tomli.TOMLDecodeError, ValueError):
         return None
     path: list[str] = []
     node: Any = parsed

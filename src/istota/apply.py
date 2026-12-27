@@ -47,11 +47,12 @@ import os
 import re
 import sys
 import tempfile
-import tomllib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
+
+import tomli
 
 from istota.config_editor.edits import diff_documents
 from istota.lib import toml_write
@@ -236,10 +237,10 @@ def parse_document(raw: bytes | str, *, is_json: bool, where: str) -> dict:
         if is_json:
             document = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_refuse_constant)
         else:
-            document = tomllib.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+            document = tomli.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
     except json.JSONDecodeError as exc:
         raise PlanError.authored(f"the plan {where} does not parse: invalid JSON at line {exc.lineno}, column {exc.colno}") from None
-    except tomllib.TOMLDecodeError as exc:
+    except tomli.TOMLDecodeError as exc:
         # Older Python versions expose TOML locations only in the message.
         # The rest of that message can contain submitted keys and values.
         location = re.search(r"\(at (?:line \d+, column \d+|end of document)\)$", str(exc))
@@ -394,8 +395,8 @@ def config_header(source: str) -> str:
 def _parsed_or_empty(text: str) -> dict:
     """The current file as a document; one that does not parse diffs as empty."""
     try:
-        return tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+        return tomli.loads(text)
+    except tomli.TOMLDecodeError:
         return {}
 
 
@@ -409,8 +410,8 @@ def current_document(config_path: Path) -> dict:
 
 def _same_document(current_text: str, document: dict) -> bool:
     try:
-        return tomllib.loads(current_text) == document
-    except tomllib.TOMLDecodeError:
+        return tomli.loads(current_text) == document
+    except tomli.TOMLDecodeError:
         return False
 
 
@@ -515,8 +516,8 @@ def scrubbed_config(data: bytes, environ=None) -> bytes | None:
     environ = os.environ if environ is None else environ
     try:
         text = data.decode("utf-8")
-        document = tomllib.loads(text)
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        document = tomli.loads(text)
+    except (UnicodeDecodeError, tomli.TOMLDecodeError):
         return None
     moved = [
         path for path, name in inline_file_credentials(document)

@@ -1508,14 +1508,14 @@ def prior_answers(data_dir: Path, vm_dir: Path | None) -> ContainerAnswers | Non
     rather than mapped to a default, so a re-run cannot quietly change it.
     Raises ``PriorConfigUnreadable`` for a config that does not parse.
     """
-    import tomllib  # noqa: PLC0415
+    import tomli  # noqa: PLC0415
 
     config_path = data_dir / "config" / "config.toml"
     if not config_path.is_file():
         return None
     try:
-        doc = tomllib.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        doc = tomli.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomli.TOMLDecodeError) as exc:
         raise PriorConfigUnreadable(f"{config_path} does not parse ({exc})") from None
 
     def table(*keys: str) -> dict:
@@ -3019,7 +3019,7 @@ def _ensure_master_key(path: Path, out) -> None:
 def _carry_forward_session_secret(a: ContainerAnswers, config_path: Path, secrets_dir: Path | None) -> None:
     """Keep the web session key a previous run wrote, so a re-run does not
     sign every user out. From the secrets file, else the config."""
-    import tomllib  # noqa: PLC0415
+    import tomli  # noqa: PLC0415
 
     prior = ""
     if secrets_dir is not None:
@@ -3027,7 +3027,7 @@ def _carry_forward_session_secret(a: ContainerAnswers, config_path: Path, secret
     if not prior:
         try:
             with open(config_path, "rb") as fh:
-                prior = str(tomllib.load(fh).get("web", {}).get("session_secret_key") or "")
+                prior = str(tomli.load(fh).get("web", {}).get("session_secret_key") or "")
         except (OSError, ValueError):
             prior = ""
     a.session_secret = prior.strip() or secrets.token_hex(32)
@@ -3133,15 +3133,15 @@ def _keep_pre_providers_copy(config_path: Path) -> None:
     The release before providers reads neither ``[providers]`` nor a provider
     id in ``[brain.native] provider``, so a rollback across it restores this.
     """
-    import tomllib  # noqa: PLC0415
+    import tomli  # noqa: PLC0415
 
     copy_path = config_path.with_name("config.toml.pre-providers")
     if copy_path.exists() or not config_path.is_file():
         return
     try:
         text = config_path.read_text(encoding="utf-8")
-        native = tomllib.loads(text).get("brain", {}).get("native", {})
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, AttributeError):
+        native = tomli.loads(text).get("brain", {}).get("native", {})
+    except (OSError, UnicodeDecodeError, tomli.TOMLDecodeError, AttributeError):
         return
     if not isinstance(native, dict) or "base_url" not in native:
         return
@@ -3150,11 +3150,11 @@ def _keep_pre_providers_copy(config_path: Path) -> None:
 
 def _vpn_keys_of_another_provider(a: ContainerAnswers, config_path: Path) -> bool:
     """Whether the key files on disk belong to a provider these answers replace."""
-    import tomllib  # noqa: PLC0415
+    import tomli  # noqa: PLC0415
 
     try:
-        vpn = tomllib.loads(config_path.read_text(encoding="utf-8")).get("vpn")
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        vpn = tomli.loads(config_path.read_text(encoding="utf-8")).get("vpn")
+    except (OSError, UnicodeDecodeError, tomli.TOMLDecodeError):
         return False
     before = vpn.get("provider") if isinstance(vpn, dict) else ""
     return bool(before and a.vpn_provider and before != a.vpn_provider)
@@ -3394,13 +3394,13 @@ def run_rerun_snapshot(args, *, out) -> int:
 
 def _installed_document(config_path: Path) -> dict:
     """The install's ``config.toml``, for a run that edits it in place."""
-    import tomllib  # noqa: PLC0415
+    import tomli  # noqa: PLC0415
 
     if not config_path.is_file():
         raise SetupError(f"There is no {config_path}: no install to change. Nothing was changed.")
     try:
-        return tomllib.loads(config_path.read_text(encoding="utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        return tomli.loads(config_path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, tomli.TOMLDecodeError) as exc:
         raise SetupError(f"{config_path} does not parse ({exc}). Nothing was changed.") from None
 
 

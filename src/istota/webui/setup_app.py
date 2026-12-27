@@ -749,7 +749,7 @@ async def _run_check(kind: str, a, browser_host: str, seconds: float) -> setup_c
 
 def _prior_for_rerun(data_dir: Path, vm_dir: Path) -> setup_wizard.ContainerAnswers:
     """What a re-run starts from, or the reason it cannot start."""
-    import tomllib  # noqa: PLC0415
+    import tomli  # noqa: PLC0415
 
     config_path = data_dir / "config" / "config.toml"
     if not config_path.is_file():
@@ -761,7 +761,7 @@ def _prior_for_rerun(data_dir: Path, vm_dir: Path) -> setup_wizard.ContainerAnsw
     if prior is None:
         raise SetupError(_NOTHING_TO_CHANGE)
     if not prior.user_id:
-        doc = tomllib.loads(config_path.read_text(encoding="utf-8"))
+        doc = tomli.loads(config_path.read_text(encoding="utf-8"))
         ids = setup_wizard.prior_user_ids(doc, config_path.parent / "admins")
         if ids:
             named = ", ".join(ids)

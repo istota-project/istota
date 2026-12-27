@@ -1,15 +1,16 @@
 """The tree's one TOML writer: `toml_string` and `dumps`.
 
-`tomllib` reads and does not write. Three writers grew beside it: the old
+`tomli`, which reads every TOML file here, does not write. Three writers grew beside it: the old
 standalone wizard's `_toml_str` with hand-assembled lines, the container
 wizard's `tomli_w.dumps`, and the testbed's own `toml_dumps`, because the
 testbed may not depend on what istota depends on. This replaced all three, and
 `istota apply` renders through it as well.
 
-`dumps` takes what `tomllib` returns (tables, arrays of tables, strings,
+`dumps` takes what `tomli` returns (tables, arrays of tables, strings,
 integers, finite or infinite floats, booleans, dates and times, arrays) and
-writes text that `tomllib.loads` reads back as the same document. Scalars of a
-table come before its sub-tables, so key order within a table may move; nothing
+writes TOML 1.0, which reads back as the same document. `tomli` reads 1.1 too,
+but `host/istota-stack` reads `config.toml` with the host's `tomllib`, which does
+not. Scalars of a table come before its sub-tables, so key order within a table may move; nothing
 reading a config depends on it. `None` has no TOML form and is refused rather
 than dropped, since a plan that says null for a key means something the file
 cannot say.
@@ -25,7 +26,7 @@ import re
 
 __all__ = ["TomlWriteError", "dumps", "toml_string", "toml_value"]
 
-_BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
+_BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 
 
 class TomlWriteError(ValueError):
@@ -57,7 +58,7 @@ def toml_string(value: str) -> str:
 def _key(key: object) -> str:
     if not isinstance(key, str):
         raise TomlWriteError(f"a TOML key must be a string, got {type(key).__name__}")
-    return key if _BARE_KEY.match(key) else toml_string(key)
+    return key if _BARE_KEY.fullmatch(key) else toml_string(key)
 
 
 def _path(parts: tuple[str, ...]) -> str:
@@ -121,7 +122,7 @@ def _split(table: dict) -> tuple[list, list, list]:
 
 
 def dumps(document: dict) -> str:
-    """A TOML document from nested dicts, as `tomllib.loads` would read it back."""
+    """A TOML 1.0 document from nested dicts, as `tomllib.loads` would read it back."""
     if not isinstance(document, dict):
         raise TomlWriteError(f"a TOML document is a table, got {type(document).__name__}")
     lines: list[str] = []
