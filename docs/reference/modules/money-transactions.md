@@ -192,7 +192,7 @@ A sync cannot be undone as an import can, since the next one would store the sam
 
 **The older sync.** Installs that synced Monarch before the store existed use profiles, which each write to one ledger. They keep working. [Moving Monarch into the store](../../how-to/records/sync-with-monarch.md#move-an-older-install-to-the-store) is one way, and there is no switch back.
 
-The sign-in is two cookies of Monarch, held as a [credential](../credentials.md#services-a-user-connects). When Monarch no longer accepts them, the sync fails until you sign in again.
+The sign-in is two cookies of Monarch, held as a [credential](../credentials.md#services-a-user-connects). When Monarch no longer accepts them, the sync fails and Money settings, Connections says "Reconnect needed" until you sign in again.
 
 ## Undoing an import
 
