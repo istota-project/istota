@@ -13,8 +13,9 @@ caller's connection, and the caller owns the transaction. ``peek`` and
 
 Issuing from a task (``turn_refusal``, ``origin_refusal``, ``issue_and_queue``)
 is shared by the skill proxy's ``vault_link_request`` and the host-side
-``google_workspace connect-link`` verb, so both links pass the same gates and
-reach the user by the same private-room delivery.
+``google_workspace connect-link`` and ``relics link`` verbs, so all three links
+pass the same gates and reach the user by the same private-room delivery. A
+``relic_device`` link lets the browser it is opened in open one relic from then on.
 
 A ``draft_review`` link is the daemon's own: it shows one held outbound draft
 and sends or discards it once. It is issued with ``issue`` directly, never
@@ -40,19 +41,21 @@ from pathlib import Path
 from istota.db import get_db
 from istota.webui.auth import _timestamp
 
-INTENTS = ("credential", "google_connect", "draft_review", "job_approval")
+INTENTS = ("credential", "google_connect", "draft_review", "job_approval", "relic_device")
 # A Google link is spent `consent_started` when the browser leaves for Google,
 # and becomes `connected` only once the callback has stored the token. A
 # `draft_review` link is spent `sent` or `discarded`, a `job_approval` link
-# `approved` or `denied`.
+# `approved` or `denied`, a `relic_device` link `allowed`. The table's CHECKs
+# also admit `relic_share` and `shared`, for sharing a relic, which nothing here issues.
 OUTCOMES = ("stored", "cancelled", "failed", "superseded", "consent_started", "connected",
-            "sent", "discarded", "approved", "denied")
+            "sent", "discarded", "approved", "denied", "allowed")
 # Intents counted toward, and limited by, `MAX_LIVE_PER_USER`.
-_CAPPED_INTENTS = ("credential", "google_connect")
+_CAPPED_INTENTS = ("credential", "google_connect", "relic_device")
 # Intents the daemon issues on its own, which no tool call of a task asked for.
 _DAEMON_INTENTS = ("draft_review", "job_approval")
 MAX_LIVE_PER_USER = 5
 _SET_DIGEST_RE = re.compile(r"[0-9a-f]{64}")
+_RELIC_ID_RE = re.compile(r"[0-9a-f]{16}")
 MAX_FAILURES = 5
 PRUNE_AFTER_DAYS = 7
 # The caution's second sentence by intent, as registry templates. The Google one
@@ -62,6 +65,7 @@ PRUNE_AFTER_DAYS = 7
 _CAUTION_ASK = {
     "credential": "link.caution.credential",
     "google_connect": "link.caution.google_connect",
+    "relic_device": "link.caution.relic_device",
 }
 
 
@@ -183,6 +187,10 @@ def _check_request(user_id, intent, params, task_id, room_token, ttl_seconds) ->
             raise SecretLinkError("invalid")
         if not isinstance(set_digest, str) or not _SET_DIGEST_RE.fullmatch(set_digest):
             raise SecretLinkError("invalid")
+    if intent == "relic_device":
+        relic_id = params.get("relic_id")
+        if not isinstance(relic_id, str) or not _RELIC_ID_RE.fullmatch(relic_id):
+            raise SecretLinkError("invalid")
     if type(task_id) is not int or not isinstance(room_token, str):
         raise SecretLinkError("invalid")
     if type(ttl_seconds) is not int or ttl_seconds <= 0:
@@ -203,8 +211,9 @@ def issue(
 
     A ``credential`` link supersedes the user's live link for the same name,
     a ``google_connect`` link the user's live ``google_connect`` link, a
-    ``draft_review`` link the user's live link for the same draft, and a
-    ``job_approval`` link the user's live link for the same job.
+    ``draft_review`` link the user's live link for the same draft, a
+    ``job_approval`` link the user's live link for the same job, and a
+    ``relic_device`` link the user's live link for the same relic.
     The cap of ``MAX_LIVE_PER_USER`` is counted without the link being
     superseded, and checked before anything is written. It neither counts nor
     limits ``draft_review`` or ``job_approval`` links.
@@ -239,6 +248,12 @@ def issue(
             "SELECT id FROM secret_links WHERE user_id = ? AND intent = 'job_approval' "
             "AND json_extract(params, '$.subject') = ? AND used_at IS NULL AND expires_at > ?",
             (user_id, params["subject"], now),
+        )]
+    elif intent == "relic_device":
+        superseded = [r[0] for r in conn.execute(
+            "SELECT id FROM secret_links WHERE user_id = ? AND intent = 'relic_device' "
+            "AND json_extract(params, '$.relic_id') = ? AND used_at IS NULL AND expires_at > ?",
+            (user_id, params["relic_id"], now),
         )]
     if intent in _CAPPED_INTENTS:
         placeholders = ", ".join("?" for _ in _CAPPED_INTENTS)
@@ -277,6 +292,22 @@ def peek(db_path: Path, token: object) -> SecretLink | None:
     with get_db(db_path) as conn:
         row = _live_row(conn, token)
         return _link(row) if row is not None else None
+
+
+def peek_allowed(db_path: Path, token: object) -> SecretLink | None:
+    """The unexpired ``relic_device`` link ``token`` names that let a browser in, or None. Writes nothing.
+
+    Its page says it was used, and in the browser it let in goes on to the relic.
+    """
+    if not _plausible(token):
+        return None
+    with get_db(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM secret_links WHERE token_hash = ? AND intent = 'relic_device' "
+            "AND outcome = 'allowed' AND expires_at > ?",
+            (_digest(token), _timestamp()),
+        ).fetchone()
+    return _link(row) if row is not None else None
 
 
 def is_live(conn: sqlite3.Connection, link_id: object, user_id: str) -> bool:

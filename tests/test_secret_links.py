@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import textwrap
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -410,6 +411,125 @@ class TestTheJobApprovalMigration:
             assert [tuple(r) for r in conn.execute("SELECT * FROM secret_links ORDER BY id")] == before
             assert conn.execute(
                 "SELECT count(*) FROM sqlite_master WHERE name='secret_links_rebuild'").fetchone()[0] == 0
+
+
+# The table as it stood before relics, with no `relic_device` or `relic_share`
+# intent and no `allowed` or `shared` outcome.
+_PRE_RELICS = _PRE_JOB_APPROVAL.replace(
+    "'draft_review')", "'draft_review', 'job_approval')").replace(
+    "'discarded')", "'discarded', 'approved', 'denied')")
+
+
+class TestTheRelicMigration:
+    """One rebuild admits both relic intents, so a live link outlives the upgrade once."""
+
+    def test_every_older_shape_admits_both_intents_and_keeps_its_rows(self, tmp_path, db_path):
+        for index, ddl in enumerate((_PRE_CONSENT_STARTED, _PRE_DRAFT_REVIEW, _PRE_JOB_APPROVAL, _PRE_RELICS)):
+            old = _older_table(tmp_path, ddl, f"older-{index}")
+            with db.get_db(old) as conn:
+                before = [tuple(r) for r in conn.execute("SELECT * FROM secret_links ORDER BY id")]
+            db.init_db(old)
+            with db.get_db(db_path) as fresh, db.get_db(old) as upgraded:
+                assert _table_shape(upgraded) == _table_shape(fresh)
+                assert [tuple(r) for r in upgraded.execute("SELECT * FROM secret_links ORDER BY id")] == before
+                for number, intent in enumerate(("relic_device", "relic_share")):
+                    upgraded.execute(
+                        "INSERT INTO secret_links (token_hash, user_id, intent, task_id, room_token, expires_at) "
+                        "VALUES (?, 'alice', ?, 7, 'room-abc', '2099-01-01 00:00:00.000000')",
+                        (f"relic-{number}", intent))
+                upgraded.execute("UPDATE secret_links SET outcome='allowed' WHERE token_hash='relic-0'")
+                upgraded.execute("UPDATE secret_links SET outcome='shared' WHERE token_hash='relic-1'")
+                with pytest.raises(sqlite3.IntegrityError):
+                    upgraded.execute("UPDATE secret_links SET outcome='anything'")
+
+    def test_a_link_sent_before_the_upgrade_still_opens(self, tmp_path):
+        old = _older_table(tmp_path, _PRE_RELICS, "live-link")
+        token, link = _issued(old)
+        db.init_db(old)
+        assert secret_links.peek(old, token) == link
+
+    def test_a_process_that_waited_for_the_rebuild_does_not_do_it_again(self, tmp_path):
+        """Another process may finish the rebuild between this one's look and its lock."""
+        old = _older_table(tmp_path, _PRE_RELICS, "two-starters")
+        ran = []
+
+        class Overtaken:
+            """A connection whose write lock comes only after a rival's whole rebuild."""
+
+            def __init__(self, conn):
+                self._conn = conn
+
+            def execute(self, sql, *args):
+                if sql == "BEGIN IMMEDIATE":
+                    with sqlite3.connect(old) as rival:
+                        db._migrate_secret_links_checks(rival)
+                        rival.execute("INSERT INTO secret_links (token_hash, user_id, intent, task_id, room_token, "
+                                      "expires_at) VALUES ('new', 'alice', 'relic_device', 7, 'r', '2099-01-01')")
+                ran.append(sql)
+                return self._conn.execute(sql, *args)
+
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+        conn = sqlite3.connect(old)
+        try:
+            db._migrate_secret_links_checks(Overtaken(conn))
+            assert not conn.in_transaction
+            assert conn.execute("SELECT count(*) FROM secret_links").fetchone()[0] == 3
+        finally:
+            conn.close()
+        assert "BEGIN IMMEDIATE" in ran
+        assert not [sql for sql in ran if sql.startswith(("CREATE", "DROP", "ALTER"))]
+
+    def test_processes_started_together_lose_nothing(self, tmp_path):
+        old = _older_table(tmp_path, _PRE_RELICS, "together")
+        with ThreadPoolExecutor(4) as pool:
+            for done in [pool.submit(db.init_db, old) for _ in range(4)]:
+                done.result()
+        with db.get_db(old) as conn:
+            assert "'relic_share'" in conn.execute(
+                "SELECT sql FROM sqlite_master WHERE name='secret_links'").fetchone()[0]
+            assert [r[0] for r in conn.execute("SELECT id FROM secret_links ORDER BY id")] == [4, 5]
+
+
+class TestRelicDeviceLinks:
+    RELIC = "0123456789abcdef"
+
+    @pytest.mark.parametrize("params", [
+        {}, {"relic_id": ""}, {"relic_id": 7}, {"relic_id": "../secret"}, {"relic_id": "0123456789ABCDEF"},
+    ])
+    def test_it_names_one_relic(self, db_path, params):
+        with pytest.raises(SecretLinkError) as raised:
+            _issued(db_path, intent="relic_device", params=params)
+        assert raised.value.reason == "invalid"
+
+    def test_a_new_link_to_the_same_relic_spends_the_old_one(self, db_path):
+        old, link = _issued(db_path, intent="relic_device", params={"relic_id": self.RELIC})
+        other, _ = _issued(db_path, intent="relic_device", params={"relic_id": "f" * 16})
+        new, _ = _issued(db_path, intent="relic_device", params={"relic_id": self.RELIC})
+        assert secret_links.peek(db_path, old) is None
+        assert secret_links.peek(db_path, other) and secret_links.peek(db_path, new)
+        with db.get_db(db_path) as conn:
+            assert conn.execute("SELECT outcome FROM secret_links WHERE id=?", (link.id,)).fetchone()[0] == "superseded"
+
+    def test_it_counts_toward_the_live_cap(self, db_path):
+        for n in range(secret_links.MAX_LIVE_PER_USER):
+            _issued(db_path, name=f"name-{n}")
+        with pytest.raises(SecretLinkError) as raised:
+            _issued(db_path, intent="relic_device", params={"relic_id": self.RELIC})
+        assert raised.value.reason == "too_many_links"
+
+    def test_it_is_spent_allowed_and_carries_a_caution(self, db_path):
+        token, link = _issued(db_path, intent="relic_device", params={"relic_id": self.RELIC})
+        assert "page" in secret_links.caution(link)
+        with db.get_db(db_path) as conn:
+            assert secret_links.spend(conn, link.id, "allowed")
+            assert secret_links.spent_link(conn, link.id)[1] == "allowed"
+        assert secret_links.peek(db_path, token) is None
+
+    def test_sharing_is_not_built_yet(self, db_path):
+        with pytest.raises(SecretLinkError):
+            _issued(db_path, intent="relic_share", params={"relic_id": self.RELIC})
 
 
 class TestRecordFailure:

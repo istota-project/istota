@@ -117,6 +117,7 @@ async def test_the_viewer_frames_its_own_document_and_no_other(client, config, r
         "state": "open", "title": "Words", "sandbox": policy.FRAME_SANDBOX, "version": relic.digest,
         "document": _url(relic.id, "document"), "data": _url(relic.id, "data"),
         "check": _url(relic.id, "version"), "sign_in": f"/istota/login?next=relic-{relic.id}",
+        "device": False,
     }
     # Nothing it holds is the page's content or what was saved.
     assert "Słowa" not in answer.text
@@ -233,13 +234,13 @@ async def test_an_open_page_learns_of_a_newer_version(client, config, relic):
     cookies = await _login(client)
     opened = _view(await _viewer(client, relic.id, cookies))
     answer = await _get(client, opened["check"], cookies)
-    assert (answer.status_code, answer.json()) == (200, {"version": opened["version"]})
+    assert (answer.status_code, answer.json()) == (200, {"version": opened["version"], "device": False})
     assert answer.headers["cache-control"] == "private, no-store"
     store.merge_data(config.db_path, "alice", relic.id, store.DataChange(set={"a": "1"}))
-    assert (await _get(client, opened["check"], cookies)).json() == {"version": opened["version"]}
+    assert (await _get(client, opened["check"], cookies)).json()["version"] == opened["version"]
     store.save(config.db_path, "alice", slug="words", title="Words", source_path="words.html",
                content=b"<h1>new</h1>", max_per_user=50)
-    assert (await _get(client, opened["check"], cookies)).json() != {"version": opened["version"]}
+    assert (await _get(client, opened["check"], cookies)).json()["version"] != opened["version"]
 
 
 async def test_nobody_else_learns_the_version_and_each_reads_the_same(client, config, relic):

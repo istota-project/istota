@@ -277,7 +277,8 @@ export function setPassword(
 // ---- A secret link's address -------------------------------------------------
 
 /** The secret links the page at `/istota/secret` renders. */
-export type SecretLinkIntent = 'credential' | 'draft_review' | 'google_connect' | 'job_approval';
+export type SecretLinkIntent =
+  'credential' | 'draft_review' | 'google_connect' | 'job_approval' | 'relic_device';
 
 /** `live` with the link's `intent`, else `dead` and the convention's own states. */
 export interface SecretLinkAnswer {
@@ -401,6 +402,62 @@ export function answerGoogleLink(
   csrf: string,
 ): Promise<PublicAnswer & GoogleLinkResult> {
   return publicPost<GoogleLinkResult>('/google-link', { token, action }, csrf);
+}
+
+// ---- The link that opens a relic on one device -------------------------------
+
+/** The relic a link opens. A used link answers its address alone. */
+export interface RelicLink {
+  title?: string;
+  address: string;
+}
+
+/**
+ * `pending` (with `relic`, `expires` and `caution`), `used` (with `relic`),
+ * `dead`, `other_account`, and the convention's own states.
+ */
+export interface RelicDeviceAnswer {
+  relic?: RelicLink;
+  expires?: string;
+  caution?: string | null;
+}
+
+/**
+ * `redirect` with the relic's address, once this browser has its cookie;
+ * `cancelled`; `too_many`, which leaves the link live; `used`, `dead`,
+ * `other_account`, and the convention's own states.
+ */
+export interface RelicDeviceResult {
+  redirect?: string;
+}
+
+export function getRelicDevice(token: string): Promise<PublicAnswer & RelicDeviceAnswer> {
+  return publicGet<RelicDeviceAnswer>('/relic-device', { token });
+}
+
+export function answerRelicDevice(
+  token: string,
+  action: 'allow' | 'cancel',
+  csrf: string,
+): Promise<PublicAnswer & RelicDeviceResult> {
+  return publicPost<RelicDeviceResult>('/relic-device', { token, action }, csrf);
+}
+
+/**
+ * Whether this browser was let in to the relic at `address` already. Asked
+ * there, because its cookie is sent to no other address. The owner's own
+ * sign-in does not count: it ends, and a home-screen icon cannot use it.
+ */
+export async function relicOpensHere(address: string): Promise<boolean> {
+  try {
+    const answer = await fetch(new URL('version', address).href, {
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+    });
+    return answer.ok && ((await answer.json()) as { device?: unknown }).device === true;
+  } catch {
+    return false;
+  }
 }
 
 // ---- The held-mail review link ---------------------------------------------

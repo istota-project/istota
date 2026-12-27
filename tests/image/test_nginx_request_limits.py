@@ -392,6 +392,7 @@ ADDRESSES = [
     f"/istota/auth/set-password?token={SENTINEL}",
     f"/istota/calendar/{SENTINEL}.ics",
     f"/webhooks/location?token={SENTINEL}",
+    f"/istota/relics/0123456789abcdef/?k={SENTINEL}",
 ]
 
 

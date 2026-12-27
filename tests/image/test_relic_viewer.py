@@ -27,6 +27,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from istota import db
 from istota.config import UserConfig
 from istota.relics import policy, store
 from tests.test_web_app import _make_config, _patch_app
@@ -85,6 +86,18 @@ def report(browser_image, render_bundles, tmp_path_factory):  # noqa: F811
             made = store.save(config.db_path, "alice", slug=slug, title=slug, source_path=slug, content=body, max_per_user=50)
             await send({"type": "http.response.start", "status": 200, "headers": []})
             await send({"type": "http.response.body", "body": made.id.encode()})
+            return
+
+        if scope["type"] == "http" and scope["path"] in ("/test/allow", "/test/forget"):
+            relic_id = scope["query_string"].decode()
+            with db.get_db(config.db_path) as conn:
+                if scope["path"] == "/test/forget":
+                    answer = str(conn.execute("DELETE FROM relic_devices WHERE relic_id = ?", (relic_id,)).rowcount)
+                else:
+                    conn.execute("BEGIN IMMEDIATE")
+                    answer = store.launch_key(store.allow_device(conn, "alice", relic_id, "Chrome"))
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": answer.encode()})
             return
 
         async def noted(message):
@@ -168,8 +181,29 @@ def test_a_link_in_the_page_scrolls_and_one_out_of_it_waits_for_the_reader(repor
 def test_nothing_written_is_lost_over_a_sign_out_and_a_new_version(report):
     works = report["works"]
     assert works["kept_while_signed_out"] == "count 2"
+    # Read back from the server by the page that was loaded again.
     assert (works["before_update"], works["after_update"]) == ("The end", "count 2")
-    assert report["saved"]["works"] == {"count": "2"}
+
+
+def test_a_home_screen_icon_opens_the_page_with_no_sign_in(report):
+    device, relic = report["device"], report["works"]["relic"]
+    home = f"/istota/relics/{relic}/"
+    # What the owner saved, in a browser that was never signed in.
+    assert (device["count"], device["after_reload"], device["saved"]) == ("count 2", "count 2", 204)
+    assert device["cookies"] == [
+        {"name": f"istota_relic_{relic}", "path": home, "httpOnly": True, "sameSite": "Lax"}]
+    # The key is in the address the icon opens, and gone from it once the page is up.
+    assert device["starts_with_key"] is True
+    assert device["url"] == device["refused_url"] == report["own"] + home
+    assert device["manifest"]["url"] == f"{report['own']}{home}manifest.webmanifest"
+    assert device["manifest"]["errors"] == [] and device["violations"] == []
+
+
+def test_a_removed_device_is_told_how_to_come_back(report):
+    device = report["device"]
+    # What was changed after the removal is still on the page, and was not stored.
+    assert device["kept"] == "count 4" and report["saved"]["works"] == {"count": "3"}
+    assert device["sign_in"] == 0
 
 
 def test_the_viewer_keeps_to_its_own_policy(report):

@@ -13,6 +13,7 @@ const VIEW: OpenView = {
   data: '/istota/relics/0123456789abcdef/data',
   check: '/istota/relics/0123456789abcdef/version',
   sign_in: '/istota/login?next=relic-0123456789abcdef',
+  device: false,
 };
 
 let status = { data: 204, check: 200 };
@@ -26,8 +27,8 @@ const saves = () =>
     .filter(([address]) => address === VIEW.data)
     .map(([, init]) => JSON.parse(String(init?.body)));
 
-function open(reload = vi.fn()) {
-  render(Viewer, { view: VIEW, reload });
+function open(reload = vi.fn(), view = VIEW) {
+  render(Viewer, { view, reload });
   const frame = document.querySelector('iframe')!;
   return { frame, reload };
 }
@@ -207,6 +208,22 @@ describe('saving', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(saves()).toHaveLength(2);
     expect(screen.queryByRole('link', { name: 'Sign in' })).toBeNull();
+  });
+
+  it('tells a device that was removed how to come back, not to sign in', async () => {
+    const { frame } = open(undefined, { ...VIEW, device: true });
+    status.data = 401;
+    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(screen.getByText('This device can no longer open this page')).toBeInTheDocument();
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(frame.isConnected).toBe(true);
+    // Back from the new link, in the other tab.
+    status.data = 204;
+    visibility('visible');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves()).toEqual([{ set: { a: '1' } }, { set: { a: '1' } }]);
+    expect(screen.queryByText('This device can no longer open this page')).toBeNull();
   });
 
   it('does not wait when the page is put away', async () => {

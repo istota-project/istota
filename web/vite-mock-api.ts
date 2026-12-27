@@ -9036,6 +9036,8 @@ const secretLinkHandler: MockHandler = ({ url, method }) => {
     return { state: 'live', intent: 'google_connect', ...common };
   if (MOCK_JOB_APPROVALS[token] && !mockJobAnswers.has(token))
     return { state: 'live', intent: 'job_approval', ...common };
+  if (MOCK_RELIC_LINKS[token] && !mockRelicSpent.has(token))
+    return { state: 'live', intent: 'relic_device', ...common };
   return { __status: 404, state: 'dead', ...common };
 };
 
@@ -9097,6 +9099,51 @@ const googleLinkHandler: MockHandler = ({ url, method, body }) => {
   if (link.unreachable) return { __status: 502, state: 'google_unreachable', ...common };
   mockGoogleSpent.add(token);
   return { state: 'redirect', ...common, redirect: '/istota/google/connected' };
+};
+
+// ---- The link that opens a relic on one device (`routes/(public)/secret`) ----
+// Open `/istota/secret?token=mock-relic` (with the caution most of these
+// links carry), `mock-relic-used` (used in another browser), `mock-relic-full`
+// (ten devices already) or `mock-relic-other` (another account's). The mock
+// serves no relic, so allowing on `mock-relic` ends on an address with nothing.
+const MOCK_RELIC_ADDRESS = '/istota/relics/0123456789abcdef/';
+const MOCK_RELIC_LINKS: Record<string, Record<string, unknown>> = {
+  'mock-relic': {
+    caution:
+      'This link was requested partway through other work. Only continue if you want to open the page it names on this device.',
+  },
+  'mock-relic-used': { used: true },
+  'mock-relic-full': { too_many: true },
+  'mock-relic-other': { other_account: true },
+};
+const mockRelicSpent = new Set<string>();
+
+const relicDeviceHandler: MockHandler = ({ url, method, body }) => {
+  if (!url.startsWith('/istota/public/api/relic-device')) return undefined;
+  const common = { bot_name: 'Istota' };
+  const token =
+    method === 'GET'
+      ? (new URL(url, 'http://mock').searchParams.get('token') ?? '')
+      : ((body ?? {}) as Record<string, string>).token;
+  const link = MOCK_RELIC_LINKS[token];
+  const view = method === 'GET' ? { ...common, mark: null, csrf: 'mock-csrf' } : common;
+  if (!link || mockRelicSpent.has(token)) return { __status: 400, state: 'dead', ...view };
+  if (link.other_account) return { __status: 403, state: 'other_account', ...view };
+  if (method === 'GET') {
+    if (link.used) return { state: 'used', ...view, relic: { address: MOCK_RELIC_ADDRESS } };
+    return {
+      state: 'pending',
+      ...view,
+      relic: { title: 'Trip plan', address: MOCK_RELIC_ADDRESS },
+      expires: '11:14 UTC',
+      caution: link.caution ?? null,
+    };
+  }
+  if (link.too_many) return { __status: 409, state: 'too_many', ...common };
+  mockRelicSpent.add(token);
+  if (((body ?? {}) as Record<string, string>).action === 'cancel')
+    return { state: 'cancelled', ...common };
+  return { state: 'redirect', ...common, redirect: MOCK_RELIC_ADDRESS };
 };
 
 const MOCK_SIGN_IN_PAGES: Record<string, Record<string, unknown>> = {
@@ -11774,6 +11821,7 @@ const handlers: MockHandler[] = [
   secretLinkHandler,
   credentialLinkHandler,
   googleLinkHandler,
+  relicDeviceHandler,
   publicContextHandler,
   signInHandler,
   setPasswordHandler,

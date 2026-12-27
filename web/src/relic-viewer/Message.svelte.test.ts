@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/svelte';
 import Message from './Message.svelte';
-import { readView } from './view';
+import { forgetLaunchKey, readView } from './view';
 
 afterEach(cleanup);
 
@@ -15,6 +15,7 @@ describe('a page with no frame', () => {
       'href',
       '/istota/login?next=relic-1',
     );
+    expect(screen.getByText(/ask Istota for a link/)).toBeInTheDocument();
   });
 
   it('says why an old browser does not open it', () => {
@@ -26,6 +27,16 @@ describe('a page with no frame', () => {
   it('says that a page whose file is gone has to be saved again', () => {
     render(Message, { view: { state: 'missing', bot_name: 'Zoe' } });
     expect(screen.getByText(/Ask Zoe/)).toBeInTheDocument();
+  });
+});
+
+describe('the launch key', () => {
+  it('leaves the address, and going back does not bring it back', () => {
+    history.pushState(null, '', '/istota/relics/0123456789abcdef/?k=secret-key');
+    const entries = history.length;
+    forgetLaunchKey();
+    expect(location.href).toBe(`${location.origin}/istota/relics/0123456789abcdef/`);
+    expect(history.length).toBe(entries);
   });
 });
 

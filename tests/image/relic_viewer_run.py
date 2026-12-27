@@ -72,6 +72,11 @@ def save(slug, page):
     return urllib.request.urlopen(request).read().decode()
 
 
+def ask(what, relic_id):
+    request = urllib.request.Request(f"{APP}/test/{what}?{relic_id}", data=b"", method="POST")
+    return urllib.request.urlopen(request).read().decode()
+
+
 def address(relic_id):
     return f"{APP}/istota/relics/{relic_id}/"
 
@@ -226,6 +231,41 @@ def works(probe, context):
     return done
 
 
+def device(probe, context, relic):
+    """A browser with no sign-in, opened at the address a home-screen icon has."""
+    context.clear_cookies()
+    key = ask("allow", relic)
+    page, session = new_page(context)
+    frame = page.frame_locator("iframe")
+    page.goto(f"{address(relic)}?k={key}")
+    # No assertion here names the key: a failure would print it.
+    done = {"count": frame.locator("#count").text_content(), "url": page.evaluate("location.href"),
+            "cookies": [{name: cookie[name] for name in ("name", "path", "httpOnly", "sameSite")}
+                        for cookie in context.cookies()]}
+    manifest = session.send("Page.getAppManifest")
+    done["manifest"] = {"url": manifest["url"], "errors": manifest["errors"], **json.loads(manifest["data"] or "{}")}
+    done["starts_with_key"] = done["manifest"].pop("start_url", "") == f"/istota/relics/{relic}/?k={key}"
+    page.reload()
+    done["after_reload"] = frame.locator("#count").text_content()
+    with page.expect_response(lambda r: r.url.endswith("/data")) as saved:
+        frame.locator("#more").click()
+    done["saved"] = saved.value.status
+
+    ask("forget", relic)
+    frame.locator("#more").click()
+    notice = page.locator(".viewer-notices")
+    notice.get_by_text("This device can no longer open this page").wait_for()
+    done["kept"] = frame.locator("#count").text_content()
+    done["sign_in"] = notice.get_by_role("link").count()
+    done["violations"] = in_page(session, "probeViolations")
+    picture(page, "device-removed")
+    page.goto(f"{address(relic)}?k={key}")
+    page.get_by_role("heading", name="This opens only for its owner").wait_for()
+    done["refused_url"] = page.evaluate("location.href")
+    page.close()
+    return done
+
+
 def run():
     shutil.rmtree("/etc/opt/chrome/policies")
     forward()
@@ -236,6 +276,8 @@ def run():
             ignore_default_args=["--disable-background-networking"])
         context.add_cookies([{"name": "istota_session", "value": COOKIE, "url": f"{APP}/istota/", "httpOnly": True}])
         report = {"works": works(probe, context)}
+        report["device"] = device(probe, context, report["works"]["relic"])
+        context.clear_cookies()
         context.add_cookies([{"name": "istota_session", "value": COOKIE, "url": f"{APP}/istota/", "httpOnly": True}])
         report |= ways_out(server, probe, context)
         context.close()

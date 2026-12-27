@@ -118,7 +118,14 @@
 ></iframe>
 
 <div class="viewer-notices">
-  {#if signedOut}
+  {#if signedOut && view.device}
+    <Alert variant="warn" title="This device can no longer open this page" role="status">
+      <p>
+        What you change here isn’t saved. Ask for a new link to this page and open it in this
+        browser, and it will be. Keep this page open.
+      </p>
+    </Alert>
+  {:else if signedOut}
     <Alert variant="warn" title="You are signed out" role="status">
       <p>What you change here isn’t saved until you sign in again. Keep this page open.</p>
       <div class="viewer-actions">

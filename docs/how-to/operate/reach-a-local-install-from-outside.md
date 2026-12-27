@@ -140,7 +140,7 @@ ingress:
 
 Cloudflare's quick tunnels, on `trycloudflare.com`, do not pass streams of events, so chat does not work well through one.
 
-Turn your proxy's access log off for `/webhooks/`, `/istota/calendar/`, `/istota/auth/set-password`, `/istota/secret` and `/istota/public/api/`. These addresses can carry tokens.
+Turn your proxy's access log off for `/webhooks/`, `/istota/calendar/`, `/istota/relics/`, `/istota/auth/set-password`, `/istota/secret` and `/istota/public/api/`. These addresses can carry tokens.
 
 If you change Istota's port later with `istota-stack set-port`, point your program at the new one.
 

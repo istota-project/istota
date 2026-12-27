@@ -15,7 +15,9 @@
 
 <PublicPage botName={view.bot_name} title={titles[view.state]}>
   {#if view.state === 'refused'}
-    <p class="message">If it is yours, sign in to open it.</p>
+    <p class="message">
+      If it is yours, sign in, or ask {view.bot_name} for a link that opens it on this device.
+    </p>
     <Button variant="primary" href={view.sign_in}>Sign in</Button>
   {:else if view.state === 'old_browser'}
     <p class="message">

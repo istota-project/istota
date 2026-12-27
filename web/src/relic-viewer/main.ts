@@ -10,8 +10,9 @@ import { get } from 'svelte/store';
 import { applyTheme, theme } from '$lib/stores/theme';
 import Message from './Message.svelte';
 import Viewer from './Viewer.svelte';
-import { readView } from './view';
+import { forgetLaunchKey, readView } from './view';
 
+forgetLaunchKey();
 const main = document.querySelector('main')!;
 const view = readView(main);
 applyTheme(get(theme));

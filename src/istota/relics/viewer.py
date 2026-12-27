@@ -49,13 +49,15 @@ def _asset(content: bytes, kind: str) -> Asset:
     return Asset(f"/istota/relics/viewer-{hashlib.sha256(content).hexdigest()[:16]}.{kind}", content)
 
 
-def page(view: Mapping[str, str], title: str, files: Assets) -> str:
+def page(view: Mapping[str, object], title: str, files: Assets, *, manifest: str | None = None) -> str:
     """The document that shows ``view``, which `web/src/relic-viewer/view.ts` reads."""
+    # Without `use-credentials` a browser asks for the manifest with no cookie, and is refused.
+    link = f'<link rel="manifest" href="{manifest}" crossorigin="use-credentials">\n' if manifest else ""
     return (
         '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f"<title>{html.escape(title)}</title>\n"
-        '<link rel="icon" href="/istota/favicon.png">\n'
+        f'<link rel="icon" href="/istota/favicon.png">\n{link}'
         f'<link rel="stylesheet" href="{files.style.path}">\n'
         f'<script type="module" src="{files.script.path}"></script>\n</head>\n'
         f'<body>\n<main data-view="{html.escape(json.dumps(view))}">{NO_SCRIPT}</main>\n</body>\n</html>\n'
