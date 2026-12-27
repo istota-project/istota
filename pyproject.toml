@@ -170,6 +170,9 @@ money = [
 feeds = [
     "feedparser>=6.0.0",
     "nh3>=0.3.8",
+    # The tree a newsletter is cleaned on (`feeds/newsletters/clean.py`).
+    # Capped because that module replaces two of its parser's methods.
+    "beautifulsoup4>=4.13,<5",
     "click>=8.2",
 ]
 garmin = [
