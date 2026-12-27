@@ -811,7 +811,16 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         # closed episodic memories.
         "valid_from": "TEXT",
         "valid_until": "TEXT",
+        # #485: the room that reads a user's turn too. NULL on older rows.
+        "room_namespace": "TEXT",
     })
+    # Dropped for schema.sql to create again: it ran for every column, and
+    # joining a row to a room must not rewrite the row's text entry.
+    old_trigger = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'memory_chunks_au'"
+    ).fetchone()
+    if old_trigger and "UPDATE OF content" not in old_trigger[0]:
+        conn.execute("DROP TRIGGER IF EXISTS memory_chunks_au")
 
     # NOT vestigial, unlike everything else about these two tables (ISSUE-427).
     # `schema.sql` keeps a *partial* index on monarch_synced_transactions
@@ -6719,8 +6728,11 @@ def _indexed_for_room(
     conn: sqlite3.Connection, room_token: str, task_ids: set[int],
 ) -> set[int]:
     """Which of `task_ids` are this room's turns: by the task's own room, or,
-    once retention deleted the row, by the room's `channel:` namespace."""
+    once retention deleted the row, by the room's `channel:` namespace, which
+    reads a turn through either column (`memory.search._reads_sql`). A turn
+    missed here is not cut to the transcript."""
     refs = _room_ref_tokens(conn, room_token)
+    namespaces = [f"channel:{ref}" for ref in refs]
     ref_marks = ", ".join("?" for _ in refs)
     id_marks = ", ".join("?" for _ in task_ids)
     return {
@@ -6728,10 +6740,10 @@ def _indexed_for_room(
             f"SELECT id FROM tasks WHERE id IN ({id_marks}) "
             f"AND conversation_token IN ({ref_marks}) "
             "UNION SELECT CAST(source_id AS INTEGER) FROM memory_chunks "
-            f"WHERE source_type = 'conversation' AND user_id IN ({ref_marks}) "
+            "WHERE source_type = 'conversation' "
+            f"AND (user_id IN ({ref_marks}) OR room_namespace IN ({ref_marks})) "
             f"AND source_id IN ({id_marks})",
-            (*task_ids, *refs, *(f"channel:{ref}" for ref in refs),
-             *(str(i) for i in task_ids)),
+            (*task_ids, *refs, *namespaces, *namespaces, *(str(i) for i in task_ids)),
         )
     }
 

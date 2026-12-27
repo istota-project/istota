@@ -639,6 +639,7 @@ CREATE TABLE IF NOT EXISTS memory_chunks (
     valid_from TEXT,                  -- episode window open (ISSUE-109 #2); NULL = standing
     valid_until TEXT,                 -- episode window close; chunk suppressed from recall once passed
     created_at TEXT DEFAULT (datetime('now')),
+    room_namespace TEXT,              -- channel:<token> of the room that reads this turn too
     UNIQUE(user_id, content_hash)
 );
 
@@ -646,6 +647,8 @@ CREATE INDEX IF NOT EXISTS idx_memory_chunks_user ON memory_chunks(user_id);
 CREATE INDEX IF NOT EXISTS idx_memory_chunks_source ON memory_chunks(user_id, source_type, source_id);
 CREATE INDEX IF NOT EXISTS idx_memory_chunks_topic ON memory_chunks(user_id, topic);
 CREATE INDEX IF NOT EXISTS idx_memory_chunks_valid_until ON memory_chunks(user_id, valid_until) WHERE valid_until IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_chunks_room
+    ON memory_chunks(room_namespace, content_hash) WHERE room_namespace IS NOT NULL;
 
 -- Per-user skills version fingerprint (for "what's new" detection)
 CREATE TABLE IF NOT EXISTS user_skills_fingerprint (
@@ -668,7 +671,7 @@ CREATE TRIGGER IF NOT EXISTS memory_chunks_ad AFTER DELETE ON memory_chunks BEGI
     INSERT INTO memory_chunks_fts(memory_chunks_fts, rowid, content) VALUES ('delete', old.id, old.content);
 END;
 
-CREATE TRIGGER IF NOT EXISTS memory_chunks_au AFTER UPDATE ON memory_chunks BEGIN
+CREATE TRIGGER IF NOT EXISTS memory_chunks_au AFTER UPDATE OF content ON memory_chunks BEGIN
     INSERT INTO memory_chunks_fts(memory_chunks_fts, rowid, content) VALUES ('delete', old.id, old.content);
     INSERT INTO memory_chunks_fts(rowid, content) VALUES (new.id, new.content);
 END;

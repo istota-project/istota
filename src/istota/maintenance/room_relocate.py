@@ -67,6 +67,7 @@ REWRITE_COLUMNS: dict[tuple[str, str], str] = {
     ("processed_emails", "thread_id"): "email_thread",
     ("sent_emails", "conversation_token"): "email_thread",
     ("memory_chunks", "user_id"): "channel_namespace",
+    ("memory_chunks", "room_namespace"): "channel_namespace",
     ("memory_chunks", "source_id"): "channel_path",
     # index_file stores the same path in metadata_json.file_path.
     ("memory_chunks", "metadata_json"): "channel_path_json",

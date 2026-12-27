@@ -125,6 +125,19 @@ def test_hidden_archived_dismissed_rooms_exclude_channel_memory(ctx):
     assert rooms(ctx, parse_query("falcon"), "strict", 5, 0).hits == []
 
 
+def test_a_joined_turn_is_no_memory_hit_and_a_rooms_note_names_its_room(ctx):
+    """The provider reads a hit's `user_id` as its room, so a joined row, whose
+    room is in the other column, must never be one of its hits."""
+    from istota.search.framework import memory
+    with db.get_db(ctx.config.db_path) as conn:
+        room(conn, "garden", "alice", "Garden")
+        turn = chunk(conn, "alice", "conversation", "falcon turn", "7")
+        conn.execute("UPDATE memory_chunks SET room_namespace='channel:garden' WHERE id=?", (turn,))
+        note = chunk(conn, "channel:garden", "channel_memory", "falcon note", "2026-01-02.md")
+    hits = memory(ctx, parse_query("falcon"), "strict", 5, 0).hits
+    assert [(h.id, h.title) for h in hits] == [(f"memory:{note}", "2026-01-02 · Garden")]
+
+
 def test_fact_calendar_dates_stay_dates(ctx):
     from istota.search.framework import facts
     with db.get_db(ctx.config.db_path) as conn:

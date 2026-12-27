@@ -12,7 +12,7 @@ import sqlite3
 import stat
 import struct
 import threading
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -403,6 +403,25 @@ def chunk_text(text: str, max_tokens: int = 512, overlap_tokens: int = 50) -> li
 
 
 # ---------------------------------------------------------------------------
+# Who reads a row
+# ---------------------------------------------------------------------------
+
+def _reads_sql(namespaces: Sequence[str], alias: str = "") -> tuple[str, list[str]]:
+    """The condition for "one of `namespaces` reads this row", and its params.
+
+    A row is read by its `user_id` and by its `room_namespace`, so a query that
+    asks `user_id` alone misses the turns a room shares with their author.
+    `alias` is the table's, with its dot. `db._indexed_for_room` states the
+    same rule for itself.
+    """
+    marks = ", ".join("?" for _ in namespaces)
+    return (
+        f"({alias}user_id IN ({marks}) OR {alias}room_namespace IN ({marks}))",
+        [*namespaces, *namespaces],
+    )
+
+
+# ---------------------------------------------------------------------------
 # Indexing
 # ---------------------------------------------------------------------------
 
@@ -603,14 +622,16 @@ def cleanup_old_chunks(
 
 
 def channel_chunk_tokens(conn: sqlite3.Connection) -> list[str]:
-    """The room tokens with rows under a `channel:<token>` namespace.
+    """The room tokens with rows a `channel:<token>` namespace reads.
 
     For the channel retention pass, which must reach a room that has indexed
     turns but no memory folder (ISSUE-1079).
     """
     rows = conn.execute(
-        "SELECT DISTINCT substr(user_id, 9) FROM memory_chunks "
-        "WHERE user_id LIKE 'channel:%' AND length(user_id) > 8"
+        "SELECT substr(user_id, 9) FROM memory_chunks "
+        "WHERE user_id LIKE 'channel:%' AND length(user_id) > 8 "
+        "UNION SELECT substr(room_namespace, 9) FROM memory_chunks "
+        "WHERE room_namespace LIKE 'channel:%' AND length(room_namespace) > 8"
     ).fetchall()
     return [r[0] for r in rows]
 
@@ -1423,9 +1444,10 @@ def reindex_dated_files(
 
 
 def _is_indexed(conn: sqlite3.Connection, namespace: str, chunk: str) -> bool:
+    reads, params = _reads_sql([namespace])
     return conn.execute(
-        "SELECT 1 FROM memory_chunks WHERE user_id = ? AND content_hash = ?",
-        (namespace, _content_hash(chunk)),
+        f"SELECT 1 FROM memory_chunks WHERE content_hash = ? AND {reads}",
+        (_content_hash(chunk), *params),
     ).fetchone() is not None
 
 
@@ -1616,21 +1638,14 @@ def _escape_fts5_query(query: str, *, prefix: bool = False, match_mode: str = "a
 
 
 def _build_user_filter(user_id: str, include_user_ids: list[str] | None = None) -> tuple[str, list[str]]:
-    """Build SQL user_id filter clause and params.
-
-    Returns (sql_fragment, params) where sql_fragment is like 'mc.user_id IN (?, ?)'.
-    """
+    """`_reads_sql` over `mc`, for a user and the namespaces searched with theirs."""
     all_ids = [user_id]
     if include_user_ids:
         for uid in include_user_ids:
             if uid not in all_ids:
                 all_ids.append(uid)
 
-    if len(all_ids) == 1:
-        return "mc.user_id = ?", all_ids
-    else:
-        placeholders = ",".join("?" for _ in all_ids)
-        return f"mc.user_id IN ({placeholders})", all_ids
+    return _reads_sql(all_ids, "mc.")
 
 
 def _search_bm25(
