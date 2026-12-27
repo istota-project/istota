@@ -216,6 +216,8 @@ def test_a_quote_and_a_linked_transcript_follow_the_rule(db_path):  # noqa: F811
     f"…cret?token={TOKEN}",
     f"...-password?token={TOKEN}",
     f"…oken={TOKEN}",
+    f"{ORIGIN}/istota/relics/0123456789abcdef/?k={TOKEN}",
+    f"my page: {ORIGIN}/istota/relics/0123456789abcdef/?x=1&k={TOKEN}.",
 ])
 def test_one_use_links_lose_their_token(text):
     assert TOKEN not in redact_one_use_links(text)
@@ -224,6 +226,8 @@ def test_one_use_links_lose_their_token(text):
 @pytest.mark.parametrize("text", [
     "", ORDINARY,
     f"{ORIGIN}/istota/chat?room=rm_1",
+    f"{ORIGIN}/istota/relics/0123456789abcdef/",
+    f"{ORIGIN}/istota/chat?k=abc",
     "https://shop.example.com/pay?token=abc",
     "https://cloud.example.com/call/abc#message_12",
     f"{ORIGIN}/istota/chat/?room_token=rm_1&msg=5",

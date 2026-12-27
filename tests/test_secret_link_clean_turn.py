@@ -25,6 +25,7 @@ sock = test_skill_proxy_secret_link.sock
 
 LINK = "istota-credential request-link acme --url https://acme.example --username"
 CONNECT = "istota-skill google_workspace connect-link"
+RELIC = "istota-skill relics link trip-plan"
 CAUTION = "This link was requested partway through other work."
 
 
@@ -56,6 +57,7 @@ class TestTheLoneSecretLink:
         LINK,
         "istota-credential request-link acme --url 'https://acme.example'",
         CONNECT,
+        RELIC,
     ])
     def test_a_lone_link_verb_is_flagged(self, command):
         assert _lone_secret_link("Bash", {"command": command})
@@ -71,6 +73,8 @@ class TestTheLoneSecretLink:
         "istota-credential list",
         "echo request-link",
         "istota-skill google_workspace drive files list",
+        "istota-skill relics list",
+        "istota-skill relics save page.html --name link --title x; " + RELIC,
         "istota-skill relay ask bob --request-key q 'What time?'",
     ])
     def test_anything_else_is_not(self, command):

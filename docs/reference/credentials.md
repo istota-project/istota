@@ -242,6 +242,17 @@ A one-use link to a form where a user enters a value that Istota should store.
 
 A link that can no longer be used shows the same page whatever the reason.
 
+### A link that opens a relic
+
+`istota-skill relics link NAME` sends the same kind of link to the page named, one of the user's own [relics](configuration/core.md#relics). "Open on this device" lets that browser open the page from then on without a sign-in. It opens that page and nothing else.
+
+| | |
+|---|---|
+| Works | Once, for one browser. Opened again there, it goes to the page |
+| Devices | Ten for each relic. A further one is refused, and the link stays usable |
+| Ends | When the relic is removed, when the user changes their password or signs out everywhere, or after 400 days in which the browser did not open it |
+| In one task | One link for each relic |
+
 ### Where a link is sent
 
 | You asked in | It goes to |
@@ -268,6 +279,8 @@ Never to a shared room, SMS, mail or the bell. With no private room, none is sen
 | `no_private_room` | You have no private room |
 | `too_many_links` | Five links are unused |
 | `vault_write_limit` | The task has used its writes |
+| `link_already_sent` | The task sent a link to this relic already |
+| `too_many_devices` | Ten devices can open the relic |
 
 ### What is recorded
 

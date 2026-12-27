@@ -8,7 +8,9 @@ their own scheduled job. That is read from the task's row and from what the
 proxy withholds, never from the command line, and a task that cannot be read is
 refused. A guest's and a correspondent's turn, a task nobody asked in a shared
 room and an incognito room get ``not_allowed_here``, and so does a text message
-unless the user added `relics` to what those may reach.
+unless the user added `relics` to what those may reach. `link` then also asks
+what every link of this kind asks (`webui.secret_links.turn_refusal`), so a
+scheduled job sends none, and its answer never holds the link.
 """
 
 from __future__ import annotations
@@ -17,12 +19,15 @@ import argparse
 import os
 from typing import TYPE_CHECKING, NoReturn
 
+from istota.confirmations import flatten
 from istota.relics import check, document, store
+from istota.rooms.egress import visible_line
 from istota.sandbox.host_paths import open_resolved, user_workspace_root
 from istota.skills._cli import error_envelope, parse_and_resolve, run_skill_cli
 from istota.skills._hostpath import EGRESS, host_path
-from istota.skills._turn_access import calling_task_incognito, calling_turn_passes
+from istota.skills._turn_access import calling_task_id, calling_task_incognito, calling_turn_passes
 from istota.skills.skills import _guard_skill, _load_context
+from istota.webui import secret_links
 
 if TYPE_CHECKING:
     from istota.config import Config
@@ -42,6 +47,9 @@ _MESSAGES = {
     ),
     "check_failed": "the page could not be checked, so nothing was saved",
 }
+
+
+_NO_SUCH_NAME = "the user has no relic of that name; `relics list` has the names"
 
 
 class Refusal(Exception):
@@ -154,11 +162,54 @@ def cmd_list(args: argparse.Namespace) -> dict:
     return {"status": "ok", "relics": listed}
 
 
+def _once_per_task(task_id: int, relic_id: str):
+    """The ``check`` for `issue_and_queue`: a task sends the user one link to one relic, used or not."""
+    def check(conn) -> None:
+        if conn.execute(
+            "SELECT 1 FROM secret_links WHERE task_id = ? AND intent = 'relic_device' "
+            "AND json_extract(params, '$.relic_id') = ? LIMIT 1", (task_id, relic_id),
+        ).fetchone():
+            raise secret_links.LinkRefused(
+                "link_already_sent", "a link was already sent for this request; the user should use that one")
+
+    return check
+
+
+def cmd_link(args: argparse.Namespace) -> dict:
+    config, user_id = _caller()
+    relic = _named(config, user_id, args.name)
+    if relic is None:
+        raise Refusal("not_found", _NO_SUCH_NAME)
+    task_id = calling_task_id()
+    if task_id is None:
+        raise Refusal("not_allowed_here", "only the user's own turn can ask for a link")
+    refused = secret_links.turn_refusal(config, user_id, task_id) or secret_links.origin_refusal(config)
+    if refused:
+        raise Refusal(refused.reason, refused.message)
+    if len(store.list_devices(config.db_path, user_id, relic.id)) >= store.MAX_DEVICES:
+        raise Refusal("too_many_devices", f"{store.MAX_DEVICES} devices can open this relic already, the most it "
+                                          "may have; the user has to remove one in the web app, under Relics")
+    # The agent chose the title, and the message is the host's.
+    title = visible_line(flatten(relic.title))
+
+    def compose(address: str, expires: str, r) -> str:
+        return r("link.relic.device", title=title, address=address, expires=expires)
+
+    try:
+        link, delivered_to = secret_links.issue_and_queue(
+            config, user_id=user_id, task_id=task_id, intent="relic_device", params={"relic_id": relic.id},
+            compose=compose, check=_once_per_task(task_id, relic.id))
+    except secret_links.LinkRefused as exc:
+        raise Refusal(exc.reason, exc.message) from None
+    return {"status": "ok", "name": relic.slug, "expires_at": secret_links.iso_expiry(link),
+            "delivered_to": delivered_to}
+
+
 def cmd_remove(args: argparse.Namespace) -> dict:
     config, user_id = _caller()
     relic = _named(config, user_id, args.name)
     if relic is None or not store.remove(config.db_path, user_id, relic.id):
-        raise Refusal("not_found", "the user has no relic of that name; `relics list` has the names")
+        raise Refusal("not_found", _NO_SUCH_NAME)
     return {"status": "ok", "removed": relic.slug}
 
 
@@ -170,6 +221,8 @@ def build_parser() -> argparse.ArgumentParser:
     save.add_argument("--name", required=True, help="Short name; the same name again replaces the page")
     save.add_argument("--title", required=True, help="What the user sees as its title")
     verbs.add_parser("list", help="The user's relics, the last saved first")
+    link = verbs.add_parser("link", help="Send the user a one-use link that opens a relic without signing in")
+    link.add_argument("name")
     remove = verbs.add_parser("remove", help="Delete a relic and what was saved in it")
     remove.add_argument("name")
     return parser
@@ -177,4 +230,5 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_and_resolve(build_parser(), argv)
-    run_skill_cli({"save": cmd_save, "list": cmd_list, "remove": cmd_remove}, args, on_exception=_on_exception)
+    verbs = {"save": cmd_save, "list": cmd_list, "link": cmd_link, "remove": cmd_remove}
+    run_skill_cli(verbs, args, on_exception=_on_exception)

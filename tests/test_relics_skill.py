@@ -1,4 +1,4 @@
-"""`istota-skill relics`: which turns may use it, what `save` takes and refuses, `list` and `remove`."""
+"""`istota-skill relics`: which turns may use it, what `save` takes and refuses, `list`, `link` and `remove`."""
 
 import os
 import re
@@ -16,6 +16,7 @@ from istota.rooms import scopes as room_scopes
 from istota.skills import relics as skill
 from istota.skills._loader import effective_disabled_skills, load_skill_index
 from istota.transport.sms import sms_conversation_token
+from istota.webui import secret_links
 from tests.support.skill_cli import run_skill_main
 
 PAGE = "<!doctype html><title>Trip</title><h1>Słowa</h1>"
@@ -107,16 +108,17 @@ REFUSED = {
 }
 
 
-@pytest.mark.parametrize("verb", ["save", "list", "remove"])
+@pytest.mark.parametrize("verb", ["save", "list", "link", "remove"])
 @pytest.mark.parametrize("turn", REFUSED)
 def test_a_turn_that_is_not_the_owners_is_refused(config, monkeypatch, verb, turn):
     relic = _made(config)
     path = _page(config, PAGE + "changed")
     monkeypatch.setenv("ISTOTA_TASK_ID", str(REFUSED[turn](config)))
     argv = {"save": ("save", path, "--name", "trip", "--title", "New"),
-            "list": ("list",), "remove": ("remove", "trip")}[verb]
+            "list": ("list",), "link": ("link", "trip"), "remove": ("remove", "trip")}[verb]
     answer = _run(*argv)
     assert answer["reason"] == "not_allowed_here"
+    assert _sent(config) == [] and _links(config) == []
     assert relic.id not in str(answer)
     assert store.list_for_user(config.db_path, "alice") == [relic]
 
@@ -199,7 +201,7 @@ def test_it_is_neither_offered_nor_run_where_a_relic_would_not_open(config, chan
     for name, value in change.items():
         setattr(config, name, value)
     assert "relics" in effective_disabled_skills(config, "alice", index)
-    for argv in (("list",), ("remove", "trip"), ("save", _page(config), "--name", "trip", "--title", "New")):
+    for argv in (("list",), ("link", "trip"), ("remove", "trip"), ("save", _page(config), "--name", "trip", "--title", "New")):
         assert _run(*argv)["reason"] == "not_available"
     assert [relic.title for relic in store.list_for_user(config.db_path, "alice")] == ["Trip"]
 
@@ -373,11 +375,117 @@ def test_only_ones_own_can_be_removed(config):
     assert store.list_for_user(config.db_path, "bob") == [theirs]
 
 
+# --- a link that opens one on a device -----------------------------------------
+
+
+def _links(cfg):
+    with db.get_db(cfg.db_path) as conn:
+        return [dict(row) for row in conn.execute("SELECT * FROM secret_links ORDER BY id")]
+
+
+def _sent(cfg):
+    """The host's queued messages, which are where a link goes and the only place it is."""
+    with db.get_db(cfg.db_path) as conn:
+        return [row["service_body"] for row in conn.execute(
+            "SELECT service_body FROM whatsapp_skill_requests WHERE kind = 'secret_link' ORDER BY id")]
+
+
+@pytest.fixture
+def asking(config, monkeypatch):
+    """alice's own running turn in her own web room."""
+    task_id = _task(config, conversation_token=_room(config))
+    with db.get_db(config.db_path) as conn:
+        conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (task_id,))
+    monkeypatch.setenv("ISTOTA_TASK_ID", str(task_id))
+    return config
+
+
+def test_the_link_goes_to_the_user_and_not_to_the_agent(asking):
+    relic = _made(asking)
+    answer = _run("link", "trip")
+    [message], [link] = _sent(asking), _links(asking)
+    [address] = re.findall(r"https://istota\.example\.com/istota/secret\?token=([\w-]{40,})", message)
+    assert "“Trip”" in message
+    assert set(answer) == {"status", "name", "expires_at", "delivered_to"}
+    assert (answer["status"], answer["name"], answer["delivered_to"]) == ("ok", "trip", "web")
+    assert address not in str(answer) and "/secret" not in str(answer)
+    assert (link["intent"], link["user_id"], link["used_at"]) == ("relic_device", "alice", None)
+    peeked = secret_links.peek(asking.db_path, address)
+    assert peeked.params["relic_id"] == relic.id
+    assert store.list_devices(asking.db_path, "alice", relic.id) == []
+
+
+def test_a_title_cannot_dress_the_message_up(asking):
+    store.save(asking.db_path, "alice", slug="trip", title="Trip\u202e\u200b", source_path="x", content=b"x",
+               max_per_user=50)
+    _run("link", "trip")
+    assert "\u202e" not in _sent(asking)[0] and "\u200b" not in _sent(asking)[0]
+
+
+def test_a_task_sends_one_link_for_each_relic(asking):
+    _made(asking)
+    _made(asking, "other")
+    assert _run("link", "trip")["status"] == "ok"
+    assert _run("link", "trip")["reason"] == "link_already_sent"
+    assert _run("link", "other")["status"] == "ok"
+    assert len(_sent(asking)) == 2
+
+
+def test_only_ones_own_relic_gets_a_link(asking):
+    _made(asking, "theirs", user="bob")
+    assert _run("link", "theirs")["reason"] == "not_found"
+    assert _sent(asking) == []
+
+
+def test_a_scheduled_job_sends_none(asking, monkeypatch):
+    _made(asking)
+    task_id = _task(asking, "scheduled", scheduled_job_id=_job(asking))
+    with db.get_db(asking.db_path) as conn:
+        conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (task_id,))
+    monkeypatch.setenv("ISTOTA_TASK_ID", str(task_id))
+    assert _run("list")["status"] == "ok"
+    assert _run("link", "trip")["reason"] == "scheduled_turn"
+    assert _links(asking) == []
+
+
+def test_no_link_is_sent_for_a_page_ten_devices_open(asking):
+    relic = _made(asking)
+    for _ in range(store.MAX_DEVICES):
+        with db.get_db(asking.db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            store.allow_device(conn, "alice", relic.id, "x")
+    assert _run("link", "trip")["reason"] == "too_many_devices"
+    assert _links(asking) == []
+
+
+def test_a_message_that_cannot_be_queued_leaves_no_link(asking, monkeypatch):
+    _made(asking)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("istota/secret?token=abc")
+
+    monkeypatch.setattr("istota.rooms.private_replies.enqueue_secret_link", broken)
+    answer = _run("link", "trip")
+    assert answer["reason"] == "internal_error" and "token" not in str(answer)
+    assert _links(asking) == []
+
+
+def test_no_answer_has_a_device_s_cookie_or_key(asking):
+    relic = _made(asking)
+    with db.get_db(asking.db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cookie = store.allow_device(conn, "alice", relic.id, "Safari on iPhone")
+    key = store.launch_key(cookie)
+    seen = str([_run("list"), _run("link", "trip"), _save(_page(asking)), _run("remove", "trip")])
+    assert cookie not in seen and key not in seen
+
+
 # --- the skill's text --------------------------------------------------------
 
 
 def test_the_text_names_only_what_the_program_has():
     text = (Path(skill.__file__).parent / "skill.md").read_text()
     verbs = set(re.findall(r"istota-skill relics ([a-z]+)", text))
-    assert verbs == {"save", "list", "remove"}
-    assert "link NAME" not in text and "Add a device" not in text
+    assert verbs == {"save", "list", "link", "remove"}
+    # The Relics page is not there yet.
+    assert "Add a device" not in text

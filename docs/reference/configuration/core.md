@@ -178,7 +178,7 @@ The language of Istota's own fixed messages: held-mail notices and their replies
 
 ## `[relics]`
 
-Relics are pages, documents, dashboards and small apps Istota makes for a user, each one HTML file served from the install's own address. Only the person who asked for one can open it.
+Relics are pages, documents, dashboards and small apps Istota makes for a user, each one HTML file served from the install's own address. Only the person who asked for one can open it, signed in or in a browser they [let in](../credentials.md#a-link-that-opens-a-relic).
 
 | Setting | Default | Description |
 |---|---|---|
