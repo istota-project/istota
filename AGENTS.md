@@ -73,6 +73,8 @@ src/istota/
 ├── brain/                # Pluggable model invocation (Brain protocol)
 │   ├── _cli_config_dir.py  # A fresh per-run `CLAUDE_CONFIG_DIR`: the O_EXCL writer, the onboarding seed, the credentials link, `make_cli_config_dir` → brain.md
 │   ├── _tool_harness.py  # The shared tool-server start (native and CLI) and the CLI tool harness: the launcher config, hello and gate files, the pid reader with its descent check, the watcher; `tool_harness`, `HarnessHandle`, `set_cli_root`, `release_calls` → brain.md
+│   ├── _cli_input.py    # `CliInput`: the writer that owns the CLI's stdin on a harness run, the prompt and then the `!steer` notes → brain.md
+│   ├── _steering.py     # `SteerFeed`: a task's `!steer` notes, handed out again to a run that starts over; the note's frame, shared by both brains → brain.md
 │   └── _web_fetch_mcp.py # The harness's second MCP server, `istota_web`: the daemon-side WebFetch for the CLI, unwrapped, env cleared, its policy from a 0600 file → brain.md
 ├── llm/                  # Provider abstraction under the native brain: OpenAI-compatible providers, the model catalogue and discovery → brain.md
 ├── agent/                # The brain-agnostic agent loop between `llm/` and `session/`: loop, tool types, hooks, events → brain.md

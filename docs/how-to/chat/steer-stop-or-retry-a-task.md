@@ -12,9 +12,11 @@ This guide shows you how to change what the bot is doing: send it a note while i
 !steer only the last three months
 ```
 
-The bot reads the note at its next step and keeps the work it has done. Up to ten notes can wait for one task.
+The bot reads the note at its next step and keeps the work it has done. A command that is running finishes first. Up to ten notes can wait for one task.
 
-This works only when the room runs on the native brain. `!brain` shows which one it is. On another, the bot says that it cannot be steered: stop the task and ask again.
+If the bot is already writing its answer, it reads the note right after. On the Claude Code brain you then get both answers in one message, except from a scheduled job, which sends only the last. When the bot could not act on the note, a line at the end of the answer says so. A note sent in the last moment of a task may not be read at all, and nothing tells you. Send it again as a normal message.
+
+A personal briefing on the Claude Code brain cannot be steered, and the bot says so. `!brain` shows which brain a room runs on. Notes are not carried into a `!retry`.
 
 ## Stop a task
 
