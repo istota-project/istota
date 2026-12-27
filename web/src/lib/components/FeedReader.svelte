@@ -1,11 +1,15 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { FileText, Play, Star, ExternalLink } from '@lucide/svelte';
-  import { Icon, Modal, IconButton, Button, Timestamp } from '@minot/ui';
+  import { Icon, Modal, IconButton, Timestamp } from '@minot/ui';
   import MediaPreview from '$lib/components/viewer/MediaPreview.svelte';
   import type { FeedEntry } from '$lib/api';
   import { updateEntryStarred } from '$lib/api';
   import { fileKind, inlineMedia, linkUrl, playerUrl, providerLabel } from '$lib/feeds/embed';
+  import { externalLinks } from '$lib/feeds/prose';
+  import { bodyText, isPicturePost, postTitle, titleRepeatsBody } from '$lib/feeds/title';
+  import '$lib/styles/feedProse.css';
+  import { isEditableTarget } from '@minot/ui/ui/editableTarget';
   import { notifyError } from '@minot/ui/stores/notices';
   import { latest } from '@minot/ui/ui/latest';
 
@@ -18,6 +22,7 @@
     onStarToggle,
     onImageClick,
     onNeedMore,
+    onSelect,
   }: {
     entries?: FeedEntry[];
     index?: number | null;
@@ -30,6 +35,8 @@
     /** Ask the page to load the next batch of the current view. Resolves
      *  once entries have grown (or there's nothing more). */
     onNeedMore?: () => Promise<void>;
+    /** The arrows moved to another post. */
+    onSelect?: (id: number) => void;
   } = $props();
 
   let current = $state<number | null>(null);
@@ -51,6 +58,12 @@
   );
   const permalink = $derived(entry ? linkUrl(entry.url) || linkUrl(entry.feed.site_url) : '');
   const hasImages = $derived(!!entry && entry.images.length > 0);
+  // The whole caption is below, so a title cut out of it is left out.
+  const title = $derived.by(() => {
+    if (!entry) return '';
+    const own = postTitle(entry);
+    return titleRepeatsBody(own, bodyText(entry.content)) ? '' : own;
+  });
 
   // Same media reasoning as FeedCard, one click further in: an Are.na Embed
   // block's hero plays rather than zooming, and an Attachment's cover opens
@@ -80,6 +93,12 @@
   const mediaImages = $derived(media && !mediaPoster && entry ? entry.images : []);
   const documentUrl = $derived(!player && !media ? linkUrl(entry?.file_url) : '');
   const documentKind = $derived(fileKind(documentUrl));
+
+  // A post that is its pictures leads with them, as large as the panel allows,
+  // and its title and caption follow. An article leads with its title.
+  const picturePost = $derived(
+    !!entry && !player && !media && !documentUrl && isPicturePost(entry),
+  );
 
   // Keyed on the entry rather than a bare boolean, so paging to the next post
   // can't leave a previous video's frame mounted over it.
@@ -129,16 +148,21 @@
     };
   }
 
+  function moveTo(index: number) {
+    current = index;
+    onSelect?.(entries[index].id);
+  }
+
   function prev(e?: Event) {
     e?.stopPropagation();
-    if (hasPrev && current !== null) current = current - 1;
+    if (hasPrev && current !== null) moveTo(current - 1);
   }
 
   async function next(e?: Event) {
     e?.stopPropagation();
     if (current === null || loadingMore) return;
     if (current < entries.length - 1) {
-      current = current + 1;
+      moveTo(current + 1);
       return;
     }
     // At the loaded boundary: pull the next page of the current view, then
@@ -159,7 +183,7 @@
           current === targetIndex &&
           entries.length > before
         ) {
-          current = targetIndex + 1;
+          moveTo(targetIndex + 1);
         }
       } catch {
         // The page owns load failure reporting. Leave the article and retry available.
@@ -169,8 +193,28 @@
     }
   }
 
-  async function toggleStar(e: MouseEvent) {
-    e.stopPropagation();
+  // Focus opens on the post rather than on an arrow or the star, so Space and
+  // the up and down keys scroll it.
+  let readerEl: HTMLElement | undefined = $state();
+  function focusPost(e: Event) {
+    if (!readerEl) return;
+    e.preventDefault();
+    readerEl.focus({ preventScroll: true });
+  }
+
+  function handleKeydown(e: KeyboardEvent) {
+    if (!entry || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.repeat) return;
+    if (isEditableTarget(e) || !readerEl || !(e.target instanceof Element)) return;
+    // Not from the image zoom or a dialog above the reader.
+    if (!e.target.closest('[role="dialog"]')?.contains(readerEl)) return;
+    if (e.key === 'f') void toggleStar();
+    else if (e.key === 'o' && permalink) window.open(permalink, '_blank', 'noopener,noreferrer');
+    else return;
+    e.preventDefault();
+  }
+
+  async function toggleStar(e?: MouseEvent) {
+    e?.stopPropagation();
     if (!entry) return;
     const target = entry;
     const nextStarred = !target.starred;
@@ -192,12 +236,40 @@
   } as const;
 </script>
 
+<svelte:window onkeydown={handleKeydown} />
+
+{#snippet heading()}
+  {#if entry && title}
+    <h1 class="reader-title">
+      {#if permalink}
+        <a class="link-quiet" href={permalink} target="_blank" rel="noopener">{title}</a>
+      {:else}{title}{/if}
+    </h1>
+  {/if}
+{/snippet}
+
+{#snippet heroImages(images: string[])}
+  <div class="reader-hero" class:multi={images.length > 1}>
+    {#each images as img, i}
+      <button
+        type="button"
+        class="hero-img"
+        aria-label="View image"
+        onclick={() => onImageClick?.(images, i)}
+      >
+        <img src={img} alt={entry?.title || ''} />
+      </button>
+    {/each}
+  </div>
+{/snippet}
+
 {#if entry}
   <Modal
     open={true}
     variant="viewer"
     title={entry.feed.title || 'Feed entry'}
     bodyKey={entry.id}
+    onOpenAutoFocus={focusPost}
     onOpenChange={(open) => {
       if (!open) close();
     }}
@@ -216,140 +288,124 @@
     {/snippet}
     {#snippet actions()}
       <span class="reader-star" class:starred={entry.starred}>
-        <IconButton label={entry.starred ? 'Unstar' : 'Star'} onclick={toggleStar}>
-          <Icon icon={Star} size="lg" fill={entry.starred ? 'currentColor' : 'none'} />
+        <IconButton
+          label={entry.starred ? 'Unstar' : 'Star'}
+          title={entry.starred ? 'Unstar' : 'Star'}
+          onclick={toggleStar}
+        >
+          <Icon icon={Star} size="md" fill={entry.starred ? 'currentColor' : 'none'} />
         </IconButton>
       </span>
       {#if permalink}
-        <Button
-          variant="secondary"
+        <IconButton
+          label="Open original"
+          title="Open original"
+          icon={ExternalLink}
           href={permalink}
           target="_blank"
           rel="noopener"
-          ariaLabel="Open original"
-        >
-          <Icon icon={ExternalLink} size="lg" />
-        </Button>
+        />
       {/if}
     {/snippet}
-    {#key entry.id}
-      <article>
-        {#if entry.title}
-          <h1 class="reader-title">
-            {#if permalink}
-              <a class="link-quiet" href={permalink} target="_blank" rel="noopener">{entry.title}</a
-              >
-            {:else}{entry.title}{/if}
-          </h1>
-        {/if}
+    <!-- Outside the key, so the focus it holds survives a move to another post. -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <div class="reader" tabindex="-1" bind:this={readerEl}>
+      {#key entry.id}
+        <article class:picture-post={picturePost}>
+          {#if !picturePost}{@render heading()}{/if}
 
-        {#if player}
-          <div class="reader-hero">
-            {#if playing}
-              <div class="reader-player">
-                <iframe
-                  src={playerSrc}
-                  title={entry.title || 'Embedded video'}
-                  allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
-                  sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox"
-                  referrerpolicy="strict-origin-when-cross-origin"
-                  loading="lazy"
-                  allowfullscreen
-                ></iframe>
-              </div>
-            {:else}
-              <button
-                type="button"
-                class="reader-video"
-                class:no-poster={!hasImages}
-                onclick={play}
-                aria-label={playLabel}
+          {#if player}
+            <div class="reader-hero">
+              {#if playing}
+                <div class="reader-player">
+                  <iframe
+                    src={playerSrc}
+                    title={entry.title || 'Embedded video'}
+                    allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+                    sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox"
+                    referrerpolicy="strict-origin-when-cross-origin"
+                    loading="lazy"
+                    allowfullscreen
+                  ></iframe>
+                </div>
+              {:else}
+                <button
+                  type="button"
+                  class="reader-video"
+                  class:no-poster={!hasImages}
+                  onclick={play}
+                  aria-label={playLabel}
+                >
+                  {#if hasImages}
+                    <img src={entry.images[0]} alt={entry.title || ''} loading="lazy" />
+                  {/if}
+                  <span class="play-badge"><Play size={32} fill="currentColor" /></span>
+                </button>
+              {/if}
+            </div>
+          {:else if media}
+            <div class="reader-hero">
+              <MediaPreview
+                kind={media.kind}
+                url={media.url}
+                poster={mediaPoster}
+                failureMessage={permalink
+                  ? 'Your browser could not play this media. Open the original to try it there.'
+                  : 'Your browser could not play this media.'}
+              />
+            </div>
+            {#if mediaImages.length > 0}
+              <!-- Stills the player did not take as its poster. The reader is the
+                 last place these could be seen, so they are drawn rather than
+                 dropped. -->
+              {@render heroImages(mediaImages)}
+            {/if}
+          {:else if documentUrl}
+            <div class="reader-hero">
+              <!-- A real <a>, so middle-click and copy-link keep working. -->
+              <a
+                class="reader-document"
+                class:no-cover={!hasImages}
+                href={documentUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`Open ${documentKind}: ${entry.title || 'attached document'}`}
               >
                 {#if hasImages}
                   <img src={entry.images[0]} alt={entry.title || ''} loading="lazy" />
+                {:else}
+                  <FileText size={40} aria-hidden="true" />
                 {/if}
-                <span class="play-badge"><Play size={32} fill="currentColor" /></span>
-              </button>
-            {/if}
-          </div>
-        {:else if media}
-          <div class="reader-hero">
-            <MediaPreview
-              kind={media.kind}
-              url={media.url}
-              poster={mediaPoster}
-              failureMessage={permalink
-                ? 'Your browser could not play this media. Open the original to try it there.'
-                : 'Your browser could not play this media.'}
-            />
-          </div>
-          {#if mediaImages.length > 0}
-            <!-- Stills the player did not take as its poster. The reader is the
-                 last place these could be seen, so they are drawn rather than
-                 dropped. -->
-            <div class="reader-hero" class:multi={mediaImages.length > 1}>
-              {#each mediaImages as img, i}
-                <button
-                  type="button"
-                  class="hero-img"
-                  onclick={() => onImageClick?.(mediaImages, i)}
-                >
-                  <img src={img} alt={entry.title || ''} loading="lazy" />
-                </button>
-              {/each}
+                <span class="doc-badge">{documentKind}</span>
+              </a>
+            </div>
+          {:else if entry.images.length > 0}
+            {@render heroImages(entry.images)}
+          {/if}
+
+          {#if picturePost}{@render heading()}{/if}
+
+          {#if (entry.duplicate_image_count ?? 0) > 0}
+            <p class="repeat-note">
+              {entry.duplicate_image_count} image{entry.duplicate_image_count > 1 ? 's' : ''} hidden —
+              already shown by a more recent post.
+            </p>
+          {/if}
+
+          {#if entry.content}
+            <div class="reader-content prose feed-prose" use:articleMedia use:externalLinks>
+              {@html entry.content}
             </div>
           {/if}
-        {:else if documentUrl}
-          <div class="reader-hero">
-            <!-- A real <a>, so middle-click and copy-link keep working. -->
-            <a
-              class="reader-document"
-              class:no-cover={!hasImages}
-              href={documentUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label={`Open ${documentKind}: ${entry.title || 'attached document'}`}
-            >
-              {#if hasImages}
-                <img src={entry.images[0]} alt={entry.title || ''} loading="lazy" />
-              {:else}
-                <FileText size={40} aria-hidden="true" />
-              {/if}
-              <span class="doc-badge">{documentKind}</span>
+
+          {#if permalink}
+            <a class="open-original" href={permalink} target="_blank" rel="noopener">
+              Open original <Icon icon={ExternalLink} size="md" />
             </a>
-          </div>
-        {:else if entry.images.length > 0}
-          <div class="reader-hero" class:multi={entry.images.length > 1}>
-            {#each entry.images as img, i}
-              <button
-                type="button"
-                class="hero-img"
-                onclick={() => onImageClick?.(entry.images, i)}
-              >
-                <img src={img} alt={entry.title || ''} loading="lazy" />
-              </button>
-            {/each}
-          </div>
-        {/if}
-
-        {#if (entry.duplicate_image_count ?? 0) > 0}
-          <p class="repeat-note">
-            {entry.duplicate_image_count} image{entry.duplicate_image_count > 1 ? 's' : ''} hidden — already
-            shown by a more recent post.
-          </p>
-        {/if}
-
-        {#if entry.content}
-          <div class="reader-content prose" use:articleMedia>{@html entry.content}</div>
-        {/if}
-
-        {#if permalink}
-          <a class="open-original" href={permalink} target="_blank" rel="noopener">
-            Open original <Icon icon={ExternalLink} size="md" />
-          </a>
-        {/if}
-      </article>
-    {/key}
+          {/if}
+        </article>
+      {/key}
+    </div>
   </Modal>
 {/if}
 
@@ -359,39 +415,72 @@
     color: var(--accent-amber);
   }
 
+  .reader {
+    outline: none;
+  }
+
+  /* One column, the width of the list view's, pictures included. */
+  article {
+    /* What the panel leaves a picture once its header, the page's margins and
+       a line of caption are taken off, so a portrait one is seen whole. */
+    --reader-media-max: max(16rem, calc(100dvh - 12rem));
+    max-width: 40rem;
+    margin-inline: auto;
+    padding-block: var(--space-3) var(--space-4);
+  }
+
   .reader-title {
-    font-size: var(--text-lg);
+    font-size: var(--text-xl);
     line-height: var(--leading-tight);
     margin: 0 0 var(--space-4);
     color: var(--text-primary);
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+  }
+  .picture-post .reader-title {
+    font-size: var(--text-base);
+    line-height: var(--leading-snug);
+    margin-bottom: var(--space-2);
+    text-wrap: wrap;
   }
 
   .reader-hero {
-    margin: 0 0 1.1rem;
+    margin: 0 0 var(--space-4);
     display: grid;
     gap: var(--space-2);
   }
-
-  .reader-hero.multi {
-    grid-template-columns: repeat(2, 1fr);
+  .picture-post .reader-hero {
+    margin-bottom: var(--space-3);
   }
 
+  .reader-hero.multi {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: center;
+  }
+  .reader-hero.multi .hero-img:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
+  /* The button is the picture's own size: no letterbox, and a small picture is
+     not blown up to the column. */
   .hero-img {
+    justify-self: center;
+    max-width: 100%;
     border: none;
     padding: 0;
-    /* design-lint-allow: fixed chrome — letterbox behind media of unknown
-       aspect ratio; stays dark in both themes so the image reads as the
-       lit surface. */
-    background: #0e0e0e; /* matches the grid .card-image letterbox */
+    background: none;
     cursor: zoom-in;
     border-radius: var(--radius-card);
     overflow: hidden;
   }
 
-  .hero-img img {
+  .hero-img img,
+  .reader-document img {
     display: block;
-    width: 100%;
+    width: auto;
     height: auto;
+    max-width: 100%;
+    max-height: var(--reader-media-max);
   }
 
   /* Media heroes. Same visual language as the grid's .card-video /
@@ -415,11 +504,11 @@
     text-decoration: none;
   }
 
-  .reader-video img,
-  .reader-document img {
+  .reader-video img {
     display: block;
     width: 100%;
-    height: auto;
+    max-height: var(--reader-media-max);
+    object-fit: contain;
   }
 
   /* A block that carried no thumbnail / cover page still needs a target;
@@ -492,8 +581,6 @@
     display: block;
   }
 
-  /* Body copy mirrors the card .excerpt. Link color comes from the shared
-	   `prose` contract in app.css, not from here. */
   .repeat-note {
     margin: 0 0 var(--space-4);
     font-size: var(--text-sm);
@@ -502,33 +589,11 @@
   }
 
   .reader-content {
-    color: var(--text-secondary);
-    line-height: var(--leading-relaxed);
+    --feed-heading: var(--text-lg);
+    --feed-media-max: var(--reader-media-max);
+    color: var(--text-reading);
     font-size: var(--text-base);
-    word-break: break-word;
-  }
-
-  /* A <video> in the body has to be constrained explicitly: the sanitizer
-	   strips width/height, so nothing else bounds it and it lays out at the
-	   clip's intrinsic size — a 1080p clip inside a <figure> ran off the side. */
-  .reader-content :global(img),
-  .reader-content :global(video) {
-    max-width: 100%;
-    height: auto;
-    border-radius: var(--radius-card);
-    margin: var(--space-2) 0;
-  }
-
-  .reader-content :global(video) {
-    display: block;
-  }
-
-  .reader-content :global(p) {
-    margin: 0 0 var(--space-3);
-  }
-
-  .reader-content :global(figure) {
-    margin: 0.8rem 0;
+    line-height: var(--leading-relaxed);
   }
 
   .open-original {

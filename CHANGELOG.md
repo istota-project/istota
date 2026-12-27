@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- In the feed grid, a click on a picture opens the post, where it enlarged the picture before. Star and a new expand button are at the bottom right of each card, and the date opens the original page. The list still enlarges pictures.
+- Feed cards give the title its own row under the picture, and text that does not fit fades out. Large headings in a post no longer outgrow its title.
+- An open feed post is one narrow column. A tall picture is made to fit the screen instead of filling the width, and the arrow keys keep the address and the place in the feed up to date.
 - `istota` commands show only warnings and errors beside their own output, no longer log lines such as `alias overrides`. `-v` brings them back, the log file still gets them, and `istota run` and `istota serve` log as before.
 - Voice messages and recordings are transcribed by Cohere Transcribe 2 in place of Whisper. It makes far fewer mistakes in the 14 languages it knows: Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. **Other languages, such as Ukrainian, Czech and Swedish, are no longer transcribed.** The documentation page "How to choose or turn off speech transcription" names two models that know more, a fast one for European languages and a slow one for about 100.
 - After the update, the first start downloads the new model in the background (1.4 GB from Hugging Face). Recordings are not transcribed until it is there. Transcribing takes up to 2 GB of memory, where it took under 1 GB; on a machine with 4 GB, set `[transcription] model = "cohere-nano"`.
@@ -50,6 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `f` stars the feed post that is open. It starred the one under the pointer in the page behind it.
+- A long article in the feed list is marked as read. One more than two screens tall never was.
 - Only the users in `[devbox] users` are offered the devbox, and only their builds run in it. Where some users had one, everyone else's tasks were offered it too, and their `npm`, `node`, `uv` and similar commands failed. Those now run in the task's sandbox. An empty list is nobody.
 - The bot's browser gets through a Cloudflare challenge page a few seconds sooner. It recognises the page by its title, presses the checkbox before doing anything else there, and waits less for a challenge that might clear by itself. If the press leads to a page on another host, the read fails with `navigation_mismatch` and no longer returns that page.
 - The Talk rooms `general`, `logs` and `alerts` are made even when Nextcloud is slow or down at the first start. They used to wait for the next restart, and alerts sent until then were lost. The daemon now tries again until the rooms are there, and a request that timed out is reported as one.

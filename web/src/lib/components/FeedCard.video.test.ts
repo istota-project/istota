@@ -152,7 +152,7 @@ describe('a card for a direct video attachment', () => {
 
   it('still shows the title and the body', () => {
     const { container } = mount(entry({ title: 'a clip', content: '<p>show notes</p>' }));
-    expect(container.querySelector('.card-title-overlay')?.textContent?.trim()).toBe('a clip');
+    expect(container.querySelector('.card-title')?.textContent?.trim()).toBe('a clip');
     expect(container.querySelector('.excerpt')?.textContent?.trim()).toBe('show notes');
   });
 

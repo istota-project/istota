@@ -126,6 +126,10 @@
   // Lightbox
   let lightboxImages = $state<string[]>([]);
   let lightboxIndex = $state<number | null>(null);
+  function openLightbox(images: string[], index: number) {
+    lightboxImages = images;
+    lightboxIndex = index;
+  }
 
   // Reader overlay — index into entries of the open post (null = closed).
   let readerIndex = $state<number | null>(null);
@@ -175,6 +179,32 @@
     apply: applyEntry,
   });
   entrySel.start();
+
+  // The post the reader was opened on. Closing it on another one leaves the
+  // page there, rather than back where the reading started.
+  let openedId: number | null = null;
+  function openReader(id: number) {
+    openedId = id;
+    entrySel.push({ id });
+  }
+
+  function closeReader() {
+    const id = readerIndex === null ? null : (entries[readerIndex]?.id ?? null);
+    const moved = id !== null && id !== openedId;
+    openedId = null;
+    entrySel.push({ id: null });
+    if (moved) void showCard(id);
+  }
+
+  async function showCard(id: number) {
+    await tick();
+    // After the dialog has put the focus back on the card that opened it.
+    requestAnimationFrame(() => {
+      const card = document.querySelector<HTMLElement>(`.card-slot[data-entry-id="${id}"] > .card`);
+      card?.scrollIntoView({ block: 'nearest' });
+      card?.focus({ preventScroll: true });
+    });
+  }
 
   // Batch read queue
   const pendingReadIds = new Set<number>();
@@ -415,10 +445,9 @@
     }
   }
 
-  // Keyboard shortcut: A marks every visible entry read, in the scope the list
+  // Keyboard shortcuts: A marks every visible entry read, in the scope the list
   // was loaded with (feed, category, Starred, else all), after asking.
-  // f toggles star on the focused entry — left to Tranche B's full
-  // shortcut layer; for now A is the highest-leverage one.
+  // f toggles star on the focused entry.
   async function handleKeydown(e: KeyboardEvent) {
     if (isEditableTarget(e)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -430,6 +459,8 @@
       return;
     }
     if (e.key === 'f' && !e.shiftKey && focusedEntryId != null) {
+      // The reader stars the post it shows.
+      if (e.target instanceof Element && e.target.closest('[role="dialog"]')) return;
       e.preventDefault();
       const target = entries.find((x) => x.id === focusedEntryId);
       if (!target) return;
@@ -478,13 +509,10 @@
           >
             <FeedCard
               {entry}
-              onImageClick={(imgs, idx) => {
-                lightboxImages = imgs;
-                lightboxIndex = idx;
-              }}
+              onImageClick={$viewMode === 'list' ? openLightbox : undefined}
               onViewed={handleViewed}
               onStarToggle={handleStarConfirmed}
-              onOpen={() => entrySel.push({ id: entry.id })}
+              onOpen={() => openReader(entry.id)}
             />
           </div>
         {/each}
@@ -503,16 +531,14 @@
   entries={detachedEntry ? [detachedEntry] : entries}
   index={detachedEntry ? 0 : readerIndex}
   hasMore={detachedEntry ? false : hasMore}
-  onClose={() => entrySel.push({ id: null })}
+  onClose={closeReader}
+  onSelect={(id) => entrySel.replace({ id })}
   onView={handleViewed}
   onStarToggle={handleStarConfirmed}
   onNeedMore={async () => {
     await loadMore();
   }}
-  onImageClick={(imgs, idx) => {
-    lightboxImages = imgs;
-    lightboxIndex = idx;
-  }}
+  onImageClick={openLightbox}
 />
 
 <Lightbox images={lightboxImages} index={lightboxIndex} onClose={() => (lightboxIndex = null)} />
@@ -566,7 +592,7 @@
     flex: 1 0 auto;
     /* Never shorter than the square the grid asks for on a wide column.
        design-lint-allow: CardGrid's column width, defined on its tracks rather than in app.css. */
-    max-height: max(420px, var(--card-grid-track, 0px));
+    max-height: max(440px, var(--card-grid-track, 0px));
     display: flex;
     flex-direction: column;
   }
@@ -580,21 +606,6 @@
 
   .feed-grid :global(.card.openable:hover) {
     box-shadow: 0 0 0 1px var(--border-default);
-  }
-
-  .feed-grid :global(.seen-pill) {
-    position: absolute;
-    top: 0.4rem;
-    right: 0.4rem;
-    font-size: var(--text-2xs);
-    font-weight: var(--weight-semibold);
-    letter-spacing: var(--tracking-caps);
-    padding: 0.1rem var(--space-2);
-    background: var(--scrim-pill-bg);
-    color: var(--scrim-pill-fg);
-    border-radius: var(--radius-sm);
-    pointer-events: none;
-    z-index: 2;
   }
 
   .feed-grid :global(.star-btn) {
@@ -618,11 +629,16 @@
     max-height: none;
   }
 
-  /* Image cards */
+  /* Image cards. The picture is the part of a card that gives way: past the
+     card's height it shrinks, whole, and the title and text keep their room.
+     A nested column, so the image takes the button's shrunken height. */
   .feed-grid :global(.card-image) {
     display: flex;
+    flex-direction: column;
     justify-content: center;
-    cursor: zoom-in;
+    flex: 0 1 auto;
+    min-height: 0;
+    cursor: pointer;
     border: none;
     padding: 0;
     /* design-lint-allow: fixed chrome — letterbox behind media of unknown
@@ -635,16 +651,19 @@
   .feed-grid :global(.card-image img) {
     width: 100%;
     display: block;
+    flex: 0 1 auto;
+    min-height: 0;
     max-height: 360px;
     object-fit: contain;
-    border-radius: var(--radius-card) var(--radius-card) 0 0;
   }
 
-  /* Playable media (Are.na Embed blocks). The poster is a play surface, not
-	   a lightbox trigger, so it overrides .card-image's zoom-in cursor. */
+  .feed-grid :global(.card-image.zoomable) {
+    cursor: zoom-in;
+  }
+
+  /* Playable media (Are.na Embed blocks). */
   .feed-grid :global(.card-video) {
     position: relative;
-    cursor: pointer;
   }
 
   /* An embed whose block carried no thumbnail still gets a play target;
@@ -742,10 +761,9 @@
   }
 
   /* Attached documents (Are.na Attachment blocks). The cover page links to
-	   the file, so it takes a pointer rather than .card-image's zoom-in. */
+     the file. */
   .feed-grid :global(.card-document) {
     position: relative;
-    cursor: pointer;
     text-decoration: none;
   }
 
@@ -782,6 +800,8 @@
     grid-template-columns: repeat(2, 1fr);
     grid-template-rows: repeat(2, 1fr);
     height: 320px;
+    flex: 0 1 auto;
+    min-height: 0;
     gap: 2px;
   }
 
@@ -805,15 +825,6 @@
     aspect-ratio: auto;
     object-fit: cover;
     max-height: none;
-    border-radius: 0;
-  }
-
-  .feed-grid :global(.card-gallery .card-image:first-child img) {
-    border-radius: var(--radius-card) 0 0 0;
-  }
-
-  .feed-grid :global(.card-gallery .card-image:nth-child(2) img) {
-    border-radius: 0 var(--radius-card) 0 0;
   }
 
   /* Gallery overflow */
@@ -837,70 +848,79 @@
     pointer-events: none;
   }
 
-  /* Title overlay */
-  .feed-grid :global(.card-title-overlay) {
-    padding: var(--space-1) var(--space-2);
-    background: var(--surface-overlay);
-    font-size: var(--text-xs);
-    color: var(--text-muted);
-    white-space: nowrap;
+  /* The title under a picture has a row to itself: its own rule below it, up
+     to two lines, and never squeezed by what is above or under it. */
+  .feed-grid :global(.card-title) {
+    flex: none;
+    margin: var(--space-2) var(--space-3);
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
     overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .feed-grid :global(.card-title-overlay a) {
+    overflow-wrap: anywhere;
+    font-size: var(--text-sm);
+    line-height: var(--leading-snug);
     color: var(--text-muted);
-    text-decoration: none;
-  }
-  .feed-grid :global(.card-title-overlay a:hover) {
-    color: var(--text-secondary);
   }
 
-  /* Card body */
+  .feed-grid :global(.card-title + .card-body) {
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  /* Card body. Under a picture it takes what is left, with room kept for two
+     lines; a text card is its body, as tall as the card may be. */
   .feed-grid :global(.card-body) {
-    flex: 1;
+    position: relative;
+    flex: 1 1 auto;
     min-height: 0;
     overflow: hidden;
   }
 
-  .feed-grid :global(.card-body h3) {
-    margin: 0;
-    padding: var(--space-2) var(--space-3) var(--space-1);
-    font-size: var(--text-base);
+  .feed-grid:not(.list-view) :global(.card.image .card-body) {
+    flex: 1 0 0;
+    min-height: 4rem;
   }
 
-  /* Excerpt — body copy is kept in lockstep with the reader popup's
-	   .reader-content (line-height, paragraph rhythm, image/figure spacing) so a
-	   post reads the same inline and expanded. The card's 0.5rem/0.75rem inset
-	   is the shared one; FeedReader's .reader-body matches it. */
-  .feed-grid :global(.excerpt) {
+  /* Text that runs past the card fades into it. Laid over the text rather than
+     masking it, and clicks on it reach the card. */
+  .feed-grid :global(.card-body.clipped)::after {
+    content: '';
+    position: absolute;
+    inset: auto 0 0;
+    height: min(65%, 9rem);
+    background: linear-gradient(to bottom, transparent, var(--surface-card));
+    pointer-events: none;
+  }
+
+  .feed-grid :global(.card-heading) {
     margin: 0;
+    padding: var(--space-2) var(--space-3) 0;
+    font-size: var(--text-base);
+    line-height: var(--leading-snug);
+    overflow-wrap: anywhere;
+  }
+
+  .feed-grid :global(.excerpt) {
     padding: var(--space-2) var(--space-3);
     font-size: var(--text-base);
     line-height: var(--leading-relaxed);
     color: var(--text-secondary);
-    word-break: break-word;
   }
 
-  /* Link color comes from the shared `prose` contract in app.css. */
-  .feed-grid :global(.excerpt p) {
-    margin: 0 0 var(--space-3);
+  /* The caption of a picture lifted out of the text is no way to start a
+     preview, and it is set smaller than the text. */
+  .feed-grid:not(.list-view)
+    :global(.excerpt > figure:not(:has(img, video, iframe, table, pre)):not(:only-child)) {
+    display: none;
   }
 
-  .feed-grid :global(.excerpt figure) {
-    margin: 0.8rem 0;
-  }
-
-  /* Video needs the same bound as an image, and needs it stated: the sanitizer
-	   strips width/height, so an unconstrained <video> lays out at the clip's
-	   intrinsic size and runs off the side of the card. */
-  .feed-grid :global(.excerpt img),
-  .feed-grid :global(.excerpt video) {
-    max-width: 100%;
-    height: auto;
-    border-radius: var(--radius-card);
-    margin: var(--space-2) 0;
-    display: block;
+  /* A caption-only source cuts its title out of the caption. The grid keeps the
+     short one and the list the whole one; a text post always keeps its text. */
+  .feed-grid:not(.list-view) :global(.card.image.repeats-title .card-body),
+  .feed-grid.list-view :global(.card.image.repeats-title .card-title),
+  .feed-grid :global(.card.text.repeats-title .card-heading) {
+    display: none;
   }
 
   /* Images / Text display toggles — DESKTOP ONLY.
@@ -960,12 +980,43 @@
     color: var(--text-dim);
     border-top: 1px solid var(--border-subtle);
     margin-top: auto;
+    flex: none;
+  }
+
+  /* The button's own padding comes off, so its glyph stands one gap from the
+     star and on the card's inset. */
+  .feed-grid :global(.expand-btn) {
+    display: inline-flex;
+    margin-inline: -0.15rem;
   }
 
   .feed-grid :global(.feed-name) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     background: var(--surface-badge);
+    color: inherit;
+    text-decoration: none;
     padding: 0.1rem var(--space-2);
     border-radius: var(--radius-sm);
+  }
+
+  .feed-grid :global(.feed-name:hover) {
+    color: var(--text-secondary);
+  }
+
+  .feed-grid :global(.meta-end) {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex: none;
+    margin-left: auto;
+    white-space: nowrap;
+  }
+
+  .feed-grid :global(.seen-note) {
+    font-size: var(--text-xs);
   }
 
   .feed-grid :global(.repeat-note) {
@@ -977,7 +1028,6 @@
   .feed-grid :global(.meta-link) {
     color: var(--text-dim);
     text-decoration: none;
-    margin-left: auto;
   }
 
   .feed-grid :global(.meta-link:hover) {
@@ -998,27 +1048,45 @@
     pointer-events: none;
   }
 
-  /* List view overrides */
-  .feed-grid.list-view :global(.card-image img) {
-    max-height: none;
-    object-fit: cover;
-    border-radius: 0;
+  /* List view overrides: one post after another at a reading width, each whole.
+     A picture is never taller than the screen, and the text is never cut. */
+  .feed-grid.list-view :global(.card-image img),
+  .feed-grid.list-view :global(.card-media video) {
+    max-height: min(75dvh, 48rem);
+  }
+
+  .feed-grid.list-view :global(.card-body) {
+    flex: none;
+  }
+
+  .feed-grid.list-view :global(.card-title) {
+    display: block;
+    font-size: var(--text-base);
   }
 
   .feed-grid.list-view :global(.card-gallery) {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto;
     height: auto;
-  }
-
-  .feed-grid.list-view :global(.card-gallery.gallery-3 .card-image:first-child) {
-    grid-row: auto;
+    grid-template-rows: none;
+    grid-auto-rows: 1fr;
   }
 
   .feed-grid.list-view :global(.card-gallery .card-image img) {
-    aspect-ratio: auto;
+    aspect-ratio: 1;
     height: auto;
   }
+
+  /* The tall one of three takes its height from the two beside it. */
+  .feed-grid.list-view :global(.card-gallery.gallery-3 .card-image:first-child) {
+    position: relative;
+  }
+  .feed-grid.list-view :global(.card-gallery.gallery-3 .card-image:first-child img) {
+    position: absolute;
+    inset: 0;
+    height: 100%;
+    aspect-ratio: auto;
+    max-height: none;
+  }
+
   @media (pointer: coarse) {
     .feed-grid :global(.star-btn) {
       --touch-target-w: var(--touch-comfort);
@@ -1029,6 +1097,10 @@
       padding-inline-end: var(--space-3);
       margin-inline-end: calc(-1 * var(--space-2));
       margin-inline-start: calc(-1 * var(--space-1));
+    }
+
+    .feed-grid :global(.expand-btn) {
+      margin-inline-start: var(--space-1);
     }
   }
 </style>

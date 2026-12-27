@@ -1,10 +1,13 @@
 <script lang="ts">
-  import { Icon, Timestamp } from '@minot/ui';
-  import { FileText, Play, Star } from '@lucide/svelte';
+  import { Icon, IconButton, Timestamp } from '@minot/ui';
+  import { FileText, Maximize2, Play, Star } from '@lucide/svelte';
+  import { base } from '$app/paths';
   import type { FeedEntry } from '$lib/api';
   import { updateEntryStarred } from '$lib/api';
   import { fileKind, inlineMedia, linkUrl, playerUrl, providerLabel } from '$lib/feeds/embed';
-
+  import { externalLinks, watchClipped } from '$lib/feeds/prose';
+  import { bodyText, postTitle, titleRepeatsBody } from '$lib/feeds/title';
+  import '$lib/styles/feedProse.css';
   import { markReadDelay } from '$lib/stores/feeds';
   import { notifyError } from '@minot/ui/stores/notices';
 
@@ -16,15 +19,16 @@
     onOpen,
   }: {
     entry: FeedEntry;
-    onImageClick: (images: string[], index: number) => void;
+    /** Zoom a picture. Without it a click on one opens the post, as a click
+     *  anywhere else on the card does. */
+    onImageClick?: (images: string[], index: number) => void;
     onViewed?: (id: number) => void;
     onStarToggle?: (id: number, starred: boolean) => void;
     onOpen?: () => void;
   } = $props();
 
-  // Open the reader on a plain card click, but let the existing interactive
-  // targets (image → lightbox, title/permalink → original, star) keep their
-  // own behaviour.
+  // Open the reader on a plain card click, but let the controls and links on
+  // the card keep their own behaviour.
   function handleCardClick(e: MouseEvent) {
     if (!onOpen) return;
     if ((e.target as HTMLElement).closest('a, button')) return;
@@ -37,6 +41,12 @@
       e.preventDefault();
       onOpen();
     }
+  }
+
+  function handleImageClick(e: MouseEvent, images: string[], index: number) {
+    e.stopPropagation();
+    if (onImageClick) onImageClick(images, index);
+    else onOpen?.();
   }
 
   async function toggleStar(e: MouseEvent) {
@@ -60,12 +70,13 @@
   const maxGrid = 4;
   const feedSlug = $derived(entry.feed.title.toLowerCase().replace(/[^a-z0-9-]/g, '-'));
   const isImage = $derived(entry.images.length > 0);
-  const hiddenCount = $derived(Math.max(0, entry.images.length - maxGrid));
   // Images the server withheld because a newer entry already showed them
   // (reblog of a picture you just scrolled past). Noted rather than silent,
   // so a card that lost all its images doesn't just look empty.
   const repeatCount = $derived(entry.duplicate_image_count ?? 0);
-  const galleryCount = $derived(Math.min(entry.images.length, maxGrid));
+  const title = $derived(postTitle(entry));
+  const repeatsTitle = $derived(titleRepeatsBody(title, bodyText(entry.content)));
+  let clipped = $state(false);
   const permalink = $derived(linkUrl(entry.url) || linkUrl(entry.feed.site_url));
 
   // Playable media (an Are.na Embed block). `playerUrl` is an allowlist over
@@ -114,6 +125,9 @@
   const documentUrl = $derived(!player && !media ? linkUrl(entry.file_url) : '');
   const documentKind = $derived(fileKind(documentUrl));
 
+  // Something is drawn above the text, so the title sits under it.
+  const hasHero = $derived(!!player || !!media || !!documentUrl || isImage);
+
   // The card opens the reader on any click that isn't a link or a button, and
   // the media element is neither. Clicking a player means "play".
   function swallow(e: Event) {
@@ -141,6 +155,16 @@
 
   const DATE_OPTIONS = { locale: 'en-US', month: 'short', day: 'numeric' } as const;
 
+  // Seen at half the card or half the screen, whichever comes first: half of a
+  // whole article in the list never fits on the screen at once.
+  const VIEW_STEPS = Array.from({ length: 51 }, (_, step) => step / 100);
+  function inView(e: IntersectionObserverEntry): boolean {
+    const screen = e.rootBounds?.height ?? window.innerHeight;
+    return (
+      e.isIntersecting && (e.intersectionRatio >= 0.5 || e.intersectionRect.height >= screen / 2)
+    );
+  }
+
   function trackView(node: HTMLElement) {
     if (entry.status === 'read' || !onViewed) return;
 
@@ -149,8 +173,9 @@
 
     const observer = new IntersectionObserver(
       (entries) => {
-        const e = entries[0];
-        if (e.isIntersecting && !done) {
+        const visible = inView(entries[entries.length - 1]);
+        if (visible && (done || timer)) return;
+        if (visible) {
           timer = setTimeout(() => {
             done = true;
             onViewed!(entry.id);
@@ -161,7 +186,7 @@
           timer = null;
         }
       },
-      { threshold: 0.5 },
+      { threshold: VIEW_STEPS },
     );
 
     observer.observe(node);
@@ -175,10 +200,38 @@
   }
 </script>
 
+{#snippet gallery(images: string[])}
+  {@const hidden = images.length - maxGrid}
+  <div class="card-gallery gallery-{Math.min(images.length, maxGrid)}">
+    {#each images.slice(0, maxGrid) as img, idx}
+      {@const more = idx === maxGrid - 1 && hidden > 0}
+      {@render picture(images, img, idx, more ? hidden + 1 : 0)}
+    {/each}
+  </div>
+{/snippet}
+
+<!-- Out of the tab order where it only opens the post: the card is already the
+     stop for that. -->
+{#snippet picture(images: string[], img: string, idx: number, more = 0)}
+  <button
+    type="button"
+    class="card-image"
+    class:zoomable={!!onImageClick}
+    class:gallery-more={more > 0}
+    tabindex={onImageClick ? undefined : -1}
+    aria-label={onImageClick ? 'View image' : 'Open post'}
+    onclick={(e) => handleImageClick(e, images, idx)}
+  >
+    <img src={img} alt={entry.title || ''} loading="lazy" />
+    {#if more > 0}<span class="gallery-count">+{more}</span>{/if}
+  </button>
+{/snippet}
+
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <article
-  class="card {isImage ? 'image' : 'text'} feed-{feedSlug}"
+  class="card {hasHero ? 'image' : 'text'} feed-{feedSlug}"
   class:openable={!!onOpen}
+  class:repeats-title={repeatsTitle}
   data-published={entry.published_at}
   data-added={entry.created_at}
   use:trackView
@@ -187,9 +240,6 @@
   role={onOpen ? 'button' : undefined}
   tabindex={onOpen ? 0 : undefined}
 >
-  {#if entry.status === 'read'}
-    <span class="seen-pill">SEEN</span>
-  {/if}
   {#if player}
     <!-- Playable media. The thumbnail is a play surface rather than a
          lightbox trigger, and the frame replaces it in place on click. -->
@@ -219,15 +269,6 @@
         <span class="play-badge"><Icon icon={Play} size="xl" fill="currentColor" /></span>
       </button>
     {/if}
-    {#if entry.title}
-      <div class="card-title-overlay">
-        {#if permalink}<a class="link-quiet" href={permalink}>{entry.title}</a
-          >{:else}{entry.title}{/if}
-      </div>
-    {/if}
-    {#if entry.content}
-      <div class="card-body"><div class="excerpt prose">{@html entry.content}</div></div>
-    {/if}
   {:else if media}
     <!-- A media file we serve ourselves. No poster/play dance: the element is
          the player, `controls` is the play affordance, and `preload="metadata"`
@@ -249,35 +290,10 @@
         <audio src={media.url} controls preload="metadata" onclick={swallow}></audio>
       {/if}
     </div>
+    <!-- Stills the player did not take as its poster, so nothing an entry
+         carries goes unshown just because it also carried a clip. -->
     {#if mediaImages.length > 0}
-      <!-- Stills the player did not take as its poster. Same gallery the
-           image branch below renders, so nothing an entry carries goes
-           unshown just because it also carried a clip. -->
-      <div class="card-gallery gallery-{Math.min(mediaImages.length, maxGrid)}">
-        {#each mediaImages.slice(0, maxGrid) as img, idx}
-          <button
-            type="button"
-            class="card-image{idx === maxGrid - 1 && mediaImages.length > maxGrid
-              ? ' gallery-more'
-              : ''}"
-            onclick={() => onImageClick(mediaImages, idx)}
-          >
-            <img src={img} alt={entry.title || ''} loading="lazy" />
-            {#if idx === maxGrid - 1 && mediaImages.length > maxGrid}
-              <span class="gallery-count">+{mediaImages.length - maxGrid + 1}</span>
-            {/if}
-          </button>
-        {/each}
-      </div>
-    {/if}
-    {#if entry.title}
-      <div class="card-title-overlay">
-        {#if permalink}<a class="link-quiet" href={permalink}>{entry.title}</a
-          >{:else}{entry.title}{/if}
-      </div>
-    {/if}
-    {#if entry.content}
-      <div class="card-body"><div class="excerpt prose">{@html entry.content}</div></div>
+      {@render gallery(mediaImages)}
     {/if}
   {:else if documentUrl}
     <!-- An attached file. The cover is a link to the document rather than a
@@ -299,85 +315,73 @@
       {/if}
       <span class="doc-badge">{documentKind}</span>
     </a>
-    {#if entry.title}
-      <div class="card-title-overlay">
-        {#if permalink}<a class="link-quiet" href={permalink}>{entry.title}</a
-          >{:else}{entry.title}{/if}
-      </div>
-    {/if}
-    {#if entry.content}
-      <div class="card-body"><div class="excerpt prose">{@html entry.content}</div></div>
-    {/if}
+  {:else if entry.images.length > 1}
+    {@render gallery(entry.images)}
   {:else if isImage}
-    {#if entry.images.length > 1}
-      <div class="card-gallery gallery-{galleryCount}">
-        {#each entry.images.slice(0, maxGrid) as img, idx}
-          <button
-            type="button"
-            class="card-image{idx === maxGrid - 1 && hiddenCount > 0 ? ' gallery-more' : ''}"
-            onclick={() => onImageClick(entry.images, idx)}
-          >
-            <img src={img} alt={entry.title || ''} loading="lazy" />
-            {#if idx === maxGrid - 1 && hiddenCount > 0}
-              <span class="gallery-count">+{hiddenCount + 1}</span>
-            {/if}
-          </button>
-        {/each}
+    {@render picture(entry.images, entry.images[0], 0)}
+  {/if}
+
+  {#if hasHero && title}
+    <div class="card-title">{title}</div>
+  {/if}
+  {#if entry.content || !hasHero}
+    <div class="card-body" class:clipped use:watchClipped={(now) => (clipped = now)}>
+      <div>
+        {#if !hasHero && title}<h3 class="card-heading">{title}</h3>{/if}
+        {#if entry.content}
+          <div class="excerpt prose feed-prose" use:externalLinks>{@html entry.content}</div>
+        {/if}
       </div>
-    {:else}
-      <button type="button" class="card-image" onclick={() => onImageClick(entry.images, 0)}>
-        <img src={entry.images[0]} alt={entry.title || ''} loading="lazy" />
-      </button>
-    {/if}
-    {#if entry.title}
-      <div class="card-title-overlay">
-        {#if permalink}<a class="link-quiet" href={permalink}>{entry.title}</a
-          >{:else}{entry.title}{/if}
-      </div>
-    {/if}
-    {#if entry.content}
-      <div class="card-body"><div class="excerpt prose">{@html entry.content}</div></div>
-    {/if}
-  {:else}
-    <div class="card-body">
-      {#if entry.title}
-        <h3>
-          {#if permalink}<a class="link-quiet" href={permalink}>{entry.title}</a
-            >{:else}{entry.title}{/if}
-        </h3>
-      {/if}
-      {#if entry.content}
-        <div class="excerpt prose">{@html entry.content}</div>
-      {/if}
     </div>
   {/if}
   <div class="meta">
-    <button
-      type="button"
-      class="star-btn touch-target"
-      class:starred={entry.starred}
-      onclick={toggleStar}
-      title={entry.starred ? 'Unstar' : 'Star'}
-      aria-label={entry.starred ? 'Unstar entry' : 'Star entry'}
+    <a class="feed-name" href={`${base}/feeds/?feed=${entry.feed.id}`} title="Show only this feed"
+      >{entry.feed.title}</a
     >
-      <Icon icon={Star} size="sm" fill={entry.starred ? 'currentColor' : 'none'} />
-    </button>
-    <span class="feed-name">{entry.feed.title}</span>
     {#if repeatCount > 0}
       <span class="repeat-note" title="Already shown by a more recent post">
         {repeatCount} repeat{repeatCount > 1 ? 's' : ''} hidden
       </span>
     {/if}
-    {#if entry.published_at}
+    <span class="meta-end">
+      {#if entry.status === 'read'}<span class="seen-note">Seen</span>{/if}
       {#if permalink}
-        <a href={permalink} class="meta-link">
-          <Timestamp value={entry.published_at} options={DATE_OPTIONS} />
+        <a
+          href={permalink}
+          class="meta-link"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Open original"
+        >
+          {#if entry.published_at}
+            <Timestamp value={entry.published_at} options={DATE_OPTIONS} title={false} />
+          {:else}Original{/if}
         </a>
-      {:else}
-        <span class="meta-link">
-          <Timestamp value={entry.published_at} options={DATE_OPTIONS} />
+      {:else if entry.published_at}
+        <Timestamp value={entry.published_at} options={DATE_OPTIONS} />
+      {/if}
+      <button
+        type="button"
+        class="star-btn touch-target"
+        class:starred={entry.starred}
+        onclick={toggleStar}
+        title={entry.starred ? 'Unstar' : 'Star'}
+        aria-label={entry.starred ? 'Unstar entry' : 'Star entry'}
+      >
+        <Icon icon={Star} size="sm" fill={entry.starred ? 'currentColor' : 'none'} />
+      </button>
+      {#if onOpen}
+        <span class="expand-btn">
+          <IconButton
+            size="sm"
+            label="Open post"
+            title="Open post"
+            icon={Maximize2}
+            onclick={onOpen}
+            touchTarget
+          />
         </span>
       {/if}
-    {/if}
+    </span>
   </div>
 </article>

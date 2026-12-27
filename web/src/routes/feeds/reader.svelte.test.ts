@@ -7,6 +7,7 @@ import {
   selectedFeedId,
   selectedCategoryId,
   markReadDelay,
+  viewMode,
   showStarred,
   showUnseen,
 } from '$lib/stores/feeds';
@@ -328,7 +329,7 @@ it.each([false, true])(
       if (fails) throw new Error('refused');
     });
     card.callback(
-      [{ isIntersecting: true } as IntersectionObserverEntry],
+      [{ isIntersecting: true, intersectionRatio: 1 } as IntersectionObserverEntry],
       {} as IntersectionObserver,
     );
     await vi.advanceTimersByTimeAsync(get(markReadDelay) * 1000 + 3000);
@@ -372,4 +373,40 @@ it('pages the unread view from the last card by its exact value and id', async (
   } finally {
     showUnseen.set(false);
   }
+});
+
+it('opens the post from its picture in the grid, and zooms the picture in the list', async () => {
+  viewMode.set('grid');
+  render(Page);
+  await screen.findByText('Gallery body');
+  await fireEvent.click(document.querySelector('.card-image') as HTMLElement);
+  const reader = screen.getByRole('dialog', { name: 'Example feed' });
+  expect(screen.queryByRole('dialog', { name: 'Image viewer' })).toBeNull();
+  await fireEvent.keyDown(reader, { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+  viewMode.set('list');
+  await tick();
+  await fireEvent.click(document.querySelector('.card-image') as HTMLElement);
+  expect(screen.getByRole('dialog', { name: 'Image viewer' })).toBeTruthy();
+  expect(screen.queryByRole('dialog', { name: 'Example feed' })).toBeNull();
+  viewMode.set('grid');
+});
+
+it('follows the reader in the URL and closes onto the card last read', async () => {
+  const first = (await api.getFeeds()).entries[0];
+  api.getFeeds.mockResolvedValue({
+    entries: [first, { ...first, id: 2, title: 'Second', content: '<p>Second body</p>' }],
+    total: 2,
+  } as never);
+  api.updateEntryStarred.mockResolvedValue(undefined);
+  Element.prototype.scrollIntoView ??= () => {};
+  const { reader } = await open();
+  await fireEvent.click(within(reader).getAllByRole('button', { name: 'Next post' })[0]);
+  expect(window.location.search).toBe('?entry=2');
+  await fireEvent.keyDown(reader, { key: 'f' });
+  expect(api.updateEntryStarred.mock.calls).toEqual([[2, true]]);
+  await fireEvent.keyDown(reader, { key: 'Escape' });
+  await waitFor(() => expect(document.querySelector('[data-entry-id="2"] > .card')).toHaveFocus());
+  expect(window.location.search).toBe('');
 });

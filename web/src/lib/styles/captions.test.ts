@@ -170,6 +170,8 @@ const READING_SURFACE = [
   'lib/components/chat/DraftCard.svelte',
   'lib/components/chat/ActivityTrace.svelte',
   'lib/components/chat/Composer.svelte',
+  // A feed post's body is `{@html}`, so no element in it can take a role class.
+  'lib/styles/feedProse.css',
 ];
 
 /** Every stylesheet in this app; the roles' own sheet is minot's and not under src/. */
