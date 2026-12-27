@@ -9517,6 +9517,53 @@ class TestAConfigThisMachineCannotRead:
         )
         assert "icc=1" in result.stdout, result.stdout + result.stderr
 
+    #: A `docker` that says what a build is told about Node.
+    NODE_BUILD = ('docker() { case " $* " in *" build "*) echo "node=$INSTALL_NODE" ;; esac; }; '
+                  "build_images v1")
+
+    def test_node_is_neither_needed_nor_not(self, unread):
+        result = _source(unread, "needs_node")
+        assert (result.returncode, result.stdout, result.stderr) == (1, "", "")
+
+    @pytest.mark.parametrize(("host", "node"), [("", "1"), ("INSTALL_NODE=0\n", "0"), ("INSTALL_NODE=1\n", "1")])
+    def test_a_build_takes_node_along_unless_host_env_says_no(self, unread, host, node):
+        (unread.stack / "host.env").write_text(f"INGRESS=local\n{host}")
+        result = _source(unread, self.NODE_BUILD)
+        assert f"node={node}" in result.stdout, result.stdout + result.stderr
+        assert result.stderr.count("could not be read") == 1
+
+    def test_check_image_says_nothing_of_node(self, unread):
+        result = _source(unread, "image_lacks_node v0", STUB_IMAGE_ENV=BARE_ENV)
+        assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
+
+    @pytest.mark.parametrize("node", [True, False])
+    @pytest.mark.parametrize("env", [
+        "ISTOTA_IMAGE=istota:v0-cc\n",
+        # An update has cleared the image by now: the last tag's layer says.
+        "ISTOTA_IMAGE=\nISTOTA_PREVIOUS_TAG=v-1\n",
+    ])
+    def test_a_layer_keeps_the_node_it_had_and_is_given_none(self, unread, env, node):
+        (unread.stack / ".env").write_text(unread.env_text() + env)
+        result = _source(unread, "if tag_wants_node v0; then echo yes; else echo no; fi",
+                         STUB_IMAGE_ENV=BARE_ENV, STUB_IMAGE_ENV_CC=CC_NODE_ENV if node else CC_NO_NODE_ENV,
+                         STUB_CC_IMAGES="istota:v0-cc istota:v-1-cc")
+        assert (result.stdout.strip(), result.stderr) == ("yes" if node else "no", "")
+
+    def test_with_no_layer_yet_node_is_not_added(self, unread):
+        result = _source(unread, "if tag_wants_node v0; then echo yes; else echo no; fi", STUB_IMAGE_ENV=BARE_ENV)
+        assert (result.stdout.strip(), result.stderr) == ("no", "")
+
+    @pytest.mark.parametrize("node", [True, False])
+    def test_local_layers_builds_nothing_again_over_it(self, unread, node):
+        layer = CC_NODE_ENV if node else CC_NO_NODE_ENV
+        (unread.stack / "host.env").write_text("INGRESS=local\nCLAUDE_CODE_VERSION=2.1.296\n")
+        shutil.copytree(REPO / "docker" / "istota", unread.src / "docker" / "istota")
+        (unread.stack / ".env").write_text(unread.env_text() + "ISTOTA_IMAGE=istota:v0-cc\n")
+        result = unread.run("local-layers", STUB_IMAGE_ENV=BARE_ENV, STUB_IMAGE_ENV_CC=layer,
+                            STUB_CC_IMAGES="istota:v0-cc")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert [call for call in _layer_builds(unread) if "istota:v0-cc" in call] == []
+
     @pytest.mark.parametrize("front", [("--proxy",), ("--tunnel",)])
     def test_a_name_is_refused_before_anything_changes(self, public, front):
         """The daemon's parser takes the file, so the one-shot would go through and
