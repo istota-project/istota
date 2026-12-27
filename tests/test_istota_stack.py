@@ -5102,8 +5102,22 @@ class TestTheVpnWatch:
         assert watched.state() == {**before, "direct": then == "direct"}
         assert watched.reads_direct() is (then == "direct")
 
-    @pytest.mark.parametrize("change", ["off", "no uses", "no sites", "no config", "country", "owned", "key", "damaged"])
-    @pytest.mark.parametrize("verb", ["watch", "up", "resume"])
+    def test_a_resume_on_a_config_that_cannot_be_read_changes_nothing(self, watched):
+        """It said that nothing was suspended, and dropped the state."""
+        self._suspended(watched)
+        before = watched.state()
+        watched.config("[vpn\n")
+        result = watched.fx.run("vpn", "resume")
+        assert result.returncode == 1 and "not suspended" not in result.stdout + result.stderr
+        assert "config.toml could not be read on this machine (at line 1, column " in result.stderr
+        assert watched.state() == before and watched.acts() == []
+
+    @pytest.mark.parametrize(("change", "verb"), [
+        (change, verb)
+        for change in ("off", "no uses", "no sites", "no config", "country", "owned", "key", "damaged")
+        for verb in ("watch", "up", "resume")
+        if (change, verb) != ("no config", "resume")
+    ])
     def test_no_suspension_outlives_the_settings_it_was_for(self, watched, change, verb):
         self._suspended(watched)
         if change == "off":
@@ -9406,9 +9420,112 @@ class TestPlugins:
         assert "istota-stack plugins status" in usage
 
 
+def _path_python_reads_toml_1_1() -> bool:
+    """Of the `python3` the script finds, which need not be the one running pytest."""
+    probe = "import tomllib; tomllib.loads('a = {b = 1,}')"
+    return subprocess.run(["python3", "-I", "-c", probe], capture_output=True).returncode == 0
+
+
+@pytest.mark.skipif(_path_python_reads_toml_1_1(), reason="this machine's python3 reads TOML 1.1")
+class TestAConfigThisMachineCannotRead:
+    """The host's tomllib reads TOML 1.0 and the daemon TOML 1.1 (#1520), so a
+    file the daemon runs on can fail here. Every reader then finds nothing, and
+    the operator is told which line it is."""
+
+    CONFIG = (
+        '[vpn]\nenabled = true\n[brain.native]\n'
+        'extra_headers = {"x-tenant" = "HEADER-SECRET",}\n'
+    )
+    PLACE = "config.toml could not be read on this machine (at line 4, column "
+
+    @pytest.fixture
+    def unread(self, fx):
+        path = fx.stack / "config" / "config.toml"
+        path.write_text(self.CONFIG)
+        return fx
+
+    @pytest.mark.parametrize(("text", "says"), [
+        (CONFIG, "(at line 4, column "),
+        ("a = 1\n[x]\nb = \n", "(at line 3, column "),
+        ('a = "', "(at end of document)"),
+        ("a = 1\n", ""),
+        ("", ""),
+    ])
+    def test_the_reason_names_the_place_and_quotes_nothing(self, fx, text, says):
+        (fx.stack / "config" / "config.toml").write_text(text)
+        result = _source(fx, "config_unread")
+        assert result.returncode == 0 and result.stderr == ""
+        assert says in result.stdout and bool(result.stdout) == bool(says)
+        assert "SECRET" not in result.stdout
+
+    def test_no_file_is_no_reason(self, fx):
+        assert _source(fx, "config_unread").stdout == ""
+
+    @pytest.mark.parametrize("args", [
+        ("vpn", "status"), ("vpn", "rotate"), ("vpn", "resume"), ("public-address", "status"),
+    ])
+    def test_a_verb_that_would_say_off_says_the_line(self, unread, args):
+        result = unread.run(*args)
+        assert result.returncode == 1
+        assert self.PLACE in result.stderr
+        assert "VPN:        off" not in result.stdout
+        assert "SECRET" not in result.stdout + result.stderr
+
+    def test_a_start_goes_on_and_warns(self, unread):
+        result = _source(unread, (
+            "ensure_data_dir() { :; }; ensure_secret_files() { :; }; up_with_what_starts() { echo started; }; "
+            "remove_containers_of() { :; }; stack_up"
+        ))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "started" in result.stdout
+        assert result.stdout.count(self.PLACE) == 1
+
+    def test_a_readable_config_starts_without_the_warning(self, fx):
+        (fx.stack / "config" / "config.toml").write_text('bot_name = "Bot"\n')
+        result = _source(fx, (
+            "ensure_data_dir() { :; }; ensure_secret_files() { :; }; up_with_what_starts() { echo started; }; "
+            "remove_containers_of() { :; }; stack_up"
+        ))
+        assert "started" in result.stdout and "could not be read" not in result.stdout
+
+    def test_a_build_takes_claude_code_along(self, unread):
+        """An image with it runs either config, and one without it may not run this one."""
+        result = _source(unread, "needs_claude_code")
+        assert (result.returncode, result.stdout) == (1, "")
+        assert self.PLACE in result.stderr and "Traceback" not in result.stderr
+        result = _source(
+            unread, 'docker() { case " $* " in *" build "*) echo "icc=$INSTALL_CLAUDE_CODE" ;; esac; }; '
+            "build_images v1",
+        )
+        assert "icc=1" in result.stdout, result.stdout + result.stderr
+
+    @pytest.mark.parametrize("front", [("--proxy",), ("--tunnel",)])
+    def test_a_name_is_refused_before_anything_changes(self, public, front):
+        """The daemon's parser takes the file, so the one-shot would go through and
+        the tunnel's container be removed as one no config names."""
+        public.verb("set", "istota.example.com", "--tunnel", stdin=_tunnel_token())
+        config = public.fx.stack / "config" / "config.toml"
+        config.write_text(config.read_text() + '[models.aliases]\nquick = {model = "example-model",}\n')
+        line = config.read_text().count("\n")
+        before = public.snapshot()
+        result = public.verb("set", "istota.example.com", *front, stdin=_tunnel_token("second"))
+        assert result.returncode == 78
+        assert f"config.toml could not be read on this machine (at line {line}, column " in result.stderr
+        assert "Nothing was changed." in result.stderr
+        assert public.acts() == [] and public.snapshot() == before
+
+
 class TestNeedsClaudeCode:
     """`needs_claude_code` reads a config path, or a plan's `config` table, so
     config-apply decides on the new config rather than the one on disk."""
+
+    def test_a_linked_config_is_followed(self, fx):
+        config = fx.stack / "config" / "config.toml"
+        (fx.root / "elsewhere.toml").write_text('[brain]\nkind = "native"\n')
+        config.unlink(missing_ok=True)
+        config.symlink_to(fx.root / "elsewhere.toml")
+        result = _source(fx, "needs_claude_code")
+        assert (result.returncode, result.stdout.strip(), result.stderr) == (0, "0", "")
 
     @pytest.mark.parametrize(("kind", "expected"), [("native", "0"), ("claude_code", "1")])
     def test_it_reads_a_plan(self, fx, tmp_path, kind, expected):

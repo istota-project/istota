@@ -128,10 +128,10 @@ def heartbeat_document_errors(content: str, user_id: str = "") -> list[str]:
     """
     span = find_toml_block(content)
     if span is not None:
-        import tomllib
+        import tomli
         try:
-            tomllib.loads(content[span[0]:span[1]])
-        except tomllib.TOMLDecodeError as e:
+            tomli.loads(content[span[0]:span[1]])
+        except tomli.TOMLDecodeError as e:
             return [f"TOML error: {e}"]
     skipped: list[str] = []
     try:
@@ -176,8 +176,8 @@ def parse_heartbeat_text(
         return None
 
     try:
-        import tomllib
-        data = tomllib.loads(toml_content)
+        import tomli
+        data = tomli.loads(toml_content)
     except Exception as e:
         if diagnostics is not None:
             diagnostics.append("invalid_toml")

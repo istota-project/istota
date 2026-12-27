@@ -23,9 +23,10 @@ import io
 import json
 import logging
 import os
-import tomllib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+
+import tomli
 
 from istota.sandbox import confined
 
@@ -325,8 +326,8 @@ def _file_parses(text: str, fmt: str) -> ItemResult:
         return ItemResult("passing", "parses as json")
     if fmt == "toml":
         try:
-            tomllib.loads(text)
-        except tomllib.TOMLDecodeError:
+            tomli.loads(text)
+        except tomli.TOMLDecodeError:
             return ItemResult("failing", "not valid TOML")
         return ItemResult("passing", "parses as toml")
     if not text.strip():

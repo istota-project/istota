@@ -17,8 +17,9 @@ import json
 import logging
 import os
 import sys
-import tomllib
 from collections.abc import Mapping
+
+import tomli
 
 from istota.apply import BLOCKING_KINDS, CheckResult
 from istota.lib import toml_write
@@ -135,8 +136,8 @@ async def check_current(text: str, digest: str) -> CheckResult:
     if _cached is not None and _cached[0] == digest:
         return _cached[1]
     try:
-        document = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
+        document = tomli.loads(text)
+    except tomli.TOMLDecodeError as exc:
         result = CheckResult(error=f"config.toml does not parse: {exc}")
     else:
         result = await run_check(document)

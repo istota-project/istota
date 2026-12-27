@@ -1,4 +1,4 @@
-"""Minimum versions of packages that parse bytes from outside.
+"""Minimum versions of packages that parse bytes from outside or files a person writes.
 
 The floor is declared in `pyproject.toml`, so a later resolve cannot go under
 it, and `uv.lock` is what an image installs. Both are read here. The npm
@@ -25,6 +25,9 @@ FLOORS = {
     "python-multipart": "0.0.31",
     # The web UI's requests, before any route sees them.
     "starlette": "1.3.1",
+    # Every TOML file. 2.4.0 is the first that reads TOML 1.1; with an older one a
+    # CRON.md or config.toml written in it stops loading.
+    "tomli": "2.4.0",
     # Every answer to a `requests` call.
     "urllib3": "2.8.1",
 }

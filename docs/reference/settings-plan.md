@@ -4,7 +4,7 @@ sidebar_label: Settings plans
 
 # Settings plans
 
-A settings plan is a TOML or JSON document with the settings that an install should have. `istota snapshot` writes one, and `istota apply` compares it with the install and makes the changes.
+A settings plan is a [TOML 1.1](https://toml.io/en/v1.1.0) or JSON document with the settings that an install should have. `istota snapshot` writes one, and `istota apply` compares it with the install and makes the changes.
 
 ## Commands
 

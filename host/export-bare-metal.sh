@@ -96,7 +96,11 @@ as_service_user() {
 
 config_value() {
     as_service_user "$PYTHON" -I - "$CONFIG" "$1" <<'PY'
-import sys, tomllib
+import sys
+try:
+    import tomli as tomllib  # the install's own parser, which may read more
+except ImportError:
+    import tomllib
 node = tomllib.load(open(sys.argv[1], "rb"))
 for part in sys.argv[2].split("."):
     node = node.get(part) if isinstance(node, dict) else None
@@ -104,7 +108,7 @@ print(node if isinstance(node, str) else "")
 PY
 }
 
-DB_PATH="$(config_value db_path)"
+DB_PATH="$(config_value db_path)" || die "${CONFIG} could not be read, for the reason above"
 [ -n "$DB_PATH" ] || die "the config names no db_path"
 DATA_DIR="$(dirname "$DB_PATH")"
 REPOS_DIR="$(config_value developer.repos_dir)"

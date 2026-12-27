@@ -17,7 +17,7 @@ dependencies = [
     "certifi>=2026.10.18",
     "urllib3>=2.8.1",
     "croniter>=2.0.0",
-    "tomli>=2.0.0",
+    "tomli>=2.4.0",
     "tomli-w>=1.0.0",
     "cryptography>=50",
     # Image pre-shrink for vision attachments runs on every task with an image

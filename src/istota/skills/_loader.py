@@ -25,10 +25,11 @@ import logging
 import os
 import re
 import stat
-import tomllib
 import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
+
+import tomli
 
 from istota.lib.markdown_headings import demote_headings
 from istota.lib.skill_module import (
@@ -141,7 +142,7 @@ def _load_skill_meta(skill_dir: Path, *, toml_fallback: bool = True) -> SkillMet
     if toml_fallback and toml_path.exists():
         try:
             with open(toml_path, "rb") as f:
-                toml_data = tomllib.load(f)
+                toml_data = tomli.load(f)
         except Exception as e:
             toml_unreadable = True
             logger.warning("Failed to parse %s: %s", toml_path, e)
@@ -235,7 +236,7 @@ def _load_legacy_index(skills_dir: Path) -> dict[str, SkillMeta]:
 
     try:
         with open(index_path, "rb") as f:
-            data = tomllib.load(f)
+            data = tomli.load(f)
     except Exception as e:
         logger.warning("Failed to parse %s: %s", index_path, e)
         return {}

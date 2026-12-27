@@ -567,7 +567,7 @@ def cmd_config_request_take(args) -> int:
     cannot be turned into files is recorded `refused` and prints nothing.
     """
     import hashlib
-    import tomllib
+    import tomli
 
     from istota import apply
     from istota.config_editor import handoff, requests
@@ -577,8 +577,8 @@ def cmd_config_request_take(args) -> int:
     raw = config_path.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     try:
-        current = tomllib.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        current = tomli.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, tomli.TOMLDecodeError):
         current = None
     admins = sorted(config.admin_users)
     managed = apply.read_managed(config_path.parent, fail_closed=True)

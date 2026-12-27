@@ -1815,7 +1815,7 @@ requires-dist = [
     { name = "telnyx", extras = ["webhooks"], marker = "extra == 'sms'", specifier = ">=4.178.0" },
     { name = "timezonefinder", marker = "extra == 'location'", specifier = ">=6.5" },
     { name = "tokenizers", marker = "extra == 'memory-search'", specifier = ">=0.22" },
-    { name = "tomli", specifier = ">=2.0.0" },
+    { name = "tomli", specifier = ">=2.4.0" },
     { name = "tomli-w", specifier = ">=1.0.0" },
     { name = "transcribe-cpp", marker = "extra == 'whisper'", specifier = "==0.6.0" },
     { name = "twilio", marker = "extra == 'sms'", specifier = ">=9.11.1" },

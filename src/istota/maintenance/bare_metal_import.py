@@ -485,7 +485,7 @@ def _read_text(path: Path, what: str) -> str:
 
 
 def read_source(root: Path) -> Source:
-    import tomllib
+    import tomli
 
     manifest: dict[str, str] = {}
     for line in _read_text(root / "MANIFEST", "MANIFEST").splitlines():
@@ -495,8 +495,8 @@ def read_source(root: Path) -> Source:
     if manifest.get("format") != MANIFEST_FORMAT:
         raise Refusal(f"MANIFEST format {manifest.get('format')!r}; this release reads {MANIFEST_FORMAT}")
     try:
-        config = tomllib.loads(_read_text(root / "config" / "config.toml", "config/config.toml"))
-    except tomllib.TOMLDecodeError as exc:
+        config = tomli.loads(_read_text(root / "config" / "config.toml", "config/config.toml"))
+    except tomli.TOMLDecodeError as exc:
         raise Refusal(f"config/config.toml does not parse: {exc}") from None
     env: dict[str, str] = {}
     for name in ("secrets.env", "web-secrets.env"):

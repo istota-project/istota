@@ -60,8 +60,9 @@ import re
 import stat
 import sys
 import tempfile
-import tomllib
 from pathlib import Path
+
+import tomli
 
 from istota.lib.workspace_marker import MARKER_NAME, marker_present, marker_required
 
@@ -272,8 +273,8 @@ def restore(workspace: Path, config_dir: Path, data_dir: Path, key: str, *,
     if "config.toml" not in copies:
         raise Refusal(f"no config copy in {source}")
     try:
-        tomllib.loads(copies["config.toml"].decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        tomli.loads(copies["config.toml"].decode("utf-8"))
+    except (UnicodeDecodeError, tomli.TOMLDecodeError) as exc:
         raise Refusal(f"the config copy in {source} is not a config: {exc}") from exc
     env_date, env_files = stack_files(workspace, source.name, force=force) if vm_dir is not None else (None, {})
 
