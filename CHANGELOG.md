@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Relics.** Istota can make you a page that opens at its own address on your phone, tablet or computer: a report, an itinerary, a dashboard, a tool or a game. Only you can open it until you share it by link, and Relics in the Files sidebar lists them, adds a device with a QR code and stops a share. What you enter in one is on all your devices, and an open page says when it was changed on another. Search finds a relic by its title. In Safari, in Firefox and on an iPhone or iPad, code in such a page could send out what that page holds, so keep secrets out of it.
 - **Gmail labels as feeds.** Pick a Gmail label in the feed settings, and the mail under it becomes posts in Feeds: a feed for each sender or mailing list, which suits newsletters, or one for the whole label, which suits bug reports. Substack and Semafor mail is cut down to the post itself, and mail sent through Mailchimp, Buttondown or beehiiv loses its header and footer. Istota reads that label only and changes nothing in Gmail. What is under the label can be read by any task that can read your feeds, so keep other mail out of it.
+- `!steer` works on the Claude Code brain too, where only the native one took a note before. If the note arrives while the answer is being written, the bot answers it as well and you get both in one message. A personal briefing on that brain still cannot be steered.
 
 ### Changed
 

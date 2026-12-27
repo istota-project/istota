@@ -11,7 +11,7 @@ here runs one real `ClaudeCodeBrain` attempt in the image
 harness, launcher and servers, the pinned CLI, and a bogus credential, with no
 network. The CLI emits `system/init` before its first API request, then ends
 on that request (unreachable, or a local server's 400 where a case needs an
-answer), so no tool call runs and these are read:
+answer), so in all but the last item no tool call runs. These are read:
 
 - the init frame lists exactly the harness built-ins plus
   `mcp__istota__<name>` for the six offered tools (and
@@ -38,7 +38,12 @@ answer), so no tool call runs and these are read:
 - under the run contract's seccomp grant, a direct caller's shape: the tool
   server is wrapped by `build_daemon_sandbox`'s real bwrap, reads its hello
   from the daemon control dir bound read-only, and the reported pid is
-  bwrap's.
+  bwrap's;
+- in that same shape, a `!steer` note sent to a run that a scripted local model
+  answers. Sent while a tool call runs, it is in the next model request beside
+  the call's result. Sent while the answer is streamed, it gets a second turn,
+  with its own `system/init` and no second release of the tool gate. No request
+  holds a file that the prompt or the note names with `@`.
 
 strace is not in the shipped image; `strace.Dockerfile` adds it on top, for
 this file only.
@@ -68,6 +73,12 @@ suite's env scrub keeps):
   entries with an older file time are opened, and the same two go red.
 - `sweep-not-due`: the sweep's own marker planted, so it never runs; the same
   two go red for not having seen it.
+- `steer-input-closed`: the CLI's stdin closed after the prompt, so the note is
+  never read; the two note cases go red.
+- `attachments-on`: `CLAUDE_CODE_DISABLE_ATTACHMENTS` dropped; the same two go
+  red. The prompt's file is attached in both, the note's in the late case
+  alone: 2.1.354 expands no `@` in a note it takes during a turn, with or
+  without the switch.
 """
 
 from __future__ import annotations
@@ -89,6 +100,7 @@ CONTROL_ENV = "ISTOTA_TEST_CLI_HARNESS_CONTROL"
 
 HERE = Path(__file__).resolve().parent
 MOUNT = "/stub"
+TESTBED_MOUNT = "/testbed-src"
 DRIVER = "cli_harness_run.py"
 
 MCP_SERVER = "istota"
@@ -139,10 +151,10 @@ _RUNS: dict[tuple, dict] = {}
 def _run(
     image: BuiltImage, builtins: tuple[str, ...], *,
     web_fetch: bool = False, wrap: str = "", strace: bool = True, capture: bool = False,
-    worktrees: str = "",
+    worktrees: str = "", steer: str = "",
 ) -> dict:
     control = os.environ.get(CONTROL_ENV, "")
-    key = (",".join(builtins), web_fetch, wrap, strace, capture, worktrees, control)
+    key = (",".join(builtins), web_fetch, wrap, strace, capture, worktrees, steer, control)
     if key in _RUNS:
         return _RUNS[key]
     script = (
@@ -160,9 +172,15 @@ def _run(
             "HARNESS_STRACE": "1" if strace else "0",
             "HARNESS_CAPTURE": "1" if capture else "",
             "HARNESS_WORKTREES": worktrees,
+            "HARNESS_STEER": steer,
             "HARNESS_CONTROL": control,
+            # The scripted model answers with the testbed's frames.
+            **({"PYTHONPATH": TESTBED_MOUNT} if steer else {}),
         },
-        volumes=[(HERE, MOUNT, "ro")],
+        volumes=[
+            (HERE, MOUNT, "ro"),
+            *([(REPO / "testbed", f"{TESTBED_MOUNT}/testbed", "ro")] if steer else []),
+        ],
         docker_args=[
             "--network", "none",
             *(_BWRAP_GRANT if wrap == "bwrap" else ()),
@@ -466,3 +484,61 @@ class TestTheToolServerUnderBwrap:
         assert any("istota.sandbox.tool_server" in arg for arg in argv)
         # release_daemon_sandbox removed the control dir with the hello in it.
         assert report["control_dir_left"] is False
+
+
+def _texts(value) -> list[str]:
+    """Every string in a decoded JSON value."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        value = list(value.values())
+    if not isinstance(value, list):
+        return []
+    return [text for item in value for text in _texts(item)]
+
+
+def _holds(request: dict, text: str) -> bool:
+    return any(text in found for found in _texts(request["messages"]))
+
+
+class TestANoteReachesTheRunningCli:
+    """`!steer` on the pinned CLI: the prompt and the note are `stream-json`
+    lines on its stdin, and the model is a local server with two answers. It
+    holds the first one open until the CLI has read the note from the pipe."""
+
+    def _steered(self, image: BuiltImage, steer: str) -> dict:
+        report = _run(image, ("WebSearch",), wrap="bwrap", strace=False, steer=steer)
+        _assert_init(report, ("WebSearch",))
+        turns, note = report["turns"], report["note"]
+        assert len(turns) >= 1, "the CLI sent nothing to the model: " + report["result_text"]
+        assert not _holds(turns[0], note), "the note was in the first request already"
+        assert len(turns) == 2 and _holds(turns[1], note), (
+            f"the note never reached the model; {len(turns)} requests, the last one:\n"
+            + json.dumps(turns[-1]["messages"])[-1500:]
+        )
+        attached = [
+            name for name, sentinel in report["steer_sentinels"].items()
+            if any(sentinel in body for body in report["requests"])
+        ]
+        assert not attached, "a file named with @ was attached from the " + ", ".join(attached)
+        assert report["stop_reason"] == "completed", report["result_text"]
+        assert report["result_text"] == report["answers"][1]
+        assert report["releases"] == 1
+        return report
+
+    def test_a_note_sent_during_a_call_is_in_the_next_request(self, istota_image):
+        report = self._steered(istota_image, "call")
+        assert _holds(report["turns"][1], "call-finished"), (
+            "the note came without the running call's result"
+        )
+        assert len(report["inits"]) == 1, report["inits"]
+
+    def test_a_note_sent_while_the_answer_streams_gets_a_second_turn(self, istota_image):
+        report = self._steered(istota_image, "late")
+        assert report["inits"] == [_expected_tools(("WebSearch",))] * 2, report["inits"]
+        said = [
+            entry.get("text") if entry["type"] == "text" else entry["type"]
+            for entry in report["trace"]
+        ]
+        first, second = report["answers"]
+        assert said == [first, "notification", second], report["trace"]

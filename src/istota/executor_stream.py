@@ -21,6 +21,7 @@ from .agent.events import PRIVATE_RELAY_TOOL_DESCRIPTION
 from .brain._events import (
     ContextManagementEvent,
     StreamEvent,
+    TaskNotificationEvent,
     TextDeltaEvent,
     TextEvent,
     ThinkingDeltaEvent,
@@ -369,6 +370,14 @@ class TaskStreamAdapter:
                 # result); ClaudeCodeBrain's ResultEvent is a distinct frame.
                 # Neither double-renders against the result.
                 event_writer.emit("progress_text", {"text": event.text})
+        elif isinstance(event, TaskNotificationEvent):
+            # The held text is a finished answer, not a lead-in, so the next
+            # tool must not drop it. The new turn's text is gated afresh.
+            if self.is_stream_surface:
+                self.flush_thinking()
+                self._delta_buf.append("\n\n")
+                self.flush_deltas()
+                self._delta_unlocked = False
         elif isinstance(event, ContextManagementEvent):
             if self.is_stream_surface:
                 self.flush_thinking()  # turn/CM boundary

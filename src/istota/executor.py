@@ -2596,6 +2596,10 @@ def _run_fallback(config, brain_config, fallback_kind, task, req, *, on_start=No
             # The notice is cosmetic; the reroute is not. A surface that throws
             # must never cost the user the answer.
             logger.debug("brain fallback notice failed", exc_info=True)
+    if fb_req.poll_steers is not None:
+        # The fallback starts from the original prompt, so the notes the primary
+        # was given are in no context it has.
+        fb_req.poll_steers.rewind()
     try:
         return _mark_if_exhausted(fb_brain.execute(fb_req)), dropped_pin, fb_effort
     except Exception as e:  # noqa: BLE001 — brains shouldn't raise, but be safe
@@ -10562,6 +10566,7 @@ def execute_task(
         sp_path = custom_system_prompt_path(config)
 
         from .brain import BrainRequest
+        from .brain._steering import SteerFeed
         _brain_config, brain = _task_brain(task, config)
         if _brain_config.kind != config.brain.kind:
             logger.info(
@@ -10721,7 +10726,10 @@ def execute_task(
             # polling) and any steer written to the channel is dropped at
             # finalization. The command layer refuses to write for such brains
             # anyway, so this is defense-in-depth.
-            poll_steers=_poll_steers if getattr(brain, "supports_steering", False) else None,
+            poll_steers=(
+                SteerFeed(_poll_steers)
+                if getattr(brain, "supports_steering", False) else None
+            ),
             on_pid=_on_pid,
             # NativeBrain has no single subprocess and so never calls `on_pid`
             # — its Bash tool spawns one child per execution. It places each of

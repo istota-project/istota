@@ -4,18 +4,26 @@ It does what the pinned CLI does with the harness argv, as far as the brain
 can see: it starts every MCP server named in `--mcp-config` with its own
 environment, runs the handshake and `tools/list` on each, prints a
 `system/init` frame listing the `--tools` built-ins and
-`mcp__<server>__<name>` for each tool a server offered, then makes the planned tool calls through the server, printing
-each as an assistant `tool_use` frame, and ends with a `result` frame holding
-the call results.
+`mcp__<server>__<name>` for each tool a server offered, then makes the planned
+tool calls through the server, printing each as an assistant `tool_use` frame,
+and ends with its answer, the call results by default: as content deltas under
+`--include-partial-messages`, as an assistant frame and as a `result` frame.
 
 Without `--mcp-config` it is a text-only run and answers with one `result`
 frame. The old wrapped path, where the CLI ran tools itself, is gone.
+
+With `--input-format stream-json` the first line of stdin is the prompt, later
+lines are collected while the run goes on, and the fake exits only at the end of
+stdin, as the pinned CLI does. Without it stdin is read to its end first.
 
 What it does is read from a JSON plan named by `FAKE_CLAUDE_PLAN`, or else
 `plan.json` beside this file (the smoke tier's case: the CLI's environment is
 built from an allowlist and carries no variable of ours):
 
 - `record`: a file to write the argv, cwd, pid and environment to.
+- `record_input`: with stream-json input, a file each message received is
+  appended to as it arrives, one JSON object per line: `pid` (this process's),
+  `at` (`before_result` or `after_result`) and `text`.
 - `init_extra_tools`, `init_drop_tools`, `init_server_status`,
   `init_drop_servers`, `init_extra_servers`: what to misreport in
   `system/init`.
@@ -39,15 +47,30 @@ built from an allowlist and carries no variable of ours):
 replaced with the harness directory, read from the MCP config, and this
 process's pid.
 - `sleep_before_calls`, `sleep_before_result`, `sleep_after_result`: seconds.
+- `wait_for_steers`: with stream-json input, how many messages after the prompt
+  to wait for before the result. The end of stdin ends the wait too, so a brain
+  that closes early gives a result with the messages missing, not a hang.
+- `result`: the text of the result, the call results by default.
+- `result_frame`: fields laid over the `result` frame, for a failed turn. No
+  assistant frame is printed then, and `{"type": "other"}` makes it a turn with
+  no result.
 - `exit`: the exit status, 0 by default.
+- `late_turn`: with stream-json input, a second turn, run after the first
+  `result` when stdin held a message beyond the `wait_for_steers` ones: a new
+  `system/init` and what this plan says. It takes `calls`, `result`,
+  `result_frame`, `exit`, the `init_*` keys and the first two `sleep_*` ones.
+  The MCP servers stay up until it is over, as the pinned CLI's do. Without this
+  key a message after the `result` is read and ignored.
 
 Run as `python3 fake_claude_cli.py <argv>` from a `claude` shim on PATH.
 """
 
+import itertools
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -102,6 +125,52 @@ class _Mcp:
             self.proc.wait(timeout=10)
         except Exception:  # noqa: BLE001
             self.proc.kill()
+
+
+class _MessageInput:
+    """The prompt and the messages after it, from stream-json stdin."""
+
+    def __init__(self, record_path):
+        self._record_path = record_path
+        self.result_printed = False
+        self._changed = threading.Condition()
+        self._later = 0
+        self._ended = False
+        self.prompt = self._receive(sys.stdin.readline())
+        self._thread = threading.Thread(target=self._collect, daemon=True)
+        self._thread.start()
+
+    def _receive(self, line: str) -> str:
+        message = json.loads(line)
+        if message["type"] != "user" or message["message"]["role"] != "user":
+            raise ValueError(f"not a user message: {line[:200]!r}")
+        text = message["message"]["content"]
+        if self._record_path:
+            at = "after_result" if self.result_printed else "before_result"
+            with open(self._record_path, "a") as fh:
+                fh.write(json.dumps({"pid": os.getpid(), "at": at, "text": text}) + "\n")
+        return text
+
+    def _collect(self) -> None:
+        try:
+            for line in sys.stdin:
+                self._receive(line)
+                with self._changed:
+                    self._later += 1
+                    self._changed.notify_all()
+        finally:
+            with self._changed:
+                self._ended = True
+                self._changed.notify_all()
+
+    def wait_for_later(self, count: int) -> None:
+        with self._changed:
+            self._changed.wait_for(lambda: self._later >= count or self._ended)
+
+    def wait_for_end(self) -> int:
+        """How many messages came after the prompt, once stdin is closed."""
+        self._thread.join()
+        return self._later
 
 
 def _plan_path() -> str:
@@ -182,7 +251,11 @@ def _without_mcp(argv: list[str], plan: dict) -> int:
 def main(argv: list[str]) -> int:
     with open(_plan_path()) as fh:
         plan = json.load(fh)
-    sys.stdin.read()
+    messages = None
+    if _flag(argv, "--input-format") == "stream-json":
+        messages = _MessageInput(plan.get("record_input"))
+    else:
+        sys.stdin.read()
 
     if plan.get("record"):
         with open(plan["record"], "w") as fh:
@@ -208,77 +281,116 @@ def main(argv: list[str]) -> int:
         if isinstance(value, list):
             return [subst(v) for v in value]
         return value
-    tools = list(builtins)
-    statuses = []
+    offered = list(builtins)
+    loaded = []
     for mcp in servers:
         status = "connected"
         init = mcp.request("initialize", {"protocolVersion": "2025-11-25"})
         if "result" in init:
             mcp.notify("notifications/initialized")
             listed = mcp.request("tools/list").get("result", {}).get("tools", [])
-            tools += [f"mcp__{mcp.name}__{tool['name']}" for tool in listed]
+            offered += [f"mcp__{mcp.name}__{tool['name']}" for tool in listed]
         else:
             status = "failed"
-        if mcp.name not in plan.get("init_drop_servers", []):
-            statuses.append({"name": mcp.name, "status": plan.get("init_server_status", status),
-                             "source": "dynamic"})
-    for name in plan.get("init_extra_servers", []):
-        statuses.append({"name": name, "status": "connected", "source": "dynamic"})
+        loaded.append((mcp.name, status))
     if plan.get("namespaces_file"):
         _write_namespaces(plan["namespaces_file"], servers)
 
-    tools += plan.get("init_extra_tools", [])
-    tools = [t for t in tools if t not in plan.get("init_drop_tools", [])]
-    _emit({
-        "type": "system", "subtype": "init", "model": "claude-fake",
-        "tools": tools,
-        "mcp_servers": statuses,
-    })
-    time.sleep(plan.get("sleep_before_calls", 0))
+    # Unique in the process, since the brain drops a repeated id as a replay.
+    ids = itertools.count()
 
+    def emit_init(turn: dict) -> None:
+        statuses = [
+            {"name": name, "status": turn.get("init_server_status", status), "source": "dynamic"}
+            for name, status in loaded if name not in turn.get("init_drop_servers", [])
+        ]
+        for name in turn.get("init_extra_servers", []):
+            statuses.append({"name": name, "status": "connected", "source": "dynamic"})
+        tools = offered + turn.get("init_extra_tools", [])
+        _emit({
+            "type": "system", "subtype": "init", "model": "claude-fake",
+            "tools": [t for t in tools if t not in turn.get("init_drop_tools", [])],
+            "mcp_servers": statuses,
+        })
+
+    def run_call(call: dict) -> str:
+        args = subst(call.get("args", {}))
+        mcp = by_name[call["server"]] if "server" in call else servers[0]
+        number = next(ids)
+        _emit({"type": "assistant", "message": {"id": f"msg_{number}", "content": [{
+            "type": "tool_use", "id": f"toolu_{number}",
+            "name": f"mcp__{mcp.name}__{call['name']}", "input": args,
+        }]}})
+        if plan.get("run_in_cli") and call["name"] == "Bash":
+            ran = subprocess.run(["/bin/sh", "-c", args.get("command", "")],
+                                 capture_output=True, text=True)
+            return ran.stdout + ran.stderr
+        if plan.get("run_in_cli") and call["name"] == "Read":
+            try:
+                with open(args["file_path"], errors="replace") as fh:
+                    return fh.read()
+            except OSError as exc:
+                return f"ERROR: {exc}"
+        reply = mcp.request("tools/call", {"name": call["name"], "arguments": args})
+        result = reply.get("result") or {}
+        text = "".join(b.get("text", "") for b in result.get("content", []) if b.get("type") == "text")
+        if result.get("isError") or "error" in reply:
+            text = "ERROR: " + (text or json.dumps(reply.get("error")))
+        return text
+
+    def emit_answer(turn: dict, texts: list[str]) -> None:
+        answer = turn.get("result", "\n".join(texts) or "done")
+        if answer and "result_frame" not in turn:
+            if "--include-partial-messages" in argv:
+                _emit({"type": "stream_event", "event": {
+                    "type": "content_block_delta",
+                    "delta": {"type": "text_delta", "text": answer},
+                }})
+            _emit({"type": "assistant", "message": {
+                "id": f"msg_{next(ids)}", "content": [{"type": "text", "text": answer}],
+            }})
+        _emit({"type": "result", "subtype": "success", "result": answer,
+               **turn.get("result_frame", {})})
+
+    def close_servers() -> None:
+        for mcp in servers:
+            mcp.close()
+
+    emit_init(plan)
+    time.sleep(plan.get("sleep_before_calls", 0))
     texts = []
     if plan.get("host_probe"):
         # The same probe the model's Bash runs, from the CLI's own (host) view.
         probe = subprocess.run(["/bin/sh", "-c", subst(plan["host_probe"])],
                                capture_output=True, text=True)
         texts.append("HOST:\n" + probe.stdout)
-    for index, call in enumerate(plan.get("calls", [])):
-        call_id = f"toolu_{index}"
-        args = subst(call.get("args", {}))
-        mcp = by_name[call["server"]] if "server" in call else servers[0]
-        _emit({"type": "assistant", "message": {"id": f"msg_{index}", "content": [{
-            "type": "tool_use", "id": call_id, "name": f"mcp__{mcp.name}__{call['name']}",
-            "input": args,
-        }]}})
-        if plan.get("run_in_cli") and call["name"] == "Bash":
-            ran = subprocess.run(["/bin/sh", "-c", args.get("command", "")],
-                                 capture_output=True, text=True)
-            texts.append(ran.stdout + ran.stderr)
-            continue
-        if plan.get("run_in_cli") and call["name"] == "Read":
-            try:
-                with open(args["file_path"], errors="replace") as fh:
-                    texts.append(fh.read())
-            except OSError as exc:
-                texts.append(f"ERROR: {exc}")
-            continue
-        reply = mcp.request("tools/call", {"name": call["name"], "arguments": args})
-        result = reply.get("result") or {}
-        text = "".join(b.get("text", "") for b in result.get("content", []) if b.get("type") == "text")
-        if result.get("isError") or "error" in reply:
-            text = "ERROR: " + (text or json.dumps(reply.get("error")))
-        texts.append(text)
+    texts += [run_call(call) for call in plan.get("calls", [])]
     if plan.get("results_file"):
         with open(plan["results_file"], "w") as fh:
             json.dump(texts, fh)
+    steers = plan.get("wait_for_steers", 0)
+    if messages is not None:
+        messages.wait_for_later(steers)
     time.sleep(plan.get("sleep_before_result", 0))
-    for mcp in servers:
-        mcp.close()
+    late = plan.get("late_turn") if messages is not None else None
+    if late is None:
+        close_servers()
 
-    _emit({"type": "result", "subtype": "success",
-           "result": plan.get("result", "\n".join(texts) or "done")})
+    if messages is not None:
+        messages.result_printed = True
+    emit_answer(plan, texts)
     time.sleep(plan.get("sleep_after_result", 0))
-    return int(plan.get("exit", 0))
+    arrived = messages.wait_for_end() if messages is not None else 0
+    if late is None or arrived <= steers:
+        close_servers()
+        return int(plan.get("exit", 0))
+    emit_init(late)
+    time.sleep(late.get("sleep_before_calls", 0))
+    texts = [run_call(call) for call in late.get("calls", [])]
+    time.sleep(late.get("sleep_before_result", 0))
+    close_servers()
+    emit_answer(late, texts)
+    return int(late.get("exit", 0))
 
 
 if __name__ == "__main__":

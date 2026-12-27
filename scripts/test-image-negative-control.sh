@@ -77,7 +77,8 @@
 # `system/init` witnesses with `--tools` dropped from the argv, and with a
 # launcher that skips its pid report, the stub `git` off PATH, `TMPDIR`
 # unset, the CLI's git status left on, its worktree sweep left at 30 days or
-# given a cutoff that is a date, and that sweep never run. The tenth runs
+# given a cutoff that is a date, and that sweep never run, its stdin closed
+# after the prompt, and its attachments left on. The tenth runs
 # the smoke tier's CLI credential witness with the probe run in the CLI's own
 # process, where the credential is, as a CLI whose own Bash were left on would.
 # The eleventh runs the browser image's console socket witness against an image
@@ -516,6 +517,14 @@ cli_harness_half() {
     cli_harness_control sweep-not-due "retention sweep did not end within the deadline" \
         TestWhatTheUnwrappedCliTouches::test_it_runs_no_real_git_and_only_looks_at_its_cwd \
         TestWhatTheUnwrappedCliTouches::test_nothing_behind_a_planted_worktrees_link_is_opened
+    # Stdin closed after the prompt: a `!steer` note has no way in.
+    cli_harness_control steer-input-closed "the note never reached the model" \
+        TestANoteReachesTheRunningCli::test_a_note_sent_during_a_call_is_in_the_next_request \
+        TestANoteReachesTheRunningCli::test_a_note_sent_while_the_answer_streams_gets_a_second_turn
+    # The attachments switch dropped: the file the late note names with @ is sent.
+    cli_harness_control attachments-on "a file named with @ was attached from the note" \
+        TestANoteReachesTheRunningCli::test_a_note_sent_during_a_call_is_in_the_next_request \
+        TestANoteReachesTheRunningCli::test_a_note_sent_while_the_answer_streams_gets_a_second_turn
 }
 
 # --------------------------------------------------------------------------

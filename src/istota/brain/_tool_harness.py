@@ -283,6 +283,9 @@ class HarnessHandle:
     cwd: Path               # the CLI's cwd: the tool server's cwd
     offered: tuple[str, ...]  # canonical names the tool server's tools/list offers
     failure: str | None = None  # the tool server died or the harness failed
+    # `failure` is an accepted tool server that exited, and not a refused or
+    # missing pid report.
+    server_exited: bool = False
     # Set by the brain on the CLI's `result`: a server exit after it is the
     # normal end, however long the CLI then takes to exit.
     result_seen: bool = False
@@ -662,7 +665,7 @@ class _DirectHarness:
         if self.handle is not None and self.handle.result_seen:
             return
         if current and self._cli_alive():
-            self._fail("the tool server exited")
+            self._fail("the tool server exited", server_exited=True)
 
     def _wait_for_exit(self, server: _Server) -> None:
         pidfd = None
@@ -719,11 +722,12 @@ class _DirectHarness:
             return True
         return exited is None
 
-    def _fail(self, reason: str) -> None:
+    def _fail(self, reason: str, *, server_exited: bool = False) -> None:
         handle = self.handle
         with self._lock:
             if handle is None or handle.failure is not None or self._closing.is_set():
                 return
+            handle.server_exited = server_exited
             handle.failure = reason
         logger.warning("tool harness failed (%s): %s", self._label, reason)
         try:

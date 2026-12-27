@@ -245,6 +245,24 @@ def _dominant_model(models: list[ModelUsage]) -> str:
     return best.model
 
 
+def merge_result_frames(frames: list) -> dict | None:
+    """One frame for a CLI process that printed several, one per turn.
+
+    ``modelUsage``, ``total_cost_usd`` and ``duration_api_ms`` are cumulative in
+    the process, so the last frame's stand. ``num_turns`` and ``duration_ms``
+    cover their own turn and are summed.
+    """
+    kept = [frame for frame in frames if isinstance(frame, dict)]
+    if not kept:
+        return None
+    if len(kept) == 1:
+        return kept[0]
+    merged = dict(kept[-1])
+    for name in ("num_turns", "duration_ms"):
+        merged[name] = sum(_int(frame.get(name)) for frame in kept)
+    return merged
+
+
 def from_cli_result(
     result_frame: dict | None,
     requests: list[RequestUsage] | None = None,
