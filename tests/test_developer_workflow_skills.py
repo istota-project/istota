@@ -1593,3 +1593,14 @@ class TestVerificationBudgetKeepsTheExitStatus:
         # recipe ISSUE-264 asked it to keep. Same reason as the `assert piping`
         # in `test_every_piping_recipe_sets_pipefail_before_it_pipes`.
         assert inspected, "no piped test-runner line found — the guard is inspecting nothing"
+
+    def test_scratch_work_is_sent_to_disk_and_the_caches_are_left_alone(self):
+        """The sandbox's `/tmp` is a tmpfs. One task moved uv's cache and its
+        trial installs there and held 2.8 GB of the host's memory."""
+        section = _section(self._body(), "### Where scratch work goes")
+        assert "`/tmp` is memory" in section
+        assert "$DEVELOPER_REPOS_DIR/scratch-$ISTOTA_TASK_ID" in section
+        task_env = (_BUNDLED_SKILLS_DIR.parent / "sandbox" / "task_env.py").read_text()
+        for name in ("UV_CACHE_DIR", "XDG_CACHE_HOME", "npm_config_cache", "ISTOTA_TASK_ID"):
+            assert name in section
+            assert f'"{name}"' in task_env, f"the skill names {name}, which no task is given"
