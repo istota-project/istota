@@ -2874,3 +2874,100 @@ class TestSleepCycleCursorMigration:
             assert db.get_channel_sleep_cycle_cursor(conn, "room1") == (None, 42)
             db.set_sleep_cycle_last_run(conn, "alice", 43, "2026-01-02 01:00:00")
             assert db.get_sleep_cycle_cursor(conn, "alice") == ("2026-01-02 01:00:00", 43)
+
+
+class TestMemoryRoomNamespaceMigration:
+    """An index from before `room_namespace`: the column, its unique index and
+    the update trigger that runs for the text alone."""
+
+    TRIGGER = "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'memory_chunks_au'"
+
+    def _legacy_db(self, path):
+        conn = sqlite3.connect(path)
+        conn.executescript(
+            """
+            CREATE TABLE memory_chunks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL,
+                source_type TEXT NOT NULL, source_id TEXT NOT NULL,
+                chunk_index INTEGER NOT NULL, content TEXT NOT NULL,
+                content_hash TEXT NOT NULL, metadata_json TEXT, topic TEXT,
+                entities TEXT, valid_from TEXT, valid_until TEXT,
+                created_at TEXT DEFAULT (datetime('now')),
+                UNIQUE(user_id, content_hash)
+            );
+            CREATE VIRTUAL TABLE memory_chunks_fts USING fts5(
+                content, content='memory_chunks', content_rowid='id'
+            );
+            CREATE TRIGGER memory_chunks_ai AFTER INSERT ON memory_chunks BEGIN
+                INSERT INTO memory_chunks_fts(rowid, content) VALUES (new.id, new.content);
+            END;
+            CREATE TRIGGER memory_chunks_ad AFTER DELETE ON memory_chunks BEGIN
+                INSERT INTO memory_chunks_fts(memory_chunks_fts, rowid, content) VALUES ('delete', old.id, old.content);
+            END;
+            CREATE TRIGGER memory_chunks_au AFTER UPDATE ON memory_chunks BEGIN
+                INSERT INTO memory_chunks_fts(memory_chunks_fts, rowid, content) VALUES ('delete', old.id, old.content);
+                INSERT INTO memory_chunks_fts(rowid, content) VALUES (new.id, new.content);
+            END;
+            INSERT INTO memory_chunks
+                (user_id, source_type, source_id, chunk_index, content, content_hash)
+                VALUES ('alice', 'conversation', '7', 0, 'cottonwood', 'h7'),
+                       ('channel:r', 'conversation', '7', 0, 'cottonwood', 'h7');
+            """
+        )
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def _fts(conn):
+        return [tuple(r) for r in conn.execute(
+            "SELECT * FROM memory_chunks_fts_data ORDER BY id")]
+
+    def test_an_old_index_gains_the_column_the_index_and_the_trigger(self, tmp_path):
+        old, new = tmp_path / "legacy.db", tmp_path / "new.db"
+        self._legacy_db(old)
+        db.init_db(old)
+        db.init_db(new)
+
+        with db.get_db(old) as conn, db.get_db(new) as fresh:
+            for statement in (
+                self.TRIGGER,
+                "SELECT sql FROM sqlite_master WHERE name = 'idx_memory_chunks_room'",
+            ):
+                assert conn.execute(statement).fetchone()[0] == fresh.execute(statement).fetchone()[0]
+            assert "UPDATE OF content" in conn.execute(self.TRIGGER).fetchone()[0]
+            rows = conn.execute(
+                "SELECT user_id, room_namespace, content FROM memory_chunks ORDER BY id").fetchall()
+            assert [tuple(r) for r in rows] == [
+                ("alice", None, "cottonwood"), ("channel:r", None, "cottonwood")]
+
+    def test_joining_a_row_rewrites_no_text_entry_and_an_edit_still_does(self, tmp_path):
+        path = tmp_path / "legacy.db"
+        self._legacy_db(path)
+        db.init_db(path)
+
+        with db.get_db(path) as conn:
+            before = self._fts(conn)
+            conn.execute("UPDATE memory_chunks SET room_namespace = 'channel:s' WHERE id = 1")
+            assert self._fts(conn) == before
+            conn.execute("UPDATE memory_chunks SET content = 'heronstone' WHERE id = 1")
+            found = "SELECT rowid FROM memory_chunks_fts WHERE memory_chunks_fts MATCH ?"
+            assert [r[0] for r in conn.execute(found, ("cottonwood",))] == [2]
+            assert [r[0] for r in conn.execute(found, ("heronstone",))] == [1]
+            conn.execute("INSERT INTO memory_chunks_fts(memory_chunks_fts) VALUES ('integrity-check')")
+
+    def test_a_second_run_and_a_run_cut_short_end_the_same(self, tmp_path):
+        path = tmp_path / "legacy.db"
+        self._legacy_db(path)
+        db.init_db(path)
+        with db.get_db(path) as conn:
+            trigger = conn.execute(self.TRIGGER).fetchone()[0]
+            # What a run that stopped before schema.sql leaves.
+            conn.execute("DROP TRIGGER memory_chunks_au")
+            conn.execute("DROP INDEX idx_memory_chunks_room")
+        for _ in range(2):
+            db.init_db(path)
+            with db.get_db(path) as conn:
+                assert conn.execute(self.TRIGGER).fetchone()[0] == trigger
+                assert conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name = 'idx_memory_chunks_room'"
+                ).fetchone()

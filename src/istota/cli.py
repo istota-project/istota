@@ -4600,9 +4600,49 @@ def cmd_memory_purge_program_output(args) -> int:
     print(f"  total: {report['sources']} sources, {report['chunks']} chunks, "
           f"{report['text_bytes'] / 1048576:.1f} MiB of text")
     if args.apply:
-        print(f"  deleted {report['deleted_chunks']} chunks; the file shrinks only after a VACUUM")
+        print(f"  deleted {report['deleted_chunks']} chunks; the file shrinks only after "
+              "`istota memory compact --apply`")
     else:
         print("  run again with --apply to delete them")
+    return 0
+
+
+def cmd_memory_compact(args) -> int:
+    """Report the dead space of the database that holds the memory index; give it back with --apply."""
+    from istota.memory import compact
+
+    def refused(reason) -> int:
+        print(f"istota memory compact: REFUSE: {reason}; nothing was written.", file=sys.stderr)
+        return compact.EXIT_REFUSED
+
+    def show(found) -> None:
+        for line in compact.describe(found):
+            print(f"  {line}")
+
+    config = load_config(Path(args.config) if args.config else None)
+    db_path = Path(config.db_path).resolve()
+    try:
+        found = compact.report(db_path)
+        reason = compact.refusal(found)
+        if args.apply and reason:
+            return refused(reason)
+        print(f"istota memory compact: {'before' if args.apply else 'report, nothing was written'}")
+        show(found)
+        if not args.apply:
+            if compact.little_to_gain(found):
+                print("  there is little to give back")
+            print(f"  --apply would be refused now: {reason}" if reason
+                  else "  run again with --apply to give the empty space back")
+            return 0
+        print("compacting; this can take a few minutes", flush=True)
+        compact.apply(db_path)
+        print("istota memory compact: after")
+        show(compact.report(db_path))
+    except compact.CompactRefused as exc:
+        return refused(exc)
+    except compact.FAILURES as exc:
+        print(f"istota memory compact: ERROR: {compact.failure_line(exc)}", file=sys.stderr)
+        return compact.EXIT_FAILED
     return 0
 
 
@@ -6743,6 +6783,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--samples", type=int, default=3, help="Chunk heads to print per arm (default 3)",
     )
 
+    memory_compact = memory_subparsers.add_parser(
+        "compact",
+        help="Show the empty space in the database file; give it back to the disk with --apply "
+             "(exit 0 done or reported, 1 failed, 2 refused)",
+    )
+    memory_compact.add_argument(
+        "--apply", action="store_true",
+        help="Rebuild and shrink the file, with the daemon stopped. Without it nothing is written",
+    )
+
     # workspace (with subparsers)
     ws_parser = subparsers.add_parser(
         "workspace", help="Move a mounted workspace onto local storage (docs/how-to/install/move-to-a-local-workspace.md)",
@@ -7106,6 +7156,7 @@ def _main():
     elif args.command == "memory":
         memory_commands = {
             "purge-program-output": cmd_memory_purge_program_output,
+            "compact": cmd_memory_compact,
         }
         rc = memory_commands[args.memory_action](args)
         if rc:

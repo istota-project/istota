@@ -328,6 +328,52 @@ class TestVecExtensionLoad:
         assert state == "no_embeddings"
         assert "tokenizers" in detail
 
+    def test_a_connection_that_has_it_is_not_loaded_again(self, _reset_cache):
+        search_mod = _reset_cache
+        loads = []
+
+        def load(conn):
+            loads.append(conn)
+            conn.create_function("vec_version", 0, lambda: "v0.1.9")
+
+        first, second = sqlite3.connect(":memory:"), sqlite3.connect(":memory:")
+        with patch.dict(sys.modules, {"sqlite_vec": self._fake_sqlite_vec(load)}):
+            for conn in (first, first, second):
+                assert search_mod.enable_vec_extension(conn) is True
+
+        assert loads == [first, second]
+        assert search_mod._vec_available is True
+
+    def test_two_deletes_in_one_transaction_leave_no_vector(self, _reset_cache, tmp_path):
+        """FTS5 holds a statement open while its writes are uncommitted, and
+        SQLite then refuses to register sqlite-vec's functions a second time."""
+        pytest.importorskip("sqlite_vec")
+        search_mod = _reset_cache
+        conn = _init_db(tmp_path / "test.db")
+        assert search_mod.ensure_vec_table(conn)
+        ids = [
+            conn.execute(
+                "INSERT INTO memory_chunks (user_id, source_type, source_id, chunk_index, "
+                "content, content_hash) VALUES ('alice', 'conversation', ?, 0, ?, ?)",
+                (word, word, word),
+            ).lastrowid
+            for word in ("cottonwood", "heronstone")
+        ]
+        conn.executemany(
+            "INSERT INTO memory_chunks_vec (chunk_id, embedding) VALUES (?, ?)",
+            [(i, _serialize_embedding([1.0] + [0.0] * 383)) for i in ids],
+        )
+        conn.commit()
+
+        for chunk_id in ids:
+            search_mod.delete_chunk_ids(conn, [chunk_id])
+        conn.commit()
+
+        assert conn.execute("SELECT COUNT(*) FROM memory_chunks").fetchone()[0] == 0
+        assert search_mod._vec_available is True, search_mod._vec_failure
+        assert conn.execute("SELECT COUNT(*) FROM memory_chunks_vec").fetchone()[0] == 0
+        conn.close()
+
 
 class _FakeTokenizer:
     """One token per word, its id the word's length. Padded to the batch's longest."""
@@ -1071,9 +1117,10 @@ class TestSearch:
 class TestCrossNamespaceDedup:
     """ISSUE-471 — the user- and channel-namespace copies of one exchange are one memory.
 
-    `scheduler` indexes a completed task under the user *and* under
-    `channel:<token>`, and `_recall_memories` searches both in one call, so for
-    the task's own author both rows are in scope for the same query. They are
+    An older release indexed a completed task under the user *and* under
+    `channel:<token>`, and a text repeated in another room still makes two rows.
+    `_recall_memories` searches both namespaces in one call, so for the task's
+    own author both rows are in scope for the same query. They are
     byte-identical text, so they fuse to adjacent scores and both land in the
     result — spending two slots of a small fixed recall budget on one memory.
     """

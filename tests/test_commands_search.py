@@ -81,7 +81,8 @@ class TestSearchMemoryClassification:
         assert chan["is_memory"] is True
         assert chan["conversation_token"] == "room1"
 
-    def test_conversation_deduped_by_task_id_across_namespaces(self, config, db_path):
+    @pytest.mark.parametrize("one_row", [True, False], ids=["one-row", "a-row-each"])
+    def test_conversation_deduped_by_task_id_across_namespaces(self, config, db_path, one_row):
         with db.get_db(db_path) as conn:
             _seed_room(conn)
             t1 = db.create_task(
@@ -89,7 +90,8 @@ class TestSearchMemoryClassification:
                 conversation_token="room1", source_type="web",
             )
             db.update_task_status(conn, t1, "completed", result="falcon body")
-            memsearch.index_conversation(conn, "alice", t1, "falcon dedup case", "falcon body")
+            memsearch.index_conversation(conn, "alice", t1, "falcon dedup case", "falcon body",
+                                         room_namespace="channel:room1" if one_row else None)
             memsearch.index_conversation(conn, "channel:room1", t1, "falcon dedup case", "falcon body")
 
         with db.get_db(db_path) as conn:

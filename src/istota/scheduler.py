@@ -5045,12 +5045,13 @@ def _process_one_task(
     # as `(row attachments, transcribed paths)` (ISSUE-611). Filled only on the
     # completed branch: a parked or failed task re-runs from the file.
     voice_notes_to_remove: list[tuple[int, str, str]] | None = None
-    # Memory indexing for the completed answer, as `(namespace, body, speaker)`,
-    # run once the transaction below has closed: `index_conversation` commits
+    # Memory indexing for the completed answer, as `(user, room namespace,
+    # body, speaker)` with None for a reader it does not have, run once the
+    # transaction below has closed: `index_conversation` commits
     # its own connection, which would end the transaction mid-way and reopen
     # the window the delivery check at its head closes (ISSUE-813). It also
     # runs embedding inference, which has no business under the write lock.
-    conversations_to_index: list[tuple[str, str, str]] = []
+    conversation_to_index: tuple[str | None, str | None, str, str] | None = None
 
     with db.get_db(config.db_path) as conn:
         if success:
@@ -5454,14 +5455,13 @@ def _process_one_task(
                         # A job answering a stranger's mail keeps the user's own
                         # turn, and its answer is recalled nowhere.
                         _posture = in_job_mail_posture(conn, task)
-                        if _author == "own" and not _posture:
-                            conversations_to_index.append(
-                                (task.user_id, _indexed_body, _speaker))
-                        # Also index under channel namespace if in a channel.
+                        _reader = task.user_id if _author == "own" and not _posture else None
+                        _room_reader = None
                         if task.conversation_token and _author != "guest" and not _posture:
-                            channel_uid = f"channel:{task.conversation_token}"
-                            conversations_to_index.append(
-                                (channel_uid, _indexed_body, _speaker))
+                            _room_reader = f"channel:{task.conversation_token}"
+                        if _reader or _room_reader:
+                            conversation_to_index = (
+                                _reader, _room_reader, _indexed_body, _speaker)
                     except Exception as e:
                         logger.debug("Memory search indexing failed for task %s: %s", task_id, e)
 
@@ -5892,27 +5892,30 @@ def _process_one_task(
     # buffer somebody eventually forgets to flush.
     deliver_pending(config, notification_results)
 
-    if conversations_to_index:
+    if conversation_to_index is not None:
         try:
             from .memory.search import index_conversation
+            reader, room_reader, indexed_body, speaker = conversation_to_index
+            token = task.conversation_token
             with db.get_db(config.db_path) as conn:
                 # The task is finished, so its room can be deleted before this.
-                if task.conversation_token and db.room_is_deleted(conn, task.conversation_token):
-                    conversations_to_index = []
-                # The room's own copy is recalled for everyone in it, so a job
-                # it was not given the answer of has none.
-                if (
-                    task.conversation_token
-                    and db.others_read_room(conn, task.conversation_token)
-                    and db.unposted_jobs(conn, task.conversation_token, [task_id])
+                if token and db.room_is_deleted(conn, token):
+                    reader = room_reader = None
+                # The room recalls a turn for everyone in it, so it does not
+                # read a job it was not given the answer of.
+                elif (
+                    token
+                    and db.others_read_room(conn, token)
+                    and db.unposted_jobs(conn, token, [task_id])
                 ):
-                    conversations_to_index = [
-                        entry for entry in conversations_to_index
-                        if entry[0] != f"channel:{task.conversation_token}"
-                    ]
-                for namespace, indexed_body, speaker in conversations_to_index:
-                    index_conversation(conn, namespace, task_id, without_transcript_notes(task.prompt),
-                                       indexed_body, speaker=speaker)
+                    room_reader = None
+                namespace = reader or room_reader
+                if namespace is not None:
+                    index_conversation(
+                        conn, namespace, task_id, without_transcript_notes(task.prompt),
+                        indexed_body, speaker=speaker,
+                        room_namespace=room_reader if reader else None,
+                    )
         except Exception as e:
             logger.debug("Memory search indexing failed for task %s: %s", task_id, e)
 

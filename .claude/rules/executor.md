@@ -24,7 +24,7 @@ Returns `(success, result_text, actions_taken_json, execution_trace_json)`. The 
 5. **Context**: `_INTERACTIVE_SOURCE_TYPES` with a `conversation_token`.
 6-8. USER.md (not briefings, and not when `Reach.standing_memory_loads` is false: a guest's turn or an unasked task; a weak-surface turn keeps it, and so does a correspondent's unless the host's `correspondent_user_md` resolves off), CHANNEL.md (with a token), CalDAV discovery. Steps 8b to 8d2 are `_skip_recalled_memory`, true whenever `memory` is withheld, so a weak (SMS) turn gets none of them (#1127; `.claude/rules/prompts.md`).
 8b. Dated memories (`auto_load_dated_days`, not briefings).
-8c. `_recall_memories()`, BM25 over `retrieval_query`, with `include_user_ids=[channel:<token>]`. A task is indexed under both namespaces, so `search()` collapses by `content_hash` before `[:limit]` (ISSUE-471).
+8c. `_recall_memories()`, BM25 over `retrieval_query`, with `include_user_ids=[channel:<token>]`. A turn is one row that the user and the room both read, but two rows of one text still occur (memory.md, the fold), so `search()` collapses by `content_hash` before `[:limit]` (ISSUE-471).
 8d. Knowledge facts, filtered by `retrieval_query`, capped by `max_knowledge_facts`.
 8d2. `_recall_playbooks()` (`playbooks.enabled`, not automated/`skip_memory`); `os.utime`s hits so retention keys on last use (ISSUE-174).
 8e. `_apply_memory_cap()` truncates recalled, facts, dated, then playbooks (most protected).

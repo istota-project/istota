@@ -23,6 +23,7 @@ from istota.memory.search import forget_unposted_jobs, index_conversation
 from istota.memory.sleep_cycle import gather_channel_data, run_channel_memory_maintenance
 from istota.scheduler import process_one_task
 
+from .support.memory_index import readers
 from .support.rooms import plain_talk_room
 from .test_audience_epochs import _cli_search, _config, _db_context, _front_stage_task
 
@@ -97,9 +98,7 @@ def _transcript(config, room):
 
 def _namespaces(config, task_id):
     with db.get_db(config.db_path) as conn:
-        return {r[0] for r in conn.execute(
-            "SELECT user_id FROM memory_chunks WHERE source_type = 'conversation' "
-            "AND source_id = ?", (str(task_id),))}
+        return readers(conn, task_id)
 
 
 def _context(config, room, user):
@@ -311,6 +310,12 @@ class TestARoomOnlyTheOwnerReads:
 class TestIndexEntriesFromBefore:
     """`forget_unposted_jobs` deletes, so what it leaves alone is the point."""
 
+    @pytest.fixture(autouse=True, params=["one row", "a row each"])
+    def _shape(self, request):
+        """A turn its user and its room read as one row, and as the two an
+        older release wrote."""
+        self.one_row = request.param == "one row"
+
     def _entry(self, conn, room, source, *, posted, user="alice"):
         ident = db.create_task(conn, prompt=PROMPT, user_id=user, source_type=source,
                                conversation_token=room)
@@ -318,13 +323,20 @@ class TestIndexEntriesFromBefore:
         if posted:
             db.store_turn_message(conn, room, role="assistant", body=f"{source} {ident}",
                                   task_id=ident, origin_surface=source)
-        for namespace in (user, f"channel:{room}"):
-            index_conversation(conn, namespace, ident, PROMPT, f"{source} {ident}")
+        namespace = f"channel:{room}"
+        for user_id, room_too in (
+            [(user, namespace)] if self.one_row else [(user, None), (namespace, None)]
+        ):
+            index_conversation(conn, user_id, ident, PROMPT, f"{source} {ident}",
+                               room_namespace=room_too)
         return ident
 
     def _left(self, conn):
+        """Who reads which source."""
         return {(r[0], int(r[1])) for r in conn.execute(
-            "SELECT DISTINCT user_id, source_id FROM memory_chunks")}
+            "SELECT user_id, source_id FROM memory_chunks "
+            "UNION SELECT room_namespace, source_id FROM memory_chunks "
+            "WHERE room_namespace IS NOT NULL")}
 
     def test_only_a_shared_rooms_unposted_jobs_go(self, config):
         shared, own = _room(config, "bob"), _room(config)

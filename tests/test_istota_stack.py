@@ -269,6 +269,19 @@ for name in sorted(os.listdir(src)):
     if [ -n "${STUB_RENAMED_IMAGE_MISSING:-}" ] && [ ! -e "${STUB_CALLS}.tagged" ]; then exit 1; fi
     [ -z "${STUB_IMAGE_ENV:-}" ] || printf '%s\n' "$STUB_IMAGE_ENV" ;;
   *" image inspect "*) [ -z "${STUB_IMAGE_ENV:-}" ] || printf '%s\n' "$STUB_IMAGE_ENV" ;;
+  *" istota memory compact "*)
+    # STUB_COMPACTING runs while the container "works". Its pid is the container:
+    # `rm -f istota-memory-compact` below kills it.
+    if [ -n "${STUB_COMPACTING:-}" ]; then
+      bash -c "$STUB_COMPACTING" > "$STUB_CALLS.compacting" 2>&1 &
+      echo "$!" > "$STUB_CALLS.compact-pid"
+      wait "$!"
+    fi
+    echo "the compact report"
+    exit "${STUB_COMPACT_RC:-0}" ;;
+  *" rm -f istota-memory-compact ")
+    if [ -f "$STUB_CALLS.compact-pid" ]; then kill "$(cat "$STUB_CALLS.compact-pid")" 2>/dev/null; fi
+    exit 0 ;;
   *" localize-config --check "*) exit "${STUB_LOCALIZE_CHECK_RC:-0}" ;;
   *" workspace localize --check "*) exit "${STUB_LOCALIZE_DEST_RC:-0}" ;;
   *" workspace localize "*) exit "${STUB_LOCALIZE_RC:-0}" ;;
@@ -8448,6 +8461,7 @@ class TestTheStackLock:
         ("restore",), ("import-standalone",), ("retire-bare-metal",), ("put-files",),
         ("localize-workspace",), ("up",), ("down",), ("host-env", "STORAGE=local"),
         ("push-key", "create"), ("push-key", "import"), ("plugins", "sync"), ("vpn", "resume"),
+        ("compact", "--apply"),
         ("public-address", "off"), ("public-address", "set", "istota.example.com", "--proxy"),
     ])
     def test_every_writing_verb_is_locked(self, fx, args):
@@ -8463,7 +8477,7 @@ class TestTheStackLock:
 
     @pytest.mark.parametrize("args", [("exec", "istota", "doctor"), ("compose", "ps"), ("check-image",),
                                       ("host-env", "INGRESS"), ("release-key",), ("release-key", "--json"),
-                                      ("public-address",), ("public-address", "status", "--json")])
+                                      ("public-address",), ("public-address", "status", "--json"), ("compact",)])
     def test_a_verb_that_writes_nothing_takes_no_lock(self, fx, args):
         held = HeldLock(self._lock(fx), "update")
         try:
@@ -9820,6 +9834,208 @@ class TestLocalizeWorkspace:
         assert result.returncode == 1
         assert "STORAGE=nextcloud" in result.stderr
         assert fx.docker_calls() == []
+
+
+class TestCompact:
+    """`compact`: `istota memory compact` in a one-shot, and with --apply the
+    stack stopped around it, since the one-shot cannot see the daemon's lock."""
+
+    REPORT = "--entrypoint istota-drop daemon istota memory compact"
+    APPLY = "--entrypoint istota-drop --name istota-memory-compact daemon istota memory compact --apply"
+    REMOVE = "rm -f istota-memory-compact"
+
+    @staticmethod
+    def _one(calls: list[str], ending: str) -> int:
+        matches = [i for i, call in enumerate(calls) if call.endswith(ending)]
+        assert len(matches) == 1, f"{len(matches)} calls end with {ending!r}: {calls}"
+        return matches[0]
+
+    @staticmethod
+    def _stops_and_ups(calls: list[str]) -> list[str]:
+        return [c for c in calls if " stop " in f"{c} " or " up -d" in c or " down" in c]
+
+    def _break(self, fx, arm: str) -> None:
+        """A docker whose answer to one call is `arm`, a line of a case."""
+        head = 'args=" $* "\n'
+        assert DOCKER_STUB.count(head) == 1
+        write_stub(Path(fx.env["PATH"].split(":")[0]) / "docker",
+                   DOCKER_STUB.replace(head, f'{head}case "$args" in\n  {arm}\nesac\n'))
+
+    @pytest.mark.parametrize("rc", [0, 1])
+    def test_the_report_stops_nothing(self, fx, rc):
+        result = fx.run("compact", STUB_COMPACT_RC=str(rc))
+        assert result.returncode == rc, result.stdout + result.stderr
+        assert "the compact report" in result.stdout
+        calls = fx.docker_calls()
+        self._one(calls, self.REPORT)
+        assert self._stops_and_ups(calls) == [], calls
+        assert not (fx.stack / ".stack.lock").exists()
+
+    def test_apply_stops_the_writers_then_compacts_then_starts(self, fx):
+        result = fx.run("compact", "--apply")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "the compact report" in result.stdout
+        calls = fx.docker_calls()
+        order = [self._one(calls, " stop daemon web"), self._one(calls, self.APPLY),
+                 self._one(calls, " up -d --remove-orphans")]
+        assert order == sorted(order), calls
+        assert (fx.stack / ".stack.lock").read_text().split() == ["compact"]
+
+    def test_the_sidecar_is_stopped_where_it_runs(self, fx):
+        result = fx.run("compact", "--apply", STUB_SERVICES="daemon\\nweb\\nnginx\\nwhatsapp-baileys\\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        self._one(fx.docker_calls(), " stop daemon web whatsapp-baileys")
+
+    def test_the_lock_is_held_while_it_compacts(self, fx):
+        probe = (
+            "python3 -c 'import fcntl, sys\n"
+            "f = open(sys.argv[1], \"a\")\n"
+            "try:\n"
+            "    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "    print(\"free\")\n"
+            "except BlockingIOError:\n"
+            "    print(\"held\")' \"$ISTOTA_STACK_DIR/.stack.lock\""
+        )
+        result = fx.run("compact", "--apply", STUB_COMPACTING=probe)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert Path(f"{fx.calls}.compacting").read_text().split() == ["held"]
+
+    @pytest.mark.parametrize("rc", [1, 2, 137])
+    def test_a_refusal_or_a_failure_still_starts_the_stack(self, fx, rc):
+        result = fx.run("compact", "--apply", STUB_COMPACT_RC=str(rc))
+        assert result.returncode == rc, result.stdout + result.stderr
+        calls = fx.docker_calls()
+        assert self._one(calls, self.APPLY) < self._one(calls, " up -d --remove-orphans"), calls
+
+    @pytest.mark.parametrize("rc,expected", [(0, 1), (2, 2)])
+    def test_a_start_that_fails_names_up(self, fx, rc, expected):
+        result = fx.run("compact", "--apply", STUB_COMPACT_RC=str(rc), STUB_UP_RC="1")
+        assert result.returncode == expected, result.stdout + result.stderr
+        assert "the stack did not start" in result.stderr and "`istota-stack up`" in result.stderr
+
+    def test_a_start_that_is_refused_names_up(self, fx):
+        """A held stack with no rules in: `up` ends there, and not this verb."""
+        (fx.stack / ".egress-hold").write_text("1\n")
+        result = fx.run("compact", "--apply", ISTOTA_EGRESS_HOLD_BIN="/nonexistent")
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "the stack did not start" in result.stderr and "`istota-stack up`" in result.stderr
+        assert not [c for c in fx.docker_calls() if " up -d" in c]
+
+    @staticmethod
+    def _signalled(fx, *signals: int, **env: str):
+        """Run it, and send each signal once the marker of its step is there:
+        first while it compacts, then while the stack starts."""
+        compacting, starting = Path(f"{fx.calls}.at-work"), Path(f"{fx.calls}.starting")
+        proc = subprocess.Popen(
+            ["bash", str(SCRIPT), "compact", "--apply"], text=True, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env={**fx.env, "STUB_COMPACTING": f'touch "{compacting}"; exec sleep 30', **env},
+        )
+        began = time.monotonic()
+        for number, marker in zip(signals, (compacting, starting)):
+            while not marker.exists():
+                if proc.poll() is not None or time.monotonic() - began > 60:
+                    proc.kill()
+                    raise AssertionError(f"never reached {marker.name}: {proc.communicate()}")
+                time.sleep(0.05)
+            proc.send_signal(number)
+        sent = time.monotonic()
+        out, err = proc.communicate(timeout=60)
+        return proc.returncode, out + err, time.monotonic() - sent
+
+    @pytest.mark.parametrize("number,code", [(signal.SIGINT, 130), (signal.SIGTERM, 143), (signal.SIGHUP, 129)])
+    def test_an_interrupt_ends_the_container_and_starts_the_stack(self, fx, number, code):
+        rc, output, elapsed = self._signalled(fx, number)
+        assert rc == code, output
+        assert elapsed < 20, f"it waited {elapsed:.0f}s for the container"
+        assert "compact was interrupted" in output
+        calls = fx.docker_calls()
+        removed = calls.index(self.REMOVE, self._one(calls, self.APPLY))
+        assert removed < self._one(calls, " up -d --remove-orphans"), calls
+
+    def test_a_second_interrupt_does_not_cut_the_start_short(self, fx):
+        self._break(fx, '*" up -d "*) touch "$STUB_CALLS.starting"; sleep 2; echo started >> "$STUB_CALLS"; exit 0 ;;')
+        rc, output, _ = self._signalled(fx, signal.SIGTERM, signal.SIGTERM)
+        assert rc == 143, output
+        assert "started" in fx.docker_calls()
+        assert "the stack did not start" not in output
+
+    def test_a_reader_that_went_away_does_not_stop_the_start(self, fx):
+        """`compact --apply 2>&1 | tee log`, then Ctrl-C: tee goes too, and
+        compose ends on the first progress line it cannot write."""
+        self._break(fx, '*" up -d "*) echo up >&2 || exit 255; echo up || exit 255; '
+                        'echo started >> "$STUB_CALLS"; exit 0 ;;')
+        compacting = Path(f"{fx.calls}.at-work")
+        proc = subprocess.Popen(
+            ["bash", str(SCRIPT), "compact", "--apply"], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env={**fx.env, "STUB_COMPACTING": f'touch "{compacting}"; exec sleep 30'},
+        )
+        began = time.monotonic()
+        while not compacting.exists():
+            assert proc.poll() is None and time.monotonic() - began < 60, "never compacted"
+            time.sleep(0.05)
+        proc.stdout.close()
+        proc.stderr.close()
+        proc.send_signal(signal.SIGINT)
+        assert proc.wait(timeout=60) == 130
+        assert "started" in fx.docker_calls()
+
+    def test_a_stack_that_was_down_stays_down(self, fx):
+        result = fx.run("compact", "--apply", STUB_STACK_DOWN="1", STUB_COMPACT_RC="2")
+        assert result.returncode == 2, result.stdout + result.stderr
+        calls = fx.docker_calls()
+        self._one(calls, self.APPLY)
+        assert not [c for c in calls if " up -d" in c], calls
+        assert "was not running" in result.stdout
+
+    @pytest.mark.parametrize("arm", [
+        '*" config --services "*) exit 1 ;;', '*" ps -q daemon "*) exit 1 ;;',
+    ])
+    def test_a_docker_that_does_not_answer_stops_nothing(self, fx, arm):
+        self._break(fx, arm)
+        result = fx.run("compact", "--apply")
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "nothing was stopped" in result.stderr and "starting the stack" not in result.stdout
+        calls = fx.docker_calls()
+        assert self._stops_and_ups(calls) == [] and not [c for c in calls if "memory compact" in c], calls
+
+    def test_a_stop_that_fails_compacts_nothing_and_starts_the_stack(self, fx):
+        self._break(fx, '*" stop daemon web "*) exit 1 ;;')
+        result = fx.run("compact", "--apply")
+        assert result.returncode == 1, result.stdout + result.stderr
+        calls = fx.docker_calls()
+        assert not [c for c in calls if "memory compact" in c], calls
+        self._one(calls, " up -d --remove-orphans")
+
+    @pytest.mark.parametrize("args", [("--force",), ("--apply", "--force"), ("apply",), ("",)])
+    def test_anything_else_is_a_usage_error(self, fx, args):
+        result = fx.run("compact", *args)
+        assert result.returncode == 64
+        assert "istota-stack compact [--apply]" in result.stderr
+        assert fx.docker_calls() == []
+
+    @pytest.mark.parametrize("args", [(), ("--apply",)])
+    def test_a_stack_never_set_up_has_nothing_to_compact(self, fx, args):
+        (fx.stack / "config" / "config.toml").unlink()
+        result = fx.run("compact", *args)
+        assert result.returncode == 1
+        assert "config.toml" in result.stderr
+        assert fx.docker_calls() == []
+
+    def test_every_service_that_mounts_the_database_is_stopped(self):
+        import yaml
+
+        writers = re.search(r'^STACK_WRITERS="([^"]*)"$', SCRIPT.read_text(), re.M).group(1).split()
+        mounts: dict[str, set[str]] = {}
+        for path in sorted((REPO / "docker").glob("docker-compose*.yml")):
+            for name, service in (yaml.safe_load(path.read_text()).get("services") or {}).items():
+                for volume in service.get("volumes") or []:
+                    target = volume["target"] if isinstance(volume, dict) else re.sub(r":r[ow]$", "", volume).rsplit(":", 1)[1]
+                    if target.rstrip("/") in ("/data", "/data/db"):
+                        mounts.setdefault(name, set()).add(target)
+        assert set(mounts) == {"daemon", "web"}
+        assert set(mounts) <= set(writers)
 
 
 NATIVE_CONFIG = '[brain]\nkind = "native"\n'

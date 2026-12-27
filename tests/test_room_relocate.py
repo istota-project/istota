@@ -235,6 +235,21 @@ def test_email_and_memory_handlers_preserve_noncanonical_content(database):
         assert row["content"] == old
 
 
+def test_a_joined_row_keeps_its_user_and_follows_the_rooms_new_name(database):
+    with db.get_db(database) as conn:
+        old = legacy(conn)
+        for index, room in enumerate((f"channel:{old}", "channel:another", None)):
+            conn.execute("""INSERT INTO memory_chunks
+                (user_id,room_namespace,source_type,source_id,chunk_index,content,content_hash)
+                VALUES ('alice',?,'conversation',?,0,'text',?)""", (room, str(index), str(index)))
+    assert room_relocate.migrate_database(database) == 0
+    with db.get_db(database) as conn:
+        new = conn.execute("SELECT new_token FROM room_token_migration").fetchone()[0]
+        assert [tuple(r) for r in conn.execute(
+            "SELECT user_id,room_namespace FROM memory_chunks ORDER BY id",
+        )] == [("alice", f"channel:{new}"), ("alice", "channel:another"), ("alice", None)]
+
+
 def test_requests_rebind_same_destination_and_preserve_approval(database):
     with db.get_db(database) as conn:
         old = legacy(conn)

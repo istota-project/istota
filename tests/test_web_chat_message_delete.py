@@ -510,7 +510,8 @@ class TestTheBotForgetsADeletedTurn:
             assert db.backfill_room_messages_from_tasks(conn, token, alias_owner="alice") == 0
         assert self._readers(token)["history"] == []
 
-    async def test_the_talk_cache_and_the_recall_index_drop_it(self, chat_client):
+    @pytest.mark.parametrize("one_row", [True, False], ids=["one-row", "a-row-each"])
+    async def test_the_talk_cache_and_the_recall_index_drop_it(self, chat_client, one_row):
         from istota.memory.search import index_conversation
 
         cookies = await _login(chat_client, "alice")
@@ -529,8 +530,12 @@ class TestTheBotForgetsADeletedTurn:
                 {"id": 12, "message": "ne", "referenceId": f"istota:task:{task_id}:result"},
                 {"id": 13, "message": "unrelated"},
             ])
-            for namespace in ("alice", f"channel:{token}"):
-                assert index_conversation(conn, namespace, task_id, "do the thing", "done")
+            room = f"channel:{token}"
+            for namespace, room_too in (
+                [("alice", room)] if one_row else [("alice", None), (room, None)]
+            ):
+                assert index_conversation(conn, namespace, task_id, "do the thing", "done",
+                                          room_namespace=room_too) == 1
 
         await self._delete(chat_client, cookies, question, answer)
 

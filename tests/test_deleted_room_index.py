@@ -1,10 +1,12 @@
 """ISSUE-1407: deleting a room takes its text out of the memory index.
 
-The room's own `channel:<token>` rows and the copy of each turn under the
-member who asked, a former member included. What another room or a memory of
-the user's holds stays.
+What the room's `channel:<token>` namespace reads, and each turn asked there,
+also where a former member asked it. What another room or a memory of the
+user's holds stays. Every test runs on turns as the scheduler writes them, one
+row that the user and the room read, and as an older release did, a row each.
 """
 
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -12,10 +14,22 @@ import pytest
 from istota import db
 from istota.config import Config, UserConfig
 from istota.memory import search as memory_search
-from istota.memory.search import index_conversation, index_file, reindex_all, search
+from istota.memory.search import (
+    index_conversation,
+    index_file,
+    reindex_all,
+    release_chunk_ids,
+    search,
+)
 from istota.memory.sleep_cycle import run_channel_memory_maintenance
 
 WORD = "zebraquartz"
+ONE_ROW = True
+
+
+@pytest.fixture(autouse=True, params=[True, False], ids=["one-row", "a-row-each"])
+def _shape(request, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "ONE_ROW", request.param)
 
 
 @pytest.fixture
@@ -52,7 +66,8 @@ def _room(conn, *members):
 
 
 def _turn(conn, token, user_id="alice", text=WORD, *, shown=None):
-    """One finished turn, stored and indexed as the scheduler does it."""
+    """One finished turn, stored and indexed as the scheduler does it, now or
+    in an older release."""
     task_id = db.create_task(
         conn, prompt=f"{text} asked by {user_id}", user_id=user_id, source_type="web",
         conversation_token=token,
@@ -62,7 +77,10 @@ def _turn(conn, token, user_id="alice", text=WORD, *, shown=None):
     if room:
         for role in ("user", "assistant"):
             db.add_message(conn, room, role=role, body=text, origin_surface="web", task_id=task_id)
-    for namespace in (user_id, *([f"channel:{token}"] if token else [])):
+    namespace = f"channel:{token}" if token else None
+    index_conversation(conn, user_id, task_id, f"{text} asked by {user_id}", "Noted.",
+                       room_namespace=namespace if ONE_ROW else None)
+    if namespace and not ONE_ROW:
         index_conversation(conn, namespace, task_id, f"{text} asked by {user_id}", "Noted.")
     return task_id
 
@@ -101,8 +119,10 @@ def test_a_turn_whose_task_retention_deleted_goes(config, web, no_vec):
     with db.get_db(config.db_path) as conn:
         room = _room(conn)
         _expire(conn, _turn(conn, room.token))
-        # The room's copy can go sooner: its retention is a setting of its own.
-        conn.execute("DELETE FROM memory_chunks WHERE user_id = ?", (f"channel:{room.token}",))
+        # The room can lose it sooner: its retention is a setting of its own.
+        release_chunk_ids(conn, f"channel:{room.token}", [
+            r[0] for r in conn.execute("SELECT id FROM memory_chunks")])
+    assert _found(config, "alice", f"channel:{room.token}") == {"alice"}
 
     assert web._chat_delete_room("alice", room.id) == "ok"
 
@@ -187,15 +207,18 @@ def test_the_vectors_go_with_the_text(config, web, monkeypatch):
         room, other = _room(conn), db.create_web_chat_room(conn, "alice", "Other")
         _turn(conn, room.token)
         kept = str(_turn(conn, other.token, text="heronlark"))
-        assert conn.execute("SELECT COUNT(*) FROM memory_chunks_vec").fetchone()[0] == 4
+        assert {r[0] for r in conn.execute("SELECT chunk_id FROM memory_chunks_vec")} == {
+            r[0] for r in conn.execute("SELECT id FROM memory_chunks")}
 
     assert web._chat_delete_room("alice", room.id) == "ok"
 
     with db.get_db(config.db_path) as conn:
         left = {r[0] for r in conn.execute("SELECT chunk_id FROM memory_chunks_vec")}
-        assert len(left) == 2
+        assert left
         assert left == {r[0] for r in conn.execute(
             "SELECT id FROM memory_chunks WHERE source_id = ?", (kept,))}
+    assert _found(config, "alice", f"channel:{other.token}", word="heronlark") == {
+        "alice", f"channel:{other.token}"}
 
 
 def test_an_account_removal_takes_the_other_members_copies(config, no_vec, tmp_path):

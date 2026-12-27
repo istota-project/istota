@@ -3281,7 +3281,7 @@ def maintain_channel_memory(
             _reindex_channel_durable(config, conn, conversation_token)
 
     # Clean up old ephemeral memory_chunks for this channel: the dated files'
-    # rows and the room's copy of each indexed turn (ISSUE-1093), which the
+    # rows and the room's half of each indexed turn (ISSUE-1093), which the
     # user's own retention never reaches. channel_memory_durable (CHANNEL.md)
     # is outside the ephemeral types — it refreshes on edit, like USER.md.
     # Every alias recall reads too, such as a phone room's pre-room hash token.
@@ -3310,7 +3310,8 @@ def run_channel_memory_maintenance(
 ) -> list[str]:
     """Memory retention for every room in `channel_retention_tokens`, after
     dropping what deleted rooms, and jobs a shared room was not shown, left in
-    the index.
+    the index. Then the turns still stored as two rows are folded into one,
+    whatever the memory-search settings.
 
     Returns the rooms passed. Runs daily from `scheduler.check_memory_maintenance`.
     """
@@ -3335,4 +3336,10 @@ def run_channel_memory_maintenance(
         except Exception as e:
             logger.error("Channel memory retention failed for %s: %s", token, e)
         _release_write_lock(conn)
+    # Last, so that nothing is folded that a step above was to delete.
+    try:
+        from .search import fold_room_copies
+        fold_room_copies(conn)
+    except Exception as e:
+        logger.error("Folding the rooms' copies in the memory index failed: %s", e)
     return done

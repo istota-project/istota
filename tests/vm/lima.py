@@ -492,6 +492,12 @@ UPDATE_CONTROLS: dict[str, tuple[str, str]] = {
         '            || log "WARNING: not every user got MOVED.md in their Nextcloud bot folder (above); '
         'the move goes on."\n        systemctl stop --job-mode=ignore-dependencies mount-nextcloud.service\n',
     ),
+    # The database is compacted beside the live daemon and web process
+    # (`tests/vm/test_compact.py`).
+    "compact-leaves-the-stack-up": (
+        '    trap_every_exit compact_exit compact\n    stop_stack_writers\n',
+        '    trap_every_exit compact_exit compact\n',
+    ),
 }
 
 

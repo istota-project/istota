@@ -203,9 +203,11 @@ class TestThePurge:
         assert (idx.chunk_ids(), idx.vec_ids()) == before
         assert report["applied"] is False
         assert report["deleted_chunks"] == 0
-        assert report["arms"]["program_task"]["sources"] == 3
-        assert report["arms"]["feeds_envelope"]["sources"] == 3
-        assert report["sources"] == 4
+        # A source is a task: the skill task is one, in two namespaces.
+        assert report["arms"]["program_task"]["sources"] == 2
+        assert report["arms"]["program_task"]["chunks"] == 3
+        assert report["arms"]["feeds_envelope"]["sources"] == 2
+        assert report["sources"] == 3
         assert report["chunks"] > report["sources"]
         assert report["arms"]["feeds_envelope"]["samples"]
         for sample in report["arms"]["feeds_envelope"]["samples"]:
@@ -247,7 +249,8 @@ class TestThePurge:
 
         assert cli.cmd_memory_purge_program_output(
             Namespace(config=None, apply=True, samples=2)) == 0
-        assert "deleted" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "deleted" in out and "istota memory compact --apply" in out
         assert len(index["idx"].chunk_ids()) < len(before)
 
 

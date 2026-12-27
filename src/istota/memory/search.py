@@ -12,7 +12,8 @@ import sqlite3
 import stat
 import struct
 import threading
-from collections.abc import Collection
+import time
+from collections.abc import Collection, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -251,15 +252,34 @@ def _mark_vec_unavailable(state: str, reason: str) -> None:
         )
 
 
+def _mark_vec_available() -> None:
+    global _vec_available, _vec_failure
+    with _vec_lock:
+        _vec_available = True
+        _vec_failure = None
+
+
+def _has_vec_extension(conn: sqlite3.Connection) -> bool:
+    try:
+        conn.execute("SELECT vec_version()").fetchone()
+    except sqlite3.Error:
+        return False
+    return True
+
+
 def enable_vec_extension(conn: sqlite3.Connection) -> bool:
-    """Load sqlite-vec into `conn`. Returns True if successful.
+    """Load sqlite-vec into `conn`, once. Returns True if it is there.
 
     A failure is cached for the process. A failed load, as opposed to a
     missing package, is logged once at WARNING (ISSUE-1096).
     """
-    global _vec_available, _vec_failure
     if _vec_available is False:
         return False
+    # A second load registers the same functions again, which SQLite refuses
+    # while a statement is open, and FTS5 holds one until its writes commit.
+    if _has_vec_extension(conn):
+        _mark_vec_available()
+        return True
 
     try:
         import sqlite_vec
@@ -279,9 +299,7 @@ def enable_vec_extension(conn: sqlite3.Connection) -> bool:
         reason = " ".join(str(e).split())[:300] or type(e).__name__
         _mark_vec_unavailable("failed", reason)
         return False
-    with _vec_lock:
-        _vec_available = True
-        _vec_failure = None
+    _mark_vec_available()
     return True
 
 
@@ -317,16 +335,19 @@ def vector_search_status() -> tuple[str, str]:
     return "loaded", str(version)
 
 
+VEC_TABLE_DDL = (
+    "CREATE VIRTUAL TABLE IF NOT EXISTS memory_chunks_vec "
+    "USING vec0(chunk_id INTEGER PRIMARY KEY, embedding FLOAT[384])"
+)
+
+
 def ensure_vec_table(conn: sqlite3.Connection) -> bool:
     """Create vec0 virtual table if missing. Returns True if table exists after call."""
     if not enable_vec_extension(conn):
         return False
 
     try:
-        conn.execute(
-            "CREATE VIRTUAL TABLE IF NOT EXISTS memory_chunks_vec "
-            "USING vec0(chunk_id INTEGER PRIMARY KEY, embedding FLOAT[384])"
-        )
+        conn.execute(VEC_TABLE_DDL)
         conn.commit()
         return True
     except Exception as e:
@@ -403,8 +424,79 @@ def chunk_text(text: str, max_tokens: int = 512, overlap_tokens: int = 50) -> li
 
 
 # ---------------------------------------------------------------------------
+# Who reads a row
+# ---------------------------------------------------------------------------
+
+def _reads_sql(namespaces: Sequence[str], alias: str = "") -> tuple[str, list[str]]:
+    """The condition for "one of `namespaces` reads this row", and its params.
+
+    A row is read by its `user_id` and by its `room_namespace`, so a query that
+    asks `user_id` alone misses the turns a room shares with their author.
+    `alias` is the table's, with its dot. `db._indexed_for_room` states the
+    same rule for itself.
+    """
+    marks = ", ".join("?" for _ in namespaces)
+    return (
+        f"({alias}user_id IN ({marks}) OR {alias}room_namespace IN ({marks}))",
+        [*namespaces, *namespaces],
+    )
+
+
+# ---------------------------------------------------------------------------
 # Indexing
 # ---------------------------------------------------------------------------
+
+def _insert_unread(
+    conn: sqlite3.Connection, namespace: str, room: str | None, content_hash: str, row: tuple,
+) -> int:
+    """Insert `row` for `namespace` unless it already reads this text, joined to
+    `room` unless the room does. Returns the rows inserted.
+
+    One statement, so that no other writer gets between the check and the
+    insert: the unique indexes cover each column and not the two together.
+    """
+    reads, reads_params = _reads_sql([namespace])
+    joined, joined_params = "NULL", []
+    if room is not None:
+        room_reads, room_params = _reads_sql([room])
+        joined = (
+            "CASE WHEN NOT EXISTS "
+            f"(SELECT 1 FROM memory_chunks WHERE content_hash = ? AND {room_reads}) THEN ? END"
+        )
+        joined_params = [content_hash, *room_params, room]
+    return conn.execute(
+        "INSERT INTO memory_chunks "
+        "(user_id, room_namespace, source_type, source_id, chunk_index, content, content_hash, "
+        "metadata_json, topic, entities, valid_from, valid_until) "
+        f"SELECT ?, {joined}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? "
+        f"WHERE NOT EXISTS (SELECT 1 FROM memory_chunks WHERE content_hash = ? AND {reads}) "
+        "ON CONFLICT DO NOTHING",
+        (namespace, *joined_params, *row, content_hash, *reads_params),
+    ).rowcount
+
+
+def _add_missing_vectors(
+    conn: sqlite3.Connection, readers: Sequence[str], content_hash: str, embedding: list[float],
+) -> None:
+    """Give each row `readers` have of this text a vector, where it has none.
+
+    A row can predate this write, indexed while sqlite-vec could not load
+    (ISSUE-1096).
+    """
+    reads, params = _reads_sql(readers)
+    row_ids = [r[0] for r in conn.execute(
+        f"SELECT id FROM memory_chunks WHERE content_hash = ? AND {reads}",
+        (content_hash, *params),
+    ).fetchall()]
+    for row_id in row_ids:
+        if conn.execute(
+            "SELECT 1 FROM memory_chunks_vec WHERE chunk_id = ?", (row_id,),
+        ).fetchone() is None:
+            conn.execute(
+                "INSERT INTO memory_chunks_vec (chunk_id, embedding) VALUES (?, ?)",
+                (row_id, _serialize_embedding(embedding)),
+            )
+
 
 def _insert_chunks(
     conn: sqlite3.Connection,
@@ -419,8 +511,16 @@ def _insert_chunks(
     valid_from: str | None = None,
     valid_until: str | None = None,
     valid_until_per_chunk: list[str | None] | None = None,
+    *,
+    room_namespace: str | None = None,
 ) -> int:
-    """Insert chunks with embeddings. Returns number of chunks inserted.
+    """Insert chunks with embeddings. Returns number of rows inserted.
+
+    `room_namespace` (``channel:<token>``) is the room that reads the chunks
+    too, normally through the same row. A reader that already has a chunk's
+    text keeps the row it has, so the other one's new row is its own then: a
+    row names one source, and joining a room to the row of an earlier turn
+    would say that turn ran in it.
 
     `topic_per_chunk`, when provided, overrides `topic` per-chunk. The list
     must have the same length as `chunks`. Entries may be None for chunks
@@ -453,6 +553,7 @@ def _insert_chunks(
     if has_vec:
         embeddings = embed_batch(chunks)
 
+    readers = [user_id] if room_namespace is None else [user_id, room_namespace]
     inserted = 0
     for i, chunk in enumerate(chunks):
         ch = _content_hash(chunk)
@@ -460,37 +561,14 @@ def _insert_chunks(
         chunk_valid_until = (
             valid_until_per_chunk[i] if valid_until_per_chunk is not None else valid_until
         )
+        row = (source_type, source_id, i, chunk, ch, metadata_json,
+               chunk_topic, entities_json, valid_from, chunk_valid_until)
         try:
-            cursor = conn.execute(
-                "INSERT INTO memory_chunks "
-                "(user_id, source_type, source_id, chunk_index, content, content_hash, "
-                "metadata_json, topic, entities, valid_from, valid_until) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(user_id, content_hash) DO NOTHING",
-                (user_id, source_type, source_id, i, chunk, ch, metadata_json,
-                 chunk_topic, entities_json, valid_from, chunk_valid_until),
-            )
-            wants_vec = bool(has_vec and embeddings and embeddings[i])
-            row_id = None
-            if cursor.rowcount > 0:
-                inserted += 1
-                row_id = cursor.lastrowid
-            elif wants_vec:
-                # Already indexed, possibly while sqlite-vec could not load
-                # (ISSUE-1096): give it the vector it is missing.
-                existing = conn.execute(
-                    "SELECT id FROM memory_chunks WHERE user_id = ? AND content_hash = ?",
-                    (user_id, ch),
-                ).fetchone()
-                if existing and not conn.execute(
-                    "SELECT 1 FROM memory_chunks_vec WHERE chunk_id = ?", (existing[0],),
-                ).fetchone():
-                    row_id = existing[0]
-            if row_id is not None and wants_vec:
-                conn.execute(
-                    "INSERT INTO memory_chunks_vec (chunk_id, embedding) VALUES (?, ?)",
-                    (row_id, _serialize_embedding(embeddings[i])),
-                )
+            inserted += _insert_unread(conn, user_id, room_namespace, ch, row)
+            if room_namespace is not None:
+                inserted += _insert_unread(conn, room_namespace, None, ch, row)
+            if has_vec and embeddings and embeddings[i]:
+                _add_missing_vectors(conn, readers, ch, embeddings[i])
         except Exception as e:
             logger.debug("Failed to insert chunk %d for %s/%s: %s", i, source_type, source_id, e)
 
@@ -504,18 +582,18 @@ def _delete_source_chunks(
     source_type: str,
     source_id: str,
 ) -> int:
-    """Delete all chunks for a source. Returns count deleted."""
-    # Get chunk IDs first (for vec cleanup)
+    """Take a source out of what `user_id` reads. Returns the rows it loses."""
+    reads, params = _reads_sql([user_id])
     rows = conn.execute(
-        "SELECT id FROM memory_chunks WHERE user_id = ? AND source_type = ? AND source_id = ?",
-        (user_id, source_type, source_id),
+        f"SELECT id FROM memory_chunks WHERE {reads} AND source_type = ? AND source_id = ?",
+        (*params, source_type, source_id),
     ).fetchall()
 
     if not rows:
         return 0
 
     chunk_ids = [r[0] for r in rows]
-    delete_chunk_ids(conn, chunk_ids)
+    release_chunk_ids(conn, user_id, chunk_ids)
     conn.commit()
     return len(chunk_ids)
 
@@ -544,6 +622,35 @@ def delete_chunk_ids(conn: sqlite3.Connection, chunk_ids: list[int]) -> None:
         conn.execute(f"DELETE FROM memory_chunks WHERE id IN ({marks})", batch)
 
 
+def release_chunk_ids(conn: sqlite3.Connection, namespace: str, chunk_ids: list[int]) -> None:
+    """Take chunks out of what `namespace` reads. Leaves the commit to the caller.
+
+    A row with another reader becomes that reader's alone, its id, source and
+    vector unchanged; any other goes through `delete_chunk_ids`. Rows the
+    namespace does not read are left alone.
+    """
+    unread: list[int] = []
+    for start in range(0, len(chunk_ids), _DELETE_BATCH):
+        batch = chunk_ids[start:start + _DELETE_BATCH]
+        marks = ",".join("?" * len(batch))
+        conn.execute(
+            f"UPDATE memory_chunks SET room_namespace = NULL "
+            f"WHERE id IN ({marks}) AND room_namespace = ?", (*batch, namespace),
+        )
+        # OR IGNORE: a room that has this text in a row of its own keeps that
+        # one, and this row, still under `namespace`, is deleted below.
+        conn.execute(
+            f"UPDATE OR IGNORE memory_chunks SET user_id = room_namespace, room_namespace = NULL "
+            f"WHERE id IN ({marks}) AND user_id = ? AND room_namespace IS NOT NULL",
+            (*batch, namespace),
+        )
+        unread.extend(row[0] for row in conn.execute(
+            f"SELECT id FROM memory_chunks WHERE id IN ({marks}) AND user_id = ?",
+            (*batch, namespace),
+        ))
+    delete_chunk_ids(conn, unread)
+
+
 # Default ephemeral source types swept by cleanup_old_chunks. user_memory,
 # skill_overlay and any future channel-durable type are intentionally excluded
 # — those refresh on file edit, not by age. Ageing a skill overlay out would
@@ -559,12 +666,12 @@ def cleanup_old_chunks(
     retention_days: int,
     source_types: tuple[str, ...] | None = None,
 ) -> int:
-    """Delete ephemeral memory_chunks rows older than `retention_days`.
+    """Take ephemeral chunks older than `retention_days` out of what `user_id`
+    reads. Returns the rows it loses.
 
-    `retention_days <= 0` is a no-op (matches the existing convention used by
-    `cleanup_old_memory_files`). FTS5 rows are cleared via the existing
-    AFTER DELETE trigger on `memory_chunks`. Vec rows are cleared manually
-    because the vec table has no trigger.
+    Through `release_chunk_ids`, so a room and its members each keep a shared
+    turn for their own retention. `retention_days <= 0` is a no-op (matches the
+    existing convention used by `cleanup_old_memory_files`).
     """
     from datetime import datetime, timedelta, timezone
 
@@ -588,29 +695,32 @@ def cleanup_old_chunks(
     )
 
     placeholders = ",".join("?" * len(source_types))
+    reads, params = _reads_sql([user_id])
     rows = conn.execute(
         f"SELECT id FROM memory_chunks "
-        f"WHERE user_id = ? AND source_type IN ({placeholders}) AND created_at < ?",
-        (user_id, *source_types, cutoff),
+        f"WHERE {reads} AND source_type IN ({placeholders}) AND created_at < ?",
+        (*params, *source_types, cutoff),
     ).fetchall()
     chunk_ids = [r[0] for r in rows]
     if not chunk_ids:
         return 0
 
-    delete_chunk_ids(conn, chunk_ids)
+    release_chunk_ids(conn, user_id, chunk_ids)
     conn.commit()
     return len(chunk_ids)
 
 
 def channel_chunk_tokens(conn: sqlite3.Connection) -> list[str]:
-    """The room tokens with rows under a `channel:<token>` namespace.
+    """The room tokens with rows a `channel:<token>` namespace reads.
 
     For the channel retention pass, which must reach a room that has indexed
     turns but no memory folder (ISSUE-1079).
     """
     rows = conn.execute(
-        "SELECT DISTINCT substr(user_id, 9) FROM memory_chunks "
-        "WHERE user_id LIKE 'channel:%' AND length(user_id) > 8"
+        "SELECT substr(user_id, 9) FROM memory_chunks "
+        "WHERE user_id LIKE 'channel:%' AND length(user_id) > 8 "
+        "UNION SELECT substr(room_namespace, 9) FROM memory_chunks "
+        "WHERE room_namespace LIKE 'channel:%' AND length(room_namespace) > 8"
     ).fetchall()
     return [r[0] for r in rows]
 
@@ -618,8 +728,8 @@ def channel_chunk_tokens(conn: sqlite3.Connection) -> list[str]:
 _PURGE_COMMIT_SOURCES = 1000
 
 
-def _program_output_arms(conn: sqlite3.Connection) -> dict[str, list[tuple[str, str]]]:
-    """The conversation sources each purge arm matches, as (namespace, source_id).
+def _program_output_arms(conn: sqlite3.Connection) -> dict[str, list[str]]:
+    """The conversation sources each purge arm matches, as ``source_id``.
 
     ``program_task``: the source's task row still exists and ran a skill or a
     command. ``feeds_envelope``: the first chunk is the feeds poller's JSON
@@ -629,25 +739,25 @@ def _program_output_arms(conn: sqlite3.Connection) -> dict[str, list[tuple[str, 
     from .. import db
 
     program = conn.execute(
-        "SELECT DISTINCT m.user_id, m.source_id FROM memory_chunks m "
+        "SELECT DISTINCT m.source_id FROM memory_chunks m "
         "WHERE m.source_type = 'conversation' AND EXISTS ("
         "SELECT 1 FROM tasks t WHERE t.id = CAST(m.source_id AS INTEGER) "
         f"AND NOT {db.answered_by_model_sql('t')}) "
-        "ORDER BY m.user_id, m.source_id",
+        "ORDER BY m.source_id",
     ).fetchall()
     envelope = conn.execute(
-        "SELECT DISTINCT m.user_id, m.source_id FROM memory_chunks m "
+        "SELECT DISTINCT m.source_id FROM memory_chunks m "
         "WHERE m.source_type = 'conversation' AND m.chunk_index = 0 "
         "AND m.content LIKE 'Bot: {%' "
         "AND m.content LIKE '%\"polled\":%' AND m.content LIKE '%\"new_entries\":%' "
         "AND NOT EXISTS ("
         "SELECT 1 FROM tasks t WHERE t.id = CAST(m.source_id AS INTEGER) "
         f"AND {db.answered_by_model_sql('t')}) "
-        "ORDER BY m.user_id, m.source_id",
+        "ORDER BY m.source_id",
     ).fetchall()
     return {
-        "program_task": [(r[0], r[1]) for r in program],
-        "feeds_envelope": [(r[0], r[1]) for r in envelope],
+        "program_task": [r[0] for r in program],
+        "feeds_envelope": [r[0] for r in envelope],
     }
 
 
@@ -657,52 +767,53 @@ def purge_program_output(
     """Find, and with ``apply`` delete, conversation chunks holding a program's output.
 
     ISSUE-987: releases before it indexed skill and command tasks' results, the
-    feeds poller's JSON above all. A matched source loses every chunk, so a long
-    envelope's continuation chunks go with its first. Without ``apply`` nothing
-    is written, and the report gives counts per arm and a few chunk heads to
-    check the match against before a real run. The file keeps its size until a
-    `VACUUM`; the freed pages are reused by later inserts.
+    feeds poller's JSON above all. A matched source is a task, and loses every
+    chunk in every namespace: a long envelope's continuation chunks go with its
+    first, also where the room holds one in a row of its own. Without ``apply``
+    nothing is written, and the report gives counts per arm and a few chunk
+    heads to check the match against before a real run. The file keeps its size
+    until a `VACUUM`; the freed pages are reused by later inserts.
     """
     arms = _program_output_arms(conn)
-    stats: dict[tuple[str, str], tuple[list[int], int]] = {}
-    for sources in arms.values():
-        for source in sources:
-            if source in stats:
-                continue
-            rows = conn.execute(
-                "SELECT id, LENGTH(content) FROM memory_chunks "
-                "WHERE user_id = ? AND source_type = 'conversation' AND source_id = ?",
-                source,
-            ).fetchall()
-            stats[source] = ([r[0] for r in rows], sum(r[1] or 0 for r in rows))
+    # Insertion order is the order they are deleted in.
+    stats: dict[str, list[tuple[int, int]]] = {s: [] for sources in arms.values() for s in sources}
+    # One scan rather than a read per source: no index leads on `source_id`.
+    for chunk_id, source_id, size in conn.execute(
+        "SELECT id, source_id, LENGTH(content) FROM memory_chunks "
+        "WHERE source_type = 'conversation' AND source_id IN (SELECT value FROM json_each(?)) "
+        "ORDER BY chunk_index, id",
+        (json.dumps(list(stats)),),
+    ):
+        stats[source_id].append((chunk_id, size or 0))
 
     report: dict = {"applied": apply, "arms": {}}
     for arm, sources in arms.items():
         heads = []
-        for namespace, source_id in sources[:max(samples, 0)]:
+        for source_id in sources[:max(samples, 0)]:
+            # Empty where a running daemon deleted the source since it matched.
+            first_id = stats[source_id][0][0] if stats[source_id] else None
             row = conn.execute(
-                "SELECT content FROM memory_chunks WHERE user_id = ? "
-                "AND source_type = 'conversation' AND source_id = ? "
-                "ORDER BY chunk_index LIMIT 1",
-                (namespace, source_id),
+                "SELECT user_id, content FROM memory_chunks WHERE id = ?", (first_id,),
             ).fetchone()
-            head = " ".join((row[0] if row else "").split())[:120]
-            heads.append({"namespace": namespace, "source_id": source_id, "head": head})
+            if row is None:
+                continue
+            head = " ".join(row[1].split())[:120]
+            heads.append({"namespace": row[0], "source_id": source_id, "head": head})
         report["arms"][arm] = {
             "sources": len(sources),
-            "chunks": sum(len(stats[s][0]) for s in sources),
-            "text_bytes": sum(stats[s][1] for s in sources),
+            "chunks": sum(len(stats[s]) for s in sources),
+            "text_bytes": sum(size for s in sources for _id, size in stats[s]),
             "samples": heads,
         }
     report["sources"] = len(stats)
-    report["chunks"] = sum(len(ids) for ids, _ in stats.values())
-    report["text_bytes"] = sum(size for _, size in stats.values())
+    report["chunks"] = sum(len(chunks) for chunks in stats.values())
+    report["text_bytes"] = sum(size for chunks in stats.values() for _id, size in chunks)
 
     deleted = 0
     if apply:
         pending: list[int] = []
-        for done, (ids, _size) in enumerate(stats.values(), start=1):
-            pending.extend(ids)
+        for done, chunks in enumerate(stats.values(), start=1):
+            pending.extend(chunk_id for chunk_id, _size in chunks)
             # Committed in batches so the daemon's writers are not held off
             # for the whole run.
             if done % _PURGE_COMMIT_SOURCES == 0:
@@ -728,10 +839,15 @@ def index_conversation(
     entities: list[str] | None = None,
     valid_until: str | None = None,
     speaker: str = "User",
+    *,
+    room_namespace: str | None = None,
 ) -> int:
     """Index a conversation (prompt + result) into memory chunks.
 
-    Returns number of chunks inserted.
+    Returns number of rows inserted.
+
+    `room_namespace` (``channel:<token>``) is the room that reads the turn too.
+    Pass it rather than indexing the turn a second time under the room.
 
     `valid_until` sets an episode window on the conversation's chunks
     (ISSUE-109 #2) — pass it when the exchange is about a time-boxed episode.
@@ -755,7 +871,8 @@ def index_conversation(
     meta = metadata or {}
     meta["task_id"] = source_id
     return _insert_chunks(conn, user_id, "conversation", source_id, chunks, meta,
-                          topic=topic, entities=entities, valid_until=valid_until)
+                          topic=topic, entities=entities, valid_until=valid_until,
+                          room_namespace=room_namespace)
 
 
 def source_path(file_path: str | os.PathLike[str]) -> str:
@@ -1119,27 +1236,35 @@ def delete_room_chunks(
 ) -> int:
     """Every chunk of a deleted room. Leaves the commit to the caller.
 
-    ``refs`` are the room's tokens: everything under their ``channel:``
-    namespaces goes, and so does each turn indexed there or named by
-    ``turn_ids``, under whichever user it was indexed, a former member
-    included (ISSUE-1407). ``shown_ids`` are turns the room's transcript holds
-    whose task row is gone, so nothing says outright which room they ran in;
-    one indexed for another room stays.
+    ``refs`` are the room's tokens: everything their ``channel:`` namespaces
+    read goes, and so does each turn indexed there or named by ``turn_ids``,
+    under whichever user it was indexed, a former member included
+    (ISSUE-1407). Whole rows go, for their other reader too. ``shown_ids`` are
+    turns the room's transcript holds whose task row is gone, so nothing says
+    outright which room they ran in; one indexed for another room stays.
 
     One scan rather than a delete per turn, since no index leads on
     ``source_id``.
     """
     namespaces = {f"channel:{ref}" for ref in refs}
     turns = conn.execute(
-        "SELECT id, user_id, source_id FROM memory_chunks WHERE source_type = 'conversation'",
+        "SELECT id, source_id, user_id, room_namespace FROM memory_chunks "
+        "WHERE source_type = 'conversation'",
     ).fetchall()
-    here = {r[2] for r in turns if r[1] in namespaces}
-    elsewhere = {r[2] for r in turns if r[1].startswith("channel:") and r[1] not in namespaces}
+    here: set[str] = set()
+    elsewhere: set[str] = set()
+    for _id, source_id, *readers in turns:
+        for reader in readers:
+            if reader in namespaces:
+                here.add(source_id)
+            elif reader and reader.startswith("channel:"):
+                elsewhere.add(source_id)
     gone = here | {str(i) for i in turn_ids} | ({str(i) for i in shown_ids} - elsewhere)
-    chunk_ids = {r[0] for r in turns if r[2] in gone}
+    chunk_ids = {r[0] for r in turns if r[1] in gone}
     for namespace in namespaces:
+        reads, params = _reads_sql([namespace])
         chunk_ids.update(r[0] for r in conn.execute(
-            "SELECT id FROM memory_chunks WHERE user_id = ?", (namespace,),
+            f"SELECT id FROM memory_chunks WHERE {reads}", params,
         ))
     delete_chunk_ids(conn, sorted(chunk_ids))
     return len(chunk_ids)
@@ -1166,25 +1291,28 @@ def forget_deleted_rooms(conn: sqlite3.Connection) -> int:
 
 
 def forget_unposted_jobs(conn: sqlite3.Connection) -> int:
-    """Remove a shared room's copy of each job and briefing it was not given the
-    answer of. Returns chunks removed.
+    """Take each job and briefing a shared room was not given the answer of out
+    of what the room reads. Returns the rows it loses.
 
-    The scheduler writes no such copy; these are from an earlier release, or
-    from when the room was one person's own. Only the room's namespace: the
-    owner's own copy stays. One whose task row retention deleted cannot be told
-    from a conversation turn and stays too, for `db.drop_unshown_turns` to hide.
+    The scheduler gives the room no such turn; these are from an earlier
+    release, or from when the room was one person's own. Only the room's
+    namespace: its owner still reads it. One whose task row retention deleted
+    cannot be told from a conversation turn and stays too, for
+    `db.drop_unshown_turns` to hide.
     """
     from .. import db
 
-    chunk_ids: list[int] = []
+    unposted: dict[str, list[int]] = {}
     for token in channel_chunk_tokens(conn):
         # A room whose people could not be read counts as shared, and may not be.
         if db.roster_unknown(conn, token) or not db.others_read_room(conn, token):
             continue
+        namespace = f"channel:{token}"
+        reads, params = _reads_sql([namespace])
         by_task: dict[int, list[int]] = {}
         for chunk_id, source_id in conn.execute(
-            "SELECT id, source_id FROM memory_chunks "
-            "WHERE user_id = ? AND source_type = 'conversation'", (f"channel:{token}",),
+            f"SELECT id, source_id FROM memory_chunks "
+            f"WHERE {reads} AND source_type = 'conversation'", params,
         ):
             if str(source_id).isdigit():
                 by_task.setdefault(int(source_id), []).append(chunk_id)
@@ -1194,13 +1322,116 @@ def forget_unposted_jobs(conn: sqlite3.Connection) -> int:
             for task_id in db.unposted_jobs(
                 conn, token, batch, source_types=db.JOB_SOURCE_TYPES,
             ):
-                chunk_ids.extend(by_task[task_id])
-    if not chunk_ids:
+                unposted.setdefault(namespace, []).extend(by_task[task_id])
+    if not unposted:
         return 0
-    delete_chunk_ids(conn, sorted(chunk_ids))
+    for namespace, chunk_ids in unposted.items():
+        release_chunk_ids(conn, namespace, sorted(chunk_ids))
     conn.commit()
-    logger.info("Dropped %d chunks of jobs shared rooms were not shown", len(chunk_ids))
-    return len(chunk_ids)
+    removed = sum(len(chunk_ids) for chunk_ids in unposted.values())
+    logger.info("Dropped %d chunks of jobs shared rooms were not shown", removed)
+    return removed
+
+
+_FOLD_BATCH = 200
+# A writer waiting for the lock looks again every 100 ms, so a shorter gap
+# between two batches could pass it by until it gives up.
+_FOLD_PAUSE_SECONDS = 0.12
+
+# `user_row` and `room_row` are one chunk of one turn, and `fold_room_copies`
+# may join them.
+_TWINS_SQL = """
+    user_row.source_type = 'conversation' AND room_row.source_type = 'conversation'
+    AND room_row.user_id LIKE 'channel:%' AND user_row.user_id NOT LIKE 'channel:%'
+    AND user_row.room_namespace IS NULL AND room_row.room_namespace IS NULL
+    AND user_row.source_id = room_row.source_id
+    AND user_row.chunk_index = room_row.chunk_index
+    AND user_row.content_hash = room_row.content_hash
+    AND user_row.topic IS room_row.topic
+    AND user_row.entities IS room_row.entities
+    AND user_row.valid_from IS room_row.valid_from
+    AND user_row.valid_until IS room_row.valid_until
+    AND user_row.metadata_json IS room_row.metadata_json
+    AND ABS(strftime('%s', user_row.created_at) - strftime('%s', room_row.created_at)) <= 3600
+    AND NOT EXISTS (
+        SELECT 1 FROM memory_chunks AS other
+        WHERE other.room_namespace = room_row.user_id AND other.content_hash = room_row.content_hash)
+"""
+
+
+def _vector_of(conn: sqlite3.Connection, chunk_id: int) -> bytes | None:
+    row = conn.execute(
+        "SELECT embedding FROM memory_chunks_vec WHERE chunk_id = ?", (chunk_id,),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def _fold_pair(conn: sqlite3.Connection, user_row: int, room_row: int, has_vec: bool) -> bool:
+    """Fold one pair if it still is one. Inside the batch's transaction."""
+    twins = conn.execute(
+        "SELECT room_row.user_id FROM memory_chunks AS user_row, memory_chunks AS room_row "
+        f"WHERE user_row.id = ? AND room_row.id = ? AND {_TWINS_SQL}", (user_row, room_row),
+    ).fetchone()
+    if twins is None:
+        return False
+    if has_vec and _vector_of(conn, user_row) is None:
+        vector = _vector_of(conn, room_row)
+        if vector is not None:
+            conn.execute(
+                "INSERT INTO memory_chunks_vec (chunk_id, embedding) VALUES (?, ?)",
+                (user_row, vector))
+    delete_chunk_ids(conn, [room_row])
+    # `delete_chunk_ids` passes over a vector it could not delete.
+    if has_vec and _vector_of(conn, room_row) is not None:
+        raise sqlite3.OperationalError("a folded row's vector could not be deleted")
+    conn.execute("UPDATE memory_chunks SET room_namespace = ? WHERE id = ?", (twins[0], user_row))
+    return True
+
+
+def fold_room_copies(conn: sqlite3.Connection) -> int:
+    """Make one row of each room turn that is still stored as two, its user's
+    and its room's. Returns the rows folded.
+
+    Releases before `room_namespace` wrote every room turn that way, and
+    `reindex_all` still can. The user's row stays and the room reads it, so no
+    namespace gains or loses a turn. A pair that `_TWINS_SQL` refuses stays as
+    two rows, which every reader handles: rows that differ in what recall shows
+    or filters on, rows written more than an hour apart (one was indexed again
+    later, and its reader would lose the turn on the other's date), and a text
+    the room reads through another row already, which an older release run on
+    this table leaves and the unique index would refuse.
+
+    `conn` must have no transaction open. Each batch reads its rows again under
+    the write lock and commits on its own; an error rolls back its batch and is
+    raised, and the next run goes on from there.
+    """
+    has_vec = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name = 'memory_chunks_vec'").fetchone() is not None
+    # Without it a row could go and its vector would stay.
+    if has_vec and not enable_vec_extension(conn):
+        return 0
+    pairs = [tuple(r) for r in conn.execute(
+        "SELECT user_row.id, room_row.id FROM memory_chunks AS user_row, memory_chunks AS room_row "
+        f"WHERE {_TWINS_SQL} ORDER BY room_row.id, user_row.id")]
+    folded = 0
+    try:
+        for start in range(0, len(pairs), _FOLD_BATCH):
+            if start:
+                time.sleep(_FOLD_PAUSE_SECONDS)
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                done = sum(
+                    _fold_pair(conn, user_row, room_row, has_vec)
+                    for user_row, room_row in pairs[start:start + _FOLD_BATCH])
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+            folded += done
+    finally:
+        if folded:
+            logger.info("Folded %d room copies into their users' rows in the memory index", folded)
+    return folded
 
 
 def reindex_durable_file(
@@ -1423,9 +1654,10 @@ def reindex_dated_files(
 
 
 def _is_indexed(conn: sqlite3.Connection, namespace: str, chunk: str) -> bool:
+    reads, params = _reads_sql([namespace])
     return conn.execute(
-        "SELECT 1 FROM memory_chunks WHERE user_id = ? AND content_hash = ?",
-        (namespace, _content_hash(chunk)),
+        f"SELECT 1 FROM memory_chunks WHERE content_hash = ? AND {reads}",
+        (_content_hash(chunk), *params),
     ).fetchone() is not None
 
 
@@ -1616,21 +1848,14 @@ def _escape_fts5_query(query: str, *, prefix: bool = False, match_mode: str = "a
 
 
 def _build_user_filter(user_id: str, include_user_ids: list[str] | None = None) -> tuple[str, list[str]]:
-    """Build SQL user_id filter clause and params.
-
-    Returns (sql_fragment, params) where sql_fragment is like 'mc.user_id IN (?, ?)'.
-    """
+    """`_reads_sql` over `mc`, for a user and the namespaces searched with theirs."""
     all_ids = [user_id]
     if include_user_ids:
         for uid in include_user_ids:
             if uid not in all_ids:
                 all_ids.append(uid)
 
-    if len(all_ids) == 1:
-        return "mc.user_id = ?", all_ids
-    else:
-        placeholders = ",".join("?" for _ in all_ids)
-        return f"mc.user_id IN ({placeholders})", all_ids
+    return _reads_sql(all_ids, "mc.")
 
 
 def _search_bm25(
@@ -1914,14 +2139,13 @@ def _rrf_fusion(
 def _dedup_by_content(results: list[SearchResult]) -> list[SearchResult]:
     """Collapse results that are the same text, keeping the highest-ranked one.
 
-    A completed task is indexed under its user *and* under
-    `channel:<token>` (`scheduler`), so that a different user in the same room
-    can recall it. For the task's own author `_recall_memories` searches both
-    namespaces in one call, and `UNIQUE(user_id, content_hash)` makes the two
-    rows distinct — same text, two chunk ids. They fuse to near-identical
+    A turn in a room is one row that its user and its room both read, but one
+    text can still be two rows where `_recall_memories` searches both: a text
+    the user repeats in another room, two people's turns with the same words,
+    and the turns an older release wrote twice. The rows fuse to near-identical
     scores because they *are* the same text, so once either ranks at all the
     other lands beside it and one memory takes two slots of a small fixed
-    recall budget. Measured at 10 of 50 slots across ten queries (ISSUE-471).
+    recall budget (ISSUE-471).
 
     `results` is already in descending relevance order at every call site, so
     the first occurrence is the highest-ranked one; which namespace it came
@@ -1930,9 +2154,8 @@ def _dedup_by_content(results: list[SearchResult]) -> list[SearchResult]:
 
     The key is the content alone, with no source component, so the collapse
     is wider than the case above: identical text reaching two `source_type`s
-    is also one memory. That only arises across namespaces, since
-    `UNIQUE(user_id, content_hash)` already makes a second copy under one
-    user impossible.
+    is also one memory. That only arises across namespaces, since one
+    namespace reads a text at most once (`_insert_unread`).
 
     Falls back to the content itself where `content_hash` is empty — a
     `SearchResult` built by hand rather than read out of a row — so distinct

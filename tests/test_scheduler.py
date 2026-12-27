@@ -65,6 +65,7 @@ from istota.transport.email.outbound import (
 )
 
 from .support.briefing_rows import briefing_row
+from .support.memory_index import readers
 from .support.rooms import plain_talk_room, promoted_room
 
 
@@ -5793,6 +5794,170 @@ class TestAutoIndexGate:
         process_one_task(config)
         mock_index.assert_not_called()
         assert fake_talk.refusals == []
+
+
+class TestAutoIndexWritesATurnOnce:
+    """Which namespaces a finished turn is indexed for, as one row and with one
+    embedding call. Real turns, through `process_one_task` and the real index;
+    a plain table stands in for the vectors, since the lean install has no
+    sqlite-vec."""
+
+    @pytest.fixture
+    def config(self, db_path, tmp_path):
+        (tmp_path / "mount").mkdir(exist_ok=True)
+        return Config(
+            db_path=db_path,
+            memory_search=MemorySearchConfig(enabled=True, auto_index_conversations=True),
+            workspace_path=tmp_path / "mount",
+            temp_dir=tmp_path / "temp",
+            users={"alice": UserConfig(), "bob": UserConfig()},
+        )
+
+    @staticmethod
+    def _room(conn, *members):
+        token = db.create_web_chat_room(conn, "alice", "Plans").token
+        for member in members:
+            db.add_web_room_member(conn, token, member)
+        return token
+
+    def _own(self, conn):
+        return db.create_task(conn, prompt="the cottonwood permit", user_id="alice",
+                              source_type="web", conversation_token=self._room(conn, "bob"))
+
+    def _own_no_room(self, conn):
+        return db.create_task(conn, prompt="the permit", user_id="alice", source_type="cli")
+
+    @staticmethod
+    def _job(conn, token, target):
+        return db.create_task(
+            conn, prompt="the digest", user_id="alice", source_type="scheduled",
+            conversation_token=token, output_target=target)
+
+    def _job_not_shown(self, conn):
+        return self._job(conn, self._room(conn, "bob"), "email")
+
+    def _job_shown(self, conn):
+        token = self._room(conn, "bob")
+        return self._job(conn, token, f"web:{token}")
+
+    def _job_of_a_private_room(self, conn):
+        return self._job(conn, self._room(conn), "email")
+
+    def _correspondent(self, conn):
+        from .test_email_thread_reach import _thread_turn
+        return _thread_turn(conn)
+
+    def _correspondents_subtask_not_shown(self, conn):
+        """The room was not given its answer, and the user did not ask."""
+        parent = self._correspondent(conn)
+        token = db.get_task(conn, parent).conversation_token
+        db.add_room_member(conn, token, "bob")
+        db.update_task_status(conn, parent, "completed", result="Noted.")
+        return db.create_task(
+            conn, prompt="look it up", user_id="alice", source_type="subtask",
+            conversation_token=token, parent_task_id=parent, output_target="ntfy")
+
+    def _correspondent_no_room(self, conn):
+        from .test_email_thread_reach import _roomless_turn
+        return _roomless_turn(conn)
+
+    def _guest(self, conn):
+        from istota.rooms import policy
+        from .test_email_thread_reach import _talk_guest_turn
+        task_id = _talk_guest_turn(conn)
+        policy.set_guest_reply(conn, db.get_task(conn, task_id).conversation_token, policy.DIRECT)
+        return task_id
+
+    def _posture_job(self, conn):
+        from .test_job_mail_posture import _job, _occurrence
+        return _occurrence(conn, _job(conn), conversation_token=self._room(conn)).id
+
+    def _owner_posture_job(self, conn):
+        from .test_job_mail_posture import _job, _occurrence
+        return _occurrence(
+            conn, _job(conn, mail_posture="owner"), conversation_token=self._room(conn)).id
+
+    def _incognito(self, conn):
+        room = db.create_web_chat_room(conn, "alice", "Secret", incognito=True)
+        return db.create_task(conn, prompt="the permit", user_id="alice", source_type="web",
+                              conversation_token=room.token)
+
+    def _program(self, conn):
+        return db.create_task(conn, prompt="", user_id="alice", source_type="scheduled",
+                              command="echo hi", conversation_token=self._room(conn))
+
+    def _run(self, config, make_turn, *, after_the_turn=None):
+        """`(the room's namespace, rows as (user_id, room_namespace), embedding calls)`."""
+        embeds = []
+
+        def embed_batch(texts):
+            embeds.append(list(texts))
+            return [[0.5] * 384 for _ in texts]
+
+        def deliver(*args, **kwargs):
+            if after_the_turn is not None:
+                after_the_turn(config, token)
+
+        with db.get_db(config.db_path) as conn:
+            conn.execute(
+                "CREATE TABLE memory_chunks_vec (chunk_id INTEGER PRIMARY KEY, embedding BLOB)")
+            task_id = make_turn(self, conn)
+            token = db.get_task(conn, task_id).conversation_token
+        with patch("istota.scheduler.execute_task", return_value=(True, "The answer.", None, None)), \
+                patch("istota.scheduler._execute_command_task", return_value=(True, "hi")), \
+                patch("istota.scheduler.post_result_to_email", return_value=True), \
+                patch("istota.scheduler.run_coro",
+                      side_effect=lambda coro, *a, **k: (coro.close(), 42)[1]), \
+                patch("istota.scheduler.deliver_pending", side_effect=deliver), \
+                patch("istota.memory.search.enable_vec_extension", return_value=True), \
+                patch("istota.memory.search.ensure_vec_table", return_value=True), \
+                patch("istota.memory.search.embed_batch", side_effect=embed_batch):
+            assert process_one_task(config) == (task_id, True)
+        with db.get_db(config.db_path) as conn:
+            if after_the_turn is None:
+                assert db.get_task(conn, task_id).status == "completed"
+            stored = [tuple(r) for r in conn.execute(
+                "SELECT user_id, room_namespace FROM memory_chunks")]
+            assert readers(conn) == readers(conn, task_id)
+            vectors = {r[0] for r in conn.execute("SELECT chunk_id FROM memory_chunks_vec")}
+            assert vectors == {r[0] for r in conn.execute("SELECT id FROM memory_chunks")}
+        return f"channel:{token}", stored, len(embeds)
+
+    @pytest.mark.parametrize("make_turn", [_own, _job_shown, _job_of_a_private_room, _owner_posture_job])
+    def test_the_users_turn_in_a_room_is_read_by_both(self, config, make_turn):
+        room, stored, embeds = self._run(config, make_turn)
+        assert stored == [("alice", room)]
+        assert embeds == 1
+
+    @pytest.mark.parametrize("make_turn", [_own_no_room, _job_not_shown])
+    def test_a_turn_no_room_may_read_is_the_users_alone(self, config, make_turn):
+        _room, stored, embeds = self._run(config, make_turn)
+        assert stored == [("alice", None)]
+        assert embeds == 1
+
+    def test_a_correspondents_turn_is_the_rooms_alone(self, config):
+        room, stored, embeds = self._run(config, TestAutoIndexWritesATurnOnce._correspondent)
+        assert stored == [(room, None)]
+        assert embeds == 1
+
+    @pytest.mark.parametrize("make_turn", [
+        _correspondents_subtask_not_shown, _correspondent_no_room, _guest, _posture_job,
+        _incognito, _program,
+    ])
+    def test_a_turn_nobody_is_to_recall_is_not_indexed(self, config, make_turn):
+        _room, stored, embeds = self._run(config, make_turn)
+        assert (stored, embeds) == ([], 0)
+
+    @pytest.mark.parametrize("make_turn", [_own, _job_not_shown, _correspondent])
+    def test_a_room_deleted_before_the_write_takes_the_turn_with_it(self, config, make_turn):
+        """The user's half too, as the deletion of a room takes its indexed turns."""
+        def delete_the_room(config, token):
+            with db.get_db(config.db_path) as conn:
+                if db.get_room(conn, token) is not None:
+                    db._delete_room_rows(conn, token)
+
+        _room, stored, embeds = self._run(config, make_turn, after_the_turn=delete_the_room)
+        assert (stored, embeds) == ([], 0)
 
 
 # ---------------------------------------------------------------------------
