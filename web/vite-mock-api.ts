@@ -9530,7 +9530,7 @@ const relicPageHandler: MockHandler = ({ url, method, body }) => {
   const read = {
     ...checked,
     shared: '0123456789abcdef:alice',
-    line: { kind: 'reader', name: 'Carol' },
+    line: { kind: 'reader', name: 'Erin' },
   };
   const view = path.startsWith('/istota/relics/preview/')
     ? { ...open, line: { kind: 'preview' } }
@@ -9628,7 +9628,7 @@ const MOCK_RELIC_OPTIONS =
   MOCK_RELICS === 'alone'
     ? { users: [], groups: [] }
     : {
-        users: ['Bob', 'Carol', 'Erin', 'Frank', 'Kasia'].map((label) => ({
+        users: ['Bob', 'Erin', 'Frank', 'Grace', 'Kasia'].map((label) => ({
           id: label.toLowerCase(),
           label,
         })),
@@ -9732,7 +9732,7 @@ const mockRelics: MockRelic[] =
             share: mockRelicShare(6, {
               older: true,
               readers: [
-                mockRelicReader('user:carol', 'Carol'),
+                mockRelicReader('user:grace', 'Grace'),
                 mockRelicReader('user:frank', 'Frank'),
                 mockRelicReader('group:family', 'Family'),
               ],

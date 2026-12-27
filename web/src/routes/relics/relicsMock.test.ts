@@ -41,9 +41,28 @@ it('has a share in every state, and shares and stops as the server does', async 
   expect(shares.some((share) => share.expires_at === null)).toBe(true);
   const path = `/relics/${relics.find((relic) => !relic.share && !relic.missing)!.id}/share`;
   expect((await request('GET', path)).body.share).toBeNull();
-  const made = (await request('POST', path)).body;
-  expect(Object.keys(made).sort()).toEqual(['digest', 'share', 'this_computer_only']);
+  const { digest, options } = (await request('GET', path)).body;
+  const choices = {
+    digest,
+    version: 'this',
+    days: 30,
+    link: true,
+    users: [options.users[0].id],
+    groups: [options.groups[0].id],
+    entries: 'apart',
+  };
+  const made = (await request('POST', path, choices)).body;
+  expect(Object.keys(made).sort()).toEqual([
+    'digest',
+    'options',
+    'page_address',
+    'share',
+    'this_computer_only',
+  ]);
   expect(made.share.address).toMatch(/\/r\//);
+  expect(made.share.readers).toHaveLength(2);
+  const strangers = await request('POST', path, { ...choices, users: ['nobody'] });
+  expect(strangers.body.error).toBe('unknown_reader');
   expect(JSON.stringify(await list())).not.toContain('/r/');
   expect((await request('DELETE', path)).status).toBe(204);
   expect((await request('DELETE', path)).status).toBe(404);
@@ -114,7 +133,7 @@ it('opens one as its owner, its reader, a visitor and in the preview, with the v
   expect(await view('/istota/relics/0123456789abcdef/')).toMatchObject({ data_version: 0 });
   const read = await view(reader);
   expect(read).toMatchObject({
-    line: { kind: 'reader', name: 'Carol' },
+    line: { kind: 'reader', name: 'Erin' },
     check: `${reader}version`,
   });
   expect(read).not.toHaveProperty('data');
