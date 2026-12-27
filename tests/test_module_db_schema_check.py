@@ -157,7 +157,7 @@ def test_a_file_that_is_no_database_is_not_current(tmp_path, content):
 # On a failure here: raise the module's version, then record the new pair.
 SCHEMAS = {
     "location": (6, "0faa11901414a519"),
-    "feeds": (12, "26427ed2b785b66a"),
+    "feeds": (14, "db5508c95e373b52"),
     "briefings": (3, "dca5a3f173e68db2"),
 }
 
