@@ -60,7 +60,7 @@ MAX_MESSAGES_PER_RUN = 50
 MAX_MESSAGE_ATTEMPTS = 3
 
 # What the user has to put right. Not errors: they end with the first token.
-_ACCESS_REASONS = frozenset({"not_connected", "access_not_granted", "reconnect_needed"})
+ACCESS_REASONS = frozenset({"not_connected", "access_not_granted", "reconnect_needed"})
 
 _TRY_AGAIN = "Gmail could not be read. Istota will try again."
 _ERROR_TEXTS = {
@@ -178,7 +178,7 @@ def _poll_source(
     result = SourcePollResult(source_id=source_id)
     try:
         if not token:
-            raise _PollFailed(refused if refused in _ACCESS_REASONS else "token_error")
+            raise _PollFailed(refused if refused in ACCESS_REASONS else "token_error")
         source, more_history = discover(
             conn, _current(conn, source_id), token=token, client=client,
             now=clock(), deadline=deadline,
@@ -232,7 +232,7 @@ def _finish(conn: sqlite3.Connection, result: SourcePollResult, *, now: datetime
         elif result.reason:
             reason = result.reason
             error = _ERROR_TEXTS[reason].format(label=source.label_name)
-            if reason in _ACCESS_REASONS:
+            if reason in ACCESS_REASONS:
                 next_poll_at = after(interval)
             else:
                 errors += 1

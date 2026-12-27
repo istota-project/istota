@@ -156,6 +156,9 @@ DEFAULT_MAX_PACING_SECONDS = 60.0
 # runs to its own deadline.
 DEFAULT_MAX_RUN_SECONDS = 180.0
 
+# How much of that a scheduled run keeps for the sources when one is due.
+SOURCES_RUN_SECONDS = 60.0
+
 # A run in which this many distinct hosts were unreachable and none answered
 # is taken to have no network, and stops. Leaving the rest due costs a tick;
 # trying each one costs a timeout apiece (#971).
@@ -242,6 +245,14 @@ def retry_after_from_headers(headers: object, *, now: "datetime | None" = None) 
     return None if seconds is None else int(seconds)
 
 
+@dataclass(frozen=True)
+class GmailAccess:
+    """What the daemon gave one scheduled run for its Gmail sources: a token,
+    or the reason there is none."""
+    token: str | None = field(default=None, repr=False)
+    refused: str | None = None
+
+
 @dataclass
 class FeedsContext:
     """Per-user runtime handle for the feeds module.
@@ -260,7 +271,8 @@ class FeedsContext:
 
     ``private_hosts`` is what ``[private_hosts]`` grants to ``feeds``: the only
     hosts an RSS fetch may reach on a non-public address. ``vpn`` is the hosts
-    every kind of feed is read through the VPN from.
+    every kind of feed is read through the VPN from. ``gmail`` is set in the
+    scheduler's own poll while a source is due, and nowhere else.
     """
     user_id: str
     data_dir: Path
@@ -269,6 +281,7 @@ class FeedsContext:
     workspace_root: Path | None = None
     private_hosts: list[str] = field(default_factory=list)
     vpn: VpnRoute = VpnRoute()
+    gmail: GmailAccess | None = None
 
     def ensure_dirs(self) -> None:
         """Create the data dir and the SQLite parent dir."""

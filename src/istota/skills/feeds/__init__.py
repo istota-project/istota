@@ -18,8 +18,12 @@ from istota.skills._cli import emit, fail, invoke_click, parse_and_resolve, run_
 from istota.skills._hostpath import READ, WRITE, host_path
 
 
-def _run(args: list[str]) -> dict:
-    """Resolve the user's FeedsContext, invoke feeds.cli.cli, return parsed JSON."""
+def _run(args: list[str], *, gmail=None) -> dict:
+    """Resolve the user's FeedsContext, invoke feeds.cli.cli, return parsed JSON.
+
+    ``gmail`` is the ``GmailAccess`` the daemon gave this process, for
+    ``run-scheduled`` alone.
+    """
     from istota.config import load_config
     from istota.feeds import UserNotFoundError, ensure_initialised, resolve_for_user
     from istota.feeds.cli import cli
@@ -35,6 +39,7 @@ def _run(args: list[str]) -> dict:
         return {"status": "error", "error": str(e)}
 
     ensure_initialised(feeds_ctx)
+    feeds_ctx.gmail = gmail
 
     result = invoke_click(cli, ["-u", user_id, *args], feeds_ctx)
 
@@ -141,7 +146,7 @@ def cmd_run_scheduled(args):
     cli_args = ["run-scheduled"]
     if args.limit is not None:
         cli_args += ["--limit", str(args.limit)]
-    _output(_run(cli_args))
+    _output(_run(cli_args, gmail=args.gmail))
 
 
 def cmd_prune(args):
@@ -235,9 +240,23 @@ def build_parser():
     return parser
 
 
+def _take_gmail_access():
+    """What the daemon gave this process for Gmail, out of the environment, so
+    that nothing this process starts inherits it. None for every other run."""
+    from istota.feeds.jobs import GMAIL_REFUSED_VAR, GMAIL_TOKEN_VAR
+    from istota.feeds.models import GmailAccess
+
+    token = os.environ.pop(GMAIL_TOKEN_VAR, None)
+    refused = os.environ.pop(GMAIL_REFUSED_VAR, None)
+    return GmailAccess(token=token, refused=refused) if token or refused else None
+
+
 def main(argv=None):
+    # Ahead of the parser: whatever the verb, and also when there is none.
+    gmail = _take_gmail_access()
     parser = build_parser()
     args = parse_and_resolve(parser, argv)
+    args.gmail = gmail
 
     if args.command in ("add", "import-opml") and egress_limited():
         fail(limited_refusal(f"feeds {args.command}"), reason=EGRESS_LIMITED_REASON)

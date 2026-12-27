@@ -1085,14 +1085,23 @@ def rekey_entry(conn: sqlite3.Connection, feed_id: int, old_guid: str, new_guid:
 
 
 def has_due_feeds(conn: sqlite3.Connection, now: datetime | None = None) -> bool:
-    """Whether :func:`feeds_due_for_poll` would return anything.
+    """Whether :func:`feeds_due_for_poll` or ``sources.sources_due_for_poll``
+    would return anything.
 
     The scheduler asks this before it queues a ``run-scheduled`` task, so a
-    tick with nothing due costs one read rather than a task (#933).
+    tick with nothing due costs one read rather than a task (#933). A source
+    with messages still queued is due already, unless it is waiting out an
+    error, so the queue is not asked.
     """
-    where, params = _due_for_poll_where(now)
-    row = conn.execute(f"SELECT 1 FROM feeds WHERE {where} LIMIT 1", params).fetchone()
-    return row is not None
+    now = now or datetime.now(timezone.utc)
+    feeds_where, feeds_params = _due_for_poll_where(now)
+    sources_where, sources_params = due_and_unclaimed_where(now)
+    row = conn.execute(
+        f"SELECT EXISTS (SELECT 1 FROM feeds WHERE {feeds_where}) "
+        f"OR EXISTS (SELECT 1 FROM feed_sources WHERE {sources_where})",
+        (*feeds_params, *sources_params),
+    ).fetchone()
+    return bool(row[0])
 
 
 def _due_for_poll_where(now: datetime | None) -> tuple[str, tuple[str, str]]:

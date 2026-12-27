@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import base64
 import re
+import threading
+from contextlib import contextmanager
 from email.message import EmailMessage
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 
@@ -109,6 +112,34 @@ class FakeGmail:
 
     def client(self) -> httpx.Client:
         return httpx.Client(transport=httpx.MockTransport(self.answer))
+
+    @contextmanager
+    def served(self):
+        """The same mailbox on loopback, for a poll in another process. Yields
+        what stands in for ``gmail_api.API_BASE``."""
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                answer = fake.answer(httpx.Request(
+                    "GET", f"http://127.0.0.1{self.path}", headers=dict(self.headers)))
+                self.send_response(answer.status_code)
+                self.send_header("Content-Length", str(len(answer.content)))
+                self.end_headers()
+                self.wfile.write(answer.content)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/gmail/v1/users/me/"
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join(5)
 
     def asked(self, what: str) -> list[httpx.Request]:
         """The requests to ``history``, ``labels``, ``profile``, ``messages``

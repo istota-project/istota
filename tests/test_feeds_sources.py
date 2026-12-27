@@ -194,7 +194,9 @@ class TestDueAndClaim:
 
 class TestNewsletterFeedsAreNotPolled:
     def test_only_the_ordinary_feed_is_due(self, conn):
-        newsletter = _route(conn, _add(conn).id)
+        source = _add(conn)
+        newsletter = _route(conn, source.id)
+        assert sources.claim_source_for_poll(conn, source.id, now=NOW)
         assert not feeds_db.has_due_feeds(conn, NOW)
         assert feeds_db.feeds_due_for_poll(conn, NOW) == []
 
@@ -206,10 +208,17 @@ class TestNewsletterFeedsAreNotPolled:
         assert not feeds_db.claim_feed_for_poll(conn, newsletter, now=NOW)
         assert feeds_db.claim_feed_for_poll(conn, rss, now=NOW)
 
-    def test_a_due_source_queues_no_poll_yet(self, conn):
-        """Nothing polls a source until the scheduled run does."""
-        _add(conn)
+    def test_a_due_source_counts_as_work(self, conn):
+        """What is queued does not count by itself: a poll that left some made
+        its source due, and one that failed is waiting on purpose."""
+        source = _add(conn)
+        assert feeds_db.has_due_feeds(conn, NOW)
+        later = (NOW + timedelta(minutes=5)).isoformat()
+        conn.execute("UPDATE feed_sources SET next_poll_at = ?", (later,))
+        sources.queue_messages(conn, source.id, ["18c0"], now=NOW)
         assert not feeds_db.has_due_feeds(conn, NOW)
+        assert feeds_db.has_due_feeds(conn, NOW + timedelta(minutes=5))
+
 
 
 class TestRoute:

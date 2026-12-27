@@ -3096,6 +3096,84 @@ def _skill_error_envelope(stdout: str | None) -> str | None:
     return str(parsed.get("error") or "skill reported status=error")
 
 
+def _feeds_gmail_env(
+    config: Config, task: db.Task, skill_name: str, skill_args: list[str],
+) -> dict[str, str]:
+    """The Gmail token for the feeds module's own poll, or why there is none.
+
+    A skill process has no master key, so it cannot read the user's Google
+    token, and the skill proxy gives one to ``email`` alone. Google does not
+    narrow a full Gmail grant, so this one may be able to send. The limit is
+    therefore who holds it: the seeded job, with no argument of anybody's
+    choosing, while one of that user's sources is due. Everything else gets
+    neither variable, and leaves the sources as they are.
+    """
+    if skill_name != "feeds":
+        return {}
+    from istota.feeds import db as feeds_db
+    from istota.feeds.jobs import (
+        GMAIL_REFUSED_VAR, GMAIL_TOKEN_VAR, RUN_SCHEDULED_ARGS, RUN_SCHEDULED_JOB,
+    )
+    from istota.feeds.sources import sources_due_for_poll
+
+    if skill_args != list(RUN_SCHEDULED_ARGS) or task.scheduled_job_id is None:
+        return {}
+    try:
+        with db.get_db(config.db_path) as conn:
+            own_job = conn.execute(
+                "SELECT 1 FROM scheduled_jobs WHERE id = ? AND user_id = ? AND name = ?",
+                (task.scheduled_job_id, task.user_id, RUN_SCHEDULED_JOB),
+            ).fetchone()
+        if own_job is None:
+            return {}
+        path = config.module_db_path(task.user_id, "feeds")
+        if not path.exists():
+            return {}
+        with feeds_db.connect(path) as feeds_conn:
+            if not sources_due_for_poll(feeds_conn):
+                return {}
+    except Exception as e:  # noqa: BLE001 — the ordinary feeds are still polled
+        logger.warning(
+            "feeds: cannot tell whether a source is due user=%s: %s",
+            task.user_id, type(e).__name__,
+        )
+        return {}
+    try:
+        token, refused = _mint_feeds_gmail_token(config, task.user_id)
+    except Exception as e:  # noqa: BLE001 — NarrowingRefused too; never the wide token
+        # The type only: an error's text can hold what was being minted.
+        logger.warning("feeds: no Gmail token user=%s: %s", task.user_id, type(e).__name__)
+        token, refused = None, "token_error"
+    if token is not None:
+        return {GMAIL_TOKEN_VAR: token}
+    logger.info("feeds: no Gmail token user=%s reason=%s", task.user_id, refused)
+    return {GMAIL_REFUSED_VAR: refused}
+
+
+def _mint_feeds_gmail_token(config: Config, user_id: str) -> tuple[str | None, str]:
+    """``(token, "")`` or ``(None, reason)``. Raises what minting raises."""
+    from .credentials import google_tokens
+    from .mail.job_posture import gmail_token_scopes
+
+    if not config.google_workspace.enabled:
+        return None, "not_connected"
+    with db.get_db(config.db_path) as conn:
+        usable = google_tokens.usable_scopes(conn, config, user_id)
+    if usable is None:
+        return None, "not_connected"
+    scopes = gmail_token_scopes(usable, "read")
+    if not scopes:
+        return None, "access_not_granted"
+    # On a connection of its own, which holds no lock and no snapshot while
+    # Google is asked: `narrowed_token_for` reads, asks, then may mark the row.
+    with db.get_db(config.db_path) as conn:
+        token = google_tokens.narrowed_token_for(conn, config, user_id, scopes)
+        if isinstance(token, str) and token:
+            return token, ""
+        state = db.google_token_state(conn, user_id)
+    return None, {None: "not_connected", "refused": "reconnect_needed"}.get(state, "token_error")
+
+
 def _execute_skill_task(
     task: db.Task, config: Config,
 ) -> SkillRun:
@@ -3293,6 +3371,12 @@ def _execute_skill_task(
         from .sandbox.host_paths import WITHHELD_SCOPES_VAR
 
         env[WITHHELD_SCOPES_VAR] = ",".join(sorted(reach.withheld))
+
+    from istota.feeds.jobs import GMAIL_REFUSED_VAR, GMAIL_TOKEN_VAR
+
+    for name in (GMAIL_TOKEN_VAR, GMAIL_REFUSED_VAR):
+        env.pop(name, None)
+    env.update(_feeds_gmail_env(config, task, skill_name, skill_args))
 
     cmd = skill_argv(resolve_skill_module(skill_name, skill_index), skill_args)
     from istota.sandbox.host_paths import skill_file_env
@@ -11916,7 +12000,7 @@ def run_briefing_now(
 
 
 def _feeds_poll_has_work(app_config: Config, user_id: str) -> bool:
-    """Whether the user's feeds poll would find a feed due (#933).
+    """Whether the user's feeds poll would find a feed or a source due (#933).
 
     Raises when it cannot tell, and the caller queues the task: a broken
     look must never stop polling.

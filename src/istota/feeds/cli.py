@@ -12,10 +12,13 @@ Output is JSON on stdout, with ``status: ok | error``.
 from __future__ import annotations
 
 import json
+import logging
 import os
+import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from time import monotonic
 
 import click
 
@@ -30,6 +33,9 @@ from istota.feeds.models import (
     safe_http_url,
 )
 from istota.feeds.workspace import synthesize_feeds_context
+from istota.lib.sqlite_util import connect_read_only
+
+logger = logging.getLogger("istota.feeds.cli")
 
 
 # ---------------------------------------------------------------------------
@@ -489,17 +495,20 @@ def cmd_refresh(ctx: FeedsContext, feed_id) -> None:
     _output(_ok(reset_count=cur.rowcount))
 
 
-def _poll_due(ctx: FeedsContext, limit) -> None:
+def _poll_feeds(ctx: FeedsContext, limit, *, max_run_seconds: float) -> list:
     from istota.feeds.poller import poll_due_feeds
 
     api_key = ctx.tumblr_api_key or os.environ.get("TUMBLR_API_KEY", "")
 
     with feeds_db.connect(ctx.db_path) as conn:
-        outcomes = poll_due_feeds(
+        return poll_due_feeds(
             conn, tumblr_api_key=api_key, limit=limit,
             now=datetime.now(timezone.utc), private_hosts=ctx.private_hosts, vpn=ctx.vpn,
+            max_run_seconds=max_run_seconds,
         )
 
+
+def _poll_report(outcomes: list) -> dict:
     summary = []
     new_total = 0
     error_total = 0
@@ -544,7 +553,54 @@ def _poll_due(ctx: FeedsContext, limit) -> None:
     # throttled count is what keeps it from reading as a clean run (ISSUE-347).
     if error_total or (polled and throttled_total == polled):
         payload["status"] = "partial_error"
-    _output(payload)
+    return payload
+
+
+def _framework_conn():
+    """Istota's own database, to read, or None when it cannot be opened."""
+    path = os.environ.get("ISTOTA_DB_PATH")
+    if not path:
+        return None
+    try:
+        return connect_read_only(path)
+    except (sqlite3.Error, OSError) as e:
+        logger.warning("feeds: the framework database cannot be opened: %s", type(e).__name__)
+        return None
+
+
+def _poll_sources(ctx: FeedsContext, *, deadline: float) -> list:
+    from istota.feeds.providers.gmail import poll_due_sources
+
+    framework_conn = _framework_conn() if ctx.gmail.token else None
+    try:
+        return poll_due_sources(
+            ctx, token=ctx.gmail.token, refused=ctx.gmail.refused,
+            framework_conn=framework_conn, now=datetime.now(timezone.utc), deadline=deadline,
+        )
+    finally:
+        if framework_conn is not None:
+            framework_conn.close()
+
+
+def _add_sources(payload: dict, results: list) -> None:
+    """Add the sources to the run's report, by the rules `_poll_report` has for
+    feeds. What the user has to put right is not an error."""
+    from istota.feeds.providers.gmail import ACCESS_REASONS
+
+    failed = [r for r in results if r.reason and r.reason not in ACCESS_REASONS]
+    throttled = [r for r in results if r.rate_limited]
+    payload["sources"] = [
+        {
+            "source_id": r.source_id, "new_entries": r.new_entries, "reason": r.reason,
+            "rate_limited": r.rate_limited, "more": r.more,
+        }
+        for r in results
+    ]
+    payload["new_entries"] += sum(r.new_entries for r in results)
+    payload["errors"] += len(failed)
+    payload["throttled"] += len(throttled)
+    if failed or (results and len(throttled) == len(results)):
+        payload["status"] = "partial_error"
 
 
 @cli.command("poll")
@@ -552,7 +608,9 @@ def _poll_due(ctx: FeedsContext, limit) -> None:
 @pass_ctx
 def cmd_poll(ctx: FeedsContext, limit) -> None:
     """Poll every feed whose ``next_poll_at`` is in the past."""
-    _poll_due(ctx, limit)
+    from istota.feeds.models import DEFAULT_MAX_RUN_SECONDS
+
+    _output(_poll_report(_poll_feeds(ctx, limit, max_run_seconds=DEFAULT_MAX_RUN_SECONDS)))
 
 
 @cli.command("run-scheduled")
@@ -567,10 +625,48 @@ def cmd_run_scheduled(ctx: FeedsContext, limit) -> None:
     subscription list. The due list is ordered oldest-first, so a backlog
     larger than the cap drains over consecutive ticks rather than being
     dropped. ``--limit`` still overrides, in both directions.
-    """
-    from istota.feeds.models import DEFAULT_SCHEDULED_POLL_LIMIT
 
-    _poll_due(ctx, DEFAULT_SCHEDULED_POLL_LIMIT if limit is None else limit)
+    Sources are polled after the feeds, when the daemon gave this run a Gmail
+    token or a reason for none. A run it gave neither leaves them due: it is
+    not the module's job, and has no answer to store on them. Neither half
+    failing stops the other. The two share ``DEFAULT_MAX_RUN_SECONDS``.
+    """
+    from istota.feeds.models import (
+        DEFAULT_MAX_RUN_SECONDS,
+        DEFAULT_SCHEDULED_POLL_LIMIT,
+        SOURCES_RUN_SECONDS,
+    )
+
+    if limit is None:
+        limit = DEFAULT_SCHEDULED_POLL_LIMIT
+    if ctx.gmail is None:
+        payload = _poll_report(_poll_feeds(ctx, limit, max_run_seconds=DEFAULT_MAX_RUN_SECONDS))
+        _output({**payload, "sources": []})
+        return
+
+    deadline = monotonic() + DEFAULT_MAX_RUN_SECONDS
+    outcomes: list = []
+    feeds_error = None
+    try:
+        outcomes = _poll_feeds(
+            ctx, limit, max_run_seconds=DEFAULT_MAX_RUN_SECONDS - SOURCES_RUN_SECONDS,
+        )
+    except Exception as e:  # noqa: BLE001 — raised again once the sources are done
+        feeds_error = e
+
+    payload = _poll_report(outcomes)
+    try:
+        _add_sources(payload, _poll_sources(ctx, deadline=deadline))
+    except Exception as e:  # noqa: BLE001 — the feeds' own result stands
+        # Its text is left out: this run holds a token and somebody's mail.
+        logger.warning("feeds: polling the sources failed: %s", type(e).__name__)
+        payload.update(
+            status="partial_error", errors=payload["errors"] + 1, sources=[],
+            sources_error=type(e).__name__,
+        )
+    if feeds_error is not None:
+        raise feeds_error
+    _output(payload)
 
 
 @cli.command("prune")

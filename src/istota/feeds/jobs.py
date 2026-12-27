@@ -5,8 +5,8 @@ these jobs into the ``scheduled_jobs`` table. Names use the
 ``_module.feeds.`` prefix so CRON.md orphan deletion never touches them.
 
 Two jobs are auto-seeded. ``run_scheduled`` polls every feed whose
-``next_poll_at`` is in the past; the scheduler looks every five
-minutes and queues it only when a feed is due (#933). ``prune`` applies
+``next_poll_at`` is in the past, then every source (a Gmail label); the
+scheduler looks every five minutes and queues it only when one is due (#933). ``prune`` applies
 the entry retention policy once a day. Users wanting a
 narrated/observable poll can add their own prompt-based job to CRON.md.
 
@@ -21,6 +21,14 @@ from dataclasses import dataclass
 
 MODULE_PREFIX = "_module.feeds."
 
+RUN_SCHEDULED_JOB = f"{MODULE_PREFIX}run_scheduled"
+RUN_SCHEDULED_ARGS = ("run-scheduled",)
+
+# How `scheduler._feeds_gmail_env` gives that job's process its Gmail token, or
+# why there is none. The process takes both out of its environment at start.
+GMAIL_TOKEN_VAR = "FEEDS_GMAIL_TOKEN"
+GMAIL_REFUSED_VAR = "FEEDS_GMAIL_REFUSED"
+
 
 @dataclass(frozen=True)
 class ModuleJob:
@@ -32,10 +40,10 @@ class ModuleJob:
 
 DEFAULT_JOBS: tuple[ModuleJob, ...] = (
     ModuleJob(
-        name=f"{MODULE_PREFIX}run_scheduled",
+        name=RUN_SCHEDULED_JOB,
         cron="*/5 * * * *",
         skill="feeds",
-        skill_args=("run-scheduled",),
+        skill_args=RUN_SCHEDULED_ARGS,
     ),
     # Entry retention, daily and off-peak. The minute is off the poll's
     # five-minute boundary so the two are not *dispatched* on the same tick,
@@ -61,7 +69,7 @@ def jobs_for_user(feeds_context, user_id: str) -> list[dict]:
     Returns dicts with ``name``, ``cron``, ``skill``, ``skill_args``
     (JSON-encoded ``list[str]``). Consumed by
     ``_sync_feeds_module_jobs``. Always seeds both jobs: the scheduler
-    queues no poll when no feed is due (#933), and the prune cheaply no-ops
+    queues no poll when no feed or source is due (#933), and the prune cheaply no-ops
     when nothing is over its age window or its per-feed maximum.
     """
     if feeds_context is None:
