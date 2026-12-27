@@ -124,6 +124,21 @@ class TestImport:
             assert row is not None
 
 
+def test_a_gmail_address_is_not_a_legacy_subscription(ctx):
+    """The file is older than Gmail labels, and a label is no row in `feeds`."""
+    _write_toml(_legacy_path(ctx), """
+[[feeds]]
+url = "gmail:Newsletters"
+[[feeds]]
+url = "gmail-newsletter:3"
+[[feeds]]
+url = "https://example.com/feed.xml"
+""")
+    assert migrate_legacy_toml(ctx)["feeds_added"] == 1
+    with feeds_db.connect(ctx.db_path) as conn:
+        assert [f.url for f in feeds_db.list_feeds(conn)] == ["https://example.com/feed.xml"]
+
+
 class TestIdempotence:
     def test_second_run_is_noop(self, ctx):
         _write_toml(_legacy_path(ctx), _SAMPLE)

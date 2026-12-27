@@ -123,6 +123,15 @@ class TestAdd:
         with pytest.raises(sources.SourceError, match='"Old name"'):
             _add(conn, "New name", label_id="Label_7")
 
+    def test_a_label_known_by_its_new_name_is_refused(self, conn):
+        source = _add(conn, "Old name", label_id="Label_7")
+        sources.set_label(conn, source.id, label_id="Label_7", label_name="New name")
+        with pytest.raises(sources.SourceError, match='"New name"'):
+            _add(conn, "New name")
+        assert sources.find_source(conn, "gmail:New name").id == source.id
+        assert sources.find_source(conn, "gmail:Old name").id == source.id
+        assert sources.find_source(conn, "gmail:Other") is None
+
     def test_two_unresolved_labels_do_not_clash(self, conn):
         _add(conn, "One")
         _add(conn, "Two")

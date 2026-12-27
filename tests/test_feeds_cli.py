@@ -10,7 +10,7 @@ import pytest
 from click.testing import CliRunner
 
 from istota.feeds import db as feeds_db
-from istota.feeds import poller
+from istota.feeds import poller, sources
 from istota.feeds.cli import cli
 from istota.feeds.workspace import synthesize_feeds_context
 
@@ -946,3 +946,293 @@ class TestStoredUnsafeLinksAreNotPassedOn:
             conn.commit()
         out = json.loads(_invoke(ctx, ["entries"]).output)
         assert out["entries"][0]["image_urls"] == ["https://cdn.example.com/a.jpg"]
+
+
+# ---------------------------------------------------------------------------
+# Gmail labels and the newsletters under them
+# ---------------------------------------------------------------------------
+
+
+NOW = datetime(2026, 3, 1, 12, 0, tzinfo=timezone.utc)
+LATER = "9999-01-01T00:00:00+00:00"
+
+
+def _run_ok(ctx, *args):
+    r = _invoke(ctx, list(args))
+    assert r.exit_code == 0, r.output
+    return json.loads(r.output)
+
+
+def _run_refused(ctx, *args):
+    """The error text of a command that has to answer with the error envelope."""
+    r = _invoke(ctx, list(args))
+    assert r.exit_code == 1, r.output
+    out = json.loads(r.output)
+    assert out["status"] == "error"
+    return out["error"]
+
+
+def _newsletter(ctx, source_url, title, *, sender=None, issues=0):
+    """A newsletter with stored issues, as a poll leaves it. Returns its row."""
+    sender = sender or title.split()[0].lower()
+    with feeds_db.connect(ctx.db_path) as conn:
+        source = sources.find_source(conn, source_url)
+        feed_id = sources.route_identity(
+            conn, source.id, identity=f"from:{sender}@example.com", title=title,
+            subject="Issue 1", text="Good morning.", now=NOW,
+        )
+        for n in range(issues):
+            conn.execute(
+                "INSERT INTO feed_entries(feed_id, guid, title, fetched_at, last_seen_at) "
+                "VALUES (?, ?, 'Issue', '2026-03-01T12:00:00+00:00', '2026-03-01T12:00:00+00:00')",
+                (feed_id, f"gmail:{sender}{n}"),
+            )
+        conn.commit()
+        return next(n for n in sources.list_newsletters(conn) if n.feed_id == feed_id)
+
+
+def _stored(ctx, sql):
+    with feeds_db.connect(ctx.db_path) as conn:
+        return [tuple(r) for r in conn.execute(sql)]
+
+
+@pytest.fixture
+def label(ctx):
+    """A label with two newsletters, beside one ordinary feed."""
+    _run_ok(ctx, "add", "--url", "https://example.com/feed.xml")
+    _run_ok(ctx, "add", "--url", "gmail:Newsletters", "--category", "post")
+    ledger = _newsletter(ctx, "gmail:Newsletters", "Weekly Ledger", issues=2)
+    harbour = _newsletter(ctx, "gmail:Newsletters", "Harbour Notes", issues=1)
+    return ledger, harbour
+
+
+class TestAddGmailLabel:
+    def test_a_source_is_stored_and_no_feed(self, ctx):
+        out = _run_ok(ctx, "add", "--url", "gmail:News/Weekly reads?", "--category", "post")
+
+        assert out["source"]["url"] == "gmail:News/Weekly reads?"
+        assert out["source"]["category"] == "post"
+        assert "five minutes" in out["message"]
+        assert _stored(ctx, "SELECT COUNT(*) FROM feeds") == [(0,)]
+        assert _stored(
+            ctx,
+            "SELECT s.url, c.slug, s.poll_interval_minutes, s.next_poll_at, s.label_id "
+            "FROM feed_sources s JOIN feed_categories c ON c.id = s.category_id",
+        ) == [("gmail:News/Weekly reads?", "post", 15, None, None)]
+
+    def test_the_default_for_feeds_is_not_a_labels(self, ctx):
+        _seed_db(ctx, default_interval=240)
+        out = _run_ok(ctx, "add", "--url", "gmail:Newsletters")
+        assert out["source"]["poll_interval_minutes"] == 15
+
+    def test_an_interval_given_is_kept(self, ctx):
+        out = _run_ok(
+            ctx, "add", "--url", "gmail:Newsletters", "--poll-interval-minutes", "60",
+        )
+        assert out["source"]["poll_interval_minutes"] == 60
+
+    @pytest.mark.parametrize("args, said", [
+        (["--url", "gmail:"], "name of a Gmail label"),
+        (["--url", "gmail:harbour@example.com"], "add a Gmail filter"),
+        (["--url", "gmail:News", "--poll-interval-minutes", "1"], "5 minutes"),
+        (["--url", "gmail:News", "--title", "Mine"], "one feed per newsletter"),
+        (["--url", "gmail-newsletter:3"], "gmail:<label>"),
+        (["--url", "GMAIL-Newsletter:3"], "gmail:<label>"),
+    ])
+    def test_what_is_refused_stores_nothing(self, ctx, args, said):
+        assert said in _run_refused(ctx, "add", "--category", "post", *args)
+        for table in ("feeds", "feed_sources", "feed_categories"):
+            assert _stored(ctx, f"SELECT COUNT(*) FROM {table}") == [(0,)]
+
+    def test_the_same_label_twice_is_refused(self, ctx):
+        _run_ok(ctx, "add", "--url", "gmail:Newsletters")
+        assert "already added" in _run_refused(ctx, "add", "--url", "GMAIL: Newsletters")
+
+
+class TestListGmailLabel:
+    def test_the_source_and_whose_a_feed_is(self, ctx, label):
+        with feeds_db.connect(ctx.db_path) as conn:
+            conn.execute(
+                "UPDATE feed_sources SET last_error = 'Google needs to be connected again.', "
+                "last_error_reason = 'reconnect_needed', skipped_transactional = 3",
+            )
+            conn.commit()
+
+        out = _run_ok(ctx, "list")
+
+        [source] = out["sources"]
+        assert source["url"] == "gmail:Newsletters"
+        assert source["label"] == "Newsletters"
+        assert source["category_slug"] == "post"
+        assert source["last_error"] == "Google needs to be connected again."
+        assert source["last_error_reason"] == "reconnect_needed"
+        assert source["skipped_transactional"] == 3
+        assert "mailbox" not in source
+        assert out["count"] == 3
+        assert {f["title"]: f.get("source") for f in out["feeds"]} == {
+            None: None,
+            "Weekly Ledger": "gmail:Newsletters",
+            "Harbour Notes": "gmail:Newsletters",
+        }
+
+    def test_no_label(self, ctx):
+        assert _run_ok(ctx, "list")["sources"] == []
+
+
+class TestRemoveGmail:
+    def test_a_label_goes_with_its_feeds_and_nothing_else(self, ctx, label):
+        out = _run_ok(ctx, "remove", "--url", "gmail:Newsletters")
+
+        assert out["removed_url"] == "gmail:Newsletters"
+        assert out["feeds_removed"] == 2
+        assert _stored(ctx, "SELECT url FROM feeds") == [("https://example.com/feed.xml",)]
+        for table in ("feed_sources", "feed_newsletters", "feed_entries"):
+            assert _stored(ctx, f"SELECT COUNT(*) FROM {table}") == [(0,)]
+
+    def test_a_label_renamed_in_gmail_goes_by_either_name(self, ctx, label):
+        with feeds_db.connect(ctx.db_path) as conn:
+            conn.execute("UPDATE feed_sources SET label_name = 'Reading'")
+            conn.commit()
+        assert _run_ok(ctx, "remove", "--url", "gmail:Reading")["removed_url"] == "gmail:Newsletters"
+        assert _stored(ctx, "SELECT COUNT(*) FROM feed_sources") == [(0,)]
+
+    @pytest.mark.parametrize("url", ["gmail:Other", "gmail:", "gmail-newsletter:99"])
+    def test_an_unknown_one_errors(self, ctx, label, url):
+        assert url in _run_refused(ctx, "remove", "--url", url)
+        assert _stored(ctx, "SELECT COUNT(*) FROM feed_sources") == [(1,)]
+
+    @pytest.mark.parametrize("how", ["id", "url"])
+    def test_a_removed_newsletter_stays_removed(self, ctx, label, how):
+        ledger, _ = label
+        args = (
+            ("--id", str(ledger.feed_id)) if how == "id"
+            else ("--url", f"gmail-newsletter:{ledger.id}")
+        )
+        out = _run_ok(ctx, "remove", *args)
+
+        assert out["removed_newsletters"] == [{"id": ledger.id, "title": "Weekly Ledger"}]
+        [(removed_at,)] = _stored(
+            ctx, f"SELECT removed_at FROM feed_newsletters WHERE id = {ledger.id}",
+        )
+        assert removed_at
+        with feeds_db.connect(ctx.db_path) as conn:
+            assert sources.route_identity(
+                conn, ledger.source_id, identity=ledger.identity, title="Weekly Ledger",
+                subject="Issue 2", text="", now=NOW,
+            ) is None
+
+    def test_a_merged_feed_names_every_newsletter_it_took(self, ctx, label):
+        ledger, harbour = label
+        _run_ok(ctx, "newsletters", "merge", "--id", str(ledger.id), "--into", str(harbour.id))
+        out = _run_ok(ctx, "remove", "--id", str(harbour.feed_id))
+        assert {n["id"] for n in out["removed_newsletters"]} == {ledger.id, harbour.id}
+
+
+class TestRefreshGmail:
+    @pytest.fixture(autouse=True)
+    def _nothing_due(self, ctx, label):
+        with feeds_db.connect(ctx.db_path) as conn:
+            for table in ("feeds", "feed_sources"):
+                conn.execute(f"UPDATE {table} SET next_poll_at = ?, poll_claimed_until = ?",
+                             (LATER, LATER))
+            conn.commit()
+
+    def _due(self, ctx, table):
+        return [url for (url,) in _stored(
+            ctx, f"SELECT url FROM {table} WHERE next_poll_at IS NULL AND poll_claimed_until IS NULL",
+        )]
+
+    def test_all(self, ctx):
+        out = _run_ok(ctx, "refresh")
+        assert out["reset_count"] == 2
+        assert out["sources"] == ["gmail:Newsletters"]
+        assert self._due(ctx, "feeds") == ["https://example.com/feed.xml"]
+        assert self._due(ctx, "feed_sources") == ["gmail:Newsletters"]
+
+    def test_a_newsletters_feed_makes_its_label_due(self, ctx, label):
+        out = _run_ok(ctx, "refresh", "--id", str(label[0].feed_id))
+        assert out["reset_count"] == 1
+        assert out["sources"] == ["gmail:Newsletters"]
+        assert self._due(ctx, "feeds") == []
+        assert self._due(ctx, "feed_sources") == ["gmail:Newsletters"]
+
+    def test_an_ordinary_feed_leaves_the_label_alone(self, ctx):
+        [(feed_id,)] = _stored(ctx, "SELECT id FROM feeds WHERE source_id IS NULL")
+        out = _run_ok(ctx, "refresh", "--id", str(feed_id))
+        assert out["reset_count"] == 1
+        assert out["sources"] == []
+        assert self._due(ctx, "feed_sources") == []
+
+
+def test_poll_leaves_a_label_to_the_scheduled_run(ctx):
+    _run_ok(ctx, "add", "--url", "gmail:Newsletters")
+    out = _run_ok(ctx, "poll")
+    assert out["status"] == "ok"
+    assert out["sources"] == [{"url": "gmail:Newsletters", "status": "scheduled"}]
+    assert _stored(ctx, "SELECT next_poll_at, last_error FROM feed_sources") == [(None, None)]
+
+
+class TestNewsletters:
+    def _rows(self, ctx):
+        return {n["id"]: n for n in _run_ok(ctx, "newsletters", "list")["newsletters"]}
+
+    def test_list(self, ctx, label):
+        ledger, harbour = label
+        _run_ok(ctx, "remove", "--id", str(harbour.feed_id))
+
+        out = _run_ok(ctx, "newsletters", "list")
+
+        assert out["count"] == 2
+        rows = {n["id"]: n for n in out["newsletters"]}
+        assert rows[ledger.id] == {
+            "id": ledger.id, "source": "gmail:Newsletters", "title": "Weekly Ledger",
+            "identity": "from:weekly@example.com", "match_text": "",
+            "feed_id": ledger.feed_id, "category": "post", "category_slug": "post",
+            "last_issue_at": "2026-03-01T12:00:00+00:00", "removed": False,
+        }
+        assert rows[harbour.id]["removed"] is True
+        assert rows[harbour.id]["feed_id"] is None
+
+    def test_a_feed_deleted_some_other_way_reads_as_removed(self, ctx, label):
+        with feeds_db.connect(ctx.db_path) as conn:
+            conn.execute("DELETE FROM feeds WHERE id = ?", (label[0].feed_id,))
+            conn.commit()
+        assert self._rows(ctx)[label[0].id]["removed"] is True
+
+    def test_restore(self, ctx, label):
+        ledger, _ = label
+        _run_ok(ctx, "remove", "--id", str(ledger.feed_id))
+        out = _run_ok(ctx, "newsletters", "restore", "--id", str(ledger.id))
+        row = self._rows(ctx)[ledger.id]
+        assert (row["removed"], row["feed_id"]) == (False, out["feed_id"])
+
+    def test_merge(self, ctx, label):
+        ledger, harbour = label
+        out = _run_ok(
+            ctx, "newsletters", "merge", "--id", str(ledger.id), "--into", str(harbour.id),
+        )
+        assert out["feed_id"] == harbour.feed_id
+        assert {n["feed_id"] for n in self._rows(ctx).values()} == {harbour.feed_id}
+        assert _stored(
+            ctx, f"SELECT COUNT(*) FROM feed_entries WHERE feed_id = {harbour.feed_id}",
+        ) == [(3,)]
+
+    def test_split(self, ctx, label):
+        out = _run_ok(
+            ctx, "newsletters", "split", "--id", str(label[0].id),
+            "--match-text", "Ledger at the weekend", "--title", "Weekend Ledger",
+        )
+        [row] = [n for n in self._rows(ctx).values() if n["feed_id"] == out["feed_id"]]
+        assert (row["title"], row["match_text"]) == ("Weekend Ledger", "Ledger at the weekend")
+
+    @pytest.mark.parametrize("args, said", [
+        (["restore", "--id", "99"], "newsletter 99 does not exist"),
+        (["merge", "--id", "1", "--into", "99"], "newsletter 99 does not exist"),
+        (["merge", "--id", "1", "--into", "1"], "cannot be merged into itself"),
+        (["split", "--id", "1", "--match-text", "abc", "--title", "T"], "at least 4 characters"),
+        (["split", "--id", "1", "--match-text", "abcd", "--title", " "], "needs a title"),
+    ])
+    def test_a_refusal_is_the_error_envelope_and_changes_nothing(self, ctx, label, args, said):
+        before = self._rows(ctx)
+        assert said in _run_refused(ctx, "newsletters", *args)
+        assert self._rows(ctx) == before

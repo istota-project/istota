@@ -64,6 +64,10 @@ def add_source(
     """
     label = parse_gmail_source(url)
     _check_interval(poll_interval_minutes)
+    if label_id is None:
+        known = find_source(conn, url)
+        if known is not None:
+            raise SourceError(f'This label is already added, as "{known.label_name}".')
     stored_url = f"{GMAIL_SOURCE_SCHEME}{label}"
     row = conn.execute(
         """
@@ -99,6 +103,21 @@ def list_sources(conn: sqlite3.Connection) -> list[SourceRecord]:
 
 def get_source(conn: sqlite3.Connection, source_id: int) -> SourceRecord | None:
     row = conn.execute("SELECT * FROM feed_sources WHERE id = ?", (source_id,)).fetchone()
+    return _row_to_source(row) if row else None
+
+
+def find_source(conn: sqlite3.Connection, url: str) -> SourceRecord | None:
+    """The source ``gmail:<label>`` names: as it was added, or as Gmail calls
+    the label since. ``None`` also for a URL that names no label."""
+    try:
+        label = parse_gmail_source(url)
+    except ValueError:
+        return None
+    row = conn.execute(
+        "SELECT * FROM feed_sources WHERE url = ? OR label_name = ? "
+        "ORDER BY url = ? DESC, id LIMIT 1",
+        (f"{GMAIL_SOURCE_SCHEME}{label}", label, f"{GMAIL_SOURCE_SCHEME}{label}"),
+    ).fetchone()
     return _row_to_source(row) if row else None
 
 
@@ -178,6 +197,20 @@ def sources_due_for_poll(
         ORDER BY (next_poll_at IS NULL) DESC, next_poll_at ASC, id ASC
         """,
         params,
+    ).fetchall()
+    return [_row_to_source(r) for r in rows]
+
+
+def make_due(conn: sqlite3.Connection, source_id: int | None = None) -> list[SourceRecord]:
+    """Have the next scheduled run read one source, or every source.
+
+    A claim goes too, as in ``feeds refresh``: one left by a killed poll would
+    hold the source back.
+    """
+    rows = conn.execute(
+        "UPDATE feed_sources SET next_poll_at = NULL, poll_claimed_until = NULL "
+        "WHERE ? IS NULL OR id = ? RETURNING *",
+        (source_id, source_id),
     ).fetchall()
     return [_row_to_source(r) for r in rows]
 

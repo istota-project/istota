@@ -14,7 +14,14 @@ from pathlib import Path
 
 from istota.lib.egress_log import EGRESS_LIMITED_REASON, egress_limited, limited_refusal
 from istota.sandbox.host_paths import stage_resolved, write_resolved
-from istota.skills._cli import emit, fail, invoke_click, parse_and_resolve, run_skill_cli
+from istota.skills._cli import (
+    emit,
+    fail,
+    invoke_click,
+    parse_and_resolve,
+    run_skill_cli,
+    unwrap_inner_error,
+)
 from istota.skills._hostpath import READ, WRITE, host_path
 
 
@@ -49,10 +56,8 @@ def _run(args: list[str], *, gmail=None) -> dict:
             "error": f"{type(result.exception).__name__}: {result.exception}",
         }
     if result.exit_code not in (0, None):
-        return {
-            "status": "error",
-            "error": (result.stdout or f"exit {result.exit_code}").strip(),
-        }
+        raw = (result.stdout or f"exit {result.exit_code}").strip()
+        return {"status": "error", "error": unwrap_inner_error(raw)}
 
     output = (result.stdout or "").strip()
     if not output:
@@ -128,6 +133,17 @@ def cmd_remove(args):
     _output(_run(cli_args))
 
 
+def cmd_newsletters(args):
+    cli_args = ["newsletters", args.action]
+    if args.action != "list":
+        cli_args += ["--id", str(args.id)]
+    if args.action == "merge":
+        cli_args += ["--into", str(args.into)]
+    if args.action == "split":
+        cli_args += ["--match-text", args.match_text, "--title", args.title]
+    _output(_run(cli_args))
+
+
 def cmd_refresh(args):
     cli_args = ["refresh"]
     if args.id is not None:
@@ -178,11 +194,11 @@ def cmd_export_opml(args):
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="python -m istota.skills.feeds",
-        description="Native feeds (RSS / Atom / Tumblr / Are.na)",
+        description="Native feeds (RSS / Atom / Tumblr / Are.na / Gmail newsletters)",
     )
     sub = parser.add_subparsers(dest="command")
 
-    sub.add_parser("list", help="List subscribed feeds")
+    sub.add_parser("list", help="List subscribed feeds and Gmail labels")
     sub.add_parser("categories", help="List categories")
 
     p_ent = sub.add_parser("entries", help="List entries")
@@ -198,15 +214,27 @@ def build_parser():
     p_ent.add_argument("--order", choices=["published_at", "created_at", "id"])
     p_ent.add_argument("--direction", choices=["asc", "desc"])
 
-    p_add = sub.add_parser("add", help="Subscribe to a feed")
-    p_add.add_argument("--url", required=True)
-    p_add.add_argument("--title")
+    p_add = sub.add_parser("add", help="Subscribe to a feed, or to the newsletters under a Gmail label")
+    p_add.add_argument("--url", required=True, help="Feed URL, tumblr:NAME, arena:SLUG or gmail:LABEL")
+    p_add.add_argument("--title", help="Not for a Gmail label")
     p_add.add_argument("--category")
     p_add.add_argument("--poll-interval-minutes", type=int)
 
-    p_rm = sub.add_parser("remove", help="Unsubscribe from a feed")
-    p_rm.add_argument("--url")
-    p_rm.add_argument("--id", type=int)
+    p_rm = sub.add_parser("remove", help="Unsubscribe from a feed, a newsletter or a Gmail label")
+    p_rm.add_argument("--url", help="gmail:LABEL removes the label with all its feeds")
+    p_rm.add_argument("--id", type=int, help="Feed id")
+
+    p_news = sub.add_parser("newsletters", help="The newsletters found under Gmail labels")
+    news = p_news.add_subparsers(dest="action", required=True)
+    news.add_parser("list", help="List newsletters, removed ones too")
+    p_restore = news.add_parser("restore", help="Bring a removed newsletter back, with an empty feed")
+    p_merge = news.add_parser("merge", help="Move a newsletter and its issues to another's feed")
+    p_split = news.add_parser("split", help="Send later issues that contain a text to their own feed")
+    for p in (p_restore, p_merge, p_split):
+        p.add_argument("--id", type=int, required=True, help="Newsletter id, not a feed id")
+    p_merge.add_argument("--into", type=int, required=True, help="Newsletter id whose feed is kept")
+    p_split.add_argument("--match-text", required=True, help="Text only the issues to split off contain")
+    p_split.add_argument("--title", required=True, help="Title of the new feed")
 
     p_ref = sub.add_parser("refresh", help="Mark feeds as due for next poll")
     p_ref.add_argument("--id", type=int, help="Feed id; omit for all feeds")
@@ -267,6 +295,7 @@ def main(argv=None):
         "entries": cmd_entries,
         "add": cmd_add,
         "remove": cmd_remove,
+        "newsletters": cmd_newsletters,
         "refresh": cmd_refresh,
         "poll": cmd_poll,
         "run-scheduled": cmd_run_scheduled,
