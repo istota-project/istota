@@ -69,6 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An approval opened from the bell shows the question. A long answer was cut off before it, so you saw only how the answer began. Open now takes you to the message in the chat that the approval is about.
 - On a phone the icons at the bottom of a feed card are evenly spaced, and the tap areas of the star and the expand button are the same size and centred on their icons. A star you take off no longer stays amber after the tap.
 - `f` stars the feed post that is open. It starred the one under the pointer in the page behind it.
+- On the Claude Code brain, "Prompt is too long", "Invalid API key" and a few more refusals reached you as the bot's answer, and after a `!steer` note they replaced the answer you already had. The task fails now, is not tried again, and the message says what the problem is. When a picture made the request too large, the bot answers without it and says so.
 - A long article in the feed list is marked as read. One more than two screens tall never was.
 - A feed post or newsletter with a very large number of `&` signs, no-break spaces or signs such as `©` and `«` no longer holds up the feed check, the Feeds page or a briefing for minutes.
 - Only the users in `[devbox] users` are offered the devbox, and only their builds run in it. Where some users had one, everyone else's tasks were offered it too, and their `npm`, `node`, `uv` and similar commands failed. Those now run in the task's sandbox. An empty list is nobody.

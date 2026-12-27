@@ -666,12 +666,44 @@ def _post_policy_refusal_alert(
         )
 
 
-def _format_error_for_user(error_text: str) -> str:
+_LOCKED_OUT = (
+    "Can't authenticate with Anthropic — locked out of my own brain. "
+    "This needs human intervention."
+)
+
+
+_TOO_MUCH_RE = re.compile(r"too (?:long|large)|exceed", re.IGNORECASE)
+
+
+def _permanent_error_for_user(status: int, error_text: str) -> str:
+    """The message for a provider failure that a second try cannot change."""
+    if status in (401, 403):
+        return _LOCKED_OUT
+    if status == 404:
+        return (
+            "Anthropic doesn't have the model I was told to use, or won't let me "
+            "use it. Pick another model for this one."
+        )
+    if status == 413 or _TOO_MUCH_RE.search(error_text):
+        return (
+            "That was too much for me to take in at once. Ask for a smaller piece "
+            "of it, or start a new conversation."
+        )
+    return (
+        "Anthropic turned that request down as invalid, and sending it again "
+        "won't help. This needs human intervention."
+    )
+
+
+def _format_error_for_user(error_text: str, api_status: int | None = None) -> str:
     """
     Convert raw error text to a user-friendly message for Talk.
 
     Handles API errors, OOM, timeouts, and other common failure modes.
     Logs the full error details but returns a friendly message with personality.
+
+    ``api_status`` is ``task.permanent_api_status``, which knows a failure whose
+    text carries no status.
     """
     from .executor import FALLBACK_EXHAUSTED_MARKER
 
@@ -683,6 +715,13 @@ def _format_error_for_user(error_text: str) -> str:
             "Both my primary and backup brains are unavailable right now — the "
             "provider is having a moment. Try again shortly."
         )
+
+    if api_status is not None and not _is_policy_refusal(error_text):
+        logger.debug(
+            "permanent API error for user message: status=%d, %s",
+            api_status, error_text[:300],
+        )
+        return _permanent_error_for_user(api_status, error_text)
 
     parsed = parse_api_error(error_text)
     if parsed:
@@ -698,7 +737,7 @@ def _format_error_for_user(error_text: str) -> str:
         elif status == 429:
             return "Being throttled by the mothership. Apparently I'm too chatty. Give it a minute."
         elif status in (401, 403):
-            return "Can't authenticate with Anthropic — locked out of my own brain. This needs human intervention."
+            return _LOCKED_OUT
         elif status == 400 and _is_policy_refusal(error_text):
             return "Content triggered the API safety filter and couldn't be processed. Check the alerts channel for details."
         else:
@@ -723,7 +762,7 @@ def _format_error_for_user(error_text: str) -> str:
     return "Something went sideways and I'm not entirely sure what. Resurfacing — try again?"
 
 
-def _error_event_message(error_text: str) -> str:
+def _error_event_message(error_text: str, api_status: int | None = None) -> str:
     """The user-facing message for a terminal ``error`` task event.
 
     Stream surfaces (web chat, REPL) render this payload directly as the turn
@@ -732,13 +771,16 @@ def _error_event_message(error_text: str) -> str:
     `FALLBACK_EXHAUSTED_MARKER`, would reach the user verbatim there (ISSUE-212
     asks that they never do).
 
-    Only *provider-availability* failures are reworded; every other failure
-    keeps its original text, which is usually the most useful thing a developer
-    watching the REPL can see. The raw text is still stored on `tasks.error`
-    either way.
+    Only *provider* failures are reworded: an unavailable one, and one a retry
+    cannot change (``api_status``), whose text is the CLI talking to somebody at
+    its own prompt. Every other failure keeps its original text, which is
+    usually the most useful thing a developer watching the REPL can see. The raw
+    text is still stored on `tasks.error` either way.
     """
     from .executor import FALLBACK_EXHAUSTED_MARKER
 
+    if api_status is not None and not _is_policy_refusal(error_text):
+        return _format_error_for_user(error_text, api_status)
     if FALLBACK_EXHAUSTED_MARKER in error_text or is_transient_api_error(error_text):
         return _format_error_for_user(error_text)
     return error_text[:500]
@@ -807,8 +849,9 @@ def retry_flags(task, result: str, *, success: bool) -> dict[str, bool]:
             "is_cancelled": False, "is_policy": False, "is_oom": False,
             "is_requeued": False, "is_permanent": False, "is_sigpipe": False,
         }
+    is_cancelled = result == "Cancelled by user"
     return {
-        "is_cancelled": result == "Cancelled by user",
+        "is_cancelled": is_cancelled,
         "is_policy": _is_policy_refusal(result),
         "is_oom": "killed (likely out of memory)" in result,
         "is_requeued": _is_shutdown_collateral(result),
@@ -816,9 +859,13 @@ def retry_flags(task, result: str, *, success: bool) -> dict[str, bool]:
         # oversized prompt) fails identically on every attempt, so the
         # 1/4/16-minute ladder buys nothing but delay (ISSUE-212). The brain
         # already skips its own in-brain retry for these; this is the task
-        # level. Banner-gated so a normal answer discussing a 400 can't
-        # suppress a legitimate retry.
-        "is_permanent": is_api_error_banner(result) and is_permanent_api_error(result),
+        # level. The brain says so on the task where it had the status. The
+        # text is read for a brain that did not, banner-gated so a normal
+        # answer discussing a 400 can't suppress a legitimate retry.
+        "is_permanent": not is_cancelled and (
+            task.permanent_api_status is not None
+            or (is_api_error_banner(result) and is_permanent_api_error(result))
+        ),
         # A command task killed by SIGPIPE is the second non-retryable class,
         # and the reason is stronger than "the retry cannot help". `pipefail`
         # turned `<producer> | head -N` from exit 0 into exit 141, and the
@@ -3807,7 +3854,10 @@ def run_task_inline(
         else:
             event_writer.emit(
                 "error",
-                {"message": _error_event_message(result), "stop_reason": "error"},
+                {
+                    "message": _error_event_message(result, task.permanent_api_status),
+                    "stop_reason": "error",
+                },
             )
         event_writer.emit("done", {
             "stop_reason": "completed" if success else "error",
@@ -5759,7 +5809,9 @@ def _process_one_task(
                     db.log_task(conn, task_id, "info", "Suppressed error delivery for automated task")
                 elif plan_talk and talk_token:
                     # Use user-friendly error message, not raw error
-                    friendly_error = _format_error_for_user(result)
+                    friendly_error = _format_error_for_user(
+                        result, task.permanent_api_status,
+                    )
                     # A run that died on the clock usually had something worth
                     # reading (ISSUE-372) — deliver it rather than sending an
                     # apology and silently dropping half an hour of work.
@@ -5785,7 +5837,7 @@ def _process_one_task(
                     # `tests/test_email_self_reply_residue.py::TestAPermanent
                     # FailureReachesTheUser`, which pins both directions.
                     _failed_detail = (
-                        f"{_format_error_for_user(result)}\n\n"
+                        f"{_format_error_for_user(result, task.permanent_api_status)}\n\n"
                         "Nothing was sent in reply. Resend the mail to try again."
                     )
                     failure_alert = _with_partial_work(
@@ -5932,7 +5984,8 @@ def _process_one_task(
                 event_writer.emit("cancelled")
             else:
                 event_writer.emit("error", {
-                    "message": _error_event_message(result), "stop_reason": "error",
+                    "message": _error_event_message(result, task.permanent_api_status),
+                    "stop_reason": "error",
                 })
             event_writer.emit("done", {
                 "stop_reason": "completed" if success else "error",
