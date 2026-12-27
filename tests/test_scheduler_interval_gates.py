@@ -56,6 +56,9 @@ from istota.scheduler import (
 # (both run on every tick — `backup-stale-alert` is in the table only so its
 # position, immediately after the snapshot gate, stays stated in one place).
 EXPECTED_BINDINGS: list[tuple[str, str | None]] = [
+    # Added after the baseline extraction: the admin page's scheduler badge
+    # (ISSUE-1536), first so no other gate of the pass can delay it.
+    ("loop-alive", None),
     ("briefings", "briefing_check_interval"),
     ("shared-blocks", "briefing_check_interval"),
     # Added after the baseline extraction: shared-block Run now (ISSUE-700).

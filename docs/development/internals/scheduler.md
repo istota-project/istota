@@ -41,6 +41,7 @@ Each periodic check is one `IntervalGate` row in `build_interval_gates` (`schedu
 
 | Gate | Interval | Thread |
 |---|---|---|
+| `loop-alive` (the scheduler badge on the admin page) | 30s | loop |
 | `briefings` (personal and group) | `briefing_check_interval` (60s) | loop |
 | `shared-blocks` | `briefing_check_interval` | loop; generation on worker threads |
 | `shared-block-request`, `health-extract-request`, `avatar-upload`, `money-classify-request`, `money-convert-request`, `mail-account-test-request`, `notification-handoff` | 1s | loop; each hands real work to a thread |

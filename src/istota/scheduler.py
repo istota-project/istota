@@ -12215,6 +12215,7 @@ def build_interval_gates(
     gate it runs reads any, and building the closures costs nothing since they
     are never called.
     """
+    from . import doctor
     from .llm.discovery import REFRESH_INTERVAL_SECONDS as model_catalogue_interval
 
     keeper: dict[str, threading.Thread] = (
@@ -12535,7 +12536,19 @@ def build_interval_gates(
     def _heartbeats(now: float) -> None:
         _run_heartbeat_checks(config)
 
+    def _loop_alive(now: float) -> None:
+        doctor.record_loop_alive(config)
+
     return [
+        # The admin page's scheduler badge. Never on a thread: only the loop's
+        # own stamp stops when the loop stalls. First, so that no other gate of
+        # the pass can delay it.
+        IntervalGate(
+            name="loop-alive",
+            run=_loop_alive,
+            fixed_interval=doctor.LOOP_ALIVE_INTERVAL_SECONDS,
+            on_error="Error recording that the loop is alive: %s",
+        ),
         IntervalGate(
             name="briefings",
             run=_briefings,

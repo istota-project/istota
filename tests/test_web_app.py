@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1612,10 +1613,87 @@ class TestAdminStats:
             data = resp.json()
             assert data["tasks"]["error_rate_24h"] == 0.0
 
-    async def test_admin_stats_timestamps_normalized_to_iso_z(self, tmp_path):
-        """Backend must emit a single canonical timestamp shape."""
+    async def _admin_system(self, config):
+        transport = ASGITransport(app=_patch_app(config))
+        async with AsyncClient(transport=transport, base_url="https://example.com") as client:
+            cookies = await self._login(client, "alice")
+            resp = await client.get("/istota/api/admin/stats", cookies=cookies)
+            return resp.json()["system"]
+
+    @staticmethod
+    def _loop_seen(config, age_seconds):
+        """The daemon's own record, with its stamp moved back."""
+        from istota import db, doctor
+
+        doctor.record_loop_alive(config)
+        at = (datetime.now(timezone.utc) - timedelta(seconds=age_seconds)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+        with db.get_db(config.db_path) as conn:
+            row = db.shared_kv_get(conn, doctor.REPORT_NAMESPACE, doctor._LOOP_KEY)
+            value = json.dumps({**json.loads(row["value"]), "at": at})
+            db.shared_kv_set(conn, doctor.REPORT_NAMESPACE, doctor._LOOP_KEY, value, "daemon")
+        return at
+
+    @pytest.mark.parametrize("old_task", [True, False])
+    async def test_admin_scheduler_is_healthy_on_an_idle_install(self, tmp_path, old_task):
+        """#1536: the badge read the last task's time, so an install with
+        nothing to do showed a running daemon as Stale."""
         from istota import db
         config = self._config_with_admin(tmp_path)
+        if old_task:
+            with db.get_db(config.db_path) as conn:
+                tid = db.create_task(conn, "old", "alice", source_type="talk")
+                conn.execute("UPDATE tasks SET status = 'completed', "
+                             "updated_at = '2026-01-01 00:00:00' WHERE id = ?", (tid,))
+        at = self._loop_seen(config, 20)
+
+        system = await self._admin_system(config)
+        assert system["scheduler_healthy"] is True
+        assert system["last_scheduler_run"] == at
+
+    async def test_admin_scheduler_is_stale_when_only_tasks_are_fresh(self, tmp_path):
+        """#1536: a message sent to a dead daemon inserts a task and must not
+        renew the badge."""
+        from istota import db
+        config = self._config_with_admin(tmp_path)
+        at = self._loop_seen(config, 3600)
+        with db.get_db(config.db_path) as conn:
+            db.create_task(conn, "unclaimed", "alice", source_type="web")
+
+        system = await self._admin_system(config)
+        assert system["scheduler_healthy"] is False
+        assert system["last_scheduler_run"] == at
+
+    async def test_admin_scheduler_is_stale_with_no_record(self, tmp_path):
+        from istota import db
+        config = self._config_with_admin(tmp_path)
+        with db.get_db(config.db_path) as conn:
+            db.create_task(conn, "unclaimed", "alice", source_type="web")
+
+        system = await self._admin_system(config)
+        assert system["scheduler_healthy"] is False
+        assert system["last_scheduler_run"] is None
+
+    @pytest.mark.parametrize("stall_seconds, age, healthy", [
+        (180, 200, True),   # a pass just short of the watchdog's stall, plus a write interval
+        (180, 300, False),
+        (900, 800, True),
+        (0, 200, True),     # the watchdog is off; the default still bounds the badge
+        (0, 300, False),
+    ])
+    async def test_admin_scheduler_allows_a_pass_under_the_stall_threshold(
+        self, tmp_path, stall_seconds, age, healthy,
+    ):
+        config = self._config_with_admin(tmp_path)
+        config.scheduler.loop_stall_alert_seconds = stall_seconds
+        self._loop_seen(config, age)
+        assert (await self._admin_system(config))["scheduler_healthy"] is healthy
+
+    async def test_admin_stats_timestamps_normalized_to_iso_z(self, tmp_path):
+        """Backend must emit a single canonical timestamp shape."""
+        from istota import db, doctor
+        config = self._config_with_admin(tmp_path)
+        doctor.record_loop_alive(config)
         with db.get_db(config.db_path) as conn:
             tid = db.create_task(conn, "task", "alice", source_type="talk")
             conn.execute(

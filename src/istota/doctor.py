@@ -81,6 +81,8 @@ from istota.sandbox import cgroup as task_cgroup
 from istota.sandbox.user_scope import is_within, paths_overlap
 
 if TYPE_CHECKING:  # pragma: no cover - typing only; a runtime import is a cycle
+    import sqlite3
+
     from .config import Config
     from istota.usage.subscription import UsageSnapshot, UsageWindow
 
@@ -13987,6 +13989,9 @@ _DEEP_REPORT_KEY = "deep_report"
 _REQUEST_KEY = "request"
 _SANDBOX_KEY = "sandbox"
 _ANSWERED_KEY = "answered"
+_LOOP_KEY = "loop"
+# How often the main loop says it is alive.
+LOOP_ALIVE_INTERVAL_SECONDS = 30
 # The request poll runs on the scheduler's dispatch loop every tick, so a held
 # write lock skips the tick rather than stalling it.
 _REQUEST_POLL_BUSY_MS = 2000
@@ -14054,6 +14059,48 @@ def daemon_sandbox_verdict(config: "Config") -> bool | None:
     if row is None:
         return None
     return bool(json.loads(row["value"]).get("effective"))
+
+
+def record_loop_alive(config: "Config") -> None:
+    """Stamp a pass of the daemon's main loop, for the admin page. Never raises.
+
+    Called on the loop thread, so a stalled loop stops stamping, and a held
+    write lock costs one stamp rather than a stall.
+    """
+    if not Path(config.db_path).exists():
+        return
+    from istota import db
+
+    value = json.dumps({"at": _report_now()})
+    try:
+        with db.get_db(config.db_path, busy_timeout_ms=_REQUEST_POLL_BUSY_MS) as conn:
+            db.shared_kv_set(conn, REPORT_NAMESPACE, _LOOP_KEY, value, "daemon")
+    except Exception as exc:  # noqa: BLE001 - a record, not the loop
+        logger.warning("doctor_loop_alive_unwritten err=%s", exc)
+
+
+def loop_health(
+    conn: "sqlite3.Connection", config: "Config", now: datetime,
+) -> tuple[str | None, bool]:
+    """When the daemon's main loop last said it was alive, and whether that is recent.
+
+    A pass may take up to the stall watchdog's threshold before it counts as a
+    stall, so the bound is that plus two stamps, one of them lost to a lock.
+    """
+    from istota import db
+
+    from .config import SchedulerConfig
+
+    row = db.shared_kv_get(conn, REPORT_NAMESPACE, _LOOP_KEY)
+    if row is None:
+        return None, False
+    at = json.loads(row["value"])["at"]
+    # 0 turns the watchdog off, not the badge.
+    stall = config.scheduler.loop_stall_alert_seconds
+    if stall <= 0:
+        stall = SchedulerConfig().loop_stall_alert_seconds
+    limit = timedelta(seconds=stall + 2 * LOOP_ALIVE_INTERVAL_SECONDS)
+    return at, now - datetime.fromisoformat(at) < limit
 
 
 def daemon_listing_key_present(config: "Config") -> bool | None:
