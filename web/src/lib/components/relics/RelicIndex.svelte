@@ -1,9 +1,10 @@
 <script lang="ts">
   /**
    * The Relics index of the Files page: the pages Istota made for this user, and
-   * from each row who it is shared with, the devices that open it, and its removal. A
-   * relic opens at an address of the server's own, outside the app's router, so
-   * its link is a full page load.
+   * from each row who it is shared with, the devices that open it, and its removal.
+   * Below them are the ones other people shared with this user, which can only be
+   * opened. A relic opens at an address of the server's own, outside the app's
+   * router, so its link is a full page load.
    */
   import { onDestroy, onMount } from 'svelte';
   import { AppWindow } from '@lucide/svelte';
@@ -50,6 +51,7 @@
     onAuthLost: () => void;
   } = $props();
 
+  const uid = $props.id();
   const LOAD_ERROR = 'Relics could not be loaded.';
 
   let data = $state<RelicList | null>(null);
@@ -65,6 +67,7 @@
   let devicesOf = $state('');
   // Read off the list, so the dialog follows a removal.
   const withDevices = $derived(data?.relics.find((relic) => relic.id === devicesOf) ?? null);
+  const shared = $derived(data?.shared_with_you ?? []);
   const loads = latest();
   onDestroy(() => loads.dispose());
 
@@ -160,15 +163,16 @@
     return relic.source_path.startsWith('/') ? null : relic.source_path;
   }
 
+  function open(address: string): KebabItem {
+    return { label: 'Open', href: address, reload: true };
+  }
+
   function actions(relic: Relic): KebabItem[] {
     const path = ownPath(relic);
     return [
       ...(relic.missing
         ? []
-        : [
-            { label: 'Open', href: relic.address },
-            { label: 'Share', onSelect: () => sharing.ask(relic) },
-          ]),
+        : [open(relic.address), { label: 'Share', onSelect: () => sharing.ask(relic) }]),
       ...(relic.share ? [{ label: 'Stop sharing', onSelect: () => stopping.ask(relic) }] : []),
       { label: 'Devices', onSelect: () => showDevices(relic) },
       ...(path ? [{ ...revealSource(path), label: 'Reveal source file' }] : []),
@@ -177,12 +181,16 @@
   }
 </script>
 
+{#snippet link(title: string, address: string)}
+  <a class="index-name" href={address} data-sveltekit-reload>{title}</a>
+{/snippet}
+
 <section class="index relic-index" aria-label={label}>
   <LoadState {loading} error={loadError} onRetry={retry} loadingLabel="Loading relics…">
     {#if off}
       <EmptyState>Relics are switched off on this server.</EmptyState>
     {:else if data && data.relics.length === 0}
-      <EmptyState title="No relics yet">
+      <EmptyState title={shared.length ? 'No relics of your own yet' : 'No relics yet'}>
         Relics are things {botName} makes for you: pages, documents, dashboards, small apps. Ask for one
         in chat, and it shows up here.
       </EmptyState>
@@ -214,7 +222,7 @@
               {#if relic.missing}
                 <span class="index-name">{relic.title}</span>
               {:else}
-                <a class="index-name" href={relic.address} data-sveltekit-reload>{relic.title}</a>
+                {@render link(relic.title, relic.address)}
               {/if}
             {/snippet}
             <span class="caption">
@@ -254,6 +262,23 @@
             {/if}
             {#snippet trailing()}
               <KebabMenu ariaLabel="Actions for {relic.title}" items={actions(relic)} />
+            {/snippet}
+          </IndexRow>
+        {/each}
+      </ul>
+    {/if}
+    {#if !off && shared.length}
+      <h2 class="micro-label shared-title" id="{uid}-shared">Shared with you</h2>
+      <ul class="list-reset" aria-labelledby="{uid}-shared">
+        {#each shared as relic (relic.id)}
+          <IndexRow aria-label={relic.title} icon={AppWindow}>
+            {#snippet name()}{@render link(relic.title, relic.address)}{/snippet}
+            <span class="caption">
+              Shared by {relic.owner.display_name}, until
+              <Timestamp value={relic.expires_at} empty="they stop it" />
+            </span>
+            {#snippet trailing()}
+              <KebabMenu ariaLabel="Actions for {relic.title}" items={[open(relic.address)]} />
             {/snippet}
           </IndexRow>
         {/each}
@@ -326,5 +351,8 @@
     flex-direction: column;
     min-height: 0;
     overflow-y: auto;
+  }
+  .shared-title {
+    padding: var(--space-4) var(--space-3) var(--space-2);
   }
 </style>

@@ -2993,8 +2993,21 @@ export interface Relic {
   share: RelicShare | null;
 }
 
+/** A relic somebody shared, as those it is shared with see it: the version they are served. */
+export interface SharedRelic {
+  id: string;
+  title: string;
+  /** Where it opens, a path on this origin. The server's page, not the app's. */
+  address: string;
+  owner: { user_id: string; display_name: string };
+  /** Null until its owner stops sharing it. */
+  expires_at: string | null;
+}
+
 export interface RelicList {
   relics: Relic[];
+  /** What others shared with the user, the newest first. None that would not open. */
+  shared_with_you: SharedRelic[];
   max_devices: number;
 }
 
@@ -3038,7 +3051,7 @@ export interface RelicShareChoices {
   entries: 'apart' | 'together';
 }
 
-/** The caller's relics, the last saved first. 404 while `[relics]` is off. */
+/** The caller's relics, the last saved first, and those shared with them. 404 while `[relics]` is off. */
 export function getRelics(): Promise<RelicList> {
   return apiFetch('/relics');
 }
@@ -8923,6 +8936,8 @@ export interface GroupDetail extends GroupSummary {
   disclosure: GroupDisclosure;
   /** The newest web writes to the group's folder, newest first; members only. */
   file_activity?: GroupFileEvent[];
+  /** What is shared with the group, the caller's own included; members only, and absent while relics are off. */
+  relics?: SharedRelic[];
 }
 export interface GroupRoomCreated {
   group_id: string;

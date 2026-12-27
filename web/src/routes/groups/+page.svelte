@@ -23,6 +23,7 @@
   import GroupMembers from '$lib/components/groups/GroupMembers.svelte';
   import GroupRooms from '$lib/components/groups/GroupRooms.svelte';
   import GroupFiles from '$lib/components/groups/GroupFiles.svelte';
+  import GroupRelics from '$lib/components/groups/GroupRelics.svelte';
   import GroupBriefings from '$lib/components/groups/GroupBriefings.svelte';
   type Selection = { group: string };
   const current = getCurrentUser();
@@ -221,6 +222,7 @@
                 activity={detail.file_activity ?? []}
                 onUploaded={() => changed()}
               />{/if}
+            {#if detail.relics}<GroupRelics relics={detail.relics} />{/if}
           </CardGrid>
         {/key}
       </div>

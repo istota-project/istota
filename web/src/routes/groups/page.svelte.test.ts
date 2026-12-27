@@ -795,3 +795,27 @@ it('reports a refused upload through the notice drawer', async () => {
     ),
   );
 });
+
+it('has a Relics card where the server lists them, and none while relics are off', async () => {
+  const relics = [
+    {
+      id: 'a'.repeat(16),
+      title: 'Chores',
+      address: `/istota/relics/${'a'.repeat(16)}/`,
+      owner: { user_id: 'bob', display_name: 'Bob' },
+      expires_at: null,
+    },
+  ];
+  api.getGroup.mockResolvedValue({ ...group, relics });
+  render(Groups);
+  const card = (await screen.findByRole('heading', { name: 'Relics' })).closest('section')!;
+  expect(within(card).getByRole('link', { name: 'Chores' })).toHaveAttribute(
+    'href',
+    relics[0].address,
+  );
+  cleanup();
+  api.getGroup.mockResolvedValue(group);
+  render(Groups);
+  await screen.findByRole('heading', { name: 'Shared files' });
+  expect(screen.queryByRole('heading', { name: 'Relics' })).toBeNull();
+});
