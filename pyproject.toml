@@ -82,7 +82,7 @@ memory-search = [
     # What the embedding model runs on. `memory/search.py` imports each itself,
     # so none is left to arrive through another package.
     "onnxruntime>=1.24",
-    "tokenizers>=0.22",
+    "tokenizers>=1.0",
     "huggingface-hub>=1.0",
     "numpy>=2.0",
 ]
@@ -92,7 +92,10 @@ whisper = [
     "transcribe-cpp==0.6.0",
     "huggingface-hub>=1.0",
     "psutil>=5.9.0",
-    "av>=11",
+    # 19 drops the `metadata_errors` argument, without which 18, the last for
+    # Python 3.11, refuses a file whose title is not UTF-8. 19.2 is to support
+    # 3.11 again.
+    "av>=11,<19",
     "numpy>=2.0",
 ]
 # The WebSocket client for the Talk signaling transport ([talk.signaling]).

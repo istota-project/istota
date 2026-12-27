@@ -427,6 +427,55 @@ def test_the_language_table_is_only_for_codes_that_differ():
 
 
 @pytest.mark.ml
+class TestTheRealDecoder:
+    """Needs the `whisper` extra, and no model."""
+
+    @pytest.mark.parametrize("name, codec, rate", [
+        ("voice.ogg", "libopus", 48_000), ("memo.m4a", "aac", 44_100),
+        ("call.mp3", "libmp3lame", 44_100), ("old.wav", "pcm_s16le", 16_000),
+    ])
+    def test_a_recording_becomes_mono_samples(self, tmp_path, name, codec, rate):
+        import av
+        import numpy as np
+
+        tone = 0.4 * np.sin(2 * np.pi * 440 * np.arange(rate * 2) / rate).astype(np.float32)
+        with av.open(str(tmp_path / name), "w") as container:
+            stream = container.add_stream(codec, rate=rate, layout="mono")
+            resampler = av.AudioResampler(
+                format=stream.codec_context.format.name, layout="mono", rate=rate,
+                frame_size=stream.codec_context.frame_size or 1024,
+            )
+            frame = av.AudioFrame.from_ndarray(tone.reshape(1, -1), format="flt", layout="mono")
+            frame.sample_rate = rate
+            for piece in [*resampler.resample(frame), *resampler.resample(None)]:
+                container.mux(stream.encode(piece))
+            container.mux(stream.encode(None))
+
+        samples = engine.decode_audio(tmp_path / name)
+        assert len(samples) == pytest.approx(2 * engine.SAMPLE_RATE, rel=0.05)
+        middle = samples[engine.SAMPLE_RATE // 2:engine.SAMPLE_RATE]
+        assert np.abs(middle).max() == pytest.approx(0.4, abs=0.05)
+
+    def test_a_title_that_is_not_utf_8_does_not_lose_the_recording(self, tmp_path):
+        import struct
+        import wave
+
+        path = tmp_path / "memo.wav"
+        with wave.open(str(path), "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(engine.SAMPLE_RATE)
+            out.writeframes(b"\x00\x10" * engine.SAMPLE_RATE)
+        written = path.read_bytes()
+        title = "Zażółć!!".encode("iso-8859-2")
+        info = b"INFO" + b"INAM" + struct.pack("<I", len(title)) + title
+        body = b"WAVE" + b"LIST" + struct.pack("<I", len(info)) + info + written[12:]
+        path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+
+        assert len(engine.decode_audio(path)) == engine.SAMPLE_RATE
+
+
+@pytest.mark.ml
 class TestTheRealModels:
     """Needs the `whisper` extra. Downloads 528 MB for `cohere-nano` and 45 MB for
     the detector; `cohere-2b` (1.4 GB) is used when it is there already."""
