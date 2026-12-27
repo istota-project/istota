@@ -11,8 +11,9 @@ is a one-use link like any other: the same cap, the same lifetime, and a new one
 ends the last for the same relic.
 
 Sharing here is the owner's own click too, held to the version the dialog showed
-by its digest. The share's address is in the answers of its own route and never
-in the list.
+by its digest. Whom the owner may name is asked again in the share's own
+transaction. The address of a public link is in the answers of the share's own
+route and never in the list.
 
 `link_would_be_dead` is a stub `webui/app.py` overrides; `require_auth` and
 `verify_origin` are the ones every module router shares.
@@ -25,6 +26,7 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Request
@@ -34,7 +36,7 @@ from istota.config import is_loopback_hostname
 from istota.db import get_db
 from istota.i18n.languages import language_for
 from istota.lib.date_parse import iso_utc
-from istota.relics import sharing, store
+from istota.relics import audience, sharing, store
 from istota.relics.routes import address
 from istota.relics.share_routes import source_page
 from istota.webui import secret_links
@@ -46,6 +48,8 @@ from istota.webui.settings_http import NO_STORE, not_found, parse_id, refusal, r
 logger = logging.getLogger("istota.relics.owner_routes")
 
 router = APIRouter()
+
+_NO_ADDRESS = "This server has no web address for a link to open."
 
 
 def link_would_be_dead() -> Callable[[sqlite3.Connection, str], bool]:
@@ -63,7 +67,10 @@ def _devices(config, relic: store.Relic) -> list[dict]:
 
 def _share(config, relic: store.Relic) -> dict | None:
     share = store.share_of(config.db_path, relic.user_id, relic.id)
-    return sharing.described(share, relic.digest) if share else None
+    if share is None:
+        return None
+    with get_db(config.db_path) as conn:
+        return sharing.described(conn, config, share, relic.digest)
 
 
 def _listed(config, relic: store.Relic) -> dict:
@@ -134,7 +141,7 @@ def _make_link(config, user_id: str, relic_id: str, would_be_dead) -> Response:
         if relic is None:
             return not_found()
         if origin is None:
-            return refusal(409, "no_address", "This server has no web address for a link to open.")
+            return refusal(409, "no_address", _NO_ADDRESS)
         if would_be_dead(conn, user_id):
             return refusal(409, "account_not_ready", "A link made for your account would not open.")
         devices = _devices(config, relic)
@@ -168,17 +175,33 @@ def _make_link(config, user_id: str, relic_id: str, would_be_dead) -> Response:
 # --- sharing ------------------------------------------------------------------
 
 _VERSIONS = {"this": False, "later": True}
-_MAX_SHARE_BODY = 1024
+_ENTRIES = {"apart": False, "together": True}
+_MAX_SHARE_BODY = 16 * 1024
 _CANNOT_SHARE = {
     "changed": "This relic was saved again while you were looking at it. Look at it again, then share it.",
     "missing": "This relic's file is gone. Ask for it to be saved again.",
     "no_key": "This server has no key to keep the link with. Ask whoever runs it.",
+    "no_audience": "Pick somebody to share it with, or let anyone with the link open it.",
+    "too_many_readers": f"A relic can be shared with {store.MAX_READERS} people and groups at most.",
+    "unknown_reader": "Somebody you picked can no longer be added. Look at the list again.",
 }
+
+
+@dataclass(frozen=True)
+class _Choices:
+    """What one press of Share asks for: the version, how long, and the whole audience."""
+
+    digest: str
+    follows: bool
+    days: int | None
+    by_link: bool
+    readers: tuple[store.Reader, ...]
+    together: bool
 
 
 @router.get("/relics/{relic_id}/share")
 async def relic_share(relic_id: str, request: Request, user: dict = Depends(require_auth)) -> Response:
-    """The version the relic has now, for a person to look at, and its share with the address."""
+    """The version the relic has now, for a person to look at, its share with the addresses, and whom to share with."""
     config = request_config(request)
     if not config.relics.enabled or not store.valid_id(relic_id):
         return not_found()
@@ -191,11 +214,27 @@ def _share_state(config, user_id: str, relic_id: str) -> Response:
         return not_found()
     digest = store.document_digest(config.db_path, relic_id)
     share = store.share_of(config.db_path, user_id, relic_id)
+    with get_db(config.db_path) as conn:
+        described = share and {
+            **sharing.described(conn, config, share, digest), "digest": share.digest,
+            "address": sharing.address_of(config, share),
+        }
+        options = _options(conn, config, user_id)
+    origin = secret_links.link_origin(config)
     return JSONResponse({
-        "digest": digest,
-        "share": {**sharing.described(share, digest), "address": sharing.address_of(config, share)} if share else None,
+        "digest": digest, "share": described, "options": options,
+        "page_address": f"{origin}{address(relic_id)}" if origin else None,
         "this_computer_only": is_loopback_hostname(external_origin(config)[0]),
     }, headers=NO_STORE)
+
+
+def _options(conn: sqlite3.Connection, config, user_id: str) -> dict:
+    offered: dict[str, list[dict]] = {"user": [], "group": []}
+    for reader in audience.options(conn, config, user_id):
+        offered[reader.kind].append({"id": reader.name, "label": audience.label(conn, config, reader)})
+    for listed in offered.values():
+        listed.sort(key=lambda option: (option["label"].casefold(), option["id"]))
+    return {"users": offered["user"], "groups": offered["group"]}
 
 
 @router.get("/relics/{relic_id}/source")
@@ -210,9 +249,11 @@ def relic_source(relic_id: str, request: Request, user: dict = Depends(require_a
 async def relic_share_make(
     relic_id: str, request: Request, user: dict = Depends(require_auth), _csrf: None = Depends(verify_origin),
 ) -> Response:
-    """Share the version ``digest`` names: ``{"digest", "version": "this" | "later", "days": 7 | 30 | null}``.
+    """Share the version ``digest`` names: ``{"digest", "version": "this" | "later", "days": 7 | 30 | null,
+    "link": bool, "users": [id], "groups": [id], "entries": "apart" | "together"}``.
 
-    A relic already shared keeps its link and takes the new choices.
+    Every field is required, so a page from before one of them was added shares
+    nothing. A relic already shared takes the new choices, the audience whole.
     """
     config = request_config(request)
     if not config.relics.enabled or not store.valid_id(relic_id):
@@ -220,7 +261,7 @@ async def relic_share_make(
     asked = _share_choices(await _body(request))
     if asked is None:
         return refusal(400, "bad_request", "That is not a way to share a relic.")
-    return await asyncio.to_thread(_make_share, config, user["username"], relic_id, *asked)
+    return await asyncio.to_thread(_make_share, config, user["username"], relic_id, asked)
 
 
 async def _body(request: Request) -> bytes:
@@ -230,35 +271,53 @@ async def _body(request: Request) -> bytes:
         return b""
 
 
-def _share_choices(body: bytes) -> tuple[str, bool, int | None] | None:
+def _share_choices(body: bytes) -> _Choices | None:
     try:
         sent = json.loads(body)
     except (ValueError, RecursionError):
         return None
-    if not isinstance(sent, dict) or sent.keys() != {"digest", "version", "days"}:
+    if not isinstance(sent, dict) or sent.keys() != {
+        "digest", "version", "days", "link", "users", "groups", "entries",
+    }:
         return None
-    digest, version, days = sent["digest"], sent["version"], sent["days"]
-    if not isinstance(digest, str) or not isinstance(version, str) or version not in _VERSIONS:
+    digest, version, days, entries = sent["digest"], sent["version"], sent["days"], sent["entries"]
+    if not all(isinstance(value, str) for value in (digest, version, entries)):
         return None
-    if type(days) not in (int, type(None)) or days not in store.SHARE_DAYS:
+    if version not in _VERSIONS or entries not in _ENTRIES:
         return None
-    return digest, _VERSIONS[version], days
+    if type(days) not in (int, type(None)) or days not in store.SHARE_DAYS or type(sent["link"]) is not bool:
+        return None
+    readers: list[store.Reader] = []
+    for kind, names in (("user", sent["users"]), ("group", sent["groups"])):
+        if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+            return None
+        readers += [store.Reader(kind, name) for name in names]
+    return _Choices(digest, _VERSIONS[version], days, sent["link"], tuple(readers), _ENTRIES[entries])
 
 
-def _make_share(config, user_id: str, relic_id: str, digest: str, follows: bool, days: int | None) -> Response:
-    if secret_links.link_origin(config) is None:
-        return refusal(409, "no_address", "This server has no web address for a link to open.")
+def _make_share(config, user_id: str, relic_id: str, asked: _Choices) -> Response:
+    if asked.by_link and secret_links.link_origin(config) is None:
+        return refusal(409, "no_address", _NO_ADDRESS)
     try:
         with get_db(config.db_path) as conn:
             conn.execute("BEGIN IMMEDIATE")
-            store.share(conn, config.db_path, user_id, relic_id, digest=digest, follows=follows, days=days, via="web",
-                        readers=(), by_link=True, together=False)
+            if store.get_for_owner(config.db_path, user_id, relic_id) is None:
+                return not_found()
+            held = store.share_of(config.db_path, user_id, relic_id)
+            # An entry that lets nobody in any more may stay, since it is the owner's to take out.
+            may_name = {*audience.options(conn, config, user_id), *(held.readers if held else ())}
+            if not may_name.issuperset(asked.readers):
+                return refusal(409, "unknown_reader", _CANNOT_SHARE["unknown_reader"])
+            share, _token = store.share(
+                conn, config.db_path, user_id, relic_id, digest=asked.digest, follows=asked.follows, days=asked.days,
+                via="web", readers=asked.readers, by_link=asked.by_link, together=asked.together,
+            )
     except store.RelicError as exc:
-        if exc.reason == "not_found":
-            return not_found()
         return refusal(409, exc.reason, _CANNOT_SHARE[exc.reason])
     store.drop_old_copies(config.db_path, relic_id)
-    logger.info("relic %s: shared in Files", relic_id)
+    people = sum(reader.kind == "user" for reader in share.readers)
+    logger.info("relic %s: shared in Files with %d people, %d groups and %s link",
+                relic_id, people, len(share.readers) - people, "a" if share.by_link else "no")
     return _share_state(config, user_id, relic_id)
 
 

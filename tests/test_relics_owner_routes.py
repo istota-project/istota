@@ -2,6 +2,7 @@
 
 import json
 import logging
+import sqlite3
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -11,13 +12,15 @@ from tests.test_web_app import _needs_web_deps
 pytestmark = _needs_web_deps
 
 from istota import db, user_profiles
-from istota.relics import store
-from istota.webui import secret_links
+from istota.config import UserConfig
+from istota.relics import audience, store
+from istota.webui import auth, secret_links
 from tests import test_relics_routes as routes
 from tests.test_relics_devices import allow
 from tests.test_relics_routes import UNKNOWN, _get, _login, _seen, _viewer
 
 config, relic, client, bundle = routes.config, routes.relic, routes.client, routes.bundle
+members = routes.members
 
 API = "/istota/api/relics"
 ORIGIN = {"origin": "https://example.com"}
@@ -25,14 +28,19 @@ ORIGIN = {"origin": "https://example.com"}
 
 @pytest.fixture(autouse=True)
 def profiles(config):
-    for user in config.users:
-        user_profiles.ensure_profile(config.db_path, user)
+    for user, held in config.users.items():
+        user_profiles.ensure_profile(config.db_path, user, display_name=held.display_name)
+
+
+def _choices(digest, version="this", days=30, *, link=True, users=(), groups=(), entries="apart"):
+    return {"digest": digest, "version": version, "days": days, "link": link, "users": list(users),
+            "groups": list(groups), "entries": entries}
 
 
 async def _send(client, method, path, cookies=None, headers=ORIGIN, json=None):
     client.cookies.clear()
     if json is None and method == "POST" and path.endswith("/share"):
-        json = {"digest": "0" * 64, "version": "this", "days": 30}
+        json = _choices("0" * 64)
     return await client.request(method, f"{API}{path}", cookies=cookies, headers=headers, follow_redirects=False,
                                 json=json)
 
@@ -327,23 +335,27 @@ async def _state(client, relic_id, cookies):
     return await _get(client, f"{API}/{relic_id}/share", cookies)
 
 
-async def _share(client, relic_id, cookies, digest, version="this", days=30):
-    return await _send(client, "POST", f"/{relic_id}/share", cookies,
-                       json={"digest": digest, "version": version, "days": days})
+async def _share(client, relic_id, cookies, *choices, **audience):
+    return await _send(client, "POST", f"/{relic_id}/share", cookies, json=_choices(*choices, **audience))
 
 
 async def test_sharing_gives_an_address_that_opens(client, config, relic, key):
     alice = await _login(client)
     before = await _state(client, relic.id, alice)
     assert before.headers["cache-control"] == "no-store"
-    assert before.json() == {"digest": relic.digest, "share": None, "this_computer_only": False}
+    assert before.json() == {
+        "digest": relic.digest, "share": None, "this_computer_only": False,
+        "page_address": f"https://example.com/istota/relics/{relic.id}/",
+        "options": {"users": [{"id": "bob", "label": "Bob"}], "groups": []},
+    }
     made = await _share(client, relic.id, alice, relic.digest)
     assert made.status_code == 200 and made.json() == (await _state(client, relic.id, alice)).json()
     share = made.json()["share"]
     address = share.pop("address")
     assert address.startswith("https://example.com/r/")
     assert share.pop("expires_at") > share.pop("shared_at")
-    assert share == {"follows": False, "older": False, "missing": False}
+    assert share == {"follows": False, "older": False, "missing": False, "digest": relic.digest,
+                     "by_link": True, "together": False, "readers": []}
     assert (await _get(client, address.removeprefix("https://example.com"), None, routes.OPENED)).status_code == 200
 
 
@@ -388,11 +400,18 @@ async def test_stopping_ends_the_link(client, config, relic, key):
     assert (await _send(client, "DELETE", f"/{relic.id}/share", alice)).status_code == 404
 
 
+GOOD = _choices("x")
+
+
 @pytest.mark.parametrize("body", [
-    {}, {"digest": "x"}, {"digest": "x", "version": "all", "days": 30}, {"digest": "x", "version": "this", "days": 31},
-    {"digest": "x", "version": "this", "days": True}, {"digest": "x", "version": "this", "days": "30"},
-    {"digest": 5, "version": "this", "days": 30}, {"digest": "x", "version": ["this"], "days": 30},
-    {"digest": "x", "version": "this", "days": 30, "user": "bob"}, [], {"digest": "x" * 2000, "version": "this", "days": 7},
+    {}, [], {"digest": "x"}, GOOD | {"user": "bob"},
+    # What a page from before the upgrade sends, and each field left out by itself.
+    {"digest": "x", "version": "this", "days": 30}, *({k: v for k, v in GOOD.items() if k != name} for name in GOOD),
+    GOOD | {"version": "all"}, GOOD | {"version": ["this"]}, GOOD | {"digest": 5},
+    GOOD | {"days": 31}, GOOD | {"days": True}, GOOD | {"days": "30"},
+    GOOD | {"link": 1}, GOOD | {"link": None}, GOOD | {"entries": "shared"}, GOOD | {"entries": ["apart"]},
+    GOOD | {"users": "bob"}, GOOD | {"users": [5]}, GOOD | {"groups": {"family": True}}, GOOD | {"groups": [None]},
+    GOOD | {"digest": "x" * 20_000},
 ])
 async def test_only_the_offered_choices_are_taken(client, config, relic, key, body):
     answer = await _send(client, "POST", f"/{relic.id}/share", await _login(client), json=body)
@@ -441,3 +460,195 @@ async def test_no_line_of_the_log_holds_the_address(client, config, relic, key, 
     answer = await _share(client, relic.id, await _login(client), relic.digest)
     ours = "\n".join(r.getMessage() for r in caplog.records if r.name.startswith("istota"))
     assert relic.id in ours and answer.json()["share"]["address"].rsplit("/", 1)[1] not in ours
+
+
+# --- sharing with people and groups ---------------------------------------------
+
+
+def _group(config, group_id, *who, name="", created_by="alice"):
+    with db.get_db(config.db_path) as conn:
+        db.create_group(conn, group_id, kind="group", display_name=name, created_by=created_by)
+        for user in who:
+            db.add_group_member(conn, group_id, user, added_by=created_by)
+
+
+def _leave(config, group_id, user):
+    with db.get_db(config.db_path) as conn:
+        assert db.end_group_membership(conn, group_id, user, ended_by="alice")
+
+
+def _disable(config, user):
+    if user not in config.users:
+        config.users[user] = UserConfig(display_name=user.title())
+        user_profiles.ensure_profile(config.db_path, user, display_name=user.title())
+    auth.upsert_identity(config.db_path, user, f"{user}@example.com")
+    auth.set_disabled(config.db_path, user, True)
+
+
+def _readers(config, relic):
+    share = store.share_of(config.db_path, "alice", relic.id)
+    return share and {(reader.kind, reader.name) for reader in share.readers}
+
+
+async def test_the_picker_offers_enabled_members_and_the_owner_s_live_groups(client, config, relic, members):
+    _disable(config, "dave")
+    config.users["erin"] = UserConfig()
+    _group(config, "old", "alice", "bob")
+    _group(config, "theirs", "bob", created_by="bob", name="Theirs")
+    _group(config, "left", "alice", "bob")
+    _leave(config, "left", "alice")
+    _group(config, "unnamed", "alice")
+    with db.get_db(config.db_path) as conn:
+        assert db.archive_group(conn, "old")
+    options = (await _state(client, relic.id, await _login(client))).json()["options"]
+    assert options == {
+        "users": [{"id": "bob", "label": "Bob"}, {"id": "carol", "label": "Carol"}, {"id": "erin", "label": "erin"}],
+        "groups": [{"id": "family", "label": "Family"}, {"id": "unnamed", "label": "unnamed"}],
+    }
+
+
+async def test_an_install_with_one_member_offers_nobody(client, config, relic, members):
+    """All users is a group there too, and sharing with it would reach nobody."""
+    for user in ("bob", "carol"):
+        _disable(config, user)
+    assert (await _state(client, relic.id, await _login(client))).json()["options"] == {"users": [], "groups": []}
+
+
+async def test_sharing_with_people_and_a_group_makes_no_link(client, config, relic, members, monkeypatch):
+    # Neither is needed without a link.
+    monkeypatch.delenv("ISTOTA_SECRET_KEY")
+    alice = await _login(client)
+    made = await _share(client, relic.id, alice, relic.digest, link=False, users=["carol"], groups=["family"])
+    assert made.status_code == 200
+    share = made.json()["share"]
+    assert (share["by_link"], share["address"], share["together"]) == (False, None, False)
+    assert share["readers"] == [
+        {"kind": "user", "id": "carol", "label": "Carol", "state": "ok"},
+        {"kind": "group", "id": "family", "label": "Family", "state": "ok"},
+    ]
+    [listed] = (await _get(client, API, alice)).json()["relics"]
+    assert listed["share"]["readers"] == share["readers"] and listed["share"]["by_link"] is False
+    for reader in ("bob", "carol"):
+        page = made.json()["page_address"].removeprefix("https://example.com")
+        assert (await _get(client, page, await _login(client, reader), routes.OPENED)).status_code == 200
+
+
+async def test_people_need_no_address_of_the_server_and_a_link_does(client, config, relic, members, monkeypatch):
+    monkeypatch.setattr(secret_links, "link_origin", lambda _config: None)
+    alice = await _login(client)
+    refused = await _share(client, relic.id, alice, relic.digest, users=["bob"])
+    assert (refused.status_code, refused.json()["error"]) == (409, "no_address")
+    made = await _share(client, relic.id, alice, relic.digest, link=False, users=["bob"])
+    assert made.status_code == 200 and made.json()["page_address"] is None
+
+
+async def test_each_share_sends_the_whole_audience(client, config, relic, members):
+    alice = await _login(client)
+    await _share(client, relic.id, alice, relic.digest, users=["bob"], groups=["family"])
+    share = (await _share(client, relic.id, alice, relic.digest, link=False, users=["carol"])).json()["share"]
+    assert (share["by_link"], [reader["id"] for reader in share["readers"]]) == (False, ["carol"])
+
+
+@pytest.mark.parametrize("audience", [
+    {"users": ["nobody"]}, {"users": ["alice"]}, {"users": ["family"]}, {"users": ["dave"]}, {"users": ["Bob"]},
+    {"groups": ["theirs"]}, {"groups": ["bob"]}, {"groups": ["old"]}, {"groups": [""]},
+])
+async def test_somebody_who_was_not_offered_is_refused(client, config, relic, members, audience):
+    _disable(config, "dave")
+    _group(config, "theirs", "bob", created_by="bob")
+    _group(config, "old", "alice", "bob")
+    with db.get_db(config.db_path) as conn:
+        assert db.archive_group(conn, "old")
+    alice = await _login(client)
+    # A good entry beside it does not carry it in.
+    asked = {"users": ["bob", *audience.get("users", ())], "groups": audience.get("groups", ())}
+    answer = await _share(client, relic.id, alice, relic.digest, **asked)
+    assert (answer.status_code, answer.json()["error"]) == (409, "unknown_reader")
+    assert store.share_of(config.db_path, "alice", relic.id) is None
+
+
+async def test_an_entry_that_lets_nobody_in_is_marked_and_may_stay_or_go(client, config, relic, members):
+    for group in ("old", "left"):
+        _group(config, group, "alice", "bob", name=group.title())
+    alice = await _login(client)
+    everybody = {"users": ["bob", "carol"], "groups": ["family", "left", "old"], "link": False}
+    assert (await _share(client, relic.id, alice, relic.digest, **everybody)).status_code == 200
+    _disable(config, "bob")
+    _leave(config, "left", "alice")
+    with db.get_db(config.db_path) as conn:
+        assert db.archive_group(conn, "old")
+    state = (await _state(client, relic.id, alice)).json()
+    assert {(r["id"], r["label"], r["state"]) for r in state["share"]["readers"]} == {
+        ("bob", "Bob", "disabled"), ("carol", "Carol", "ok"), ("family", "Family", "ok"), ("left", "Left", "left"),
+        ("old", "Old", "archived"),
+    }
+    assert [user["id"] for user in state["options"]["users"]] == ["carol"]
+    assert [group["id"] for group in state["options"]["groups"]] == ["family"]
+    fewer = {"users": ["bob"], "groups": ["left", "old"], "link": False}
+    assert (await _share(client, relic.id, alice, relic.digest, **fewer)).status_code == 200
+    assert _readers(config, relic) == {("user", "bob"), ("group", "left"), ("group", "old")}
+    # Taken out, it is somebody who is not offered, like any other.
+    assert (await _share(client, relic.id, alice, relic.digest, link=False, users=["carol"])).status_code == 200
+    again = await _share(client, relic.id, alice, relic.digest, link=False, users=["bob", "carol"])
+    assert again.json()["error"] == "unknown_reader"
+
+
+async def test_nobody_at_all_and_too_many_are_refused(client, config, relic, members):
+    alice = await _login(client)
+    nobody = await _share(client, relic.id, alice, relic.digest, link=False)
+    assert (nobody.status_code, nobody.json()["error"]) == (409, "no_audience")
+    many = [f"m{i}" for i in range(store.MAX_READERS + 1)]
+    config.users.update({user: UserConfig() for user in many})
+    crowd = await _share(client, relic.id, alice, relic.digest, link=False, users=many)
+    assert (crowd.status_code, crowd.json()["error"]) == (409, "too_many_readers")
+    assert store.share_of(config.db_path, "alice", relic.id) is None
+    assert (await _share(client, relic.id, alice, relic.digest, link=False, users=many[1:])).status_code == 200
+
+
+async def test_a_change_of_audience_keeps_the_version_that_was_shared(client, config, relic, members):
+    alice = await _login(client)
+    await _share(client, relic.id, alice, relic.digest, link=False, users=["bob"])
+    saved = routes._save_later(config)
+    served = (await _state(client, relic.id, alice)).json()["share"]["digest"]
+    assert served == relic.digest != saved.digest
+    kept = (await _share(client, relic.id, alice, served, link=False, users=["bob", "carol"])).json()["share"]
+    assert (kept["digest"], kept["older"], len(kept["readers"])) == (relic.digest, True, 2)
+    moved = (await _share(client, relic.id, alice, saved.digest, link=False, users=["bob"])).json()["share"]
+    assert (moved["digest"], moved["older"]) == (saved.digest, False)
+
+
+async def test_whether_the_entries_are_shared_is_kept_as_it_was_asked(client, config, relic, members):
+    alice = await _login(client)
+    for entries, together in (("together", True), ("apart", False)):
+        made = await _share(client, relic.id, alice, relic.digest, link=False, users=["bob"], entries=entries)
+        assert made.json()["share"]["together"] is together
+
+
+async def test_a_member_named_in_a_share_has_no_say_over_it(client, config, relic, members):
+    await _share(client, relic.id, await _login(client), relic.digest, link=False, users=["carol"])
+    carol = await _login(client, "carol")
+    assert (await _state(client, relic.id, carol)).status_code == 404
+    # Asked before the audience, which would say another thing of the same relic.
+    for named in ("bob", "nobody"):
+        assert (await _share(client, relic.id, carol, relic.digest, users=[named])).status_code == 404
+    assert (await _send(client, "DELETE", f"/{relic.id}/share", carol)).status_code == 404
+    assert _readers(config, relic) == {("user", "carol")}
+
+
+async def test_a_membership_that_cannot_be_read_shares_nothing(client, config, relic, members, monkeypatch):
+    alice = await _login(client)
+    monkeypatch.setattr(audience, "list_user_groups", _raise)
+    with pytest.raises(sqlite3.OperationalError):
+        await _share(client, relic.id, alice, relic.digest, link=False, groups=["family"])
+    assert store.share_of(config.db_path, "alice", relic.id) is None
+
+
+def _raise(*_args):
+    raise sqlite3.OperationalError("disk I/O error")
+
+
+async def test_the_log_counts_the_audience_and_names_nobody(client, config, relic, members, caplog):
+    caplog.set_level(logging.DEBUG)
+    await _share(client, relic.id, await _login(client), relic.digest, link=False, users=["carol"], groups=["family"])
+    [line] = [r.getMessage() for r in caplog.records if r.name == "istota.relics.owner_routes"]
+    assert line == f"relic {relic.id}: shared in Files with 1 people, 1 groups and no link"
