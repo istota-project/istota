@@ -91,6 +91,15 @@ class TestKeyHandling:
         from istota.credentials import store as secrets_store
         assert web_tokens._SCRYPT_SALT != secrets_store._SCRYPT_SALT
 
+    def test_a_value_written_by_an_older_cryptography_opens(self, monkeypatch):
+        """Written under cryptography 50.0.2, with this made-up key."""
+        monkeypatch.setenv(web_tokens._KEY_ENV_VAR, "example-web-key-" * 3)
+        written = (
+            b"gAAAAABrMI53xODhzf7cNMTeKU7XGGJCOMsTwFzjJWvdm7zK76xSsKTQ7SsgS51WpiFp"
+            b"83Cp1XX-j2MjcEBkY7ycoetPyIUkBw83iQwqxLRbP1o1b6ji84w="
+        )
+        assert web_tokens._get_fernet().decrypt(written).decode() == "zażółć: an example token"
+
 
 class TestStoreTokens:
     def test_roundtrip(self, keyed, db_path, config):

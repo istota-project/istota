@@ -12,4 +12,4 @@ pypdf==6.20.1
 Pillow==13.0.0
 # pypdf's AES provider: without it a PDF locked by an owner password alone,
 # which is common, reads as empty or unparseable.
-cryptography==50.0.2
+cryptography==51.0.1
