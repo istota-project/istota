@@ -24,6 +24,16 @@ Cache size is bounded per conversation (`talk_cache_max_per_conversation` in `[s
 
 Every other task (web, email, SMS, WhatsApp, CLI and the rest) uses DB-based context from earlier tasks matching the conversation token (`_build_db_context` in `executor.py`).
 
+A `!steer` note belongs to the turn it was sent to and is never a turn of its own, so it does not count against the limits above. `messages.steered_task_id` names that turn, and `db.with_steer_notes` attaches the note to it for every reader of earlier tasks. The formatter writes it between the question and the answer:
+
+```
+[15:48] alice: tell me about the sea
+[15:49] alice (note while you worked): also add a joke about a horse
+[15:48] Bot: ...
+```
+
+A note that the run never got says so. That is one dropped at the end of the task, or one read only by an attempt that failed, since the next attempt starts without it. A note taken in the last moment of a run, which the CLI never got, does not say so.
+
 ## Shared rooms
 
 In a room more than one person reads, three things change. The full model is in [rooms and multi-user chat](rooms.md).

@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from istota.brain._steering import STEER_FRAME, SteerFeed, frame_steer
+from istota.brain._steering import STEER_FRAME, SteerFeed, frame_steer, note_excerpt
 
 
 def _claims(*batches):
@@ -112,3 +112,22 @@ class TestFrameSteer:
 
     def test_braces_in_the_text_are_literal(self):
         assert frame_steer("use {text} and {0}").endswith("use {text} and {0}")
+
+
+class TestReachedModel:
+    def test_a_note_is_new_once_over_every_run(self):
+        """A restarted run gives the model the earlier notes again, and the
+        live view has already shown those."""
+        feed = SteerFeed(_claims(["one", "two"], ["three"]))
+        feed()
+        assert feed.reached_model() is True
+        feed.rewind()
+        feed()
+        assert [feed.reached_model() for _ in range(3)] == [False, True, True]
+        feed.rewind()
+        assert [feed.reached_model() for _ in range(3)] == [False, False, False]
+
+
+def test_an_excerpt_is_bounded():
+    assert note_excerpt(" a joke ") == "a joke"
+    assert len(note_excerpt("x" * 9000)) == 500

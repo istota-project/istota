@@ -3387,6 +3387,23 @@ class TestComposeFullResultCM:
         doubled_result = f"{pre_cm}\n\n{post_cm}"
         assert _compose_full_result(doubled_result, trace) == post_cm
 
+    @pytest.mark.parametrize("result", ["whole", "doubled"])
+    def test_a_steer_note_does_not_count_as_text(self, result):
+        """An answer that quotes the note is not one that replays a block."""
+        note = _block("Note.", 450)
+        pre_cm, post_cm = _block("PreCM.", 450), _block("PostCM.", 450)
+        trace = [
+            {"type": "text", "text": pre_cm},
+            {"type": "steer", "text": note},
+            {"type": "cm_boundary"},
+            {"type": "text", "text": post_cm},
+        ]
+        whole = f"{note}\n\n{post_cm}"
+        if result == "whole":
+            assert _compose_full_result(whole, trace) == whole
+        else:
+            assert _compose_full_result(f"{pre_cm}\n\n{whole}", trace) == post_cm
+
     def test_cm_boundary_with_thin_last_segment_trusts_result(self):
         trace = [
             {"type": "text", "text": "Let me check."},

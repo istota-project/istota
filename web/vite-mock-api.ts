@@ -1189,7 +1189,14 @@ let mockChatTaskSeq = 1000;
 function mockMultiRoundTaskEvents(task: MockChatTask) {
   const SCENARIOS: Record<
     number,
-    { tools1: [string, string][]; intermediate: string; tools2: [string, string][]; final: string }
+    {
+      tools1: [string, string][];
+      intermediate: string;
+      tools2: [string, string][];
+      final: string;
+      // A `!steer` note the model got after `tools1`.
+      note?: string;
+    }
   > = {
     200: {
       tools1: [
@@ -1207,6 +1214,7 @@ function mockMultiRoundTaskEvents(task: MockChatTask) {
         ['c1', '🔎 grep verify_session'],
         ['c2', '📄 read auth/middleware.py'],
       ],
+      note: 'also write down how long the grace window is',
       intermediate:
         'Before changing anything, the core constraint: the session-token check lives in two places — the middleware and the login handler — and they have drifted. The middleware accepts an expired token inside a short grace window while the handler rejects it outright, which is the source of the intermittent 401s near expiry. I will consolidate both onto a single `verify_session` helper so the grace logic exists in exactly one place, then document the window, which currently is not written down anywhere.',
       tools2: [
@@ -1234,6 +1242,7 @@ function mockMultiRoundTaskEvents(task: MockChatTask) {
     push('tool_start', { tool_name: 'Tool', description: desc, tool_call_id: id }, 300);
     push('tool_end', { tool_name: 'Tool', tool_call_id: id, success: true, duration_ms: 700 }, 700);
   }
+  if (s.note) push('steer', { text: s.note }, 100);
   stream(s.intermediate); // intermediate analysis — prominent prose, then a tool follows
   for (const [id, desc] of s.tools2) {
     push('tool_start', { tool_name: 'Edit', description: desc, tool_call_id: id }, 300);
@@ -1880,6 +1889,8 @@ function mockFinishedTurn(t: MockChatTask): { user: any; assistant: any } {
       else segments.push({ kind: 'thinking', text: (e.payload as any).text });
     } else if (e.kind === 'tool_start') {
       segments.push({ kind: 'tool', text: (e.payload as any).description });
+    } else if (e.kind === 'steer') {
+      segments.push({ kind: 'steer', text: (e.payload as any).text });
     }
   }
   if (result) {

@@ -141,6 +141,16 @@ class TaskNotificationEvent:
 
 
 @dataclass
+class SteerEvent:
+    """A `!steer` note the model got with its latest request.
+
+    Sent to ``on_progress`` once per note, whatever number of runs it is given
+    to. The trace of each run has its own entry.
+    """
+    text: str
+
+
+@dataclass
 class InitEvent:
     """The CLI's ``system``/``init`` frame: the tools and MCP servers it loaded.
 
@@ -200,6 +210,7 @@ StreamEvent = (
     | ResultEvent
     | ContextManagementEvent
     | TaskNotificationEvent
+    | SteerEvent
     | ToolEndEvent
     | ToolProgressEvent
     | ThinkingEvent

@@ -110,6 +110,7 @@ EventKind = Literal[
     "progress_text",       # intermediate text output from the brain
     "thinking",            # extended thinking / reasoning — stream surfaces only, pruned after result
     "text_delta",          # incremental answer text — stream surfaces only, pruned after result
+    "steer",               # the model got a `!steer` note, at this point of the run
     "context_management",  # brain compacted context
     "brain_fallback",      # primary brain was unavailable; the run continues on the fallback
     "confirmation",        # task paused for user confirmation
@@ -146,6 +147,7 @@ class TaskEvent:
       progress_text:       {"text"}
       thinking:            {"text"}
       text_delta:          {"text"}
+      steer:               {"text"}
       context_management:  {}
       brain_fallback:      {"primary", "reason", "fallback", "model", "dropped_pin", "text"}
       confirmation:        {"prompt"}

@@ -29,6 +29,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 from istota.brain import BrainRequest
+from istota.brain._steering import SteerFeed
 from istota.brain.native import NativeBrain
 from istota.config import NativeBrainConfig, SessionLogConfig
 from istota.llm.provider import StreamDone, StreamError, StreamStart, TextDelta
@@ -677,7 +678,7 @@ class TestSteering:
             [_read_call("c1", target), _text_turn("Checked.")]
         )
         _brain(provider, root).execute(
-            _req("go", tmp_path, tools=["Read"], poll_steers=_poll_steers)
+            _req("go", tmp_path, tools=["Read"], poll_steers=SteerFeed(_poll_steers))
         )
         records = _read(root)
         kinds = _kinds(records)

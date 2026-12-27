@@ -1848,7 +1848,11 @@ CREATE TABLE IF NOT EXISTS messages (
     -- observations (`location.sharing.attach_location_cards`). Written in the
     -- row's own INSERT, since the room stream's cursor is `messages.id` and a
     -- later UPDATE would never stream. NULL on every other row.
-    location_shares TEXT
+    location_shares TEXT,
+    -- The task a `!steer` note was sent to. `task_id` stays NULL on that row,
+    -- since `idx_messages_ext` keeps the task's user slot for its question.
+    -- NULL on every other row, and on an older note that matches more than one.
+    steered_task_id INTEGER
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
     body, title,
@@ -1888,6 +1892,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_ext
 CREATE INDEX IF NOT EXISTS idx_messages_task_id
     ON messages (task_id)
     WHERE task_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_messages_steered_task
+    ON messages (steered_task_id)
+    WHERE steered_task_id IS NOT NULL;
 
 -- Per-surface read cursors (an unread badge in web isn't cleared by reading
 -- on the phone). Talk read state is owned by Nextcloud and not synced back.

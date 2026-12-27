@@ -130,7 +130,9 @@ from ._roles import current_alias_table
 from ._steering import (
     STEER_FRAME as _STEER_FRAME,  # noqa: F401 — read here by the native steering tests
     STEER_POLL_INTERVAL_SECONDS as _STEER_POLL_INTERVAL_SECONDS,
+    STEER_TRACE_TYPE,
     frame_steer,
+    note_excerpt,
 )
 from ._tool_harness import (
     extract_urls as _extract_urls,  # noqa: F401 — the provenance corpus, read by tests here
@@ -1607,6 +1609,9 @@ class NativeBrain:
         # (steering-capable brain); otherwise the callback is None and behaviour
         # is byte-identical to before.
         steer_buffer: list[str] = []
+        # Notes drained and not yet put into the context, by the message that
+        # carries each.
+        steers_drained: list[tuple[UserMessage, str]] = []
         steer_task: asyncio.Task | None = None
         if req.poll_steers is not None:
             steer_task = asyncio.create_task(
@@ -1635,6 +1640,7 @@ class NativeBrain:
             drained = _drain_one_steer(steer_buffer)
             if drained and raw is not None:
                 log.steer(raw)
+                steers_drained.append((drained[0], raw))
             return drained
 
         model = req.model or self.default_model
@@ -1899,6 +1905,13 @@ class NativeBrain:
                     # artifact than a count that is one low.
                     if isinstance(event.message, AssistantMessage):
                         stats["turns"] += 1
+                    elif steers_drained and event.message is steers_drained[0][0]:
+                        # Injected, so the request that follows carries it. The
+                        # turn before it is in the trace since its `turn_end`.
+                        note = note_excerpt(steers_drained.pop(0)[1])
+                        trace.append({"type": STEER_TRACE_TYPE, "text": note})
+                        if req.poll_steers is not None and req.poll_steers.reached_model():
+                            await self._emit_progress(req, _steer_event(note))
             elif event.type == "tool_execution_start":
                 desc = _describe_tool_use(event.tool_name, event.args)
                 entry = {"type": "tool", "text": desc}
@@ -3524,6 +3537,12 @@ def _tool_progress_event(tool_name: str, tool_call_id: str, text: str):
     return ToolProgressEvent(
         tool_name=tool_name, tool_call_id=tool_call_id, text=text
     )
+
+
+def _steer_event(text: str):
+    from ._events import SteerEvent
+
+    return SteerEvent(text=text)
 
 
 def _text_event(text: str):

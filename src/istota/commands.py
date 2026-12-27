@@ -1177,6 +1177,10 @@ def _record_confirm_exchange(ctx: CommandContext, reply: str) -> "CommandResult"
 # we cap *depth* rather than throttle per minute (see the !steer spec).
 _MAX_PENDING_STEERS = 10
 
+# What opens the live preview of a note. `webui.app._load_task_events` knows the
+# preview by it, since the kind is shared with progress that others may read.
+STEER_PREVIEW_PREFIX = "↪️ Steering:"
+
 
 def _steer_refusal(kind: str) -> str:
     """The refusal for a task whose brain can't be steered."""
@@ -1269,9 +1273,9 @@ async def cmd_steer(ctx: CommandContext):
     # Record the steer durably in the room transcript so it shows in time order
     # (between the prompt and the eventual result) after a reload. task_id is
     # left NULL: the unique (room, role, task_id) index reserves the per-task user
-    # slot for the original prompt, and LLM-context reconstruction joins on
-    # task_id — so a NULL-task_id row is display-only, never re-paired as a
-    # phantom turn. Room surfaces only; best-effort.
+    # slot for the original prompt. `steered_task_id` is what keeps the row from
+    # reading as an unanswered turn: the history readers attach it to the turn it
+    # steered (`db.with_steer_notes`). Room surfaces only; best-effort.
     #
     # The ownership question, unlike `_record_confirm_exchange`'s gate a few
     # hundred lines up: this write needs a room the surface owns to write into,
@@ -1289,6 +1293,7 @@ async def cmd_steer(ctx: CommandContext):
                 msg_id = db.add_message(
                     conn, room_token, role="user", body=text,
                     origin_surface=ctx.surface, task_id=None,
+                    steered_task_id=task_id,
                     # A steer is a `task_id IS NULL` row like a confirmation
                     # answer, so nothing downstream can recover who typed it —
                     # and in a shared room the answer is not always the reader.
@@ -1305,6 +1310,7 @@ async def cmd_steer(ctx: CommandContext):
                 # shows) is the note alone.
                 ctx.result_data = {
                     "kind": "steer_recorded",
+                    "task_id": task_id,
                     "user_msg_id": msg_id,
                     "body": text,
                 }
@@ -1317,7 +1323,7 @@ async def cmd_steer(ctx: CommandContext):
     try:
         preview = text if len(text) <= 120 else text[:117] + "…"
         db.append_task_event(
-            conn, task_id, "progress_text", {"text": f"↪️ Steering: {preview}"},
+            conn, task_id, "progress_text", {"text": f"{STEER_PREVIEW_PREFIX} {preview}"},
         )
     except Exception:
         logger.debug("steer event frame failed", exc_info=True)
@@ -3344,6 +3350,10 @@ def _format_db_timestamp(created_at: str, tz=None) -> str:
         return created_at[:16]
 
 
+def _export_note_label(note: "db.SteerNote") -> str:
+    return "note while it worked" if note.read else "note while it worked, not read"
+
+
 def _format_history_markdown(
     messages: list["db.ConversationMessage"], bot_name: str, tz=None,
 ) -> str:
@@ -3360,6 +3370,13 @@ def _format_history_markdown(
             speaker = getattr(m, "external_sender", None) or m.user_id or "User"
             lines.append(f"**{speaker}** — {ts}")
             lines.append(m.prompt.strip())
+        for note in m.steer_notes:
+            lines.append("")
+            lines.append(
+                f"**{note.user_id or 'User'}** ({_export_note_label(note)})"
+                f" — {_format_db_timestamp(note.created_at, tz)}"
+            )
+            lines.append(note.text.strip())
         if m.result and m.result.strip():
             lines.append("")
             lines.append(f"**{bot_name}** — {ts}")
@@ -3379,6 +3396,13 @@ def _format_history_text(
         if m.prompt and m.prompt.strip():
             lines.append(f"{m.user_id or 'User'} — {ts}")
             lines.append(m.prompt.strip())
+            lines.append("")
+        for note in m.steer_notes:
+            lines.append(
+                f"{note.user_id or 'User'} ({_export_note_label(note)})"
+                f" — {_format_db_timestamp(note.created_at, tz)}"
+            )
+            lines.append(note.text.strip())
             lines.append("")
         if m.result and m.result.strip():
             lines.append(f"{bot_name} — {ts}")
@@ -3603,6 +3627,8 @@ async def cmd_more(ctx: CommandContext):
             text = entry["text"].strip()
             if text:
                 lines.append(f"> {text}")
+        elif entry.get("type") == "steer":
+            lines.append(f"↪️ Your note: {entry['text']}")
         elif entry.get("type") == "gate":
             # The question a parked attempt asked (ISSUE-592).
             answered = " (approved)" if entry.get("outcome") == "approved" else ""
@@ -3890,6 +3916,8 @@ def _render_prior_progress(task: "db.Task") -> str | None:
             text = (entry.get("text") or "").strip()
             if text:
                 lines.append(f"- (was thinking) {text}")
+        elif etype == "steer":
+            lines.append(f"- (the user added while you worked) {entry['text']}")
     if not lines:
         return None
     return "\n".join(lines)
