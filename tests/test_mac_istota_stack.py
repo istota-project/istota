@@ -31,6 +31,7 @@ import sys
 import tempfile
 import tomllib
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -246,6 +247,8 @@ if name == "security":
             print("security: The specified item could not be found in the keychain.", file=sys.stderr)
             sys.exit(44)
         if "-w" in argv:
+            if item in state.get("denied", []):
+                sys.exit(51)
             out(keychain[item] + "\n")
         sys.exit(0)
     sys.exit(0)
@@ -386,6 +389,11 @@ if verb == "shell":
         if state.get("key_rc"):
             print("service daemon is not running", file=sys.stderr)
             sys.exit(state["key_rc"])
+        if state.get("swap_marker"):  # what root in the VM can do meanwhile
+            marker, target = state["swap_marker"]
+            if not os.path.islink(marker):
+                os.remove(marker)
+                os.symlink(target, marker)
         out(state.get("key", ""))
         sys.exit(0)
     if stack[:3] == ["exec", "istota", "doctor"]:
@@ -483,6 +491,7 @@ if verb == "shell":
         rc = state.get("restore_rc", 0)
         if rc == 0:
             vm["config"] = True
+            state["key"] = state["restore_stdin"].strip()
             # The backup's host.env goes in place of the one create wrote.
             if "installed_host_env" in state:
                 vm["host_env"] = dict(state["installed_host_env"])
@@ -1079,12 +1088,6 @@ class TestCreate:
         result = _create(mac)
         assert result.returncode != 0
         assert "Keychain" in result.stderr
-
-    def test_a_different_key_already_in_the_keychain_is_kept(self, mac):
-        mac.set(keychain={"istota.local/secret-key-istota": "ab" * 32})
-        result = _create(mac)
-        assert result.returncode == 78, result.stdout + result.stderr
-        assert mac.state()["keychain"] == {"istota.local/secret-key-istota": "ab" * 32}
 
     def test_an_image_without_what_the_config_needs_is_rebuilt(self, mac):
         mac.set(check_image_rcs=[2])
@@ -3063,13 +3066,15 @@ class TestDestroyPurge:
         assert (real / "notes.txt").read_text() == "mine"
         assert (real / "Inner" / "notes.txt").read_text() == "mine"
 
-    def test_a_keychain_key_that_is_not_this_vms_does_not_stop_it(self, made):
-        """The check exists to keep the key that decrypts the folder's
-        snapshots; --purge deletes the two together."""
-        made.set(keychain={"istota.local/secret-key-istota": "ab" * 32})
+    def test_a_keychain_key_that_is_not_this_vms_is_left(self, made):
+        """A VM from before the state recorded an item, whose `create` stopped
+        at an earlier VM's key: that key is not the purge's to delete."""
+        keychain = {"istota.local/secret-key-istota": "ab" * 32}
+        made.set(keychain=keychain)
         result = made.run("destroy", "--purge", stdin="istota\n")
         assert result.returncode == 0, result.stdout + result.stderr
-        assert made.state()["keychain"] == {}
+        assert made.state()["keychain"] == keychain
+        assert "secret-key-istota" in result.stderr
         assert not (made.home / "Istota").exists()
 
 
@@ -3181,9 +3186,9 @@ class TestDestroyPurgeOfAKeptFolder:
 BACKUP_DATE = "2026-10-10"
 
 
-def _back_up(mac: Mac, date: str = BACKUP_DATE) -> Path:
+def _back_up(mac: Mac, date: str = BACKUP_DATE, name: str = "Istota") -> Path:
     """What db_backup leaves in the folder: a config copy and a framework snapshot."""
-    folder = mac.home / "Istota"
+    folder = mac.home / name
     copy = folder / "Backups" / "config" / date
     copy.mkdir(parents=True)
     (copy / "config.toml").write_text("bot_name = 'Istota'\n")
@@ -3650,6 +3655,322 @@ def _import(mac: Mac, *args: str) -> subprocess.CompletedProcess:
     return mac.run("import-standalone", "--tag", "v1.2.0", "--signing-key", SIGNING_KEY, *args)
 
 
+class TestEachVmsKeyHasAnItem:
+    """#1533: a new VM makes a new master key, and the Keychain may hold an
+    earlier VM's, which still opens that VM's backups. The new one gets an
+    item of its own; the state names the VM's, and the folder's marker says
+    which item opens the backups written from when on."""
+
+    FIRST = "istota.local/secret-key-istota"
+    SECOND = "istota.local/secret-key-istota:2"
+    OTHER_KEY = "ab" * 32
+
+    @staticmethod
+    def _today() -> str:
+        return datetime.now(timezone.utc).date().isoformat()
+
+    @staticmethod
+    def _forget(mac: Mac) -> None:
+        """The state as a release from before the record left it."""
+        path = TestDestroyPurge.state_file(mac)
+        lines = path.read_text().splitlines(keepends=True)
+        path.write_text("".join(x for x in lines if not x.startswith(("KEYCHAIN_ACCOUNT=", "MADE_AT="))))
+
+    @staticmethod
+    def _marker(mac: Mac, name: str = "Istota") -> Path:
+        return mac.home / name / ".istota-workspace"
+
+    @pytest.fixture
+    def second(self, mac) -> Mac:
+        """A VM on ~/Istota, backed up and destroyed, then another on the same folder."""
+        _created(mac)
+        _back_up(mac)
+        assert mac.run("destroy", stdin="istota\n").returncode == 0
+        mac.set(key=self.OTHER_KEY)
+        result = _create(mac)
+        assert result.returncode == 0, result.stdout + result.stderr
+        mac.calls_path.unlink()
+        return mac
+
+    def test_create_finishes_and_leaves_the_earlier_item(self, mac):
+        mac.set(keychain={self.FIRST: self.OTHER_KEY})
+        result = _create(mac)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert mac.state()["keychain"] == {self.FIRST: self.OTHER_KEY, self.SECOND: KEY}
+        assert "KEYCHAIN_ACCOUNT=secret-key-istota:2\n" in _state_file(mac)
+        assert KEY not in result.stdout + result.stderr
+        for call in mac.all_calls():
+            assert not any(KEY in arg or self.OTHER_KEY in arg for arg in call["argv"]), call
+
+    def test_a_first_vm_takes_the_plain_name_and_an_empty_marker(self, mac):
+        _created(mac)
+        assert mac.state()["keychain"] == {self.FIRST: KEY}
+        assert self._marker(mac).read_text() == ""
+
+    def test_a_third_key_goes_beside_the_two(self, mac):
+        keychain = {self.FIRST: self.OTHER_KEY, self.SECOND: "cd" * 32}
+        mac.set(keychain=keychain)
+        result = _create(mac)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert mac.state()["keychain"] == {**keychain, "istota.local/secret-key-istota:3": KEY}
+
+    def test_running_create_again_makes_no_other_item(self, second):
+        keychain, marker = second.state()["keychain"], self._marker(second).read_text()
+        result = _create(second)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert second.state()["keychain"] == keychain
+        assert self._marker(second).read_text() == marker
+
+    def test_an_item_that_cannot_be_read_stops_it(self, mac):
+        """Access denied, or a locked Keychain: whose key it is is unknown."""
+        mac.set(keychain={self.FIRST: KEY}, denied=[self.FIRST])
+        result = _create(mac)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "could not read" in result.stderr
+        assert mac.state()["keychain"] == {self.FIRST: KEY}
+
+    def test_two_folders_each_restore_with_their_own_key(self, mac):
+        _created(mac)
+        _back_up(mac)
+        assert mac.run("destroy", stdin="istota\n").returncode == 0
+        mac.set(key=self.OTHER_KEY)
+        result = _create(mac, "--workspace", str(mac.home / "Second"))
+        assert result.returncode == 0, result.stdout + result.stderr
+        _back_up(mac, self._today(), "Second")
+        keychain = {self.FIRST: KEY, self.SECOND: self.OTHER_KEY}
+        for name, key in (("Istota", KEY), ("Second", self.OTHER_KEY), ("Istota", KEY)):
+            result = mac.run("restore", "--workspace", str(mac.home / name), stdin="istota\n")
+            assert result.returncode == 0, result.stdout + result.stderr
+            assert mac.state()["restore_stdin"] == key + "\n"
+            assert mac.state()["keychain"] == keychain
+        assert "KEYCHAIN_ACCOUNT=secret-key-istota\n" in _state_file(mac)
+        assert self._marker(mac).read_text() == ""
+
+    def test_one_folder_restores_each_backup_with_the_key_of_its_day(self, second):
+        _back_up(second, self._today())
+        result = second.run("restore", "--date", BACKUP_DATE, stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert second.state()["restore_stdin"] == KEY + "\n"
+        # The first key is the folder's again from here on.
+        assert self._marker(second).read_text().endswith(" secret-key-istota\n")
+
+    def test_the_newest_backup_restores_with_the_newer_key(self, second):
+        _back_up(second, self._today())
+        result = second.run("restore", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert second.state()["restore_stdin"] == self.OTHER_KEY + "\n"
+
+    def test_a_backup_of_the_same_day_from_before_the_vm_has_the_earlier_key(self, second):
+        folder = _back_up(second, self._today())
+        for path in (folder / "Backups").rglob("*"):
+            if path.is_file():
+                os.utime(path, (time.time() - 3600, time.time() - 3600))
+        made_at = next(x for x in _state_file(second).splitlines() if x.startswith("MADE_AT="))
+        if made_at.removeprefix("MADE_AT=")[:10] != self._today():
+            pytest.skip("midnight UTC passed during the test")
+        result = second.run("restore", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert second.state()["restore_stdin"] == KEY + "\n"
+
+    def test_a_config_copy_and_a_snapshot_under_two_keys_are_refused(self, second):
+        """The new VM's first database backup is held back as another
+        database, so the newest snapshot is still the earlier VM's."""
+        folder = _back_up(second, self._today())
+        shutil.rmtree(folder / "Backups" / "db" / "snapshots" / self._today())
+        result = second.run("restore", stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "Name a day on which one VM wrote both with --date" in result.stderr
+        assert not any(c[:1] == ["delete"] for c in second.calls("limactl"))
+
+    def test_a_line_that_is_not_text_does_not_hide_the_next(self, second):
+        _back_up(second, self._today())
+        marker = self._marker(second)
+        marker.write_bytes(b"\xff\xfe\x80 x\n" + marker.read_bytes())
+        result = second.run("restore", stdin="istota\n", LC_ALL="en_US.UTF-8")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert second.state()["restore_stdin"] == self.OTHER_KEY + "\n"
+
+    def test_a_stopped_vm_whose_key_was_never_copied_is_not_replaced(self, mac):
+        """Its create stopped at an unreadable item, with the stack up and
+        backing up: its key is in the VM alone."""
+        mac.set(keychain={self.FIRST: self.OTHER_KEY}, denied=[self.FIRST])
+        assert _create(mac).returncode == 1
+        _back_up(mac, self._today())
+        mac.set(denied=[], instance={"name": "istota", "status": "Stopped"})
+        mac.calls_path.unlink()
+        result = mac.run("restore", stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "istota-stack start" in result.stderr and "istota-stack create" in result.stderr
+        assert not any(c[:1] == ["delete"] for c in mac.calls("limactl"))
+
+    def test_a_vm_left_half_made_by_a_restore_is_replaced(self, mac):
+        _created(mac)
+        _back_up(mac)
+        assert mac.run("destroy", stdin="istota\n").returncode == 0
+        assert _create(mac, "--no-setup").returncode == 0
+        mac.set(instance={"name": "istota", "status": "Stopped"})
+        result = mac.run("restore", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert mac.state()["restore_stdin"] == KEY + "\n"
+
+    def test_a_name_older_backups_need_is_not_taken(self, mac):
+        """The earlier key is not in this Mac's Keychain now, and the user may
+        put it back under the name the backups go by."""
+        _created(mac)
+        _back_up(mac)
+        assert mac.run("destroy", stdin="istota\n").returncode == 0
+        mac.set(key=self.OTHER_KEY, keychain={})
+        result = _create(mac)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert mac.state()["keychain"] == {self.SECOND: self.OTHER_KEY}
+        assert self._marker(mac).read_text().endswith(" secret-key-istota:2\n")
+        result = mac.run("restore", "--date", BACKUP_DATE, stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "secret-key-istota)" in result.stderr
+
+    def test_a_vms_own_item_that_is_gone_is_made_again(self, second):
+        second.set(keychain={self.FIRST: KEY})
+        marker = self._marker(second).read_text()
+        result = _create(second)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert second.state()["keychain"] == {self.FIRST: KEY, self.SECOND: self.OTHER_KEY}
+        assert self._marker(second).read_text() == marker
+
+    @pytest.mark.parametrize("kind", ["file", "directory"])
+    def test_a_marker_swapped_for_a_link_is_not_followed(self, mac, kind):
+        target = mac.home / "Elsewhere"
+        if kind == "file":
+            target.write_text("mine")
+        else:
+            target.mkdir()
+        mac.set(keychain={self.FIRST: self.OTHER_KEY}, swap_marker=[str(self._marker(mac)), str(target)])
+        result = _create(mac)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "WARNING: could not write" in result.stdout + result.stderr
+        if kind == "file":
+            assert target.read_text() == "mine"
+        else:
+            assert not list(target.iterdir())
+        assert self._marker(mac).is_symlink()
+
+    @pytest.mark.parametrize("content", [
+        "2020-01-01T00:00:00Z secret-key-other\n",
+        "2020-01-01T00:00:00Z secret-key-istota:2x\n",
+        "2020-01-01T00:00:00Z secret-key-istota:2 -w\n",
+        "secret-key-istota:2\n",
+        b"\xff\xfe\x80 x\n",
+    ])
+    def test_a_marker_line_of_another_form_counts_for_nothing(self, mac, content):
+        """The VM can write the folder."""
+        _created(mac)
+        _back_up(mac)
+        mac.set(keychain={self.FIRST: KEY, self.SECOND: self.OTHER_KEY, "istota.local/secret-key-other": "cd" * 32})
+        self._marker(mac).write_bytes(content if isinstance(content, bytes) else content.encode())
+        result = mac.run("restore", stdin="istota\n", LC_ALL="en_US.UTF-8")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert mac.state()["restore_stdin"] == KEY + "\n"
+
+    def test_the_mac_app_restores_a_folder_with_a_second_key(self, second):
+        """The move from the command-line install: the app has a state and a
+        LIMA_HOME of its own, so only the folder names the key."""
+        _back_up(second, self._today())
+        assert second.run("destroy", stdin="istota\n").returncode == 0
+        app = TestDestroyPurge.app_dir(second)
+        (app / "lima").mkdir(parents=True)
+        result = second.run("restore", "--workspace", str(second.home / "Istota"),
+                            "--tag", "v1.2.0", "--signing-key", SIGNING_KEY, stdin="istota\n",
+                            XDG_CONFIG_HOME=str(app / "config"), LIMA_HOME=str(app / "lima"))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert second.state()["restore_stdin"] == self.OTHER_KEY + "\n"
+
+    def test_a_state_without_a_record_means_the_plain_name(self, mac):
+        _created(mac)
+        _back_up(mac)
+        self._forget(mac)
+        assert _create(mac).returncode == 0
+        assert mac.state()["keychain"] == {self.FIRST: KEY}
+        self._forget(mac)
+        result = mac.run("destroy", "--purge", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert mac.state()["keychain"] == {}
+
+    def test_a_vm_whose_create_stopped_at_the_earlier_key_is_finished(self, mac):
+        """The failure as reported: the VM has run since, and its backups from
+        before the record are its own key's, not the earlier VM's."""
+        _created(mac)
+        _back_up(mac)
+        self._forget(mac)
+        mac.set(keychain={self.FIRST: self.OTHER_KEY})
+        version = mac.home / ".lima" / "istota" / "lima-version"
+        version.parent.mkdir(parents=True)
+        version.write_text("2.3.1")
+        os.utime(version, (1790000000, 1790000000))  # 2026-09-21, before BACKUP_DATE
+        result = _create(mac)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert mac.state()["keychain"] == {self.FIRST: self.OTHER_KEY, self.SECOND: KEY}
+        result = mac.run("restore", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert mac.state()["restore_stdin"] == KEY + "\n"
+
+    def test_purge_deletes_only_the_item_of_the_vm_it_removes(self, second):
+        result = second.run("destroy", "--purge", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert second.state()["keychain"] == {self.FIRST: KEY}
+        assert not (second.home / "Istota").exists()
+        assert "It leaves" in result.stderr
+
+    @pytest.mark.parametrize("status", ["Running", "Stopped"])
+    def test_a_vm_with_no_item_yet_takes_no_other_with_it(self, mac, status):
+        """A create that never reached the key."""
+        mac.set(keychain={self.FIRST: self.OTHER_KEY})
+        assert _create(mac, "--no-setup").returncode == 0
+        mac.set(instance={"name": "istota", "status": status})
+        result = mac.run("destroy", stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "holds no copy" in result.stderr
+        result = mac.run("destroy", "--purge", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert mac.state()["keychain"] == {self.FIRST: self.OTHER_KEY}
+
+    def test_purge_beside_the_app_deletes_an_item_only_it_uses(self, second):
+        """The app's install of the same name is on the first key."""
+        (second.home / "Elsewhere").mkdir()
+        app_state = TestDestroyPurge.app_dir(second) / "config" / "istota-stack" / "istota.env"
+        app_state.parent.mkdir(parents=True)
+        app_state.write_text(f"WORKSPACE={_resolved(second.home)}/Elsewhere\n")
+        (TestDestroyPurge.app_dir(second) / "lima" / "istota").mkdir(parents=True)
+        result = second.run("destroy", "--purge", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert second.state()["keychain"] == {self.FIRST: KEY}
+
+    @pytest.mark.parametrize("folder", ["older backups", "listed", "not there"])
+    def test_purge_beside_the_app_keeps_an_item_its_older_backups_need(self, mac, folder):
+        """The app is on another item now, and its folder has been on this one."""
+        _created(mac)
+        elsewhere = mac.home / "Elsewhere"
+        if folder != "not there":
+            _back_up(mac, name="Elsewhere")
+            first = "2026-10-01T09:30:00Z secret-key-istota\n" if folder == "listed" else ""
+            (elsewhere / ".istota-workspace").write_text(first + "2026-10-20T09:30:00Z secret-key-istota:2\n")
+        app_state = TestDestroyPurge.app_dir(mac) / "config" / "istota-stack" / "istota.env"
+        app_state.parent.mkdir(parents=True)
+        app_state.write_text(f"WORKSPACE={_resolved(elsewhere)}\nKEYCHAIN_ACCOUNT=secret-key-istota:2\n")
+        result = mac.run("destroy", "--purge", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert mac.state()["keychain"] == {self.FIRST: KEY}
+        assert "may need it" in result.stderr
+
+    def test_purge_beside_the_app_keeps_an_item_the_app_uses(self, second):
+        app_state = TestDestroyPurge.app_dir(second) / "config" / "istota-stack" / "istota.env"
+        app_state.parent.mkdir(parents=True)
+        app_state.write_text(
+            f"WORKSPACE={_resolved(second.home)}/Elsewhere\nKEYCHAIN_ACCOUNT=secret-key-istota:2\n")
+        result = second.run("destroy", "--purge", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert second.state()["keychain"] == {self.FIRST: KEY, self.SECOND: self.OTHER_KEY}
+        assert str(app_state) in result.stderr
+
+
 @dataclass
 class Standalone:
     root: Path
@@ -3889,27 +4210,21 @@ class TestImportStandalone:
         assert mac.state()["import_stdin"] == env_text
         assert mac.state()["keychain"] == {"istota.local/secret-key-istota": KEY}
 
-    def test_without_a_key_a_keychain_item_is_refused_first(self, mac, standalone):
-        """The VM would make a new key, which the Keychain's item for this
-        instance would then not match."""
-        (standalone.config.parent / "istota.env").write_text("ANTHROPIC_API_KEY=sk-test-only\n")
+    @pytest.mark.parametrize("env_text", [None, "ANTHROPIC_API_KEY=sk-test-only\n"], ids=["with a key", "without one"])
+    def test_an_earlier_vms_key_in_the_keychain_is_left(self, mac, standalone, env_text):
+        if env_text:
+            (standalone.config.parent / "istota.env").write_text(env_text)
         mac.set(keychain={"istota.local/secret-key-istota": "ab" * 32})
         result = _import(mac)
-        assert result.returncode == 78, result.stdout + result.stderr
-        assert "Keychain" in result.stderr
-        assert mac.calls("limactl") == []
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert mac.state()["keychain"] == {
+            "istota.local/secret-key-istota": "ab" * 32, "istota.local/secret-key-istota:2": KEY}
 
     def test_a_key_line_that_is_not_usable_is_refused_first(self, mac, standalone):
         (standalone.config.parent / "istota.env").write_text("ISTOTA_SECRET_KEY=short\nANTHROPIC_API_KEY=sk-test-only\n")
         result = _import(mac)
         assert result.returncode == 78, result.stdout + result.stderr
         assert "ISTOTA_SECRET_KEY" in result.stderr
-        assert mac.calls("limactl") == []
-
-    def test_a_different_key_in_the_keychain_is_refused_first(self, mac, standalone):
-        mac.set(keychain={"istota.local/secret-key-istota": "ab" * 32})
-        result = _import(mac)
-        assert result.returncode == 78, result.stdout + result.stderr
         assert mac.calls("limactl") == []
 
     def test_a_refused_import_copies_nothing_and_starts_nothing(self, mac, standalone):
@@ -4957,8 +5272,8 @@ class TestARotationIsCheckedOnTheMac:
         assert _recorded_key(on_a) == key
 
     def test_restore_waits_for_the_key_to_be_named(self, on_a, keys):
-        _back_up(on_a)
         assert on_a.run("create").returncode == 0
+        _back_up(on_a)
         _vm_trusts(on_a, rotation_records.pub(keys["b"]))
         on_a.calls_path.unlink()
         result = on_a.run("restore", stdin="istota\n")

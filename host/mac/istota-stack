@@ -104,7 +104,12 @@
 # The master key is copied into the login Keychain (service istota.local,
 # account secret-key-<instance>) and never put on a command line: `security
 # -i` reads its command from stdin. The file-based login keychain is not one
-# iCloud syncs.
+# iCloud syncs. Where that item holds an earlier VM's key, the new one goes
+# into secret-key-<instance>:2, or the next free number. The state names the
+# VM's item (KEYCHAIN_ACCOUNT, `none` until the key is copied; no record means
+# the plain name) and when the VM was made (MADE_AT). The workspace's marker
+# says which item opens its backups, a line `<UTC time> <account>` for each
+# change; before the first line it is the plain name.
 #
 # Exit codes: a forwarded verb's own; 64 usage, 65 a release directory whose
 # signed manifest does not vouch for its disk, 69 no usable limactl (or zstd),
@@ -140,6 +145,8 @@ SUPERSEDED_SIGNING_KEYS='SHA256:msQ02X7UFfotEHfGWtElonM/WEQxCXCMBdLhBAjsX88'
 VM_STACK=/srv/app/istota
 VM_SRC="${VM_STACK}/src"
 KEYCHAIN_SERVICE=istota.local
+# The first item's name. Later ones add `:<number>`: Lima takes no colon in an
+# instance name, so no other instance's item can have that name.
 KEYCHAIN_ACCOUNT="secret-key-${INSTANCE}"
 MARKER=.istota-workspace
 # Lima's user-mode network: the Mac's loopback as the guest sees it.
@@ -461,6 +468,7 @@ is_state_file() {
         $1 == "PORT" || $1 == "TAG" || $1 == "REPO" || $1 == "SIGNING_KEY" { next }
         $1 == "DEPLOYED_TAG" || $1 == "DEPLOYED_UNSIGNED" || $1 == "UNSIGNED_OK" { next }
         $1 == "CPUS" || $1 == "MEMORY" || $1 == "DISK" || $1 == "APPLIANCE" || $1 == "HOST_PORTS" { next }
+        $1 == "KEYCHAIN_ACCOUNT" || $1 == "MADE_AT" { next }
         { other = 1 }
         END { exit !(workspace && !other) }
     ' "$1"
@@ -1188,15 +1196,126 @@ settle_signing_key() {
 }
 
 keychain_has_item() {
-    security find-generic-password -s "$KEYCHAIN_SERVICE" -a "$KEYCHAIN_ACCOUNT" >/dev/null 2>&1
+    security find-generic-password -s "$KEYCHAIN_SERVICE" -a "$1" >/dev/null 2>&1
 }
 
 keychain_value() {
-    security find-generic-password -s "$KEYCHAIN_SERVICE" -a "$KEYCHAIN_ACCOUNT" -w 2>/dev/null
+    security find-generic-password -s "$KEYCHAIN_SERVICE" -a "$1" -w 2>/dev/null
 }
 
-# Whether the Keychain's copy is the running VM's own master key: 0 it is, 1
-# it is not, 2 the VM's key could not be read (its stack is down). Both values
+# The Keychain account recorded in state file $1, or nothing for a VM whose
+# key was never copied there. Fails on a file it cannot read.
+account_in_state() {
+    local account
+    account="$(awk -F= '$1 == "KEYCHAIN_ACCOUNT" { v = $2 } END { print v }' "$1")" || return 1
+    [ "$account" != none ] || return 0
+    printf '%s\n' "${account:-$KEYCHAIN_ACCOUNT}"
+}
+
+# This instance's own.
+vm_account() {
+    local file
+    file="$(state_source)"
+    if [ -n "$file" ]; then account_in_state "$file"; else printf '%s\n' "$KEYCHAIN_ACCOUNT"; fi
+}
+
+# The marker's `<UTC time> <account>` lines. The VM can write the folder, so a
+# line counts only in that form and with an account of this instance's. In the
+# C locale, since macOS's awk stops at bytes that are not UTF-8.
+folder_accounts() {
+    local marker="${1}/${MARKER}"
+    [ -f "$marker" ] && [ ! -L "$marker" ] || return 0
+    head -c 65536 "$marker" | LC_ALL=C awk -v plain="$KEYCHAIN_ACCOUNT" '
+        NF == 2 && $1 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$/ &&
+            ($2 == plain || (index($2, plain ":") == 1 && substr($2, length(plain) + 2) ~ /^[0-9]+$/))'
+}
+
+# Whether backup $2, a file below $1/<date>/, is from time $3 or later. On that
+# day itself the file's time decides.
+backup_is_since() {
+    local day="${2#"$1"/}" written
+    day="${day%%/*}"
+    [ "$day" = "${3%%T*}" ] || { [[ "$day" > "${3%%T*}" ]]; return; }
+    written="$(date -u -r "$2" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+    ! [[ "$written" < "$3" ]]
+}
+
+# Whether folder $1 holds a backup from time $2 or later.
+has_backup_since() {
+    local configs="${1}/Backups/config" snapshots="${1}/Backups/db/snapshots" path
+    path="$(backup_copy "$configs" config.toml .age "")"
+    if [ -n "$path" ] && backup_is_since "$configs" "$path" "$2"; then return 0; fi
+    path="$(backup_copy "$snapshots" framework/istota.db .gz.age "")"
+    [ -n "$path" ] && backup_is_since "$snapshots" "$path" "$2"
+}
+
+# Whether backups in folder $1 from before time $2 need account $3's key.
+folder_needs_account() {
+    local folder="$1" before="$2" account="$3" root name suffix dir path
+    if grep -q " ${account}\$" <<<"$(folder_accounts "$folder")"; then return 0; fi
+    [ "$account" = "$KEYCHAIN_ACCOUNT" ] || return 1
+    while read -r root name suffix; do
+        root="${folder}/${root}"
+        for dir in "$root"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]; do
+            path="$(backup_copy "$root" "$name" "$suffix" "${dir##*/}")"
+            if [ -n "$path" ] && ! backup_is_since "$root" "$path" "$before"; then return 0; fi
+        done
+    done <<<"Backups/config config.toml .age
+Backups/db/snapshots framework/istota.db .gz.age"
+    return 1
+}
+
+# The account whose key wrote backup $3 in folder $1, a file below $2/<date>/.
+backup_account() {
+    local folder="$1" since name account="$KEYCHAIN_ACCOUNT" lines
+    lines="$(folder_accounts "$folder")"
+    # A marker made again by hand has lost its lines; the state may still know.
+    if [ -z "$lines" ] && [ "$(state_get WORKSPACE)" = "$folder" ]; then
+        name="$(vm_account || true)"
+        account="${name:-$account}"
+    fi
+    while read -r since name; do
+        [ -n "$name" ] || continue
+        if backup_is_since "$2" "$3" "$since"; then account="$name"; fi
+    done <<<"$lines"
+    printf '%s\n' "$account"
+}
+
+# When the VM was made, which is before its first backup. Lima writes
+# lima-version once, for a VM from before MADE_AT was recorded.
+vm_made_at() {
+    local made
+    made="$(state_get MADE_AT)"
+    [ -n "$made" ] \
+        || made="$(date -u -r "${LIMA_HOME:-${HOME}/.lima}/${INSTANCE}/lima-version" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+    printf '%s\n' "${made:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+}
+
+# The VM's key is in account $1: into the state, and into the folder's marker
+# where the folder's backups have been another account's until now. The VM can
+# swap what is in the folder, so only lines folder_accounts passed are written
+# back, the new file is made with O_EXCL (`set -C`) and never opened again, and
+# the marker is read back after the rename.
+record_account() {
+    local account="$1" folder marker lines last line tmp
+    state_set "KEYCHAIN_ACCOUNT=${account}"
+    folder="$(vm_workspace)"
+    marker="${folder}/${MARKER}"
+    lines="$(folder_accounts "$folder")"
+    last="$(printf '%s\n' "$lines" | awk 'END { print $2 }')"
+    [ "${last:-$KEYCHAIN_ACCOUNT}" != "$account" ] || return 0
+    line="$(vm_made_at) ${account}"
+    tmp="${marker}.$$"
+    if [ -f "$marker" ] && [ ! -L "$marker" ] \
+            && (umask 022; set -C; printf '%s\n' ${lines:+"$lines"} "$line" > "$tmp") 2>/dev/null; then
+        mv -f "$tmp" "$marker" 2>/dev/null || rm -f "$tmp"
+    fi
+    [ "$(folder_accounts "$folder" | tail -n 1)" = "$line" ] \
+        || log "WARNING: could not write ${marker}. The key of the backups written there from now on is the Keychain item ${KEYCHAIN_SERVICE}, ${account}; keep a note of it."
+}
+
+# Whether account $1 holds the running VM's own master key: 0 it does, 1 it
+# does not, 2 the VM's key could not be read (its stack is down). Both values
 # stay in this shell's memory; the comparison is a builtin, so neither is on
 # an argv or printed.
 keychain_is_vms_key() {
@@ -1204,7 +1323,7 @@ keychain_is_vms_key() {
     vm_key="$(vm_stack exec cat /data/.secret_key </dev/null)" || return 2
     vm_key="$(printf '%s' "$vm_key" | tr -d '\r\n')"
     [ -n "$vm_key" ] || return 2
-    stored="$(keychain_value || true)"
+    stored="$(keychain_value "$1" || true)"
     [ "$stored" = "$vm_key" ] || return 1
 }
 
@@ -1217,31 +1336,50 @@ valid_key() {
 
 # The VM's master key into the login Keychain, read back and compared, since
 # a short write stores an empty item and still exits 0. The value is only
-# ever in this shell's memory and on security's stdin. A different key
-# already there is not replaced: it decrypts the snapshots of the VM it came
-# from.
+# ever in this shell's memory and on security's stdin. An item with a
+# different key is not replaced: it decrypts the snapshots of the VM it came
+# from. This VM's key goes into the first free one, which is not one that
+# older backups in the folder need: its key may be gone from this Mac and be
+# put back later.
 escrow_key() {
-    local key stored
+    local key stored account folder made number=1
     key="$(vm_stack exec cat /data/.secret_key </dev/null)" \
         || fail 1 "could not read the master key from the VM; run \`istota-stack create\` again once the stack is up."
     key="$(printf '%s' "$key" | tr -d '\r\n')"
     valid_key "$key" \
         || fail "$EX_CONFIG" "the VM's master key is not in a form this can store (32 or more of A-Z a-z 0-9 . _ = + / -); copy /data/.secret_key by hand."
-    if keychain_has_item; then
-        stored="$(keychain_value || true)"
-        if [ "$stored" = "$key" ]; then
-            log "the master key is already in the login Keychain (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT})"
-            return 0
+    account="$(vm_account)"
+    # The recorded item, when it is gone, is made again under its name.
+    if [ -z "$account" ] || { keychain_has_item "$account" && [ "$(keychain_value "$account" || true)" != "$key" ]; }; then
+        account="$KEYCHAIN_ACCOUNT"
+        folder="$(vm_workspace)"
+        made="$(vm_made_at)"
+        while true; do
+            if keychain_has_item "$account"; then
+                stored="$(keychain_value "$account")" \
+                    || fail 1 "could not read the Keychain item ${KEYCHAIN_SERVICE}, ${account}, to see whose master key it holds. Unlock the login Keychain and allow the access, then run \`istota-stack create\` again."
+                [ "$stored" != "$key" ] || break
+            elif ! folder_needs_account "$folder" "$made" "$account"; then
+                break
+            fi
+            number=$((number + 1))
+            account="${KEYCHAIN_ACCOUNT}:${number}"
+        done
+    fi
+    if keychain_has_item "$account"; then
+        log "the master key is already in the login Keychain (${KEYCHAIN_SERVICE}, ${account})"
+    else
+        printf 'add-generic-password -s %s -a %s -w %s\n' "$KEYCHAIN_SERVICE" "$account" "$key" \
+            | security -i >/dev/null 2>&1 || true
+        stored="$(keychain_value "$account" || true)"
+        if [ "$stored" != "$key" ]; then
+            fail 1 "the master key did not read back from the login Keychain as written; check ${KEYCHAIN_SERVICE} / ${account} in Keychain Access."
         fi
-        fail "$EX_CONFIG" "the login Keychain already holds a different master key under ${KEYCHAIN_SERVICE} / ${KEYCHAIN_ACCOUNT}, from an earlier VM; it decrypts that VM's snapshots, so it was not replaced. Rename that item in Keychain Access, then run \`istota-stack create\` again."
+        log "copied the master key into the login Keychain (${KEYCHAIN_SERVICE}, ${account})"
+        [ "$account" = "$KEYCHAIN_ACCOUNT" ] \
+            || log "${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT} is the item of an earlier VM's key, which opens that VM's backups, so it was left."
     fi
-    printf 'add-generic-password -s %s -a %s -w %s\n' "$KEYCHAIN_SERVICE" "$KEYCHAIN_ACCOUNT" "$key" \
-        | security -i >/dev/null 2>&1 || true
-    stored="$(keychain_value || true)"
-    if [ "$stored" != "$key" ]; then
-        fail 1 "the master key did not read back from the login Keychain as written; check ${KEYCHAIN_SERVICE} / ${KEYCHAIN_ACCOUNT} in Keychain Access."
-    fi
-    log "copied the master key into the login Keychain (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT})"
+    record_account "$account"
 }
 
 # The first admin's way in: an enrolment link for an identity with no
@@ -1467,8 +1605,9 @@ cmd_create() {
     # The signing key is public; kept so a re-run or a restore can make the VM
     # again. A made VM's own key is recorded once its host.env is read.
     local record=("WORKSPACE=${folder}" "PORT=${port}" "TAG=${tag}" "REPO=${repo}" "APPLIANCE=${appliance}")
-    # A new VM reaches none of this Mac's ports, whatever one before it did.
-    [ -n "$made" ] || record+=("SIGNING_KEY=${key}" "HOST_PORTS=none")
+    # A new VM reaches none of this Mac's ports, whatever one before it did,
+    # and its key is in no Keychain item yet.
+    [ -n "$made" ] || record+=("SIGNING_KEY=${key}" "HOST_PORTS=none" "KEYCHAIN_ACCOUNT=none" "MADE_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)")
     state_set "${record[@]}"
 
     if [ -z "$status" ]; then
@@ -2432,7 +2571,7 @@ cmd_destroy() {
         esac
         shift
     done
-    local status folder problem deployed forget
+    local status folder problem deployed forget account
     status="$(instance_status)"
     if [ -n "$purge" ]; then
         purge_instance "$status" "$force"
@@ -2455,22 +2594,28 @@ cmd_destroy() {
         state_unset "${forget[@]}"
     fi
     [ -z "$deployed" ] || log "it ran ${deployed}. A new VM takes the newest release and the project's key, unless you give --tag and --signing-key."
-    log "deleted ${INSTANCE}. Left in place: the workspace ${folder} and the master key in the login Keychain (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT})."
+    account="$(vm_account)"
+    if [ -n "$account" ] && keychain_has_item "$account"; then
+        log "deleted ${INSTANCE}. Left in place: the workspace ${folder} and the master key in the login Keychain (${KEYCHAIN_SERVICE}, ${account})."
+    else
+        log "deleted ${INSTANCE}. Left in place: the workspace ${folder}. The login Keychain holds no copy of its master key."
+    fi
 }
 
 # Why deleting the VM ($1 its status) could leave the snapshots in the folder
 # $2 without their key, or nothing when the login Keychain holds it. Stopped,
 # the VM's key cannot be read; the item's presence is all there is.
 keychain_key_problem() {
-    local status="$1" folder="$2" rc=0
-    if ! keychain_has_item; then
-        echo "the login Keychain holds no copy of ${INSTANCE}'s master key (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT}): the snapshots in ${folder} cannot be decrypted without this key. \`istota-stack create\` copies it while the VM runs"
+    local status="$1" folder="$2" rc=0 account
+    account="$(vm_account)"
+    if [ -z "$account" ] || ! keychain_has_item "$account"; then
+        echo "the login Keychain holds no copy of ${INSTANCE}'s master key${account:+ (${KEYCHAIN_SERVICE}, ${account})}: the snapshots in ${folder} cannot be decrypted without this key. \`istota-stack create\` copies it while the VM runs"
         return 0
     fi
     [ "$status" = Running ] || return 0
-    keychain_is_vms_key || rc=$?
+    keychain_is_vms_key "$account" || rc=$?
     case "$rc" in
-        1) echo "the login Keychain's master key (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT}) is not ${INSTANCE}'s, from an earlier VM: the snapshots in ${folder} cannot be decrypted without this key. Rename that item in Keychain Access and run \`istota-stack create\`, which copies this VM's key" ;;
+        1) echo "the login Keychain's master key (${KEYCHAIN_SERVICE}, ${account}) is not ${INSTANCE}'s, from an earlier VM: the snapshots in ${folder} cannot be decrypted without this key. Run \`istota-stack create\`, which copies this VM's key into an item of its own" ;;
         2) echo "could not read ${INSTANCE}'s master key to check that the login Keychain's copy is it. Start the stack (\`istota-stack up\`) and run this again" ;;
     esac
 }
@@ -2558,10 +2703,16 @@ lima_workspace_param() {
 }
 
 # Why --purge keeps the Keychain item even where the folder may go, or
-# `may-delete`. The item is named by the instance alone, so another install
-# of the same name (the Mac app's, after a move) holds this same key.
+# `may-delete`. Another install of the same name (the Mac app's, after a move)
+# may hold the same key; its state says which item it uses and its folder which
+# ones its older backups need. One with no state left, or whose folder is not
+# there, may use any.
 purge_key_refusal() {
-    local file
+    local account="$1" status="$2" file other folder since cli_other="" app_other="" rc=0
+    if [ "$status" = Running ]; then
+        keychain_is_vms_key "$account" || rc=$?
+        if [ "$rc" -eq 1 ]; then echo "it is not ${INSTANCE}'s, but an earlier VM's"; return 0; fi
+    fi
     for file in "${HOME}/.config/istota-stack/${INSTANCE}.env" \
         "${APP_STATE_DIR}/config/istota-stack/${INSTANCE}.env" "${HOME}/.config/istota/${INSTANCE}.env"; do
         { [ -e "$file" ] || [ -L "$file" ]; } || continue
@@ -2572,12 +2723,27 @@ purge_key_refusal() {
         case "$file" in
             "${HOME}/.config/istota/"*) is_state_file "$file" || continue ;;
         esac
+        if other="$(account_in_state "$file")" && [ "$other" != "$account" ]; then
+            folder="$(awk -F= '$1 == "WORKSPACE" { v = substr($0, 11) } END { print v }' "$file")"
+            since="$(folder_accounts "$folder" | awk 'NR == 1 { print $1 }')"
+            if [ ! -d "$folder" ] || folder_needs_account "$folder" "${since:-9999-12-31T00:00:00Z}" "$account"; then
+                echo "backups in ${folder:-a folder} of the instance ${INSTANCE} recorded in ${file} may need it"
+                return 0
+            fi
+            case "$file" in "${APP_STATE_DIR}/"*) app_other=1 ;; *) cli_other=1 ;; esac
+            continue
+        fi
         echo "the instance ${INSTANCE} recorded in ${file} uses it too"
         return 0
     done
     for file in "${HOME}/.lima/${INSTANCE}" "${APP_STATE_DIR}/lima/${INSTANCE}"; do
         { [ -e "$file" ] || [ -L "$file" ]; } || continue
         if [ "$file" -ef "${LIMA_HOME:-${HOME}/.lima}/${INSTANCE}" ]; then continue; fi
+        # Its state file, read above, names another item.
+        case "$file" in
+            "${APP_STATE_DIR}/"*) [ -z "$app_other" ] || continue ;;
+            *) [ -z "$cli_other" ] || continue ;;
+        esac
         echo "the Lima instance ${INSTANCE} in $(dirname "$file") uses it too"
         return 0
     done
@@ -2590,9 +2756,10 @@ purge_key_refusal() {
 # it. So a VM is not deleted beside a kept folder unless `destroy`'s own key
 # check passes or $2, --force, is given.
 purge_instance() {
-    local force="$2" key_problem="" kept_key=""
+    local force="$2" key_problem="" kept_key="" account name left=""
     local status="$1" folder refusal="" key="" key_refusal="" state="" old="" answer=""
     folder="$(state_get WORKSPACE)"
+    account="$(vm_account)"
     if [ -n "$folder" ] && { [ -e "$folder" ] || [ -L "$folder" ]; }; then
         refusal="$(purge_folder_refusal "$folder")" || true
         if [ "$refusal" = may-delete ]; then refusal=""; else refusal="${refusal:-it could not be checked}"; fi
@@ -2610,12 +2777,18 @@ purge_instance() {
         if [ -n "$key_problem" ] && [ -z "$force" ]; then
             fail "$EX_CONFIG" "--purge keeps ${folder} (${refusal}), and ${key_problem}; --force deletes the VM regardless. Nothing was deleted."
         fi
-        if keychain_has_item; then kept_key=1; fi
+        if [ -n "$account" ] && keychain_has_item "$account"; then kept_key=1; fi
     fi
-    if [ -z "$refusal" ] && keychain_has_item; then
-        key_refusal="$(purge_key_refusal)" || true
+    if [ -z "$refusal" ] && [ -n "$account" ] && keychain_has_item "$account"; then
+        key_refusal="$(purge_key_refusal "$account" "$status")" || true
         if [ "$key_refusal" = may-delete ]; then key_refusal=""; else key_refusal="${key_refusal:-it could not be checked}"; fi
         [ -n "$key_refusal" ] || key=1
+    fi
+    # The folder's backups may be under earlier VMs' keys too.
+    if [ -n "$folder" ] && [ -z "$refusal" ]; then
+        for name in $({ echo "x ${KEYCHAIN_ACCOUNT}"; folder_accounts "$folder"; } | awk '!seen[$2]++ { print $2 }'); do
+            if [ "$name" != "$account" ] && keychain_has_item "$name"; then left="${left:+${left}, }${name}"; fi
+        done
     fi
     if [ -f "$STATE_FILE" ]; then state=1; fi
     if [ "$(state_source)" = "$OLD_STATE_FILE" ]; then old=1; fi
@@ -2626,7 +2799,7 @@ purge_instance() {
         echo "[istota-stack] this deletes, for good:"
         [ -z "$status" ] || echo "  the VM ${INSTANCE}, its database and its config"
         [ -z "$folder" ] || [ -n "$refusal" ] || echo "  the workspace ${folder}, with every file and backup in it"
-        [ -z "$key" ] || echo "  the master key in the login Keychain (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT})"
+        [ -z "$key" ] || echo "  the master key in the login Keychain (${KEYCHAIN_SERVICE}, ${account})"
         [ -z "$state" ] || echo "  ${STATE_FILE}"
         if [ -n "$refusal" ]; then
             if [ -n "$kept_key" ] && [ -z "$key_problem" ]; then
@@ -2636,7 +2809,8 @@ purge_instance() {
             fi
         fi
         [ -z "$key_problem" ] || echo "WARNING: ${key_problem}."
-        [ -z "$key_refusal" ] || echo "It keeps the master key in the login Keychain (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT}): ${key_refusal}."
+        [ -z "$key_refusal" ] || echo "It keeps the master key in the login Keychain (${KEYCHAIN_SERVICE}, ${account}): ${key_refusal}."
+        [ -z "$left" ] || echo "It leaves other VMs' master keys in the login Keychain (${KEYCHAIN_SERVICE}: ${left})."
         [ -z "$old" ] || echo "It leaves ${OLD_STATE_FILE}, which an earlier version of this script wrote."
         printf '[istota-stack] Type %s to go on: ' "$INSTANCE"
     } >&2
@@ -2644,16 +2818,16 @@ purge_instance() {
     [ "$answer" = "$INSTANCE" ] || fail 1 "not deleted."
     [ -z "$status" ] || limactl delete --force "$INSTANCE"
     if [ -n "$key" ]; then
-        security delete-generic-password -s "$KEYCHAIN_SERVICE" -a "$KEYCHAIN_ACCOUNT" >/dev/null 2>&1 \
-            || fail 1 "could not delete the Keychain item (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT}); remove it in Keychain Access and run this again."
+        security delete-generic-password -s "$KEYCHAIN_SERVICE" -a "$account" >/dev/null 2>&1 \
+            || fail 1 "could not delete the Keychain item (${KEYCHAIN_SERVICE}, ${account}); remove it in Keychain Access and run this again."
     fi
     if [ -n "$folder" ] && [ -z "$refusal" ]; then
         rm -rf -- "$folder" || fail 1 "could not delete all of ${folder}; run this again to finish."
     fi
     [ -z "$state" ] || rm -f -- "$STATE_FILE"
     log "purged ${INSTANCE}."
-    [ -z "$refusal" ] || log "kept ${folder}${kept_key:+ and the Keychain key (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT})}: ${refusal}."
-    [ -z "$key_refusal" ] || log "kept the Keychain key (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT}): ${key_refusal}."
+    [ -z "$refusal" ] || log "kept ${folder}${kept_key:+ and the Keychain key (${KEYCHAIN_SERVICE}, ${account})}: ${refusal}."
+    [ -z "$key_refusal" ] || log "kept the Keychain key (${KEYCHAIN_SERVICE}, ${account}): ${key_refusal}."
     [ -z "$old" ] || log "left ${OLD_STATE_FILE}."
 }
 
@@ -2688,11 +2862,23 @@ latest_copy_date() {
     date -u -v+1d +%F 2>/dev/null || date -u -d tomorrow +%F
 }
 
+# The copy of $2 below $1/<date>/ a restore reads, encrypted under suffix $3 or
+# not: of date $4, else the newest. Nothing when there is none.
+backup_copy() {
+    local dir path found=""
+    for dir in "$1"/${4:-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]}; do
+        for path in "${dir}/${2}" "${dir}/${2}.gz" "${dir}/${2}${3}"; do
+            if [ -f "$path" ]; then found="$path"; fi
+        done
+    done
+    printf '%s\n' "$found"
+}
+
 # Refuses, before the old VM goes, the backup the VM's restore would refuse for
 # its date or its form (workspace_restore, db_backup.copy_rejection): one dated
 # in the future, or a plain copy where any backup is encrypted.
 refuse_doubtful_backups() {
-    local folder="$1" date="$2" latest root name suffix day dir other sealed="" config_day="" path
+    local folder="$1" date="$2" latest root name suffix day other sealed="" config_day="" path
     local pattern="[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
     local configs="${folder}/Backups/config" snapshots="${folder}/Backups/db/snapshots"
     latest="$(latest_copy_date)"
@@ -2707,11 +2893,9 @@ refuse_doubtful_backups() {
         # The admins come from the config copy's day, whichever days have some.
         if [ "$name" = admins ]; then day="$config_day"; fi
         if [ -z "$day" ]; then
-            for dir in "$root"/$pattern; do
-                for path in "${dir}/${name}" "${dir}/${name}.gz" "${dir}/${name}${suffix}"; do
-                    if [ -f "$path" ]; then day="${dir##*/}"; fi
-                done
-            done
+            path="$(backup_copy "$root" "$name" "$suffix")"
+            day="${path#"$root"/}"
+            day="${day%%/*}"
         fi
         [ "$name" != config.toml ] || config_day="$day"
         path="${root}/${day}/${name}"
@@ -2810,12 +2994,17 @@ cmd_restore() {
         || fail "$EX_CONFIG" "${folder} has no ${MARKER}: it is not a workspace a stack backed up into. Nothing was changed."
     require_backups "$folder" "$date"
     [ -n "$force" ] || refuse_doubtful_backups "$folder" "$date"
-    keychain_has_item \
-        || fail "$EX_CONFIG" "the login Keychain holds no copy of the master key (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT}): the snapshots in ${folder} cannot be decrypted without it. Nothing was changed."
+    local account snapshot_account own_account configs="${folder}/Backups/config" snapshots="${folder}/Backups/db/snapshots"
+    account="$(backup_account "$folder" "$configs" "$(backup_copy "$configs" config.toml .age "$date")")"
+    snapshot_account="$(backup_account "$folder" "$snapshots" "$(backup_copy "$snapshots" framework/istota.db .gz.age "$date")")"
+    [ "$account" = "$snapshot_account" ] \
+        || fail "$EX_CONFIG" "the config copy and the database snapshot ${date:+of ${date} }in ${folder} are from two VMs with a master key each (${KEYCHAIN_SERVICE}: ${account} and ${snapshot_account}), and one key does not open both. Name a day on which one VM wrote both with --date. Nothing was changed."
+    keychain_has_item "$account" \
+        || fail "$EX_CONFIG" "the login Keychain holds no copy of the master key (${KEYCHAIN_SERVICE}, ${account}): the snapshots in ${folder} cannot be decrypted without it. Nothing was changed."
     local key
-    key="$(keychain_value || true)"
+    key="$(keychain_value "$account" || true)"
     valid_key "$key" \
-        || fail "$EX_CONFIG" "the Keychain item ${KEYCHAIN_SERVICE} / ${KEYCHAIN_ACCOUNT} does not hold a usable master key. Nothing was changed."
+        || fail "$EX_CONFIG" "the Keychain item ${KEYCHAIN_SERVICE} / ${account} does not hold a usable master key. Nothing was changed."
     require_limactl
     # The release is chosen again from what the VM runs, before it is deleted.
     if sync_deployed; then
@@ -2843,14 +3032,23 @@ cmd_restore() {
     else
         require_room_for_a_vm
     fi
-    # The folder's snapshots are the running VM's: a Keychain key that is not
-    # its key would restore credentials nothing can decrypt.
+    # The running VM's key goes with it, so the Keychain must hold a copy: in
+    # the VM's own item, which another folder or an older backup does not use.
+    # One with no item yet is held to the key the restore is about to use.
     if [ "$status" = Running ]; then
-        keychain_is_vms_key || rc=$?
+        own_account="$(vm_account)"
+        own_account="${own_account:-$account}"
+        keychain_is_vms_key "$own_account" || rc=$?
         case "$rc" in
-            1) fail "$EX_CONFIG" "the login Keychain's master key (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT}) is not the running ${INSTANCE}'s, whose snapshots are in ${folder}: restored with it, every stored credential would be unreadable. Nothing was changed. If the Keychain's key is the right one, \`istota-stack destroy --force\` first." ;;
+            1) fail "$EX_CONFIG" "the login Keychain's master key (${KEYCHAIN_SERVICE}, ${own_account}) is not the running ${INSTANCE}'s, and the backups that VM wrote cannot be read without its key. Nothing was changed. Run \`istota-stack create\`, which copies the key, or \`istota-stack destroy --force\` if you do not need it." ;;
             2) fail "$EX_CONFIG" "could not read the running ${INSTANCE}'s master key to check that the login Keychain's copy is it. Nothing was changed. Start its stack (\`istota-stack up\`) and run this again, or \`istota-stack stop\` the VM to restore without the check." ;;
         esac
+    fi
+    # A VM that does not run cannot be asked, but with no item of its own its
+    # key is in it alone. A half-made one has written no backup that needs it.
+    if [ -n "$status" ] && [ "$status" != Running ] && [ -z "$(vm_account)" ] \
+            && has_backup_since "$(vm_workspace)" "$(vm_made_at)"; then
+        fail "$EX_CONFIG" "the login Keychain holds no copy of ${INSTANCE}'s master key, and $(vm_workspace) has backups that cannot be read without it. Nothing was changed. Run \`istota-stack start\`, then \`istota-stack create\`, which copies the key, or \`istota-stack destroy --force\` if you do not need it."
     fi
     # create would refuse a taken port only once the old VM is gone. A running
     # VM may hold it itself, through Lima forwarding what its guest listens on,
@@ -2879,6 +3077,7 @@ cmd_restore() {
     fi
     # printf is a builtin, so the key is on no command line.
     printf '%s\n' "$key" | run_step "restore the backups" "istota-stack ${restore[*]}" vm_stack "${restore[@]}"
+    record_account "$account"
     write_forward_port
     become_the_apps
     if [ -n "$no_start" ]; then
@@ -3265,12 +3464,6 @@ cmd_import_standalone() {
     [ -n "$folder" ] || folder="$(workspace_or_default)"
     folder="$(resolve_dir "$folder")"
     refuse_location "$folder"
-    if [ -z "$key" ] && keychain_has_item; then
-        fail "$EX_CONFIG" "${env_file} has no ISTOTA_SECRET_KEY, so the VM makes a new master key, and the login Keychain already holds one under ${KEYCHAIN_SERVICE} / ${KEYCHAIN_ACCOUNT}, from an earlier VM; it decrypts that VM's snapshots. Rename that item in Keychain Access first. Nothing was changed."
-    fi
-    if [ -n "$key" ] && keychain_has_item && [ "$(keychain_value || true)" != "$key" ]; then
-        fail "$EX_CONFIG" "the login Keychain holds a different master key under ${KEYCHAIN_SERVICE} / ${KEYCHAIN_ACCOUNT}, from an earlier VM; it decrypts that VM's snapshots. Rename that item in Keychain Access first. Nothing was changed."
-    fi
     command -v sqlite3 >/dev/null 2>&1 || fail "$EX_UNAVAILABLE" "no sqlite3 to back up the databases with."
     require_limactl
     local status
@@ -3283,7 +3476,7 @@ cmd_import_standalone() {
         require_running
     elif [ -n "$dry" ]; then
         # A plain create sets the stack up with a master key of its own, which
-        # the import is then refused against, on the Mac and in the VM.
+        # the VM's import then refuses.
         local made=(create --no-setup --workspace "$folder" --port "$(port_or_default)") i=0
         while [ "$i" -lt "${#create_args[@]}" ]; do
             case "${create_args[$i]}" in
