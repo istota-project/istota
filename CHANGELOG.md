@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Finding the time zone you travelled to uses a smaller library, `tzfpy`, which makes the installation about 60 MB smaller. In Xinjiang the zone is now `Asia/Shanghai`, the official time there, where it was `Asia/Urumqi`.
 - Skill commands start faster. Each one used to load the calendar and email code before its own, whichever skill it was.
 - KeePass files are read and written by Istota's own code in place of `pykeepass`, whose licence (GPL-3.0) clashes with the ledger library's. An import no longer reads a file encrypted with Twofish, and asks for it to be saved again with AES or ChaCha20.
+- The libraries Istota is built on are updated, in the server, the web UI and the browser. That closes the security advisories published for the old versions which could reach an install. Stored credentials, sessions and calendars carry over as they are.
 
 ### Removed
 
