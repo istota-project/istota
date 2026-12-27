@@ -24,8 +24,8 @@ Do this as often as you want a point on the chart, for example each month.
 ## Sort the accounts and symbols
 
 1. Open Money settings > Portfolio.
-2. Under "Portfolio accounts", give each account a group, such as the owner, and a type. Tick Excluded for one that should not count. It stays stored. Choose Save changes at the top.
-3. Under "Symbol classifications", look at the rows marked "auto". **They are guesses.** Edit the ones that are wrong. For "Unclassified symbols", add the symbol with its class.
+2. Under "Portfolio accounts", open the menu of each account and choose Edit. Give it a group, such as the owner, and a type. For one that should not count, choose Exclude in the same menu. It stays stored.
+3. Under "Symbol classifications", look at the rows marked "Auto". **They are guesses.** Edit the ones that are wrong. For "Unclassified symbols", choose Add symbol.
 
 A change counts for all past snapshots too.
 

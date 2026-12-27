@@ -64,12 +64,12 @@ async function openMenu(name: string) {
 describe('TagsCard', () => {
   it('lists each tag with its description and the rules that add it', async () => {
     await mount();
-    const row = screen.getByText('#business').closest('li')!;
+    const row = screen.getByText('#business').closest('tr')!;
     expect(within(row).getByText('Spending for the consulting business.')).toBeTruthy();
-    expect(within(row).getByText('2 rules')).toBeTruthy();
-    const travel = screen.getByText('#travel').closest('li')!;
+    expect(within(row).getByRole('cell', { name: '2' })).toBeTruthy();
+    const travel = screen.getByText('#travel').closest('tr')!;
     expect(within(travel).getByText('No description')).toBeTruthy();
-    expect(within(travel).getByText('0 rules')).toBeTruthy();
+    expect(within(travel).getByRole('cell', { name: '0' })).toBeTruthy();
   });
 
   it('disables Delete for a tag rules add, and says how many', async () => {

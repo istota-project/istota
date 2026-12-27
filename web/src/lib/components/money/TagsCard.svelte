@@ -6,6 +6,7 @@
     Button,
     Card,
     ConfirmDialog,
+    DataTable,
     EmptyState,
     Field,
     FormModal,
@@ -14,6 +15,7 @@
     LoadState,
     Select,
     TextArea,
+    type DataTableColumn,
     type KebabItem,
   } from '@minot/ui';
   import { notifyError, notifySuccess, notifyWarning } from '@minot/ui/stores/notices';
@@ -154,7 +156,30 @@
       },
     ];
   }
+
+  const columns: DataTableColumn<Tag>[] = [
+    { key: 'tag', label: 'Tag', value: (t) => t.name, primary: true },
+    { key: 'description', label: 'Description', value: (t) => t.description, grow: true },
+    { key: 'rules', label: 'Rules', value: (t) => t.rule_count, numeric: true, cardHidden: true },
+    { key: 'actions', label: '', value: () => null, class: 'col-actions' },
+  ];
 </script>
+
+{#snippet cell(tag: Tag, col: DataTableColumn<Tag>)}
+  {#if col.key === 'tag'}
+    <span class="hstack wrap">
+      <Badge variant={tag.color} uppercase={false}>#{tag.name}</Badge>
+      {#if tag.archived}<Badge size="sm" variant="neutral">Archived</Badge>{/if}
+    </span>
+  {:else if col.key === 'description'}
+    <span class:muted={!tag.description}>{tag.description || 'No description'}</span>
+    <span class="caption card-only">· {ruleCount(tag.rule_count)}</span>
+  {:else if col.key === 'rules'}
+    <span class:muted={!tag.rule_count}>{tag.rule_count}</span>
+  {:else}
+    <KebabMenu items={menu(tag)} ariaLabel="Actions for #{tag.name}" />
+  {/if}
+{/snippet}
 
 <Card
   title="Tags ({tags.length})"
@@ -169,21 +194,7 @@
     {#if tags.length === 0}
       <EmptyState size="sm">No tags yet.</EmptyState>
     {:else}
-      <ul class="divided-list">
-        {#each tags as tag (tag.id)}
-          <li class="tag-row">
-            <Badge variant={tag.color} uppercase={false}>#{tag.name}</Badge>
-            <span class="tag-description truncate" class:muted={!tag.description}>
-              {tag.description || 'No description'}
-            </span>
-            {#if tag.archived}
-              <Badge size="sm" variant="neutral" uppercase={false}>archived</Badge>
-            {/if}
-            <span class="caption num">{ruleCount(tag.rule_count)}</span>
-            <KebabMenu items={menu(tag)} ariaLabel="Actions for #{tag.name}" />
-          </li>
-        {/each}
-      </ul>
+      <DataTable {columns} rows={tags} {cell} rowKey={(t) => t.id} label="Tags" bleed cards />
     {/if}
   </LoadState>
 </Card>
@@ -243,16 +254,3 @@
   confirmVariant="danger"
   onConfirm={remove}
 />
-
-<style>
-  .tag-row {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-  }
-
-  .tag-description {
-    flex: 1 1 auto;
-    font-size: var(--text-sm);
-  }
-</style>

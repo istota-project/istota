@@ -35,12 +35,15 @@
     LoadState,
     type KebabItem,
     Card,
+    DataTable,
     SettingsLayout,
+    type DataTableColumn,
   } from '@minot/ui';
   import ClientForm from '$lib/components/money/ClientForm.svelte';
   import EntityForm from '$lib/components/money/EntityForm.svelte';
   import ServiceForm from '$lib/components/money/ServiceForm.svelte';
   import { formatDecimal } from '$lib/format';
+  import AccountName from '$lib/components/money/AccountName.svelte';
 
   let loading = $state(true);
   let entities: EntityRow[] = $state([]);
@@ -104,8 +107,6 @@
       loading = false;
     });
   });
-
-  const formatRate = formatDecimal;
 
   function typeLabel(t: string): string {
     const labels: Record<string, string> = {
@@ -307,7 +308,173 @@
       },
     ];
   }
+
+  const actionsColumn = {
+    key: 'actions',
+    label: '',
+    value: () => null,
+    width: 'var(--table-actions-width)',
+    class: 'col-actions',
+  };
+
+  const entityColumns: DataTableColumn<EntityRow>[] = [
+    { key: 'name', label: 'Entity', value: (e) => e.name, primary: true, grow: true },
+    {
+      key: 'currency',
+      label: 'Currency',
+      value: (e) => e.currency,
+      width: '6rem',
+      cardHidden: true,
+    },
+    {
+      key: 'ar',
+      label: 'A/R account',
+      value: (e) => e.ar_account,
+      width: '14rem',
+      cardHidden: true,
+    },
+    {
+      key: 'bank',
+      label: 'Bank account',
+      value: (e) => e.bank_account,
+      width: '12rem',
+      cardHidden: true,
+    },
+    actionsColumn,
+  ];
+
+  const serviceColumns: DataTableColumn<ServiceRow>[] = [
+    { key: 'name', label: 'Service', value: (s) => s.display_name, primary: true, grow: true },
+    {
+      key: 'rate',
+      label: 'Rate',
+      value: (s) => (s.type === 'other' ? null : s.rate),
+      numeric: true,
+      width: '7rem',
+      cardHidden: true,
+    },
+    {
+      key: 'type',
+      label: 'Billed',
+      value: (s) => typeLabel(s.type),
+      width: '8rem',
+      cardHidden: true,
+    },
+    {
+      key: 'account',
+      label: 'Income account',
+      value: (s) => s.income_account,
+      width: '16rem',
+      cardHidden: true,
+    },
+    actionsColumn,
+  ];
+
+  const clientColumns: DataTableColumn<ClientRow>[] = [
+    { key: 'name', label: 'Client', value: (c) => c.name, primary: true, grow: true },
+    {
+      key: 'entity',
+      label: 'Billed by',
+      value: (c) => c.entity_name || c.entity,
+      width: '14rem',
+      cardHidden: true,
+    },
+    {
+      key: 'terms',
+      label: 'Terms',
+      value: (c) => termsLabel(c.terms),
+      width: '6rem',
+      cardHidden: true,
+    },
+    { key: 'schedule', label: 'Schedule', value: scheduleLabel, width: '10rem', cardHidden: true },
+    actionsColumn,
+  ];
+
+  function scheduleLabel(client: ClientRow): string {
+    return client.schedule === 'monthly'
+      ? `${client.schedule}, day ${client.schedule_day}`
+      : client.schedule;
+  }
+
+  /** What an entity prints on an invoice, behind its row. */
+  function entityFacts(entity: EntityRow): { label: string; value: string; code?: boolean }[] {
+    return [
+      { label: 'Address', value: entity.address },
+      { label: 'Payment', value: entity.payment_instructions },
+      { label: 'IBAN', value: entity.bank_iban, code: true },
+      { label: 'Tax ID', value: entity.tax_id, code: true },
+      { label: 'Logo', value: entity.logo, code: true },
+    ].filter((fact) => fact.value);
+  }
 </script>
+
+{#snippet named(name: string, key: string)}
+  <span class="title-card">{name}</span>
+  {#if key !== name}<code class="caption">{key}</code>{/if}
+{/snippet}
+
+{#snippet entityCell(entity: EntityRow, col: DataTableColumn<EntityRow>)}
+  {#if col.key === 'name'}
+    <span class="hstack wrap name">{@render named(entity.name, entity.key)}</span>
+    {#if entity.email}<p class="caption">{entity.email}</p>{/if}
+    <p class="caption card-only">
+      {[entity.currency, entity.ar_account, entity.bank_account].filter(Boolean).join(' · ')}
+    </p>
+  {:else if col.key === 'actions'}
+    <KebabMenu items={entityMenu(entity)} ariaLabel="Entity actions" />
+  {:else if col.key === 'currency'}
+    <span class="muted">{entity.currency || '—'}</span>
+  {:else}
+    {@render account(col.value(entity))}
+  {/if}
+{/snippet}
+
+{#snippet entityDetail(entity: EntityRow)}
+  <dl class="kv entity-facts">
+    {#each entityFacts(entity) as fact (fact.label)}
+      <dt>{fact.label}</dt>
+      <dd class:mono={fact.code}>{fact.value}</dd>
+    {/each}
+  </dl>
+{/snippet}
+
+{#snippet account(name: string | number | null | undefined)}
+  {#if name}<AccountName name={String(name)} />{:else}<span class="muted">—</span>{/if}
+{/snippet}
+
+{#snippet serviceCell(svc: ServiceRow, col: DataTableColumn<ServiceRow>)}
+  {#if col.key === 'name'}
+    <span class="hstack wrap name">{@render named(svc.display_name, svc.key)}</span>
+    <p class="caption card-only">
+      {svc.type === 'other' ? '' : `${formatDecimal(svc.rate)} `}{typeLabel(svc.type)}
+      {#if svc.income_account}· {svc.income_account}{/if}
+    </p>
+  {:else if col.key === 'rate'}
+    {svc.type === 'other' ? '—' : formatDecimal(svc.rate)}
+  {:else if col.key === 'type'}
+    <span class="muted">{typeLabel(svc.type)}</span>
+  {:else if col.key === 'account'}
+    {@render account(svc.income_account)}
+  {:else}
+    <KebabMenu items={serviceMenu(svc)} ariaLabel="Service actions" />
+  {/if}
+{/snippet}
+
+{#snippet clientCell(client: ClientRow, col: DataTableColumn<ClientRow>)}
+  {#if col.key === 'name'}
+    <span class="hstack wrap name">{@render named(client.name, client.key)}</span>
+    <p class="caption">
+      {client.email ? `${client.email} · ` : ''}<span class="mono">{client.ar_account}</span>
+    </p>
+    <p class="caption card-only">
+      {client.entity_name || client.entity} · {termsLabel(client.terms)} · {scheduleLabel(client)}
+    </p>
+  {:else if col.key === 'actions'}
+    <KebabMenu items={clientMenu(client)} ariaLabel="Client actions" />
+  {:else}
+    <span class="muted">{col.value(client) || '—'}</span>
+  {/if}
+{/snippet}
 
 <SettingsLayout
   title="Invoicing"
@@ -323,7 +490,7 @@
       empty={!defaults}
     >
       {#snippet emptyState()}
-        <EmptyState>No invoicing configuration found.</EmptyState>
+        <EmptyState size="sm">No invoicing configuration found.</EmptyState>
       {/snippet}
       {#if defaults}
         <dl class="kv">
@@ -332,11 +499,11 @@
           <dt>Default entity</dt>
           <dd>{defaults.default_entity}</dd>
           <dt>A/R account</dt>
-          <dd><code>{defaults.default_ar_account}</code></dd>
+          <dd>{@render account(defaults.default_ar_account)}</dd>
           <dt>Bank account</dt>
-          <dd><code>{defaults.default_bank_account}</code></dd>
+          <dd>{@render account(defaults.default_bank_account)}</dd>
           <dt>Invoice output</dt>
-          <dd><code>{defaults.invoice_output}</code></dd>
+          <dd><span class="caption mono">{defaults.invoice_output}</span></dd>
           <dt>Next invoice #</dt>
           <dd>{defaults.next_invoice_number}</dd>
           {#if defaults.days_until_overdue > 0}
@@ -375,51 +542,20 @@
       empty={entities.length === 0}
     >
       {#snippet emptyState()}
-        <EmptyState>No entities yet. Add the one that bills your clients.</EmptyState>
+        <EmptyState size="sm">No entities yet. Add the one that bills your clients.</EmptyState>
       {/snippet}
-      <div class="entity-grid card-grid">
-        {#each entities as entity (entity.key)}
-          <Card as="div" variant="inset" padding="sm" class="entity">
-            <div class="entity-head title-card">
-              <span>{entity.name}</span>
-              <span class="entity-key">
-                <code>{entity.key}</code>
-                <KebabMenu items={entityMenu(entity)} ariaLabel="Entity actions" />
-              </span>
-            </div>
-            <dl class="kv">
-              {#if entity.email}
-                <dt>Email</dt>
-                <dd>{entity.email}</dd>
-              {/if}
-              {#if entity.address}
-                <dt>Address</dt>
-                <dd class="pre">{entity.address}</dd>
-              {/if}
-              {#if entity.currency}
-                <dt>Currency</dt>
-                <dd>{entity.currency}</dd>
-              {/if}
-              {#if entity.ar_account}
-                <dt>A/R</dt>
-                <dd><code>{entity.ar_account}</code></dd>
-              {/if}
-              {#if entity.bank_account}
-                <dt>Bank</dt>
-                <dd><code>{entity.bank_account}</code></dd>
-              {/if}
-              {#if entity.payment_instructions}
-                <dt>Payment</dt>
-                <dd class="pre">{entity.payment_instructions}</dd>
-              {/if}
-              {#if entity.logo}
-                <dt>Logo</dt>
-                <dd><code>{entity.logo}</code></dd>
-              {/if}
-            </dl>
-          </Card>
-        {/each}
-      </div>
+      <DataTable
+        columns={entityColumns}
+        rows={entities}
+        cell={entityCell}
+        detail={entityDetail}
+        expandable={(e) => entityFacts(e).length > 0}
+        rowKey={(e) => e.key}
+        rowLabel={(e) => e.name}
+        label="Entities"
+        bleed
+        cards
+      />
     </LoadState>
   </Card>
 
@@ -439,39 +575,17 @@
       empty={services.length === 0}
     >
       {#snippet emptyState()}
-        <EmptyState>No services yet. Add what you bill for.</EmptyState>
+        <EmptyState size="sm">No services yet. Add what you bill for.</EmptyState>
       {/snippet}
-      <div class="table-scroll">
-        <table class="table">
-          <thead>
-            <tr>
-              <th>Service</th>
-              <th>Type</th>
-              <th class="num">Rate</th>
-              <th>Income account</th>
-              <th class="col-actions" aria-label="Actions"></th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each services as svc (svc.key)}
-              <tr>
-                <td>
-                  {svc.display_name}
-                  <span class="muted"> <code>{svc.key}</code></span>
-                </td>
-                <td class="muted">{typeLabel(svc.type)}</td>
-                <td class="num">
-                  {svc.type === 'other' ? '—' : `$${formatRate(svc.rate)}`}
-                </td>
-                <td class="muted"><code>{svc.income_account || '—'}</code></td>
-                <td class="col-actions">
-                  <KebabMenu items={serviceMenu(svc)} ariaLabel="Service actions" />
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
+      <DataTable
+        columns={serviceColumns}
+        rows={services}
+        cell={serviceCell}
+        rowKey={(s) => s.key}
+        label="Services"
+        bleed
+        cards
+      />
     </LoadState>
   </Card>
 
@@ -490,45 +604,17 @@
       empty={clients.length === 0}
     >
       {#snippet emptyState()}
-        <EmptyState>No clients yet. Add the first one you invoice.</EmptyState>
+        <EmptyState size="sm">No clients yet. Add the first one you invoice.</EmptyState>
       {/snippet}
-      <div class="table-scroll">
-        <table class="table">
-          <thead>
-            <tr>
-              <th>Client</th>
-              <th>Entity</th>
-              <th>Terms</th>
-              <th>Schedule</th>
-              <th class="col-actions" aria-label="Actions"></th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each clients as client (client.key)}
-              <tr>
-                <td>
-                  {client.name}
-                  <span class="muted"> <code>{client.key}</code></span>
-                  <div class="caption">
-                    {#if client.email}{client.email} ·
-                    {/if}<code>{client.ar_account}</code>
-                  </div>
-                </td>
-                <td class="muted">{client.entity_name || client.entity}</td>
-                <td class="muted">{termsLabel(client.terms)}</td>
-                <td class="muted">
-                  {client.schedule === 'monthly'
-                    ? `${client.schedule}, day ${client.schedule_day}`
-                    : client.schedule}
-                </td>
-                <td class="col-actions">
-                  <KebabMenu items={clientMenu(client)} ariaLabel="Client actions" />
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
+      <DataTable
+        columns={clientColumns}
+        rows={clients}
+        cell={clientCell}
+        rowKey={(c) => c.key}
+        label="Clients"
+        bleed
+        cards
+      />
     </LoadState>
   </Card>
 </SettingsLayout>
@@ -575,49 +661,15 @@
 />
 
 <style>
-  /* Shared .settings/.card/.field/.banner primitives live in
-	   minot's settings.css and the tables in its table.css (both in
-	   @minot/ui/styles.css). Only money-specific styling (kv, entity grid)
-	   stays. */
-
-  .entity-grid .kv {
-    /* design-lint-allow: sub---space-1 hairline between the rows of a compact
-       definition list — the ramp starts a step above what this wants */
-    gap: 0.15rem var(--space-2);
-    font-size: var(--text-xs);
-  }
-
-  dd {
-    color: var(--text-secondary);
-  }
-
-  dd.pre {
-    white-space: pre-line;
-  }
-
-  .entity-grid {
-    --card-min: 220px;
-    --card-gap: 0.6rem;
-  }
-
-  .entity-grid :global(.entity) {
-    gap: var(--space-2);
-  }
-
-  .entity-head {
-    display: flex;
-    justify-content: space-between;
+  .name {
     align-items: baseline;
-    gap: var(--space-2);
-    color: var(--text-primary);
   }
 
-  .entity-key {
-    display: flex;
-    align-items: center;
-    gap: var(--space-1);
-    font-weight: var(--weight-regular);
-    color: var(--text-dim);
-    font-size: var(--text-xs);
+  .entity-facts {
+    padding-block: var(--space-1);
+  }
+
+  .entity-facts dd {
+    white-space: pre-line;
   }
 </style>

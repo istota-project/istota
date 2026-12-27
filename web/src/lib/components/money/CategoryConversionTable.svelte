@@ -2,6 +2,7 @@
   import { Badge, Field, FormModal, Input, KebabMenu, Select, type KebabItem } from '@minot/ui';
   import type { ConversionEntry } from '$lib/money/api';
   import { entryName, mergeEntries, mergeTargets, updateEntry } from '$lib/money/conversion';
+  import AccountName from './AccountName.svelte';
 
   /**
    * The conversion proposal as an editable table: one row per entry, the
@@ -158,8 +159,8 @@
   }
 </script>
 
-<div class="table-scroll">
-  <table class="table table--dense conversion-table">
+<div class="table-scroll table-scroll--bleed table--cards">
+  <table class="table conversion-table" aria-label="Categories to convert">
     <thead>
       <tr>
         <th>Monarch category</th>
@@ -177,7 +178,7 @@
         {@const nameError =
           errors[`entries[${i}].category.name`] || errors[`entries[${i}].category.group_name`]}
         <tr>
-          <td class="cell-wrap">
+          <td class="cell-wrap cell-primary">
             {entry.monarch_names.join(', ')}
             {#if rowError(i)}<span class="cell-error">{rowError(i)}</span>{/if}
           </td>
@@ -207,7 +208,7 @@
           {#each shownLedgers as ledger (ledger)}
             <td data-label="In {ledger}">
               {#if entry.ledger_accounts[ledger]}
-                <code class="code-chip">{entry.ledger_accounts[ledger]}</code>
+                <AccountName name={entry.ledger_accounts[ledger]} />
               {:else}
                 <span class="muted">default</span>
               {/if}
@@ -279,58 +280,5 @@
     display: block;
     font-size: var(--text-xs);
     color: var(--status-danger-fg);
-  }
-
-  /* On a phone each row stacks: its name, then each field with its column's
-     name above it, full width. */
-  @media (max-width: 640px) {
-    .conversion-table,
-    .conversion-table tbody {
-      display: block;
-    }
-
-    .conversion-table thead {
-      display: none;
-    }
-
-    .conversion-table tr {
-      display: flex;
-      flex-direction: column;
-      gap: var(--space-1);
-      padding-block: var(--space-2);
-      border-bottom: 1px solid var(--border-subtle);
-    }
-
-    .conversion-table td {
-      display: block;
-      width: auto;
-      padding: 0;
-      border: 0;
-      text-align: left;
-    }
-
-    .conversion-table td[data-label]::before {
-      content: attr(data-label);
-      display: block;
-      font-size: var(--text-xs);
-      color: var(--text-muted);
-    }
-  }
-
-  @media (max-width: 640px) {
-    .conversion-table tr {
-      position: relative;
-    }
-
-    .conversion-table td:first-child {
-      font-weight: 500;
-      padding-right: var(--space-6);
-    }
-
-    .conversion-table .col-actions {
-      position: absolute;
-      top: var(--space-2);
-      right: 0;
-    }
   }
 </style>

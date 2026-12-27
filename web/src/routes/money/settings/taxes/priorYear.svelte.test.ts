@@ -169,7 +169,7 @@ async function hintFor(label: string) {
 
 it('says an unentered prior-year AGI means 110%, and saves one typed in', async () => {
   render(Page);
-  const agi = await screen.findByRole('spinbutton', { name: /Adjusted gross income/ });
+  const agi = await screen.findByRole('spinbutton', { name: /^Federal adjusted gross income/ });
   expect(screen.getByText(/assumes 110% of last year/)).toBeTruthy();
   expect(screen.getByRole('spinbutton', { name: /^Federal tax/ })).toHaveProperty('value', '60000');
   // No state picked, so no state figure to ask for.
@@ -185,7 +185,7 @@ it('says an unentered prior-year AGI means 110%, and saves one typed in', async 
 it('clears the prior-year AGI to null, not zero', async () => {
   tax.prior_year_agi = 120_000;
   render(Page);
-  const agi = await screen.findByRole('spinbutton', { name: /Adjusted gross income/ });
+  const agi = await screen.findByRole('spinbutton', { name: /^Federal adjusted gross income/ });
   expect(agi).toHaveProperty('value', '120000');
   await fireEvent.input(agi, { target: { value: '' } });
   await waitFor(() => expect(get(headerSave)?.dirty).toBe(true));
@@ -216,13 +216,13 @@ it('offers only the current status when the server lists none', async () => {
 
 it('names the federal AGI threshold for the selected status', async () => {
   render(Page);
-  expect((await hintFor('Adjusted gross income')).textContent).toMatch(/^Over \$150,000,/);
+  expect((await hintFor('Federal adjusted gross income')).textContent).toMatch(/^Over \$150,000,/);
   cleanup();
 
   // Follows an unsaved pick, not only the stored status.
   render(Page);
   await pick('Filing status', 'Married filing separately');
-  expect((await hintFor('Adjusted gross income')).textContent).toMatch(/^Over \$75,000,/);
+  expect((await hintFor('Federal adjusted gross income')).textContent).toMatch(/^Over \$75,000,/);
 });
 
 it("asks for state AGI where the state's rule measures on it, and saves it", async () => {

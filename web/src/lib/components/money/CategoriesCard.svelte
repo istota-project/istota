@@ -25,6 +25,7 @@
   import { KIND_LABELS, groupCategories, groupNames, ruleCount } from '$lib/money/categories';
   import CategoryForm from './CategoryForm.svelte';
   import CategoryImportDialog from './CategoryImportDialog.svelte';
+  import AccountName from './AccountName.svelte';
 
   // The category list, grouped as the store orders it, with add, edit, archive
   // and delete. A category a rule names cannot be deleted, only archived: the
@@ -167,42 +168,60 @@
     {#if categories.length === 0}
       <EmptyState size="sm">No categories yet.</EmptyState>
     {:else}
-      {#each grouped as section (section.group.toLowerCase())}
-        <section class="category-group">
-          <h3 class="micro-label group-label">{section.group || 'Top level'}</h3>
-          <ul class="divided-list">
-            {#each section.categories as category (category.id)}
-              <li class="category-row" class:archived={category.archived}>
-                <div class="category-main">
-                  <div class="hstack wrap category-title">
-                    <span class="category-name">{category.name}</span>
-                    <Badge size="sm" tone="subtle" uppercase={false}
-                      >{KIND_LABELS[category.kind]}</Badge
-                    >
-                    {#if category.origin === 'seed'}
-                      <Badge size="sm" variant="info" uppercase={false}>seed</Badge>
-                    {/if}
-                    {#if category.archived}
-                      <Badge size="sm" variant="neutral" uppercase={false}>archived</Badge>
-                    {/if}
-                  </div>
-                  <div class="category-booking">
-                    <code class="code-chip category-account">{category.account}</code>
+      <div class="table-scroll table-scroll--bleed table--cards">
+        <table class="table" aria-label="Categories">
+          <thead>
+            <tr>
+              <th class="col-category">Category</th>
+              <th class="col-account">Books to</th>
+              <th>Type</th>
+              <th class="num">Rules</th>
+              <th class="col-actions"></th>
+            </tr>
+          </thead>
+          {#each grouped as section (section.group.toLowerCase())}
+            <tbody>
+              <tr class="group-row">
+                <th colspan="5" scope="rowgroup">{section.group || 'Top level'}</th>
+              </tr>
+              {#each section.categories as category (category.id)}
+                <tr>
+                  <td class="cell-primary">
+                    <span class="hstack wrap">
+                      <span class="title-card" class:muted={category.archived}>{category.name}</span
+                      >
+                      {#if category.archived}
+                        <Badge size="sm" variant="neutral">Archived</Badge>
+                      {/if}
+                    </span>
+                  </td>
+                  <td>
+                    <AccountName name={category.account} />
                     {#if overrideCount(category) > 0}
-                      <span class="caption num" title={overrideTitle(category)}>
+                      <span class="caption" title={overrideTitle(category)}>
                         +{overrideCount(category)}
                         {overrideCount(category) === 1 ? 'ledger' : 'ledgers'}
                       </span>
                     {/if}
-                  </div>
-                </div>
-                <span class="caption num rule-count">{ruleCount(category.rule_count)}</span>
-                <KebabMenu items={menu(category)} ariaLabel="Actions for {category.label}" />
-              </li>
-            {/each}
-          </ul>
-        </section>
-      {/each}
+                    <p class="caption card-only card-facts">
+                      {KIND_LABELS[category.kind]}{category.rule_count
+                        ? ` · ${ruleCount(category.rule_count)}`
+                        : ''}
+                    </p>
+                  </td>
+                  <td class="muted card-hidden">{KIND_LABELS[category.kind]}</td>
+                  <td class="num card-hidden" class:muted={!category.rule_count}
+                    >{category.rule_count}</td
+                  >
+                  <td class="col-actions">
+                    <KebabMenu items={menu(category)} ariaLabel="Actions for {category.label}" />
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          {/each}
+        </table>
+      </div>
     {/if}
   </LoadState>
 </Card>
@@ -237,53 +256,27 @@
 />
 
 <style>
-  .category-group + .category-group {
-    margin-top: var(--space-3);
+  /* The group's name in the column header's type, on a band of its own. */
+  .group-row {
+    background: var(--surface-stripe);
   }
 
-  .group-label {
-    margin: 0 0 var(--space-1);
+  @container (max-width: 40rem) {
+    .group-row {
+      padding-block: var(--space-1);
+    }
   }
 
-  /* Two lines: the name with its badges, then where it books. The account is
-     shown whole, wrapping at need, since it is the thing being read. */
-  .category-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    align-items: center;
-    gap: var(--space-2);
+  .col-category {
+    width: 40%;
   }
 
-  .category-main {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-    min-width: 0;
+  /* Wide enough that an account keeps to one line. */
+  .col-account {
+    width: 60%;
   }
 
-  .category-title {
-    align-items: center;
-    gap: var(--space-1) var(--space-2);
-  }
-
-  .category-row.archived .category-name {
-    color: var(--text-muted);
-  }
-
-  .category-name {
-    font-size: var(--text-sm);
-    color: var(--text-primary);
-  }
-
-  .category-booking {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--space-1) var(--space-2);
-    min-width: 0;
-  }
-
-  .category-account {
-    overflow-wrap: anywhere;
+  .card-facts {
+    margin: var(--space-1) 0 0;
   }
 </style>

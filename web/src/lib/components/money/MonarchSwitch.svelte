@@ -8,6 +8,7 @@
     Card,
     ConfirmDialog,
     Field,
+    FormGrid,
     Input,
     LoadState,
     Select,
@@ -428,8 +429,8 @@
           {taggedName}
           means that ledger's default.
         </p>
-        <div class="table-scroll">
-          <table class="table table--dense accounts-table">
+        <div class="table-scroll table-scroll--bleed table--cards">
+          <table class="table accounts-table" aria-label="Monarch accounts">
             <thead>
               <tr>
                 <th>Monarch account</th>
@@ -443,7 +444,7 @@
               {#each mappable as account (account.source_account)}
                 {@const key = account.source_account ?? ''}
                 <tr>
-                  <td class="cell-wrap">
+                  <td class="cell-wrap cell-primary">
                     {account.label || key}
                     {#if accountErrors[key]}<span class="cell-error">{accountErrors[key]}</span
                       >{/if}
@@ -536,8 +537,8 @@
     {/if}
 
     <Card title="{ledgerless.length > 0 ? 4 : 3}. Switch">
-      <div class="switch-form control-row">
-        <Field label="Start date" error={cutoverError} layout="compact">
+      <FormGrid min="14rem">
+        <Field label="Start date" error={cutoverError}>
           <Input
             type="date"
             bind:value={cutover}
@@ -546,7 +547,7 @@
             onchange={check}
           />
         </Field>
-        <Field label="Ledger that takes everything" layout="compact">
+        <Field label="Ledger that takes everything">
           <Select
             value={household}
             onValueChange={(v: string) => {
@@ -558,6 +559,8 @@
             fullWidth
           />
         </Field>
+      </FormGrid>
+      <div class="form-actions">
         <Button variant="secondary" size="sm" onclick={check} loading={checking}>Check again</Button
         >
       </div>
@@ -654,13 +657,6 @@
     gap: var(--space-1);
   }
 
-  .switch-form {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    gap: var(--space-2);
-  }
-
   .accounts-table .col-status {
     width: 7rem;
     text-align: right;
@@ -681,51 +677,5 @@
 
   .rule-text {
     min-width: 0;
-  }
-
-  /* On a phone each row stacks: its name, then each field with its column's
-     name above it, full width. */
-  @media (max-width: 640px) {
-    .accounts-table,
-    .accounts-table tbody {
-      display: block;
-    }
-
-    .accounts-table thead {
-      display: none;
-    }
-
-    .accounts-table tr {
-      display: flex;
-      flex-direction: column;
-      gap: var(--space-1);
-      padding-block: var(--space-2);
-      border-bottom: 1px solid var(--border-subtle);
-    }
-
-    .accounts-table td {
-      display: block;
-      width: auto;
-      padding: 0;
-      border: 0;
-      text-align: left;
-    }
-
-    .accounts-table .col-status {
-      width: auto;
-      text-align: left;
-    }
-
-    .switch-form {
-      flex-direction: column;
-      align-items: stretch;
-    }
-
-    .accounts-table td[data-label]::before {
-      content: attr(data-label);
-      display: block;
-      font-size: var(--text-xs);
-      color: var(--text-muted);
-    }
   }
 </style>

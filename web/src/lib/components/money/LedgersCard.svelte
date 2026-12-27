@@ -101,8 +101,8 @@
   onMount(load);
 
   function takesLabel(row: LedgerSettingsRow): string {
-    if (row.takes === 'none') return 'Nothing';
-    const what = row.takes === 'tagged' ? `Tagged #${row.tag}` : 'Everything';
+    if (row.takes === 'none') return 'Takes nothing from imports';
+    const what = row.takes === 'tagged' ? `Takes #${row.tag}` : 'Takes every transaction';
     const from = routeOf(row)?.books_from;
     return from ? `${what} from ${from}` : what;
   }

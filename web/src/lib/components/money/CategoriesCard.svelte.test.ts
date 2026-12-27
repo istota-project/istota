@@ -92,21 +92,21 @@ async function openMenu(label: string) {
 describe('CategoriesCard', () => {
   it('lists categories under their group, the top level first', async () => {
     await mount();
-    const headings = screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent);
-    expect(headings).toEqual(['Top level', 'Business', 'Food']);
-    const business = screen.getByRole('heading', { name: 'Business' }).closest('section')!;
+    const groups = screen.getAllByRole('rowheader').map((h) => h.textContent);
+    expect(groups).toEqual(['Top level', 'Business', 'Food']);
+    const business = screen.getByRole('rowheader', { name: 'Business' }).closest('tbody')!;
     expect(within(business).getByText('Software')).toBeTruthy();
     expect(within(business).getByText('Travel')).toBeTruthy();
     expect(within(business).queryByText('Groceries')).toBeNull();
   });
 
-  it('shows the account, the ledger overrides, the origin and the rule count on a row', async () => {
+  it('shows the account, the ledger overrides, the type and the rule count on a row', async () => {
     await mount();
-    const row = screen.getByText('Software').closest('li')!;
-    expect(within(row).getByText('Expenses:Business:Software')).toBeTruthy();
-    expect(within(row).getByText(/\+1\s+ledger/)).toBeTruthy();
-    expect(within(row).getByText('seed')).toBeTruthy();
-    expect(within(row).getByText('3 rules')).toBeTruthy();
+    const cells = within(screen.getByText('Software').closest('tr')!).getAllByRole('cell');
+    expect(within(cells[1]).getByText('Expenses:Business:Software')).toBeTruthy();
+    expect(within(cells[1]).getByText(/\+1\s+ledger/)).toBeTruthy();
+    expect(cells[2].textContent).toBe('Expense');
+    expect(cells[3].textContent).toBe('3');
   });
 
   it('disables Delete for a category rules use, and says how many', async () => {

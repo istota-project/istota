@@ -302,6 +302,9 @@
 >
   {#snippet actions()}
     {#if intake && !inStore}
+      <Button variant="secondary" size="sm" href="{base}/money/settings/ledgers/monarch"
+        >Move Monarch into the store…</Button
+      >
       <Button variant="primary" size="sm" onclick={startAdd}>Add profile</Button>
     {/if}
   {/snippet}
@@ -335,26 +338,13 @@
       {/if}
     {:else if intake}
       {@render profileList()}
-      <div class="hstack wrap card-foot">
-        <p class="caption">
-          Exclude tags are skip rules on a source tag, so they are listed and edited under Rules.
-        </p>
-        <Button
-          variant="secondary"
-          size="sm"
-          href="{base}/money/settings/transactions?rules=tag-skip#transaction-rules"
-          >Show tag skip rules</Button
-        >
-      </div>
-      <div class="hstack wrap card-foot">
-        <p class="caption">
-          Monarch can sync into the transaction store instead, classified once and booked into every
-          ledger that takes it.
-        </p>
-        <Button variant="secondary" size="sm" href="{base}/money/settings/ledgers/monarch"
-          >Move Monarch into the store…</Button
-        >
-      </div>
+      <p class="caption">
+        A profile's exclude tags are
+        <a href="{base}/money/settings/transactions?rules=tag-skip#transaction-rules"
+          >skip rules on a source tag</a
+        >. Monarch can also sync into the transaction store, classified once and booked into every
+        ledger that takes it.
+      </p>
     {/if}
   </LoadState>
 </Card>
@@ -447,6 +437,10 @@
 />
 
 <style>
+  .profile-name {
+    color: var(--text-primary);
+  }
+
   .profile-row {
     display: flex;
     align-items: flex-start;
@@ -456,10 +450,6 @@
 
   .profile-text {
     min-width: 0;
-  }
-
-  .profile-name {
-    margin: 0;
   }
 
   .store-status p,

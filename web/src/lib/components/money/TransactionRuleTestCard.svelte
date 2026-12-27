@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { Alert, Badge, Button, Card, Field, Input, Select } from '@minot/ui';
+  import { Alert, Badge, Button, Card, Field, FormGrid, FormStack, Input, Select } from '@minot/ui';
   import { latest } from '@minot/ui/ui/latest';
   import {
     ApiError,
@@ -21,6 +21,7 @@
   import { unsignedAmount } from '$lib/money/splits';
   import { KNOWN_SOURCES, ledgerScopeOptions, sourceScopeOptions } from '$lib/money/ruleScopes';
   import RuleSentence from './RuleSentence.svelte';
+  import AccountName from './AccountName.svelte';
 
   // Classify a made-up transaction and book it for one ledger, and show the
   // pass rather than only its answer: "why did this rule do nothing" is the
@@ -171,80 +172,72 @@
   }
 </script>
 
-<Card title="Test a transaction">
-  <p class="card-hint caption">
-    A made-up transaction run through the ordered pass against the enabled rules, the same set an
-    import uses, then booked for one ledger. Nothing is written.
-  </p>
-
+<Card
+  title="Test a transaction"
+  description="Runs a made-up transaction against the enabled rules, the same set an import uses, then books it for one ledger. Nothing is written."
+>
   {#if !ready}
     <p class="caption">Loading…</p>
   {:else}
-    <div class="test-form control-row">
-      <Field label="Ledger" layout="compact">
-        <Select bind:value={ledger} options={ledgerOptions} fullWidth ariaLabel="Test ledger" />
-      </Field>
-      <Field label="Source" layout="compact">
-        <Select bind:value={source} options={sourceOptions} fullWidth ariaLabel="Test source" />
-      </Field>
-      <Field label="Description" layout="compact" error={fieldErrors.description}>
-        <Input bind:value={description} placeholder="GITHUB INC" />
-      </Field>
-      <Field label="Payee" layout="compact" error={fieldErrors.payee}>
-        <Input bind:value={payee} />
-      </Field>
-      <Field
-        label="Amount"
-        layout="compact"
-        hint="Negative for money out."
-        error={fieldErrors.amount}
-      >
-        <Input
-          bind:value={amount}
-          inputmode="decimal"
-          placeholder="-19.99"
-          invalid={!!fieldErrors.amount}
-        />
-      </Field>
-      <Field label="Category" layout="compact" error={fieldErrors.category}>
-        <Input bind:value={category} placeholder="Software" />
-      </Field>
-      <Field label="Subcategory" layout="compact" error={fieldErrors.subcategory}>
-        <Input bind:value={subcategory} />
-      </Field>
-      <Field label="Type" layout="compact" error={fieldErrors.type}>
-        <Input bind:value={type} placeholder="debit" />
-      </Field>
-      <Field label="Account" layout="compact" error={fieldErrors.account}>
-        <Input bind:value={account} placeholder="Business Checking" />
-      </Field>
-      <Field
-        label="Ledger account"
-        layout="compact"
-        hint="What it books against in the household ledger."
-        error={fieldErrors.ledger_account}
-      >
-        <Input bind:value={ledgerAccount} monospace placeholder="Assets:Bank:Checking" />
-      </Field>
-      <Field label="Notes" layout="compact" error={fieldErrors.notes}>
-        <Input bind:value={notes} />
-      </Field>
-      <Field label="Tags" layout="compact" error={fieldErrors.tags}>
-        <Input bind:value={tagText} placeholder="one, two" />
-      </Field>
-      <div class="ctl-action">
+    <FormStack as="form" onsubmit={run} disabled={busy}>
+      <FormGrid min="12rem">
+        <Field label="Ledger">
+          <Select bind:value={ledger} options={ledgerOptions} fullWidth ariaLabel="Test ledger" />
+        </Field>
+        <Field label="Source">
+          <Select bind:value={source} options={sourceOptions} fullWidth ariaLabel="Test source" />
+        </Field>
+        <Field label="Description" error={fieldErrors.description}>
+          <Input bind:value={description} placeholder="GITHUB INC" />
+        </Field>
+        <Field label="Payee" error={fieldErrors.payee}>
+          <Input bind:value={payee} />
+        </Field>
+        <Field label="Amount" hint="Negative for money out." error={fieldErrors.amount}>
+          <Input
+            bind:value={amount}
+            inputmode="decimal"
+            placeholder="-19.99"
+            invalid={!!fieldErrors.amount}
+          />
+        </Field>
+        <Field label="Category" error={fieldErrors.category}>
+          <Input bind:value={category} placeholder="Software" />
+        </Field>
+        <Field label="Subcategory" error={fieldErrors.subcategory}>
+          <Input bind:value={subcategory} />
+        </Field>
+        <Field label="Type" error={fieldErrors.type}>
+          <Input bind:value={type} placeholder="debit" />
+        </Field>
+        <Field label="Account" error={fieldErrors.account}>
+          <Input bind:value={account} placeholder="Business Checking" />
+        </Field>
+        <Field
+          label="Ledger account"
+          hint="What it books against in the household ledger."
+          error={fieldErrors.ledger_account}
+        >
+          <Input bind:value={ledgerAccount} monospace placeholder="Assets:Bank:Checking" />
+        </Field>
+        <Field label="Notes" error={fieldErrors.notes}>
+          <Input bind:value={notes} />
+        </Field>
+        <Field label="Tags" error={fieldErrors.tags}>
+          <Input bind:value={tagText} placeholder="one, two" />
+        </Field>
+      </FormGrid>
+      <div class="form-actions">
         <Button
+          type="submit"
           variant="primary"
           size="sm"
           disabled={busy}
           loading={busy}
-          loadingLabel="Running…"
-          onclick={run}
+          loadingLabel="Running…">Run</Button
         >
-          Run
-        </Button>
       </div>
-    </div>
+    </FormStack>
 
     {#if error}
       <Alert appearance="inline" variant="danger" role="alert">{error}</Alert>
@@ -308,11 +301,11 @@
           {#if report.booking}
             <dl class="kv">
               <dt>Posting account</dt>
-              <dd><code class="code-chip">{report.booking.posting}</code></dd>
+              <dd><AccountName name={report.booking.posting} /></dd>
               <dt>Contra account</dt>
               <dd>
                 {#if report.booking.contra}
-                  <code class="code-chip">{report.booking.contra}</code>
+                  <AccountName name={report.booking.contra} />
                 {:else}
                   <span class="muted">the import's default account</span>
                 {/if}
@@ -344,7 +337,7 @@
                   <dd class="share">
                     {#each share.postings as posting, i (i)}
                       <span class="share-line"
-                        ><code class="code-chip">{posting.account}</code>
+                        ><AccountName name={posting.account} />
                         <span class="num">{unsignedAmount(posting.amount)}</span></span
                       >
                     {/each}
@@ -352,8 +345,8 @@
                       <span class="caption">{part} of {whole}</span>
                     {/if}
                     <span class="caption">
-                      {#if share.contra}against <code class="code-chip">{share.contra}</code
-                        >{:else}against the import's default account{/if}
+                      {#if share.contra}against <AccountName name={share.contra} />{:else}against
+                        the import's default account{/if}
                     </span>
                   </dd>
                 {/each}
@@ -373,7 +366,7 @@
             {/if}
           {/if}
         {/if}
-        <p class="caption">{cls.considered} rules evaluated.</p>
+        <p class="caption considered">{cls.considered} rules evaluated.</p>
 
         {#if report.dropped.length > 0}
           <Alert appearance="inline" variant="warn">
@@ -411,24 +404,6 @@
 </Card>
 
 <style>
-  .card-hint {
-    margin: 0 0 var(--space-2);
-  }
-
-  .test-form {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    gap: var(--space-2) var(--space-3);
-    margin-bottom: var(--space-3);
-  }
-
-  .ctl-action {
-    display: flex;
-    align-items: center;
-    gap: var(--space-1);
-  }
-
   .result {
     border-top: 1px solid var(--border-subtle);
     padding-top: var(--space-3);
@@ -446,6 +421,10 @@
   .result .kv {
     grid-template-columns: 9rem minmax(0, 1fr);
     font-size: var(--text-sm);
+  }
+
+  .considered {
+    margin: var(--space-2) 0 0;
   }
 
   .tag-row {

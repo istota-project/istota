@@ -186,7 +186,7 @@
             {#each Object.entries(orphans) as [key, value] (key)}
               <li class="orphan hstack">
                 <span class="orphan-ledger">{key}</span>
-                <code class="code-chip truncate">{value}</code>
+                <code class="mono orphan-account truncate">{value}</code>
                 <Button variant="secondary" size="sm" onclick={() => removeOrphan(key)}>
                   Remove
                 </Button>
@@ -220,7 +220,8 @@
     font-size: var(--text-sm);
   }
 
-  .orphan .code-chip {
+  .orphan-account {
+    font-size: var(--text-xs);
     flex: 1 1 auto;
   }
 </style>

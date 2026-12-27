@@ -1,8 +1,17 @@
 <script lang="ts">
   import { latest } from '@minot/ui/ui/latest';
   import { onMount } from 'svelte';
-  import { Badge, EmptyState, Select, Card, LoadState } from '@minot/ui';
+  import {
+    Badge,
+    Card,
+    DataTable,
+    EmptyState,
+    LoadState,
+    Select,
+    type DataTableColumn,
+  } from '@minot/ui';
   import { getTransactionRuleCoverage, type RuleCoverageValue } from '$lib/money/api';
+  import AccountName from './AccountName.svelte';
 
   // What recent imports actually carried, and where each value went. The list
   // this card exists to shorten is the fallthrough one — the source values no
@@ -75,9 +84,44 @@
   }
 
   onMount(load);
+
+  const columns: DataTableColumn<RuleCoverageValue>[] = [
+    { key: 'value', label: 'Value', value: (r) => r.value, primary: true },
+    { key: 'posted', label: 'Posted to', value: (r) => r.posted_account, grow: true },
+    { key: 'count', label: 'Seen', value: (r) => r.count, numeric: true, cardHidden: true },
+    { key: 'last', label: 'Last seen', value: (r) => r.last_seen, numeric: true, cardHidden: true },
+  ];
 </script>
 
-<Card title="Recent imports">
+{#snippet cell(row: RuleCoverageValue, col: DataTableColumn<RuleCoverageValue>)}
+  {#if col.key === 'value'}
+    <span class="hstack wrap">
+      <span class="title-card">{row.value}</span>
+      {#if isFallthrough(row)}<Badge size="sm" variant="warn">No rule</Badge>{/if}
+    </span>
+  {:else if col.key === 'posted'}
+    <div class="vstack" style:--vstack-gap="0">
+      {#if row.category_label}<span>{row.category_label}</span>{/if}
+      {#if row.posted_account}<AccountName name={row.posted_account} muted />{:else}<span
+          class="muted">—</span
+        >{/if}
+      <span class="caption card-only"
+        >Seen {row.count === 1 ? 'once' : `${row.count} times`}{row.last_seen
+          ? `, last ${row.last_seen}`
+          : ''}</span
+      >
+    </div>
+  {:else if col.key === 'count'}
+    {row.count}
+  {:else}
+    <span class="muted">{row.last_seen ?? '—'}</span>
+  {/if}
+{/snippet}
+
+<Card
+  title="Recent imports"
+  description="What recent imports carried, and the account each value posted to when it was last seen. Values no rule covers come first, since those are worth a rule. An edit made since a sync does not show here, so try it in the test above."
+>
   {#snippet actions()}
     <Select
       bind:value={field}
@@ -86,134 +130,24 @@
       onValueChange={load}
     />
   {/snippet}
-  <LoadState scope="card" loading={!loaded} error={loadError}>
-    <p class="card-hint caption">
-      The distinct values recent imports carried, and the account each one posted to when it was
-      last seen. Values falling through to an <code>Uncategorized</code> account come first — that is
-      the list a rule is worth writing for. An edit made since a sync is not reflected here; run it through
-      the test above instead.
-    </p>
-
-    {#if ordered.length === 0}
-      <EmptyState>No imports yet.</EmptyState>
-    {:else}
-      <ul class="divided-list">
-        {#each ordered as row (row.value)}
-          <li class="cov-row">
-            <div class="cov-main">
-              <span class="cov-value code-chip">{row.value}</span>
-              <span class="cov-account">
-                {#if row.category_label}
-                  <span class="cov-category">{row.category_label}</span>
-                {/if}
-                <span class="muted"
-                  >{#if row.posted_account}{#each row.posted_account.split(':') as segment, i (i)}{#if i > 0}:<wbr
-                        />{/if}{segment}{/each}{:else}—{/if}</span
-                >
-              </span>
-            </div>
-            <span class="cov-flag">
-              {#if isFallthrough(row)}
-                <Badge size="sm" variant="warn" uppercase={false}>no rule</Badge>
-              {/if}
-            </span>
-            <span class="cov-count" title="Times seen">{row.count}</span>
-            <span class="cov-seen muted">{row.last_seen ?? '—'}</span>
-          </li>
-        {/each}
-      </ul>
-    {/if}
-
+  <LoadState scope="card" loading={!loaded} error={loadError} empty={ordered.length === 0}>
+    {#snippet emptyState()}
+      <EmptyState size="sm">No imports yet.</EmptyState>
+    {/snippet}
     {#if untraced > 0}
-      <p class="caption untraced">
+      <p class="caption">
         {untraced} transactions synced before rule tracing. Their source values were never stored, so
-        there is nothing to list — only the count.
+        only the count is known.
       </p>
     {/if}
+    <DataTable
+      {columns}
+      rows={ordered}
+      {cell}
+      rowKey={(r) => r.value}
+      label="Recent imports"
+      bleed
+      cards
+    />
   </LoadState>
 </Card>
-
-<style>
-  .card-hint {
-    margin: 0 0 var(--space-2);
-  }
-
-  /* The value and where it booked on the left; the flag, the count and the
-     last sighting in fixed columns, which drop to a second line on a phone. */
-  .cov-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto 2.5rem 5.5rem;
-    grid-template-areas: 'main flag count seen';
-    align-items: center;
-    gap: var(--space-1) var(--space-2);
-    font-size: var(--text-sm);
-  }
-
-  .cov-main {
-    grid-area: main;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--space-1) var(--space-2);
-    min-width: 0;
-  }
-
-  .cov-flag {
-    grid-area: flag;
-  }
-
-  .cov-value {
-    color: var(--text-primary);
-  }
-
-  .cov-account {
-    flex: 1 1 12rem;
-    min-width: 0;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--space-1) var(--space-2);
-    font-family: var(--font-mono);
-    font-size: var(--text-xs);
-  }
-
-  .cov-category {
-    font-family: var(--font-sans);
-    font-size: var(--text-sm);
-    color: var(--text-primary);
-  }
-
-  .cov-count {
-    grid-area: count;
-    font-variant-numeric: tabular-nums;
-    text-align: right;
-  }
-
-  .cov-seen {
-    grid-area: seen;
-    font-size: var(--text-xs);
-    font-variant-numeric: tabular-nums;
-    text-align: right;
-  }
-
-  .untraced {
-    margin: var(--space-3) 0 0;
-  }
-
-  @media (max-width: 640px) {
-    .cov-row {
-      grid-template-columns: auto minmax(0, 1fr) auto;
-      grid-template-areas:
-        'main main main'
-        'flag count seen';
-    }
-
-    .cov-account {
-      flex-basis: 100%;
-    }
-
-    .cov-count {
-      text-align: left;
-    }
-  }
-</style>

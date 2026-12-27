@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import { render, cleanup, screen, fireEvent } from '@testing-library/svelte';
+import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 import PortfolioClassificationsCard from './PortfolioClassificationsCard.svelte';
 import {
   autoClassifyPortfolio,
@@ -65,33 +65,40 @@ async function mount(classifications: PortfolioClassification[]) {
   return utils;
 }
 
+async function openAdd() {
+  await fireEvent.click(screen.getByRole('button', { name: 'Add symbol' }));
+  return screen.findByRole('dialog', { name: 'Add symbol' });
+}
+
 describe('PortfolioClassificationsCard', () => {
-  it('renders one compact line per classification, not a table', async () => {
+  it('lists each symbol with its class, sub-class and geography', async () => {
     await mount([
       cls(),
       cls({ symbol: 'SGOV', asset_class: 'Fixed Income', sub_class: 'Short-Term' }),
     ]);
-    expect(document.querySelector('table')).toBeNull();
-    const row = screen.getByText('VTI').closest('li');
-    expect(row?.textContent).toContain('Stocks · Total Market · US');
+    const cells = within(screen.getByText('VTI').closest('tr')!).getAllByRole('cell');
+    expect(cells[1].textContent).toContain('Stocks');
+    expect(cells[2].textContent).toContain('Total Market');
+    expect(cells[3].textContent).toContain('US');
   });
 
   it('offers dropdowns rather than free text for class, sub-class and geography', async () => {
     await mount([]);
-    expect(screen.getByRole('button', { name: /^Asset class(?: |$)/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: selectName('Sub-class') })).toBeTruthy();
-    expect(screen.getByRole('button', { name: selectName('Geography') })).toBeTruthy();
+    const dialog = await openAdd();
+    expect(within(dialog).getByRole('button', { name: selectName('Asset class') })).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: selectName('Sub-class') })).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: selectName('Geography') })).toBeTruthy();
     // the symbol stays the one typed field
-    expect(screen.getByLabelText('Symbol')).toBeTruthy();
-    expect(screen.queryByLabelText('Asset class', { selector: 'input' })).toBeNull();
+    expect(within(dialog).getAllByRole('textbox')).toHaveLength(1);
+    expect(within(dialog).getByLabelText('Symbol')).toBeTruthy();
   });
 
   it('adds a classification from the picked values', async () => {
     await mount([]);
     mockedPut.mockResolvedValue({ status: 'ok', classification: cls() });
-
-    await fireEvent.input(screen.getByLabelText('Symbol'), { target: { value: ' vti ' } });
-    const trigger = screen.getByRole('button', { name: /^Asset class(?: |$)/ });
+    const dialog = await openAdd();
+    await fireEvent.input(within(dialog).getByLabelText('Symbol'), { target: { value: ' vti ' } });
+    const trigger = within(dialog).getByRole('button', { name: selectName('Asset class') });
     await fireEvent.keyDown(trigger, { key: 'Enter' });
     // bits-ui select items commit on pointerup, not click, and jsdom
     // synthesizes neither from a click() call. A mouse, because jsdom's default
@@ -101,26 +108,22 @@ describe('PortfolioClassificationsCard', () => {
     await fireEvent.pointerUp(option, { pointerType: 'mouse' });
     await fireEvent.click(option);
 
-    const add = screen.getByRole('button', { name: 'Add' });
-    await fireEvent.click(add);
-    expect(mockedPut).toHaveBeenCalledWith('vti', {
-      asset_class: 'Stocks',
-      sub_class: '',
-      geography: '',
-    });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Add symbol' }));
+    await waitFor(() => expect(mockedPut).toHaveBeenCalled());
+    expect(mockedPut.mock.calls[0]).toEqual([
+      expect.stringMatching(/^vti$/i),
+      { asset_class: 'Stocks', sub_class: '', geography: '' },
+    ]);
   });
 
-  it('opens an inline edit from the kebab, prefilled, with its own Save and Cancel', async () => {
+  it('opens a prefilled edit dialog from the kebab', async () => {
     await mount([cls()]);
-    const trigger = screen.getByLabelText('Actions for VTI');
-    await fireEvent.keyDown(trigger, { key: 'Enter' });
+    await fireEvent.keyDown(screen.getByLabelText('Actions for VTI'), { key: 'Enter' });
     await fireEvent.click(await screen.findByText('Edit'));
-
-    // Prefilled pickers: the edit row's triggers show the stored values.
-    const classTriggers = screen.getAllByRole('button', { name: /^Asset class(?: |$)/ });
-    expect(classTriggers.some((t) => t.textContent?.includes('Stocks'))).toBe(true);
-    expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
+    const dialog = await screen.findByRole('dialog', { name: 'Edit VTI' });
+    const trigger = within(dialog).getByRole('button', { name: selectName('Asset class') });
+    expect(trigger.textContent).toContain('Stocks');
+    expect(within(dialog).getByRole('button', { name: 'Save' })).toBeTruthy();
   });
 
   it('badges auto-classified rows but not seeded or user rows', async () => {
@@ -129,8 +132,7 @@ describe('PortfolioClassificationsCard', () => {
       cls({ symbol: 'ZZZQ', source: 'auto' }),
       cls({ symbol: 'GOOG', source: 'user' }),
     ]);
-    // the card hint also says "auto" in prose, so scope to the badge
-    expect(screen.getAllByText('auto', { selector: '.badge' })).toHaveLength(1);
+    expect(screen.getAllByText('Auto', { selector: '.badge' })).toHaveLength(1);
   });
 
   it('runs the auto-classify card action and reloads the list', async () => {

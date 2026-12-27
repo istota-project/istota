@@ -24,8 +24,8 @@
   >{#if part.style === 'tag'}<Badge size="sm" variant={part.color ?? 'neutral'} uppercase={false}
       >{part.value}</Badge
     >{:else}{#if part.label}<span class="chip-label">{part.label}</span
-      >{/if}{#if part.label && part.value}{' '}{/if}{#if part.value}{#if part.style === 'mono'}<code
-          class="code-chip chip-value">{part.value}</code
+      >{/if}{#if part.label && part.value}{' '}{/if}{#if part.value}{#if part.style === 'mono'}<span
+          class="mono chip-value chip-mono">{part.value}</span
         >{:else if part.style === 'emphasis'}<em class="chip-value">{part.value}</em
         >{:else if part.style === 'prose'}<span class="chip-value chip-prose">{part.value}</span
         >{:else}<span class="chip-value">{part.value}</span>{/if}{/if}{#if part.scope}{' '}<span
@@ -57,6 +57,13 @@
   /* A category label or an amount is short and reads as one word. */
   span.chip-value {
     white-space: nowrap;
+  }
+
+  /* Plain text with no chip behind it, so a long value wraps evenly. A step
+     down, as the mono face runs larger than the text around it. */
+  span.chip-mono {
+    white-space: normal;
+    font-size: var(--text-xs);
   }
 
   /* A split's parts are a phrase, and wrap as one. */

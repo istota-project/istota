@@ -25,7 +25,7 @@ const SOFTWARE: Category = {
 };
 
 describe('RuleChip', () => {
-  it('sets statement text in code and a rename in emphasis', () => {
+  it('sets statement text in the mono face and a rename in emphasis', () => {
     const d = describeRule(
       {
         conditions: [{ field: 'description', op: 'contains', value: 'ACME APP' }],
@@ -34,7 +34,7 @@ describe('RuleChip', () => {
       [],
     );
     render(RuleChip, { part: d.conditions[0] });
-    expect(screen.getByText('ACME APP').tagName).toBe('CODE');
+    expect(screen.getByText('ACME APP').classList.contains('mono')).toBe(true);
     expect(screen.getByText('Description contains')).toBeTruthy();
     cleanup();
     render(RuleChip, { part: d.actions[0] });

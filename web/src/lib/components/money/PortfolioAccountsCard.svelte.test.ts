@@ -1,9 +1,6 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import { render, cleanup, screen, fireEvent } from '@testing-library/svelte';
-import { tick } from 'svelte';
-import { get } from 'svelte/store';
+import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 import PortfolioAccountsCard from './PortfolioAccountsCard.svelte';
-import { headerSave } from '@minot/ui/stores/headerSave';
 import { getPortfolioAccounts, patchPortfolioAccount } from '$lib/money/api';
 import type { PortfolioAccount } from '$lib/money/api';
 
@@ -39,7 +36,11 @@ function account(overrides: Partial<PortfolioAccount> = {}): PortfolioAccount {
 beforeEach(() => {
   vi.clearAllMocks();
 });
-afterEach(cleanup);
+afterEach(async () => {
+  await fireEvent.keyDown(document.body, { key: 'Escape' });
+  cleanup();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+});
 
 async function mount(accounts: PortfolioAccount[]) {
   mockedGet.mockResolvedValue({ status: 'ok', accounts });
@@ -52,78 +53,77 @@ async function mount(accounts: PortfolioAccount[]) {
   return utils;
 }
 
+async function menuItem(name: string, label: string) {
+  await fireEvent.keyDown(screen.getByLabelText(`Actions for ${name}`), { key: 'Enter' });
+  return screen.findByRole('menuitem', { name: label });
+}
+
+async function openEdit(name: string) {
+  await fireEvent.click(await menuItem(name, 'Edit'));
+  return screen.findByRole('dialog', { name: `Edit ${name}` });
+}
+
 describe('PortfolioAccountsCard', () => {
-  it('renders an editable row per account with no per-row Save button', async () => {
+  it('lists each account with its group and type, and marks an excluded one', async () => {
     await mount([
       account(),
-      account({ id: 2, account_name: 'Roth IRA A', account_number: 'X222' }),
+      account({ id: 2, account_name: 'Roth IRA A', account_number: 'X222', excluded: true }),
     ]);
-    expect(screen.getByLabelText('Group of Taxable Brokerage')).toBeTruthy();
-    expect(screen.getByLabelText('Type of Roth IRA A')).toBeTruthy();
-    // Saving is the app bar's job now — no button per row.
-    expect(screen.queryByRole('button', { name: /save/i })).toBeNull();
+    const cells = within(screen.getByText('Taxable Brokerage').closest('tr')!).getAllByRole('cell');
+    expect(cells[0].textContent).toContain('X111');
+    expect(cells[1].textContent).toContain('Carol');
+    expect(cells[2].textContent).toContain('taxable');
+    expect(within(cells[0]).queryByText('Excluded')).toBeNull();
+    const roth = screen.getByText('Roth IRA A').closest('tr')!;
+    expect(within(roth).getByText('Excluded')).toBeTruthy();
   });
 
-  it('registers with the app-bar save and patches only the dirty rows', async () => {
+  it('saves an edit from its dialog and shows it in the row', async () => {
     await mount([account(), account({ id: 2, account_name: 'Roth IRA A' })]);
-    expect(get(headerSave)?.dirty).toBe(false);
-
-    const group = screen.getByLabelText('Group of Taxable Brokerage');
-    await fireEvent.input(group, { target: { value: 'Maria' } });
-    await tick();
-    const agg = get(headerSave);
-    expect(agg?.dirty).toBe(true);
-
+    const dialog = await openEdit('Taxable Brokerage');
+    await fireEvent.input(within(dialog).getByLabelText(/^Group/), { target: { value: 'Maria' } });
     mockedPatch.mockResolvedValue({ status: 'ok', account: account({ group: 'Maria' }) });
-    await agg!.save();
-    expect(mockedPatch).toHaveBeenCalledTimes(1);
-    expect(mockedPatch).toHaveBeenCalledWith(1, {
-      group: 'Maria',
-      account_type: 'taxable',
-      excluded: false,
-    });
-    await tick();
-    expect(get(headerSave)?.dirty).toBe(false);
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mockedPatch).toHaveBeenCalledTimes(1));
+    expect(mockedPatch.mock.calls[0][0]).toBe(1);
+    expect(mockedPatch.mock.calls[0][1]).toMatchObject({ group: 'Maria' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByText('Taxable Brokerage').closest('tr')!.textContent).toContain('Maria');
   });
 
   it('offers existing groups as autocomplete suggestions on the group field', async () => {
-    const { container } = await mount([
+    await mount([
       account({ group: 'Carol' }),
       account({ id: 2, account_name: 'Joint Brokerage', group: 'Dana' }),
       account({ id: 3, account_name: 'Joint Cash', group: '' }),
     ]);
-    const input = screen.getByLabelText('Group of Taxable Brokerage') as HTMLInputElement;
-    expect(input.getAttribute('list')).toBe('portfolio-account-groups');
-    const options = Array.from(container.querySelectorAll('#portfolio-account-groups option')).map(
-      (o) => o.getAttribute('value'),
+    const dialog = await openEdit('Taxable Brokerage');
+    const list = within(dialog)
+      .getByLabelText(/^Group/)
+      .getAttribute('list');
+    const options = Array.from(document.querySelectorAll(`#${list} option`)).map((o) =>
+      o.getAttribute('value'),
     );
     // Existing labels only, deduped, no entry for the ungrouped row.
     expect(options).toEqual(['Carol', 'Dana']);
   });
 
-  it('marks the page dirty when the excluded flag is toggled', async () => {
+  it('excludes an account from its menu', async () => {
     await mount([account()]);
-    const checkbox = screen.getByLabelText('Exclude Taxable Brokerage from summaries');
-    await fireEvent.click(checkbox);
-    await tick();
-    expect(get(headerSave)?.dirty).toBe(true);
+    mockedPatch.mockResolvedValue({ status: 'ok', account: account({ excluded: true }) });
+    await fireEvent.click(await menuItem('Taxable Brokerage', 'Exclude'));
+    await waitFor(() => expect(mockedPatch).toHaveBeenCalled());
+    expect(mockedPatch.mock.calls[0][1]).toMatchObject({ excluded: true });
+    expect(await screen.findByText('Excluded')).toBeTruthy();
   });
 
-  it('keeps a row dirty when its patch fails, so Save can retry it', async () => {
+  it('keeps the dialog open with the message when a save fails', async () => {
     await mount([account()]);
-    const group = screen.getByLabelText('Group of Taxable Brokerage');
-    await fireEvent.input(group, { target: { value: 'Maria' } });
-    await tick();
-
+    const dialog = await openEdit('Taxable Brokerage');
+    await fireEvent.input(within(dialog).getByLabelText(/^Group/), { target: { value: 'Maria' } });
     mockedPatch.mockRejectedValue(new Error('nope'));
-    await get(headerSave)!.save();
-    await tick();
-    expect(get(headerSave)?.dirty).toBe(true);
-  });
-
-  it('withdraws from the app-bar save when there are no accounts', async () => {
-    await mount([]);
-    await tick();
-    expect(get(headerSave)).toBeNull();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(await within(dialog).findByText('nope')).toBeTruthy();
+    expect(screen.getByText('Taxable Brokerage').closest('tr')!.textContent).toContain('Carol');
   });
 });

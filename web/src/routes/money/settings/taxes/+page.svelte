@@ -14,6 +14,7 @@
     Button,
     IconButton,
     AutocompleteInput,
+    FormGrid,
     FormStack,
     SettingsLayout,
   } from '@minot/ui';
@@ -22,9 +23,8 @@
   import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
   import TaxDisclaimer from '$lib/components/money/TaxDisclaimer.svelte';
   import TaxRatesCard from '$lib/components/money/TaxRatesCard.svelte';
-  import RateProvenanceLine from '$lib/components/money/RateProvenanceLine.svelte';
+  import PayrollRatesCard from '$lib/components/money/PayrollRatesCard.svelte';
   import {
-    deleteTaxSchedule,
     getResolvedTaxRates,
     getTaxJurisdictions,
     getTaxSettings,
@@ -33,8 +33,6 @@
     getTaxAccounts,
     type TaxAccountsView,
     type TaxPatterns,
-    putTaxSchedule,
-    putTaxYearRates,
     updateTaxSettings,
     type FilingStatus,
     type FilingStatusOption,
@@ -159,30 +157,11 @@
     patterns.dirty && PATTERN_KINDS.some(({ kind }) => !!patternProblem(patterns.value[kind])),
   );
 
-  // Edits are held until the app-bar Save, in the shape the endpoints take:
-  // one patch for the scalar settings, one per schedule row, one for payroll.
-  // An explicit `null` in a schedule patch reverts that field to the shipped
-  // value; an absent key leaves it alone. `null` cannot mean both.
+  // Settings and patterns are held until the app-bar Save. The rate cards have
+  // their own Edit dialogs and write at once.
   let settingsPatch = $state<Partial<TaxSettings>>({});
-  let schedulePatches = $state<
-    Record<string, { standard_deduction?: number | null; brackets?: number[][] | null }>
-  >({});
-  let payrollPatch = $state<Record<string, number | null>>({});
 
-  /** How many fields a schedule row has — reverting all of them deletes it. */
-  const SCHEDULE_FIELDS = 2;
-
-  // An unsaveable bracket table blocks the Save rather than being sent and
-  // 400ing — or worse, being silently trimmed of the row that is half typed.
-  let bracketProblems = $state<Record<string, string>>({});
-  let hasBracketProblem = $derived(Object.values(bracketProblems).some(Boolean));
-
-  let dirty = $derived(
-    Object.keys(settingsPatch).length > 0 ||
-      Object.keys(schedulePatches).length > 0 ||
-      Object.keys(payrollPatch).length > 0 ||
-      patterns.dirty,
-  );
+  let dirty = $derived(Object.keys(settingsPatch).length > 0 || patterns.dirty);
 
   // What the form shows: the pending edit if there is one, else what loaded.
   let filingStatus = $derived(settingsPatch.filing_status ?? settings?.filing_status ?? 'mfj');
@@ -313,53 +292,12 @@
     settingsPatch = { ...settingsPatch, ...patch };
   }
 
-  function scheduleKey(jurisdiction: string) {
-    return `${taxYear}:${jurisdiction}:${filingStatus}`;
-  }
-
-  function editSchedule(
-    jurisdiction: string,
-    patch: { standard_deduction?: number | null; brackets?: number[][] | null },
-  ) {
-    const key = scheduleKey(jurisdiction);
-    schedulePatches = {
-      ...schedulePatches,
-      [key]: { ...(schedulePatches[key] ?? {}), ...patch },
-    };
-  }
-
   async function save() {
-    if (saving || loading || loadFailed || hasBracketProblem || hasPatternProblem) return;
+    if (saving || loading || loadFailed || hasPatternProblem) return;
     saving = true;
     try {
-      // Settings first: a schedule row is keyed on year and filing status, so
-      // saving a bracket before the year it belongs to would file it under the
-      // old one.
       if (Object.keys(settingsPatch).length) {
         await updateTaxSettings(settingsPatch);
-      }
-      const year = taxYear;
-      for (const [key, patch] of Object.entries(schedulePatches)) {
-        // All three coordinates come off the key: a pending patch belongs to
-        // the year and status it was typed under, and reading them off the live
-        // values would file it under whatever was picked afterwards.
-        const [patchYear, jurisdiction, patchStatus] = key.split(':');
-
-        // Reverting *both* fields is a row delete — resolution reads "row
-        // present" as "overridden", so a row of nulls would never fall back to
-        // the shipped values. Reverting one is an ordinary write of an explicit
-        // null, which the server merges per field; issuing a delete for that
-        // case would silently drop the other field's override too.
-        const reverted = Object.values(patch).filter((v) => v === null).length;
-        const isFullRevert = reverted > 0 && reverted === SCHEDULE_FIELDS;
-        if (isFullRevert) {
-          await deleteTaxSchedule(Number(patchYear), jurisdiction, patchStatus);
-        } else {
-          await putTaxSchedule(Number(patchYear), jurisdiction, patchStatus, patch);
-        }
-      }
-      if (Object.keys(payrollPatch).length) {
-        await putTaxYearRates(year, payrollPatch);
       }
       if (patterns.dirty) {
         await putTaxPatterns({
@@ -369,8 +307,6 @@
         patterns.reset();
       }
       settingsPatch = {};
-      schedulePatches = {};
-      payrollPatch = {};
       await load();
       notifySuccess('Tax settings saved');
     } catch (e) {
@@ -384,24 +320,12 @@
     dirty,
     saving,
     save,
-    disabled: loading || loadFailed || hasBracketProblem || hasPatternProblem,
+    disabled: loading || loadFailed || hasPatternProblem,
   }));
 
   onMount(() => {
     void load();
   });
-
-  const PAYROLL_FIELDS = [
-    { key: 'ss_wage_base', label: 'Social Security wage base', step: '1' },
-    { key: 'ss_rate', label: 'Social Security rate', step: '0.0001' },
-    { key: 'medicare_rate', label: 'Medicare rate', step: '0.0001' },
-    { key: 'se_taxable_fraction', label: 'SE taxable fraction', step: '0.0001' },
-  ];
-
-  function payrollValue(key: string): number | string {
-    if (key in payrollPatch) return payrollPatch[key] ?? '';
-    return resolved?.payroll?.[key]?.value ?? '';
-  }
 </script>
 
 <SettingsLayout
@@ -413,120 +337,124 @@
   onRetry={load}
 >
   <Card title="Filing">
-    <Field label="Filing status">
-      <Select
-        fullWidth
-        value={filingStatus}
-        options={filingOptions}
-        onValueChange={(v: string) => {
-          editSettings({ filing_status: v as FilingStatus });
-          reloadResolved();
-        }}
-      />
-    </Field>
-
-    <Field
-      label="Tax year"
-      hint="The year the estimate is for. Rates are per-year; changing this changes which set you are editing below."
-    >
-      <Input
-        type="number"
-        value={taxYear}
-        oninput={(e) => {
-          const v = Number((e.currentTarget as HTMLInputElement).value);
-          if (Number.isFinite(v) && v > 1900) {
-            editSettings({ tax_year: v });
+    <FormGrid min="12rem">
+      <Field label="Filing status">
+        <Select
+          fullWidth
+          value={filingStatus}
+          options={filingOptions}
+          onValueChange={(v: string) => {
+            editSettings({ filing_status: v as FilingStatus });
             reloadResolved();
-            void loadTaxView();
-          }
-        }}
-      />
-    </Field>
+          }}
+        />
+      </Field>
 
-    <Field label="State" warning={stateHint || undefined}>
-      <Select
-        fullWidth
-        value={stateCode}
-        options={stateOptions}
-        onValueChange={(v: string) => {
-          editSettings({ state: v });
-          reloadResolved();
-        }}
-      />
-    </Field>
+      <Field
+        label="Tax year"
+        hint="The year the estimate is for. Rates are per-year; changing this changes which set you are editing below."
+      >
+        <Input
+          type="number"
+          value={taxYear}
+          oninput={(e) => {
+            const v = Number((e.currentTarget as HTMLInputElement).value);
+            if (Number.isFinite(v) && v > 1900) {
+              editSettings({ tax_year: v });
+              reloadResolved();
+              void loadTaxView();
+            }
+          }}
+        />
+      </Field>
+
+      <Field label="State" warning={stateHint || undefined}>
+        <Select
+          fullWidth
+          value={stateCode}
+          options={stateOptions}
+          onValueChange={(v: string) => {
+            editSettings({ state: v });
+            reloadResolved();
+          }}
+        />
+      </Field>
+    </FormGrid>
   </Card>
 
   <Card
     title="Last year's return"
     description="On either method, last year's tax sets this year's required payment when it is less than 90% of this year's."
   >
-    <Field label="Federal tax" hint="The total tax on last year's federal return.">
-      <Input
-        type="number"
-        prefix="$"
-        class="num"
-        value={priorYearValue('prior_year_federal_tax') ?? ''}
-        oninput={(e) =>
-          editSettings({
-            prior_year_federal_tax:
-              parseNumber((e.currentTarget as HTMLInputElement).value, 'float') ?? 0,
-          })}
-      />
-    </Field>
-    {#if stateCode}
-      <Field label="State tax" description={unbundledRuleCaption}>
+    <FormGrid min="18rem">
+      <Field label="Federal tax" hint="The total tax on last year's federal return.">
         <Input
           type="number"
           prefix="$"
           class="num"
-          value={priorYearValue('prior_year_state_tax') ?? ''}
+          value={priorYearValue('prior_year_federal_tax') ?? ''}
           oninput={(e) =>
             editSettings({
-              prior_year_state_tax:
+              prior_year_federal_tax:
                 parseNumber((e.currentTarget as HTMLInputElement).value, 'float') ?? 0,
             })}
         />
       </Field>
-      {#if stateAgiRule}
-        <Field
-          label="State adjusted gross income"
-          hint={stateAgiHint}
-          description={stateAgiDescription}
-        >
+      <Field
+        label="Federal adjusted gross income"
+        warning={priorYearValue('prior_year_agi') === null
+          ? 'Not entered, so the estimate assumes 110% of last year’s tax.'
+          : undefined}
+        hint={agiHint}
+      >
+        <Input
+          type="number"
+          prefix="$"
+          class="num"
+          value={priorYearValue('prior_year_agi') ?? ''}
+          oninput={(e) =>
+            editSettings({
+              prior_year_agi: parseNumber((e.currentTarget as HTMLInputElement).value, 'float'),
+            })}
+        />
+      </Field>
+      {#if stateCode}
+        <Field label="State tax" description={unbundledRuleCaption}>
           <Input
             type="number"
             prefix="$"
             class="num"
-            value={priorYearValue('prior_year_state_agi') ?? ''}
+            value={priorYearValue('prior_year_state_tax') ?? ''}
             oninput={(e) =>
               editSettings({
-                prior_year_state_agi: parseNumber(
-                  (e.currentTarget as HTMLInputElement).value,
-                  'float',
-                ),
+                prior_year_state_tax:
+                  parseNumber((e.currentTarget as HTMLInputElement).value, 'float') ?? 0,
               })}
           />
         </Field>
+        {#if stateAgiRule}
+          <Field
+            label="State adjusted gross income"
+            hint={stateAgiHint}
+            description={stateAgiDescription}
+          >
+            <Input
+              type="number"
+              prefix="$"
+              class="num"
+              value={priorYearValue('prior_year_state_agi') ?? ''}
+              oninput={(e) =>
+                editSettings({
+                  prior_year_state_agi: parseNumber(
+                    (e.currentTarget as HTMLInputElement).value,
+                    'float',
+                  ),
+                })}
+            />
+          </Field>
+        {/if}
       {/if}
-    {/if}
-    <Field
-      label="Adjusted gross income"
-      warning={priorYearValue('prior_year_agi') === null
-        ? 'Not entered, so the estimate assumes 110% of last year’s tax.'
-        : undefined}
-      hint={agiHint}
-    >
-      <Input
-        type="number"
-        prefix="$"
-        class="num"
-        value={priorYearValue('prior_year_agi') ?? ''}
-        oninput={(e) =>
-          editSettings({
-            prior_year_agi: parseNumber((e.currentTarget as HTMLInputElement).value, 'float'),
-          })}
-      />
-    </Field>
+    </FormGrid>
   </Card>
 
   <Card
@@ -665,12 +593,13 @@
     <TaxRatesCard
       title="Federal rates"
       description="Brackets and the standard deduction for the year and filing status above."
+      jurisdiction="federal"
+      {filingStatus}
       {taxYear}
       standardDeduction={resolved.federal.standard_deduction}
       brackets={resolved.federal.brackets}
       provenance={resolved.federal.provenance}
-      onproblem={(p) => (bracketProblems = { ...bracketProblems, federal: p })}
-      onEdit={(patch) => editSchedule('federal', patch)}
+      onSaved={reloadResolved}
     />
 
     {#if resolved.state}
@@ -681,6 +610,8 @@
           : resolved.state.starts_from === 'gross_compensation'
             ? "Applied to gross wage and self-employment income, with no above-the-line deductions. A business loss counts as zero: it offsets neither wages nor a spouse's income."
             : 'Applied to federal AGI, which already carries the above-the-line half-SE deduction.'}
+        jurisdiction={resolved.state.code}
+        {filingStatus}
         {taxYear}
         standardDeduction={resolved.state.standard_deduction}
         brackets={resolved.state.brackets}
@@ -691,36 +622,16 @@
             ? `${resolved.state.name} levies no individual income tax, so nothing here affects the estimate.`
             : 'No brackets for this state and filing status. The estimate shows federal only until you enter some.'}
         available={resolved.state.available}
-        onproblem={(p) => (bracketProblems = { ...bracketProblems, state: p })}
-        onEdit={(patch) => editSchedule(resolved!.state!.code, patch)}
+        onSaved={reloadResolved}
       />
     {/if}
 
-    <Card
-      title="Payroll rates"
-      description="Federal, year-keyed and the same for every filing status."
-    >
-      <RateProvenanceLine provenance={resolved.federal.provenance} {taxYear} />
-      {#each PAYROLL_FIELDS as f (f.key)}
-        <Field label={f.label}>
-          <Input
-            type="number"
-            step={f.step}
-            value={payrollValue(f.key)}
-            oninput={(e) => {
-              const raw = (e.currentTarget as HTMLInputElement).value;
-              payrollPatch = {
-                ...payrollPatch,
-                [f.key]: raw.trim() === '' ? null : Number(raw),
-              };
-            }}
-          />
-          {#if resolved.payroll?.[f.key]?.overridden}
-            <p class="overridden">Your value, not the shipped one.</p>
-          {/if}
-        </Field>
-      {/each}
-    </Card>
+    <PayrollRatesCard
+      {taxYear}
+      rates={resolved.payroll ?? {}}
+      provenance={resolved.federal.provenance}
+      onSaved={reloadResolved}
+    />
   {/if}
 
   <TaxDisclaimer />
@@ -759,11 +670,5 @@
   .pattern-match-account {
     min-width: 0;
     overflow-wrap: anywhere;
-  }
-
-  .overridden {
-    margin: var(--space-1) 0 0;
-    font-size: var(--text-xs);
-    color: var(--status-info-fg);
   }
 </style>

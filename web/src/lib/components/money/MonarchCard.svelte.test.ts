@@ -214,7 +214,7 @@ describe('MonarchCard', () => {
 
   it('links to the tag skip rules on Settings, Transactions', async () => {
     await mount();
-    const link = screen.getByRole('link', { name: 'Show tag skip rules' });
+    const link = screen.getByRole('link', { name: 'skip rules on a source tag' });
     const href = new URL(link.getAttribute('href') ?? '', 'http://localhost');
     expect(href.pathname).toBe('/money/settings/transactions');
     expect(href.searchParams.get('rules')).toBe('tag-skip');
