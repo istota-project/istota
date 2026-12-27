@@ -609,9 +609,6 @@
   }
 
   .feed-grid :global(.star-btn) {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
     padding: 0;
     background: none;
     color: var(--text-dim);
@@ -620,9 +617,15 @@
     transition: color var(--transition-fast);
   }
 
-  .feed-grid :global(.star-btn.starred),
-  .feed-grid :global(.star-btn:hover) {
+  .feed-grid :global(.star-btn.starred) {
     color: var(--accent-amber);
+  }
+
+  /* iOS leaves :hover on after a tap, and an unset star would stay amber. */
+  @media (hover: hover) {
+    .feed-grid :global(.star-btn:hover) {
+      color: var(--accent-amber);
+    }
   }
 
   .feed-grid.list-view :global(.card) {
@@ -986,11 +989,16 @@
     flex: none;
   }
 
-  /* The button's own padding comes off, so its glyph stands one gap from the
+  .feed-grid :global(.card-icon) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* The box around the glyph comes off, so the glyph stands one gap from the
      star and on the card's inset. */
   .feed-grid :global(.expand-btn) {
-    display: inline-flex;
-    margin-inline: -0.15rem;
+    margin-inline: calc((var(--icon-sm) - var(--control-height-sm)) / 2);
   }
 
   .feed-grid :global(.feed-name) {
@@ -1023,11 +1031,6 @@
     flex: none;
     margin-left: auto;
     white-space: nowrap;
-  }
-
-  .feed-grid :global(.seen-mark),
-  .feed-grid :global(.repeat-note) {
-    display: inline-flex;
   }
 
   .feed-grid :global(.meta-link) {
@@ -1092,20 +1095,27 @@
     max-height: none;
   }
 
+  /* On touch every icon has the same cell with its glyph in the middle, and
+     the cells tile, so two targets never overlap. The margin puts the last
+     glyph back on the card's inset. */
   @media (pointer: coarse) {
-    .feed-grid :global(.star-btn) {
-      --touch-target-w: var(--touch-comfort);
-      --touch-target-h: var(--touch-comfort);
-      /* Padding clears the card's clipped footer edges. Extra end padding
-         moves the hit centre inward; negative margins keep the glyph's inset. */
-      padding: var(--space-2) var(--space-1);
-      padding-inline-end: var(--space-3);
-      margin-inline-end: calc(-1 * var(--space-2));
-      margin-inline-start: calc(-1 * var(--space-1));
+    .feed-grid :global(.meta-end) {
+      gap: 0;
+      margin-inline-end: calc(-0.5 * var(--space-3));
     }
 
-    .feed-grid :global(.expand-btn) {
-      margin-inline-start: var(--space-1);
+    .feed-grid :global(.card-icon) {
+      --touch-target-w: 100%;
+      --touch-target-h: var(--touch-comfort);
+      width: calc(var(--icon-sm) + var(--space-3));
+      /* With the footer's padding, as tall as the target. */
+      height: calc(var(--touch-comfort) - 2 * var(--space-2));
+      margin: 0;
+    }
+
+    .feed-grid :global(.card-icon.expand-btn:hover) {
+      background: none;
+      color: var(--text-dim);
     }
   }
 </style>
