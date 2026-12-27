@@ -973,6 +973,7 @@
   /* Meta */
   .feed-grid :global(.meta) {
     display: flex;
+    white-space: nowrap;
     gap: var(--space-2);
     align-items: center;
     padding: var(--space-2) var(--space-3);
@@ -1015,8 +1016,8 @@
     white-space: nowrap;
   }
 
-  .feed-grid :global(.seen-note) {
-    font-size: var(--text-xs);
+  .feed-grid :global(.seen-mark) {
+    display: inline-flex;
   }
 
   .feed-grid :global(.repeat-note) {

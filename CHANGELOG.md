@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- In the feed grid, a click on a picture opens the post, where it enlarged the picture before. Star and a new expand button are at the bottom right of each card, and the date opens the original page. The list still enlarges pictures.
+- In the feed grid, a click on a picture opens the post, where it enlarged the picture before. Star and a new expand button are at the bottom right of each card, and the date opens the original page. A check there marks a post you have seen. The list still enlarges pictures.
 - Feed cards give the title its own row under the picture, and text that does not fit fades out. Large headings in a post no longer outgrow its title.
 - An open feed post is one narrow column. A tall picture is made to fit the screen instead of filling the width, and the arrow keys keep the address and the place in the feed up to date.
 - The address `/r/` belongs to shared relics, so a folder named `r` in `SITE_DIR` can no longer be opened. If you run a proxy in front of Istota, keep `/r/` and `/istota/relics/` out of its access log.

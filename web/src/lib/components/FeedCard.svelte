@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Icon, IconButton, Timestamp } from '@minot/ui';
-  import { FileText, Maximize2, Play, Star } from '@lucide/svelte';
+  import { Check, FileText, Maximize2, Play, Star } from '@lucide/svelte';
   import { base } from '$app/paths';
   import type { FeedEntry } from '$lib/api';
   import { updateEntryStarred } from '$lib/api';
@@ -338,27 +338,31 @@
     <a class="feed-name" href={`${base}/feeds/?feed=${entry.feed.id}`} title="Show only this feed"
       >{entry.feed.title}</a
     >
+    {#if permalink}
+      <a
+        href={permalink}
+        class="meta-link"
+        target="_blank"
+        rel="noopener noreferrer"
+        title="Open original"
+      >
+        {#if entry.published_at}
+          <Timestamp value={entry.published_at} options={DATE_OPTIONS} title={false} />
+        {:else}Original{/if}
+      </a>
+    {:else if entry.published_at}
+      <Timestamp value={entry.published_at} options={DATE_OPTIONS} />
+    {/if}
     {#if repeatCount > 0}
       <span class="repeat-note" title="Already shown by a more recent post">
         {repeatCount} repeat{repeatCount > 1 ? 's' : ''} hidden
       </span>
     {/if}
     <span class="meta-end">
-      {#if entry.status === 'read'}<span class="seen-note">Seen</span>{/if}
-      {#if permalink}
-        <a
-          href={permalink}
-          class="meta-link"
-          target="_blank"
-          rel="noopener noreferrer"
-          title="Open original"
-        >
-          {#if entry.published_at}
-            <Timestamp value={entry.published_at} options={DATE_OPTIONS} title={false} />
-          {:else}Original{/if}
-        </a>
-      {:else if entry.published_at}
-        <Timestamp value={entry.published_at} options={DATE_OPTIONS} />
+      {#if entry.status === 'read'}
+        <span class="seen-mark" role="img" aria-label="Seen" title="Seen">
+          <Icon icon={Check} size="sm" />
+        </span>
       {/if}
       <button
         type="button"

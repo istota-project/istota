@@ -24,6 +24,8 @@ vi.mock('$lib/stores/navUnread', () => ({ invalidateNavUnreadCounts }));
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // jsdom has none.
+  Element.prototype.scrollIntoView = () => {};
   __history.reset('/istota/feeds/');
   selectedFeedId.set(0);
   selectedCategoryId.set(0);
@@ -400,7 +402,6 @@ it('follows the reader in the URL and closes onto the card last read', async () 
     total: 2,
   } as never);
   api.updateEntryStarred.mockResolvedValue(undefined);
-  Element.prototype.scrollIntoView ??= () => {};
   const { reader } = await open();
   await fireEvent.click(within(reader).getAllByRole('button', { name: 'Next post' })[0]);
   expect(window.location.search).toBe('?entry=2');
