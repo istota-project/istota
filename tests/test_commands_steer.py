@@ -253,7 +253,7 @@ class TestTranscriptAndEvents:
         config = make_config()
         with db.get_db(config.db_path) as conn:
             db.register_room(conn, "room1", "alice", origin="web", name="Room 1")
-            _running_task(conn, source_type="web")
+            task_id = _running_task(conn, source_type="web")
             ctx = _ctx(config, conn, args="check the db layer", surface="web")
             await cmd_steer(ctx)
             row = conn.execute(
@@ -262,6 +262,7 @@ class TestTranscriptAndEvents:
             ).fetchone()
             assert ctx.result_data == {
                 "kind": "steer_recorded",
+                "task_id": task_id,
                 "user_msg_id": row["id"],
                 "body": "check the db layer",
             }

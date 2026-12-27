@@ -1310,6 +1310,7 @@ async def cmd_steer(ctx: CommandContext):
                 # shows) is the note alone.
                 ctx.result_data = {
                     "kind": "steer_recorded",
+                    "task_id": task_id,
                     "user_msg_id": msg_id,
                     "body": text,
                 }

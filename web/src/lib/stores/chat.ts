@@ -6335,6 +6335,12 @@ function createSession(): ChatSession {
       messages.update((arr) => {
         const own = arr.filter((m) => m.cid === userCid || m.cid === phCid);
         const rest = arr.filter((m) => m.cid !== userCid && m.cid !== phCid);
+        const turn = rest.findIndex(
+          (m) => m.role === 'assistant' && m.taskId != null && m.taskId === steered.task_id,
+        );
+        // Another command's rows can be under the turn, where the tail walk
+        // of `insertStreamedRow` stops.
+        if (turn !== -1) return [...rest.slice(0, turn), ...own, ...rest.slice(turn)];
         return own.reduce(insertStreamedRow, rest);
       });
     }

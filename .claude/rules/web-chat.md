@@ -52,7 +52,7 @@ Chat selection URLs are written by `createUrlSelection` in `routes/chat/+page.sv
 
 - A `!command` answered in the request goes out now via `sendInlineCommand` (ISSUE-300): no `status`, no `pendingSend`, no `cancelRequested` reset, no Retry. `!retry`/`!resume`/`!confirm` tasks arrive over the room stream and `pickUpStreamedTask` adopts them. Anything else queues (ISSUE-238).
 - `isKnownCommand` (`providers.ts`) reads `commands` plus `command_aliases` (ISSUE-350); suggestion providers read `commands` only. Unknown `!word` queues (matching `!model <alias> <prompt>` client-side would copy a server rule). `init()` warms the catalogue (`void loadCommandNames().catch(() => {})`), since before it lands a command would queue. An attachment disqualifies a command.
-- Durable command rows must be stamped: `cmd_steer` returns `{kind: 'steer_recorded', user_msg_id, body}` and `applyInlineResult` stamps it, adopts `body` and moves the note and its notice above the running turn with `insertStreamedRow`, where a reload sorts them (ISSUE-1531). Every other command's answer stays at the bottom.
+- Durable command rows must be stamped: `cmd_steer` returns `{kind: 'steer_recorded', task_id, user_msg_id, body}` and `applyInlineResult` stamps it, adopts `body` and moves the note and its notice directly above the turn of `task_id`, where a reload sorts them (ISSUE-1531). A turn with no row on screen falls back to `insertStreamedRow`. Every other command's answer stays at the bottom.
 - `unsettledSends` holds one entry per draft key, so `submit` writes the held text back when another send owns it, and `sendInlineCommand` calls `settleSendRow` (no `sendSettled` bump).
 
 ### Send queue (ISSUE-238, ISSUE-202)

@@ -99,6 +99,8 @@ export interface ConfirmationAnsweredData {
 // and a reloaded one showing the same bubble.
 export interface SteerRecordedData {
   kind: 'steer_recorded';
+  /** The turn it steers. */
+  task_id?: number;
   user_msg_id: number | null;
   body: string;
 }

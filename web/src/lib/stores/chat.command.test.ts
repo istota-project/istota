@@ -337,7 +337,7 @@ describe('chat store — !command during a turn', () => {
         status: 200,
         task_id: null,
         inline_result: `Steering task #42 (${id})`,
-        command_data: { kind: 'steer_recorded', user_msg_id: id, body },
+        command_data: { kind: 'steer_recorded', task_id: 42, user_msg_id: id, body },
       });
       await s.send(`!steer ${body}`);
     }
@@ -353,6 +353,36 @@ describe('chat store — !command during a turn', () => {
     ]);
     expect(msgs[5].streaming).toBe(true);
     expect(get(s.status)).toBe('streaming');
+  });
+
+  it('puts a steer above its turn with another command under that turn', async () => {
+    const s = await streaming();
+    api.sendChatMessage.mockResolvedValue({
+      ok: true,
+      status: 200,
+      task_id: null,
+      inline_result: 'One task running.',
+    });
+    await s.send('!status');
+    api.sendChatMessage.mockResolvedValue({
+      ok: true,
+      status: 200,
+      task_id: null,
+      inline_result: 'Steering task #42',
+      command_data: { kind: 'steer_recorded', task_id: 42, user_msg_id: 918, body: 'add a joke' },
+    });
+    await s.send('!steer add a joke');
+
+    expect(
+      get(s.messages).map((m) => (m.role === 'assistant' ? `task ${m.taskId}` : m.text)),
+    ).toEqual([
+      'hello',
+      'add a joke',
+      'Steering task #42',
+      'task 42',
+      '!status',
+      'One task running.',
+    ]);
   });
 
   it('leaves the answer to any other command at the bottom', async () => {
