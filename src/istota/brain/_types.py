@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Protocol
 from istota.sandbox.vpn_route import VpnRoute
 
 from ._events import StreamEvent
+from ._steering import SteerFeed
 
 if TYPE_CHECKING:
     from istota.session.tools import WebFetchPolicy
@@ -192,8 +193,10 @@ class BrainRequest:
     # injects each as a user turn at the next loop boundary; other brains ignore
     # it. ``None`` = no steering channel wired for this task (the common case for
     # non-native / non-steerable brains). The executor supplies it only when the
-    # resolved brain ``supports_steering``.
-    poll_steers: Callable[[], list[str]] | None = None
+    # resolved brain ``supports_steering``. A feed rather than a bare callable
+    # so a run that starts over from ``prompt`` can be given the notes again:
+    # whoever starts it calls ``rewind()`` first.
+    poll_steers: SteerFeed | None = None
 
     # Called with the subprocess PID after spawn (for !stop support), and with
     # 0 once that child is reaped (`report_child_reaped`, ISSUE-823).

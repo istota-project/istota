@@ -127,6 +127,11 @@ from ._resolve import (
     wanted_output_cap,
 )
 from ._roles import current_alias_table
+from ._steering import (
+    STEER_FRAME as _STEER_FRAME,  # noqa: F401 — read here by the native steering tests
+    STEER_POLL_INTERVAL_SECONDS as _STEER_POLL_INTERVAL_SECONDS,
+    frame_steer,
+)
 from ._tool_harness import (
     extract_urls as _extract_urls,  # noqa: F401 — the provenance corpus, read by tests here
     request_hello,
@@ -449,19 +454,6 @@ _PARTIAL_ANSWER_MARKERS = {
 }
 
 _PARTIAL_ANSWER_STOP_REASONS = frozenset(_PARTIAL_ANSWER_MARKERS)
-
-# How a mid-flight steer (`!steer`) is framed when injected as a user turn. The
-# explicit wording tells the model the message is *additive* — a live nudge, not
-# a correction that invalidates work already in progress — so it adjusts course
-# without discarding what it has done or losing the thread.
-_STEER_FRAME = (
-    "[The user sent this while you were working. Adjust course as needed; "
-    "you don't have to abandon work already in progress.] {text}"
-)
-
-# How often the background steer poller reads the control channel, matching the
-# cancel-poll cadence.
-_STEER_POLL_INTERVAL_SECONDS = 2.0
 
 # Turn-budget nudge (ISSUE-187 defect 3). The notice is wire-role *user* (the LLM
 # layer has no mid-conversation system role, and Anthropic rejects one), so the
@@ -855,7 +847,7 @@ def _drain_one_steer(buffer: list) -> list:
     if not buffer:
         return []
     text = buffer.pop(0)
-    return [UserMessage(content=[TextContent(text=_STEER_FRAME.format(text=text))])]
+    return [UserMessage(content=[TextContent(text=frame_steer(text))])]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1623,7 +1615,7 @@ class NativeBrain:
 
         def _get_steering_messages() -> list:
             # Peeked before the drain so the record carries the raw text the
-            # user sent rather than `_STEER_FRAME`'s wrapping of it — the frame
+            # user sent rather than `frame_steer`'s wrapping of it — the frame
             # is already in the `message` record the injection becomes, and a
             # steered run is otherwise unexplainable: a user turn appears in the
             # middle of an agent loop with nothing saying where it came from.

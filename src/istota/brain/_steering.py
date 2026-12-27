@@ -1,0 +1,55 @@
+"""Mid-flight steering (`!steer`), the half every brain shares.
+
+A note is claimed from `task_steers` once and marked consumed, but a run can be
+started again from the original prompt: an in-brain retry, or a reroute to the
+other brain. `SteerFeed` remembers what it handed out so the new run gets it too.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+
+# How a note is framed when injected as a user turn. The explicit wording tells
+# the model the message is *additive* — a live nudge, not a correction that
+# invalidates work already in progress — so it adjusts course without discarding
+# what it has done or losing the thread.
+STEER_FRAME = (
+    "[The user sent this while you were working. Adjust course as needed; "
+    "you don't have to abandon work already in progress.] {text}"
+)
+
+# How often a brain reads the feed, matching the cancel-poll cadence.
+STEER_POLL_INTERVAL_SECONDS = 2.0
+
+
+def frame_steer(text: str) -> str:
+    return STEER_FRAME.format(text=text)
+
+
+class SteerFeed:
+    """The notes for one task attempt, over every run that attempt takes.
+
+    ``claim`` returns the notes that arrived since its last call. The lock is
+    held across it, so a `rewind` waits for a poll the previous run left behind
+    instead of having its cursor moved by one.
+    """
+
+    def __init__(self, claim: Callable[[], list[str]]) -> None:
+        self._claim = claim
+        self._lock = threading.Lock()
+        self._delivered: list[str] = []
+        self._cursor = 0
+
+    def __call__(self) -> list[str]:
+        """Notes not yet given to the current run: replayed ones first, then new."""
+        with self._lock:
+            self._delivered.extend(self._claim())
+            notes = self._delivered[self._cursor:]
+            self._cursor = len(self._delivered)
+            return notes
+
+    def rewind(self) -> None:
+        """A new run starts from the original prompt: hand out every note again."""
+        with self._lock:
+            self._cursor = 0
