@@ -3,7 +3,6 @@
   import { base } from '$app/paths';
   import { MessageSquare } from '@lucide/svelte';
   import {
-    Icon,
     Badge,
     Button,
     CountPill,
@@ -14,6 +13,7 @@
     Input,
     Timestamp,
   } from '@minot/ui';
+  import IndexRow from '$lib/components/workspace/IndexRow.svelte';
   import { createGroupRoom, getChatRooms, type ChatRoom, type GroupDetail } from '$lib/api';
 
   let {
@@ -96,21 +96,33 @@
 
 <Card title="Rooms" description="Chat rooms for this group you can open, most recent first.">
   {#if ordered.length}
-    <ul class="rooms list-reset">
+    <ul class="list-reset">
       {#each ordered as room (room.token)}
-        <li>
-          <span class="entry-icon" aria-hidden="true"><Icon icon={MessageSquare} size="md" /></span>
-          <a class="name" href="{base}/chat?room={encodeURIComponent(room.token)}" title={room.name}
-            >{room.name}</a
-          >
+        {@const unread = room.chat?.unread_count ?? 0}
+        {#snippet badges()}
           {#if room.membership_source === 'group'}
             <Badge size="sm" tone="subtle" uppercase={false}>Group room</Badge>
           {:else if room.membership_source === 'room'}
             <Badge size="sm" tone="subtle" uppercase={false}>Linked</Badge>
           {/if}
-          <Timestamp class="caption" value={room.chat?.last_activity} format="relative" />
-          <CountPill count={room.chat?.unread_count ?? 0} />
-        </li>
+          <CountPill count={unread} title={`${unread} unread`} />
+        {/snippet}
+        <IndexRow
+          flush
+          icon={MessageSquare}
+          badges={room.membership_source || unread ? badges : undefined}
+        >
+          {#snippet name()}
+            <a
+              class="index-name truncate"
+              href="{base}/chat?room={encodeURIComponent(room.token)}"
+              title={room.name}>{room.name}</a
+            >
+          {/snippet}
+          {#snippet trailing()}
+            <Timestamp class="caption" value={room.chat?.last_activity} format="relative" />
+          {/snippet}
+        </IndexRow>
       {/each}
     </ul>
     <p class="caption">
@@ -138,34 +150,3 @@
     </FormStack>
   {/if}
 </Card>
-
-<style>
-  .rooms li {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding-block: var(--space-2);
-    border-bottom: 1px solid var(--border-subtle);
-  }
-  .rooms li:last-child {
-    border-bottom: none;
-  }
-  /* The Files table's name cell: an amber icon, the name in the body colour. */
-  .entry-icon {
-    display: flex;
-    flex-shrink: 0;
-    color: var(--accent-amber);
-  }
-  .name {
-    flex: 1;
-    min-width: 0;
-    color: var(--text-primary);
-    text-decoration: none;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .name:hover {
-    text-decoration: underline;
-  }
-</style>

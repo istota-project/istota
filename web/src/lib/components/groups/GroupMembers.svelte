@@ -11,7 +11,8 @@
     Badge,
     Checkbox,
   } from '@minot/ui';
-  import UserCell from '$lib/admin/UserCell.svelte';
+  import UserAvatar from '$lib/components/UserAvatar.svelte';
+  import IndexRow from '$lib/components/workspace/IndexRow.svelte';
   import {
     getGroupUserOptions,
     getAdminGroupUserOptions,
@@ -200,29 +201,44 @@
       >
     {/if}
   </div>
-  <ul class="member-list list-reset">
+  <ul class="list-reset">
     {#each group.members as member (member.user_id)}
-      <li>
-        <span class="member-name"
-          ><UserCell userId={member.user_id} displayName={member.display_name} /></span
-        >
-        <Badge variant={member.role === 'owner' ? 'info' : 'neutral'} size="sm"
-          >{member.role === 'owner' ? 'Owner' : 'Member'}</Badge
-        >
-        {#if group.capabilities.manage && !group.system_key}<KebabMenu
-            ariaLabel={`Actions for ${member.display_name}`}
-            items={[
-              // The server refuses any role change for a disabled member; removal still works.
-              ...(member.disabled
-                ? []
-                : [{ label: 'Change role', onSelect: () => openMember(member) }]),
-              ...(administration && member.role !== 'owner' && !member.disabled
-                ? [{ label: 'Make owner', onSelect: () => openMember(member, 'owner') }]
-                : []),
-              { label: 'Remove member', danger: true, onSelect: () => openRemove(member) },
-            ]}
-          />{/if}
-      </li>
+      {#snippet menu()}
+        <KebabMenu
+          ariaLabel={`Actions for ${member.display_name}`}
+          items={[
+            // The server refuses any role change for a disabled member; removal still works.
+            ...(member.disabled
+              ? []
+              : [{ label: 'Change role', onSelect: () => openMember(member) }]),
+            ...(administration && member.role !== 'owner' && !member.disabled
+              ? [{ label: 'Make owner', onSelect: () => openMember(member, 'owner') }]
+              : []),
+            { label: 'Remove member', danger: true, onSelect: () => openRemove(member) },
+          ]}
+        />
+      {/snippet}
+      <IndexRow flush trailing={group.capabilities.manage && !group.system_key ? menu : undefined}>
+        {#snippet leading()}
+          <span class="member-face"
+            ><UserAvatar
+              kind="user"
+              userId={member.user_id}
+              label={member.display_name || member.user_id}
+            /></span
+          >
+        {/snippet}
+        {#snippet name()}
+          <span class="index-name member-name truncate" title={member.user_id}
+            >{member.display_name || member.user_id}</span
+          >
+        {/snippet}
+        {#snippet badges()}
+          <Badge variant={member.role === 'owner' ? 'info' : 'neutral'} size="sm"
+            >{member.role === 'owner' ? 'Owner' : 'Member'}</Badge
+          >
+        {/snippet}
+      </IndexRow>
     {/each}
   </ul>
   <p class="caption">
@@ -341,19 +357,12 @@
     flex-wrap: wrap;
     gap: var(--space-2);
   }
-  .member-list li {
+  .member-face {
+    --avatar-size: 1.5rem;
     display: flex;
-    align-items: center;
-    gap: var(--space-3);
-    border-bottom: 1px solid var(--border-subtle);
-    padding-block: var(--space-2);
-  }
-  .member-list li:last-child {
-    border-bottom: none;
   }
   .member-name {
-    flex: 1;
-    min-width: 0;
+    font-weight: var(--weight-medium);
   }
   .form-fields p {
     margin: 0;
