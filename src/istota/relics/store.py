@@ -652,12 +652,15 @@ def unshare(db_path: Path, user_id: str, relic_id: str) -> bool:
 
 
 def end_shares(conn: sqlite3.Connection, where: str, params: tuple = ()) -> list[str]:
-    """Delete the shares ``where`` finds, with their tokens and readers. Returns whose copies are to go."""
+    """Delete the shares ``where`` finds, with their tokens, readers and bell rows. Returns whose copies are to go."""
+    from istota.notifications.resolvers import relic_share
+
     rows = conn.execute(f"SELECT id, relic_id, user_id FROM relic_shares WHERE {where}", params).fetchall()
     for row in rows:
         credential_store.delete_secret(None, row["user_id"], SHARE_SERVICE, row["id"], connection=conn)
         conn.execute("DELETE FROM relic_share_readers WHERE share_id = ?", (row["id"],))
         conn.execute("DELETE FROM relic_shares WHERE id = ?", (row["id"],))
+        relic_share.close(conn, row["id"])
     return [row["relic_id"] for row in rows]
 
 
@@ -761,14 +764,14 @@ def _reader_share(conn: sqlite3.Connection, db_path: Path, relic_id: str, user_i
     if row is None:
         return None
     found = _share(conn, db_path, row)
-    return found if _lets_in(conn, found, user_id) else None
+    return found if lets_in(conn, found, user_id) else None
 
 
 def shared_with(conn: sqlite3.Connection, config, user_id: str) -> list[Share]:
     """Every share that opens for ``user_id`` as `share_for_reader` has it, the newest first."""
     groups = list_user_groups(conn, user_id)
     named = f"a.kind = 'user' AND a.name = ? OR a.kind = 'group' AND a.name IN ({', '.join('?' * len(groups))})"
-    return [share for share in _live_shares(conn, config, named, (user_id, *groups)) if _lets_in(conn, share, user_id)]
+    return [share for share in _live_shares(conn, config, named, (user_id, *groups)) if lets_in(conn, share, user_id)]
 
 
 def shared_with_group(conn: sqlite3.Connection, config, group_id: str, user_id: str) -> list[Share]:
@@ -793,7 +796,7 @@ def _live_shares(conn: sqlite3.Connection, config, named: str, params: tuple) ->
     return [share for share in found if not share.missing]
 
 
-def _lets_in(conn: sqlite3.Connection, share: Share, user_id: str) -> bool:
+def lets_in(conn: sqlite3.Connection, share: Share, user_id: str) -> bool:
     """Whether a live share opens for ``user_id``: named, or in a named group its owner is in too."""
     if user_id == share.user_id or current_epoch(conn, share.user_id) is None or current_epoch(conn, user_id) is None:
         return False

@@ -3026,8 +3026,8 @@ def _answer_relic_share(token: object, action: str, follows: bool, days: int | N
         if secret_links.link_origin(_config) is None:
             return {"result": "error"}
         try:
-            share, share_token = store.share(
-                conn, _config.db_path, link.user_id, link.params["relic_id"], digest=link.params["digest"],
+            share, share_token = sharing.make(
+                conn, _config, link.user_id, link.params["relic_id"], digest=link.params["digest"],
                 follows=follows, days=days, via="link", readers=(), by_link=True, together=False)
         except store.RelicError as exc:
             results = {"not_found": "invalid", "missing": "changed", "changed": "changed"}
@@ -17272,6 +17272,12 @@ async def files_share_index():
     A notification link is a bare path, so the query the page reads is added here.
     """
     return RedirectResponse(url="/istota/files?view=shares", status_code=302)
+
+
+@auth_router.get("/files/relics")
+async def files_relic_index():
+    """The bell's link for a relic somebody shared: the Relics view of the Files page."""
+    return RedirectResponse(url="/istota/files?view=relics", status_code=302)
 
 
 def _chat_retry_task(task_id: int, username: str, resume: bool):

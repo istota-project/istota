@@ -315,6 +315,7 @@ def _register_all() -> None:
             "egress_refused",
             "cron_entry",
             "whatsapp_hold",
+            "relic_share",
         ):
             try:
                 module = importlib.import_module(

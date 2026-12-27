@@ -28,6 +28,7 @@ _CATEGORY_LABELS = {
     "money_fx": "Exchange rates",
     "money_vat_limit": "VAT exemption limit",
     "assignment": "Assignments",
+    "relic_share": "Shared relics",
 }
 
 

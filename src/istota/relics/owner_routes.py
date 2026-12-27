@@ -312,8 +312,8 @@ def _make_share(config, user_id: str, relic_id: str, asked: _Choices) -> Respons
             may_name = {*audience.options(conn, config, user_id), *(held.readers if held else ())}
             if not may_name.issuperset(asked.readers):
                 return refusal(409, "unknown_reader", _CANNOT_SHARE["unknown_reader"])
-            share, _token = store.share(
-                conn, config.db_path, user_id, relic_id, digest=asked.digest, follows=asked.follows, days=asked.days,
+            share, _token = sharing.make(
+                conn, config, user_id, relic_id, digest=asked.digest, follows=asked.follows, days=asked.days,
                 via="web", readers=asked.readers, by_link=asked.by_link, together=asked.together,
             )
     except store.RelicError as exc:
