@@ -256,6 +256,69 @@ def works(probe, context):
     return done
 
 
+def two_devices(context):
+    """One relic open in two places, and then one of them cannot save."""
+    relic = save("two", WORDS % "https://example.com/")
+    page, session = new_page(context)
+    other, _ = new_page(context)
+    page.goto(address(relic))
+    other.goto(address(relic))
+    frame, notice = page.frame_locator("iframe"), page.locator(".viewer-notices")
+
+    def add(opened):
+        with opened.expect_response(lambda r: r.url.endswith("/data")) as saved:
+            opened.frame_locator("iframe").locator("#more").click()
+        return saved.value.json()
+
+    done = {"other_saved": add(other)}
+    done["own_saved"] = add(page)
+    notice.get_by_text("Changed on another device").wait_for()
+    # Chrome draws no picture of a tab behind another.
+    page.bring_to_front()
+    picture(page, "changed-elsewhere")
+    done["not_loaded"] = frame.locator("#count").text_content()
+    notice.get_by_role("button", name="Later").click()
+    done["after_own_check"] = []
+    for opened in (page, other):
+        with page.expect_response(lambda r: r.url.endswith("/version")):
+            visibility(session, "hidden")
+            visibility(session, "visible")
+        time.sleep(0.3)
+        done["after_own_check"].append(notice.count() and notice.inner_text())
+        if opened is page:
+            add(other)
+    other.close()
+
+    # A tap inside the frame is all this page gets from its reader, before it is closed.
+    page.reload()
+    frame.locator("#more").wait_for()
+    page.route("**/data", lambda route: route.abort())
+    frame.locator("#more").click()
+    notice.get_by_text("Not saved").wait_for()
+    asked = []
+    page.on("dialog", lambda dialog: (asked.append(dialog.type), dialog.dismiss()))
+    # It asks as a reader's close does. After the driver's own `run_before_unload`
+    # was declined, a later `page.close()` never returns.
+    session.send("Page.close")
+    page.wait_for_timeout(1000)
+    done["asked"], done["still_open"] = list(asked), not page.is_closed()
+
+    save("two", (WORDS % "https://example.com/").replace("The end", "The new end"))
+    visibility(session, "hidden")
+    visibility(session, "visible")
+    notice.get_by_role("button", name="Reload").click()
+    anyway = notice.get_by_role("button", name="Reload anyway")
+    anyway.wait_for()
+    picture(page, "reload-held")
+    done["held"] = [frame.locator("#end").text_content(), frame.locator("#count").text_content()]
+    anyway.click()
+    frame.locator("#end", has_text="The new end").wait_for()
+    done["asked_again"] = len(asked) - 1
+    done["violations"] = in_page(session, "probeViolations")
+    page.close()
+    return done
+
+
 def device(probe, context, relic):
     """A browser with no sign-in, opened at the address a home-screen icon has."""
     context.clear_cookies()
@@ -348,6 +411,7 @@ def run():
         report["device"] = device(probe, context, report["works"]["relic"])
         context.clear_cookies()
         context.add_cookies([{"name": "istota_session", "value": COOKIE, "url": f"{APP}/istota/", "httpOnly": True}])
+        report["two_devices"] = two_devices(context)
         report["shared"] = shared(context, report["works"]["relic"])
         control(probe, context)
         report |= ways_out(server, probe, context, own_address, "probe")

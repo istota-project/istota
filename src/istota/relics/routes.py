@@ -164,6 +164,7 @@ def _viewer_page(relic_id: str, request: Request, config, access: Access | None,
         return Response("Not found", status_code=404, media_type="text/plain", headers=policy.message_headers())
     view = {
         "state": "open", "title": relic.title, "sandbox": policy.FRAME_SANDBOX, "version": relic.digest,
+        "data_version": relic.data_version,
         "document": address(relic_id, "document"), "data": address(relic_id, "data"),
         "check": address(relic_id, "version"), "sign_in": sign_in, "device": access.device is not None,
     }
@@ -194,7 +195,7 @@ def viewer_asset(digest: str, kind: str) -> Response:
 
 @router.get("/istota/relics/{relic_id}/version", include_in_schema=False)
 def relic_version(access: Access | None = Depends(_may_open)) -> Response:
-    """What an open page compares with the version it was loaded with.
+    """What an open page compares with what it was loaded with: the page's own version, and its saved data's.
 
     ``device`` tells the page a link opens whether this browser was let in
     already, which only a request to this path can say: the cookie is sent
@@ -202,7 +203,10 @@ def relic_version(access: Access | None = Depends(_may_open)) -> Response:
     """
     if access is None:
         return _refused(401, "unauthorized")
-    return JSONResponse({"version": access.relic.digest, "device": access.device is not None}, headers=_NO_STORE)
+    relic = access.relic
+    return JSONResponse(
+        {"version": relic.digest, "data_version": relic.data_version, "device": access.device is not None},
+        headers=_NO_STORE)
 
 
 @router.get("/istota/relics/{relic_id}/manifest.webmanifest", include_in_schema=False)
@@ -257,7 +261,9 @@ async def relic_data(
 ) -> Response:
     """Merge what a page changed: ``{"clear": bool, "remove": [key], "set": {key: value}}``.
 
-    Each field may be left out, and `clear` is applied first.
+    Each field may be left out, and `clear` is applied first. The answer is the
+    counter on both sides of the merge. A page that knew another ``before``
+    learns that somebody else wrote.
     """
     if access is None:
         return _refused(401, "unauthorized")
@@ -268,13 +274,13 @@ async def relic_data(
     if change is None:
         return _refused(400, "bad_request")
     try:
-        saved = await asyncio.to_thread(store.merge_data, config.db_path, access.relic.user_id, access.relic.id, change)
+        merged = await asyncio.to_thread(store.merge_data, config.db_path, access.relic.user_id, access.relic.id, change)
     except store.RelicError as exc:
         return _refused(413, exc.reason)
     # Removed while the body was read.
-    if not saved:
+    if merged is None:
         return _refused(401, "unauthorized")
-    return Response(status_code=204, headers=_NO_STORE)
+    return JSONResponse({"before": merged.before, "after": merged.after}, headers=_NO_STORE)
 
 
 def _refused(status: int, reason: str) -> JSONResponse:

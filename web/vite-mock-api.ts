@@ -9220,7 +9220,8 @@ const relicShareHandler: MockHandler = ({ url, method, body }) => {
 // with the stylesheet of `src/istota/relics/starter.html` in its empty
 // `<style id="starter">`, so the starter is previewed on real pages. Both are
 // read on every request: save one and an open relic says "Updated" when its
-// tab is shown again. What is entered is kept until the server stops.
+// tab is shown again. What is entered is kept until the server stops. A second
+// tab is another device: change something there and come back to the first one.
 //
 // `/r/mock-share` is a shared relic, any other `/r/` address a link that opens
 // nothing, `/r/mock-old` what an old browser gets.
@@ -9228,6 +9229,7 @@ const relicShareHandler: MockHandler = ({ url, method, body }) => {
 // and the device link's relic all show the trip plan.
 const MOCK_RELIC_PAGES = resolve(__mockDir, 'mock-relics');
 const mockRelicData = new Map<string, Map<string, string>>();
+const mockRelicChanges = new Map<string, number>();
 
 function mockRelicHtml(name: string): string {
   const starter = readFileSync(resolve(__mockDir, '../src/istota/relics/starter.html'), 'utf-8');
@@ -9245,13 +9247,17 @@ const relicPageHandler: MockHandler = ({ url, method, body }) => {
   const id = /^\/istota\/relics\/([0-9a-f]{16})\//.exec(path)?.[1] ?? '';
   const relic = mockRelics.find((listed) => listed.id === id);
   const saved = mockRelicData.get(id) ?? new Map<string, string>();
+  const changes = mockRelicChanges.get(id) ?? 0;
   if (method === 'PUT' && path.endsWith('/data')) {
     const change = body as { set?: Record<string, string>; remove?: string[]; clear?: boolean };
+    const former = JSON.stringify([...saved]);
     if (change.clear) saved.clear();
     for (const key of change.remove ?? []) saved.delete(key);
     for (const [key, value] of Object.entries(change.set ?? {})) saved.set(key, value);
     mockRelicData.set(id, saved);
-    return { __status: 204 };
+    const after = JSON.stringify([...saved]) === former ? changes : changes + 1;
+    mockRelicChanges.set(id, after);
+    return { before: changes, after };
   }
   if (method !== 'GET') return undefined;
   const text = (raw: string, type: string) => ({
@@ -9267,7 +9273,7 @@ const relicPageHandler: MockHandler = ({ url, method, body }) => {
   }
   const html = mockRelicHtml(relic && !relic.missing ? relic.name : 'trip-plan');
   const version = createHash('sha256').update(html).digest('hex');
-  if (path.endsWith('/version')) return { version, device: false };
+  if (path.endsWith('/version')) return { version, data_version: changes, device: false };
   if (path.endsWith('/source')) return text(html, 'plain');
   if (path.endsWith('/document')) {
     const storage = readFileSync(resolve(__mockDir, '../src/istota/relics/storage.js'), 'utf-8');
@@ -9291,6 +9297,7 @@ const relicPageHandler: MockHandler = ({ url, method, body }) => {
   const own = {
     ...open,
     version,
+    data_version: changes,
     data: `${path}data`,
     check: `${path}version`,
     sign_in: '/istota/login',

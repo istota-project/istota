@@ -210,6 +210,22 @@ describe('the saver', () => {
     expect(remote.sent).toHaveLength(2);
   });
 
+  it('knows whether anything is still unsaved', async () => {
+    const remote = server();
+    remote.hold();
+    const saver = createSaver(remote.send);
+    expect(saver.unsaved()).toBe(false);
+    saver.add(set('a', '1'));
+    expect(saver.unsaved()).toBe(true);
+    void saver.flush();
+    expect(saver.unsaved()).toBe(true);
+    await remote.settle('failed');
+    expect(saver.unsaved()).toBe(true);
+    void saver.flush();
+    await remote.settle('saved');
+    expect(saver.unsaved()).toBe(false);
+  });
+
   it('a flush with nothing to save sends nothing', async () => {
     const remote = server();
     await createSaver(remote.send).flush();

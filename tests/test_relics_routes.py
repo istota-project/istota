@@ -114,7 +114,7 @@ async def test_the_viewer_frames_its_own_document_and_no_other(client, config, r
         assert answer.headers.get_list(name) == [value], name
     view = _view(answer)
     assert view == {
-        "state": "open", "title": "Words", "sandbox": policy.FRAME_SANDBOX, "version": relic.digest,
+        "state": "open", "title": "Words", "sandbox": policy.FRAME_SANDBOX, "version": relic.digest, "data_version": 0,
         "document": _url(relic.id, "document"), "data": _url(relic.id, "data"),
         "check": _url(relic.id, "version"), "sign_in": f"/istota/login?next=relic-{relic.id}",
         "device": False,
@@ -234,10 +234,13 @@ async def test_an_open_page_learns_of_a_newer_version(client, config, relic):
     cookies = await _login(client)
     opened = _view(await _viewer(client, relic.id, cookies))
     answer = await _get(client, opened["check"], cookies)
-    assert (answer.status_code, answer.json()) == (200, {"version": opened["version"], "device": False})
+    assert (answer.status_code, answer.json()) == (
+        200, {"version": opened["version"], "data_version": 0, "device": False})
     assert answer.headers["cache-control"] == "private, no-store"
     store.merge_data(config.db_path, "alice", relic.id, store.DataChange(set={"a": "1"}))
-    assert (await _get(client, opened["check"], cookies)).json()["version"] == opened["version"]
+    changed = (await _get(client, opened["check"], cookies)).json()
+    assert (changed["version"], changed["data_version"]) == (opened["version"], 1)
+    assert _view(await _viewer(client, relic.id, cookies))["data_version"] == 1
     store.save(config.db_path, "alice", slug="words", title="Words", source_path="words.html",
                content=b"<h1>new</h1>", max_per_user=50)
     assert (await _get(client, opened["check"], cookies)).json()["version"] != opened["version"]
@@ -347,11 +350,13 @@ async def test_without_sign_in_the_one_local_user_is_the_owner(client, config, r
 async def test_a_change_is_merged_by_key(client, config, relic):
     cookies = await _login(client)
     first = await _put(client, relic.id, {"set": {"a": "1", "b": "2"}}, cookies)
-    assert (first.status_code, first.content) == (204, b"")
+    assert (first.status_code, first.json()) == (200, {"before": 0, "after": 1})
+    again = await _put(client, relic.id, {"set": {"a": "1"}}, cookies)
+    assert again.json() == {"before": 1, "after": 1}
     assert first.headers["cache-control"] == "private, no-store"
-    assert (await _put(client, relic.id, {"set": {"c": "3"}, "remove": ["a"]}, cookies)).status_code == 204
+    assert (await _put(client, relic.id, {"set": {"c": "3"}, "remove": ["a"]}, cookies)).status_code == 200
     assert store.read_data(config.db_path, "alice", relic.id) == {"b": "2", "c": "3"}
-    assert (await _put(client, relic.id, {"clear": True, "set": {"d": "4"}}, cookies)).status_code == 204
+    assert (await _put(client, relic.id, {"clear": True, "set": {"d": "4"}}, cookies)).status_code == 200
     assert store.read_data(config.db_path, "alice", relic.id) == {"d": "4"}
 
 
@@ -396,7 +401,7 @@ async def test_over_a_cap_is_too_large_and_changes_nothing(client, config, relic
     await _put(client, relic.id, {"set": {"kept": "1"}}, cookies)
     # The most a full copy can take on the wire: every character escaped.
     full = {"kept": "\x01" * (store.MAX_DATA_BYTES - 4)}
-    assert (await _put(client, relic.id, {"set": full}, cookies)).status_code == 204
+    assert (await _put(client, relic.id, {"set": full}, cookies)).status_code == 200
     for body in ({"set": {"b": "1"}}, b'{"set": {"b": "' + b"x" * (7 * store.MAX_DATA_BYTES) + b'"}}'):
         answer = await _put(client, relic.id, body, cookies)
         assert (answer.status_code, answer.json()) == (413, {"error": "too_large"})

@@ -16,6 +16,10 @@ A relic opens at the address of your install. If the install answers only on its
 
 What you enter in a relic, such as a score or a list, is saved with it and is there on your other devices too. The bot cannot read it.
 
+A page that is open on two devices does not follow the other one by itself. It says "Changed on another device" within about five minutes, when you come back to it, or when you enter something. Press Reload to see what was added there.
+
+If it says "Not saved", keep the page open: it tries again by itself. If you close it before that, what is not saved is lost. A browser may ask first, but do not count on it, on an iPhone least of all.
+
 A relic is one page that loads nothing from elsewhere. It cannot use the microphone or the camera, start a download, or open without a connection. Printing works. A link to another site shows you the address first and opens when you press Open.
 
 **Do not put a password or another secret in one.** In a current Chrome or Edge, a relic cannot send out what it holds. In Safari, in Firefox and in every browser on an iPhone or iPad, code in the page could. What it holds is what the bot wrote into it and what is typed into it. In no browser can it reach your account, your chats or your files. [About Istota's security](../../explanation/security.md#pages-that-istota-makes) says why.

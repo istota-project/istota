@@ -3255,6 +3255,7 @@ CREATE TABLE IF NOT EXISTS relics (
     size INTEGER NOT NULL,
     digest TEXT NOT NULL,              -- sha256 of the current file
     data TEXT NOT NULL DEFAULT '{}',   -- what the page saved, a JSON object of strings
+    data_version INTEGER NOT NULL DEFAULT 0, -- raised by each change to `data`
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (user_id, slug)

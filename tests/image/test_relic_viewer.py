@@ -192,12 +192,12 @@ def _said(relic_said):
 
 def test_what_a_page_saves_reaches_the_server_and_comes_back(report):
     works = report["works"]
-    assert (works["first"], works["saved"]) == ("count null", 204)
+    assert (works["first"], works["saved"]) == ("count null", 200)
     assert works["added"] == "by button;by Enter;"
     # The session's own storage works, and ends with the page.
     assert works["session"] == "session yes"
     assert works["after_reload"] == ["count 1", "session null"]
-    puts = [r for r in report["requests"] if r["method"] == "PUT" and r["status"] == 204]
+    puts = [r for r in report["requests"] if r["method"] == "PUT" and r["status"] == 200]
     assert {r["origin"] for r in puts} == {report["own"]}
 
 
@@ -217,11 +217,32 @@ def test_nothing_written_is_lost_over_a_sign_out_and_a_new_version(report):
     assert (works["before_update"], works["after_update"]) == ("The end", "count 2")
 
 
+def test_a_change_on_another_device_is_said_and_a_page_s_own_is_not(report):
+    two = report["two_devices"]
+    # The second page had not heard of the first one's change when it saved its own.
+    assert two["other_saved"] == {"before": 0, "after": 1}
+    # Both wrote the one key, with the same value, so the merge changed nothing.
+    assert two["own_saved"] == {"before": 1, "after": 1}
+    assert two["not_loaded"] == "count 1"
+    quiet, said = two["after_own_check"]
+    assert not quiet and "Changed on another device" in said
+
+
+def test_the_browser_asks_before_what_is_not_saved_is_lost(report):
+    """After a tap in the sandboxed frame alone, which is all a reader ever does."""
+    two = report["two_devices"]
+    assert (two["asked"], two["still_open"]) == (["beforeunload"], True)
+    assert two["held"] == ["The end", "count 3"]
+    # The run waits for the new version, so it was loaded, and with no second question.
+    assert two["asked_again"] == 0
+    assert two["violations"] == []
+
+
 def test_a_home_screen_icon_opens_the_page_with_no_sign_in(report):
     device, relic = report["device"], report["works"]["relic"]
     home = f"/istota/relics/{relic}/"
     # What the owner saved, in a browser that was never signed in.
-    assert (device["count"], device["after_reload"], device["saved"]) == ("count 2", "count 2", 204)
+    assert (device["count"], device["after_reload"], device["saved"]) == ("count 2", "count 2", 200)
     assert device["cookies"] == [
         {"name": f"istota_relic_{relic}", "path": home, "httpOnly": True, "sameSite": "Lax"}]
     # The key is in the address the icon opens, and gone from it once the page is up.
