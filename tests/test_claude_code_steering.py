@@ -12,10 +12,11 @@ import os
 import shlex
 import signal
 import sys
+import threading
 
 import pytest
 
-from istota import db
+from istota import db, executor
 from istota.brain import _cli_input, claude_code
 from istota.brain._cli_input import CliInput
 from istota.brain._events import TextDeltaEvent
@@ -272,22 +273,6 @@ class TestASecondTurn:
         assert result.stop_reason == "error"
         assert "unexpected tools ['CronCreate']" in result.result_text
 
-    def test_a_tool_server_killed_in_it_is_noticed(self, tmp_path, poll_never):
-        """The first `result` tells the harness that the server's exit is the
-        normal end. Killed from the read loop, so the second turn has begun."""
-        h = _Steered(tmp_path, _Claim("late"), plan=_late({"sleep_before_result": 60}))
-
-        def kill_the_server(event):
-            if event == TextDeltaEvent("\n\n"):
-                os.kill(h.pids[0], signal.SIGKILL)
-
-        h.req.on_progress = kill_the_server
-
-        result = h.run()
-
-        assert result.stop_reason == "error"
-        assert "the tool server exited" in result.result_text
-
     def test_the_live_text_is_separated(self, tmp_path, poll_never):
         events = []
         h = _Steered(
@@ -332,6 +317,262 @@ class TestASecondTurn:
         assert (usage.turns, usage.duration_ms) == (5, 1500)
         assert (usage.billed_input_tokens, usage.cost_usd) == (30, 0.03)
         assert usage.duration_api_ms == 900
+
+
+_NOT_DONE = claude_code._NOTE_NOT_ACTED_ON
+_CALL = {"name": "Bash", "args": {"command": "echo hi"}}
+
+
+@pytest.fixture
+def deadline(monkeypatch):
+    """The attempt's timeout, fired by the test: `deadline()` is the timer
+    going off, so no case depends on how fast this machine is."""
+    timers = []
+
+    class _HeldTimer:
+        def __init__(self, _seconds, function):
+            timers.append(function)
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            pass
+
+    monkeypatch.setattr(threading, "Timer", _HeldTimer)
+    return lambda: timers[-1]()
+
+
+@pytest.fixture
+def no_retry(monkeypatch):
+    def refuse(_seconds, _req):
+        raise AssertionError("the attempt was retried")
+
+    monkeypatch.setattr(claude_code, "_interruptible_sleep", refuse)
+
+
+def _texts(result):
+    return [e["text"] for e in json.loads(result.execution_trace) if e["type"] == "text"]
+
+
+def _when_the_second_turn_begins(h, act):
+    def on_progress(event):
+        if event == TextDeltaEvent("\n\n"):
+            act()
+
+    h.req.on_progress = on_progress
+
+
+@pytest.mark.usefixtures("poll_never", "no_retry")
+class TestASecondTurnThatFails:
+    """The first turn answered, so its answer is kept and nothing runs again."""
+
+    def _assert_kept(self, h, result, caplog, *, reason):
+        assert result.success, result.result_text
+        assert result.stop_reason == "completed"
+        assert result.result_text == f"the answer\n\n{_NOT_DONE}"
+        assert result.model_used == "claude-fake"
+        assert _texts(result) == ["the answer"]
+        assert len(h.received()) == 1
+        warnings = [r.getMessage() for r in caplog.records
+                    if r.levelname == "WARNING" and "earlier answer" in r.getMessage()]
+        assert len(warnings) == 1
+        assert reason in warnings[0]
+
+    @pytest.mark.parametrize("turn, reason", [
+        pytest.param({"result_frame": _OVERLOADED}, "transient_api_error", id="api-error"),
+        pytest.param(
+            {"result": "API Error: 529 Overloaded"}, "transient_api_error", id="error-banner",
+        ),
+        pytest.param(
+            {"result": "You've hit your session limit · resets 1:10am (UTC)"},
+            "usage_limit", id="usage-limit",
+        ),
+        pytest.param({"result": ""}, "completed", id="empty-result"),
+        pytest.param(
+            {"calls": [{"name": "Bash", "args": {"command": "kill -9 {cli_pid}"}}]},
+            "oom", id="signal",
+        ),
+        pytest.param({"result_frame": {"type": "other"}}, "error", id="no-result"),
+        pytest.param(
+            {"result_frame": {"type": "other"}, "exit": 3}, "error", id="no-result-exit-3",
+        ),
+    ])
+    def test_the_earlier_answer_is_kept(self, tmp_path, caplog, turn, reason):
+        h = _Steered(tmp_path, _Claim("late"), plan=_late(turn))
+
+        self._assert_kept(h, h.run(), caplog, reason=reason)
+
+    def test_after_a_timeout(self, tmp_path, caplog, deadline):
+        h = _Steered(tmp_path, _Claim("late"), plan=_late({"sleep_before_result": 60}))
+        _when_the_second_turn_begins(h, deadline)
+
+        self._assert_kept(h, h.run(), caplog, reason="timeout")
+
+    def test_after_the_tool_server_dies(self, tmp_path, caplog):
+        """The first `result` told the harness that the server's exit is the
+        normal end; the second `system/init` took that back, so it is noticed."""
+        h = _Steered(tmp_path, _Claim("late"), plan=_late({"sleep_before_result": 60}))
+        _when_the_second_turn_begins(h, lambda: os.kill(h.pids[0], signal.SIGKILL))
+
+        self._assert_kept(h, h.run(), caplog, reason="error")
+        assert "the tool server exited" in caplog.text
+
+    def test_after_an_exception_in_the_reader(self, tmp_path, caplog, monkeypatch):
+        parse = claude_code.make_stream_parser()
+
+        def parser_that_fails_on_the_follow_up():
+            def parse_line(line):
+                if "the follow-up" in line:
+                    raise RuntimeError("boom")
+                return parse(line)
+            return parse_line
+
+        monkeypatch.setattr(
+            claude_code, "make_stream_parser", parser_that_fails_on_the_follow_up,
+        )
+        h = _Steered(tmp_path, _Claim("late"), plan=_late({"result": "the follow-up"}))
+
+        self._assert_kept(h, h.run(), caplog, reason="error")
+
+    def test_the_calls_of_both_turns_stay(self, tmp_path):
+        h = _Steered(tmp_path, _Claim("late"), plan=_late(
+            {"calls": [_CALL], "result": "API Error: 529 Overloaded"}, calls=[_CALL],
+        ))
+
+        result = h.run()
+
+        assert result.result_text == f"the answer\n\n{_NOT_DONE}"
+        assert [e["type"] for e in json.loads(result.execution_trace)] == [
+            "tool", "text", "notification", "tool",
+        ]
+        assert len(json.loads(result.actions_taken)) == 2
+
+    def test_a_cancel_is_reported_as_one(self, tmp_path):
+        h = _Steered(tmp_path, _Claim("late"), plan=_late(
+            {"calls": [_CALL], "sleep_before_result": 60},
+        ))
+        _when_the_second_turn_begins(h, h.cancel.set)
+
+        result = h.run()
+
+        assert not result.success
+        assert (result.result_text, result.stop_reason) == ("Cancelled by user", "cancelled")
+        assert result.partial_text == "the answer"
+
+    @pytest.mark.parametrize("raises", [False, True])
+    def test_a_turn_whose_init_did_not_pass_fails_the_attempt(
+        self, tmp_path, monkeypatch, raises,
+    ):
+        """A CLI with tools nobody asked for, or that could not be checked."""
+        real_check = claude_code._HarnessRun.init_problem
+
+        def check(self, event):
+            if "CronCreate" in event.tools and raises:
+                raise RuntimeError("boom")
+            return real_check(self, event)
+
+        monkeypatch.setattr(claude_code._HarnessRun, "init_problem", check)
+        h = _Steered(tmp_path, _Claim("late"), plan=_late({"init_extra_tools": ["CronCreate"]}))
+
+        result = h.run()
+
+        assert not result.success
+        assert result.stop_reason == "error"
+        assert ("boom" if raises else "unexpected tools ['CronCreate']") in result.result_text
+
+    @pytest.mark.parametrize("turn", [
+        pytest.param({"result": "API Error: 400 Bad Request"}, id="error-banner"),
+        pytest.param({"result_frame": {"type": "other"}}, id="no-result"),
+    ])
+    def test_an_empty_first_result_is_no_answer_to_keep(self, tmp_path, turn):
+        h = _Steered(tmp_path, _Claim("late"), plan=_late(turn, result=""))
+
+        result = h.run()
+
+        assert not result.success
+        assert result.stop_reason == "error"
+        assert _NOT_DONE not in result.result_text
+
+
+@pytest.mark.usefixtures("poll_never", "no_retry")
+class TestAFailureAfterTheResult:
+    """No turn is under way, so no note went unanswered."""
+
+    def test_a_cli_that_does_not_exit_keeps_its_answer_as_it_is(
+        self, tmp_path, deadline, caplog,
+    ):
+        """The timeout fires at the last claim, with the result already read."""
+        def claim():
+            deadline()
+            return []
+
+        h = _Steered(tmp_path, claim, plan={"result": "the answer", "sleep_after_result": 60})
+
+        result = h.run()
+
+        assert result.success, result.result_text
+        assert result.result_text == "the answer"
+        assert _texts(result) == ["the answer"]
+        assert "timeout" in caplog.text
+
+    def test_a_follow_up_that_finished_is_the_answer(
+        self, tmp_path, deadline, monkeypatch,
+    ):
+        """The timeout fires at the second `result`: that turn did act on the
+        note, and its text stays."""
+        class _SlowToExit(CliInput):
+            results = 0
+
+            def finish(self, claim):
+                super().finish(claim)
+                self.results += 1
+                if self.results == 2:
+                    deadline()
+
+        monkeypatch.setattr(claude_code, "CliInput", _SlowToExit)
+        h = _Steered(tmp_path, _Claim("late"), plan=_late({"result": "the follow-up"}))
+
+        result = h.run()
+
+        assert result.success, result.result_text
+        assert result.result_text == "the follow-up"
+        assert _texts(result) == ["the answer", "the follow-up"]
+
+    def test_a_refused_tool_server_still_fails_the_attempt(self, tmp_path, monkeypatch):
+        """A server that never reported was authorized for nothing, whatever
+        the CLI printed."""
+        def refuse(handle):
+            handle.failure = "the tool server never reported its pid"
+
+        monkeypatch.setattr(claude_code, "release_calls", refuse)
+        h = _Steered(tmp_path, _Claim(), plan={"result": "the answer"})
+
+        result = h.run()
+
+        assert not result.success
+        assert "never reported its pid" in result.result_text
+
+
+class TestAFailedFirstTurn:
+    def test_its_text_is_not_joined_to_the_answer(self, tmp_path, poll_fast):
+        """The note was already in the CLI when the first turn failed, so a turn
+        still runs for it, and that turn's result is the answer."""
+        h = _Steered(tmp_path, _Claim("early"), timeout_seconds=45)
+        h.set_plan(_late(
+            {"result": "the follow-up"},
+            calls=[{"name": "Bash", "args": {"command": (
+                f"until grep -q early {shlex.quote(str(h.input_path))}; do sleep 0.05; done"
+            )}}],
+            result="API Error: 529 Overloaded",
+        ))
+
+        result = h.run()
+
+        assert result.success, result.result_text
+        assert result.result_text == "the follow-up"
+        assert _texts(result) == ["the follow-up"]
+        assert "tool" in [e["type"] for e in json.loads(result.execution_trace)]
 
 
 class TestNoWriterOutlivesItsCli:
@@ -406,7 +647,7 @@ class TestNoWriterOutlivesItsCli:
 @pytest.fixture
 def steered_task(tmp_path, monkeypatch):
     """Run a `claude_code` task with one pending note through `execute_task`."""
-    def run(plan, note, source_type="cli"):
+    def run(plan, note, source_type="cli", brain=None):
         input_path = tmp_path / "input.jsonl"
         plan_path = tmp_path / "plan.json"
         plan_path.write_text(json.dumps({"record_input": str(input_path), **plan}))
@@ -421,7 +662,7 @@ def steered_task(tmp_path, monkeypatch):
         monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}")
 
         config = _make_config(tmp_path)
-        config.brain = BrainConfig(kind="claude_code")
+        config.brain = brain or BrainConfig(kind="claude_code")
         config.security.sandbox_enabled = False
         with db.get_db(config.db_path) as conn:
             task_id = db.create_task(
@@ -485,3 +726,30 @@ class TestThroughTheExecutor:
 
         assert answer == "In euros that is 400."
         assert {"type": "notification"} in json.loads(trace)
+
+    _LIMITED = {**_TWO_TURNS, "late_turn": {
+        "calls": [{"name": "Bash", "args": {"command": "echo second"}}],
+        "result": "You've hit your session limit · resets 1:10am (UTC)",
+    }}
+
+    @pytest.mark.parametrize("source_type", ["cli", "scheduled"])
+    def test_a_follow_up_that_failed_leaves_the_answer_once(
+        self, steered_task, poll_never, monkeypatch, source_type,
+    ):
+        """A usage limit is what reroutes a task and opens the breaker."""
+        def refuse(*_args, **_kwargs):
+            raise AssertionError("the task was rerouted")
+
+        monkeypatch.setattr(executor, "_run_fallback", refuse)
+        monkeypatch.setattr(executor, "open_primary_breaker", refuse)
+
+        answer, actions, trace, notes = steered_task(
+            self._LIMITED, "in euros please", source_type=source_type,
+            brain=BrainConfig(kind="claude_code", fallback="native"),
+        )
+
+        assert notes == [(frame_steer("in euros please"), "after_result")]
+        assert answer == f"Spending rose in March.\n\n{_NOT_DONE}"
+        segments = _trace_segments(trace, actions, answer)
+        assert [s["kind"] for s in segments] == ["tool", "tool", "text"]
+        assert segments[-1]["text"] == answer

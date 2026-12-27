@@ -837,6 +837,81 @@ def _last_turn_wrote_text(trace: list[dict]) -> bool:
     return False
 
 
+#: Added to an answer that is kept because the turn for a late `!steer` failed.
+_NOTE_NOT_ACTED_ON = (
+    "(Your note arrived as this answer was being finished, and I could not act on it.)"
+)
+
+
+@dataclasses.dataclass
+class _AnsweredTurn:
+    """The last turn of a harness attempt that gave an answer."""
+
+    text: str
+    #: The length of the trace when a further turn began, None until one does.
+    later_turn_from: int | None = None
+
+
+def _without_text(trace: list[dict], start: int, end: int | None = None) -> list[dict]:
+    """``trace`` with the text of ``[start:end]`` left out, for a turn that
+    failed: its banner is no answer. Its tools stay, since they ran."""
+    end = len(trace) if end is None else end
+    return [
+        entry for i, entry in enumerate(trace)
+        if entry["type"] != "text" or not start <= i < end
+    ]
+
+
+def _keeps_earlier_answer(
+    result: BrainResult, accounting: dict, harness: "_HarnessRun | None",
+) -> bool:
+    """Whether ``result`` is a failure that must not cost the user the answer an
+    earlier turn of this attempt gave.
+
+    Returning the failure would make the caller retry or reroute, repeating
+    tools that ran. Three are returned as they are: a cancel, a CLI whose tool
+    set did not pass its check, and a tool server that was never accepted.
+    """
+    if harness is None or accounting.get("answered") is None:
+        return False
+    if result.stop_reason == "cancelled" or not accounting.get("init_passed"):
+        return False
+    if harness.handle.failure is not None and not harness.handle.server_exited:
+        return False
+    return not result.success or not result.result_text.strip()
+
+
+def _keep_earlier_answer(
+    result: BrainResult, accounting: dict, req: BrainRequest,
+) -> BrainResult:
+    """The answer in ``accounting`` in place of the failed ``result``.
+
+    The user is told about their note only when a turn for it had begun. A CLI
+    that fails after its answer otherwise left nothing undone, and a direct
+    caller parses the text.
+    """
+    answered: _AnsweredTurn = accounting["answered"]
+    trace = accounting["trace"]
+    text = answered.text
+    if answered.later_turn_from is not None:
+        text = f"{text}\n\n{_NOTE_NOT_ACTED_ON}"
+        trace = _without_text(trace, answered.later_turn_from)
+    logger.warning(
+        "claude_code: the attempt ended with stop_reason=%s after an answer "
+        "(further turn begun: %s); keeping the earlier answer",
+        result.stop_reason, answered.later_turn_from is not None,
+    )
+    actions = accounting["actions"]
+    return BrainResult(
+        success=True,
+        result_text=text,
+        actions_taken=json.dumps(actions) if actions else None,
+        execution_trace=json.dumps(trace) if trace else None,
+        model_used=accounting.get("model_seen") or req.model,
+        stop_reason="completed",
+    )
+
+
 def _failure_stop_reason(text: str) -> str:
     """Classify a failure's text into ``usage_limit`` / ``transient_api_error``
     / ``error``.
@@ -2089,6 +2164,8 @@ class ClaudeCodeBrain:
             # CLI that is gone, and take them from the next one.
             if harness is not None and harness.cli_input is not None:
                 harness.cli_input.stop()
+        if _keeps_earlier_answer(result, accounting, harness):
+            result = _keep_earlier_answer(result, accounting, req)
         result.usage = usage_types.from_cli_result(
             usage_types.merge_result_frames(accounting.get("result_frames") or []),
             accounting.get("requests") or [],
@@ -2118,10 +2195,13 @@ class ClaudeCodeBrain:
         ``system/init`` and closed by its own ``result``: a note that arrives
         with the answer gets a turn after it. The last ``result`` is returned,
         and a ``notification`` entry in the trace separates the turns for
-        ``session.result`` to join.
+        ``session.result`` to join. ``accounting["answered"]`` holds the last
+        answer, which the caller keeps when this returns a later failure.
         """
         actions_descriptions: list[str] = []
         execution_trace: list[dict] = []
+        accounting["actions"] = actions_descriptions
+        accounting["trace"] = execution_trace
         last_text = ""
         stderr_lines: list[str] = []
 
@@ -2248,6 +2328,10 @@ class ClaudeCodeBrain:
         result_frames: list[dict | None] = []
         accounting["result_frames"] = result_frames
         calls_released = False
+        # A further turn began and has printed no `result` yet.
+        further_turn_open = False
+        # The trace of turns that failed before one answered, up to here.
+        failed_turns_end = 0
         parse_line = make_stream_parser()
 
         def _report_progress(event) -> None:
@@ -2313,10 +2397,14 @@ class ClaudeCodeBrain:
                     continue
                 if isinstance(event, InitEvent):
                     if harness is not None:
+                        # False while the check runs, so one that raises has
+                        # not passed.
+                        accounting["init_passed"] = False
                         init_failure = harness.init_problem(event)
                         if init_failure is not None:
                             kill_group_if_live(process)
                             break
+                        accounting["init_passed"] = True
                         if not calls_released:
                             release_calls(harness.handle)
                             calls_released = True
@@ -2324,9 +2412,15 @@ class ClaudeCodeBrain:
                         # A further turn. The last `result` no longer excuses
                         # a tool server that exits.
                         harness.handle.result_seen = False
+                        further_turn_open = True
+                        if final_result is not None and not _is_genuine_result(final_result):
+                            failed_turns_end = len(execution_trace)
                         if _last_turn_wrote_text(execution_trace):
                             execution_trace.append({"type": "notification"})
                             _report_progress(TextDeltaEvent("\n\n"))
+                        answered = accounting.get("answered")
+                        if answered is not None and answered.later_turn_from is None:
+                            answered.later_turn_from = len(execution_trace)
                     continue
 
                 if isinstance(event, ResultEvent):
@@ -2334,9 +2428,20 @@ class ClaudeCodeBrain:
                     result_frames.append(event.raw)
                     if harness is not None:
                         harness.handle.result_seen = True
+                        further_turn_open = False
+                        genuine = _is_genuine_result(event)
+                        if genuine and event.text.strip():
+                            # A banner of an earlier turn is not joined to it.
+                            answered = accounting.get("answered")
+                            start = answered.later_turn_from if answered is not None else 0
+                            execution_trace[:] = _without_text(
+                                execution_trace, start or 0, failed_turns_end,
+                            )
+                            failed_turns_end = 0
+                            accounting["answered"] = _AnsweredTurn(event.text.strip())
                         # After a failed turn a waiting note is left for the
                         # retry or the fallback.
-                        harness.cli_input.finish(claim=_is_genuine_result(event))
+                        harness.cli_input.finish(claim=genuine)
                 elif isinstance(event, ContextManagementEvent):
                     execution_trace.append({"type": "cm_boundary"})
                     continue  # don't stream CM markers
@@ -2475,6 +2580,27 @@ class ClaudeCodeBrain:
             return signal_death
 
         stderr_output = "".join(stderr_lines).strip()
+
+        if (
+            further_turn_open
+            and final_result is not None
+            and _is_genuine_result(final_result)
+        ):
+            # `final_result` is the turn before. Returned, it would pass for
+            # the outcome of a turn that never finished.
+            failure_text = stderr_output or (
+                f"The Claude Code CLI ended a follow-up turn with no result "
+                f"(rc={process.returncode})"
+            )
+            return BrainResult(
+                success=False,
+                result_text=failure_text,
+                actions_taken=actions_json,
+                execution_trace=trace_json,
+                stop_reason=_failure_stop_reason(failure_text),
+                model_used=model_seen or req.model,
+                partial_text=last_text or None,
+            )
 
         # Extract result: prefer ResultEvent, fall back to result file, then stderr.
         if final_result is not None:
