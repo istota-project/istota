@@ -10,6 +10,7 @@ arrived, and a poll interval of an hour leaves only the brain's own `finish` and
 import json
 import os
 import shlex
+import signal
 import sys
 
 import pytest
@@ -17,10 +18,12 @@ import pytest
 from istota import db
 from istota.brain import _cli_input, claude_code
 from istota.brain._cli_input import CliInput
+from istota.brain._events import TextDeltaEvent
 from istota.brain._steering import SteerFeed, frame_steer
 from istota.brain._types import ImageInput
 from istota.config import BrainConfig
 from istota.executor import execute_task
+from istota.webui.app import _trace_segments
 from tests.test_claude_code_harness import FAKE_CLI, _Harnessed
 from tests.test_cli_input import _Claim
 from tests.test_executor_streaming import (
@@ -208,6 +211,129 @@ class TestANewProcessGetsTheNotesAgain:
         assert [run[1:] for run in runs] == [[(frame_steer("note"), "before_result")]] * 2
 
 
+def _late(turn, **first):
+    """A plan whose answer is "the answer" and whose late note gets ``turn``."""
+    return {"result": "the answer", **first, "late_turn": turn}
+
+
+class TestASecondTurn:
+    """A note that arrives as the answer is finished: the CLI prints the
+    result, then a second `system/init` and a second turn."""
+
+    def test_both_turns_reach_the_trace_with_a_boundary(self, tmp_path, poll_never):
+        h = _Steered(tmp_path, _Claim("late"), plan=_late(
+            {"calls": [{"name": "Bash", "args": {"command": "echo hi"}}], "result": "the follow-up"},
+        ))
+
+        result = h.run()
+
+        assert result.success, result.result_text
+        assert result.result_text == "the follow-up"
+        trace = json.loads(result.execution_trace)
+        assert [entry["type"] for entry in trace] == ["text", "notification", "tool", "text"]
+        assert [e["text"] for e in trace if e["type"] == "text"] == ["the answer", "the follow-up"]
+        assert h.received() == [[
+            ("go", "before_result"), (frame_steer("late"), "after_result"),
+        ]]
+
+    def test_the_init_is_checked_twice_and_the_calls_released_once(
+        self, tmp_path, poll_never, monkeypatch, caplog,
+    ):
+        """No call in the first turn, so the second one's still needs the
+        release the first `system/init` earned."""
+        checked, released = [], []
+        real_check = claude_code._HarnessRun.init_problem
+        real_release = claude_code.release_calls
+        monkeypatch.setattr(
+            claude_code._HarnessRun, "init_problem",
+            lambda self, event: checked.append(event) or real_check(self, event),
+        )
+        monkeypatch.setattr(
+            claude_code, "release_calls",
+            lambda handle: released.append(handle) or real_release(handle),
+        )
+        h = _Steered(tmp_path, _Claim("late"), plan=_late(
+            {"calls": [{"name": "Bash", "args": {"command": "echo second-call"}}]},
+        ))
+
+        result = h.run()
+
+        assert "second-call" in result.result_text
+        assert (len(checked), len(released)) == (2, 1)
+        assert "call gate" not in caplog.text
+
+    def test_a_second_init_with_the_wrong_tools_fails_the_attempt(self, tmp_path, poll_never):
+        h = _Steered(tmp_path, _Claim("late"), plan=_late(
+            {"init_extra_tools": ["CronCreate"], "sleep_before_result": 30},
+        ))
+
+        result = h.run()
+
+        assert result.stop_reason == "error"
+        assert "unexpected tools ['CronCreate']" in result.result_text
+
+    def test_a_tool_server_killed_in_it_is_noticed(self, tmp_path, poll_never):
+        """The first `result` tells the harness that the server's exit is the
+        normal end. Killed from the read loop, so the second turn has begun."""
+        h = _Steered(tmp_path, _Claim("late"), plan=_late({"sleep_before_result": 60}))
+
+        def kill_the_server(event):
+            if event == TextDeltaEvent("\n\n"):
+                os.kill(h.pids[0], signal.SIGKILL)
+
+        h.req.on_progress = kill_the_server
+
+        result = h.run()
+
+        assert result.stop_reason == "error"
+        assert "the tool server exited" in result.result_text
+
+    def test_the_live_text_is_separated(self, tmp_path, poll_never):
+        events = []
+        h = _Steered(
+            tmp_path, _Claim("late"), on_progress=events.append,
+            plan=_late({"result": "the follow-up"}),
+        )
+
+        h.run()
+
+        live = "".join(e.text for e in events if isinstance(e, TextDeltaEvent))
+        assert live == "the answer\n\nthe follow-up"
+
+    def test_a_first_turn_with_no_text_leaves_no_boundary(self, tmp_path, poll_never):
+        events = []
+        h = _Steered(
+            tmp_path, _Claim("late"), on_progress=events.append,
+            plan=_late({"result": "the follow-up"}, result=""),
+        )
+
+        result = h.run()
+
+        assert result.result_text == "the follow-up"
+        assert [e["type"] for e in json.loads(result.execution_trace)] == ["text"]
+        assert TextDeltaEvent("\n\n") not in events
+
+    def test_the_usage_covers_both_turns(self, tmp_path, poll_never):
+        """Cost and tokens are cumulative in the second frame. Turns and wall
+        time are that turn's alone."""
+        def frame(**fields):
+            return {"modelUsage": {"claude-fake": {
+                "inputTokens": fields["tokens"], "outputTokens": 1, "costUSD": fields["cost"],
+            }}, "total_cost_usd": fields["cost"], "num_turns": fields["turns"],
+                "duration_ms": fields["ms"], "duration_api_ms": fields["api_ms"]}
+
+        h = _Steered(tmp_path, _Claim("late"), plan=_late(
+            {"result_frame": frame(tokens=30, cost=0.03, turns=2, ms=500, api_ms=900)},
+            result_frame=frame(tokens=10, cost=0.01, turns=3, ms=1000, api_ms=700),
+        ))
+
+        usage = h.run().usage
+
+        assert (usage.turns, usage.duration_ms) == (5, 1500)
+        assert (usage.billed_input_tokens, usage.cost_usd) == (30, 0.03)
+        assert usage.duration_api_ms == 900
+
+
 class TestNoWriterOutlivesItsCli:
     """A writer left behind would claim a note for a CLI that is gone."""
 
@@ -277,15 +403,13 @@ class TestNoWriterOutlivesItsCli:
         self._assert_over(writers, claim)
 
 
-class TestThroughTheExecutor:
-    def test_a_note_in_the_database_is_consumed_by_a_claude_code_task(
-        self, tmp_path, poll_fast, monkeypatch,
-    ):
+@pytest.fixture
+def steered_task(tmp_path, monkeypatch):
+    """Run a `claude_code` task with one pending note through `execute_task`."""
+    def run(plan, note, source_type="cli"):
         input_path = tmp_path / "input.jsonl"
         plan_path = tmp_path / "plan.json"
-        plan_path.write_text(json.dumps({
-            "record_input": str(input_path), "wait_for_steers": 1, "result": "the answer",
-        }))
+        plan_path.write_text(json.dumps({"record_input": str(input_path), **plan}))
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
         shim = bin_dir / "claude"
@@ -301,21 +425,63 @@ class TestThroughTheExecutor:
         config.security.sandbox_enabled = False
         with db.get_db(config.db_path) as conn:
             task_id = db.create_task(
-                conn, prompt="test prompt", user_id="testuser", source_type="cli",
+                conn, prompt="test prompt", user_id="testuser", source_type=source_type,
             )
-            db.add_task_steer(conn, task_id, "only the last three months", "testuser", "web")
+            db.add_task_steer(conn, task_id, note, "testuser", "web")
             assert db.count_pending_steers(conn, task_id) == 1
 
         with contextmanager_chain(_patch_executor()):
-            success, answer, *_ = execute_task(_make_task(id=task_id), config, [])
+            success, answer, actions, trace = execute_task(
+                _make_task(id=task_id, source_type=source_type), config, [],
+            )
+        assert success, answer
 
-        assert (success, answer) == (True, "the answer")
         received = [json.loads(line) for line in input_path.read_text().splitlines()]
-        assert [(m["text"], m["at"]) for m in received[1:]] == [
-            (frame_steer("only the last three months"), "before_result"),
-        ]
         with db.get_db(config.db_path) as conn:
             rows = conn.execute(
                 "SELECT status FROM task_steers WHERE task_id = ?", (task_id,)
             ).fetchall()
         assert [row["status"] for row in rows] == ["consumed"]
+        return answer, actions, trace, [(m["text"], m["at"]) for m in received[1:]]
+
+    return run
+
+
+class TestThroughTheExecutor:
+    def test_a_note_in_the_database_is_consumed_by_a_claude_code_task(
+        self, steered_task, poll_fast,
+    ):
+        answer, _actions, _trace, notes = steered_task(
+            {"wait_for_steers": 1, "result": "the answer"}, "only the last three months",
+        )
+
+        assert answer == "the answer"
+        assert notes == [(frame_steer("only the last three months"), "before_result")]
+
+    _TWO_TURNS = {
+        "calls": [{"name": "Bash", "args": {"command": "echo first"}}],
+        "result": "Spending rose in March.",
+        "late_turn": {
+            "calls": [{"name": "Bash", "args": {"command": "echo second"}}],
+            "result": "In euros that is 400.",
+        },
+    }
+
+    def test_an_interactive_task_gets_both_turns_once_each(self, steered_task, poll_never):
+        answer, actions, trace, notes = steered_task(self._TWO_TURNS, "in euros please")
+
+        assert notes == [(frame_steer("in euros please"), "after_result")]
+        assert answer == "Spending rose in March.\n\nIn euros that is 400."
+        # What the web page shows for the stored turn: the joined answer once,
+        # below the calls of both turns.
+        segments = _trace_segments(trace, actions, answer)
+        assert [s["kind"] for s in segments] == ["tool", "tool", "text"]
+        assert segments[-1]["text"] == answer
+
+    def test_an_automated_task_gets_the_last_result_alone(self, steered_task, poll_never):
+        answer, _actions, trace, _notes = steered_task(
+            self._TWO_TURNS, "in euros please", source_type="scheduled",
+        )
+
+        assert answer == "In euros that is 400."
+        assert {"type": "notification"} in json.loads(trace)

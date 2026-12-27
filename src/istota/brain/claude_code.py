@@ -828,6 +828,15 @@ def _is_genuine_result(event: ResultEvent) -> bool:
     return event.success and _success_frame_stop_reason(event.text.strip()) is None
 
 
+def _last_turn_wrote_text(trace: list[dict]) -> bool:
+    for entry in reversed(trace):
+        if entry["type"] == "notification":
+            return False
+        if entry["type"] == "text" and entry["text"].strip():
+            return True
+    return False
+
+
 def _failure_stop_reason(text: str) -> str:
     """Classify a failure's text into ``usage_limit`` / ``transient_api_error``
     / ``error``.
@@ -2081,7 +2090,7 @@ class ClaudeCodeBrain:
             if harness is not None and harness.cli_input is not None:
                 harness.cli_input.stop()
         result.usage = usage_types.from_cli_result(
-            accounting.get("result_frame"),
+            usage_types.merge_result_frames(accounting.get("result_frames") or []),
             accounting.get("requests") or [],
             accounting.get("api_key_source"),
             model_hint=accounting.get("model_seen", ""),
@@ -2104,6 +2113,12 @@ class ClaudeCodeBrain:
         only once ``system/init`` passed its check, and the outcome is read in
         this order: cancel, a dead tool server, a failed init check, timeout,
         signal. A SIGKILL from ``on_failure`` would otherwise read as ``oom``.
+
+        A harness run can hold more than one turn, each opened by its own
+        ``system/init`` and closed by its own ``result``: a note that arrives
+        with the answer gets a turn after it. The last ``result`` is returned,
+        and a ``notification`` entry in the trace separates the turns for
+        ``session.result`` to join.
         """
         actions_descriptions: list[str] = []
         execution_trace: list[dict] = []
@@ -2230,7 +2245,18 @@ class ClaudeCodeBrain:
         api_key_source: str | None = None
         requests: list[usage_types.RequestUsage] = []
         accounting["requests"] = requests
+        result_frames: list[dict | None] = []
+        accounting["result_frames"] = result_frames
+        calls_released = False
         parse_line = make_stream_parser()
+
+        def _report_progress(event) -> None:
+            if req.on_progress is None:
+                return
+            try:
+                req.on_progress(event)
+            except Exception:
+                logger.debug("on_progress raised", exc_info=True)
 
         try:
             for line in process.stdout:
@@ -2291,12 +2317,21 @@ class ClaudeCodeBrain:
                         if init_failure is not None:
                             kill_group_if_live(process)
                             break
-                        release_calls(harness.handle)
+                        if not calls_released:
+                            release_calls(harness.handle)
+                            calls_released = True
+                            continue
+                        # A further turn. The last `result` no longer excuses
+                        # a tool server that exits.
+                        harness.handle.result_seen = False
+                        if _last_turn_wrote_text(execution_trace):
+                            execution_trace.append({"type": "notification"})
+                            _report_progress(TextDeltaEvent("\n\n"))
                     continue
 
                 if isinstance(event, ResultEvent):
                     final_result = event
-                    accounting["result_frame"] = event.raw
+                    result_frames.append(event.raw)
                     if harness is not None:
                         harness.handle.result_seen = True
                         # After a failed turn a waiting note is left for the
@@ -2340,11 +2375,8 @@ class ClaudeCodeBrain:
                         TextDeltaEvent,
                         ThinkingDeltaEvent,
                     ),
-                ) and req.on_progress is not None:
-                    try:
-                        req.on_progress(event)
-                    except Exception:
-                        logger.debug("on_progress raised", exc_info=True)
+                ):
+                    _report_progress(event)
 
                 # Cancellation poll between events
                 if isinstance(event, (ToolUseEvent, TextEvent)) and req.cancel_check is not None:

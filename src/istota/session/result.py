@@ -7,8 +7,10 @@ the session layer rather than inside a specific brain. Extracted verbatim from
 every public symbol for backward compatibility.
 
 Notification turns (ISSUE-551) are composed separately: preserve each completed
-answer before the notification, then append the final follow-up. This is the
-only joining exception for non-empty answers and excludes automated output.
+answer before the notification, then append the final follow-up. The same entry
+marks the turn the Claude CLI runs for a `!steer` note that arrived with the
+answer. This is the only joining exception for non-empty answers and excludes
+automated output.
 
 Two recovery mechanisms share one ``_last_substantial_region()`` walker. Both
 **replace** ``result_text`` outright within each turn. The empty-answer path,
