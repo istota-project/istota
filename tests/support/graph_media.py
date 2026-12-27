@@ -17,7 +17,10 @@ from __future__ import annotations
 import httpx
 
 MEDIA_ID = "1122334455667788"
-MEDIA_URL = "https://media.example.invalid/asset/1122334455667788"
+#: On one of Meta's own media hosts: PyWa sends the access token with the
+#: download and refuses to send it anywhere else.
+MEDIA_HOST = "https://lookaside.fbsbx.com/"
+MEDIA_URL = f"{MEDIA_HOST}whatsapp_business/attachments/?mid=1122334455667788"
 
 #: The smallest thing `image_sniff.sniff_decodable` calls a PNG, padded so a
 #: staged file has a plausible size.
@@ -47,7 +50,7 @@ class Graph:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
-        if str(request.url).startswith("https://media."):
+        if str(request.url).startswith(MEDIA_HOST):
             if self.download_status != 200:
                 return httpx.Response(self.download_status, content=b"nope")
             return httpx.Response(200, content=self.body)
@@ -71,7 +74,7 @@ class Graph:
 
     @property
     def downloads(self) -> list[str]:
-        return [path for path in self.paths if path.startswith("https://media.")]
+        return [path for path in self.paths if path.startswith(MEDIA_HOST)]
 
 
 def build_client(config, graph: Graph):

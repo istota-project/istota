@@ -63,12 +63,20 @@ class _RoutedAdapter(HTTPAdapter):
         self._route = route
         super().__init__()
 
-    def send(self, request, **kwargs):
-        parts = urlsplit(request.url)
+    def send(
+        self,
+        request: requests.PreparedRequest,
+        stream: bool = False,
+        timeout: float | tuple[float | None, float | None] | None = None,
+        verify: bool | str = True,
+        cert: str | tuple[str, str] | None = None,
+        proxies: dict[str, str] | None = None,
+    ) -> requests.Response:
+        parts = urlsplit(request.url or "")
         host = net_guard.normal_host(parts.hostname or "")
         way = self._route.way(host, True)
         if way is None:
-            return super().send(request, **kwargs)
+            return super().send(request, stream, timeout, verify, cert, proxies)
         addresses, refused = net_guard.checked_addresses(
             host, parts.port or default_port(parts.scheme), private_hosts=(),
         )
@@ -81,7 +89,7 @@ class _RoutedAdapter(HTTPAdapter):
             raise GuardRefused("vpn_no_ipv4")
         try:
             with _TunnelAdapter(self._route, way, reachable) as tunnel:
-                response = tunnel.send(request, **kwargs)
+                response = tunnel.send(request, stream, timeout, verify, cert, proxies)
                 # Read here, so a tunnel that dies under the body is the VPN's failure too.
                 response.content
                 return response

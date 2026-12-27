@@ -72,6 +72,15 @@ class TestEncryption:
         with mock.patch.dict(os.environ, {"ISTOTA_SECRET_KEY": "different-key" * 4}):
             assert secrets_store.get_secret(db_path, "alice", "monarch", "password") is None
 
+    def test_a_value_sealed_by_an_older_cryptography_opens(self):
+        """Written under cryptography 50.0.2, with this made-up key."""
+        written = (
+            "gAAAAABrMI53DSbZRPL2ZE7vprNhHbpC9y05-ULNQjfcnL6L0-n7UAkaJWMHSFnf8SXx-"
+            "jqPqMUHZEPxSsbc8FI6tUtYgjHrnRJtGU8fmSzSINY1Wd3CRpA="
+        )
+        with mock.patch.dict(os.environ, {"ISTOTA_SECRET_KEY": "example-key-" * 4}):
+            assert secrets_store.unseal(written) == "zażółć: an example value"
+
 
 class TestKeyMissing:
     def test_set_without_key_raises(self, db_path):

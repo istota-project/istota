@@ -53,6 +53,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# PyWa logs a refused call with Meta's prose and a lost one with the transport's
+# exception text. Both are kept out of the log; the lines below say what failed.
+for _pywa_logger in ("pywa", "pywa_async"):
+    logging.getLogger(_pywa_logger).setLevel(logging.CRITICAL)
+
 #: What a failure may say out loud. Meta's own prose, PyWa's exception text and
 #: an httpx repr all carry the request URL — which carries the access token's
 #: path segment and the recipient — so a failure reason is chosen from this

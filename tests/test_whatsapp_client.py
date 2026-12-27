@@ -480,6 +480,77 @@ class TestTheSendClassification:
         await session.aclose()
 
 
+class TestARealPyWaOverAStubbedTransport:
+    """The installed PyWa end to end, with Meta answered by a mock transport."""
+
+    async def _send(self, answer):
+        import httpx
+
+        from istota.config import Config
+        from istota.transport.whatsapp._types import WhatsAppSendRequest
+
+        requests = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as session:
+            adapter = client.WhatsAppClient(Config(whatsapp=build_whatsapp_config(
+                enabled=True, waba_id="1", phone_number_id="223456789012345",
+                access_token="t", app_secret="s", verify_token="v",
+            )), session=session)
+            outcome = await adapter.send(WhatsAppSendRequest(
+                to="US.1", text="hello", kind="service",
+                buttons=(("confirm:7:yes", "Yes"),),
+            ))
+        return outcome, requests
+
+    async def test_an_accepted_send(self):
+        import json
+
+        import httpx
+
+        outcome, (request,) = await self._send(httpx.Response(200, json={
+            "messaging_product": "whatsapp",
+            "contacts": [{"input": "US.1", "wa_id": "15550001111"}],
+            "messages": [{"id": "wamid.ok"}],
+        }))
+
+        assert outcome.message_id == "wamid.ok"
+        assert request.url.path.endswith("/223456789012345/messages")
+        body = json.loads(request.content)
+        assert body["type"] == "interactive"
+        assert body["interactive"]["body"] == {"text": "hello"}
+        assert body["interactive"]["action"]["buttons"][0]["reply"] == {
+            "id": "confirm:7:yes", "title": "Yes",
+        }
+
+    async def test_a_refusal_leaves_metas_prose_out_of_the_log(self, caplog):
+        import httpx
+
+        with caplog.at_level("DEBUG"):
+            outcome, _ = await self._send(httpx.Response(400, json={"error": {
+                "message": "Recipient +15550001111 not allowed", "code": 131030,
+            }}))
+
+        assert outcome.definite is True
+        assert outcome.error_code == "131030"
+        assert "15550001111" not in caplog.text
+        assert "whatsapp.outbound.refused" in caplog.text
+
+    async def test_a_lost_send_leaves_the_transports_text_out_of_the_log(self, caplog):
+        import httpx
+
+        with caplog.at_level("DEBUG"):
+            outcome, _ = await self._send(httpx.ReadError("reset by 15550001111"))
+
+        assert outcome.definite is False
+        assert "15550001111" not in caplog.text
+
+
 class TestTheAdapterStaysNarrow:
     def test_the_client_module_registers_no_callback_url_and_no_pywa_server(self):
         from tests.support.drift import source_of

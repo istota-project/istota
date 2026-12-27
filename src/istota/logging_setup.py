@@ -83,7 +83,7 @@ def setup_logging(
         logger.addHandler(file_handler)
 
     # Suppress noisy third-party loggers
-    for noisy_logger in ("httpx", "httpcore", "caldav", "urllib3"):
+    for noisy_logger in ("httpx", "httpcore", "httpx2", "httpcore2", "caldav", "urllib3"):
         logging.getLogger(noisy_logger).setLevel(logging.WARNING)
 
 

@@ -233,8 +233,8 @@ def _identity(vevent) -> tuple[str | None, bool, int, str | None]:
     """A VEVENT's recurrence key, ``RANGE=THISANDFUTURE``, ``SEQUENCE`` and UTC ``DTSTAMP``.
 
     Raises ``ValueError`` for a ``RECURRENCE-ID`` that parsed as something
-    other than a date or time. One icalendar could not parse at all is gone
-    from the VEVENT; callers drop it with `ics.recurrence_id_unreadable`.
+    other than a date or time. One that did not parse at all is gone from
+    the VEVENT; callers drop it with `ics.recurrence_id_unreadable`.
     """
     raw_rid = vevent.get("RECURRENCE-ID")
     recurrence_id = None
@@ -626,9 +626,7 @@ def _newer(a: InvitationComponent, b: InvitationComponent) -> bool:
 def _read_series(stored) -> tuple[InvitationComponent | None, dict[str, InvitationComponent],
                                   dict[str, bytes]]:
     """A stored calendar as its master, its overrides by recurrence key, and its zones; raises when unreadable."""
-    from icalendar import Calendar
-
-    cal = Calendar.from_ical(stored)
+    cal = ics.read_calendar(stored)
     if getattr(cal, "name", "") != "VCALENDAR":
         raise ValueError("not a calendar")
     master = None

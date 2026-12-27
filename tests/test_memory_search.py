@@ -333,18 +333,17 @@ class _FakeTokenizer:
     """One token per word, its id the word's length. Padded to the batch's longest."""
 
     def __init__(self):
-        self.max_length = None
+        self.truncation = None
+        self.padding = None
         self.batches = []
 
-    def enable_truncation(self, max_length):
-        self.max_length = max_length
-
-    def enable_padding(self):
-        pass
+    def compile(self):
+        assert self.padding is not None
+        return self
 
     def encode_batch(self, texts):
         self.batches.append(list(texts))
-        rows = [[len(word) for word in text.split()][:self.max_length] for text in texts]
+        rows = [[len(word) for word in text.split()][:self.truncation] for text in texts]
         width = max(len(row) for row in rows)
         return [
             SimpleNamespace(
@@ -395,6 +394,8 @@ def _fake_model_libraries(calls, *, build=None):
 
     tok = types.ModuleType("tokenizers")
     tok.Tokenizer = SimpleNamespace(from_file=lambda path: _FakeTokenizer())
+    tok.Truncation = lambda max_length: max_length
+    tok.Padding = object
 
     return {
         "huggingface_hub": hub,

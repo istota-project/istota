@@ -74,7 +74,7 @@ _EMBED_BATCH_SIZE = 32
 @dataclass(frozen=True)
 class _EmbeddingModel:
     session: object  # onnxruntime.InferenceSession
-    tokenizer: object  # tokenizers.Tokenizer
+    tokenizer: object  # tokenizers.CompiledTokenizer
 
 
 @contextmanager
@@ -121,14 +121,14 @@ def _load_model() -> _EmbeddingModel:
     # warns while it is imported, before its log level can be set.
     with _native_stderr_discarded():
         import onnxruntime
-    from tokenizers import Tokenizer
+    from tokenizers import Padding, Tokenizer, Truncation
 
     _quiet_model_libraries()
     files = local_models.fetch_model(local_models.EMBEDDING)
     # The file carries settings of its own, a fixed 128 tokens for both.
     tokenizer = Tokenizer.from_file(str(files["tokenizer.json"]))
-    tokenizer.enable_truncation(max_length=_EMBED_MAX_TOKENS)
-    tokenizer.enable_padding()
+    tokenizer.truncation = Truncation(max_length=_EMBED_MAX_TOKENS)
+    tokenizer.padding = Padding()
 
     options = onnxruntime.SessionOptions()
     # With the arena on, the daemon keeps the memory of its largest batch.
@@ -139,7 +139,7 @@ def _load_model() -> _EmbeddingModel:
     session = onnxruntime.InferenceSession(
         str(files["onnx/model.onnx"]), options, providers=["CPUExecutionProvider"],
     )
-    return _EmbeddingModel(session, tokenizer)
+    return _EmbeddingModel(session, tokenizer.compile())
 
 
 def _get_model():

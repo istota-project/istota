@@ -1108,3 +1108,73 @@ async def test_a_page_closing_mid_stream_is_a_page_close(streaming_vnc, monkeypa
     assert "browser_console_error" not in caplog.text
     closed = [r.getMessage() for r in caplog.records if "browser_console_closed" in r.getMessage()]
     assert len(closed) == 1 and closed[0].endswith(f" code={expected}")
+
+
+# --- over a real server -----------------------------------------------------
+# `TestClient` speaks ASGI straight to the app. These go through uvicorn and its
+# websocket implementation, as the page does.
+
+@pytest.fixture
+def served(admin_ws):
+    import uvicorn
+
+    import istota.webui.app as mod
+
+    server = uvicorn.Server(uvicorn.Config(
+        mod.app, host="127.0.0.1", port=0, lifespan="off", access_log=False,
+        timeout_graceful_shutdown=2,
+    ))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert server.started
+    port = server.servers[0].sockets[0].getsockname()[1]
+
+    def connect(cookie=True):
+        from websockets.sync.client import connect as ws_connect
+
+        headers = {"Origin": ORIGIN["Origin"]}
+        if cookie:
+            headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in admin_ws.cookies.items())
+        return ws_connect(CONSOLE.replace("wss:", "ws:"), additional_headers=headers,
+                          sock=socket.create_connection(("127.0.0.1", port), timeout=5))
+
+    yield connect
+    server.should_exit = True
+    thread.join(10)
+    assert not thread.is_alive()
+
+
+def test_the_relay_over_uvicorn(served, admin_ws, vnc):
+    # A frame larger than one TCP segment, then x11vnc's end.
+    with served() as ws:
+        ws.send(_ticket(admin_ws))
+        assert ws.recv(timeout=5) == "ok"
+        assert ws.recv(timeout=5) == BANNER
+        ws.send(BANNER)
+        assert ws.recv(timeout=5) == bytes([1, 1])
+        ws.send(bytes([1]))
+        assert ws.recv(timeout=5) == bytes(4)
+        assert ws.recv(timeout=5) == SERVER_HELLO
+
+        sent = bytes(range(256)) * 400
+        ws.send(sent)
+        got = b""
+        while len(got) < len(sent):
+            got += vnc.received.get(timeout=5)
+        assert got == sent
+
+        vnc.peers.get(timeout=5).shutdown(socket.SHUT_RDWR)
+        with pytest.raises(Exception) as closed:
+            ws.recv(timeout=5)
+        assert closed.value.rcvd.code == 1000
+    assert _wait_released()
+
+
+def test_a_refusal_over_uvicorn_carries_its_close_code(served):
+    with served(cookie=False) as ws:
+        with pytest.raises(Exception) as closed:
+            ws.recv(timeout=5)
+    assert closed.value.rcvd.code == console.CLOSE_FORBIDDEN
