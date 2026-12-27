@@ -34,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The bot's browser now reports Central European time (`Europe/Berlin`) to the sites it opens. It reported New York time before.
 - Pictures and GIFs that people send, upload or that the bot finds on the web are now opened in a separate process with no network and no access to your files or credentials. A profile picture or bot icon upload is processed by the daemon, so it needs the daemon running.
 - Skill commands start faster. Each one used to load the calendar and email code before its own, whichever skill it was.
+- A task's `/tmp`, which is memory, holds at most 512 MB. A write past that fails with "No space left on device" and the task goes on. `[scheduler] task_tmp_max_mb` changes the size, and `0` removes it.
+- A task can use at most 512 MB of swap on top of its 2 GB of memory. **A task that needs more than about 2.5 GB is now killed**, where it used to go on slowly and take memory from the rest of the machine. `[scheduler] task_swap_max_mb` changes the limit, `0` removes it, and the log names the settings when a task is killed.
+- A development task's scratch directory (`scratch-<task id>` beside the repositories) is removed within half an hour after the task is finished.
 
 ### Removed
 

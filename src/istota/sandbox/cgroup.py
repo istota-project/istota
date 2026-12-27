@@ -7,8 +7,8 @@ global OOM and takes an unrelated victim with it. The bwrap sandbox gives that
 tree filesystem and network isolation and no resource isolation at all.
 
 This module is the enforcement point. It puts each task's subprocesses in
-``<delegation root>/task-<id>/`` with ``memory.max``, ``pids.max`` and
-``cpu.max`` set, so a tree that overruns is OOM-killed *inside its own cgroup*:
+``<delegation root>/task-<id>/`` with ``memory.max``, ``memory.swap.max``,
+``pids.max`` and ``cpu.max`` set, so a tree that overruns is OOM-killed *inside its own cgroup*:
 one failed task instead of a host-wide event.
 
 **Where the directory goes, and why not under the daemon's own cgroup.**
@@ -112,28 +112,25 @@ def _reset_log_state() -> None:
 
 @dataclass(frozen=True)
 class CgroupLimits:
-    """What to write into a task's cgroup. Millisecond-cheap, all three optional.
+    """What to write into a task's cgroup. Millisecond-cheap, all optional.
 
     ``memory_max_mb`` is the one that matters: it is what turns a runaway tree
     into a failed task. ``pids_max`` bounds a fork storm. ``cpu_max_percent`` is
     a percentage of one core (200 = two cores) and ``0`` leaves CPU unbounded,
     which is the documented way to opt out of the one limit that was never the
     binding constraint in the incident.
+
+    ``swap_max_mb`` is what the tree may swap out on top of its memory, since
+    ``memory.max`` does not count swapped pages. A provisioned host's swap is
+    zram, which is memory too: unbounded, a task over its limit goes on taking
+    memory from the rest of the machine rather than failing. The default leaves
+    room for a short burst.
     """
 
     memory_max_mb: int = 2048
+    swap_max_mb: int = 512
     pids_max: int = 512
     cpu_max_percent: int = 200
-
-    # Swap is deliberately not bounded here, and it is worth being explicit
-    # because Stage 2 gave this host 4 GB of zram. `memory.max` covers anon +
-    # page cache; `memory.swap.max` is a separate knob defaulting to `max`, so
-    # a tree past its limit is reclaimed into swap and only OOM-killed once
-    # reclaim stops making progress. Capping swap would make a task die sooner
-    # and more predictably; leaving it uncapped lets zram absorb a burst the
-    # way it absorbed the 1.44 GB one on 2026-08-21, which is what Track A was
-    # for. Left uncapped on that reasoning, not by oversight — revisit if a
-    # contained task is observed driving host swap I/O rather than dying.
 
 
 #: Where a container's root phase says it delegated the container's own cgroup.
@@ -355,10 +352,10 @@ def create(
     directory is removed again and ``None`` returned rather than leaving an
     empty cgroup that looks like containment in ``systemd-cgls``.
 
-    ``pids.max`` and ``cpu.max`` are not load-bearing in the same way: if the
-    memory controller is delegated and one of the others is not, memory-only
-    containment is still most of the value, so those failures are logged once
-    and the cgroup is kept.
+    ``memory.swap.max``, ``pids.max`` and ``cpu.max`` are not load-bearing in the
+    same way: a kernel without swap accounting has no ``memory.swap.max``, and a
+    controller may not be delegated. Memory-only containment is still most of the
+    value, so those failures are logged once and the cgroup is kept.
     """
     if root is None:
         root = resolve_root(proc_root=proc_root, cgroup_root=cgroup_root)
@@ -407,6 +404,18 @@ def create(
         )
         destroy(path)
         return None
+
+    swap_max = "max" if limits.swap_max_mb <= 0 else str(limits.swap_max_mb * 1024 * 1024)
+    try:
+        (path / "memory.swap.max").write_text(swap_max + "\n")
+    except OSError as exc:
+        _log_once(
+            "no-swap-accounting",
+            "task cgroup %s has no memory.swap.max (%s); memory is still "
+            "bounded, swap is not",
+            path,
+            exc.strerror or exc,
+        )
 
     pids_max = "max" if limits.pids_max <= 0 else str(limits.pids_max)
     try:

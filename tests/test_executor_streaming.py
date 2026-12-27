@@ -165,6 +165,7 @@ def _patch_executor():
         patch("istota.executor._bwrap_available", return_value=True),
         patch("istota.executor._bwrap_supports_remount_ro", return_value=True),
         patch("istota.executor._bwrap_supports_disable_userns", return_value=True),
+        patch("istota.executor._bwrap_supports_size", return_value=True),
     ]
     return patches
 

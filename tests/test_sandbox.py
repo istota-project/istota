@@ -95,6 +95,42 @@ def _run_bwrap(config, task, is_admin, resources=None, user_temp=None,
         )
 
 
+class TestTheTmpSizeCap:
+    """`--size` applies to the next `--tmpfs` alone, so its place is the test."""
+
+    @staticmethod
+    def _sizes(argv):
+        return [(argv[i + 1], argv[i + 2:i + 4]) for i, a in enumerate(argv) if a == "--size"]
+
+    def _argv(self, config, task, *, supported=True, is_admin=False):
+        with patch("istota.executor._bwrap_supports_size", return_value=supported):
+            return _run_bwrap(config, task, is_admin)
+
+    @pytest.mark.parametrize("is_admin", [False, True])
+    def test_it_caps_tmp_and_no_other_mount(self, sandbox_config, make_sandbox_task, is_admin):
+        argv = self._argv(sandbox_config, make_sandbox_task(), is_admin=is_admin)
+
+        assert self._sizes(argv) == [(str(512 * 1024 * 1024), ["--tmpfs", "/tmp"])]
+        assert _tmpfs_masks(argv)
+
+    def test_the_setting_is_the_size(self, sandbox_config, make_sandbox_task):
+        sandbox_config.scheduler.task_tmp_max_mb = 64
+        argv = self._argv(sandbox_config, make_sandbox_task())
+        assert self._sizes(argv) == [(str(64 * 1024 * 1024), ["--tmpfs", "/tmp"])]
+
+    def test_zero_and_an_old_bwrap_leave_the_argv_without_it(
+        self, sandbox_config, make_sandbox_task,
+    ):
+        task = make_sandbox_task()
+        capped = self._argv(sandbox_config, task)
+        at = capped.index("--size")
+        uncapped = capped[:at] + capped[at + 2:]
+
+        assert self._argv(sandbox_config, task, supported=False) == uncapped
+        sandbox_config.scheduler.task_tmp_max_mb = 0
+        assert self._argv(sandbox_config, task) == uncapped
+
+
 def _tmpfs_masks(result):
     """The mask set: every `--tmpfs` emitted after the last bind.
 
@@ -3069,7 +3105,7 @@ class TestSessionLogContainment:
 _BWRAP_ARITY = {
     "--ro-bind": 2, "--ro-bind-try": 2, "--bind": 2, "--bind-try": 2,
     "--symlink": 2, "--file": 2,
-    "--tmpfs": 1, "--remount-ro": 1, "--proc": 1, "--dev": 1, "--chdir": 1,
+    "--size": 1, "--tmpfs": 1, "--remount-ro": 1, "--proc": 1, "--dev": 1, "--chdir": 1,
     "--unshare-pid": 0, "--unshare-net": 0, "--unshare-user": 0,
     "--disable-userns": 0, "--die-with-parent": 0,
 }

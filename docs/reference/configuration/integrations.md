@@ -132,6 +132,8 @@ Git repositories, forges and code review. Only admins can use the developer skil
 | `devbox_proxy_socket_dir` | `"/var/run/istota"` | Where its sockets are, one directory per user |
 | `devbox_proxy_audit_log` | `""` | File for its audit log. Empty logs to the journal only |
 
+A task keeps large throwaway files in `<repos_dir>/<user>/scratch-<task id>/`. Every half hour the daemon removes the ones whose task has completed, failed or been cancelled, or is no longer in the database. A task that waits for a confirmation keeps its directory.
+
 `gh` and `glab` take their refusals, forge addresses and program paths from a file the daemon writes, in the sandbox and in a devbox alike, and not from the environment. Without a usable forge address they refuse to run and do not fall back to a public host.
 
 ### `[developer.review]`

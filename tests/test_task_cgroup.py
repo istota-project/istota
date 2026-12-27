@@ -52,7 +52,7 @@ def _fresh_log_state():
 # because `destroy` distinguishes "empty" from "still holds processes".
 _INTERFACE_FILES = frozenset({
     "cgroup.procs", "cgroup.kill", "cgroup.subtree_control",
-    "memory.max", "memory.events", "pids.max", "cpu.max",
+    "memory.max", "memory.swap.max", "memory.events", "pids.max", "cpu.max",
 })
 
 _REAL_RMDIR = Path.rmdir
@@ -134,6 +134,39 @@ class TestCreate:
         # opt-out spelling is the kernel's own.
         assert (path / "memory.max").read_text().strip() == "max"
         assert (path / "pids.max").read_text().strip() == "max"
+
+    @pytest.mark.parametrize("megabytes, written", [
+        (512, str(512 * 1024 * 1024)), (0, "max"), (-1, "max"),
+    ])
+    def test_swap_is_capped_beside_memory(self, cgroup_root, megabytes, written):
+        limits = task_cgroup.CgroupLimits(swap_max_mb=megabytes)
+
+        path = task_cgroup.create(14, limits, root=cgroup_root)
+
+        assert (path / "memory.swap.max").read_text().strip() == written
+        assert (path / "memory.max").read_text().strip() == str(2048 * 1024 * 1024)
+
+    def test_a_kernel_without_swap_accounting_keeps_the_other_limits(
+        self, cgroup_root, monkeypatch, caplog
+    ):
+        real_write = Path.write_text
+
+        def refuse_swap(self, *args, **kwargs):
+            if self.name == "memory.swap.max":
+                raise PermissionError(13, "Permission denied")
+            return real_write(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "write_text", refuse_swap)
+
+        with caplog.at_level(logging.WARNING, logger="istota.sandbox.cgroup"):
+            first = task_cgroup.create(15, DEFAULT_LIMITS, root=cgroup_root)
+            task_cgroup.create(16, DEFAULT_LIMITS, root=cgroup_root)
+
+        assert (first / "memory.max").read_text().strip() == str(2048 * 1024 * 1024)
+        assert (first / "pids.max").read_text().strip() == "512"
+        warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert len(warnings) == 1
+        assert "memory.swap.max" in warnings[0].getMessage()
 
     @pytest.mark.requires_dac
     def test_returns_none_and_logs_once_when_the_root_is_not_writable(
@@ -876,5 +909,36 @@ class TestAgainstARealCgroupFs:
                     child.kill()
                     child.wait(timeout=5)
             assert not path.exists()
+        finally:
+            task_cgroup.destroy(path)
+
+    def test_a_process_past_memory_and_swap_together_is_killed(self, live_root):
+        import signal
+        import subprocess
+
+        limits = task_cgroup.CgroupLimits(memory_max_mb=64, swap_max_mb=16)
+        path = task_cgroup.create(
+            live_cgroup_task_id(), limits, attempt=1, root=live_root
+        )
+        assert path is not None, "probe said this would work"
+        try:
+            swap = path / "memory.swap.max"
+            if swap.exists():
+                assert swap.read_text().strip() == str(16 * 1024 * 1024)
+            # Waits to be placed, then writes to every page it allocates.
+            child = subprocess.Popen(
+                [sys.executable, "-c",
+                 "import sys; sys.stdin.read(1); b = bytearray(b'x') * (200 << 20)"],
+                stdin=subprocess.PIPE, start_new_session=True,
+            )
+            try:
+                assert task_cgroup.place(child.pid, path) is True
+                child.communicate(b"g", timeout=60)
+                assert child.returncode == -signal.SIGKILL
+                assert task_cgroup.read_events(path).get("oom_kill")
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=5)
         finally:
             task_cgroup.destroy(path)

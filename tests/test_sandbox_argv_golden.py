@@ -187,6 +187,7 @@ class Case:
     bwrap_available: bool = True
     disable_userns: bool = True
     remount_ro: bool = True
+    tmpfs_size: bool = True
     requires_unshare_user: bool = False
 
 
@@ -318,7 +319,7 @@ CASES: list[Case] = [
         custom_system_prompt=True,
         extra_ro_binds=("doc.pdf",),
     ),
-    Case("probes_all_off", disable_userns=False, remount_ro=False),
+    Case("probes_all_off", disable_userns=False, remount_ro=False, tmpfs_size=False),
     Case(
         "probes_unshare_user_only",
         disable_userns=False,
@@ -542,6 +543,7 @@ def build_argv(case: Case, root: Path, monkeypatch, *, raw: bool = False) -> lis
         patch(
             "istota.executor._bwrap_supports_remount_ro", return_value=case.remount_ro
         ),
+        patch("istota.executor._bwrap_supports_size", return_value=case.tmpfs_size),
         patch(
             "istota.executor._bwrap_requires_unshare_user",
             return_value=case.requires_unshare_user,
@@ -849,6 +851,7 @@ AXES = {
     "--disable-userns": lambda c: c.disable_userns,
     "--unshare-user alone": lambda c: c.requires_unshare_user,
     "--remount-ro": lambda c: c.remount_ro,
+    "--size": lambda c: c.tmpfs_size,
     ".developer directory": lambda c: c.developer_dir,
     "skill proxy socket": lambda c: c.proxy_sock,
     "socket files on disk": lambda c: c.socket_files,

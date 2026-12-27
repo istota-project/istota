@@ -1042,6 +1042,12 @@ class SchedulerConfig:
     # unrelated victim. 0 leaves memory unbounded (writes `max`), which keeps
     # the cgroup and its other limits.
     task_memory_max_mb: int = 2048
+    # `memory.swap.max`, on top of the limit above, which does not count swap.
+    # 0 leaves swap unbounded.
+    task_swap_max_mb: int = 512
+    # The size of a sandbox's own /tmp, which is a tmpfs and so memory. Applied
+    # by bwrap, so it holds without a cgroup too. 0 sets no cap.
+    task_tmp_max_mb: int = 512
     task_pids_max: int = 512  # `pids.max` — bounds a fork storm
     # `cpu.max` as a percentage of one core (200 = two cores). 0 leaves CPU
     # unbounded and writes no file at all. CPU was never the binding constraint
