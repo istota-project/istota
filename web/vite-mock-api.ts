@@ -9573,13 +9573,22 @@ const relicPageHandler: MockHandler = ({ url, method, body }) => {
  *   - A sixth unused link is refused, as on the server: open Add a device on six
  *     relics in a row.
  *
- * "Reading log" is shared, the long title too with an older version, "School
- * timetable" with later versions and no end, "Chores" by a copy that is gone.
- * The first Share on "Vocabulary trainer" finds it saved again meanwhile.
+ * What each says of its share, in its row and in the Share dialog:
+ *
+ *   - "Trip plan" is not shared, nor is "Vocabulary trainer", whose first Share
+ *     finds it saved again meanwhile.
+ *   - "Reading log": by its link alone.
+ *   - "Shopping list": with people and a group, and no link.
+ *   - The long title: with people, a group and its link, an older version.
+ *   - "School timetable": later versions, no end, and beside one entry that
+ *     works an archived group, a group the owner left and a disabled account.
+ *   - "Chores": its shared copy is gone.
  *
  * `VITE_MOCK_RELICS=empty` starts with none (removing them all gets there too),
- * `local` is an install whose links open on its own computer alone, and `off` is
- * `[relics] enabled = false`: no entry in the sidebar, and the view says so.
+ * `local` is an install whose links open on its own computer alone, `alone` is
+ * one with a single member, whose relics are shared by link or not at all, and
+ * `off` is `[relics] enabled = false`: no entry in the sidebar, and the view says
+ * so.
  */
 const MOCK_RELICS = process.env.VITE_MOCK_RELICS ?? '';
 const MOCK_RELIC_MAX_DEVICES = 10;
@@ -9597,12 +9606,47 @@ interface MockRelic {
   share: MockRelicShare | null;
 }
 
+interface MockRelicReader {
+  kind: 'user' | 'group';
+  id: string;
+  label: string;
+  state: 'ok' | 'archived' | 'left' | 'disabled';
+}
+
 interface MockRelicShare {
   follows: boolean;
   older: boolean;
   missing: boolean;
   expires_at: string | null;
   shared_at: string;
+  by_link: boolean;
+  together: boolean;
+  readers: MockRelicReader[];
+}
+
+const MOCK_RELIC_OPTIONS =
+  MOCK_RELICS === 'alone'
+    ? { users: [], groups: [] }
+    : {
+        users: ['Bob', 'Carol', 'Erin', 'Frank', 'Kasia'].map((label) => ({
+          id: label.toLowerCase(),
+          label,
+        })),
+        groups: [
+          { id: 'all-users', label: 'All users' },
+          { id: 'book-club', label: 'Book club' },
+          { id: 'family', label: 'Family' },
+        ],
+      };
+
+/** `user:bob`, `group:family`, and why it lets nobody in, if it does not. */
+function mockRelicReader(
+  entry: string,
+  label: string,
+  state: MockRelicReader['state'] = 'ok',
+): MockRelicReader {
+  const [kind, id] = entry.split(':') as [MockRelicReader['kind'], string];
+  return { kind, id, label, state };
 }
 
 const mockAgo = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString();
@@ -9624,7 +9668,11 @@ function mockRelicShare(days: number | null, more: Partial<MockRelicShare> = {})
     missing: false,
     expires_at: days === null ? null : mockAgo(-24 * days),
     shared_at: mockAgo(40),
+    by_link: true,
+    together: false,
+    readers: [],
     ...more,
+    ...(MOCK_RELICS === 'alone' && { by_link: true, readers: [] }),
   };
 }
 
@@ -9680,7 +9728,16 @@ const mockRelics: MockRelic[] =
               3,
             ),
           ],
-          { share: mockRelicShare(6, { older: true }) },
+          {
+            share: mockRelicShare(6, {
+              older: true,
+              readers: [
+                mockRelicReader('user:carol', 'Carol'),
+                mockRelicReader('user:frank', 'Frank'),
+                mockRelicReader('group:family', 'Family'),
+              ],
+            }),
+          },
         ),
         mockRelic(
           4,
@@ -9694,14 +9751,38 @@ const mockRelics: MockRelic[] =
               i * 7 + 1,
             ),
           ),
-          { share: mockRelicShare(null, { follows: true }) },
+          {
+            share: mockRelicShare(null, {
+              follows: true,
+              by_link: false,
+              readers: [
+                mockRelicReader('user:dave', 'Dave', 'disabled'),
+                mockRelicReader('user:kasia', 'Kasia'),
+                mockRelicReader('group:reading-circle', 'Reading circle', 'archived'),
+                mockRelicReader('group:team', 'Team', 'left'),
+              ],
+            }),
+          },
         ),
         mockRelic(5, 'recipes', 'Recipes', 200, [mockRelicDevice('Safari on iPhone', 500, 210)], {
           missing: true,
         }),
-        mockRelic(6, 'shopping', 'Shopping list', 260, [
-          mockRelicDevice('Chrome on Android', 300, 261),
-        ]),
+        mockRelic(
+          6,
+          'shopping',
+          'Shopping list',
+          260,
+          [mockRelicDevice('Chrome on Android', 300, 261)],
+          {
+            share: mockRelicShare(28, {
+              by_link: false,
+              readers: [
+                mockRelicReader('user:erin', 'Erin'),
+                mockRelicReader('group:family', 'Family'),
+              ],
+            }),
+          },
+        ),
         mockRelic(7, 'chores', 'Chores', 400, [], {
           share: mockRelicShare(20, { missing: true }),
         }),
@@ -9715,28 +9796,68 @@ let mockSavedMeanwhile = true;
 
 function mockShareState(relic: MockRelic) {
   const origin = MOCK_RELICS === 'local' ? 'http://127.0.0.1:8181' : 'https://istota.example.com';
+  const digest = relic.missing ? null : `${relic.id}${mockSavedMeanwhile ? '' : '-saved-again'}`;
   return {
-    digest: relic.missing ? null : `${relic.id}${mockSavedMeanwhile ? '' : '-saved-again'}`,
+    digest,
     share: relic.share && {
       ...relic.share,
-      address: `${origin}/r/${relic.id.replaceAll('0', 'Rk7')}`,
+      digest: relic.share.older ? `${relic.id}-shared` : (digest ?? relic.id),
+      address: relic.share.by_link ? `${origin}/r/${relic.id.replaceAll('0', 'Rk7')}` : null,
     },
+    page_address: `${origin}${relic.address}`,
+    options: MOCK_RELIC_OPTIONS,
     this_computer_only: MOCK_RELICS === 'local',
   };
 }
 
-function mockShare(relic: MockRelic, sent: { version?: string; days?: number | null }) {
+interface MockShareChoices {
+  digest: string;
+  version: 'this' | 'later';
+  days: number | null;
+  link: boolean;
+  users: string[];
+  groups: string[];
+  entries: 'apart' | 'together';
+}
+
+function mockShare(relic: MockRelic, sent: MockShareChoices) {
+  const refuse = (error: string, detail: string) => ({ __status: 409, error, detail });
   if (relic.name === 'words' && mockSavedMeanwhile) {
     mockSavedMeanwhile = false;
-    return {
-      __status: 409,
-      error: 'changed',
-      detail:
-        'This relic was saved again while you were looking at it. Look at it again, then share it.',
-    };
+    return refuse(
+      'changed',
+      'This relic was saved again while you were looking at it. Look at it again, then share it.',
+    );
   }
+  const held = relic.share?.readers ?? [];
+  const readers = [
+    ...sent.users.map((id) => ({ kind: 'user' as const, id, offered: MOCK_RELIC_OPTIONS.users })),
+    ...sent.groups.map((id) => ({
+      kind: 'group' as const,
+      id,
+      offered: MOCK_RELIC_OPTIONS.groups,
+    })),
+  ].map(({ kind, id, offered }) => {
+    const option = offered.find((one) => one.id === id);
+    return option
+      ? mockRelicReader(`${kind}:${id}`, option.label)
+      : held.find((reader) => reader.kind === kind && reader.id === id);
+  });
+  if (readers.includes(undefined)) {
+    return refuse(
+      'unknown_reader',
+      'Somebody you picked can no longer be added. Look at the list again.',
+    );
+  }
+  const keptOlder = !!relic.share?.older && sent.digest === mockShareState(relic).share?.digest;
   relic.share = {
-    ...mockRelicShare(sent.days ?? null, { follows: sent.version === 'later' }),
+    ...mockRelicShare(sent.days, {
+      follows: sent.version === 'later',
+      older: keptOlder && sent.version === 'this',
+      by_link: sent.link,
+      together: sent.entries === 'together',
+      readers: readers.filter((reader) => reader !== undefined),
+    }),
     shared_at: mockAgo(0),
   };
   return mockShareState(relic);
@@ -9776,7 +9897,7 @@ const relicsHandler: MockHandler = ({ url, method, body }) => {
   }
   if (what === 'share') {
     if (method === 'GET') return mockShareState(relic);
-    if (method === 'POST') return mockShare(relic, body ?? {});
+    if (method === 'POST') return mockShare(relic, body);
     if (!relic.share) return gone;
     relic.share = null;
     return { __status: 204 };

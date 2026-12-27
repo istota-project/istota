@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * The Relics index of the Files page: the pages Istota made for this user, and
-   * from each row its public link, the devices that open it, and its removal. A
+   * from each row who it is shared with, the devices that open it, and its removal. A
    * relic opens at an address of the server's own, outside the app's router, so
    * its link is a full page load.
    */
@@ -20,6 +20,7 @@
   import AddDeviceDialog from '$lib/components/relics/AddDeviceDialog.svelte';
   import DevicesDialog from '$lib/components/relics/DevicesDialog.svelte';
   import ShareDialog from '$lib/components/relics/ShareDialog.svelte';
+  import { whoGets } from '$lib/components/relics/audience';
   import IndexCaption from '$lib/components/workspace/IndexCaption.svelte';
   import IndexRow from '$lib/components/workspace/IndexRow.svelte';
   import {
@@ -131,6 +132,14 @@
     if (relic) await remove(() => unshareRelic(relic.id), 'No longer shared.');
   }
 
+  function stopMessage({ title, share }: Relic): string {
+    const link =
+      'link stops working for everyone who has it, for good. Sharing again makes a new one.';
+    const readers = 'The people and groups it is shared with can no longer open it';
+    if (!share?.readers.length) return `Stop sharing ${title}? Its ${link}`;
+    return `Stop sharing ${title}? ${readers}${share.by_link ? `, and its ${link}` : '.'}`;
+  }
+
   function askToStop(relic: Relic) {
     sharing.open = false;
     stopping.ask(relic);
@@ -216,11 +225,15 @@
               {/if}
             </span>
             {#if relic.share}
+              {@const gets = whoGets(relic.share)}
               <span class="caption">
-                Anyone with the link gets {relic.share.follows
-                  ? 'this and later versions'
-                  : 'one version'}, until
-                <Timestamp value={relic.share.expires_at} empty="you stop it" />
+                {#if gets}
+                  {gets}
+                  {relic.share.follows ? 'this and later versions' : 'one version'}, until
+                  <Timestamp value={relic.share.expires_at} empty="you stop it" />
+                {:else}
+                  Nobody it is shared with can open it now.
+                {/if}
               </span>
             {/if}
             {#if relic.missing}
@@ -231,13 +244,12 @@
               </span>
             {:else if relic.share?.missing}
               <span class="caption lead">
-                The shared copy is missing, so the link opens nothing. Share it again to bring the
-                link back.
+                The shared copy is missing, so it opens for nobody you shared it with. Share it
+                again to bring it back.
               </span>
             {:else if relic.share?.older}
               <span class="caption lead">
-                The shared version is older than yours. Share it again to put the new one behind the
-                same link.
+                The shared version is older than yours. Open Share to give others the new one.
               </span>
             {/if}
             {#snippet trailing()}
@@ -277,9 +289,7 @@
 <ConfirmDialog
   bind:open={stopping.open}
   title="Stop sharing"
-  message={stopping.target
-    ? `Stop sharing ${stopping.target.title}? Its link stops working for everyone who has it, for good. Sharing again makes a new one.`
-    : ''}
+  message={stopping.target ? stopMessage(stopping.target) : ''}
   confirmLabel="Stop sharing"
   busyLabel="Stopping…"
   confirmVariant="danger"
@@ -290,7 +300,7 @@
   bind:open={removing.open}
   title="Remove relic"
   message={removing.target
-    ? `Remove ${removing.target.title}? The page is deleted with everything saved in it, and its devices and its public link no longer open it. This cannot be undone.`
+    ? `Remove ${removing.target.title}? The page is deleted with everything saved in it, and its devices and everybody it is shared with can no longer open it. This cannot be undone.`
     : ''}
   confirmLabel="Remove"
   busyLabel="Removing…"

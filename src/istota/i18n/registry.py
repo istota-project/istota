@@ -888,7 +888,7 @@ _TEMPLATES: tuple[Template, ...] = (
              english="Later versions stay private until you share the page again.",
              note="Under the option 'This version'.", safety=True),
     Template(id="page.relic_choices.later_help",
-             english="Whatever {bot_name} saves here later is visible to everyone with the link.",
+             english="Whatever {bot_name} saves here later is visible to everyone who can open it.",
              note="Under the option 'This and later versions'. {bot_name} is the assistant's name.", safety=True),
     Template(id="page.relic_choices.duration", english="For how long",
              note="Label of the choice between 7 days, 30 days and until it is stopped."),
