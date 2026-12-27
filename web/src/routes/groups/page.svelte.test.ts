@@ -210,7 +210,10 @@ it('orders linked rooms by latest activity and shows unread counts', async () =>
       .getAllByRole('link')
       .map((link) => link.textContent),
   ).toEqual(['Busy room', 'Quiet room', 'Unlisted room']);
-  expect(badgesBesideName(within(card).getByText('Busy room').closest('li')!)).toEqual(['3']);
+  // The count ends the row, after the date, rather than joining the badges.
+  const busy = within(card).getByText('Busy room').closest('li')!;
+  expect(badgesBesideName(busy)).toEqual([]);
+  expect(busy.lastElementChild!.lastElementChild).toHaveTextContent('3');
 });
 it('lists the newest shared files and opens one in the viewer', async () => {
   api.getWorkspacePlaces.mockResolvedValue({

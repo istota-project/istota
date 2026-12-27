@@ -105,13 +105,8 @@
           {:else if room.membership_source === 'room'}
             <Badge size="sm" tone="subtle" uppercase={false}>Linked</Badge>
           {/if}
-          <CountPill count={unread} title={`${unread} unread`} />
         {/snippet}
-        <IndexRow
-          flush
-          icon={MessageSquare}
-          badges={room.membership_source || unread ? badges : undefined}
-        >
+        <IndexRow flush icon={MessageSquare} badges={room.membership_source ? badges : undefined}>
           {#snippet name()}
             <a
               class="index-name truncate"
@@ -121,6 +116,7 @@
           {/snippet}
           {#snippet trailing()}
             <Timestamp class="caption" value={room.chat?.last_activity} format="relative" />
+            <CountPill count={unread} title={`${unread} unread`} />
           {/snippet}
         </IndexRow>
       {/each}
