@@ -266,11 +266,6 @@ describe('drafts — size bounds', () => {
     // picked against the stubbed ceiling rather than being merely huge: a
     // draft that blows the quota on its own is refused, stores nothing, and
     // leaves the next room's write to succeed — which is not the bug.
-    //
-    // jsdom has no localStorage on an opaque origin, so `vitest-setup.ts`
-    // installs a plain object. It is not a `Storage` instance, so the ceiling
-    // has to be stubbed on that object; spying on `Storage.prototype` patches
-    // something nothing calls, and the test then passes against any code.
     const quota = 1_000_000;
     const real = localStorage.setItem.bind(localStorage);
     let refused = 0;
