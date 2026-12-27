@@ -11,7 +11,8 @@ export interface Change {
   set?: Record<string, string>;
 }
 
-export type SaveResult = 'saved' | 'failed' | 'signed_out' | 'no_access' | 'full';
+/** `apart`: the page is still open to this reader, and its owner's entries no longer are. */
+export type SaveResult = 'saved' | 'failed' | 'signed_out' | 'no_access' | 'apart' | 'full';
 
 export interface Saver {
   add(change: StorageChange): void;

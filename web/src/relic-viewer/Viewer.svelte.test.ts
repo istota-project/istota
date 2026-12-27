@@ -336,6 +336,20 @@ describe('the line under the frame', () => {
     open();
     expect(document.querySelector('footer')).toBeNull();
   });
+
+  it.each([
+    [1, 0, '1 person'],
+    [3, 0, '3 people'],
+    [0, 1, '1 group'],
+    [0, 2, '2 groups'],
+    [1, 1, '1 person and 1 group'],
+    [2, 3, '2 people and 3 groups'],
+  ])('tells the owner who has their entries: %i people, %i groups', (people, groups, who) => {
+    open(undefined, { ...VIEW, line: { kind: 'owner_together', people, groups } });
+    expect(document.querySelector('footer')!.textContent!.trim()).toBe(
+      `What you enter is shared with ${who}`,
+    );
+  });
 });
 
 describe('entries changed on another device', () => {
@@ -426,6 +440,66 @@ describe('entries changed on another device', () => {
     expect(screen.getByText(/changed on another device/)).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Later' }));
     expect(screen.queryByRole('status')).toBeNull();
+  });
+});
+
+describe('entries used together', () => {
+  const READER: OpenView = { ...VIEW, line: { kind: 'reader_together', name: 'Alice' } };
+  const OWNER: OpenView = { ...VIEW, line: { kind: 'owner_together', people: 1, groups: 0 } };
+  const enter = async (frame: HTMLIFrameElement) => {
+    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+    await vi.advanceTimersByTimeAsync(500);
+  };
+
+  beforeEach(() => localStorage.clear());
+
+  it('go to the server for a reader too, and they are told who sees them', async () => {
+    const { frame } = open(undefined, READER);
+    expect(document.querySelector('footer')!.textContent!.trim()).toBe(
+      'Shared by Alice. Everyone it is shared with sees what you enter.',
+    );
+    expect(frame.hasAttribute('name')).toBe(false);
+    await enter(frame);
+    expect(saves()).toEqual([{ set: { a: '1' } }]);
+    expect(localStorage).toHaveLength(0);
+  });
+
+  it.each([
+    ['a reader', READER],
+    ['the owner', OWNER],
+  ])('may have been changed by somebody else, which %s is told', async (_who, view) => {
+    open(undefined, view);
+    entries = 8;
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.getByText('Changed by someone else or on another device')).toBeInTheDocument();
+    version = 'v2';
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.getByText('Updated')).toBeInTheDocument();
+    expect(
+      screen.getByText(/was changed by someone else or on another device\.$/),
+    ).toBeInTheDocument();
+  });
+
+  it('end for a reader with the share, and what they enter then is not said to be saved', async () => {
+    const { frame } = open(undefined, READER);
+    status.data = 403;
+    refused = { error: 'no_access' };
+    await enter(frame);
+    const notice = screen.getByRole('status');
+    expect(notice).toHaveTextContent('This page is no longer shared with you');
+    expect(notice).toHaveTextContent('What you change here isn’t saved.');
+    expect(notice).not.toHaveTextContent(/removed|signed in as somebody else/);
+    expect(frame.isConnected).toBe(true);
+  });
+
+  it('can stop being shared while the page still is', async () => {
+    const { frame } = open(undefined, READER);
+    status.data = 403;
+    refused = { error: 'apart' };
+    await enter(frame);
+    expect(screen.getByText('Not saved')).toBeInTheDocument();
+    expect(screen.getByText(/Everybody has their own entries here now/)).toBeInTheDocument();
+    expect(screen.queryByText(/no longer shared with you|keeps trying/)).toBeNull();
   });
 });
 

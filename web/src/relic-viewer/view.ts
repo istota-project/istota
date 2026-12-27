@@ -10,7 +10,20 @@ export type Line =
   /** The owner's look at what a link would show. */
   | { kind: 'preview' }
   /** Shared with whoever is signed in; the owner's name. */
-  | { kind: 'reader'; name: string };
+  | { kind: 'reader'; name: string }
+  /** The same, and its entries are the owner's own. */
+  | { kind: 'reader_together'; name: string }
+  /** The owner's page, whose entries that many of each see and change. */
+  | { kind: 'owner_together'; people: number; groups: number };
+
+/** "2 people and 1 group". The server sends no line for none of both. */
+export function audience(people: number, groups: number): string {
+  const counts = [
+    people > 0 && (people === 1 ? '1 person' : `${people} people`),
+    groups > 0 && (groups === 1 ? '1 group' : `${groups} groups`),
+  ];
+  return counts.filter(Boolean).join(' and ');
+}
 
 export interface OpenView {
   state: 'open';

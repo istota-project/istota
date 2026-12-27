@@ -14,7 +14,7 @@
   import { outsideLink, pageMessage, type OutsideLink } from './messages';
   import { currentVersion, putData, type Refusal } from './remote';
   import { createSaver, type Change, type SaveResult } from './saver';
-  import type { OpenView } from './view';
+  import { audience, type OpenView } from './view';
   import { saveVisitorData, visitorData } from './visitor';
 
   let { view, reload }: { view: OpenView; reload: () => void } = $props();
@@ -24,6 +24,11 @@
   const { data, shared, check: checkAddress, line } = view;
   // The frame's page starts with these: `storage.js` reads them from its name.
   const entered = shared === undefined ? undefined : JSON.stringify(visitorData(shared));
+  const forReader = line?.kind === 'reader' || line?.kind === 'reader_together';
+  const elsewhere =
+    line?.kind === 'reader_together' || line?.kind === 'owner_together'
+      ? 'by someone else or on another device'
+      : 'on another device';
 
   const VERSION_CHECK_MS = 5 * 60_000;
   // How long a button is on screen before it works, where a finger may already be
@@ -120,7 +125,7 @@
     const duringSave = saving;
     const answer = await currentVersion(address);
     if (answer === 'signed_out' || answer === 'no_access') refusal = answer;
-    else if (answer !== 'failed') {
+    else if (typeof answer !== 'string') {
       version = answer.version;
       refusal = null;
       // Beside a save of this page's own, nobody can say whose change was counted.
@@ -219,13 +224,18 @@
       {:else if refusal === 'no_access'}
         <Alert
           variant="warn"
-          title={line?.kind === 'reader'
+          title={forReader
             ? 'This page is no longer shared with you'
             : 'You can no longer open this page'}
           role="status"
         >
           {#if data === undefined}
             <p>It stays here until you close it, and then it does not open again.</p>
+          {:else if forReader}
+            <p>
+              It stays here until you close it, and then it does not open again. What you change
+              here isn’t saved.
+            </p>
           {:else}
             <p>
               It was removed, or this browser is signed in as somebody else. What you change here
@@ -252,6 +262,9 @@
         <Alert variant="warn" title="Not saved" role="status">
           {#if data === undefined}
             This browser does not keep what you enter here, so it is gone when you close the page.
+          {:else if saved === 'apart'}
+            Everybody has their own entries here now, so what you change on this page isn’t kept.
+            Open it again to start your own.
           {:else if saved === 'full'}
             This page has more to save than there is room for. If you close it, what isn’t saved is
             lost.
@@ -262,17 +275,12 @@
       {/if}
 
       {#if (updated || changedElsewhere) && refusal !== 'no_access'}
-        <Alert
-          variant="info"
-          title={updated ? 'Updated' : 'Changed on another device'}
-          role="status"
-        >
+        <Alert variant="info" title={updated ? 'Updated' : `Changed ${elsewhere}`} role="status">
           {#if reloadHeld}
             <p>Some of what you entered isn’t saved yet. Reloading now loses it.</p>
           {:else if updated && changedElsewhere}
             <p>
-              There is a newer version of this page, and what is saved in it was changed on another
-              device.
+              There is a newer version of this page, and what is saved in it was changed {elsewhere}.
             </p>
           {:else if updated}
             <p>There is a newer version of this page.</p>
@@ -316,6 +324,10 @@
         Shared from {line.name}
       {:else if line.kind === 'preview'}
         Preview: what anyone with the link would see
+      {:else if line.kind === 'owner_together'}
+        What you enter is shared with {audience(line.people, line.groups)}
+      {:else if line.kind === 'reader_together'}
+        Shared by {line.name}. Everyone it is shared with sees what you enter.
       {:else}
         Shared by {line.name}
       {/if}
@@ -361,6 +373,8 @@
     border-top: 1px solid var(--border-default);
     background: var(--surface-base);
     text-align: center;
+    /* Two lines on a phone, and not one word alone on the second. */
+    text-wrap: balance;
     overflow-wrap: anywhere;
   }
 

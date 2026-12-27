@@ -16,12 +16,12 @@ export interface Merged {
 /** Why the server refused this browser: nobody is signed in, or somebody the page is not open to. */
 export type Refusal = 'signed_out' | 'no_access';
 
-async function refusalIn(answer: Response): Promise<Refusal | null> {
+async function refusalIn(answer: Response): Promise<Refusal | 'apart' | null> {
   if (answer.status === 401) return 'signed_out';
   if (answer.status !== 403) return null;
   // The origin check, or a server in front of this one, answers 403 too.
   const said = (await answer.json().catch(() => null)) as { error?: unknown } | null;
-  return said?.error === 'no_access' ? 'no_access' : null;
+  return said?.error === 'no_access' || said?.error === 'apart' ? said.error : null;
 }
 
 /** Neither call sets a `mode`: with no referrer sent, anything but the default
@@ -53,7 +53,9 @@ export interface Versions {
 }
 
 /** What the server has now, or why there is no answer. */
-export async function currentVersion(address: string): Promise<Versions | Refusal | 'failed'> {
+export async function currentVersion(
+  address: string,
+): Promise<Versions | Refusal | 'apart' | 'failed'> {
   try {
     const answer = await fetch(address, {
       redirect: 'error',
