@@ -1269,9 +1269,9 @@ async def cmd_steer(ctx: CommandContext):
     # Record the steer durably in the room transcript so it shows in time order
     # (between the prompt and the eventual result) after a reload. task_id is
     # left NULL: the unique (room, role, task_id) index reserves the per-task user
-    # slot for the original prompt, and LLM-context reconstruction joins on
-    # task_id — so a NULL-task_id row is display-only, never re-paired as a
-    # phantom turn. Room surfaces only; best-effort.
+    # slot for the original prompt. `steered_task_id` is what keeps the row from
+    # reading as an unanswered turn: the history readers attach it to the turn it
+    # steered (`db.with_steer_notes`). Room surfaces only; best-effort.
     #
     # The ownership question, unlike `_record_confirm_exchange`'s gate a few
     # hundred lines up: this write needs a room the surface owns to write into,
@@ -1289,6 +1289,7 @@ async def cmd_steer(ctx: CommandContext):
                 msg_id = db.add_message(
                     conn, room_token, role="user", body=text,
                     origin_surface=ctx.surface, task_id=None,
+                    steered_task_id=task_id,
                     # A steer is a `task_id IS NULL` row like a confirmation
                     # answer, so nothing downstream can recover who typed it —
                     # and in a shared room the answer is not always the reader.
@@ -3344,6 +3345,10 @@ def _format_db_timestamp(created_at: str, tz=None) -> str:
         return created_at[:16]
 
 
+def _export_note_label(note: "db.SteerNote") -> str:
+    return "note while it worked" if note.read else "note while it worked, not read"
+
+
 def _format_history_markdown(
     messages: list["db.ConversationMessage"], bot_name: str, tz=None,
 ) -> str:
@@ -3360,6 +3365,13 @@ def _format_history_markdown(
             speaker = getattr(m, "external_sender", None) or m.user_id or "User"
             lines.append(f"**{speaker}** — {ts}")
             lines.append(m.prompt.strip())
+        for note in m.steer_notes:
+            lines.append("")
+            lines.append(
+                f"**{note.user_id or 'User'}** ({_export_note_label(note)})"
+                f" — {_format_db_timestamp(note.created_at, tz)}"
+            )
+            lines.append(note.text.strip())
         if m.result and m.result.strip():
             lines.append("")
             lines.append(f"**{bot_name}** — {ts}")
@@ -3379,6 +3391,13 @@ def _format_history_text(
         if m.prompt and m.prompt.strip():
             lines.append(f"{m.user_id or 'User'} — {ts}")
             lines.append(m.prompt.strip())
+            lines.append("")
+        for note in m.steer_notes:
+            lines.append(
+                f"{note.user_id or 'User'} ({_export_note_label(note)})"
+                f" — {_format_db_timestamp(note.created_at, tz)}"
+            )
+            lines.append(note.text.strip())
             lines.append("")
         if m.result and m.result.strip():
             lines.append(f"{bot_name} — {ts}")

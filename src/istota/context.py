@@ -9,7 +9,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from .config import Config
-from .db import ConversationMessage, TalkMessage
+from .db import ConversationMessage, SteerNote, TalkMessage
 from istota.lib.llm_json import find_fenced_block, widest_object
 from istota.lib.untrusted import frame_untrusted
 from istota.nextcloud.talk import clean_message_content
@@ -70,6 +70,14 @@ def _speaker_label(msg: ConversationMessage) -> str:
     if source_type in _SCHEDULED_SOURCE_TYPES:
         return "Scheduled"
     return msg.user_id if msg.user_id else "User"
+
+
+def _note_label(note: SteerNote) -> str:
+    """Who sent a `!steer` note, and that it is part of a turn already answered."""
+    when = "note while you worked"
+    if not note.read:
+        when += ", which you never read"
+    return f"{note.user_id or 'User'} ({when})"
 
 
 #: The fence label on another participant's turn in a shared room's history.
@@ -405,6 +413,8 @@ def _triage_older_messages(
     def _format_triage_msg(i: int, msg: ConversationMessage) -> str:
         ts = msg.created_at[:16] if msg.created_at else "unknown"
         lines = f"[{i}] ({ts}) {_speaker_label(msg)}: {msg.prompt}"
+        for note in msg.steer_notes:
+            lines += f"\n{_note_label(note)}: {note.text}"
         # An unanswered turn has no reply; a `Bot:` line would invent one.
         if msg.result is not None:
             lines += f"\nBot: {msg.result}"
@@ -494,6 +504,10 @@ def format_context_for_prompt(
             author = None if msg.external_sender else msg.user_id
             prompt = _fence_other(author or "", prompt, principal)
         formatted.append(f"[{timestamp}] {speaker}: {prompt}")
+        for note in msg.steer_notes:
+            sent = _format_created_at(note.created_at, user_tz)
+            text = _fence_other(note.user_id or "", note.text, principal)
+            formatted.append(f"[{sent}] {_note_label(note)}: {text}")
         result = msg.result
         if result is not None:
             if truncation > 0 and len(result) > truncation:
