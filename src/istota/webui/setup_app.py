@@ -1252,7 +1252,12 @@ def _run_server(app: FastAPI, settings: dict) -> int:
         server.should_exit = True
 
     state.on_exit = stop
-    server.run()
+    try:
+        server.run()
+    except SystemExit:
+        # uvicorn's code for a failed start is 3, which `istota-stack` reads as
+        # this server's own time limit.
+        return 1
     return state.exit_code or 0
 
 

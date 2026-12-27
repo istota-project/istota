@@ -8,8 +8,11 @@ probe + this file are how we'll catch the regression fast.
 
 from __future__ import annotations
 
+import functools
 import json
+from http.cookies import SimpleCookie
 
+import httpx
 import pytest
 
 from istota.money._vendor import monarch_client
@@ -47,108 +50,76 @@ from istota.money.core.models import (
 
 
 # -----------------------------------------------------------------------------
-# Test doubles for aiohttp.ClientSession
+# Monarch, as an httpx transport
 # -----------------------------------------------------------------------------
 
 
-class _FakeResponse:
-    def __init__(self, status: int, body: str) -> None:
-        self.status = status
-        self._body = body
-
-    async def text(self) -> str:
-        return self._body
-
-    async def __aenter__(self) -> "_FakeResponse":
-        return self
-
-    async def __aexit__(self, *_exc) -> None:
-        return None
-
-
-class _FakeSession:
-    """Captures every call so tests can assert on cookies + headers.
+class _FakeMonarch:
+    """Answers the client's requests from inside httpx, so its cookies, header
+    building and redirects are the real ones. The bytes on the wire are
+    ``test_monarch_wire.py``'s.
 
     ``post_calls`` / ``get_calls`` accumulate across a test so the retry path
     (login → version discovery → login again) can be asserted turn by turn;
-    ``last_call`` keeps the single-call shape the older tests read.
+    ``last_call`` is the latest POST.
     """
 
     last_call: dict | None = None
     post_calls: list[dict] = []
     get_calls: list[dict] = []
-    _next_response: _FakeResponse | None = None
-    _post_responses: list[_FakeResponse] | None = None
-    _get_responses: list[_FakeResponse] | None = None
-    _default_get: _FakeResponse | None = None
+    csrf_get_calls: list[dict] = []
+    _next_response: tuple[int, str] = (200, "")
+    _post_responses: list[tuple[int, str]] | None = None
+    _get_responses: list[tuple[int, str]] | None = None
     _set_cookies_on_post: dict | None = None
     _set_cookies_on_get: dict | None = None
-    _csrf_response: _FakeResponse | None = None
-    csrf_get_calls: list[dict] = []
     _cookies_after_post: int = 0
-    _captured_jar = None
-
-    session_kwargs: list[dict] = []
-
-    def __init__(self, *, cookies=None, cookie_jar=None, timeout=None, **kwargs) -> None:  # noqa: D401, ARG002
-        type(self).last_call = {"cookies": dict(cookies) if cookies else {}}
-        type(self).session_kwargs.append(dict(kwargs))
-        if cookie_jar is not None:
-            type(self)._captured_jar = cookie_jar
-
-    async def __aenter__(self) -> "_FakeSession":
-        return self
-
-    async def __aexit__(self, *_exc) -> None:
-        return None
-
-    def post(self, url, *, data, headers):
-        type(self).last_call.update({
-            "url": url, "data": data, "headers": dict(headers),
-        })
-        type(self).post_calls.append(dict(type(self).last_call))
-        # Simulate Monarch setting cookies on the response. We do this by
-        # injecting cookies into the captured jar via update_cookies(), which
-        # is what aiohttp would call internally. `_cookies_after_post` lets a
-        # retry test set them only on the attempt that is meant to succeed.
-        should_set = (
-            type(self)._set_cookies_on_post
-            and len(type(self).post_calls) > type(self)._cookies_after_post
-        )
-        if should_set and type(self)._captured_jar is not None:
-            type(self)._captured_jar.update_cookies(
-                type(self)._set_cookies_on_post,
-            )
-        return type(self)._pop(
-            type(self)._post_responses, type(self)._next_response,
-        )
-
-    def get(self, url, *, headers=None):
-        call = {"url": url, "headers": dict(headers or {})}
-        # The CSRF bootstrap is routed by URL rather than sharing the version
-        # queue: a login now issues *two* unrelated GETs, and letting the
-        # bootstrap consume a response queued for version discovery would make
-        # the discovery tests assert on the wrong request.
-        if url == CSRF_URL:
-            type(self).csrf_get_calls.append(call)
-            # The bootstrap learns its token from a Set-Cookie, so the fake
-            # seeds the jar the same way the POST does.
-            if (
-                type(self)._set_cookies_on_get
-                and type(self)._captured_jar is not None
-            ):
-                type(self)._captured_jar.update_cookies(
-                    type(self)._set_cookies_on_get,
-                )
-            return type(self)._csrf_response or _FakeResponse(404, "")
-
-        type(self).get_calls.append(call)
-        return type(self)._pop(
-            type(self)._get_responses, type(self)._default_get,
-        )
 
     @classmethod
-    def _pop(cls, queue, default):
+    def handle(cls, request: httpx.Request) -> httpx.Response:
+        cookies = SimpleCookie(request.headers.get("Cookie", ""))
+        call = {
+            "url": str(request.url),
+            "headers": {
+                name.decode(): value.decode()
+                for name, value in request.headers.raw
+            },
+            "cookies": {name: morsel.value for name, morsel in cookies.items()},
+            "data": request.content,
+        }
+        if request.method == "POST":
+            cls.last_call = call
+            cls.post_calls.append(call)
+            # `_cookies_after_post` lets a retry test set the cookies only on
+            # the attempt that is meant to succeed.
+            sets = len(cls.post_calls) > cls._cookies_after_post
+            return cls._respond(
+                cls._pop(cls._post_responses, cls._next_response),
+                cls._set_cookies_on_post if sets else None,
+            )
+        # The CSRF bootstrap is routed by URL rather than sharing the version
+        # queue: a login issues *two* unrelated GETs, and letting the bootstrap
+        # consume a response queued for version discovery would make the
+        # discovery tests assert on the wrong request.
+        if call["url"] == CSRF_URL:
+            cls.csrf_get_calls.append(call)
+            status = 200 if cls._set_cookies_on_get else 404
+            return cls._respond((status, "{}"), cls._set_cookies_on_get)
+        cls.get_calls.append(call)
+        # Unless a test says otherwise the manifest is missing, and the login
+        # proceeds on the compiled-in CLIENT_VERSION.
+        return cls._respond(cls._pop(cls._get_responses, (404, "")), None)
+
+    @staticmethod
+    def _respond(answer, set_cookies) -> httpx.Response:
+        status, body = answer
+        return httpx.Response(status, text=body, headers=[
+            ("Set-Cookie", f"{name}={value}; Domain=.monarch.com; Path=/; Secure")
+            for name, value in (set_cookies or {}).items()
+        ])
+
+    @staticmethod
+    def _pop(queue, default):
         """Pop one queued response, or fall back to this method's default.
 
         A queue is consumed strictly: over-consumption raises rather than
@@ -161,59 +132,36 @@ class _FakeSession:
             return default
         if not queue:
             raise AssertionError(
-                "fake session over-consumed: more requests than queued responses"
+                "fake Monarch over-consumed: more requests than queued responses"
             )
         return queue.pop(0)
 
 
-def _reset_fake_session():
-    _FakeSession.last_call = None
-    _FakeSession.post_calls = []
-    _FakeSession.get_calls = []
-    _FakeSession.session_kwargs = []
-    _FakeSession._next_response = None
-    _FakeSession._post_responses = None
-    _FakeSession._get_responses = None
-    _FakeSession._default_get = None
-    _FakeSession._set_cookies_on_post = None
-    _FakeSession._set_cookies_on_get = None
-    _FakeSession._csrf_response = None
-    _FakeSession.csrf_get_calls = []
-    _FakeSession._cookies_after_post = 0
-    _FakeSession._captured_jar = None
+def _install_transport(monkeypatch, handler) -> None:
+    monkeypatch.setattr(
+        "istota.money._vendor.monarch_client.httpx.AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handler)),
+    )
 
 
-def _install_fake_session(
+def _install_fake_monarch(
     monkeypatch, *, status=200, body=None, set_cookies=None,
     post_responses=None, get_responses=None, cookies_after_post=0,
     set_cookies_on_get=None,
 ):
-    body = body if body is not None else json.dumps({"data": {}})
-    _reset_fake_session()
-    _FakeSession._next_response = _FakeResponse(status, body)
-    _FakeSession._post_responses = [
-        _FakeResponse(s, b) for s, b in (post_responses or [])
-    ] or None
-    _FakeSession._get_responses = [
-        _FakeResponse(s, b) for s, b in (get_responses or [])
-    ] or None
-    # Login now resolves the client version before it posts, so every login
-    # test issues a discovery GET. Unless a test says otherwise, that GET fails
-    # cleanly — the login then proceeds on the compiled-in CLIENT_VERSION,
-    # which is the shape the pre-existing login tests were written against.
-    _FakeSession._default_get = _FakeResponse(404, "")
-    _FakeSession._set_cookies_on_post = set_cookies
-    _FakeSession._set_cookies_on_get = set_cookies_on_get
-    # A bootstrap only yields a token when the test seeds one; otherwise it
-    # 404s, which is the "proceed without the header" path.
-    _FakeSession._csrf_response = (
-        _FakeResponse(200, "{}") if set_cookies_on_get else _FakeResponse(404, "")
+    _FakeMonarch.last_call = None
+    _FakeMonarch.post_calls = []
+    _FakeMonarch.get_calls = []
+    _FakeMonarch.csrf_get_calls = []
+    _FakeMonarch._next_response = (
+        status, body if body is not None else json.dumps({"data": {}}),
     )
-    _FakeSession._cookies_after_post = cookies_after_post
-    monkeypatch.setattr(
-        "istota.money._vendor.monarch_client.aiohttp.ClientSession",
-        _FakeSession,
-    )
+    _FakeMonarch._post_responses = list(post_responses) if post_responses else None
+    _FakeMonarch._get_responses = list(get_responses) if get_responses else None
+    _FakeMonarch._set_cookies_on_post = set_cookies
+    _FakeMonarch._set_cookies_on_get = set_cookies_on_get
+    _FakeMonarch._cookies_after_post = cookies_after_post
+    _install_transport(monkeypatch, _FakeMonarch.handle)
 
 
 @pytest.fixture(autouse=True)
@@ -242,7 +190,7 @@ class TestRequestShape:
     async def test_get_transactions_sends_required_cookies_and_headers(
         self, monkeypatch,
     ):
-        _install_fake_session(monkeypatch, body=json.dumps({
+        _install_fake_monarch(monkeypatch, body=json.dumps({
             "data": {"allTransactions": {"results": []}}
         }))
         client = MonarchClient(MonarchCookieAuth(
@@ -253,7 +201,7 @@ class TestRequestShape:
             start_date="2026-04-01", end_date="2026-05-01",
         )
 
-        call = _FakeSession.last_call
+        call = _FakeMonarch.last_call
         assert call["url"] == GRAPHQL_URL
         # Cookies we discovered are required (and the only ones needed).
         assert call["cookies"] == {
@@ -273,9 +221,6 @@ class TestRequestShape:
         assert call["headers"]["monarch-client"] == GRAPHQL_CLIENT_NAME
         assert call["headers"]["monarch-client-version"] == CLIENT_VERSION
         assert call["headers"]["User-Agent"] == USER_AGENT
-        # Monarch's oversized CSP header would otherwise abort the read.
-        assert _FakeSession.session_kwargs[0]["max_field_size"] > 8190
-        assert _FakeSession.session_kwargs[0]["max_line_size"] > 8190
 
     @pytest.mark.asyncio
     async def test_graphql_uses_a_discovered_version_when_one_is_known(
@@ -284,36 +229,21 @@ class TestRequestShape:
         """`_current_client_version()` feeds both transports, so a version
         learned during login must show up on the sync path too."""
         monarch_client._discovered_version = "v1.0.4242"
-        _install_fake_session(monkeypatch, body=json.dumps({"data": {}}))
+        _install_fake_monarch(monkeypatch, body=json.dumps({"data": {}}))
         client = MonarchClient(MonarchCookieAuth(session_id="s", csrftoken="c"))
 
         await client.get_transactions(
             start_date="2026-04-01", end_date="2026-05-01",
         )
 
-        assert _FakeSession.last_call["headers"][
+        assert _FakeMonarch.last_call["headers"][
             "monarch-client-version"] == "v1.0.4242"
-
-    @pytest.mark.asyncio
-    async def test_login_session_raises_header_size_ceiling(self, monkeypatch):
-        _install_fake_session(
-            monkeypatch, body=json.dumps({"token": "x"}),
-            set_cookies={"session_id": "s", "csrftoken": "c"},
-        )
-
-        await MonarchClient.login_with_credentials(email="a@b.com", password="pw")
-
-        # Every session the module opens, not just the discovery GET.
-        assert all(
-            kw["max_field_size"] > 8190 and kw["max_line_size"] > 8190
-            for kw in _FakeSession.session_kwargs
-        )
 
     @pytest.mark.asyncio
     async def test_get_transactions_passes_date_range_and_paging(
         self, monkeypatch,
     ):
-        _install_fake_session(monkeypatch, body=json.dumps({"data": {}}))
+        _install_fake_monarch(monkeypatch, body=json.dumps({"data": {}}))
         client = MonarchClient(MonarchCookieAuth(
             session_id="s", csrftoken="c",
         ))
@@ -323,7 +253,7 @@ class TestRequestShape:
             limit=250, offset=10,
         )
 
-        body = json.loads(_FakeSession.last_call["data"])
+        body = json.loads(_FakeMonarch.last_call["data"])
         assert body["operationName"] == "GetTransactionsList"
         assert body["variables"]["limit"] == 250
         assert body["variables"]["offset"] == 10
@@ -334,12 +264,12 @@ class TestRequestShape:
     async def test_get_transactions_asks_for_the_category_group_type(self, monkeypatch):
         """The store's uncategorized fallback reads `category.group.type`
         (ISSUE-1286), so the query has to select it."""
-        _install_fake_session(monkeypatch, body=json.dumps({"data": {}}))
+        _install_fake_monarch(monkeypatch, body=json.dumps({"data": {}}))
         client = MonarchClient(MonarchCookieAuth(session_id="s", csrftoken="c"))
 
         await client.get_transactions(start_date="2026-01-01", end_date="2026-02-01")
 
-        query = " ".join(json.loads(_FakeSession.last_call["data"])["query"].split())
+        query = " ".join(json.loads(_FakeMonarch.last_call["data"])["query"].split())
         assert "category { id name group { id type __typename } __typename }" in query
 
 
@@ -351,7 +281,7 @@ class TestRequestShape:
 class TestErrorHandling:
     @pytest.mark.asyncio
     async def test_403_csrf_failure_raises_auth_error(self, monkeypatch):
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, status=403,
             body='{"detail":"CSRF Failed: Referer checking failed - no Referer."}',
         )
@@ -364,7 +294,7 @@ class TestErrorHandling:
 
     @pytest.mark.asyncio
     async def test_401_raises_auth_error(self, monkeypatch):
-        _install_fake_session(monkeypatch, status=401, body='{"detail":"unauth"}')
+        _install_fake_monarch(monkeypatch, status=401, body='{"detail":"unauth"}')
         client = MonarchClient(MonarchCookieAuth(session_id="s", csrftoken="c"))
 
         with pytest.raises(MonarchAuthError):
@@ -372,7 +302,7 @@ class TestErrorHandling:
 
     @pytest.mark.asyncio
     async def test_500_raises_api_error(self, monkeypatch):
-        _install_fake_session(monkeypatch, status=500, body="server died")
+        _install_fake_monarch(monkeypatch, status=500, body="server died")
         client = MonarchClient(MonarchCookieAuth(session_id="s", csrftoken="c"))
 
         with pytest.raises(MonarchAPIError):
@@ -380,7 +310,7 @@ class TestErrorHandling:
 
     @pytest.mark.asyncio
     async def test_graphql_errors_array_raises_api_error(self, monkeypatch):
-        _install_fake_session(monkeypatch, body=json.dumps({
+        _install_fake_monarch(monkeypatch, body=json.dumps({
             "errors": [{"message": "field not found"}],
         }))
         client = MonarchClient(MonarchCookieAuth(session_id="s", csrftoken="c"))
@@ -394,6 +324,19 @@ class TestErrorHandling:
             MonarchClient(MonarchCookieAuth(session_id="", csrftoken="c"))
         with pytest.raises(MonarchAuthError):
             MonarchClient(MonarchCookieAuth(session_id="s", csrftoken=""))
+
+    @pytest.mark.parametrize("value", ["abc…", "abc ", "abc\n", "a\x00c"])
+    @pytest.mark.parametrize("name", ["session_id", "csrftoken"])
+    def test_a_value_no_cookie_can_hold_is_named_and_not_shown(self, name, value):
+        """DevTools shortens a long value with an ellipsis, which is easy to
+        copy, and httpx refuses to send any of these."""
+        cookies = {"session_id": "s", "csrftoken": "c", name: value}
+
+        with pytest.raises(MonarchAuthError) as exc:
+            MonarchClient(MonarchCookieAuth(**cookies))
+
+        assert name in str(exc.value)
+        assert "abc" not in str(exc.value)
 
 
 # -----------------------------------------------------------------------------
@@ -417,7 +360,7 @@ class TestLoginWithCredentials:
 
     @pytest.mark.asyncio
     async def test_login_posts_expected_payload(self, monkeypatch):
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, body=json.dumps({"token": "x"}),
             set_cookies={"session_id": "SID-new", "csrftoken": "CSRF-new"},
         )
@@ -426,7 +369,7 @@ class TestLoginWithCredentials:
             email="alice@example.com", password="hunter2",
         )
 
-        call = _FakeSession.last_call
+        call = _FakeMonarch.last_call
         assert call["url"] == WEB_LOGIN_URL
         # Headers Django CSRF + the API expect on the login route.
         assert call["headers"]["Origin"] == APP_ORIGIN
@@ -451,7 +394,7 @@ class TestLoginWithCredentials:
 
     @pytest.mark.asyncio
     async def test_login_with_mfa_includes_totp(self, monkeypatch):
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, body=json.dumps({"token": "x"}),
             set_cookies={"session_id": "s", "csrftoken": "c"},
         )
@@ -459,12 +402,12 @@ class TestLoginWithCredentials:
         await MonarchClient.login_with_credentials(
             email="a@b.com", password="pw", mfa_totp="123456",
         )
-        body = json.loads(_FakeSession.last_call["data"])
+        body = json.loads(_FakeMonarch.last_call["data"])
         assert body["totp"] == "123456"
 
     @pytest.mark.asyncio
     async def test_mfa_required_distinguished_from_generic_403(self, monkeypatch):
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, status=403,
             body=json.dumps({"detail": "MFA token required",
                              "error_code": "REQUIRES_MFA"}),
@@ -477,7 +420,7 @@ class TestLoginWithCredentials:
 
     @pytest.mark.asyncio
     async def test_generic_403_is_auth_error(self, monkeypatch):
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, status=403, body=json.dumps({"detail": "wrong password"}),
         )
 
@@ -492,7 +435,7 @@ class TestLoginWithCredentials:
         checks them *after* validating credentials, so a wrong value can only
         be caught by a real login — which is how 2025.10.0 went stale
         unnoticed (ISSUE: 503 on correct credentials, 2026-07-30)."""
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, body=json.dumps({"token": "x"}),
             set_cookies={"session_id": "s", "csrftoken": "c"},
         )
@@ -501,7 +444,7 @@ class TestLoginWithCredentials:
             email="a@b.com", password="pw",
         )
 
-        headers = _FakeSession.last_call["headers"]
+        headers = _FakeMonarch.last_call["headers"]
         assert headers["monarch-client"] == REST_CLIENT_NAME
         assert headers["monarch-client-version"] == CLIENT_VERSION
 
@@ -525,7 +468,7 @@ class TestWebLoginEndpoint:
     async def test_login_posts_to_the_web_cookie_endpoint(self, monkeypatch):
         """The token endpoint cannot serve this flow: it returns a bearer
         token, while every downstream call needs the session cookie pair."""
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, body=json.dumps({"id": "u1"}),
             set_cookies={"session_id": "s", "csrftoken": "c"},
         )
@@ -534,12 +477,12 @@ class TestWebLoginEndpoint:
             email="a@b.com", password="pw",
         )
 
-        assert _FakeSession.last_call["url"] == WEB_LOGIN_URL
-        assert _FakeSession.last_call["url"] != LEGACY_LOGIN_URL
+        assert _FakeMonarch.last_call["url"] == WEB_LOGIN_URL
+        assert _FakeMonarch.last_call["url"] != LEGACY_LOGIN_URL
 
     @pytest.mark.asyncio
     async def test_login_sends_platform_and_device_headers(self, monkeypatch):
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, body=json.dumps({"id": "u1"}),
             set_cookies={"session_id": "s", "csrftoken": "c"},
         )
@@ -548,7 +491,7 @@ class TestWebLoginEndpoint:
             email="a@b.com", password="pw",
         )
 
-        headers = _FakeSession.last_call["headers"]
+        headers = _FakeMonarch.last_call["headers"]
         assert headers["Client-Platform"] == CLIENT_PLATFORM
         assert headers["Device-UUID"]
 
@@ -556,7 +499,7 @@ class TestWebLoginEndpoint:
     async def test_login_bootstraps_csrf_and_echoes_it(self, monkeypatch):
         """Django's double-submit check compares the header against the
         cookie, so the token has to be fetched first and echoed back."""
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, body=json.dumps({"id": "u1"}),
             set_cookies={"session_id": "s", "csrftoken": "c"},
             set_cookies_on_get={"csrftoken": "CSRF-BOOT"},
@@ -566,15 +509,15 @@ class TestWebLoginEndpoint:
             email="a@b.com", password="pw",
         )
 
-        assert len(_FakeSession.csrf_get_calls) == 1
-        assert _FakeSession.last_call["headers"]["X-CSRFToken"] == "CSRF-BOOT"
+        assert len(_FakeMonarch.csrf_get_calls) == 1
+        assert _FakeMonarch.last_call["headers"]["X-CSRFToken"] == "CSRF-BOOT"
 
     @pytest.mark.asyncio
     async def test_login_proceeds_when_csrf_bootstrap_fails(self, monkeypatch):
         """Verified live: the endpoint reaches credential validation without a
         CSRF token, so a failed bootstrap must not block the attempt —
         degrading to no header beats refusing to try."""
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, body=json.dumps({"id": "u1"}),
             set_cookies={"session_id": "s", "csrftoken": "c"},
         )
@@ -583,14 +526,14 @@ class TestWebLoginEndpoint:
             email="a@b.com", password="pw",
         )
 
-        assert "X-CSRFToken" not in _FakeSession.last_call["headers"]
+        assert "X-CSRFToken" not in _FakeMonarch.last_call["headers"]
         assert out.session_id == "s"
 
     @pytest.mark.asyncio
     async def test_login_payload_matches_the_web_app(self, monkeypatch):
         """The app advertises the challenge types it can handle; omitting them
         lets Monarch pick one we cannot answer."""
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, body=json.dumps({"id": "u1"}),
             set_cookies={"session_id": "s", "csrftoken": "c"},
         )
@@ -599,7 +542,7 @@ class TestWebLoginEndpoint:
             email="alice@example.com", password="hunter2",
         )
 
-        assert json.loads(_FakeSession.last_call["data"]) == {
+        assert json.loads(_FakeMonarch.last_call["data"]) == {
             "username": "alice@example.com",
             "password": "hunter2",
             "supports_mfa": True,
@@ -613,7 +556,7 @@ class TestWebLoginEndpoint:
         """Live-confirmed 2026-07-30: with a device Monarch doesn't know, a
         *correct* password comes back as this. Reporting it as an auth error
         tells the user their password is wrong when it isn't."""
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, status=403,
             body=json.dumps({
                 "detail": "Retrieve the code from your email to continue login.",
@@ -630,7 +573,7 @@ class TestWebLoginEndpoint:
     async def test_email_otp_is_sent_in_its_own_field(self, monkeypatch):
         """`email_otp`, not `totp` — Monarch validates them separately, so
         putting an emailed code in the TOTP field fails as a bad code."""
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, body=json.dumps({"id": "u1"}),
             set_cookies={"session_id": "s", "csrftoken": "c"},
         )
@@ -639,7 +582,7 @@ class TestWebLoginEndpoint:
             email="a@b.com", password="pw", email_otp="820512",
         )
 
-        body = json.loads(_FakeSession.last_call["data"])
+        body = json.loads(_FakeMonarch.last_call["data"])
         assert body["email_otp"] == "820512"
         assert "totp" not in body
 
@@ -650,7 +593,7 @@ class TestWebLoginEndpoint:
         """The challenge must not be mistaken for a client rejection: retrying
         would spend a second attempt against a rate-limited endpoint and, worse,
         invalidate the code the user is in the middle of typing."""
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, status=403,
             body=json.dumps({
                 "detail": "Retrieve the code from your email to continue login.",
@@ -663,7 +606,7 @@ class TestWebLoginEndpoint:
                 email="a@b.com", password="pw",
             )
 
-        assert len(_FakeSession.post_calls) == 1
+        assert len(_FakeMonarch.post_calls) == 1
 
     def test_device_uuid_is_stable_per_account(self):
         """Monarch treats the device id as an identity. A value that changed
@@ -682,47 +625,30 @@ class TestClientVersionDiscovery:
 
     @pytest.mark.asyncio
     async def test_fetch_reads_version_manifest(self, monkeypatch):
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch,
             get_responses=[(200, json.dumps({"version": "v1.0.9999"}))],
         )
 
         assert await fetch_live_client_version() == "v1.0.9999"
-        assert _FakeSession.get_calls[0]["url"] == VERSION_URL
+        assert _FakeMonarch.get_calls[0]["url"] == VERSION_URL
 
     @pytest.mark.asyncio
     async def test_fetch_sends_explicit_user_agent(self, monkeypatch):
-        """Cloudflare fronts app.monarch.com and 403s aiohttp's default
-        `Python/3.x aiohttp/3.y` UA, so an unset User-Agent makes discovery
-        fail from a host where curl succeeds (verified live 2026-07-30).
-        Without this the whole self-heal is silently dead."""
-        _install_fake_session(
+        """Cloudflare fronts app.monarch.com and 403s an HTTP library's default
+        User-Agent, so an unset one makes discovery fail from a host where curl
+        succeeds (verified live 2026-07-30). Without this the whole self-heal
+        is silently dead."""
+        _install_fake_monarch(
             monkeypatch,
             get_responses=[(200, json.dumps({"version": "v1.0.9999"}))],
         )
 
         await fetch_live_client_version()
 
-        assert _FakeSession.get_calls[0]["headers"]["User-Agent"] == USER_AGENT
-        assert "aiohttp" not in USER_AGENT.lower()
+        assert _FakeMonarch.get_calls[0]["headers"]["User-Agent"] == USER_AGENT
+        assert "httpx" not in USER_AGENT.lower()
         assert "python" not in USER_AGENT.lower()
-
-    @pytest.mark.asyncio
-    async def test_fetch_raises_aiohttp_header_size_ceiling(self, monkeypatch):
-        """app.monarch.com's CSP header exceeds aiohttp's 8190-byte default,
-        which aborts the read as a bogus 400 before the body is parsed
-        (verified live 2026-07-30). A response header's size must not decide
-        whether discovery works."""
-        _install_fake_session(
-            monkeypatch,
-            get_responses=[(200, json.dumps({"version": "v1.0.9999"}))],
-        )
-
-        await fetch_live_client_version()
-
-        kwargs = _FakeSession.session_kwargs[0]
-        assert kwargs["max_field_size"] > 8190
-        assert kwargs["max_line_size"] > 8190
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("status,body", [
@@ -746,7 +672,7 @@ class TestClientVersionDiscovery:
     ):
         """Discovery must never raise — a failure just means we keep the
         compiled-in fallback."""
-        _install_fake_session(monkeypatch, get_responses=[(status, body)])
+        _install_fake_monarch(monkeypatch, get_responses=[(status, body)])
 
         assert await fetch_live_client_version() is None
 
@@ -755,7 +681,7 @@ class TestClientVersionDiscovery:
         """The discovered value goes straight into an HTTP request header, so
         a remote payload carrying CR/LF must be refused rather than smuggled
         into the request as extra headers."""
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch,
             get_responses=[(200, json.dumps({
                 "version": "v1.0.1\r\nX-Injected: yes",
@@ -767,9 +693,9 @@ class TestClientVersionDiscovery:
     @pytest.mark.asyncio
     async def test_fetch_returns_the_value_it_validated(self, monkeypatch):
         """The regex runs against `version.strip()`, so the stripped value is
-        what must be returned. Returning the raw one would hand aiohttp a
+        what must be returned. Returning the raw one would hand httpx a
         header value with a trailing newline that was never checked."""
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch,
             get_responses=[(200, json.dumps({"version": " v1.0.1\r\n "}))],
         )
@@ -778,15 +704,10 @@ class TestClientVersionDiscovery:
 
     @pytest.mark.asyncio
     async def test_fetch_returns_none_on_transport_error(self, monkeypatch):
-        _reset_fake_session()
+        def down(request):
+            raise httpx.ConnectError("network down", request=request)
 
-        class _Boom:
-            def __init__(self, **_kw):
-                raise OSError("network down")
-
-        monkeypatch.setattr(
-            "istota.money._vendor.monarch_client.aiohttp.ClientSession", _Boom,
-        )
+        _install_transport(monkeypatch, down)
 
         assert await fetch_live_client_version() is None
 
@@ -799,7 +720,7 @@ class TestOutdatedClientRecovery:
         """The headline behaviour: discovery happens *first*, so a cold process
         with a stale constant costs one 23-byte GET rather than a failed
         credential submission against a CAPTCHA-gated endpoint."""
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, body=json.dumps({"token": "x"}),
             get_responses=[(200, json.dumps({"version": "v1.0.4242"}))],
             set_cookies={"session_id": "s", "csrftoken": "c"},
@@ -807,8 +728,8 @@ class TestOutdatedClientRecovery:
 
         await MonarchClient.login_with_credentials(email="a@b.com", password="pw")
 
-        assert len(_FakeSession.post_calls) == 1  # no wasted attempt
-        assert _FakeSession.post_calls[0]["headers"][
+        assert len(_FakeMonarch.post_calls) == 1  # no wasted attempt
+        assert _FakeMonarch.post_calls[0]["headers"][
             "monarch-client-version"] == "v1.0.4242"
 
     @pytest.mark.asyncio
@@ -817,7 +738,7 @@ class TestOutdatedClientRecovery:
     ):
         """An unreachable manifest must not block login — the constant is a
         worse guess, not a blocker."""
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, body=json.dumps({"token": "x"}),
             get_responses=[(503, "<html>down</html>")],
             set_cookies={"session_id": "s", "csrftoken": "c"},
@@ -825,7 +746,7 @@ class TestOutdatedClientRecovery:
 
         await MonarchClient.login_with_credentials(email="a@b.com", password="pw")
 
-        assert _FakeSession.post_calls[0]["headers"][
+        assert _FakeMonarch.post_calls[0]["headers"][
             "monarch-client-version"] == CLIENT_VERSION
 
     @pytest.mark.asyncio
@@ -835,7 +756,7 @@ class TestOutdatedClientRecovery:
         """If the pre-fetched version is refused anyway (it went stale between
         the fetch and the post, or the manifest was down), re-read and retry
         once."""
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch,
             post_responses=[
                 (403, _OUTDATED_BODY),
@@ -853,17 +774,17 @@ class TestOutdatedClientRecovery:
             email="a@b.com", password="pw",
         )
 
-        assert len(_FakeSession.post_calls) == 2
-        assert _FakeSession.post_calls[0]["headers"][
+        assert len(_FakeMonarch.post_calls) == 2
+        assert _FakeMonarch.post_calls[0]["headers"][
             "monarch-client-version"] == "v1.0.1000"
-        assert _FakeSession.post_calls[1]["headers"][
+        assert _FakeMonarch.post_calls[1]["headers"][
             "monarch-client-version"] == "v1.0.4242"
         assert out.session_id == "SID-new"
         assert out.csrftoken == "CSRF-new"
 
     @pytest.mark.asyncio
     async def test_credentials_are_resent_verbatim_on_retry(self, monkeypatch):
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch,
             post_responses=[
                 (403, _OUTDATED_BODY),
@@ -881,7 +802,7 @@ class TestOutdatedClientRecovery:
             email="a@b.com", password="pw", mfa_totp="123456",
         )
 
-        first, second = (json.loads(c["data"]) for c in _FakeSession.post_calls)
+        first, second = (json.loads(c["data"]) for c in _FakeMonarch.post_calls)
         assert first == second
         assert second["totp"] == "123456"
 
@@ -891,7 +812,7 @@ class TestOutdatedClientRecovery:
         already validated — and consumed — the one-time code. Reporting the
         retry's rejection as bad credentials would send an MFA user off to
         re-check a password that is fine."""
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch,
             post_responses=[
                 (403, _OUTDATED_BODY),
@@ -915,7 +836,7 @@ class TestOutdatedClientRecovery:
     ):
         """Only the MFA case is reinterpreted — a passwordless-account failure
         must still read as a credential rejection."""
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch,
             post_responses=[
                 (403, _OUTDATED_BODY),
@@ -937,22 +858,22 @@ class TestOutdatedClientRecovery:
         self, monkeypatch,
     ):
         """Cached process-wide — a second login must not refetch."""
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, body=json.dumps({"token": "x"}),
             get_responses=[(200, json.dumps({"version": "v1.0.4242"}))],
             set_cookies={"session_id": "s", "csrftoken": "c"},
         )
         await MonarchClient.login_with_credentials(email="a@b.com", password="pw")
 
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, body=json.dumps({"token": "x"}),
             set_cookies={"session_id": "s2", "csrftoken": "c2"},
         )
         await MonarchClient.login_with_credentials(email="a@b.com", password="pw")
 
-        assert len(_FakeSession.post_calls) == 1
-        assert _FakeSession.get_calls == []
-        assert _FakeSession.post_calls[0]["headers"][
+        assert len(_FakeMonarch.post_calls) == 1
+        assert _FakeMonarch.get_calls == []
+        assert _FakeMonarch.post_calls[0]["headers"][
             "monarch-client-version"] == "v1.0.4242"
 
     @pytest.mark.asyncio
@@ -962,7 +883,7 @@ class TestOutdatedClientRecovery:
         """If the re-read agrees with what was just refused — including the
         case where the manifest is down and we keep the same value — resending
         identical bytes would only burn a second attempt."""
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, status=403, body=_OUTDATED_BODY,
             get_responses=[
                 (200, json.dumps({"version": "v1.0.4242"})),
@@ -974,14 +895,14 @@ class TestOutdatedClientRecovery:
             await MonarchClient.login_with_credentials(
                 email="a@b.com", password="pw",
             )
-        assert len(_FakeSession.post_calls) == 1
+        assert len(_FakeMonarch.post_calls) == 1
         assert "v1.0.4242" in str(exc.value)
 
     @pytest.mark.asyncio
     async def test_outdated_with_unreachable_manifest_does_not_retry(
         self, monkeypatch,
     ):
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, status=403, body=_OUTDATED_BODY,
             get_responses=[(503, "<html>nope</html>"), (503, "<html>nope</html>")],
         )
@@ -990,7 +911,7 @@ class TestOutdatedClientRecovery:
             await MonarchClient.login_with_credentials(
                 email="a@b.com", password="pw",
             )
-        assert len(_FakeSession.post_calls) == 1
+        assert len(_FakeMonarch.post_calls) == 1
         assert VERSION_URL in str(exc.value)
 
     @pytest.mark.asyncio
@@ -1002,7 +923,7 @@ class TestOutdatedClientRecovery:
         two-attempt sequence, doubling the failed-login rate against a gate the
         module documents as sticky. Keeping it means the next call
         short-circuits after one attempt."""
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch,
             post_responses=[(403, _OUTDATED_BODY), (403, _OUTDATED_BODY)],
             get_responses=[
@@ -1015,7 +936,7 @@ class TestOutdatedClientRecovery:
             await MonarchClient.login_with_credentials(
                 email="a@b.com", password="pw",
             )
-        assert len(_FakeSession.post_calls) == 2
+        assert len(_FakeMonarch.post_calls) == 2
         assert "v1.0.4242" in str(exc.value)
         assert monarch_client._discovered_version == "v1.0.4242"
 
@@ -1025,7 +946,7 @@ class TestOutdatedClientRecovery:
     ):
         """A wrong password costs the one pre-fetch and nothing more — no
         re-read, no second login attempt."""
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, status=403,
             body=json.dumps({"detail": "wrong password"}),
             get_responses=[(200, json.dumps({"version": "v1.0.4242"}))],
@@ -1035,8 +956,8 @@ class TestOutdatedClientRecovery:
             await MonarchClient.login_with_credentials(
                 email="a@b.com", password="pw",
             )
-        assert len(_FakeSession.post_calls) == 1
-        assert len(_FakeSession.get_calls) == 1
+        assert len(_FakeMonarch.post_calls) == 1
+        assert len(_FakeMonarch.get_calls) == 1
 
     @pytest.mark.asyncio
     async def test_captcha_required_distinguished(self, monkeypatch):
@@ -1045,7 +966,7 @@ class TestOutdatedClientRecovery:
         flagged. Once tripped, programmatic login is permanently dead for
         that (account, IP) pair — UI must route the user to cookie-paste.
         """
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, status=429,
             body=json.dumps({
                 "detail": "CAPTCHA is required to proceed.",
@@ -1067,7 +988,7 @@ class TestOutdatedClientRecovery:
     async def test_404_treated_as_auth_error(self, monkeypatch):
         """Monarch returns 404 (not 401) for 'Invalid email and password
         combination'. Verified live 2026-05-15."""
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, status=404,
             body=json.dumps({"detail": "Invalid email and password combination"}),
         )
@@ -1085,7 +1006,7 @@ class TestOutdatedClientRecovery:
             "<!DOCTYPE html><html><head><title>Just a moment...</title></head>"
             "<body>Cloudflare attention required (Ray ID: abc123)</body></html>"
         )
-        _install_fake_session(monkeypatch, status=403, body=cf_body)
+        _install_fake_monarch(monkeypatch, status=403, body=cf_body)
 
         with pytest.raises(MonarchCloudflareBlocked) as exc:
             await MonarchClient.login_with_credentials(
@@ -1098,7 +1019,7 @@ class TestOutdatedClientRecovery:
 
     @pytest.mark.asyncio
     async def test_login_2xx_but_no_cookies_raises(self, monkeypatch):
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, body=json.dumps({"token": "x"}),
             set_cookies=None,  # no cookies set
         )
@@ -1235,7 +1156,7 @@ class TestFetchMonarchTransactions:
         self, monkeypatch,
     ):
         """The same refusal through the real GraphQL client and HTTP seam."""
-        _install_fake_session(monkeypatch, body=json.dumps({
+        _install_fake_monarch(monkeypatch, body=json.dumps({
             "data": {"allTransactions": {"results": [{"id": "t-1"}]}},
         }))
         config = _config_with(session_id="s", csrftoken="c")
@@ -1257,7 +1178,7 @@ class TestFetchMonarchTransactions:
 
     @pytest.mark.asyncio
     async def test_returns_results_array(self, monkeypatch):
-        _install_fake_session(monkeypatch, body=json.dumps({
+        _install_fake_monarch(monkeypatch, body=json.dumps({
             "data": {"allTransactions": {
                 "totalCount": 1,
                 "results": [{"id": "t-1", "amount": 1.0}],
@@ -1274,7 +1195,7 @@ class TestFetchMonarchTransactions:
         the offset the first page ended at."""
         first = [{"id": f"t-{i}"} for i in range(500)]
         second = [{"id": f"t-{i}"} for i in range(500, 520)]
-        _install_fake_session(monkeypatch, post_responses=[
+        _install_fake_monarch(monkeypatch, post_responses=[
             (200, json.dumps({"data": {"allTransactions": {
                 "totalCount": 520, "results": first,
             }}})),
@@ -1289,7 +1210,7 @@ class TestFetchMonarchTransactions:
         assert len(result) == 520
         offsets = [
             json.loads(call["data"])["variables"]["offset"]
-            for call in _FakeSession.post_calls
+            for call in _FakeMonarch.post_calls
         ]
         assert offsets == [0, 500]
 
@@ -1297,7 +1218,7 @@ class TestFetchMonarchTransactions:
 class TestFetchTransactionsByIds:
     @pytest.mark.asyncio
     async def test_filters_to_requested_ids(self, monkeypatch):
-        _install_fake_session(monkeypatch, body=json.dumps({
+        _install_fake_monarch(monkeypatch, body=json.dumps({
             "data": {"allTransactions": {"totalCount": 3, "results": [
                 {"id": "a"}, {"id": "b"}, {"id": "c"},
             ]}},
@@ -1369,7 +1290,7 @@ class TestDebugMonarchCommand:
         return CliRunner().invoke(cli, ["-u", "u", "debug-monarch"], obj=obj)
 
     def test_returns_ok_envelope_on_success(self, monkeypatch, tmp_path):
-        _install_fake_session(monkeypatch, body=json.dumps({
+        _install_fake_monarch(monkeypatch, body=json.dumps({
             "data": {"me": {"id": "u-1", "email": "bob@example.com"}},
         }))
 
@@ -1382,14 +1303,14 @@ class TestDebugMonarchCommand:
         }
 
     def test_checks_a_store_user_with_no_profile(self, monkeypatch, tmp_path):
-        _install_fake_session(monkeypatch, body=json.dumps({
+        _install_fake_monarch(monkeypatch, body=json.dumps({
             "data": {"me": {"id": "u-1", "email": "bob@example.com"}},
         }))
         result = self._run(tmp_path, with_profile=False)
         assert json.loads(result.output)["auth_ok"] is True, result.output
 
     def test_returns_error_envelope_on_403(self, monkeypatch, tmp_path):
-        _install_fake_session(
+        _install_fake_monarch(
             monkeypatch, status=403,
             body='{"detail":"CSRF Failed: Referer checking failed - no Referer."}',
         )

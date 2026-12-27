@@ -16,7 +16,9 @@ dependencies = [
     # answer requests gets.
     "certifi>=2026.10.18",
     "urllib3>=2.8.1",
-    "croniter>=2.0.0",
+    # 7 and 8 fire some schedules at other times: `0 0 */5 * 0-6` is every five
+    # days here and every day under 8. A stored job would move by itself.
+    "croniter>=2.0.0,<7",
     "tomli>=2.4.0",
     "tomli-w>=1.0.0",
     "cryptography>=50",
@@ -59,7 +61,7 @@ dev = [
 ]
 calendar = [
     "caldav>=1.3,<2",
-    "icalendar>=5.0.0",
+    "icalendar>=7.0",
     "recurring-ical-events>=3.0.0",
     # `sharing/ics.py` walks RRULEs with `dateutil.rrule` itself (#1274), so
     # it is declared here rather than left to icalendar's own dependency.
@@ -82,7 +84,7 @@ memory-search = [
     # What the embedding model runs on. `memory/search.py` imports each itself,
     # so none is left to arrive through another package.
     "onnxruntime>=1.24",
-    "tokenizers>=0.22",
+    "tokenizers>=1.0",
     "huggingface-hub>=1.0",
     "numpy>=2.0",
 ]
@@ -92,7 +94,10 @@ whisper = [
     "transcribe-cpp==0.6.0",
     "huggingface-hub>=1.0",
     "psutil>=5.9.0",
-    "av>=11",
+    # 19 drops the `metadata_errors` argument, without which 18, the last for
+    # Python 3.11, refuses a file whose title is not UTF-8. 19.2 is to support
+    # 3.11 again.
+    "av>=11,<19",
     "numpy>=2.0",
 ]
 # The WebSocket client for the Talk signaling transport ([talk.signaling]).
@@ -130,7 +135,11 @@ web = [
     # 0.137 makes `router.routes` a tree; `serve.py` and tests read it as a list.
     "fastapi>=0.100.0,<0.137",
     "uvicorn>=0.20.0",
-    "authlib>=1.3.0",
+    # The sign-in. Under 1.9.1 an ID token can skip its nonce check.
+    "authlib>=1.9.1",
+    # What authlib talks to the provider with. It falls back to httpx, with a
+    # deprecation warning, where nothing else brings this in.
+    "httpx2>=2.18",
     "itsdangerous>=2.1.0",
     "python-multipart>=0.0.31",
     # Named because `webui/app.py` imports it directly rather than through
@@ -158,9 +167,6 @@ money = [
     # Arrives through weasyprint's fonttools. Declared for the floor, because
     # httpx and requests decode `Content-Encoding: br` with it once installed.
     "brotli>=1.2.1",
-    # Used by the vendored Monarch client (money/_vendor/monarch_client.py)
-    # to talk to api.monarch.com over HTTP with cookie-based auth.
-    "aiohttp>=3.10",
     # Ticker metadata for portfolio auto-classification. Also in `markets`;
     # listed here because the portfolio module advertises ticker lookup as
     # its primary classification tier, and a `istota[local,money]` install
@@ -356,7 +362,7 @@ enable_error_code = ["ignore-without-code"]
 [[tool.mypy.overrides]]
 # Installed, with no types of their own. Named, so a misspelled import of
 # anything else is still an error.
-module = ["lxml.*", "pyrage.*", "requests.*"]
+module = ["lxml.*", "pyrage.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
@@ -388,6 +394,8 @@ markers = [
 ]
 addopts = "-m 'not integration and not live and not linux and not image and not smoke and not full and not testbed and not vm and not ml' -n auto"
 asyncio_mode = "auto"
+# The value it has by default; pytest-asyncio 1.5 warns in every run without it.
+asyncio_default_fixture_loop_scope = "function"
 
 [dependency-groups]
 dev = [
@@ -454,9 +462,9 @@ dev = [
     #   rather than a tool install in the Linux runner, because it reads the
     #   types of the installed dependencies.
     "mypy==2.5.0",
-    "flask>=3.1.0",
+    "flask>=3.1.3",
     # pypdf: `tests/test_browser_pdf_text.py` runs the browser image's PDF
     #   child for real. Pinned to `docker/browser/requirements.txt`'s version,
     #   which that file holds equal.
-    "pypdf==6.20.1",
+    "pypdf==7.4.2",
 ]

@@ -43,7 +43,9 @@ def _cheap_password_hash(monkeypatch):
 
 def _install(mod, monkeypatch, config):
     monkeypatch.setattr(mod, "_config", config)
-    monkeypatch.setattr(mod.app.state, "istota_config", config, raising=False)
+    # Not `setattr`: a test may install twice, and pytest 9.2 undoes each patch
+    # of a Starlette `State` attribute by deleting it.
+    monkeypatch.setitem(mod.app.state._state, "istota_config", config)
 
 
 @pytest.fixture

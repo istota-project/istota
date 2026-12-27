@@ -77,6 +77,20 @@ class TestNextFireAfter:
         assert next_fire_after("*/5 * * * *", after, NY) == _utc(2026, 11, 1, 6, 5)
 
 
+@pytest.mark.parametrize("cron, days", [
+    ("0 9 */5 * 0-6", [6, 11, 16]),
+    ("0 9 13 * fri#2", [10, 14]),
+    ("0 9 13 * 5", [3, 10, 13, 17]),
+])
+def test_a_stored_schedule_keeps_the_days_it_was_written_for(cron, days):
+    """croniter 7 and 8 read the first two differently, and nobody edited the job."""
+    fires, at = [], _utc(2026, 7, 1, 12, 0)
+    while len(fires) < len(days):
+        at = next_fire_after(cron, at, timezone.utc)
+        fires.append(at.day)
+    assert fires == days
+
+
 class TestDayStart:
     def test_a_midnight_slot_belongs_to_tomorrow(self):
         start = day_start(_utc(2026, 7, 1, 15, 0), NY)

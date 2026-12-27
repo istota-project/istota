@@ -357,14 +357,15 @@ def _stamp(value: str | None) -> datetime:
 
 def render_feed(conn: sqlite3.Connection, config, user_id: str) -> bytes:
     """Every confirmed event of the user as one ``VCALENDAR``; the same rows give the same bytes."""
-    from icalendar import Calendar, Event
+    from icalendar import Calendar, Event, vText
 
     cal = Calendar()
     cal.add("prodid", "-//Istota//istota calendar//EN")
     cal.add("version", "2.0")
     cal.add("calscale", "GREGORIAN")
     cal.add("method", "PUBLISH")
-    cal.add("x-wr-calname", config.bot_name or "Istota")
+    # As text, or icalendar writes a property it does not know unescaped.
+    cal.add("x-wr-calname", vText(config.bot_name or "Istota"))
     for event in events_for_user(conn, user_id):
         item = Event()
         item.add("uid", event.uid)

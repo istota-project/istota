@@ -1750,6 +1750,20 @@ class TestOneOccurrence:
         assert not stored.deleted
         assert _occurrences(stored.saved) == [o for o in _STANDUP_BEFORE if o[1] != self.NOV_2]
 
+    @pytest.mark.parametrize("line", ["EXDATE:junk", "SEQUENCE:junk", "DTSTAMP:junk"])
+    def test_a_property_that_does_not_parse_stops_no_change(self, line):
+        from istota.skills.calendar import delete_event, get_event_by_uid
+
+        damaged = _STANDUP_ICS.replace("BEGIN:VEVENT\r\n", f"BEGIN:VEVENT\r\n{line}\r\n", 1)
+        client, _ = _object_client(damaged)
+        assert get_event_by_uid(client, _SERIES_URL, "standup@example").summary == "Standup"
+        client, stored = _object_client(damaged)
+        update_event(client, _SERIES_URL, "standup@example", recurrence_id=self.NOV_2, summary="Renamed")
+        assert ("Renamed", self.NOV_2) in _occurrences(stored.saved)
+        client, stored = _object_client(damaged)
+        assert delete_event(client, _SERIES_URL, "standup@example", recurrence_id=self.NOV_2)
+        assert _occurrences(stored.saved) == [o for o in _STANDUP_BEFORE if o[1] != self.NOV_2]
+
     def test_an_already_moved_occurrence_is_edited_where_it_is(self):
         client, stored = _object_client(_STANDUP_ICS)
         nov_16 = datetime(2026, 11, 16, 9, 0, tzinfo=_LA)
@@ -1922,6 +1936,8 @@ class TestAnAllDaySeries:
             assert cmd_delete(args)["status"] == "ok"
         assert [start for _, start in _occurrences(stored.saved, date(2026, 10, 1), date(2027, 1, 1))] == [
             date(2026, 11, 2), date(2026, 11, 16), date(2026, 11, 23)]
+        # A bare date in an EXDATE is a malformed time to a strict reader.
+        assert "EXDATE;VALUE=DATE:20261109" in stored.saved
 
     def test_a_time_does_not_name_a_day_of_an_all_day_series(self):
         from istota.skills.calendar import RecurringEventRefused, delete_event

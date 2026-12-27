@@ -13,3 +13,225 @@ id = "GHSA-rr9w-vmjp-9cg9"
 package = "pillow"
 reason = "No fixed release yet. The crash needs an ImageMath divide or modulo, and neither Istota nor the browser image uses ImageMath."
 review_by = 2027-02-28
+
+[[accepted]]
+id = "GHSA-6655-6qjp-jx7x"
+package = "soupsieve"
+reason = "Python below 3.11.5 alone gets this version, and the fixes need a newer Python. The image runs 3.12 and gets 4.1.6. Only yfinance brings it in, and it parses Yahoo's page with no CSS selector, which is what soupsieve is for."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-7g44-g9rc-x53w"
+package = "soupsieve"
+reason = "Python below 3.11.5 alone gets this version, and the fixes need a newer Python. The image runs 3.12 and gets 4.1.6. Only yfinance brings it in, and it uses no CSS selector."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-mmhr-3c5m-f64f"
+package = "soupsieve"
+reason = "Python below 3.11.5 alone gets this version, and the fixes need a newer Python. The image runs 3.12 and gets 4.1.6. Only yfinance brings it in, and it uses no CSS selector."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-pfhg-q3qv-9q6r"
+package = "@sveltejs/kit"
+reason = "Fixed in Kit 3 alone, a major. The flaw is in the redirect after an enhanced form, and the app has no form action and no `use:enhance`; it is a static build served by FastAPI."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-27mw-82g8-phjj"
+package = "@sveltejs/kit"
+reason = "Fixed in Kit 3 alone, a major. It needs a page that sets its cache-control header from untrusted input while it is prerendered, and no route calls `setHeaders`."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-3r8g-jcqq-3p5j"
+package = "@sveltejs/kit"
+reason = "Fixed after 3.1.0. It is a crash of Kit's own server in remote functions. The app has none and ships no Kit server."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-6cf5-gc4q-fm3x"
+package = "@sveltejs/kit"
+reason = "Fixed after 3.1.0. It concerns `query.batch` remote functions, which the app does not have, in a Kit server, which it does not ship."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-pxg6-pf52-xh8x"
+package = "cookie"
+reason = "Kit 2 pins 0.6. It takes cookie names and paths from Kit's own server code; the static build runs none, and FastAPI sets every cookie."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-82fw-gwwq-j7x9"
+package = "vitest"
+reason = "Fixed in vitest 4, a major of a test tool. A web page or client has to reach vitest's own server, which browser mode and `--ui` start; the suite runs `vitest run` under jsdom."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-82fw-gwwq-j7x9"
+package = "@vitest/mocker"
+reason = "Fixed in vitest 4, a major of a test tool. The file read is through the mock plugin on a listening dev server, and `vitest run` under jsdom starts none."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-qxg6-89mg-rqv8"
+package = "@vitest/mocker"
+reason = "Fixed in vitest 4, a major of a test tool. Mocks are registered over the browser mode socket, and the suite does not use browser mode."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-5gmw-xhrv-c9v3"
+package = "tinypool"
+reason = "No fix below 2.1.1, and vitest 3 and Docusaurus 3.10 need 1.x. It needs a polluted Object.prototype first; the pool runs our own test files and our own docs pages, on the machine that builds them."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-85c8-ppgw-ccpr"
+package = "tinypool"
+reason = "No fix below 2.1.2, and vitest 3 and Docusaurus 3.10 need 1.x. It needs a polluted Object.prototype first; the options come from vitest and Docusaurus, not from input."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-2xp8-p559-r942"
+package = "css-what"
+reason = "docs-site only, and the image does not ship it. The selectors it parses are fixed ones in svgo, cheerio and pretty-error, run over our pages and icons."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-4x64-245j-54h4"
+package = "css-what"
+reason = "docs-site only, and the image does not ship it. svgo writes selectors back from the styles of our own SVG files, and nobody else supplies one."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-9j36-46c5-8qff"
+package = "css-what"
+reason = "docs-site only, and the image does not ship it. The selectors svgo writes back come from our own SVG files, which nest none."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-42h4-gpjh-8xhf"
+package = "domutils"
+reason = "docs-site only, and the image does not ship it. cheerio reads the pages Docusaurus built from our own markdown, so a slow document would be one of ours."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-5pwf-qwq7-cwxj"
+package = "domutils"
+reason = "docs-site only, and the image does not ship it. The documents searched are built from our own markdown; one nested deep enough would fail our build."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-67qx-9g9r-35qr"
+package = "domutils"
+reason = "docs-site only, and the image does not ship it. `getFeed()` reads RSS and Atom, and nothing in the docs build calls it."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-f3vc-4w2g-4762"
+package = "domutils"
+reason = "docs-site only, and the image does not ship it. Text is taken out of pages built from our own markdown, which are not nested that deep."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-pvqx-4ghw-x6gp"
+package = "domutils"
+reason = "docs-site only, and the image does not ship it. Nodes are compared in pages built from our own markdown, so the cost is ours alone."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-qx47-vpjg-465w"
+package = "domutils"
+reason = "docs-site only, and the image does not ship it. `find()` runs over pages built from our own markdown, so the cost is ours alone."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-wp8c-jm64-5g84"
+package = "parse5"
+reason = "docs-site only, and the image does not ship it. The copy that reads raw HTML in our markdown is at the fixed 8.1.1; 7.3.0 is cheerio's, which reads the built pages."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-4mjr-xmp4-gh2g"
+package = "qs"
+reason = "docs-site only, and the image does not ship it. express parses query strings with it in the local preview server, on localhost."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-6pq8-jhm2-2vcw"
+package = "qs"
+reason = "docs-site only, and the image does not ship it. express parses with it and never calls `stringify`, where the flaw is, and only in the local preview server."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-5c6j-r48x-rmvq"
+package = "serialize-javascript"
+reason = "docs-site only, and the image does not ship it. The two webpack plugins serialize their own options as a cache key, and those are ours."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-m5mm-p8h7-m29v"
+package = "serialize-javascript"
+reason = "docs-site only, and the image does not ship it. The webpack plugins' output is a cache key and a worker argument, and is never written into a page."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-qj8w-gfj5-8c6v"
+package = "serialize-javascript"
+reason = "docs-site only, and the image does not ship it. The webpack plugins serialize their own options, so no crafted object reaches it."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-w5hq-g745-h8pq"
+package = "uuid"
+reason = "docs-site only, and the image does not ship it. The flaw is in v3, v5 and v6 with a caller's buffer. sockjs calls v4 with none, in the local preview server."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-7487-9gcw-9w8w"
+package = "websocket-driver"
+reason = "docs-site only, and the image does not ship it. Webpack's preview server uses it for live reload. A client that can open that socket on localhost can stop or bloat the preview with empty fragments, and nothing else."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-9g4r-f5gq-qjrr"
+package = "websocket-driver"
+reason = "docs-site only, and the image does not ship it. Webpack's preview server uses it for live reload. A client that can open that socket on localhost can stop or bloat the preview with one pong frame, and nothing else."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-c4gv-fww2-jp3r"
+package = "websocket-driver"
+reason = "docs-site only, and the image does not ship it. Webpack's preview server uses it for live reload. A client that can open that socket on localhost can stop or bloat the preview with a malformed old-style handshake, and nothing else."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-j7r2-xppq-m353"
+package = "websocket-driver"
+reason = "docs-site only, and the image does not ship it. Webpack's preview server uses it for live reload. A client that can open that socket on localhost can stop or bloat the preview with many small fragments, and nothing else."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-mxfr-rg9v-vp3c"
+package = "websocket-driver"
+reason = "docs-site only, and the image does not ship it. Webpack's preview server uses it for live reload. A client that can open that socket on localhost can stop or bloat the preview with data sent with the handshake, and nothing else."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-pgmr-8h6h-x8vv"
+package = "websocket-driver"
+reason = "docs-site only, and the image does not ship it. Webpack's preview server uses it for live reload. A client that can open that socket on localhost can stop or bloat the preview with data sent after the close, and nothing else."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-v36f-rjg3-3v46"
+package = "websocket-driver"
+reason = "docs-site only, and the image does not ship it. Webpack's preview server uses it for live reload. A client that can open that socket on localhost can stop or bloat the preview with a crafted message, and nothing else."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-v674-7268-hvqh"
+package = "websocket-driver"
+reason = "docs-site only, and the image does not ship it. Webpack's preview server uses it for live reload. A client that can open that socket on localhost can stop or bloat the preview with data after the socket closed, and nothing else."
+review_by = 2027-02-26

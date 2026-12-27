@@ -1,33 +1,54 @@
-"""End-to-end probe for the Monarch programmatic-login flow.
+"""End-to-end probe for the Monarch sign-in, against the live service.
 
-Run this against the live api.monarch.com to verify two things:
+Run it from a terminal, and it asks for everything it needs without showing
+what is typed::
 
-1. Does ``MonarchClient.login_with_credentials`` actually work from this
-   host, or is Cloudflare in the way? (Server-side IPs frequently get
-   challenged; the cookie-paste workflow is the always-works fallback.)
-2. If login succeeds, do the captured cookies actually authenticate against
-   /graphql? (They should — the production code path uses them the same way.)
+    uv run python scripts/probe_monarch_login.py
 
-Usage::
+It signs in as the settings page does, then:
 
-    MM_EMAIL=alice@example.com MM_PASSWORD='hunter2' \
-        uv run python scripts/probe_monarch_login.py
+1. checks that the cookies came back;
+2. makes one GraphQL read with them;
+3. stores them encrypted in a throwaway database, reads them back, and fetches
+   the last week of transactions with a second client, as the daily sync does.
 
-If your account has TOTP MFA enabled, supply the *current* 6-digit code via
-``MM_MFA_TOTP``. We don't take the secret — generate the code yourself
-(authenticator app or ``oathtool --totp -b 'YOURSECRET'``).
+Nothing is kept, and no installation's config or database is read. The output
+holds no email address, password, code, cookie, token, amount or account name.
+The last line is ``PASS`` or ``FAIL``, and the exit code says which step:
 
-The script prints structured output and exits non-zero on any failure so it
-slots cleanly into a heartbeat or smoke test if we ever want to schedule it.
+    0  everything worked
+    1  no usable answer from Monarch (network, timeout, unexpected reply)
+    2  no terminal to ask on, or nothing entered
+    3  Cloudflare refused a request before it reached Monarch
+    4  an authenticator code is needed, or the one given was spent
+    5  Monarch refused the email, password or code, or answered with an error
+       whose status is printed
+    6  signed in, but a later step failed: the cookies do not work, or there
+       was no usable answer
+    7  Monarch refused the client's identity (its "update the app" answer)
+    8  Monarch wants a CAPTCHA
+    9  Monarch emailed a code and it was not entered
+   10  everything worked, but a request before the sign-in was refused, for the
+       client version or the CSRF token, and the sign-in went on without it
+
+``MM_EMAIL``, ``MM_PASSWORD``, ``MM_MFA_TOTP`` and ``MM_EMAIL_OTP`` answer the
+questions for a run with no terminal.
 """
 
 from __future__ import annotations
 
 import asyncio
+import getpass
 import json
+import logging
 import os
+import secrets
 import sys
+import tempfile
+from pathlib import Path
 
+from istota import db
+from istota.credentials import store
 from istota.money._vendor import monarch_client
 from istota.money._vendor.monarch_client import (
     MonarchAuthError,
@@ -40,114 +61,173 @@ from istota.money._vendor.monarch_client import (
     MonarchMFARequired,
     fetch_live_client_version,
 )
+from istota.money.core.importers.monarch_api import fetch_monarch_transactions
+from istota.money.core.models import (
+    MonarchConfig,
+    MonarchCredentials,
+    MonarchSyncSettings,
+    MonarchTagFilters,
+)
+
+FAILURES = {
+    MonarchCloudflareBlocked: (3, "cloudflare_blocked"),
+    MonarchMFARequired: (4, "mfa_required"),
+    MonarchAuthError: (5, "auth_error"),
+    MonarchClientOutdated: (7, "client_outdated"),
+    MonarchCaptchaRequired: (8, "captcha_required"),
+    MonarchEmailOTPRequired: (9, "email_otp_required"),
+}
 
 
 def _emit(label: str, payload: dict) -> None:
     print(f"--- {label} ---")
-    print(json.dumps(payload, indent=2, sort_keys=True))
+    print(json.dumps(payload, indent=2))
 
 
-async def _probe() -> int:
-    email = os.environ.get("MM_EMAIL", "").strip()
-    password = os.environ.get("MM_PASSWORD", "")
-    mfa_totp = os.environ.get("MM_MFA_TOTP", "").strip() or None
-    email_otp = os.environ.get("MM_EMAIL_OTP", "").strip() or None
+def _ask(question: str) -> str:
+    """What is typed at the terminal, which is not shown; "" without one."""
+    return getpass.getpass(f"{question} (not shown): ") if sys.stdin.isatty() else ""
 
-    if not (email and password):
-        print(
-            "Set MM_EMAIL and MM_PASSWORD (and MM_MFA_TOTP if MFA-enabled).",
-            file=sys.stderr,
+
+def _error(exc: Exception) -> str:
+    """What failed, without anything Monarch wrote. The client quotes a reply
+    after the first colon, and the two code requests are Monarch's own text."""
+    if isinstance(exc, (MonarchEmailOTPRequired, MonarchMFARequired)):
+        return type(exc).__name__
+    cause = f" ({type(exc.__cause__).__name__})" if exc.__cause__ else ""
+    return f"{type(exc).__name__}: {str(exc).partition(': ')[0]}{cause}"
+
+
+class _ClientWarnings(logging.Handler):
+    """Keeps the name of each warning the client logs and prints none, since
+    their arguments are the replies. The client goes on without a version or a
+    CSRF token, and says so only here."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.names: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.name == monarch_client.__name__ and record.levelno >= logging.WARNING:
+            self.names.append(str(record.msg).partition(" ")[0])
+
+    def before_the_sign_in(self) -> list[str]:
+        return sorted({
+            name for name in self.names
+            if name.startswith(("monarch_version_fetch", "monarch_csrf_bootstrap"))
+        })
+
+
+async def _sign_in(email: str, password: str) -> MonarchCookieAuth:
+    """Sign in, asking once for a code when Monarch wants one."""
+    codes = {
+        "mfa_totp": os.environ.get("MM_MFA_TOTP", "").strip() or None,
+        "email_otp": os.environ.get("MM_EMAIL_OTP", "").strip() or None,
+    }
+    try:
+        return await MonarchClient.login_with_credentials(
+            email=email, password=password, **codes)
+    except MonarchEmailOTPRequired:
+        code = _ask("Code Monarch just emailed").strip()
+        if not code:
+            raise
+        codes["email_otp"] = code
+    except MonarchMFARequired:
+        code = _ask("Current code from the authenticator app").strip()
+        if not code:
+            raise
+        codes["mfa_totp"] = code
+    return await MonarchClient.login_with_credentials(
+        email=email, password=password, **codes)
+
+
+def _stored_and_read_back(auth: MonarchCookieAuth) -> MonarchCookieAuth:
+    """The cookies through the credential store the settings page and the sync
+    use, in a database that lasts for this call, under a key made for it."""
+    os.environ["ISTOTA_SECRET_KEY"] = secrets.token_hex(32)
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "probe.db"
+        db.init_db(path)
+        for name in ("session_id", "csrftoken"):
+            store.set_secret(path, "probe", "monarch", name, getattr(auth, name))
+        return MonarchCookieAuth(
+            session_id=store.get_secret(path, "probe", "monarch", "session_id") or "",
+            csrftoken=store.get_secret(path, "probe", "monarch", "csrftoken") or "",
         )
+
+
+async def _sync_read(auth: MonarchCookieAuth) -> None:
+    await fetch_monarch_transactions(
+        MonarchConfig(
+            credentials=MonarchCredentials(
+                session_id=auth.session_id, csrftoken=auth.csrftoken),
+            sync=MonarchSyncSettings(), accounts={}, categories={},
+            tags=MonarchTagFilters(),
+        ),
+        lookback_days=7,
+    )
+
+
+async def _probe(warnings: _ClientWarnings) -> int:
+    email = (os.environ.get("MM_EMAIL") or _ask("Monarch email")).strip()
+    password = os.environ.get("MM_PASSWORD") or _ask("Monarch password")
+    if not (email and password):
+        print("Run this in a terminal and enter the email and password.", file=sys.stderr)
         return 2
 
-    _emit("input", {
-        "email": email,
-        "password_present": True,
-        "mfa_totp_present": bool(mfa_totp),
-        "email_otp_present": bool(email_otp),
+    # A stale version is refused only after the password was accepted, so it is
+    # worth seeing even when the sign-in below succeeds.
+    _emit("client", {
+        "library": f"httpx {monarch_client.httpx.__version__}",
+        "live_version": await fetch_live_client_version(),
+        "fallback_version": monarch_client.CLIENT_VERSION,
     })
 
-    # Phase 0 — client version. Reported before the login because a stale
-    # version is only detectable *after* credentials validate, so this is the
-    # one number worth seeing even when the login below succeeds.
-    _emit("client_version", {
-        "live": await fetch_live_client_version(),
-        "fallback_constant": monarch_client.CLIENT_VERSION,
-    })
-
-    # Phase 1 — login
     try:
-        auth: MonarchCookieAuth = await MonarchClient.login_with_credentials(
-            email=email, password=password, mfa_totp=mfa_totp,
-            email_otp=email_otp,
-        )
-    except MonarchCloudflareBlocked as exc:
-        _emit("login_result", {
-            "ok": False, "kind": "cloudflare_blocked", "error": str(exc),
+        auth = await _sign_in(email, password)
+    except Exception as exc:  # noqa: BLE001 — each kind has its exit code
+        code, kind = FAILURES.get(type(exc), (1, "no_usable_answer"))
+        _emit("sign_in", {
+            "ok": False, "kind": kind, "error": _error(exc),
+            "went_on_without": warnings.before_the_sign_in(),
         })
-        return 3
-    except MonarchMFARequired as exc:
-        _emit("login_result", {
-            "ok": False, "kind": "mfa_required", "error": str(exc),
-            "hint": "Re-run with MM_MFA_TOTP set to the current 6-digit code.",
-        })
-        return 4
-    except MonarchEmailOTPRequired as exc:
-        _emit("login_result", {
-            "ok": False, "kind": "email_otp_required", "error": str(exc),
-            "hint": "Credentials were accepted. Re-run with MM_EMAIL_OTP set "
-                    "to the 6-digit code Monarch just emailed.",
-        })
-        return 9
-    except MonarchClientOutdated as exc:
-        # The condition this script exists to diagnose — it used to escape as
-        # a bare traceback, which is the least useful outcome for the one
-        # failure mode nobody can debug from the UI.
-        _emit("login_result", {
-            "ok": False, "kind": "client_outdated", "error": str(exc),
-            "hint": "Despite the wording, this is rarely the version — the "
-                    "same 403 covers any unaccepted client identity. Compare "
-                    "the login URL and the full header set against a browser "
-                    "capture of the login request before touching "
-                    "CLIENT_VERSION.",
-        })
-        return 7
-    except MonarchCaptchaRequired as exc:
-        _emit("login_result", {
-            "ok": False, "kind": "captcha_required", "error": str(exc),
-            "hint": "Sticky for this (account, IP). Use the cookie-paste "
-                    "workflow in the money settings page.",
-        })
-        return 8
-    except MonarchAuthError as exc:
-        _emit("login_result", {
-            "ok": False, "kind": "auth_error", "error": str(exc),
-        })
-        return 5
-
-    # Print *truncated* cookie values — operators want to confirm something
-    # came back without leaking the full credential.
-    _emit("login_result", {
+        return code
+    _emit("sign_in", {
         "ok": True,
-        "session_id_prefix": auth.session_id[:8] + "…",
-        "csrftoken_prefix": auth.csrftoken[:8] + "…",
-        "session_id_len": len(auth.session_id),
-        "csrftoken_len": len(auth.csrftoken),
+        "session_id_length": len(auth.session_id),
+        "csrftoken_length": len(auth.csrftoken),
+        "went_on_without": warnings.before_the_sign_in(),
     })
 
-    # Phase 2 — verify cookies authenticate /graphql
-    client = MonarchClient(auth)
+    step = "read_with_the_new_cookies"
     try:
-        me = await client.whoami()
+        me = await MonarchClient(auth).whoami()
+        _emit(step, {"ok": bool(me.get("id"))})
+        if not me.get("id"):
+            return 6
+        step = "sync_read_with_the_stored_cookies"
+        stored = _stored_and_read_back(auth)
+        await _sync_read(stored)
+        _emit(step, {"ok": stored == auth})
+        if stored != auth:
+            return 6
+        return 10 if warnings.before_the_sign_in() else 0
     except Exception as exc:  # noqa: BLE001
-        _emit("verify_result", {
-            "ok": False, "error": f"{type(exc).__name__}: {exc}",
-        })
-        return 6
+        blocked = "cloudflare" in str(exc).lower()
+        _emit(step, {"ok": False, "error": _error(exc), "cloudflare": blocked})
+        return 3 if blocked else 6
 
-    _emit("verify_result", {"ok": True, "me": me})
-    return 0
+
+def main() -> int:
+    warnings = _ClientWarnings()
+    logging.getLogger().addHandler(warnings)
+    try:
+        code = asyncio.run(_probe(warnings))
+    finally:
+        logging.getLogger().removeHandler(warnings)
+    print("PASS" if code == 0 else f"FAIL (exit {code})")
+    return code
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(_probe()))
+    sys.exit(main())

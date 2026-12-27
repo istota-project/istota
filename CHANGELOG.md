@@ -47,11 +47,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Istota's own image no longer has Node.js and npm in it, and is about 200 MB smaller. Builds of JavaScript projects run in the devbox, which has both. Without a devbox, Node.js is still put in where the developer skill is on; set `INSTALL_NODE=1` in `host.env` and update to have it in any case, or `0` to keep it out.
 - Text messages are sent and checked without the Twilio and Telnyx libraries, which makes the installation about 40 MB smaller. Settings, webhooks and delivery states are the same.
 - Finding the time zone you travelled to uses a smaller library, `tzfpy`, which makes the installation about 60 MB smaller. In Xinjiang the zone is now `Asia/Shanghai`, the official time there, where it was `Asia/Urumqi`.
+- The Monarch connection no longer uses the `aiohttp` library, which takes eight packages out of the installation. Your sign-in and saved cookies stay as they are. A Monarch cookie that was not copied whole is now named, and a sync that got no answer in time says so.
 - Skill commands start faster. Each one used to load the calendar and email code before its own, whichever skill it was.
 - A task's `/tmp`, which is memory, holds at most 512 MB. A write past that fails with "No space left on device" and the task goes on. `[scheduler] task_tmp_max_mb` changes the size, and `0` removes it.
 - A task can use at most 512 MB of swap on top of its 2 GB of memory. **A task that needs more than about 2.5 GB is now killed**, where it used to go on slowly and take memory from the rest of the machine. `[scheduler] task_swap_max_mb` changes the limit, `0` removes it, and the log names the settings when a task is killed.
 - A development task's scratch directory (`scratch-<task id>` beside the repositories) is removed within half an hour after the task is finished.
 - KeePass files are read and written by Istota's own code in place of `pykeepass`, whose licence (GPL-3.0) clashes with the ledger library's. An import no longer reads a file encrypted with Twofish, and asks for it to be saved again with AES or ChaCha20.
+- The libraries Istota is built on are updated, in the server, the web UI and the browser. That closes the security advisories published for the old versions which could reach an install. Stored credentials, sessions and calendars carry over as they are.
 
 ### Removed
 
@@ -94,6 +96,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every part of Istota now accepts the same TOML 1.1 files as the daemon. Admin > Configuration, `istota apply`, setup and the checks of `HEARTBEAT.md` refused a file with, for example, a comma before a closing brace. `istota-stack` still reads TOML 1.0, and now names the line it cannot read, where it took the VPN and the private hosts for switched off.
 - Development tasks are told to keep repository copies, package caches and trial installs on disk. A sandbox's `/tmp` is held in memory, and one task that built its test setup there took 2.8 GB and set off the host memory notice.
 - Posts in Feeds no longer show the code of a script or stylesheet as text. Feed posts and newsletters are now cleaned with `nh3`, which is maintained and faster, in place of `bleach`, which is not maintained any more.
+- Deleting one day of a repeating all-day event is saved in the form other calendar apps expect. Some of them could still show the day.
 
 ## [0.59.0] - 2026-12-25
 

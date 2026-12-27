@@ -23,7 +23,7 @@ from istota.config import Config, SiteConfig
 
 icalendar = pytest.importorskip("icalendar")
 
-from istota.sharing import events  # noqa: E402
+from istota.sharing import events, ics  # noqa: E402
 
 
 @pytest.fixture
@@ -217,6 +217,12 @@ class TestTheDeferredHandler:
 
 
 class TestTheFeed:
+    def test_the_feeds_name_is_written_with_its_escapes(self, conn, config):
+        config.bot_name = "Home, work; both"
+        body = events.render_feed(conn, config, "alice")
+        assert rb"X-WR-CALNAME:Home\, work\; both" in body
+        assert ics.validate_feed(body).name == "Home, work; both"
+
     def test_the_feed_is_utc_and_omits_cancelled_events(self, conn, config):
         task = _task(conn)
         events.apply_ops(conn, config, task, [

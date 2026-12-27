@@ -703,6 +703,17 @@ class TestMergeInvitation:
         assert b"ORGANIZER" not in result.calendar
         assert _starts(result.calendar) == _MONDAYS
 
+    @pytest.mark.parametrize("line", ["EXDATE:junk", "RDATE:junk", "DTSTAMP:junk", "SEQUENCE:junk"])
+    def test_a_property_that_does_not_parse_is_not_stored(self, line):
+        result = itip.merge_invitation(None, None, _message("REQUEST", _master(extra=[line])))
+        assert _starts(result.calendar) == _MONDAYS
+        assert b"junk" not in result.calendar
+        moved = itip.merge_invitation(
+            result.calendar.replace(b"SUMMARY:Standup", f"{line}\r\nSUMMARY:Standup".encode()),
+            "confirmed", _message("REQUEST", _override("20261116", start="20261117T100000")))
+        assert datetime(2026, 11, 17, 10) in _starts(moved.calendar)
+        assert b"junk" not in moved.calendar
+
     def test_rule_1_a_replay_or_an_older_master_changes_nothing(self):
         stored, status = _fold(_message("REQUEST", _master(sequence=1)))
         assert itip.merge_invitation(stored, status, _message("REQUEST", _master(sequence=1))) is None

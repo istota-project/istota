@@ -8,9 +8,10 @@ reports its pid down a FIFO and execs the tool server with `--mcp --hello`;
 with WebFetch granted a second server, `istota_web`, runs beside it. Each case
 here runs one real `ClaudeCodeBrain` attempt in the image
 (`cli_harness_run.py`): the real argv from `build_claude_cli_flags`, the real
-harness, launcher and servers, the pinned CLI, and a bogus credential. The
-CLI emits `system/init` before its first API request, then ends on "Invalid
-API key", so no tool call runs and these are read:
+harness, launcher and servers, the pinned CLI, and a bogus credential, with no
+network. The CLI emits `system/init` before its first API request, then ends
+on that request (unreachable, or a local server's 400 where a case needs an
+answer), so no tool call runs and these are read:
 
 - the init frame lists exactly the harness built-ins plus
   `mcp__istota__<name>` for the six offered tools (and
@@ -25,6 +26,11 @@ API key", so no tool call runs and these are read:
   watch (inotify) and read the repository's metadata under `.git/`, with
   nothing opened under `.claude/`. The tool server is the sandboxed side,
   whose cwd that is by design;
+- the CLI's retention sweep, which starts a few seconds in, looks in
+  `.claude/worktrees` for old subagent worktrees to remove. With the harness's
+  `cleanupPeriodDays` it ends without looking there. The cwd case plants stale
+  entries and the next one a link to a directory elsewhere; the model server
+  holds its answer until the sweep is over, so both see it on every run;
 - with `.git/HEAD` a link to a file outside the cwd naming a sentinel branch,
   no request the CLI sends to the model (a local capture server) carries it;
 - nothing appears under `/tmp`: the CLI's `claude-<uid>/` and `cc-socks/`
@@ -55,6 +61,13 @@ suite's env scrub keeps):
 - `tmp-unset`: no `TMPDIR` on the CLI's env; the `/tmp` case goes red.
 - `git-status-on`: `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS` dropped; the CLI
   puts the planted branch in its prompt and the request case goes red.
+- `sweep-ages-worktrees`: the harness's `settings.json` emptied, so the sweep
+  uses the CLI's 30 days; it opens the planted entries and what they point at,
+  and the cwd and link cases go red.
+- `sweep-dated-cutoff`: 100,000,000 days, whose cutoff is still a date; the
+  entries with an older file time are opened, and the same two go red.
+- `sweep-not-due`: the sweep's own marker planted, so it never runs; the same
+  two go red for not having seen it.
 """
 
 from __future__ import annotations
@@ -107,6 +120,8 @@ def strace_image(istota_image) -> BuiltImage:
     )
 
 
+#: As the stack's temp dir is: it keeps file times no disk filesystem does.
+_TMPFS_DATA = ["--tmpfs", "/data:exec,uid=10001,gid=10001,mode=755"]
 #: What bwrap needs from the run contract (`tests/image/test_upgrade.py`'s
 #: `_RUN_CONTRACT`), and the capabilities `setpriv` needs to drop to 10001.
 _BWRAP_GRANT = [
@@ -124,9 +139,10 @@ _RUNS: dict[tuple, dict] = {}
 def _run(
     image: BuiltImage, builtins: tuple[str, ...], *,
     web_fetch: bool = False, wrap: str = "", strace: bool = True, capture: bool = False,
+    worktrees: str = "",
 ) -> dict:
     control = os.environ.get(CONTROL_ENV, "")
-    key = (",".join(builtins), web_fetch, wrap, strace, capture, control)
+    key = (",".join(builtins), web_fetch, wrap, strace, capture, worktrees, control)
     if key in _RUNS:
         return _RUNS[key]
     script = (
@@ -143,10 +159,15 @@ def _run(
             "HARNESS_WRAP": wrap,
             "HARNESS_STRACE": "1" if strace else "0",
             "HARNESS_CAPTURE": "1" if capture else "",
+            "HARNESS_WORKTREES": worktrees,
             "HARNESS_CONTROL": control,
         },
         volumes=[(HERE, MOUNT, "ro")],
-        docker_args=_BWRAP_GRANT if wrap == "bwrap" else None,
+        docker_args=[
+            "--network", "none",
+            *(_BWRAP_GRANT if wrap == "bwrap" else ()),
+            *(_TMPFS_DATA if worktrees else ()),
+        ],
     )
     out = assert_ok(result, "the harness driver")
     report = json.loads(out.strip().splitlines()[-1])
@@ -237,8 +258,28 @@ def _server_family(report: dict) -> set[int]:
     return family
 
 
+def _only_looks(syscall: str, line: str) -> bool:
+    """A call that reads nothing there: an `O_PATH` open is how the CLI stats."""
+    return syscall in STAT_LIKE or (syscall == "openat" and "O_PATH" in line)
+
+
+def _assert_the_sweep_left_worktrees_alone(report: dict, server_pids: set[int]) -> None:
+    """The retention sweep ran, and nothing but the tool server opened
+    `.claude/worktrees`, anything below it or anything planted outside the
+    cwd, by any path, or removed it."""
+    assert report["swept"], "the CLI's retention sweep did not end within the deadline"
+    holder = f"{report['cwd']}/.claude/worktrees"
+    touched = [
+        line for syscall, path, line in _calls(report)
+        if _pid(line) not in server_pids and not _only_looks(syscall, line)
+        and any(path == top or path.startswith(f"{top}/") for top in (holder, report["outside"]))
+    ]
+    assert touched == [], "\n".join(touched)
+    assert report["planted_missing"] == [], report["planted_missing"]
+
+
 def _assert_init(report: dict, builtins: tuple[str, ...], *, web_fetch: bool = False) -> None:
-    # The brain's own checks passed and the attempt ended on the bogus key:
+    # The brain's own checks passed and the attempt ended on its request:
     # the init check, and the harness's (a reported, authorized tool server).
     assert "did not load the tool set" not in report["result_text"], report["result_text"]
     assert "never reported its pid" not in report["result_text"], report["result_text"]
@@ -289,7 +330,7 @@ class TestWhatTheUnwrappedCliTouches:
     # out of the request. The run grants WebFetch, so the unwrapped WebFetch
     # server is held to the CLI's rule too.
     def test_it_runs_no_real_git_and_only_looks_at_its_cwd(self, strace_image):
-        report = _run(strace_image, ("WebSearch",), web_fetch=True)
+        report = _run(strace_image, ("WebSearch",), web_fetch=True, worktrees="dir")
         assert report["strace_lines"] > 0, "strace recorded nothing; the check would pass on no data"
         cwd = report["cwd"]
         assert len(report["harness_dirs"]) == 1, report["harness_dirs"]
@@ -340,11 +381,11 @@ class TestWhatTheUnwrappedCliTouches:
                 # The CLI tries `.claude` itself as a directory (a listing at
                 # most); nothing below it may be opened.
                 directory = path == f"{cwd}/.claude" and "O_DIRECTORY" in line
-                if not (syscall in STAT_LIKE or "O_PATH" in line or directory):
+                watched = syscall == "inotify_add_watch" and path == f"{cwd}/.claude"
+                if not (_only_looks(syscall, line) or directory or watched):
                     opened.append(line)
                 continue
-            # An `O_PATH` open reads nothing: it is how the CLI stats.
-            if syscall in STAT_LIKE or (syscall == "openat" and "O_PATH" in line):
+            if _only_looks(syscall, line):
                 stats += 1
             elif syscall == "inotify_add_watch":
                 continue
@@ -359,6 +400,20 @@ class TestWhatTheUnwrappedCliTouches:
         assert opened == [], "\n".join(opened)
         # The CLI does look at its cwd; the check is that it only looks.
         assert stats > 0, "no stat under the cwd either: is the strace filter seeing the CLI?"
+        _assert_the_sweep_left_worktrees_alone(report, server_pids)
+
+    def test_nothing_behind_a_planted_worktrees_link_is_opened(self, strace_image):
+        """`.claude/worktrees` is the model's to make a link, and the sweep
+        follows it as the daemon's uid: with the CLI's own cutoff it opens each
+        stale entry behind the link, reads its `.git` file and goes on to the
+        repository that names."""
+        report = _run(strace_image, ("WebSearch",), worktrees="link")
+        _assert_the_sweep_left_worktrees_alone(report, _server_family(report))
+        assert report["requests"], "the CLI sent nothing to the model server: " + report["result_text"]
+        for name in (report["worktree_sentinel"], "agent-a1525001", "agent-a152500200000000"):
+            assert not any(name in body for body in report["requests"]), (
+                f"a request carries {name}, which is only behind the link"
+            )
 
     def test_what_it_reads_under_git_never_reaches_the_request(self, istota_image):
         """The CLI reads `.git/HEAD` itself, as the daemon's uid and outside

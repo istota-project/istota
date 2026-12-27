@@ -191,7 +191,9 @@ async def test_missing_or_plaintext_public_origin_fails_closed(client, configure
 
 
 async def test_unloaded_config_fails_closed(client, configured, monkeypatch):
-    monkeypatch.setattr(configured.app.state, "istota_config", None)
+    # The fixture has patched it already, and pytest 9.2 undoes each patch of a
+    # Starlette `State` attribute by deleting it.
+    monkeypatch.setitem(configured.app.state._state, "istota_config", None)
     response = await client.get(URL)
     assert response.status_code == 503
     assert response.json() == {"error": "mobile_configuration_unavailable"}

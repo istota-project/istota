@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import re
+import socket
 import tomllib
 import types
 from datetime import datetime, timezone
@@ -597,6 +598,16 @@ class TestRefusals:
             setup_app.create_setup_app(
                 data_dir=dirs.data_dir, vm_dir=dirs.vm_dir, code_path=dirs.code_path, local=False,
             )
+
+    def test_a_port_already_taken_is_not_the_exit_code_of_a_timeout(self, dirs):
+        app = setup_app.create_setup_app(
+            data_dir=dirs.data_dir, vm_dir=dirs.vm_dir, code_path=dirs.code_path, local=True,
+        )
+        with socket.socket() as taken:
+            taken.bind(("127.0.0.1", 0))
+            taken.listen()
+            code = setup_app._run_server(app, {"host": "127.0.0.1", "port": taken.getsockname()[1]})
+        assert code == 1
 
     def _cli(self, monkeypatch, capsys, argv):
         from istota import cli
