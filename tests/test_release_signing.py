@@ -146,7 +146,7 @@ class TestReleaseShVerifiesBeforeItPushes:
     every install, so it is not pushed."""
 
     def _cut(self, tmp_path: Path, *, sign_with: Path, tree_key: Path, previous_key: Path | None = None,
-             record: str = "") -> tuple[subprocess.CompletedProcess, Path, dict]:
+             record: str = "", options: tuple[str, ...] = ()) -> tuple[subprocess.CompletedProcess, Path, dict]:
         """With `previous_key`, the release before (v9.9.8) carries that key
         and a later commit moves host/release-signing-key.pub to `tree_key`;
         `record` is how the rotation record goes with it: "committed",
@@ -174,7 +174,8 @@ class TestReleaseShVerifiesBeforeItPushes:
         work.mkdir()
         git("init", "-q", "-b", "main")
         (work / "scripts").mkdir()
-        shutil.copy(REPO / "scripts" / "release.sh", work / "scripts" / "release.sh")
+        for name in ("release.sh", "push-release.sh"):
+            shutil.copy(REPO / "scripts" / name, work / "scripts" / name)
         (work / "host").mkdir()
         shutil.copy(REPO / "host" / "istota-stack", work / "host" / "istota-stack")
         for rel in MAC_FILES:
@@ -203,7 +204,8 @@ class TestReleaseShVerifiesBeforeItPushes:
         git("remote", "add", "origin", str(origin))
         git("push", "-q", "-u", "origin", "main")
         result = subprocess.run(
-            ["bash", "scripts/release.sh", "9.9.9", "--no-announcement", "--skip-catalog-check", "--skip-advisory-check"],
+            ["bash", "scripts/release.sh", "9.9.9", "--no-announcement", "--skip-catalog-check", "--skip-advisory-check",
+             *options],
             cwd=work, env=env, capture_output=True, text=True, timeout=120,
         )
         return result, origin, env
@@ -219,6 +221,44 @@ class TestReleaseShVerifiesBeforeItPushes:
         result, origin, env = self._cut(tmp_path, sign_with=key, tree_key=key)
         assert result.returncode == 0, result.stdout + result.stderr
         assert self._origin(origin, env, "tag", "--list") == ["v9.9.9", ""]
+
+    @needs_ssh_keygen
+    def test_check_signs_nothing_and_writes_nothing(self, tmp_path):
+        key = rotation.keygen(tmp_path / "release_key")
+        result, origin, env = self._cut(tmp_path, sign_with=key, tree_key=key, options=("--check",))
+        assert result.returncode == 0, result.stdout + result.stderr
+        git = ["git", "-C", str(tmp_path / "work")]
+        for args, expected in ((["log", "-1", "--format=%s"], "start\n"), (["tag", "--list"], ""),
+                               (["status", "--porcelain"], "")):
+            assert subprocess.run([*git, *args], env=env, capture_output=True, text=True).stdout == expected, args
+
+    @needs_ssh_keygen
+    def test_check_refuses_a_key_that_is_not_the_trees(self, tmp_path):
+        result, _, _ = self._cut(tmp_path, sign_with=rotation.keygen(tmp_path / "other"),
+                                 tree_key=rotation.keygen(tmp_path / "release_key"), options=("--check",))
+        assert result.returncode == 1 and "host/release-signing-key.pub" in result.stderr, result.stderr
+
+    @needs_ssh_keygen
+    def test_a_cut_that_is_not_pushed_is_published_by_push_release(self, tmp_path):
+        """origin pushes to two addresses, and the second is not there at first."""
+        key = rotation.keygen(tmp_path / "release_key")
+        result, origin, env = self._cut(tmp_path, sign_with=key, tree_key=key, options=("--no-push",))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._origin(origin, env, "tag", "--list") == [""]
+        work, mirror = tmp_path / "work", tmp_path / "mirror.git"
+        for url in (origin, mirror):
+            subprocess.run(["git", "remote", "set-url", "--push", "--add", "origin", str(url)], cwd=work, env=env, check=True)
+
+        def push() -> subprocess.CompletedProcess:
+            return subprocess.run(["bash", "scripts/push-release.sh", "v9.9.9"], cwd=work, env=env,
+                                  capture_output=True, text=True, timeout=120)
+        assert push().returncode != 0
+        subprocess.run(["git", "init", "-q", "--bare", str(mirror)], env=env, check=True)
+        for _ in range(2):
+            result = push()
+            assert result.returncode == 0, result.stdout + result.stderr
+        for remote in (origin, mirror):
+            assert self._origin(remote, env, "tag", "--list") == ["v9.9.9", ""]
 
     @needs_ssh_keygen
     def test_the_tag_carries_the_digest_of_each_file_a_mac_takes(self, tmp_path):
