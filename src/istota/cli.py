@@ -4619,8 +4619,7 @@ def cmd_memory_compact(args) -> int:
         for line in compact.describe(found):
             print(f"  {line}")
 
-    config = load_config(Path(args.config) if args.config else None, apply_db_overlays=False)
-    setup_logging(config, verbose=args.verbose, quiet_console=True)
+    config = load_config(Path(args.config) if args.config else None)
     db_path = Path(config.db_path).resolve()
     try:
         found = compact.report(db_path)
@@ -7046,9 +7045,7 @@ def _main():
     # Load config and setup logging (except for init/setup/apply, which don't need — or
     # may pre-date — a config file).
     pre_init = args.command == "devbox" and getattr(args, "devbox_action", None) == "compose-file"
-    # Reading the settings in the database takes its write lock, so this verb loads its own.
-    compacting = args.command == "memory" and args.memory_action == "compact"
-    if args.command not in ("init", "setup", "apply", "snapshot", "migrate") and not (pre_init or compacting):
+    if args.command not in ("init", "setup", "apply", "snapshot", "migrate") and not pre_init:
         config = load_config(Path(args.config) if args.config else None)
         # These two run tasks, so their console is a log.
         setup_logging(config, verbose=args.verbose, quiet_console=args.command not in ("serve", "run"))

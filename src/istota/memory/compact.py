@@ -148,12 +148,7 @@ def describe(found: CompactReport) -> list[str]:
 
 def failure_line(exc: BaseException) -> str:
     text = " ".join(str(exc).split()) or type(exc).__name__
-    # The low byte: SQLite gives BUSY and LOCKED in several forms.
-    if (getattr(exc, "sqlite_errorcode", None) or 0) & 0xFF in (
-        sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED,
-    ):
-        return f"{text}: {_IN_USE}"
-    return text
+    return f"{text}: {_IN_USE}" if sqlite_util.is_locked_error(exc) else text
 
 
 # --- the parent --------------------------------------------------------------
