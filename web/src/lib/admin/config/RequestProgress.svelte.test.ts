@@ -9,7 +9,7 @@ vi.mock('$lib/api', () => api);
 await fillApiDouble(api);
 
 import RequestProgress from './RequestProgress.svelte';
-import { NOT_PICKED_UP_MS, POLL_MS, RESTART_DEADLINE_MS } from './progress';
+import { NOT_PICKED_UP_MS, POLL_MS, POLL_TIMEOUT_MS, RESTART_DEADLINE_MS } from './progress';
 
 const FINISHED = '2026-10-12T08:06:00Z';
 
@@ -39,6 +39,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
@@ -109,6 +110,90 @@ describe('following a request', () => {
     await advance(2_000);
     expect(screen.getByText(/The host refused the change/)).toBeInTheDocument();
     expect(screen.getByText('apply: refused')).toBeInTheDocument();
+  });
+});
+
+describe('a poll left on a dead connection', () => {
+  /** The real poll functions over a stubbed `fetch`, since a mocked one that
+   *  never settles would not be given up on either way. A `hang` settles only
+   *  when the request is aborted; `slowMs` delays every config answer. */
+  async function realPolls(answers: { status: unknown[]; config: unknown[]; slowMs?: number }) {
+    const real = await vi.importActual<typeof import('$lib/api')>('$lib/api');
+    api.getConfigRequest.mockImplementation(real.getConfigRequest);
+    api.getAdminConfig.mockImplementation(real.getAdminConfig);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init: RequestInit) => {
+        const ofStatus = url.includes('/requests/');
+        const queue = ofStatus ? answers.status : answers.config;
+        const answer = queue.length > 1 ? queue.shift() : queue[0];
+        const slowMs = ofStatus ? 0 : (answers.slowMs ?? 0);
+        if (answer !== 'hang' && !slowMs) return Promise.resolve(Response.json(answer));
+        return new Promise<Response>((resolve, reject) => {
+          if (answer !== 'hang') setTimeout(() => resolve(Response.json(answer)), slowMs);
+          init.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        });
+      }),
+    );
+  }
+
+  afterEach(() => {
+    api.getConfigRequest.mockReset();
+    api.getAdminConfig.mockReset();
+  });
+
+  it('is given up on, and the restarted process is still found', async () => {
+    await realPolls({
+      status: [configRequest({ status: 'applied', finished_at: FINISHED })],
+      config: ['hang', configView([], { started_at: '2026-10-12T08:06:30Z' })],
+    });
+    const props = mount();
+    await advance(POLL_TIMEOUT_MS - 1);
+    expect(screen.getByText(/Waiting for Istota to restart/)).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledTimes(2);
+
+    await advance(POLL_MS);
+    expect(props.onApplied).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Applied. Istota restarted/)).toBeInTheDocument();
+  });
+
+  it('still reaches the host recovery when no poll ever settles', async () => {
+    await realPolls({
+      status: [configRequest({ status: 'applied', finished_at: FINISHED })],
+      config: ['hang'],
+    });
+    const props = mount();
+    await advance(RESTART_DEADLINE_MS - 1_000);
+    expect(screen.getByText(/Waiting for Istota to restart/)).toBeInTheDocument();
+    await advance(30_000);
+    expect(screen.getByText(/has not come back three minutes after/)).toBeInTheDocument();
+    expect(props.onApplied).not.toHaveBeenCalled();
+  });
+
+  it('is told apart from a restarted process that is slow to answer', async () => {
+    // The first view after a restart waits for the config check, which the
+    // server gives 30 seconds.
+    await realPolls({
+      status: [configRequest({ status: 'applied', finished_at: FINISHED })],
+      config: [configView([], { started_at: '2026-10-12T08:06:30Z' })],
+      slowMs: 32_000,
+    });
+    const props = mount();
+    await advance(RESTART_DEADLINE_MS);
+    expect(props.onApplied).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Applied. Istota restarted/)).toBeInTheDocument();
+  });
+
+  it('does not stop the status from being followed', async () => {
+    await realPolls({
+      status: ['hang', configRequest({ status: 'refused', output_text: 'apply: refused' })],
+      config: ['hang'],
+    });
+    mount();
+    await advance(POLL_TIMEOUT_MS);
+    expect(screen.getByText(/still trying/)).toBeInTheDocument();
+    await advance(POLL_MS);
+    expect(screen.getByText(/The host refused the change/)).toBeInTheDocument();
   });
 });
 

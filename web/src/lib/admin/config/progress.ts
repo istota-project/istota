@@ -6,6 +6,17 @@
 /** Status poll interval while the host has the request. */
 export const POLL_MS = 2_000;
 
+/** How long one poll may run before it counts as failed. The restart can leave
+ *  a request on a connection nobody answers, and the loop waits for it. */
+export const POLL_TIMEOUT_MS = 10_000;
+
+/** The same limit while waiting for the restart, longer after each failed poll:
+ *  the first view a new process builds waits for the config check, which the
+ *  server gives 30 seconds (`config_editor/check.py`). */
+export function restartPollTimeoutMs(failures: number): number {
+  return Math.min(POLL_TIMEOUT_MS * 2 ** failures, 40_000);
+}
+
 /** A request still `pending` after this long has not been picked up: the
  *  Health pane's threshold and wording for an unanswered doctor run. */
 export const NOT_PICKED_UP_MS = 120_000;
