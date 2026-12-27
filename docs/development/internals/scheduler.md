@@ -66,6 +66,7 @@ Each periodic check is one `IntervalGate` row in `build_interval_gates` (`schedu
 | `vpn-suspension` | 60s | background |
 | `model-catalogue` | 900s | background |
 | `worktree-reap` | `worktree_reap_interval` (6h) | background |
+| `scratch-sweep` (finished tasks' `scratch-<id>` directories) | 1800s; `[developer] enabled` and `repos_dir` | background |
 | `sandbox-cache-sweep` | `sandbox_cache_sweep_interval` (6h) | background |
 | `avatar-import` | `avatar_import_interval` (6h) | background |
 | `whatsapp-requests` | every tick | background |
@@ -119,6 +120,7 @@ A gate marked background runs on a thread of its own, because it can outlast a t
 | `email-poll` | one IMAP connection per message read and another per message with attachments, each attachment uploaded to Nextcloud over WebDAV — network I/O with no bound, whose duration an outside sender can influence |
 | `doctor` | the model CLI and forge checks each spawn a `--version`, and a binary can hang |
 | `worktree-reap` | fetches each bare clone and walks each candidate checkout, so it waits on the forge and the disk |
+| `scratch-sweep` | deletes whole virtual environments and repository copies |
 | `sandbox-cache-sweep` | walks every cache tree and shells to `uv` and `npm`, either of which can take minutes on a cold cache |
 | `skill-overlay-reindex` | embeds every binding overlay, which can load the embedding model first |
 | `sharing-ics-poll`, `model-catalogue` | network I/O to hosts outside the deployment |
@@ -158,7 +160,9 @@ A shut gate logs `dispatch_admission_closed` once on the first closed tick and t
 
 ### Per-task cgroups
 
-`sandbox/cgroup.py` puts each task's subprocesses in `<unit cgroup>/task-<id>/` with `memory.max`, `pids.max` and `cpu.max` set from `task_memory_max_mb` (2048), `task_pids_max` (512) and `task_cpu_max_percent` (200, a percentage of one core). A tree that overruns is OOM-killed inside its own group: one failed task instead of a problem for the host. bwrap isolates a task's files and network and does nothing about its resources.
+`sandbox/cgroup.py` puts each task's subprocesses in `<unit cgroup>/task-<id>/` with `memory.max`, `memory.swap.max`, `pids.max` and `cpu.max` set from `task_memory_max_mb` (2048), `task_swap_max_mb` (512), `task_pids_max` (512) and `task_cpu_max_percent` (200, a percentage of one core). A tree that overruns is OOM-killed inside its own group: one failed task instead of a problem for the host. bwrap isolates a task's files and network, and the one resource it bounds is the size of `/tmp` (`task_tmp_max_mb`, 512).
+
+Swap has a limit of its own because `memory.max` does not count swapped pages. On a provisioned host swap is zram, which is memory too, so a task with unbounded swap would go on taking memory from the rest of the machine after it reached its limit. A kernel without swap accounting has no `memory.swap.max`: the write fails, one line is logged, and the other limits stay.
 
 The directory is a sibling of the daemon's own leaf, not a child of it. cgroup v2 forbids a non-root cgroup from both holding processes and enabling controllers for its children, so a `task-<id>/` made inside the daemon's cgroup would exist and have no `memory.max` at all. In the stack the container runs with `cgroup: private`. Its root phase (`docker/istota/root-phase.sh`) delegates the container's own cgroup, moves itself and so the daemon into a `supervisor` leaf, and names the delegation root in `ISTOTA_TASK_CGROUP_ROOT`. `task_cgroup_enabled = false` turns the per-task groups off.
 

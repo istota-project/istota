@@ -567,8 +567,13 @@ def build_mount_plan(
         _ro(Path(ef), "etc")
 
     # --- Namespaces ---
+    # `--size` caps the next `--tmpfs` alone, so the two stay adjacent.
+    tmp_max_mb = config.scheduler.task_tmp_max_mb
+    tmp_size: tuple[str, ...] = ()
+    if tmp_max_mb > 0 and executor._bwrap_supports_size():
+        tmp_size = ("--size", str(tmp_max_mb * 1024 * 1024))
     _flag("namespaces", "--unshare-pid", "--proc", "/proc", "--dev", "/dev",
-          "--tmpfs", "/tmp")
+          *tmp_size, "--tmpfs", "/tmp")
 
     # --- Application installs (RO) ---
     # Bind extra RO paths from config (e.g. /srv/app for co-located services)

@@ -3567,8 +3567,9 @@ def _release_task_cgroup(task_id: int, path: Path) -> None:
         if events.get("oom_kill"):
             logger.warning(
                 "task %d: %d process(es) OOM-killed inside the task's own cgroup "
-                "(scheduler.task_memory_max_mb): the task exceeded its memory "
-                "cap; the rest of the host was unaffected",
+                "(scheduler.task_memory_max_mb, scheduler.task_swap_max_mb): the "
+                "task exceeded its memory and swap caps; the rest of the host was "
+                "unaffected",
                 task_id, events["oom_kill"],
             )
         pids_events = task_cgroup.read_events(path, "pids.events")
@@ -3863,6 +3864,26 @@ def _bwrap_supports_remount_ro() -> bool:
         logger.info(
             "bwrap does not support --remount-ro; the database masks stay "
             "writable and a stray file written there will look like a database."
+        )
+    return supported
+
+
+def _bwrap_supports_size() -> bool:
+    """Whether this bwrap accepts ``--size`` for a ``--tmpfs``.
+
+    A sandbox's ``/tmp`` is memory, so ``scheduler.task_tmp_max_mb`` caps it.
+    Probed for the reason the other flags are: a bwrap that refuses it (an old
+    one, or a setuid one) would otherwise fail every task.
+    """
+    already_probed = "--size" in _bwrap_flag_support
+    supported = _bwrap_supports(
+        "--size",
+        ["--ro-bind", "/", "/", "--size", "1048576", "--tmpfs", "/tmp"],
+    )
+    if not supported and not already_probed and _bwrap_available():
+        logger.info(
+            "bwrap does not support --size; a task's /tmp is bounded by its "
+            "memory limit alone, not by scheduler.task_tmp_max_mb."
         )
     return supported
 
@@ -10504,6 +10525,7 @@ def execute_task(
                 task.id,
                 task_cgroup.CgroupLimits(
                     memory_max_mb=config.scheduler.task_memory_max_mb,
+                    swap_max_mb=config.scheduler.task_swap_max_mb,
                     pids_max=config.scheduler.task_pids_max,
                     cpu_max_percent=config.scheduler.task_cpu_max_percent,
                 ),

@@ -2327,6 +2327,8 @@ class TestWorkerConcurrencyConfig:
         cfg = Config()
         assert cfg.scheduler.task_cgroup_enabled is True
         assert cfg.scheduler.task_memory_max_mb == 2048
+        assert cfg.scheduler.task_swap_max_mb == 512
+        assert cfg.scheduler.task_tmp_max_mb == 512
         assert cfg.scheduler.task_pids_max == 512
         assert cfg.scheduler.task_cpu_max_percent == 200
 
@@ -2337,12 +2339,16 @@ class TestWorkerConcurrencyConfig:
             '[scheduler]\n'
             'task_cgroup_enabled = false\n'
             'task_memory_max_mb = 4096\n'
+            'task_swap_max_mb = 1024\n'
+            'task_tmp_max_mb = 0\n'
             'task_pids_max = 1024\n'
             'task_cpu_max_percent = 0\n'
         )
         cfg = load_config(p)
         assert cfg.scheduler.task_cgroup_enabled is False
         assert cfg.scheduler.task_memory_max_mb == 4096
+        assert cfg.scheduler.task_swap_max_mb == 1024
+        assert cfg.scheduler.task_tmp_max_mb == 0
         assert cfg.scheduler.task_pids_max == 1024
         assert cfg.scheduler.task_cpu_max_percent == 0
 
@@ -2355,11 +2361,15 @@ class TestWorkerConcurrencyConfig:
         p.write_text(
             '[scheduler]\n'
             'task_memory_max_mb = "4096"\n'
+            'task_swap_max_mb = "256"\n'
+            'task_tmp_max_mb = "128"\n'
             'task_pids_max = "1024"\n'
             'task_cpu_max_percent = "150"\n'
         )
         cfg = load_config(p)
         assert cfg.scheduler.task_memory_max_mb == 4096
+        assert cfg.scheduler.task_swap_max_mb == 256
+        assert cfg.scheduler.task_tmp_max_mb == 128
         assert cfg.scheduler.task_pids_max == 1024
         assert cfg.scheduler.task_cpu_max_percent == 150
 

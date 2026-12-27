@@ -66,10 +66,10 @@ Five things do change, and none is guessable from the error you get.
 
 ### Where scratch work goes
 
-**`/tmp` is memory, not disk.** In the sandbox, every byte under it counts against this task's memory limit and is taken from the machine that every other task shares, until this task ends. Notes, a script and command output are fine there. A repository copy, a virtual environment, a package cache or a trial install is not: together they come to gigabytes.
+**`/tmp` is memory, not disk.** In the sandbox, every byte under it counts against this task's memory limit and is taken from the machine that every other task shares, until this task ends. Its size is capped, normally at 512 MB: a write past the cap fails with `No space left on device` while the disk has room. Delete what you no longer need there and move the work to disk. Notes, a script and command output are fine there. A repository copy, a virtual environment, a package cache or a trial install is not: together they come to gigabytes.
 
 - **To try a change on a repository**, make a worktree with its own slug (see "Creating a Worktree for Development"), not a copy under `/tmp`.
-- **For any other large throwaway tree**, use `$DEVELOPER_REPOS_DIR/scratch-$ISTOTA_TASK_ID`, which is on disk. Nothing sweeps it, so remove that one directory before you finish.
+- **For any other large throwaway tree**, use `$DEVELOPER_REPOS_DIR/scratch-$ISTOTA_TASK_ID`, which is on disk. It is removed for you once this task is finished, so keep nothing there that has to last.
 - **Leave `UV_CACHE_DIR`, `XDG_CACHE_HOME` and `npm_config_cache` as they are.** They already name a cache on disk that is kept between tasks and trimmed for you. One moved to `/tmp` downloads everything again, into memory.
 - **pytest keeps its temporary directories under `/tmp` too.** For a suite that writes a lot, create the scratch directory above and set `TMPDIR` to it in the same call as the run.
 
@@ -130,7 +130,7 @@ $DEVELOPER_REPOS_DIR/
 ├── namespace/project.git/                    # bare clone
 ├── namespace/project--{BOT_DIR}-42-add-auth/  # worktree for task 42
 ├── namespace/project--{BOT_DIR}-55-fix-bug/   # worktree for task 55
-├── scratch-42/                               # task 42's throwaway files; that task removes it
+├── scratch-42/                               # task 42's throwaway files; removed once that task is finished
 └── .package-caches/                          # uv + npm caches; leave it alone
 ```
 

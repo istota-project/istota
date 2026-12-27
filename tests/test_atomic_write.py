@@ -249,6 +249,9 @@ _NOT_A_COPY = {
     # row-counted as a closed file; atomic_writer publishes an open handle
     # unconditionally, and a refused or dry-run restore publishes nothing.
     "maintenance/db_restore.py",
+    # A `lib` leaf, and those import nothing from `istota`, `atomic_write`
+    # included. Its own file lock keeps two writers off one staging name (#1523).
+    "lib/local_models.py",
 }
 
 

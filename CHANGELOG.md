@@ -38,6 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Text messages are sent and checked without the Twilio and Telnyx libraries, which makes the installation about 40 MB smaller. Settings, webhooks and delivery states are the same.
 - Finding the time zone you travelled to uses a smaller library, `tzfpy`, which makes the installation about 60 MB smaller. In Xinjiang the zone is now `Asia/Shanghai`, the official time there, where it was `Asia/Urumqi`.
 - Skill commands start faster. Each one used to load the calendar and email code before its own, whichever skill it was.
+- A task's `/tmp`, which is memory, holds at most 512 MB. A write past that fails with "No space left on device" and the task goes on. `[scheduler] task_tmp_max_mb` changes the size, and `0` removes it.
+- A task can use at most 512 MB of swap on top of its 2 GB of memory. **A task that needs more than about 2.5 GB is now killed**, where it used to go on slowly and take memory from the rest of the machine. `[scheduler] task_swap_max_mb` changes the limit, `0` removes it, and the log names the settings when a task is killed.
+- A development task's scratch directory (`scratch-<task id>` beside the repositories) is removed within half an hour after the task is finished.
 - KeePass files are read and written by Istota's own code in place of `pykeepass`, whose licence (GPL-3.0) clashes with the ledger library's. An import no longer reads a file encrypted with Twofish, and asks for it to be saved again with AES or ChaCha20.
 
 ### Removed

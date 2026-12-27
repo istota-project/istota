@@ -287,7 +287,7 @@ class TestACorrespondentsTurn:
         monkeypatch.setattr("istota.executor._audio_in_reach", lambda path, **kw: path)
         monkeypatch.setattr(
             "istota.executor.transcribe_audio_out_of_process",
-            lambda path, **kw: {"status": "ok", "text": SPOKEN},
+            lambda *a, **kw: {"status": "ok", "text": SPOKEN},
         )
         inbox = config.workspace_path / "Users" / "alice" / "inbox"
         inbox.mkdir(parents=True, exist_ok=True)

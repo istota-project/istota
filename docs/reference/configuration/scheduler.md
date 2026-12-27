@@ -155,10 +155,17 @@ Without a usable measurement, tasks start as usual. [Host memory breadcrumb](../
 |---|---|---|
 | `task_cgroup_enabled` | `true` | Give each task a cgroup of its own, so that a build that runs out of memory is killed alone |
 | `task_memory_max_mb` | `2048` | Memory of one task. `0` is unlimited |
+| `task_swap_max_mb` | `512` | Swap of one task, on top of its memory. A task that needs more than the two together is killed. `0` is unlimited |
 | `task_pids_max` | `512` | Processes of one task. `0` is unlimited |
 | `task_cpu_max_percent` | `200` | CPU of one task, in percent of one core. `0` is unlimited |
 
-They need a cgroup delegated to the daemon. The stack does that at start (`ISTOTA_TASK_CGROUP_ROOT`); a systemd unit needs `Delegate=` and `DelegateSubgroup=supervisor`. Without it none of these limits applies, and the daemon says so once in its log.
+They need a cgroup delegated to the daemon. The stack does that at start (`ISTOTA_TASK_CGROUP_ROOT`); a systemd unit needs `Delegate=` and `DelegateSubgroup=supervisor`. Without it none of these limits applies, and the daemon says so once in its log. On a kernel without swap accounting the swap limit alone is missing, and the log says that too.
+
+One more limit is set by the sandbox and needs no cgroup:
+
+| Setting | Default | Description |
+|---|---|---|
+| `task_tmp_max_mb` | `512` | Size of a task's own `/tmp`, which is memory. What is in it counts towards the task's memory as well. `0` sets no size. Needs a bubblewrap that accepts `--size`; without one there is no size and the log says so |
 
 ## `[assignments]`
 

@@ -693,6 +693,7 @@ def _real_bwrap_probes():
     executor._bwrap_available()
     executor._bwrap_supports_disable_userns()
     executor._bwrap_supports_remount_ro()
+    executor._bwrap_supports_size()
     return (
         executor._bwrap_checked,
         executor._bwrap_needs_unshare_user,

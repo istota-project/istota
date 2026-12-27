@@ -14,7 +14,7 @@ There is one tool server for each attempt at a task, and it is in the sandbox. I
 
 `command:` jobs in `CRON.md`, a job's `precheck` and `shell-command` checks in `HEARTBEAT.md` run in the same kind of sandbox, with the same split of the environment and the same proxies.
 
-The sandbox has its own mount and PID namespaces, and its own network namespace when `[security.network] enabled = true`. Nested user namespaces are off where bubblewrap supports that (0.8 or later). A task's processes are also in a cgroup, where [the task limits](configuration/scheduler.md#per-task-cgroups) on memory, processes and CPU apply.
+The sandbox has its own mount and PID namespaces, and its own network namespace when `[security.network] enabled = true`. Nested user namespaces are off where bubblewrap supports that (0.8 or later). A task's processes are also in a cgroup, where [the task limits](configuration/scheduler.md#per-task-cgroups) on memory, swap, processes and CPU apply.
 
 | Limit | Value |
 |---|---|
@@ -32,7 +32,8 @@ A command blocked in a read on a FUSE mount survives its kill until the read ret
 |---|---|---|
 | `/usr`, with `/bin`, `/lib`, `/lib64` and `/sbin` | Read-only | Always |
 | In `/etc`: `ssl`, `ca-certificates`, `alternatives`, `resolv.conf`, `hosts`, `nsswitch.conf`, `ld.so.cache`, `localtime`, `passwd`, `group` | Read-only | Always |
-| `/proc`, `/dev`, `/tmp` | Its own | Always |
+| `/proc`, `/dev` | Its own | Always |
+| `/tmp` | Its own, empty at the start of each attempt. It is memory, not disk, and holds at most `[scheduler] task_tmp_max_mb` (512 MB). A write past that fails with "No space left on device" | Always |
 | Istota's Python environment and source | Read-only | Always |
 | The task's temporary directory | Read-write | Always |
 | `.developer` and `.istota` in it, which hold the credential helpers and the `gh` and `glab` policy | Read-only | When they exist |

@@ -72,6 +72,7 @@ def test_creates_the_cgroup_with_the_configured_limits_and_removes_it(
 ):
     config = _make_config(tmp_path)
     config.scheduler.task_memory_max_mb = 1024
+    config.scheduler.task_swap_max_mb = 256
     config.scheduler.task_pids_max = 128
     config.scheduler.task_cpu_max_percent = 150
     task = _make_task(id=77)
@@ -87,6 +88,7 @@ def test_creates_the_cgroup_with_the_configured_limits_and_removes_it(
         # of what this test asserts.
         seen["path"] = path
         seen["memory.max"] = (path / "memory.max").read_text().strip()
+        seen["memory.swap.max"] = (path / "memory.swap.max").read_text().strip()
         seen["pids.max"] = (path / "pids.max").read_text().strip()
         seen["cpu.max"] = (path / "cpu.max").read_text().strip()
         return path
@@ -101,6 +103,7 @@ def test_creates_the_cgroup_with_the_configured_limits_and_removes_it(
     # alone would land attempt 2 in the directory attempt 1 left behind.
     assert seen["path"] == cgroup_root / "task-77-0"
     assert seen["memory.max"] == str(1024 * 1024 * 1024)
+    assert seen["memory.swap.max"] == str(256 * 1024 * 1024)
     assert seen["pids.max"] == "128"
     assert seen["cpu.max"] == "150000 100000"
     # Given back on the way out, so a long-lived daemon does not accumulate one
@@ -208,6 +211,7 @@ def test_an_oom_kill_is_named_before_the_counters_are_removed(
 
     assert "OOM-killed" in caplog.text
     assert "task_memory_max_mb" in caplog.text
+    assert "task_swap_max_mb" in caplog.text
     assert not (cgroup_root / "task-82-0").exists()
 
 
