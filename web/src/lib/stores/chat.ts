@@ -169,6 +169,7 @@ function historySegments(raw: { kind: string; text: string; outcome?: GateOutcom
     if (s.kind === 'thinking') {
       return { kind: 'thinking', id: `k${i}`, text: s.text, settled: true };
     }
+    if (s.kind === 'steer') return { kind: 'steer', id: `e${i}`, text: s.text };
     return { kind: 'text', id: `s${i}`, text: s.text, settled: true };
   });
   // Only the last *text* segment is the answer; thinking stays settled.
@@ -290,6 +291,7 @@ const STREAM_KINDS = [
   'tool_end',
   'tool_progress',
   'progress_text',
+  'steer',
   'thinking',
   'text_delta',
   'context_management',

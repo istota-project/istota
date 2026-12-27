@@ -489,6 +489,15 @@ class TestBrainFallbackNotice:
         sub.on_event(_ev("brain_fallback", {"primary": "claude_code"}))
         assert out.getvalue() == ""
 
+    def test_a_steer_note_is_printed_and_ends_the_text_run(self):
+        sub, out = self._sub()
+        sub.on_event(_ev("text_delta", {"text": "a first answer"}, seq=1))
+        sub.on_event(_ev("steer", {"text": "a joke too"}, seq=2))
+        sub.on_event(_ev("text_delta", {"text": "the real answer"}, seq=3))
+        sub.on_event(_ev("result", {"text": "the real answer"}, seq=4))
+        assert "Your note: a joke too\n" in out.getvalue()
+        assert out.getvalue().count("the real answer") == 1
+
     def test_answer_printed_once_when_the_fallback_lands_mid_answer(self):
         # The primary streamed some words and then failed. `result` reconciles
         # against what streamed; without dropping the failed brain's text at the

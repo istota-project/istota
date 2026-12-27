@@ -49,7 +49,10 @@ export type Segment =
   // The question a task parked on (ISSUE-592). Its own kind so it is never the
   // answer and never dropped as short narration once the confirmed re-run
   // streams below it. `outcome` is unset while the question is open.
-  | { kind: 'gate'; id: string; text: string; outcome?: GateOutcome };
+  | { kind: 'gate'; id: string; text: string; outcome?: GateOutcome }
+  // A `!steer` note, at the point of the run where the model got it. Drawn as a
+  // line of the activity list, never as text of the turn.
+  | { kind: 'steer'; id: string; text: string };
 
 export type GateOutcome = 'approved' | 'declined';
 
@@ -443,6 +446,11 @@ function nextNoticeId(): string {
   return `n${++_noticeSegSeq}`;
 }
 
+let _steerSegSeq = 0;
+function nextSteerId(): string {
+  return `e${++_steerSegSeq}`;
+}
+
 /** Where the run's next segment goes. That is the end, or above the stored
  * answer: the room stream can bring the answer while the task stream lags, and
  * whatever the task stream still has happened before it (ISSUE-1448). */
@@ -598,7 +606,9 @@ export function finalizeTools(m: ChatMessage): void {
 export function isRenderable(seg: Segment): boolean {
   if (seg.kind === 'tool') return true;
   // A notice has no settled/unsettled life — it is emitted complete and stays.
-  if (seg.kind === 'notice' || seg.kind === 'gate') return seg.text.trim() !== '';
+  if (seg.kind === 'notice' || seg.kind === 'gate' || seg.kind === 'steer') {
+    return seg.text.trim() !== '';
+  }
   if (seg.settled && seg.text.trim() === '') return false;
   return true;
 }
@@ -637,8 +647,8 @@ export type RenderGroup =
  * length ≥ `threshold`) OR it is the final text segment (the canonical answer
  * always renders). Shorter intermediate text — lead-in narration — is dropped.
  * `thinking` never reaches the body (it folds into the activity cue). Runs of
- * consecutive `tool` segments (including any short narration skipped between
- * them) coalesce into one `activity` group, so the chip count matches the
+ * consecutive `tool` and `steer` segments (including any short narration
+ * skipped between them) coalesce into one `activity` group, so the chip count matches the
  * model's actual work phases.
  *
  * Pure — same input → same output — so it drives both the live stream and a
@@ -660,7 +670,7 @@ export function renderGroups(m: ChatMessage, threshold = SUBSTANTIAL_TEXT_CHARS)
     }
   };
   m.segments.forEach((s, i) => {
-    if (s.kind === 'tool') {
+    if (s.kind === 'tool' || (s.kind === 'steer' && s.text.trim())) {
       toolRun.push(s);
       return;
     }
@@ -681,6 +691,7 @@ export function renderGroups(m: ChatMessage, threshold = SUBSTANTIAL_TEXT_CHARS)
       groups.push({ kind: 'gate', id: s.id, text: s.text, outcome: s.outcome });
       return;
     }
+    if (s.kind === 'steer') return;
     if (s.kind === 'thinking') return; // reasoning never renders in the body
     // A whitespace-only block never renders (mirrors isRenderable's
     // empty-settled suppression) — including an empty trailing answer, which
@@ -816,6 +827,14 @@ export function applyEvent(m: ChatMessage, kind: string, payload: Record<string,
       // moment the reader needs it, which is the complaint ISSUE-278 opens
       // with. Message.svelte keeps the pulsing dot alive under a turn whose
       // only groups are notices.
+      break;
+    }
+
+    case 'steer': {
+      const text = String(payload.text ?? '');
+      if (!text.trim()) break;
+      settleOpenBlock(m);
+      m.segments.splice(runEnd(m), 0, { kind: 'steer', id: nextSteerId(), text });
       break;
     }
 

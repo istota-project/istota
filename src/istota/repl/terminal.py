@@ -98,6 +98,11 @@ class TerminalSubscriber:
             # matches, and re-prints the whole answer in green under the text
             # already on screen.
             self._streamed = ""
+        elif kind == "steer":
+            text = (p.get("text") or "").strip()
+            if text:
+                self._print(self._c(_CYAN, f"  ↪ Your note: {text}"))
+            self._streamed = ""  # as at a tool
         elif kind == "progress_text":
             text = (p.get("text") or "").rstrip()
             if text:

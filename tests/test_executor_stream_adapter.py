@@ -13,6 +13,7 @@ import pytest
 from istota import db
 from istota.brain._events import (
     ContextManagementEvent,
+    SteerEvent,
     TaskNotificationEvent,
     TextDeltaEvent,
     TextEvent,
@@ -316,3 +317,26 @@ class TestNoEventWriter:
         assert adapter._delta_buf == []
         assert adapter._delta_chars == 0
         assert adapter._delta_unlocked is False
+
+
+class TestASteerNote:
+    @pytest.mark.parametrize("stream_surface", [True, False])
+    def test_it_is_an_event_on_every_surface(self, task, stream_surface):
+        writer = RecordingWriter()
+        adapter = make_adapter(task, writer, stream_surface=stream_surface)
+        adapter.on_event(SteerEvent("a joke too"))
+        assert writer.events == [("steer", {"text": "a joke too"})]
+
+    def test_it_ends_the_text_run_before_it_as_a_tool_does(self, task):
+        """A native answer that a note reopens: a short one is dropped here, as
+        the web client drops it from a reloaded turn, and is not joined to the
+        text after the note."""
+        writer = RecordingWriter()
+        adapter = make_adapter(task, writer, gate_chars=20)
+        for text in ("Short answer.", "note", "A second answer, over the gate.", "note"):
+            adapter.on_event(SteerEvent(text) if text == "note" else TextDeltaEvent(text))
+        assert writer.events == [
+            ("steer", {"text": "note"}),
+            ("text_delta", {"text": "A second answer, over the gate."}),
+            ("steer", {"text": "note"}),
+        ]

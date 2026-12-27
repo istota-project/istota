@@ -1177,6 +1177,10 @@ def _record_confirm_exchange(ctx: CommandContext, reply: str) -> "CommandResult"
 # we cap *depth* rather than throttle per minute (see the !steer spec).
 _MAX_PENDING_STEERS = 10
 
+# What opens the live preview of a note. `webui.app._load_task_events` knows the
+# preview by it, since the kind is shared with progress that others may read.
+STEER_PREVIEW_PREFIX = "↪️ Steering:"
+
 
 def _steer_refusal(kind: str) -> str:
     """The refusal for a task whose brain can't be steered."""
@@ -1318,7 +1322,7 @@ async def cmd_steer(ctx: CommandContext):
     try:
         preview = text if len(text) <= 120 else text[:117] + "…"
         db.append_task_event(
-            conn, task_id, "progress_text", {"text": f"↪️ Steering: {preview}"},
+            conn, task_id, "progress_text", {"text": f"{STEER_PREVIEW_PREFIX} {preview}"},
         )
     except Exception:
         logger.debug("steer event frame failed", exc_info=True)
@@ -3622,6 +3626,8 @@ async def cmd_more(ctx: CommandContext):
             text = entry["text"].strip()
             if text:
                 lines.append(f"> {text}")
+        elif entry.get("type") == "steer":
+            lines.append(f"↪️ Your note: {entry['text']}")
         elif entry.get("type") == "gate":
             # The question a parked attempt asked (ISSUE-592).
             answered = " (approved)" if entry.get("outcome") == "approved" else ""
@@ -3909,6 +3915,8 @@ def _render_prior_progress(task: "db.Task") -> str | None:
             text = (entry.get("text") or "").strip()
             if text:
                 lines.append(f"- (was thinking) {text}")
+        elif etype == "steer":
+            lines.append(f"- (the user added while you worked) {entry['text']}")
     if not lines:
         return None
     return "\n".join(lines)

@@ -74,13 +74,14 @@ def trace_for_others(raw: str | None) -> str | None:
     """A stored trace as anyone but the task's owner may read it.
 
     A gate entry keeps its place and outcome and loses the question and the
-    declared action; the text before it goes, and so does the label of a private
-    step. The park stores a privately asked question
+    declared action; the text before it goes, and so do a `!steer` note and the
+    label of a private step. The park stores a privately asked question
     this way already (``trace_with_gate``), so this is for the traces stored
     whole: from before that, or in a room only the owner read then. None for a
     trace that cannot be read.
     """
     from .agent.events import PRIVATE_RELAY_TOOL_DESCRIPTION, is_private_command
+    from .brain._steering import STEER_TRACE_TYPE
 
     entries = _trace_entries(raw)
     if entries is None:
@@ -97,6 +98,8 @@ def trace_for_others(raw: str | None) -> str | None:
             if "outcome" in entry:
                 gate["outcome"] = entry["outcome"]
             out.append(gate)
+        elif entry.get("type") == STEER_TRACE_TYPE:
+            continue
         elif entry.get("type") == "tool" and is_private_command(str(entry.get("raw") or "")):
             run.append({"type": "tool", "text": PRIVATE_RELAY_TOOL_DESCRIPTION})
         else:

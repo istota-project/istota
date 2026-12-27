@@ -1,11 +1,15 @@
 """Stage 4 + 5 of the !steer spec: the `!steer` command + transcript/event surfacing."""
 
+import json
+
 import pytest
 
 from istota import db
 from istota.commands import (
     CommandContext,
+    _render_prior_progress,
     cmd_help,
+    cmd_more,
     cmd_steer,
     dispatch,
     parse_command,
@@ -437,3 +441,28 @@ class TestSteeringFromAWeakSurface:
         assert f"#{job}" in out
         with db.get_db(config.db_path) as conn:
             assert db.count_pending_steers(conn, job) == 1
+
+
+class TestTheTraceCommands:
+    TRACE = [{"type": "tool", "text": "ls"}, {"type": "steer", "text": "a joke too"}]
+
+    async def test_more_shows_the_note(self, make_config):
+        config = make_config()
+        with db.get_db(config.db_path) as conn:
+            tid = _running_task(conn)
+            db.update_task_status(
+                conn, tid, "completed", result="done", execution_trace=json.dumps(self.TRACE),
+            )
+            out = await cmd_more(_ctx(config, conn, args=str(tid)))
+        assert out.index("ls") < out.index("Your note: a joke too")
+
+    def test_a_resumed_run_is_told_of_it(self, make_config):
+        """The digest of what was done; the notes themselves are not replayed."""
+        config = make_config()
+        with db.get_db(config.db_path) as conn:
+            tid = _running_task(conn)
+            db.update_task_status(
+                conn, tid, "failed", error="x", execution_trace=json.dumps(self.TRACE),
+            )
+            digest = _render_prior_progress(db.get_task(conn, tid))
+        assert digest == "- ls\n- (the user added while you worked) a joke too"
