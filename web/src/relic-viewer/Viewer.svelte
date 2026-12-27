@@ -213,7 +213,6 @@
     max-height: 6rem;
     overflow-y: auto;
     font-family: var(--font-mono);
-    font-size: var(--text-xs);
   }
 
   .viewer-actions {

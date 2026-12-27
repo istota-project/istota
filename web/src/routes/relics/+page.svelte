@@ -269,7 +269,7 @@
     padding-bottom: 0;
   }
 
-  .relic-devices .caption:last-child {
+  .relic-devices > .caption {
     margin-top: var(--space-2);
   }
 </style>
