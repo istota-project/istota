@@ -385,6 +385,8 @@ markers = [
 ]
 addopts = "-m 'not integration and not live and not linux and not image and not smoke and not full and not testbed and not vm and not ml' -n auto"
 asyncio_mode = "auto"
+# The value it has by default; pytest-asyncio 1.5 warns in every run without it.
+asyncio_default_fixture_loop_scope = "function"
 
 [dependency-groups]
 dev = [
