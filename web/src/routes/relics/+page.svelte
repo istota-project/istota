@@ -155,7 +155,7 @@
       {#each data.relics as relic (relic.id)}
         {@const path = ownPath(relic)}
         <Card as="article" aria-label={relic.title}>
-          <div class="relic-row">
+          <div class="relic-row relic-head">
             <div class="relic-text">
               <h2 class="title-section">
                 {#if relic.missing}
@@ -338,6 +338,14 @@
 
   .relic-actions {
     flex-shrink: 0;
+  }
+
+  /* A title too long for one line takes the row, and the buttons go under it. */
+  @media (max-width: 640px) {
+    .relic-head {
+      flex-wrap: wrap;
+      row-gap: var(--space-2);
+    }
   }
 
   /* The card's own padding ends the list. */
