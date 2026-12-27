@@ -16,7 +16,9 @@ dependencies = [
     # answer requests gets.
     "certifi>=2026.10.18",
     "urllib3>=2.8.1",
-    "croniter>=2.0.0",
+    # 7 and 8 fire some schedules at other times: `0 0 */5 * 0-6` is every five
+    # days here and every day under 8. A stored job would move by itself.
+    "croniter>=2.0.0,<7",
     "tomli>=2.4.0",
     "tomli-w>=1.0.0",
     "cryptography>=50",
