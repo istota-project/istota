@@ -14,6 +14,7 @@ caller decides what is left; :func:`drop_raw_text_elements` needs no package.
 import re
 from collections.abc import Callable, Collection, Mapping
 from html.entities import html5 as _HTML5_REFERENCES
+from itertools import islice
 
 try:
     import nh3
@@ -28,7 +29,7 @@ AttributeFilter = Callable[[str, str, str], str | None]
 # the tag without escaping it. Any other element outside the allowlist loses its
 # tags and keeps what is inside.
 _DROPPED_WITH_CONTENT = {"script", "style"}
-_DROPPED_END_RE = re.compile(r"</(script|style)[\s/>]", re.IGNORECASE)
+_DROPPED_END_RE = re.compile(r"</(script|style)[\t\n\f\r />]", re.IGNORECASE)
 
 # Left for the parser to know by name although they are removed: these have no
 # contents, and the table ones decide where the cells go.
@@ -65,6 +66,28 @@ _OPEN_TAG_RE = re.compile(r"<(?=/?[A-Za-z])")
 _QUOTED_VALUE_RE = re.compile(r"""=\s*(?:"[^"]*"|'[^']*')(?!\s*\Z)""")
 _CUT_IN_VALUE_RE = re.compile(r"=\s*(?:[\"']|\Z)")
 
+# To write one of these characters, nh3 0.3.8 first searches a text or a value
+# on to its next "<" or ">", mostly to the end: they are "&" and all whose first
+# byte in UTF-8 is that of a no-break space. A mark in front of one is a ">" to
+# stop at. A run is short, so that one mark for all of it is enough.
+_ESCAPED = r"[&\x80-\xbf]"
+_MARK = "\ufdd0"  # not a character: Unicode leaves it to a program's own use
+_TEXT_MARK = f"&gt;{_MARK}"
+_VALUE_MARK = f">{_MARK}"
+_MARK_REFERENCE_RE = re.compile(rf"{_MARK}|&#(?:0*64976|[xX]0*[fF][dD][dD]0);")
+_ESCAPED_REFERENCE_RE = re.compile(
+    r"[\x80-\xbf]|&(?:#0*(?:38|1[2-8][0-9]|19[01])|#[xX]0*(?:26|[89abAB][0-9a-fA-F])|"
+    + "|".join(sorted(
+        name[:-1] for name, value in _HTML5_REFERENCES.items()
+        if name.endswith(";") and re.match(_ESCAPED, value)
+    ))
+    + ");"
+)
+_ESCAPED_REFERENCES_RE = re.compile(rf"(?:{_ESCAPED_REFERENCE_RE.pattern}){{1,64}}")
+_ESCAPED_VALUE_RE = re.compile(rf"{_ESCAPED}{{1,64}}")
+# The first ones go without: nh3 drops an address with a mark in its host.
+_MAX_BARE = 256
+
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _TAG_OR_CONTROL_RE = re.compile(r"<[^>]*>|[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
@@ -86,7 +109,7 @@ def clean_html(
     """
     tags = set(tags)
     known = tags | _PARSED_BY_NAME
-    html = _escape_plain_text(html, tags)
+    html = _mark_escaped(_escape_plain_text(html, tags))
     last_end = {m.group(1).lower(): m.start() for m in _DROPPED_END_RE.finditer(html)}
 
     def _alias(match: re.Match) -> str:
@@ -98,7 +121,14 @@ def clean_html(
     def _filter(tag: str, name: str, value: str) -> str | None:
         if _ALIAS in value:
             value = _ALIAS_RE.sub(r"\1", value)
-        return attribute_filter(tag, name, value) if attribute_filter else value
+        bare, marked, _ = value.partition(_VALUE_MARK)
+        value = value.replace(_VALUE_MARK, "")
+        kept = attribute_filter(tag, name, value) if attribute_filter else value
+        if not kept or not marked:
+            return kept
+        # What had no mark gets none: it may be the host of the address.
+        start = len(bare) if kept.startswith(bare) else 0
+        return kept[:start] + _ESCAPED_VALUE_RE.sub(rf"{_VALUE_MARK}\g<0>", kept[start:])
 
     options = dict(
         tags=tags | {_ALIAS + name for name in _BLOCKS - tags},
@@ -117,7 +147,24 @@ def clean_html(
         cleaned = _one_pass(previous, options)
         if cleaned == previous:
             break
-    return cleaned
+    return cleaned.replace(_TEXT_MARK, "")
+
+
+def _mark_escaped(html: str) -> str:
+    """Put a mark in front of what nh3 is slow to write, past the first few.
+
+    Never in front of anything else. nh3 judges the scheme of an address with
+    the marks in it, and one before ``&#115;`` would hide a scheme spelled with
+    that. For the same reason the body's own marks are replaced.
+    """
+    html = _MARK_REFERENCE_RE.sub("\ufffd", html)
+    start = 0
+    if _MAX_BARE:
+        bare = list(islice(_ESCAPED_REFERENCE_RE.finditer(html), _MAX_BARE))
+        if len(bare) < _MAX_BARE:
+            return html
+        start = bare[-1].end()
+    return html[:start] + _ESCAPED_REFERENCES_RE.sub(rf"{_TEXT_MARK}\g<0>", html[start:])
 
 
 def _one_pass(html: str, options: dict) -> str:
