@@ -97,9 +97,20 @@ class ConnectProxy:
         return head
 
     def close(self):
-        self._sock.close()
+        stop_listening(self._sock)
         for sock in self._held:
             sock.close()
+
+
+def stop_listening(sock):
+    """Close a listener another thread is blocked on in `accept`."""
+    # On Linux a close alone leaves that `accept` to take one more connection.
+    # macOS refuses the shutdown, and does not need it.
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    sock.close()
 
 
 def _pump(source, sink):
