@@ -6327,6 +6327,14 @@ function createSession(): ChatSession {
           m.text = steered.body;
         });
       }
+      // The note belongs above the answer it changes, where a reload sorts it.
+      // Steers only: any other command's answer is what the user is waiting to
+      // read, so it stays at the bottom.
+      messages.update((arr) => {
+        const own = arr.filter((m) => m.cid === userCid || m.cid === phCid);
+        const rest = arr.filter((m) => m.cid !== userCid && m.cid !== phCid);
+        return own.reduce(insertStreamedRow, rest);
+      });
     }
   }
 
