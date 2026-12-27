@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The three imports in Health work the same way: choose a file, check what was read, save. A row that was read without doubt has no mark, so the ones to look at stand out.
 - The place to drop a file looks the same everywhere: in Health, the money imports, the OPML import, the KeePass import and the restore of a configuration, which had only a file button before.
 - Connecting Monarch Money is one card with your email, password and MFA code. The fields for pasting cookies from a browser are gone; if Monarch blocks the sign-in, the person who runs the server can store a session with `istota secret ensure`. The card says "Reconnect needed" when Monarch stopped accepting the sign-in at the last sync.
+- The Money settings pages show what is set as tables, and an edit opens in a dialog: portfolio accounts and symbols, entities, services and clients, tags, and tax rates. They fit a phone without scrolling sideways. Tax rates of your own have a Revert button that brings the shipped figures back, and payroll rates are shown and typed as percentages.
+- Every dialog has the same shaded title bar as a card, and lists in cards run to the card's edges.
 - Every connection in Settings shows its state in the card's title bar with the same mark that Admin uses, and Garmin Connect has one too.
 - Cards have a shaded title bar, and the icons in every sidebar have the accent colour that those in Files had.
 - The sidebar in Files shows all its entries at once, where some appeared before others. With many scripts and files kept in Nextcloud it also loads faster, since the page no longer reads every script to draw it.

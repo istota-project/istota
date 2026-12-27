@@ -12,7 +12,7 @@ This guide shows you how to get an estimate of the next quarterly tax payment of
 
 1. Open Money > Taxes. If it says "No tax configuration found", choose Set up taxes. Else open Money settings > Taxes.
 2. Set the filing status. **It is "married filing jointly" until you change it**, which makes the tax of a single person too low.
-3. Set the tax year and the state. Read the warnings beside the rates. If it says that no figures for your year are bundled, the estimate uses another year's. You can type the right brackets and standard deduction, from the authority's own page.
+3. Set the tax year and the state. Read the warnings beside the rates. If it says that no figures for your year are bundled, the estimate uses another year's. To type the right brackets and standard deduction, from the authority's own page, choose Edit on the rates card. That saves at once, and Revert brings the bundled figures back.
 4. Under "Last year's return", enter the total federal tax, the state tax, and the adjusted gross income. Without them the required payment can come out higher than needed.
 5. Choose Save changes.
 

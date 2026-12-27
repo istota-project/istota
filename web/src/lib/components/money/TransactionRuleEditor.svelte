@@ -740,7 +740,7 @@
                   <Timestamp value={example.date} />
                   <span class="example-payee truncate">{example.payee}</span>
                   <SignedValue value={example.amount} />
-                  <code class="code-chip truncate">{example.posted_account ?? '—'}</code>
+                  <code class="mono example-account truncate">{example.posted_account ?? '—'}</code>
                 </li>
               {/each}
             </ul>
@@ -883,7 +883,8 @@
     flex: 1 1 8rem;
   }
 
-  .example .code-chip {
+  .example-account {
+    font-size: var(--text-xs);
     flex: 0 1 14rem;
   }
 </style>

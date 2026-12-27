@@ -2,15 +2,13 @@
   import { untrack } from 'svelte';
   import { Button, EmptyState, IconButton, Input } from '@minot/ui';
   import { Plus, X } from '@lucide/svelte';
+  import { fractionOf, percentText } from '$lib/money/percent';
 
   // A repeating threshold/rate row list. A flat state is one row, so it needs
   // no separate control — which is also why the data models a flat rate as a
   // one-bracket table: states move between flat and graduated (Ohio did in
   // 2026), and a separate shape would need a migration each time one converts.
-  //
-  // Rates are edited as PERCENTAGES and stored as fractions. Nobody types
-  // 0.0495 for Illinois, and a field that silently takes 4.95 as a 495% rate is
-  // a worse failure than the conversion is a complication.
+  // Rates are typed as percentages and stored as fractions ($lib/money/percent).
 
   interface Props {
     /** Stored form: [threshold, rate-as-fraction] pairs. */
@@ -47,9 +45,7 @@
       lastSerialized = serialized;
       rows = (value ?? []).map(([threshold, rate]) => ({
         threshold: String(threshold),
-        // toFixed would render 9.3 as "9.300"; a round-trip through Number
-        // drops the float noise that 0.093 * 100 otherwise leaves behind.
-        ratePercent: String(Number((rate * 100).toFixed(6))),
+        ratePercent: percentText(rate),
       }));
     });
   });
@@ -72,7 +68,7 @@
       const percent = Number(row.ratePercent);
       if (row.threshold.trim() === '' || row.ratePercent.trim() === '') continue;
       if (!Number.isFinite(threshold) || !Number.isFinite(percent)) continue;
-      next.push([threshold, Number((percent / 100).toFixed(8))]);
+      next.push([threshold, fractionOf(percent)]);
     }
     lastSerialized = JSON.stringify(next);
     // An emptied editor is the natural gesture for "go back to the shipped
@@ -133,7 +129,7 @@
   <div class="head">
     <span class="col-threshold">Income over</span>
     <span class="col-rate">Rate</span>
-    <span class="col-remove"></span>
+    <span class="col-remove" aria-hidden="true"></span>
   </div>
 
   {#each rows as row, i (i)}
@@ -144,6 +140,7 @@
           value={row.threshold}
           oninput={(e) => edit(row, 'threshold', e)}
           {disabled}
+          prefix="$"
           aria-label="Bracket {i + 1} income threshold"
         />
       </div>
@@ -154,9 +151,9 @@
           value={row.ratePercent}
           oninput={(e) => edit(row, 'ratePercent', e)}
           {disabled}
+          suffix="%"
           aria-label="Bracket {i + 1} rate, percent"
         />
-        <span class="suffix">%</span>
       </div>
       <div class="col-remove">
         <IconButton
@@ -204,7 +201,7 @@
   .head,
   .bracket-row {
     display: grid;
-    grid-template-columns: 1fr 1fr auto;
+    grid-template-columns: 1fr 1fr var(--control-height-md);
     gap: var(--space-2);
     align-items: center;
   }
@@ -216,21 +213,14 @@
     letter-spacing: var(--tracking-caps);
   }
 
-  .col-rate {
-    display: flex;
-    align-items: center;
-    gap: var(--space-1);
-  }
-
-  .suffix {
-    font-size: var(--text-sm);
-    color: var(--text-dim);
-  }
-
   .problem {
     margin: 0;
     font-size: var(--text-xs);
     color: var(--status-warn-fg);
+  }
+
+  .col-remove {
+    justify-self: end;
   }
 
   .actions {

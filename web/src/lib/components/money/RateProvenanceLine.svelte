@@ -68,7 +68,6 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-1);
-    margin-bottom: var(--space-2);
   }
 
   .warn {

@@ -244,8 +244,8 @@ describe('ImportAccountsCard', () => {
     expect(cells[0].textContent).toMatch(/Fidelity Full View · Travel Card \(Example Bank\)/);
     expect(within(cells[0]).getByText('No such ledger: gone')).toBeTruthy();
     expect(within(cells[1]).getByText('Liabilities:Card:Travel')).toBeTruthy();
-    // No account in studio: it books that ledger's default contra.
-    expect(within(cells[2]).getByText('default contra')).toBeTruthy();
+    // No account in studio, which has no default contra either.
+    expect(cells[2].textContent?.trim()).toBe('—');
     expect(within(cells[3]).getByText('from 2026-12-01')).toBeTruthy();
     expect(within(cells[3]).getByText('replaces Example Travel Card in Monarch')).toBeTruthy();
     // No label: the source account names it, and it is marked as skipped.

@@ -51,6 +51,7 @@ const SURFACE_FILES = [
   'lib/components/money/LedgersCard.svelte',
   'lib/components/money/MonarchCard.svelte',
   'lib/components/money/MonarchSwitch.svelte',
+  'lib/components/money/PayrollRatesCard.svelte',
   'lib/components/money/PortfolioAccountsCard.svelte',
   'lib/components/money/PortfolioClassificationsCard.svelte',
   'lib/components/money/RuleChip.svelte',

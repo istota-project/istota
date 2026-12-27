@@ -36,6 +36,7 @@
   import { tagRouting } from '$lib/money/importAccounts';
   import { IMPORT_SOURCES, sourceLabel } from '$lib/money/importSources';
   import TagPicker from './TagPicker.svelte';
+  import AccountName from './AccountName.svelte';
 
   /**
    * The accounts a transaction export or the Monarch sync names, each mapped
@@ -327,7 +328,10 @@
   }
 </script>
 
-<Card title="Import accounts">
+<Card
+  title="Import accounts"
+  description="Each account an import names, and the account it books against in each ledger. Where none is set, the ledger's default contra is used, shown in grey."
+>
   {#snippet actions()}
     <Button variant="primary" size="sm" onclick={startAdd} disabled={!loaded}>Add account</Button>
   {/snippet}
@@ -355,8 +359,8 @@
         >No import accounts yet. An import asks for each new account it finds.</EmptyState
       >
     {:else}
-      <div class="table-scroll table--cards">
-        <table class="table table--flush accounts-table">
+      <div class="table-scroll table-scroll--bleed table--cards">
+        <table class="table accounts-table" aria-label="Import accounts">
           <thead>
             <tr>
               <th class="col-grow">Account</th>
@@ -395,15 +399,13 @@
                 </td>
                 {#each activeLedgers as ledger (ledger.name)}
                   {@const contra = account.ledgers[ledger.name.toLowerCase()]}
-                  <td class="cell-wrap" data-label={ledger.name}>
+                  <td class="cell-wrap" class:card-hidden={!contra} data-label={ledger.name}>
                     {#if contra}
-                      <!-- Breaks after a colon, so a long account wraps rather than widening the table. -->
-                      <code class="code-chip"
-                        >{#each contra.split(':') as part, j (j)}{#if j > 0}:<wbr
-                            />{/if}{part}{/each}</code
-                      >
+                      <AccountName name={contra} />
+                    {:else if ledger.default_contra}
+                      <AccountName name={ledger.default_contra} muted />
                     {:else}
-                      <span class="muted default-contra">default contra</span>
+                      <span class="muted">—</span>
                     {/if}
                   </td>
                 {/each}
@@ -571,10 +573,6 @@
     .accounts-table .col-grow {
       width: auto;
       min-width: 12rem;
-    }
-
-    .default-contra {
-      white-space: nowrap;
     }
 
     .accounts-table .col-dates {

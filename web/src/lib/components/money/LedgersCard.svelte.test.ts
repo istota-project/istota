@@ -133,7 +133,7 @@ describe('LedgersCard', () => {
     await mount();
     const main = screen.getByRole('heading', { name: 'main' }).closest('li')!;
     expect(within(main).getByText('Default')).toBeTruthy();
-    expect(within(main).getByText('Everything')).toBeTruthy();
+    expect(within(main).getByText('Takes every transaction')).toBeTruthy();
     expect(within(main).getByText('main.beancount')).toBeTruthy();
     expect(
       within(main)
@@ -143,7 +143,7 @@ describe('LedgersCard', () => {
     // What uses it is on the ledger's own page now.
     expect(within(main).queryByRole('link', { name: '2 import accounts' })).toBeNull();
     const studio = screen.getByRole('heading', { name: 'studio' }).closest('li')!;
-    expect(within(studio).getByText('Nothing')).toBeTruthy();
+    expect(within(studio).getByText('Takes nothing from imports')).toBeTruthy();
     expect(await within(studio).findByText('2 errors')).toBeTruthy();
     expect(await within(main).findByText('Checks clean')).toBeTruthy();
   });
@@ -199,7 +199,7 @@ describe('LedgersCard', () => {
     expect(within(studio).getByRole('link', { name: 'studio' }).getAttribute('href')).toBe(
       '/istota/money/settings/ledgers/ledger?name=studio',
     );
-    expect(within(studio).getByText('Tagged #business from 2026-12-01')).toBeTruthy();
+    expect(within(studio).getByText('Takes #business from 2026-12-01')).toBeTruthy();
     expect(within(studio).queryByText(/studio-monarch/)).toBeNull();
 
     // One way in: Edit opens the page the name links to.

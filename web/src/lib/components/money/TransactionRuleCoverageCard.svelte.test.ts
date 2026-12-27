@@ -60,10 +60,10 @@ describe('TransactionRuleCoverageCard', () => {
       value({ value: 'Software', category_id: 4, category_label: 'Business › Software' }),
       value({ value: 'Widgets', posted_account: 'Expenses:Uncategorized:Widgets' }),
     ]);
-    const row = screen.getByText('Software').closest('li')!;
+    const row = screen.getByText('Software').closest('tr')!;
     expect(row.textContent).toContain('Business › Software');
     expect(row.textContent).toContain('Expenses:Business:Software');
-    expect(screen.getByText('Widgets').closest('li')!.textContent).not.toContain('›');
+    expect(screen.getByText('Widgets').closest('tr')!.textContent).not.toContain('›');
   });
 
   it('sorts the rows falling through to Uncategorized first', async () => {
@@ -78,7 +78,10 @@ describe('TransactionRuleCoverageCard', () => {
       }),
       value({ value: 'Groceries', count: 7 }),
     ]);
-    const rows = screen.getAllByRole('listitem').map((li) => li.textContent ?? '');
+    const rows = screen
+      .getAllByRole('row')
+      .slice(1)
+      .map((row) => row.textContent ?? '');
     expect(rows[0]).toContain('Widgets');
     expect(rows[1]).toContain('Software');
     expect(rows[2]).toContain('Groceries');
@@ -89,9 +92,9 @@ describe('TransactionRuleCoverageCard', () => {
       value({ value: 'Widgets', posted_account: 'Expenses:Uncategorized:Widgets' }),
       value(),
     ]);
-    const flagged = screen.getByText('Widgets').closest('li');
+    const flagged = screen.getByText('Widgets').closest('tr');
     expect(flagged?.textContent).toMatch(/no rule/i);
-    expect(screen.getByText('Software').closest('li')?.textContent).not.toMatch(/no rule/i);
+    expect(screen.getByText('Software').closest('tr')?.textContent).not.toMatch(/no rule/i);
   });
 
   it('flags the income and transfer fallbacks as well as the expense one', async () => {
@@ -102,9 +105,9 @@ describe('TransactionRuleCoverageCard', () => {
       value(),
     ]);
     for (const name of ['Paychecks', 'Moves', 'Bare']) {
-      expect(screen.getByText(name).closest('li')?.textContent).toMatch(/no rule/i);
+      expect(screen.getByText(name).closest('tr')?.textContent).toMatch(/no rule/i);
     }
-    expect(screen.getByText('Software').closest('li')?.textContent).not.toMatch(/no rule/i);
+    expect(screen.getByText('Software').closest('tr')?.textContent).not.toMatch(/no rule/i);
   });
 
   it('does not flag the bare Uncategorized-prefixed account of a real rule', async () => {
@@ -112,12 +115,12 @@ describe('TransactionRuleCoverageCard', () => {
     // A user's own `Expenses:UncategorizedTravel` is a rule doing its job, and
     // a prefix test with no separator would call it a gap forever.
     await mount([value({ value: 'Travel', posted_account: 'Expenses:UncategorizedTravel' })]);
-    expect(screen.getByText('Travel').closest('li')?.textContent).not.toMatch(/no rule/i);
+    expect(screen.getByText('Travel').closest('tr')?.textContent).not.toMatch(/no rule/i);
   });
 
   it('shows the count and when the value was last seen', async () => {
     await mount([value()]);
-    const row = screen.getByText('Software').closest('li');
+    const row = screen.getByText('Software').closest('tr');
     expect(row?.textContent).toContain('12');
     expect(row?.textContent).toContain('2026-08-30');
   });
