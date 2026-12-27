@@ -85,12 +85,7 @@
         label="Merge into"
         description="Its posts move there, and later mail follows. The feed you pick keeps its title and category. A merge cannot be undone."
       >
-        <Select
-          bind:value={into}
-          options={mergeOptions}
-          placeholder="Pick a feed…"
-          fullWidth
-        />
+        <Select bind:value={into} options={mergeOptions} placeholder="Pick a feed…" fullWidth />
       </Field>
     {:else}
       {#if mode === 'split'}

@@ -32,7 +32,7 @@ it('serves the Gmail labels of the feeds settings page on the mock dev server', 
 
   const listing = (await request('GET', '/sources')).body;
   expect(listing.access).toBe('ok');
-  expect(listing.sources).toHaveLength(2);
+  expect(listing.sources.map((s: any) => s.group_by)).toEqual(['sender', 'sender', 'label']);
   const [label] = listing.sources;
   expect(listing.sources[1].last_error_reason).toBe('label_not_found');
   const feeds = label.feeds.filter((n: any) => !n.removed).map((n: any) => n.feed_id);
@@ -55,7 +55,7 @@ it('serves the Gmail labels of the feeds settings page on the mock dev server', 
   const added = await request('POST', '/sources', { label_id: 'Label_13', category: null });
   expect(added.body.source.label).toBe('Recipes');
   expect((await request('POST', '/sources', { label_id: 'Label_13' })).status).toBe(400);
-  expect((await request('POST', '/refresh', {})).body.sources_queued).toBe(3);
+  expect((await request('POST', '/refresh', {})).body.sources_queued).toBe(4);
   expect((await request('DELETE', `/sources/${added.body.source.id}`)).status).toBe(200);
 
   await request('GET', '/sources/mock-state?access=reconnect_needed&labels=none');
@@ -65,5 +65,5 @@ it('serves the Gmail labels of the feeds settings page on the mock dev server', 
   });
   expect((await request('GET', '/sources/gmail/labels')).status).toBe(409);
   await request('GET', '/sources/mock-state');
-  expect((await request('GET', '/sources')).body.sources).toHaveLength(2);
+  expect((await request('GET', '/sources')).body.sources).toHaveLength(3);
 });

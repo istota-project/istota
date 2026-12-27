@@ -63,6 +63,8 @@ function source(changes: Partial<FeedSource> = {}): FeedSource {
     label: 'Reading',
     category: 'blogs',
     poll_interval_minutes: 15,
+    group_by: 'sender',
+    skip_auth: true,
     skip_transactional: true,
     last_fetched_at: '2026-12-26T08:00:00Z',
     last_throttled_at: null,
@@ -108,8 +110,7 @@ async function mountPage() {
 }
 
 const block = (label = 'Reading') => screen.getByRole('region', { name: label });
-const table = (label = 'Reading') =>
-  screen.getByRole('table', { name: `Feeds from ${label}` });
+const table = (label = 'Reading') => screen.getByRole('table', { name: `Feeds from ${label}` });
 
 async function choose(menu: string, item: string) {
   await fireEvent.keyDown(screen.getByRole('button', { name: `Actions for ${menu}` }), {
@@ -176,6 +177,16 @@ describe('the labels', () => {
     expect(rows[1]).toHaveTextContent('Mail that contains “garden edition”');
   });
 
+  it('says when a label is one feed, and how to get it back once removed', async () => {
+    const whole = mailFeed(1, 'Reading', { feed_id: null, removed: true });
+    vi.mocked(getFeedSources).mockResolvedValue(
+      answer([source({ group_by: 'label', feeds: [whole] })]),
+    );
+    await mountPage();
+    expect(block()).toHaveTextContent('One feed for the whole label. Category Blogs.');
+    expect(block()).toHaveTextContent('Restore it below to read this label');
+  });
+
   it('shows a problem of the label itself, and not one of access that is over', async () => {
     vi.mocked(getFeedSources).mockResolvedValue(
       answer([
@@ -238,6 +249,7 @@ describe('the labels', () => {
     await mountPage();
     await press('+ Add a label');
     await pick('Gmail label', 'Travel');
+    await pick('Make feeds', 'One for the whole label');
     await pick('Category', 'News');
     await type('Check every (minutes)', '60');
     await press('Add');
@@ -245,6 +257,8 @@ describe('the labels', () => {
       expect(addFeedSource).toHaveBeenCalledWith('Label_2', {
         category: 'news',
         poll_interval_minutes: 60,
+        group_by: 'label',
+        skip_auth: true,
         skip_transactional: true,
       }),
     );
@@ -290,11 +304,14 @@ describe('the labels', () => {
     await choose('the label Reading', 'Edit');
     await type('Check every (minutes)', '30');
     await fireEvent.click(screen.getByLabelText('Skip receipts and payment notices'));
+    await fireEvent.click(screen.getByLabelText('Skip sign-in mail'));
     await press('Save');
     await waitFor(() =>
       expect(updateFeedSource).toHaveBeenCalledWith(1, {
         category: 'blogs',
         poll_interval_minutes: 30,
+        group_by: 'sender',
+        skip_auth: false,
         skip_transactional: false,
       }),
     );
@@ -442,9 +459,7 @@ describe('beside the page’s own draft', () => {
     fireEvent.input(screen.getByLabelText('Title for blogs'), { target: { value } });
 
   it('neither dirties nor loses the draft', async () => {
-    vi.mocked(removeMailFeed).mockResolvedValue(
-      source({ feeds: [mailFeed(2, 'Beta Letter')] }),
-    );
+    vi.mocked(removeMailFeed).mockResolvedValue(source({ feeds: [mailFeed(2, 'Beta Letter')] }));
     await mountPage();
     await rename('Mine');
     await choose('Alpha Letter', 'Remove');

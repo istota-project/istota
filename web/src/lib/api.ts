@@ -2145,6 +2145,9 @@ export interface MailFeed {
   removed: boolean;
 }
 
+/** A feed for each sender or mailing list, or one for all mail of the label. */
+export type SourceGrouping = 'sender' | 'label';
+
 /** A Gmail label that is read into feeds. */
 export interface FeedSource {
   id: number;
@@ -2152,6 +2155,8 @@ export interface FeedSource {
   label: string;
   category: string | null;
   poll_interval_minutes: number;
+  group_by: SourceGrouping;
+  skip_auth: boolean;
   skip_transactional: boolean;
   /** The last time a read went well. */
   last_fetched_at: string | null;
@@ -2178,6 +2183,8 @@ export interface GmailLabel {
 export interface FeedSourceSettings {
   category: string | null;
   poll_interval_minutes: number;
+  group_by: SourceGrouping;
+  skip_auth: boolean;
   skip_transactional: boolean;
 }
 

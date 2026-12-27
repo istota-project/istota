@@ -3586,7 +3586,7 @@ function feedsConfigResponse() {
 
 // The Gmail labels of the feeds settings page. `VITE_MOCK_GMAIL_FEEDS` picks what
 // it opens on: `empty` (no labels yet), `not_connected`, `access_not_granted` or
-// `reconnect_needed`; unset is two labels, one of them failing. Without a
+// `reconnect_needed`; unset is three labels, one of them failing. Without a
 // restart, open `/istota/api/feeds/sources/mock-state?access=<reason>&labels=none`
 // in the browser and load the page again. Both are optional: `access` is `ok`, a
 // reason above or `fail` (the card's own load fails), and `labels=none` drops the
@@ -3605,6 +3605,7 @@ const MOCK_GMAIL_LABELS = [
   { id: 'Label_12', name: 'Work/Suppliers/Trade press and association bulletins, weekly' },
   { id: 'Label_13', name: 'Recipes' },
   { id: 'Label_14', name: 'Travel' },
+  { id: 'Label_15', name: 'Bug reports' },
 ];
 
 function mockGmailSources() {
@@ -3630,6 +3631,8 @@ function mockGmailSources() {
       label: MOCK_GMAIL_LABELS.find((l) => l.id === id)?.name ?? id,
       category: 'blogs' as string | null,
       poll_interval_minutes: 15,
+      group_by: 'sender',
+      skip_auth: true,
       skip_transactional: true,
       last_fetched_at: null as string | null,
       last_throttled_at: null as string | null,
@@ -3677,6 +3680,16 @@ function mockGmailSources() {
         error_count: 4,
         poll_interval_minutes: 1440,
         feeds: [mailFeed('Example Trade Bulletin', { category: null })],
+      }),
+      label('Label_15', {
+        last_fetched_at: ago(0.1),
+        group_by: 'label',
+        skip_auth: false,
+        skip_transactional: false,
+        feeds: [
+          mailFeed('Bug reports', { last_post_at: ago(1) }),
+          mailFeed('Crashes', { match_text: 'crash', last_post_at: ago(60) }),
+        ],
       }),
     ];
   }

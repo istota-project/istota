@@ -12,9 +12,7 @@
     type FeedSourcesResponse,
     type GmailAccess,
   } from '$lib/api';
-  import MailFeedModal, {
-    type MailFeedMode,
-  } from '$lib/components/MailFeedModal.svelte';
+  import MailFeedModal, { type MailFeedMode } from '$lib/components/MailFeedModal.svelte';
   import FeedSourceModal from '$lib/components/FeedSourceModal.svelte';
   import { invalidateNavUnreadCounts } from '$lib/stores/navUnread';
   import {
@@ -214,7 +212,10 @@
 
   function readingText(source: FeedSource): string {
     const every = `Checked every ${intervalText(source.poll_interval_minutes)}.`;
-    return source.category ? `Category ${categoryTitle(source.category)}. ${every}` : every;
+    const parts = [every];
+    if (source.category) parts.unshift(`Category ${categoryTitle(source.category)}.`);
+    if (source.group_by === 'label') parts.unshift('One feed for the whole label.');
+    return parts.join(' ');
   }
 
   function skippedText(source: FeedSource): string {
@@ -316,7 +317,7 @@
 
 <Card
   title="Gmail labels"
-  description="Pick a Gmail label, and each mailFeed under it becomes a feed. Changes here apply at once, without Save."
+  description="Read the mail under a Gmail label here as feeds: newsletters, bug reports, notices from a service. Changes here apply at once, without Save."
 >
   {#snippet actions()}
     {#if refusal}
@@ -392,15 +393,19 @@
                 {row.feeds[0].title}
               </div>
               {#if rowNote(row)}<div class="caption">{rowNote(row)}</div>{/if}
-            {:else if column.key === 'last_post'}
-              <span class="card-only">{'Last post '}</span><Timestamp
-                value={row.feeds[0].last_post_at}
-                empty="none"
-              />
-            {:else if column.key === 'actions'}<KebabMenu
+            {:else if column.key === 'actions'}
+              <KebabMenu
                 items={mailFeedMenu(source, row)}
                 ariaLabel="Actions for {row.feeds[0].title}"
-              />{:else}{column.value(row)}{/if}
+              />
+            {:else if column.key === 'last_post'}
+              <span class="caption"
+                ><span class="card-only">{'Last post '}</span><Timestamp
+                  value={row.feeds[0].last_post_at}
+                  empty="none"
+                /></span
+              >
+            {:else}<span class="caption">{column.value(row)}</span>{/if}
           {/snippet}
         </DataTable>
       </div>
@@ -410,20 +415,24 @@
       </EmptyState>
     {:else}
       <EmptyState size="sm">
-        No feeds {removed.length ? 'left' : 'yet'}. A new one appears here with its first mail
-        under this label.
+        {#if removed.length && source.group_by === 'label'}
+          No feed left. Restore it below to read this label's mail again.
+        {:else}
+          No feeds {removed.length ? 'left' : 'yet'}. One appears here with its first mail under
+          this label.
+        {/if}
       </EmptyState>
     {/if}
     {#if removed.length}
       <Disclosure summary="Removed ({removed.length})">
         <p class="caption">
-          Their new issues are left out. A restored mailFeed starts empty and fills with the
-          issues that arrive from then on.
+          Their new mail is left out. A restored feed starts empty and fills with the mail that
+          arrives from then on.
         </p>
         <ul class="divided-list">
           {#each removed as mailFeed (mailFeed.id)}
             <li class="removed">
-              <div class="removed-title">
+              <div class="removed-title description">
                 {mailFeed.title}
                 {#if matchNote(mailFeed)}<div class="caption">{matchNote(mailFeed)}</div>{/if}
               </div>
@@ -504,11 +513,6 @@
     overflow-wrap: anywhere;
   }
 
-  .removed-title {
-    color: var(--text-muted);
-    font-size: var(--text-sm);
-  }
-
   /* Two lines, then an ellipsis: a mail's own title can be a sentence. */
   .mail-feed-title {
     display: -webkit-box;
@@ -522,6 +526,7 @@
   .mail-feeds :global(td.mail-feed-fact) {
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* As cards, the date and the category share the line under the title, the
@@ -533,8 +538,6 @@
     }
     .mail-feeds :global(td.mail-feed-fact) {
       flex: 0 1 auto;
-      color: var(--text-muted);
-      font-size: var(--text-xs);
     }
     .mail-feeds :global(td.mail-feed-category) {
       order: 1;
