@@ -10,7 +10,9 @@ answer tells whether a relic exists. Where a script asks, it is told whether its
 browser is signed in: 401 when it is not, 403 ``no_access`` when it is.
 
 A device acts for the owner and a reader does not. What a reader gets is in
-`Access`: the shared version with its own title, and none of the saved data.
+`Access`: the shared version with its own title, and the saved data only where
+the owner chose that entries are used together. A public link never gets that
+data, whatever its share says of its readers (`shared_page`).
 
 The cookie is set in two places: `remember_device` here on every opening, and
 the answer of the page a `relic_device` link opens (`webui/app.py`). An icon on
@@ -36,8 +38,9 @@ from dataclasses import dataclass
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 
+from istota.db import get_db
 from istota.groups.policy import user_label
-from istota.relics import document, policy, store, viewer
+from istota.relics import audience, document, policy, store, viewer
 from istota.webui.request_guards import BodyError, read_bounded_body
 from istota.webui.router_stubs import verify_origin
 
@@ -100,6 +103,11 @@ class Access:
         if self.share and not self.share.follows:
             return self.share.digest
         return self.relic.digest
+
+    @property
+    def uses_saved_data(self) -> bool:
+        """Whether this request sees and changes what is saved in the relic, which is the owner's."""
+        return self.share is None or self.share.together
 
 
 def _may_open(
@@ -213,11 +221,27 @@ def _viewer_page(relic_id: str, request: Request, config, access: Access | None,
 
 def _entries(config, access: Access) -> dict:
     """Where what is entered in the page goes, and what the line under it says of that."""
+    saved = {"data": address(access.relic.id, "data"), "data_version": access.relic.data_version}
     if access.share is None:
-        return {"data": address(access.relic.id, "data"), "data_version": access.relic.data_version}
-    # Two members may use one browser, so the share's id alone would mix their entries.
+        return saved | _told_to_owner(config, access.relic)
     owner = user_label(config, access.share.user_id)["display_name"]
+    if access.uses_saved_data:
+        return {**saved, "line": {"kind": "reader_together", "name": owner}}
+    # Two members may use one browser, so the share's id alone would mix their entries.
     return {"shared": f"{access.share.id}:{access.reader}", "line": {"kind": "reader", "name": owner}}
+
+
+def _told_to_owner(config, relic: store.Relic) -> dict:
+    """The line that says how many people and groups the owner's entries reach now, or nothing for none."""
+    share = live_share(config, store.share_of(config.db_path, relic.user_id, relic.id))
+    if share is None or not share.together:
+        return {}
+    with get_db(config.db_path) as conn:
+        kinds = [reader.kind for reader in share.readers
+                 if audience.state(conn, config, share.user_id, reader) == "ok"]
+    if not kinds:
+        return {}
+    return {"line": {"kind": "owner_together", "people": kinds.count("user"), "groups": kinds.count("group")}}
 
 
 def message_page(
@@ -246,7 +270,7 @@ def relic_version(
 ) -> Response:
     """What an open page compares with what it was loaded with: the page's own version, and its saved data's.
 
-    The second is 0 for a reader, whose page has none of that data.
+    The second is 0 for a reader whose page has none of that data.
     ``device`` tells the page a link opens whether this browser was let in
     already, which only a request to this path can say: the cookie is sent
     nowhere else.
@@ -254,7 +278,7 @@ def relic_version(
     if access is None:
         return _no_access(user_id)
     return JSONResponse({
-        "version": access.version, "data_version": 0 if access.share else access.relic.data_version,
+        "version": access.version, "data_version": access.relic.data_version if access.uses_saved_data else 0,
         "device": access.device is not None,
     }, headers=_NO_STORE)
 
@@ -292,13 +316,16 @@ def relic_document(
 
 
 def _page(config, access: Access) -> bytes | None:
-    if access.share:
-        return shared_page(config, access.share)
-    relic = access.relic
-    html = store.read_document(config.db_path, relic.id)
+    relic, share = access.relic, access.share
+    if share and not access.uses_saved_data:
+        return shared_page(config, share)
+    if share:
+        html = store.shared_document(config.db_path, share)
+    else:
+        html = store.read_document(config.db_path, relic.id)
     data = store.read_data(config.db_path, relic.user_id, relic.id)
     if html is None:
-        logger.warning("relic %s not served: file_missing", relic.id)
+        logger.warning("relic %s not served: %s", relic.id, "copy_missing" if share else "file_missing")
         return None
     if data is None:
         return None
@@ -306,7 +333,8 @@ def _page(config, access: Access) -> bytes | None:
 
 
 def shared_page(config, share: store.Share) -> bytes | None:
-    """The version ``share`` serves, with none of the owner's saved data."""
+    """The version ``share`` serves, with none of the owner's saved data, for its link and for readers with
+    entries of their own."""
     html = store.shared_document(config.db_path, share)
     if html is None:
         logger.warning("the share of relic %s opens nothing: copy_missing", share.relic_id)
@@ -326,10 +354,13 @@ async def relic_data(
 
     Each field may be left out, and `clear` is applied first. The answer is the
     counter on both sides of the merge. A page that knew another ``before``
-    learns that somebody else wrote. A reader is refused: the data is the owner's.
+    learns that somebody else wrote. The data is the owner's, so a reader is
+    refused as ``apart`` unless the owner shared the entries too.
     """
-    if access is None or access.share is not None:
+    if access is None:
         return _no_access(user_id)
+    if not access.uses_saved_data:
+        return _refused(403, "apart")
     try:
         change = _change(await read_bounded_body(request, MAX_BODY_BYTES))
     except BodyError as exc:
@@ -337,10 +368,11 @@ async def relic_data(
     if change is None:
         return _refused(400, "bad_request")
     try:
-        merged = await asyncio.to_thread(store.merge_data, config.db_path, access.relic.user_id, access.relic.id, change)
+        merged = await asyncio.to_thread(
+            store.merge_data, config.db_path, access.relic.user_id, access.relic.id, change, reader=access.reader)
     except store.RelicError as exc:
-        return _refused(413, exc.reason)
-    # Removed while the body was read.
+        return _refused(403 if exc.reason == "apart" else 413, exc.reason)
+    # Removed, or no longer shared, while the body was read.
     if merged is None:
         return _no_access(user_id)
     return JSONResponse({"before": merged.before, "after": merged.after}, headers=_NO_STORE)

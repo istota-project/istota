@@ -52,11 +52,11 @@ def save(path, user="alice", slug="chores"):
                       max_per_user=50)
 
 
-def share(path, relic, *readers, by_link=False, days=30):
+def share(path, relic, *readers, by_link=False, days=30, together=False):
     with db.get_db(path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         made, _token = store.share(conn, path, relic.user_id, relic.id, digest=relic.digest, follows=False, days=days,
-                                   via="web", readers=readers, by_link=by_link, together=False)
+                                   via="web", readers=readers, by_link=by_link, together=together)
     return made
 
 
@@ -171,6 +171,24 @@ def test_an_ended_share_lets_nobody_in(config, path, relic, reader):
     assert opens(config, relic, "bob")
     store.unshare(path, "alice", relic.id)
     assert not opens(config, relic, "bob")
+
+
+def test_only_who_shares_the_entries_changes_them(path, relic):
+    def change(user):
+        return store.merge_data(path, "alice", relic.id, store.DataChange(set={user: "1"}), reader=user)
+
+    assert change("bob") is None
+    share(path, relic, BOB)
+    with pytest.raises(store.RelicError) as refused:
+        change("bob")
+    assert refused.value.reason == "apart"
+    share(path, relic, BOB, together=True)
+    assert change("bob") == store.Merged(0, 1)
+    # Not in the share. The owner needs none, and is no reader.
+    assert change("carol") is None and change("alice") is None
+    share(path, relic, by_link=True, together=True)
+    assert change("bob") is None
+    assert store.read_data(path, "alice", relic.id) == {"bob": "1"}
 
 
 def test_a_database_that_cannot_answer_is_an_error(path, relic):

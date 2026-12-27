@@ -20,7 +20,7 @@ from fastapi import Response
 
 from istota import db, user_profiles
 from istota.config import UserConfig, WebConfig, refresh_user_profiles_if_changed
-from istota.relics import policy, store, viewer
+from istota.relics import policy, routes, store, viewer
 from istota.relics.routes import router
 from tests.test_relics_shares import share
 
@@ -426,6 +426,7 @@ LATER = b"<!doctype html><h1>Saved later</h1>"
 DIARY = {"diary": "zanzibar-7"}
 
 #: What a reader without shared entries, a member with no access and nobody get from each route.
+#: Shared entries change one of them: a reader's PUT is taken.
 ANSWERS = {
     ("GET", "/istota/relics/{relic_id}/"): (200, 404, 404),
     ("GET", "/istota/relics/{relic_id}/document"): (200, 404, 404),
@@ -471,19 +472,25 @@ async def _ask(client, method, path, relic_id, cookies=None):
         headers={**ORIGIN, **FRAMED}, json={"set": {"a": "1"}} if method == "PUT" else None)
 
 
+@pytest.mark.parametrize("together", [False, True])
 @pytest.mark.parametrize(("method", "path"), ROUTES)
-async def test_every_route_answers_a_reader_with_the_shared_version_alone(client, config, relic, members, method, path):
+async def test_every_route_answers_a_reader_with_the_shared_version_alone(
+    client, config, relic, members, method, path, together,
+):
     assert (method, path) in ANSWERS, "decide what a reader gets from this route"
-    made = _share(config, relic, BOB)
+    made = _share(config, relic, BOB, together=together)
+    writes = together and method == "PUT"
     live = _save_later(config)
     bob, carol = await _login(client, "bob"), await _login(client, "carol")
     reader = await _ask(client, method, path, relic.id, bob)
     stranger = await _ask(client, method, path, relic.id, carol)
     nobody = await _ask(client, method, path, relic.id)
-    assert (reader.status_code, stranger.status_code, nobody.status_code) == ANSWERS[method, path]
+    allowed, *refused = ANSWERS[method, path]
+    assert (reader.status_code, stranger.status_code, nobody.status_code) == (200 if writes else allowed, *refused)
 
+    entries = () if together else (*DIARY, *DIARY.values())
     for answer, private in (
-        (reader, (live.title, live.digest, "Saved later", *DIARY, *DIARY.values(), "?k=")),
+        (reader, (live.title, live.digest, "Saved later", *entries, "?k=")),
         (stranger, (relic.title, made.digest, live.digest, made.id, "Alice", "alice")),
     ):
         said = json.dumps(_seen(answer), default=repr)
@@ -492,7 +499,7 @@ async def test_every_route_answers_a_reader_with_the_shared_version_alone(client
     assert _seen(stranger) == _seen(await _ask(client, method, path, relic.id, carol))
     unknown = json.dumps(_seen(await _ask(client, method, path, UNKNOWN, carol)), default=repr)
     assert json.dumps(_seen(stranger), default=repr) == unknown.replace(UNKNOWN, relic.id)
-    assert store.read_data(config.db_path, "alice", relic.id) == DIARY
+    assert store.read_data(config.db_path, "alice", relic.id) == {**DIARY, **({"a": "1"} if writes else {})}
 
 
 async def test_the_owner_gets_what_the_reader_must_not(client, config, relic, members):
@@ -555,17 +562,124 @@ async def test_an_open_page_of_a_reader_learns_of_the_version_shared_next(client
     assert await version() == {**first, "version": live.digest}
 
 
-async def test_readers_reach_no_saved_data_of_a_share_marked_together(client, config, relic, members):
-    _share(config, relic, BOB, together=True)
+async def test_readers_with_shared_entries_use_the_owner_s_in_the_version_shared(client, config, relic, members):
+    made = _share(config, relic, FAMILY, together=True)
+    live, bob = _save_later(config), await _login(client, "bob")
+    assert _view(await _viewer(client, relic.id, bob)) == {
+        "state": "open", "title": "Words", "sandbox": policy.FRAME_SANDBOX, "version": relic.digest,
+        "document": _url(relic.id, "document"), "check": _url(relic.id, "version"),
+        "sign_in": f"/istota/login?next=relic-{relic.id}", "device": False,
+        "data": _url(relic.id, "data"), "data_version": 1, "line": {"kind": "reader_together", "name": "Alice"},
+    }
+    inside = await _document(client, relic.id, bob)
+    assert "<h1>Słowa</h1>" in inside.text and "zanzibar-7" in inside.text
+    assert made.id not in inside.text and "bob" not in inside.text
+    for name, value in policy.document_headers().items():
+        assert inside.headers.get_list(name) == [value], name
+
+    written = await _put(client, relic.id, {"set": {"milk": "2 l"}, "remove": ["no such key"]}, bob)
+    assert (written.status_code, written.json()) == (200, {"before": 1, "after": 2})
+    alice = await _login(client)
+    for cookies, version in ((bob, relic.digest), (alice, live.digest)):
+        assert (await _get(client, _url(relic.id, "version"), cookies)).json() == {
+            "version": version, "data_version": 2, "device": False}
+        page = (await _document(client, relic.id, cookies)).text
+        assert "2 l" in page and "zanzibar-7" in page
+
+
+async def test_a_link_reaches_none_of_the_entries_its_share_s_readers_use(client, config, relic, members):
+    made, token = share(config.db_path, relic, content=PAGE.encode(), readers=[BOB], together=True)
+    assert made.together and made.by_link
     _save_later(config)
-    bob = await _login(client, "bob")
-    view = _view(await _viewer(client, relic.id, bob))
-    assert "data" not in view and "data_version" not in view and "shared" in view
-    assert "zanzibar-7" not in (await _document(client, relic.id, bob)).text
-    assert (await _get(client, _url(relic.id, "version"), bob)).json()["data_version"] == 0
-    for body in ({"set": {"a": "1"}}, b"not json"):
-        _refused_alike([await _put(client, relic.id, body, bob)], 403, "no_access")
+    for user in ("bob", "alice", None):
+        cookies = await _login(client, user) if user else None
+        view = _view(await _get(client, f"/r/{token}", cookies, OPENED))
+        assert (view["shared"], view["line"]["kind"]) == (made.id, "link")
+        assert "data" not in view and "data_version" not in view and "check" not in view
+        inside = await _get(client, view["document"], cookies, FRAMED)
+        assert "(null, " in inside.text and "zanzibar-7" not in inside.text
+        for address in (f"/r/{token}", f"/r/{token}/data", f"/r/{store.frame_key(token)}/data", view["document"]):
+            client.cookies.clear()
+            answer = await client.put(address, json={"clear": True}, cookies=cookies, headers=ORIGIN)
+            assert answer.status_code == 405, address
+    # The link lets nobody in at the relic's own address either.
+    for cookies, status in ((None, 401), (await _login(client, "carol"), 403)):
+        assert (await _put(client, relic.id, {"clear": True}, cookies)).status_code == status
     assert store.read_data(config.db_path, "alice", relic.id) == DIARY
+
+
+async def test_a_reader_with_entries_of_their_own_writes_nothing_here(client, config, relic, members):
+    """Told apart from having no access: their page is still open to them."""
+    _share(config, relic, BOB)
+    bob = await _login(client, "bob")
+    for body in ({"set": {"a": "1"}}, b"not json"):
+        _refused_alike([await _put(client, relic.id, body, bob)], 403, "apart")
+    assert store.read_data(config.db_path, "alice", relic.id) == {}
+
+
+@pytest.mark.parametrize(("why", "reason"), [
+    ("stopped", "no_access"), ("left the group", "no_access"), ("the relic is removed", "no_access"),
+    ("kept apart", "apart"),
+])
+async def test_a_reader_who_lost_the_entries_while_sending_writes_nothing(
+    client, config, relic, members, monkeypatch, why, reason,
+):
+    _share(config, relic, FAMILY, together=True)
+    _save_later(config)
+    real, bob = routes.read_bounded_body, await _login(client, "bob")
+
+    async def slowly(*args):
+        body = await real(*args)
+        if why == "stopped":
+            store.unshare(config.db_path, "alice", relic.id)
+        elif why == "left the group":
+            with db.get_db(config.db_path) as conn:
+                assert db.end_group_membership(conn, "family", "bob", ended_by="alice")
+        elif why == "the relic is removed":
+            store.remove(config.db_path, "alice", relic.id)
+        else:
+            _share(config, relic, FAMILY, content=LATER)
+        return body
+
+    monkeypatch.setattr(routes, "read_bounded_body", slowly)
+    _refused_alike([await _put(client, relic.id, {"set": {"a": "1"}}, bob)], 403, reason)
+    left = None if why == "the relic is removed" else DIARY
+    assert store.read_data(config.db_path, "alice", relic.id) == left
+
+
+@pytest.mark.parametrize(("readers", "how", "people", "groups"), [
+    ((BOB,), {}, 1, 0),
+    ((BOB, store.Reader("user", "carol"), FAMILY), {"by_link": True}, 2, 1),
+    ((FAMILY,), {}, 0, 1),
+    # Neither lets anybody in now.
+    ((BOB, store.Reader("user", "dave"), store.Reader("group", "team")), {}, 1, 0),
+])
+async def test_the_owner_is_told_whom_their_entries_are_shared_with(
+    client, config, relic, members, readers, how, people, groups,
+):
+    alice = await _login(client)
+    _share(config, relic, *readers, **how)
+    assert "line" not in _view(await _viewer(client, relic.id, alice))
+    _share(config, relic, *readers, together=True, **how)
+    line = {"kind": "owner_together", "people": people, "groups": groups}
+    view = _view(await _viewer(client, relic.id, alice))
+    assert view["line"] == line and view["data"] == _url(relic.id, "data")
+    # A device acts for the owner, so whoever holds it is told the same.
+    with db.get_db(config.db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        device = {f"istota_relic_{relic.id}": store.allow_device(conn, "alice", relic.id, "Tablet")}
+    assert _view(await _viewer(client, relic.id, device))["line"] == line
+
+
+@pytest.mark.parametrize("why", ["nobody can open it", "the copy is lost", "stopped"])
+async def test_the_owner_is_not_told_of_entries_that_reach_nobody(client, config, relic, members, why):
+    _share(config, relic, store.Reader("group", "team") if why == "nobody can open it" else BOB, together=True)
+    if why == "the copy is lost":
+        [copy] = store.relics_dir(config.db_path).glob("*.shared.html")
+        copy.unlink()
+    elif why == "stopped":
+        store.unshare(config.db_path, "alice", relic.id)
+    assert "line" not in _view(await _viewer(client, relic.id, await _login(client)))
 
 
 @pytest.mark.parametrize("why", ["left the group", "stopped", "the owner is not in the config", "the copy is lost",

@@ -95,8 +95,8 @@ _COLUMNS = "id, user_id, slug, title, source_path, size, digest, data_version, c
 
 class RelicError(ValueError):
     """A refusal with a fixed ``reason``: ``bad_name``, ``not_utf8``, ``too_large``, ``too_many``,
-    ``too_many_devices``, ``not_found``, ``missing``, ``changed``, ``no_key``, ``no_audience`` or
-    ``too_many_readers``."""
+    ``too_many_devices``, ``not_found``, ``missing``, ``changed``, ``no_key``, ``no_audience``,
+    ``too_many_readers`` or ``apart``."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -159,7 +159,7 @@ class Share:
     missing: bool
     #: Opens for anyone who has its link.
     by_link: bool
-    #: Its readers use the relic's own saved data. Never so for the link.
+    #: Its readers see and change the relic's own saved data. Never so for the link.
     together: bool
     readers: tuple[Reader, ...]
 
@@ -357,10 +357,23 @@ def read_data(db_path: Path, user_id: str, relic_id: str) -> dict[str, str] | No
     return None if row is None else json.loads(row["data"])
 
 
-def merge_data(db_path: Path, user_id: str, relic_id: str, change: DataChange) -> Merged | None:
-    """Apply one page's change, key by key. None when the relic is not the user's."""
+def merge_data(
+    db_path: Path, user_id: str, relic_id: str, change: DataChange, *, reader: str | None = None,
+) -> Merged | None:
+    """Apply one page's change, key by key. None when the relic is not the user's.
+
+    ``reader`` is who sent it when that is not its owner. Their share is asked
+    for again under the write lock, since it can end while they are sending:
+    None without one, and `RelicError` ``apart`` when it keeps entries apart.
+    """
     with get_db(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
+        if reader is not None:
+            found = _reader_share(conn, db_path, relic_id, reader)
+            if found is None:
+                return None
+            if not found.together:
+                raise RelicError("apart")
         row = conn.execute(
             "SELECT data, data_version FROM relics WHERE id = ? AND user_id = ?", (relic_id, user_id),
         ).fetchone()
@@ -739,11 +752,15 @@ def share_for_reader(db_path: Path, relic_id: str, user_id: str) -> Share | None
     is not ``missing``.
     """
     with get_db(db_path, busy_timeout_ms=2000) as conn:
-        row = conn.execute(f"{_SHARE_ROWS} AND s.relic_id = ?", (relic_id,)).fetchone()
-        if row is None:
-            return None
-        found = _share(conn, db_path, row)
-        return found if _lets_in(conn, found, user_id) else None
+        return _reader_share(conn, db_path, relic_id, user_id)
+
+
+def _reader_share(conn: sqlite3.Connection, db_path: Path, relic_id: str, user_id: str) -> Share | None:
+    row = conn.execute(f"{_SHARE_ROWS} AND s.relic_id = ?", (relic_id,)).fetchone()
+    if row is None:
+        return None
+    found = _share(conn, db_path, row)
+    return found if _lets_in(conn, found, user_id) else None
 
 
 def shared_with(conn: sqlite3.Connection, config, user_id: str) -> list[Share]:
