@@ -25,7 +25,7 @@ With Gmail at read-only or more, you can also have [the mail under a Gmail label
 
 ## Connect
 
-1. On the card, choose Connect. Google asks you to sign in and to allow access.
+1. On the card, choose Connect. The Mac and iPhone apps open your browser for this. If you are not signed in to Istota there, sign in, and it goes on to Google. Google asks you to sign in and to allow access.
 2. Leave the boxes ticked for what you want to give. A box you clear is not given.
 
 You come back to Istota, and the card says Connected, with what Google granted for each service.

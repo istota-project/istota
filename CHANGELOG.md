@@ -81,6 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A connection to Google or Nextcloud that you start in a browser where you are not signed in goes on after you sign in. It ended on the start page, and you had to find Connect again. This is how the Mac and iPhone apps open it. A mistyped code or a cancelled sign-in no longer loses the page you were going to either.
 - After a change is applied in Admin > Configuration, the page says that Istota has restarted soon after it is back. It could go on waiting for minutes when the restart cut off one of its requests.
 - In Admin > Configuration, a section you have clicked into stays as it is when you click somewhere else. In the Mac app its title and fields could disappear and leave an empty card.
 - The Admin page no longer says "Stale" on an install that has had nothing to do for five minutes. It shows whether the scheduler itself is running, where it went by the time of the last task, so a message sent while the scheduler is down no longer makes it "Healthy" either.

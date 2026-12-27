@@ -10,10 +10,9 @@
    * used, replaced or too-often-mistyped one ends it, with one sentence for all.
    */
   import { onMount } from 'svelte';
-  import { base } from '$app/paths';
   import { Alert, Button, Field, FormStack, Input, PageLoading } from '@minot/ui';
   import PublicPage from '$lib/components/public/PublicPage.svelte';
-  import { enterSignInCode, getPublicContext, webAddress } from '$lib/publicApi';
+  import { enterSignInCode, getPublicContext, signInAddress, webAddress } from '$lib/publicApi';
 
   interface Props {
     /** How to leave once signed in. Injected only so a test can see the address. */
@@ -39,6 +38,7 @@
   let botName = $state('Istota');
   let mark = $state<string | null>(null);
   let sheet = $state(false);
+  let signInHref = $state(signInAddress(null));
   let csrf = $state('');
   let code = $state('');
   let busy = $state(false);
@@ -109,6 +109,7 @@
     botName = context.bot_name ?? botName;
     mark = context.mark ?? null;
     sheet = context.sheet === true;
+    signInHref = signInAddress(context.next);
     csrf = context.csrf ?? '';
     outcome = context.state === 'ok' ? '' : context.state;
     loading = false;
@@ -162,7 +163,7 @@
       </Alert>
       <div class="code-actions control-row">
         {#if shown.restart}
-          <Button variant="primary" size="md" href="{base}/login" reload>Back to sign in</Button>
+          <Button variant="primary" size="md" href={signInHref} reload>Back to sign in</Button>
         {:else}
           <Button variant="primary" size="md" onclick={load}>Reload the form</Button>
         {/if}
@@ -189,7 +190,7 @@
             >Sign in</Button
           >
         </div>
-        <a class="caption" href="{base}/login" data-sveltekit-reload
+        <a class="caption" href={signInHref} data-sveltekit-reload
           >Use a different address or send a new code</a
         >
       </FormStack>

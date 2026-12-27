@@ -561,6 +561,16 @@ class TestOAuthAtTheLoopbackAddress:
         assert sent.headers["location"] == f"{LOCAL_ORIGIN}/istota/login?go=1&next=settings"
         hop.assert_not_awaited()
 
+    async def test_the_landing_key_leaves_with_the_browser(self, two_names):
+        """Left behind, it would send a later sign-in at this name to a connection."""
+        two_names._config.web.auth = ["email", "nextcloud"]
+        async with _client(two_names, LOOPBACK) as client:
+            await client.get("/istota/login", params={"next": "google-connect"})
+            assert (await page.context(client)).json()["next"] == "google-connect"
+            sent = await client.get("/istota/login", params={"go": "1", "next": "google-connect"})
+            assert sent.headers["location"] == f"{LOCAL_ORIGIN}/istota/login?go=1&next=google-connect"
+            assert (await page.context(client)).json()["next"] is None
+
     async def test_somebody_elses_address_is_left_alone(self, two_names):
         two_names._config.web.oauth2_redirect_uri = "https://other.example.com/istota/callback"
         hop = two_names._oauth.nextcloud.authorize_redirect = AsyncMock(return_value=RedirectResponse("/x"))

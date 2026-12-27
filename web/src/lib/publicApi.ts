@@ -106,10 +106,10 @@ export type SignInMethod = 'nextcloud' | 'email' | 'local_code';
 /**
  * What the server knows that the page cannot: the enabled sign-in `methods`,
  * and `sheet`, whether the page is in the iOS app's sign-in sheet, which a
- * page has no way to detect. A sign-in page's context adds its CSRF tokens:
- * `csrf` for its form, and on the sign-in page `code_csrf` for the code
- * request and `next`, the landing key the server recorded, for the Nextcloud
- * link.
+ * page has no way to detect. `next` is the landing key the server recorded,
+ * for `signInAddress` and the Nextcloud link. A sign-in page's context adds
+ * its CSRF tokens: `csrf` for its form, and on the sign-in page `code_csrf`
+ * for the code request.
  */
 export interface PublicContext {
   methods?: SignInMethod[];
@@ -129,6 +129,11 @@ export type ContextPage = SignInPage | 'mobile-complete';
 export function getPublicContext(page?: ContextPage): Promise<PublicAnswer & PublicContext> {
   const query = page ? `?${new URLSearchParams({ page })}` : '';
   return call<PublicContext>(`/context${query}`, { method: 'GET' });
+}
+
+/** The sign-in page's address, keeping the landing key: without one it forgets where to go on. */
+export function signInAddress(next: string | null | undefined): string {
+  return `${base}/login${next ? `?next=${encodeURIComponent(next)}` : ''}`;
 }
 
 // ---- Signing in ----------------------------------------------------------------

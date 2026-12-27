@@ -902,6 +902,8 @@ async def _nc_authorize(request: Request, next_key: str | None = None) -> Respon
     redirect_uri = _nc_redirect_uri(request)
     there = other_loopback_origin(_config, request.headers.get("host"), redirect_uri)
     if there is not None:
+        # The key goes on in the address; one left here would steer a later sign-in at this name.
+        request.session.pop(_POST_LOGIN_KEY, None)
         next_param = f"&next={next_key}" if next_key else ""
         return RedirectResponse(url=f"{there}/istota/login?go=1{next_param}", status_code=302)
     return await _oauth.nextcloud.authorize_redirect(request, redirect_uri)
@@ -2529,22 +2531,23 @@ async def public_context(request: Request):
     The bot's name and mark, the enabled sign-in ``methods``, and ``sheet``
     (`_in_app_sheet`: the iOS app's sign-in sheet, which the page cannot
     detect). With ``?page=`` one of `_SIGN_IN_PAGE_PURPOSES` it also hands out
-    that page's CSRF tokens, which sets the session cookie, and on the sign-in
-    page ``next``, the landing key `login` recorded, for the Nextcloud link.
-    Any other page gets no token, since nothing it shows posts. The app's own
-    pages (`_MOBILE_PAGES`) are always in the sheet.
+    that page's CSRF tokens, which sets the session cookie. Any other page gets
+    no token, since nothing it shows posts. ``next`` is the landing key `login`
+    recorded, or null, for the Nextcloud link and each link back to sign-in,
+    which would otherwise start without it. The app's own pages
+    (`_MOBILE_PAGES`) are always in the sheet.
     """
     page = request.query_params.get("page", "")
     methods = [m for m in _config.web.auth if m != "local_code" or _local_codes_offered(request)]
-    fields: dict = {"methods": methods, "sheet": _in_app_sheet(request) or page in _MOBILE_PAGES}
+    key = request.session.get(_POST_LOGIN_KEY)
+    fields: dict = {"methods": methods, "sheet": _in_app_sheet(request) or page in _MOBILE_PAGES,
+                    "next": key if _is_post_login_key(key) else None}
     purposes = _SIGN_IN_PAGE_PURPOSES.get(page)
     if purposes is not None:
         form, code_request = purposes
         fields["csrf"] = _csrf_token(request, form)
         if code_request is not None:
             fields["code_csrf"] = _csrf_token(request, code_request)
-            key = request.session.get(_POST_LOGIN_KEY)
-            fields["next"] = key if _is_post_login_key(key) else None
     return _public_answer("ok", mark=await _public_mark(), **fields)
 
 
@@ -3398,7 +3401,8 @@ async def sign_in_code_page(request: Request):
     if not _config.web.has_method("email"):
         raise HTTPException(status_code=404)
     if _pending_sign_in(request) is None:
-        return RedirectResponse("/istota/login", status_code=302, headers=_AUTH_PAGE_HEADERS)
+        return RedirectResponse(_login_url(request.session.get(_POST_LOGIN_KEY)), status_code=302,
+                                headers=_AUTH_PAGE_HEADERS)
     return await _public_shell(request, _SIGN_IN_CODE_SHELL)
 
 
@@ -3571,6 +3575,10 @@ _POST_LOGIN_TARGETS = {
     # `/login?next=notes-new`, from the web editor whose session ran out; its
     # draft is in the browser and comes back with the page.
     "notes-new": "/istota/notes/new/",
+    # A connection asked for with no session: the route that starts it, a plain
+    # GET that is safe to open again. A callback is never a target.
+    "google-connect": "/istota/google/connect",
+    "nextcloud-connect": "/istota/reconnect",
 }
 _DEFAULT_POST_LOGIN_TARGET = "/istota/"
 
@@ -3597,6 +3605,21 @@ def _is_post_login_key(key: object) -> bool:
     return _post_login_target(key) != _DEFAULT_POST_LOGIN_TARGET
 
 
+def _login_url(key: object) -> str:
+    """The sign-in page's address, naming ``key`` when the table has it."""
+    return f"/istota/login?next={key}" if _is_post_login_key(key) else "/istota/login"
+
+
+def _sign_in_to_connect(request: Request, key: str) -> RedirectResponse:
+    """Send a browser with no session to sign in, and from there back to the connection it asked for.
+
+    An iOS app sign-in left open in this browser would win the landing, and
+    this is what the user asked for last.
+    """
+    request.session.pop(_MOBILE_LOGIN_KEY, None)
+    return RedirectResponse(url=_login_url(key), status_code=302)
+
+
 @auth_router.get("/reconnect")
 async def reconnect(request: Request):
     """Re-run the OAuth authorize flow for an already signed-in user.
@@ -3618,12 +3641,12 @@ async def reconnect(request: Request):
         raise HTTPException(status_code=404)
     if _oauth is None or not hasattr(_oauth, "nextcloud"):
         return Response("Auth not configured", status_code=500)
-    # An action on an existing account. An anonymous caller has no connection to
-    # re-establish and belongs on the login page.
+    # An action on an existing account, so an anonymous caller signs in first.
+    # By Nextcloud, that sign-in is the connection (`callback`).
     try:
         await asyncio.to_thread(_require_api_auth, request)
     except _UnauthorizedException:
-        return RedirectResponse(url="/istota/login", status_code=302)
+        return _sign_in_to_connect(request, "nextcloud-connect")
     request.session.pop(_MOBILE_LOGIN_KEY, None)
     request.session[_POST_LOGIN_KEY] = "settings"
     return await _nc_authorize(request, "settings")
@@ -3757,6 +3780,9 @@ async def callback(request: Request):
     # Read before the clear, resolve through the allowlist, and consume it: a
     # marker left in place would send every later login of this session to
     # settings.
+    if request.session.get(_POST_LOGIN_KEY) == "nextcloud-connect":
+        # This sign-in made the connection; `/reconnect` would only repeat it.
+        request.session[_POST_LOGIN_KEY] = "settings"
     landing = await _mobile_login_target(request) or _landing_after_login(request)
     _start_session(request, username, display_name, "nextcloud", epoch)
     return await _signed_in(
@@ -3801,13 +3827,13 @@ async def _end_session(request: Request) -> None:
 
 @auth_router.get("/google/connect")
 async def google_connect(request: Request):
-    """Initiate Google OAuth flow. User must be logged in."""
+    """Initiate Google OAuth flow. A browser with no session signs in first and comes back here."""
+    if not _oauth or not hasattr(_oauth, "google"):
+        return Response("Google Workspace not configured", status_code=500)
     try:
         user = await asyncio.to_thread(_require_api_auth, request)
     except _UnauthorizedException:
-        return RedirectResponse(url="/istota/login", status_code=302)
-    if not _oauth or not hasattr(_oauth, "google"):
-        return Response("Google Workspace not configured", status_code=500)
+        return _sign_in_to_connect(request, "google-connect")
     requested = _google_requested_scopes(user["username"])
     if not requested:
         # An empty scope string would send the user to a consent screen that

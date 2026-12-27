@@ -24,7 +24,7 @@ Settings > Connections, for each user. It uses the user's own Nextcloud sign-in,
 
 | Part | Meaning |
 |---|---|
-| Connect, Reconnect | Signs in to Nextcloud. Needs `[web] token_storage = "encrypted"`, which setup writes. Without it, people share in the Nextcloud apps |
+| Connect, Reconnect | Signs in to Nextcloud. In a browser with no Istota session you sign in to Istota first; doing that with Nextcloud makes the connection. Needs `[web] token_storage = "encrypted"`, which setup writes. Without it, people share in the Nextcloud apps |
 | Calendars, Address books | Each one that the user owns: No access, Read-only, or Read and write. Save applies it. Those that others shared with the user, the birthday calendar and the system address book are not listed |
 | "Above this instance's limit" | The share is wider than [`[nextcloud.sharing]`](configuration/integrations.md#nextcloudsharing) allows. It works as it is, and can only be lowered |
 | "Nextcloud did not apply this change" | Istota read the share again and it had not changed, for example because sharing is off there |

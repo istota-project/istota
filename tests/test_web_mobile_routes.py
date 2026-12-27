@@ -957,3 +957,16 @@ async def test_pair_with_the_database_unavailable_is_503(client, configured):
         conn.execute("DROP TABLE web_mobile_pairings")
     response, _, _ = await pair(client, secrets.token_urlsafe(32))
     assert response.status_code == 503
+
+
+@pytest.mark.parametrize("path", ["/istota/google/connect", "/istota/reconnect"])
+async def test_a_connection_asked_for_later_outranks_a_sign_in_left_open(client, configured, path):
+    payload, _, _ = await create(client)
+    await client.get(payload["authorize_path"])
+    assert session(client)["mobile_login_request"] == payload["request_id"]
+    sent = await client.get(path)
+    await client.get(sent.headers["location"])
+    token = await web_sign_in.csrf(client)
+    response = await web_sign_in.post(
+        client, web_sign_in.SIGN_IN, {"email": "alice@example.com", "password": PASSWORD}, token)
+    assert response.json()["redirect"] == path

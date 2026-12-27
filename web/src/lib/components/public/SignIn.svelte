@@ -6,7 +6,8 @@
    * the iOS app's sign-in sheet, and hands out the password form's and the
    * code request's CSRF tokens. Nextcloud is a full navigation to the server's
    * `/login?go=1`, carrying the `next` key the server recorded, since the
-   * provider hop starts the marker over. Email offers a password or an emailed
+   * provider hop starts the marker over. The pages that link back here carry it
+   * too (`signInAddress`). Email offers a password or an emailed
    * code; both fields share one address, so switching keeps what was typed.
    * `?email=` (first-run setup's last screen) fills it.
    *

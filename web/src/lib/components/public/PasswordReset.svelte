@@ -7,15 +7,15 @@
    * set-password page.
    */
   import { onMount } from 'svelte';
-  import { base } from '$app/paths';
   import { Alert, Button, Field, FormStack, Input, PageLoading } from '@minot/ui';
   import PublicPage from '$lib/components/public/PublicPage.svelte';
-  import { getPublicContext, requestPasswordReset } from '$lib/publicApi';
+  import { getPublicContext, requestPasswordReset, signInAddress } from '$lib/publicApi';
 
   let loading = $state(true);
   let botName = $state('Istota');
   let mark = $state<string | null>(null);
   let sheet = $state(false);
+  let signInHref = $state(signInAddress(null));
   let csrf = $state('');
   let email = $state('');
   let busy = $state(false);
@@ -27,6 +27,7 @@
     botName = context.bot_name ?? botName;
     mark = context.mark ?? null;
     sheet = context.sheet === true;
+    signInHref = signInAddress(context.next);
     csrf = context.csrf ?? '';
     outcome = context.state === 'ok' ? '' : context.state;
     loading = false;
@@ -83,7 +84,7 @@
         {/snippet}
       </Alert>
       <div class="reset-actions control-row">
-        <Button variant="primary" size="md" href="{base}/login" reload>Back to sign in</Button>
+        <Button variant="primary" size="md" href={signInHref} reload>Back to sign in</Button>
       </div>
     {:else}
       {#if refusal}
@@ -113,7 +114,7 @@
             >Send password reset link</Button
           >
         </div>
-        <a class="caption" href="{base}/login" data-sveltekit-reload>Back to sign in</a>
+        <a class="caption" href={signInHref} data-sveltekit-reload>Back to sign in</a>
       </FormStack>
     {/if}
   </PublicPage>

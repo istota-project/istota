@@ -16,7 +16,13 @@
   import { base } from '$app/paths';
   import { Alert, Button, Field, FormStack, Input, PageLoading } from '@minot/ui';
   import PublicPage from '$lib/components/public/PublicPage.svelte';
-  import { getPublicContext, getSetPasswordLink, setPassword, webAddress } from '$lib/publicApi';
+  import {
+    getPublicContext,
+    getSetPasswordLink,
+    setPassword,
+    signInAddress,
+    webAddress,
+  } from '$lib/publicApi';
 
   interface Props {
     token: string;
@@ -44,6 +50,7 @@
   let botName = $state('Istota');
   let mark = $state<string | null>(null);
   let sheet = $state(false);
+  let signInHref = $state(signInAddress(null));
   let csrf = $state('');
   let purpose = $state<'enrol' | 'reset'>('enrol');
   let password = $state('');
@@ -119,6 +126,7 @@
     botName = context.bot_name ?? link.bot_name ?? botName;
     mark = context.mark ?? null;
     sheet = context.sheet === true;
+    signInHref = signInAddress(context.next);
     csrf = context.csrf ?? '';
     if (context.state !== 'ok') {
       outcome = context.state;
@@ -189,7 +197,7 @@
             >Request a new link</Button
           >
         {:else if shown.next === 'login'}
-          <Button variant="primary" size="md" href="{base}/login" reload>Back to sign in</Button>
+          <Button variant="primary" size="md" href={signInHref} reload>Back to sign in</Button>
         {:else}
           <Button variant="primary" size="md" onclick={load}>Reload the form</Button>
         {/if}

@@ -8,11 +8,10 @@
    * started in the iOS app's sheet failed.
    */
   import { onMount } from 'svelte';
-  import { base } from '$app/paths';
   import { page } from '$app/state';
   import { Alert, Button, PageLoading } from '@minot/ui';
   import PublicPage from '$lib/components/public/PublicPage.svelte';
-  import { getPublicContext } from '$lib/publicApi';
+  import { getPublicContext, signInAddress } from '$lib/publicApi';
 
   type Variant = 'info' | 'warn' | 'danger';
 
@@ -30,6 +29,7 @@
   let botName = $state('Istota');
   let mark = $state<string | null>(null);
   let sheet = $state(false);
+  let signInHref = $state(signInAddress(null));
 
   function wording(code: string): Wording {
     switch (code) {
@@ -103,6 +103,7 @@
     botName = context.bot_name ?? botName;
     mark = context.mark ?? null;
     sheet = context.sheet === true;
+    signInHref = signInAddress(context.next);
     loading = false;
   });
 
@@ -120,7 +121,7 @@
     </Alert>
     {#if shown.retry}
       <div class="control-row">
-        <Button variant="primary" size="md" href="{base}/login" reload>Try signing in again</Button>
+        <Button variant="primary" size="md" href={signInHref} reload>Try signing in again</Button>
       </div>
     {/if}
   </PublicPage>
