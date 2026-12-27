@@ -9,6 +9,7 @@ import pytest
 from istota.feeds import db as feeds_db
 from istota.feeds import sources
 from istota.feeds.models import POLL_CLAIM_SECONDS, EntryRecord
+from istota.feeds.search import search_entries
 
 NOW = datetime(2026, 3, 1, 12, 0, tzinfo=timezone.utc)
 LEDGER = "list:weekly-ledger.example.com"
@@ -48,9 +49,31 @@ def _newsletters(conn):
     return [dict(r) for r in conn.execute("SELECT * FROM feed_newsletters ORDER BY id")]
 
 
-def _store_entry(conn, feed_id, guid="gmail:m1"):
+def _nid(conn, feed_id):
+    """The newsletter that made this feed."""
+    return int(_feed(conn, feed_id).url.partition(":")[2])
+
+
+def _listed(conn, newsletter_id):
+    return next(n for n in sources.list_newsletters(conn) if n.id == newsletter_id)
+
+
+def _count(conn, table):
+    return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+
+@pytest.fixture
+def two(conn):
+    """The source, and the feeds of two newsletters under it."""
+    source = _add(conn)
+    ledger = _route(conn, source.id)
+    harbour = _route(conn, source.id, identity=HARBOUR, title="Harbour Notes")
+    return source, ledger, harbour
+
+
+def _store_entry(conn, feed_id, guid="gmail:m1", title="Issue 12"):
     feeds_db.insert_entries(conn, feed_id, [EntryRecord(
-        id=0, feed_id=feed_id, guid=guid, title="Issue 12", url=None, author=None,
+        id=0, feed_id=feed_id, guid=guid, title=title, url=None, author=None,
         content_html="<p>x</p>", content_text="x",
         image_urls=["https://img.example.com/a.jpg"],
         published_at="2026-02-28T08:00:00+00:00", fetched_at="2026-03-01T12:00:00+00:00",
@@ -310,3 +333,345 @@ class TestDelete:
         feeds_db.delete_category(conn, "newsletters")
         assert sources.get_source(conn, source.id).category_id is None
         assert _feed(conn, feed_id).category_id is None
+
+
+class TestList:
+    def test_a_newsletter_is_listed_with_its_category_and_last_issue(self, conn, two):
+        source, ledger, harbour = two
+        category = feeds_db.ensure_category(conn, "money")
+        _store_entry(conn, ledger)
+        sources.update_newsletter(conn, _nid(conn, ledger), category_id=category)
+
+        harbour_row, ledger_row = sources.list_newsletters(conn, source.id)
+
+        assert (ledger_row.title, ledger_row.identity) == ("The Weekly Ledger", LEDGER)
+        assert (ledger_row.feed_id, ledger_row.category_id) == (ledger, category)
+        assert ledger_row.last_issue_at == "2026-02-28T08:00:00+00:00"
+        assert ledger_row.removed is False
+        assert (harbour_row.title, harbour_row.last_issue_at) == ("Harbour Notes", None)
+        assert sources.get_newsletter(conn, ledger_row.id) == ledger_row
+
+    def test_only_the_source_asked_for(self, conn, two):
+        other = _add(conn, "Other")
+        _route(conn, other.id)
+        assert [n.source_id for n in sources.list_newsletters(conn, other.id)] == [other.id]
+        assert len(sources.list_newsletters(conn)) == 3
+
+    def test_a_feed_deleted_elsewhere_reads_as_removed(self, conn, two):
+        _, ledger, _ = two
+        newsletter = _nid(conn, ledger)
+        feeds_db.delete_feed(conn, _feed(conn, ledger).url)
+        assert _listed(conn, newsletter).removed is True
+
+    def test_an_unknown_newsletter(self, conn):
+        assert sources.get_newsletter(conn, 9) is None
+
+
+class TestUpdateSource:
+    def test_the_category_moves_the_newsletters_still_in_the_old_one(self, conn):
+        old, new, own = (feeds_db.ensure_category(conn, c) for c in ("old", "new", "own"))
+        source = _add(conn, category_id=old)
+        stays = _route(conn, source.id)
+        moved = _route(conn, source.id, identity=HARBOUR, title="Harbour Notes")
+        sources.update_newsletter(conn, _nid(conn, stays), category_id=own)
+        other = _route(conn, _add(conn, "Other", category_id=old).id)
+
+        assert sources.update_source(conn, source.id, category_id=new).category_id == new
+
+        assert _feed(conn, moved).category_id == new
+        assert _feed(conn, stays).category_id == own
+        assert _feed(conn, other).category_id == old
+
+    def test_out_of_and_into_no_category(self, conn, two):
+        source, ledger, _ = two
+        category = feeds_db.ensure_category(conn, "newsletters")
+        sources.update_source(conn, source.id, category_id=category)
+        assert _feed(conn, ledger).category_id == category
+        sources.update_source(conn, source.id, category_id=None)
+        assert _feed(conn, ledger).category_id is None
+
+    def test_what_is_not_named_is_kept(self, conn):
+        category = feeds_db.ensure_category(conn, "newsletters")
+        source = _add(conn, category_id=category)
+        updated = sources.update_source(
+            conn, source.id, poll_interval_minutes=60, skip_transactional=False,
+        )
+        assert (updated.poll_interval_minutes, updated.skip_transactional) == (60, False)
+        assert updated.category_id == category
+        assert sources.get_source(conn, source.id) == updated
+
+    def test_a_short_interval_is_refused_and_changes_nothing(self, conn, two):
+        source, ledger, _ = two
+        category = feeds_db.ensure_category(conn, "newsletters")
+        with pytest.raises(sources.SourceError, match="5 minutes"):
+            sources.update_source(
+                conn, source.id, category_id=category, poll_interval_minutes=4,
+            )
+        assert sources.get_source(conn, source.id) == source
+        assert _feed(conn, ledger).category_id is None
+
+    def test_an_unknown_source(self, conn):
+        with pytest.raises(LookupError):
+            sources.update_source(conn, 9, poll_interval_minutes=60)
+
+
+class TestUpdateNewsletter:
+    def test_a_new_title_is_kept_by_the_next_issue_and_by_a_restore(self, conn, two):
+        source, ledger, _ = two
+        newsletter = _nid(conn, ledger)
+
+        assert sources.update_newsletter(conn, newsletter, title=" Ledger ").title == "Ledger"
+
+        assert _feed(conn, ledger).title == "Ledger"
+        assert _route(conn, source.id) == ledger
+        assert _feed(conn, ledger).title == "Ledger"
+        sources.remove_newsletter(conn, newsletter, now=NOW)
+        assert _feed(conn, sources.restore_newsletter(conn, newsletter)).title == "Ledger"
+
+    def test_every_newsletter_of_a_merged_feed_follows(self, conn, two):
+        _, ledger, harbour = two
+        first, second = _nid(conn, ledger), _nid(conn, harbour)
+        category = feeds_db.ensure_category(conn, "money")
+        sources.merge_newsletter(conn, first, into=second)
+
+        sources.update_newsletter(conn, first, title="Both", category_id=category)
+
+        for newsletter in (first, second):
+            row = _listed(conn, newsletter)
+            assert (row.title, row.category_id) == ("Both", category)
+        assert _feed(conn, harbour).title == "Both"
+
+    def test_a_blank_title_is_refused(self, conn, two):
+        _, ledger, _ = two
+        with pytest.raises(sources.SourceError, match="title"):
+            sources.update_newsletter(conn, _nid(conn, ledger), title="  ")
+        assert _feed(conn, ledger).title == "The Weekly Ledger"
+
+    def test_a_removed_one_is_refused(self, conn, two):
+        _, ledger, _ = two
+        newsletter = _nid(conn, ledger)
+        sources.remove_newsletter(conn, newsletter, now=NOW)
+        with pytest.raises(sources.SourceError, match="Restore"):
+            sources.update_newsletter(conn, newsletter, title="Ledger")
+
+
+class TestRemoveAndRestore:
+    def test_a_removal_deletes_the_feed_and_outlasts_the_next_issue(self, conn, two):
+        source, ledger, harbour = two
+        newsletter = _nid(conn, ledger)
+        _store_entry(conn, ledger)
+        _store_entry(conn, harbour, "gmail:m2")
+
+        sources.remove_newsletter(conn, newsletter, now=NOW)
+
+        assert [f.id for f in feeds_db.list_feeds(conn)] == [harbour]
+        assert [e.feed_id for e in feeds_db.list_entries(conn)] == [harbour]
+        assert _count(conn, "entry_images") == 1
+        assert len(search_entries(conn, "issue", 10, 0)) == 1
+        row = _listed(conn, newsletter)
+        assert (row.removed, row.removed_at, row.feed_id) == (True, NOW.isoformat(), None)
+        assert _route(conn, source.id) is None
+
+    def test_removing_it_again_keeps_the_first_time(self, conn, two):
+        _, ledger, harbour = two
+        newsletter = _nid(conn, ledger)
+        sources.remove_newsletter(conn, newsletter, now=NOW)
+        sources.remove_newsletter(conn, newsletter, now=NOW + timedelta(days=1))
+        assert _listed(conn, newsletter).removed_at == NOW.isoformat()
+        assert [f.id for f in feeds_db.list_feeds(conn)] == [harbour]
+
+    def test_removing_a_merged_feed_marks_every_newsletter_of_it(self, conn, two):
+        source, ledger, harbour = two
+        first, second = _nid(conn, ledger), _nid(conn, harbour)
+        sources.merge_newsletter(conn, first, into=second)
+
+        sources.remove_newsletter(conn, first, now=NOW)
+
+        assert feeds_db.list_feeds(conn) == []
+        assert {_listed(conn, n).removed_at for n in (first, second)} == {NOW.isoformat()}
+        assert _route(conn, source.id) is None
+        assert _route(conn, source.id, identity=HARBOUR) is None
+
+    def test_a_restore_makes_an_empty_feed_the_next_issue_fills(self, conn):
+        category = feeds_db.ensure_category(conn, "newsletters")
+        source = _add(conn, category_id=category)
+        ledger = _route(conn, source.id)
+        newsletter = _nid(conn, ledger)
+        _store_entry(conn, ledger)
+        sources.remove_newsletter(conn, newsletter, now=NOW)
+
+        restored = sources.restore_newsletter(conn, newsletter)
+
+        feed = _feed(conn, restored)
+        assert (feed.title, feed.category_id) == ("The Weekly Ledger", category)
+        assert feed.source_id == source.id
+        assert feeds_db.list_entries(conn) == []
+        assert _listed(conn, newsletter).removed is False
+        assert _route(conn, source.id) == restored
+
+    def test_both_newsletters_of_a_removed_merge_can_be_restored(self, conn, two):
+        _, ledger, harbour = two
+        first, second = _nid(conn, ledger), _nid(conn, harbour)
+        sources.merge_newsletter(conn, first, into=second)
+        sources.remove_newsletter(conn, second, now=NOW)
+        assert sources.restore_newsletter(conn, first) != sources.restore_newsletter(conn, second)
+
+    def test_a_feed_deleted_elsewhere_can_be_restored(self, conn, two):
+        source, ledger, _ = two
+        newsletter = _nid(conn, ledger)
+        feeds_db.delete_feed(conn, _feed(conn, ledger).url)
+        assert sources.restore_newsletter(conn, newsletter) == _route(conn, source.id)
+
+    def test_restoring_one_that_is_there_changes_nothing(self, conn, two):
+        _, ledger, _ = two
+        _store_entry(conn, ledger)
+        assert sources.restore_newsletter(conn, _nid(conn, ledger)) == ledger
+        assert len(feeds_db.list_entries(conn)) == 1
+
+
+class TestMerge:
+    def test_entries_move_whole(self, conn, two):
+        source, ledger, harbour = two
+        _store_entry(conn, ledger, "gmail:m1", title="Ledger issue")
+        _store_entry(conn, harbour, "gmail:m2", title="Harbour issue")
+        moved = next(e for e in feeds_db.list_entries(conn) if e.guid == "gmail:m1")
+        feeds_db.update_entry_starred(conn, [moved.id], True)
+        feeds_db.update_entry_status(conn, [moved.id], "read")
+        before = feeds_db.get_entry(conn, moved.id)
+        images = [tuple(r) for r in conn.execute("SELECT * FROM entry_images ORDER BY entry_id")]
+
+        sources.merge_newsletter(conn, _nid(conn, ledger), into=_nid(conn, harbour))
+
+        after = feeds_db.get_entry(conn, moved.id)
+        assert before.starred and before.status == "read"
+        before.feed_id = harbour
+        assert after == before
+        assert len(images) == 2
+        assert images == [
+            tuple(r) for r in conn.execute("SELECT * FROM entry_images ORDER BY entry_id")
+        ]
+        hits = search_entries(conn, "ledger", 10, 0)
+        assert [(h["id"], h["feed_title"]) for h in hits] == [(moved.id, "Harbour Notes")]
+        assert [f.id for f in feeds_db.list_feeds(conn)] == [harbour]
+        assert _route(conn, source.id) == _route(conn, source.id, identity=HARBOUR) == harbour
+
+    def test_what_was_merged_before_moves_along(self, conn, two):
+        source, ledger, harbour = two
+        cinema = _route(conn, source.id, identity="from:cinema@example.com", title="Cinema")
+        ids = [_nid(conn, f) for f in (ledger, harbour, cinema)]
+        _store_entry(conn, ledger)
+        sources.merge_newsletter(conn, ids[0], into=ids[1])
+        sources.merge_newsletter(conn, ids[1], into=ids[2])
+
+        assert {_listed(conn, n).feed_id for n in ids} == {cinema}
+        assert {_listed(conn, n).title for n in ids} == {"Cinema"}
+        assert [e.feed_id for e in feeds_db.list_entries(conn)] == [cinema]
+
+    def test_into_itself_is_refused(self, conn, two):
+        _, ledger, harbour = two
+        first, second = _nid(conn, ledger), _nid(conn, harbour)
+        with pytest.raises(sources.SourceError, match="itself"):
+            sources.merge_newsletter(conn, first, into=first)
+        sources.merge_newsletter(conn, first, into=second)
+        with pytest.raises(sources.SourceError, match="already"):
+            sources.merge_newsletter(conn, second, into=first)
+        assert [f.id for f in feeds_db.list_feeds(conn)] == [harbour]
+
+    @pytest.mark.parametrize("removed", ["from", "into"])
+    def test_a_removed_newsletter_is_refused(self, conn, two, removed):
+        _, ledger, harbour = two
+        first, second = _nid(conn, ledger), _nid(conn, harbour)
+        sources.remove_newsletter(conn, first if removed == "from" else second, now=NOW)
+        with pytest.raises(sources.SourceError, match="Restore"):
+            sources.merge_newsletter(conn, first, into=second)
+        assert len(feeds_db.list_feeds(conn)) == 1
+
+    def test_another_source_is_refused(self, conn, two):
+        _, ledger, _ = two
+        other = _route(conn, _add(conn, "Other").id)
+        with pytest.raises(sources.SourceError, match="same label"):
+            sources.merge_newsletter(conn, _nid(conn, ledger), into=_nid(conn, other))
+        assert len(feeds_db.list_feeds(conn)) == 3
+
+    def test_an_unknown_newsletter(self, conn, two):
+        _, ledger, _ = two
+        with pytest.raises(LookupError):
+            sources.merge_newsletter(conn, _nid(conn, ledger), into=99)
+
+
+class TestSplit:
+    def test_later_issues_with_the_phrase_get_their_own_feed(self, conn):
+        category = feeds_db.ensure_category(conn, "newsletters")
+        source = _add(conn, category_id=category)
+        ledger = _route(conn, source.id)
+        _store_entry(conn, ledger)
+
+        cinema = sources.split_newsletter(
+            conn, _nid(conn, ledger),
+            match_text=" Slow Cinema Letter ", title=" Slow Cinema ",
+        )
+
+        feed = _feed(conn, cinema)
+        assert (feed.title, feed.category_id) == ("Slow Cinema", category)
+        row = _listed(conn, _nid(conn, cinema))
+        assert (row.identity, row.match_text) == (LEDGER, "Slow Cinema Letter")
+        assert _route(conn, source.id, text="You get the slow cinema letter.") == cinema
+        assert _route(conn, source.id) == ledger
+        assert [e.feed_id for e in feeds_db.list_entries(conn)] == [ledger]
+
+    @pytest.mark.parametrize("phrase", ["", "   ", " abc "])
+    def test_a_phrase_under_four_characters_is_refused(self, conn, two, phrase):
+        _, ledger, _ = two
+        with pytest.raises(sources.SourceError, match="4 characters"):
+            sources.split_newsletter(
+                conn, _nid(conn, ledger), match_text=phrase, title="Cinema",
+            )
+        assert len(_newsletters(conn)) == 2
+
+    def test_a_blank_title_is_refused(self, conn, two):
+        _, ledger, _ = two
+        with pytest.raises(sources.SourceError, match="title"):
+            sources.split_newsletter(
+                conn, _nid(conn, ledger), match_text="Slow Cinema", title=" ",
+            )
+        assert len(_newsletters(conn)) == 2
+
+    def test_the_same_phrase_twice_is_refused_naming_the_first(self, conn, two):
+        _, ledger, harbour = two
+        newsletter = _nid(conn, ledger)
+        sources.split_newsletter(conn, newsletter, match_text="Slow Cinema", title="Cinema")
+        with pytest.raises(sources.SourceError, match='"Cinema"'):
+            sources.split_newsletter(conn, newsletter, match_text="slow cinema", title="Two")
+        sources.split_newsletter(
+            conn, _nid(conn, harbour), match_text="Slow Cinema", title="Harbour cinema",
+        )
+
+    def test_a_split_merged_back_goes_to_the_first_feed(self, conn, two):
+        source, ledger, _ = two
+        cinema = sources.split_newsletter(
+            conn, _nid(conn, ledger), match_text="Slow Cinema", title="Cinema",
+        )
+        sources.merge_newsletter(conn, _nid(conn, cinema), into=_nid(conn, ledger))
+        assert _route(conn, source.id, text="Slow Cinema, no. 3") == ledger
+
+    def test_a_removed_newsletter_is_refused(self, conn, two):
+        _, ledger, _ = two
+        newsletter = _nid(conn, ledger)
+        sources.remove_newsletter(conn, newsletter, now=NOW)
+        with pytest.raises(sources.SourceError, match="Restore"):
+            sources.split_newsletter(conn, newsletter, match_text="Slow Cinema", title="C")
+
+
+def test_no_newsletter_operation_commits(conn, path, two):
+    _, ledger, harbour = two
+    first, second = _nid(conn, ledger), _nid(conn, harbour)
+    conn.commit()
+    cinema = sources.split_newsletter(conn, first, match_text="Slow Cinema", title="Cinema")
+    sources.update_newsletter(conn, first, title="Ledger")
+    sources.merge_newsletter(conn, first, into=second)
+    sources.remove_newsletter(conn, _nid(conn, cinema), now=NOW)
+    sources.restore_newsletter(conn, sources.list_newsletters(conn)[0].id)
+    with feeds_db.connect(path) as other:
+        listed = sources.list_newsletters(other)
+        assert [n.title for n in listed] == ["Harbour Notes", "The Weekly Ledger"]
+        assert [n.feed_id for n in listed] == [harbour, ledger]

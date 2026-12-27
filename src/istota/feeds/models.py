@@ -337,6 +337,27 @@ class SourceRecord:
 
 
 @dataclass
+class NewsletterRecord:
+    """One newsletter of a source, with what its feed holds.
+
+    After a merge several of these have the same ``feed_id``, and with it the
+    same title, category and last issue.
+    """
+    id: int
+    source_id: int
+    identity: str               # list:<id> or from:<address>
+    match_text: str             # what a split looks for; '' for the rest
+    title: str
+    feed_id: int | None
+    category_id: int | None
+    last_issue_at: str | None
+    # Not `removed_at is not None`: a feed deleted some other way leaves no
+    # time until the newsletter's next issue arrives.
+    removed: bool
+    removed_at: str | None
+
+
+@dataclass
 class CategoryRecord:
     """A row from the ``feed_categories`` table."""
     id: int
