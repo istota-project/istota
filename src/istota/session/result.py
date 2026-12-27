@@ -318,6 +318,17 @@ def _without_repeated_block(answer: str, last_block: str, followup: str) -> str:
     return answer
 
 
+def _repeats_other_text(result_text: str, region: str, trace: list[dict]) -> bool:
+    """Whether ``result_text`` holds a text block of the trace that is not part
+    of ``region``. Context management makes the CLI replay earlier blocks, on
+    either side of the answer."""
+    for entry in trace:
+        text = entry.get("text", "").strip()
+        if entry.get("type") == "text" and text and text not in region and text in result_text:
+            return True
+    return False
+
+
 def _compose_full_result(
     result_text: str,
     execution_trace: list[dict],
@@ -396,8 +407,12 @@ def _compose_full_result(
             trace, {"cm_boundary"}, _CM_SEGMENT_MIN_CHARS,
             trailing_only=not reach_back,
         )
-        # A result that holds the whole region was not cut short.
-        if recovered is not None and recovered.strip() not in result_text:
+        # A result that holds the whole region was not cut short. It stands
+        # unless what it adds is a replay of text from outside the region.
+        if recovered is not None and (
+            recovered.strip() not in result_text
+            or _repeats_other_text(result_text, recovered, trace)
+        ):
             _log_compose_override(task, "cm_aware", result_text, recovered)
             return recovered
         return _ensure_final_answer(result_text, trace, task)
