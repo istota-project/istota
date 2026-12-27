@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { page } from '../../../../vitest-stubs/app-state.svelte';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
 import {
   configCatalogue,
@@ -564,6 +567,67 @@ describe('filter', () => {
   it('says so when neither names nor help text match', async () => {
     await filterBy('no_such_setting');
     expect(screen.getByText(/No settings match/)).toBeInTheDocument();
+  });
+});
+
+// ISSUE-1535: WebKit skips a card that goes back to `auto` on blur. jsdom does no layout,
+// so this reads which of the page's rules apply to a card, not what is drawn.
+describe('drawing of the section cards', () => {
+  const css = readFileSync(join(__dirname, '+page.svelte'), 'utf8').split('<style>')[1];
+  const rules = [...css.matchAll(/([^{}]+)\{[^{}]*content-visibility:\s*(\w+);[^{}]*\}/g)].map(
+    ([, selector, value]) => ({
+      selector: selector
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/:global\((.*)\)/, '$1')
+        .trim(),
+      value,
+    }),
+  );
+
+  /** `auto` on a card the browser may skip while it is off screen. */
+  function drawing(title: string): string | undefined {
+    const card = screen.getByRole('heading', { name: title }).closest('.config-section')!;
+    // jsdom matches no `:focus-within`, which the rules before ISSUE-1535 used.
+    const within = card.contains(document.activeElement) ? '' : ':not(*)';
+    return rules
+      .filter((rule) => card.matches(rule.selector.replace(':focus-within', within)))
+      .at(-1)?.value;
+  }
+
+  const smsProvider = configField({ path: ['sms', 'provider'], value: 'twilio', in_file: true });
+
+  it.each(['', '?section=email'])(
+    'keeps a card drawn after focus leaves it, at %s',
+    async (query) => {
+      page.url = new URL(`http://localhost/istota/admin/config${query}`);
+      mount(configView([imapHost, smsProvider]));
+      const field = await screen.findByRole('textbox', { name: 'imap_host' });
+      expect(drawing('[email]')).toBe('auto');
+
+      field.focus();
+      await tick();
+      expect(drawing('[email]')).toBe('visible');
+
+      field.blur();
+      await tick();
+      expect(drawing('[email]')).toBe('visible');
+    },
+  );
+
+  it('leaves the cards nobody has used to be skipped, and remembers the used one', async () => {
+    mount(configView([imapHost, smsProvider]));
+    (await screen.findByRole('textbox', { name: 'imap_host' })).focus();
+    const filter = screen.getByLabelText('Filter settings');
+    filter.focus();
+    await tick();
+    expect(drawing('[email]')).toBe('visible');
+    expect(drawing('[sms]')).toBe('auto');
+
+    await fireEvent.input(filter, { target: { value: 'sms' } });
+    expect(screen.queryByRole('heading', { name: '[email]' })).toBeNull();
+    await fireEvent.input(filter, { target: { value: '' } });
+    expect(drawing('[email]')).toBe('visible');
+    expect(drawing('[sms]')).toBe('auto');
   });
 });
 
