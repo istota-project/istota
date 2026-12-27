@@ -76,6 +76,8 @@ function mount() {
 }
 
 const shareButton = () => screen.findByRole('button', { name: 'Share' });
+const entriesChoice = () => screen.queryByRole('radiogroup', { name: 'What is saved in it' });
+const NOT_SHARED_BY_LINK = /What you saved in the page is not shared/;
 const linkBox = () => screen.getByRole('checkbox', { name: 'Anyone with the link' });
 const sent = () => api.shareRelic.mock.calls.at(-1)?.[1];
 /** What every press sends, unless told otherwise. */
@@ -113,10 +115,9 @@ afterEach(() => {
 });
 
 describe('a relic that is not shared', () => {
-  it('shares nothing on open, and says what sharing means and offers a look', async () => {
+  it('shares nothing on open, and offers a look', async () => {
     mount();
     await shareButton();
-    expect(screen.getByText('What you saved in the page is not shared.')).toBeInTheDocument();
     expect(linkBox()).not.toBeChecked();
     expect(screen.queryByRole('button', { name: /^Remove / })).toBeNull();
     for (const [name, address] of [
@@ -183,6 +184,76 @@ describe('a relic that is not shared', () => {
     expect(screen.getByText('Family (group)')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Copy Link' })).toBeNull();
     expect(screen.queryByText(/cannot be shown again/)).toBeNull();
+  });
+
+  it('asks what becomes of the entries once somebody is picked, and shares none unless told', async () => {
+    mount();
+    await shareButton();
+    expect(entriesChoice()).toBeNull();
+    expect(screen.queryByText(NOT_SHARED_BY_LINK)).toBeNull();
+    // A link never gets them, so there is nothing to choose.
+    await fireEvent.click(linkBox());
+    expect(entriesChoice()).toBeNull();
+    expect(screen.getByText(NOT_SHARED_BY_LINK)).toBeInTheDocument();
+
+    await pick('Bob');
+    expect(screen.queryByText(NOT_SHARED_BY_LINK)).toBeNull();
+    // Between who can open it and which version they get.
+    const order = ['People and groups', 'What is saved in it', 'What is shared'].map((label) =>
+      screen.getByText(label, { selector: '.field-label' }),
+    );
+    for (const [i, label] of order.slice(1).entries())
+      expect(order[i].compareDocumentPosition(label)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(choice(/^Kept apart/)).toBeChecked();
+    expect(choice(/^Kept apart/)).toHaveTextContent(
+      'Each person has their own entries. Yours are not shared.',
+    );
+    expect(choice(/^Used together/)).toHaveTextContent(
+      'Everyone you picked sees and changes the same entries, also those you made already.',
+    );
+    await fireEvent.click(await shareButton());
+    expect(sent()).toEqual(choices({ users: ['bob'] }));
+  });
+
+  it('shares its entries with whom was picked, when that was chosen', async () => {
+    api.shareRelic.mockResolvedValue(shared({ together: true, readers: [reader('bob')] }));
+    mount();
+    await shareButton();
+    await pick('Bob');
+    await fireEvent.click(choice(/^Used together/));
+    await fireEvent.click(await shareButton());
+    expect(sent()).toEqual(choices({ link: false, users: ['bob'], entries: 'together' }));
+    expect(await screen.findByText(/sees and changes the same entries/)).toBeInTheDocument();
+  });
+
+  it('keeps them apart again once nobody is picked, whoever is picked next', async () => {
+    mount();
+    await shareButton();
+    await pick('Bob');
+    await fireEvent.click(choice(/^Used together/));
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove Bob' }));
+    expect(entriesChoice()).toBeNull();
+    await pick('Carol');
+    expect(choice(/^Kept apart/)).toBeChecked();
+    await fireEvent.click(await shareButton());
+    expect(sent().entries).toBe('apart');
+  });
+
+  it('keeps them apart when the one picked is no longer on offer', async () => {
+    api.shareRelic.mockRejectedValueOnce(refusal(409, 'Look at the list again.'));
+    mount();
+    await shareButton();
+    await fireEvent.click(linkBox());
+    await pick('Bob');
+    await fireEvent.click(choice(/^Used together/));
+    api.getRelicShare.mockResolvedValue({
+      ...NOT_SHARED,
+      options: { users: [{ id: 'carol', label: 'Carol' }], groups: [] },
+    });
+    await fireEvent.click(await shareButton());
+    await waitFor(() => expect(entriesChoice()).toBeNull());
+    await fireEvent.click(await shareButton());
+    expect(sent()).toEqual(choices());
   });
 
   it('has only the link to share by where there is nobody else', async () => {
@@ -305,7 +376,7 @@ describe('a relic that is shared', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Share the new version' }));
     expect(api.shareRelic).not.toHaveBeenCalled();
     expect(screen.getByRole('link', { name: 'View source' })).toBeInTheDocument();
-    expect(screen.getByText('The link stays the same.')).toBeInTheDocument();
+    expect(screen.getByText(/The link stays the same\./)).toBeInTheDocument();
     await fireEvent.click(await shareButton());
     expect(sent()).toEqual(choices({ digest: 'd2' }));
   });
@@ -317,7 +388,12 @@ describe('a relic that is shared', () => {
     });
     mount();
     await fireEvent.click(await screen.findByRole('button', { name: 'Change' }));
-    expect(screen.getByText(/Others keep the version you shared/)).toBeInTheDocument();
+    // With the choice it explains, and gone once another is made.
+    const field = within(screen.getByRole('group', { name: 'What is shared' }));
+    expect(field.getByText(/Others keep the version you shared/)).toBeInTheDocument();
+    await fireEvent.click(choice(/^This and later versions/));
+    expect(screen.queryByText(/Others keep the version you shared/)).toBeNull();
+    await fireEvent.click(choice(/^This version/));
     await pick('Carol');
     await fireEvent.click(await shareButton());
     expect(sent()).toEqual(choices({ users: ['bob', 'carol'] }));
@@ -388,8 +464,11 @@ describe('a relic that is shared', () => {
     mount();
     await screen.findByDisplayValue(ADDRESS);
     expect(screen.queryByText(/is not shared/)).toBeNull();
+    expect(
+      screen.getByText('Everyone you picked sees and changes the same entries, also yours.'),
+    ).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Change' }));
-    expect(screen.queryByText(/is not shared/)).toBeNull();
+    expect(choice(/^Used together/)).toBeChecked();
     await fireEvent.click(await shareButton());
     expect(sent().entries).toBe('together');
   });

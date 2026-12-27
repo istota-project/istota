@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
    * Relics → Share: who may open one relic, members, groups and anyone with
-   * its public link, which version they get, and for how long.
+   * its public link, whether those who were picked use what is saved in it,
+   * which version they get, and for how long.
    *
    * Opening reads which version the relic has now. Sharing names that version,
    * so one saved in between is refused rather than shared unseen. A relic that
@@ -16,6 +17,7 @@
     relicSourceAddress,
     shareRelic,
     type Relic,
+    type RelicShareChoices,
     type RelicShareState,
   } from '$lib/api';
   import type { ShareDays, ShareVersion } from '$lib/publicApi';
@@ -54,6 +56,7 @@
   let days = $state<ShareDays>('30');
   let picks = $state<string[]>([]);
   let link = $state(false);
+  let entries = $state<RelicShareChoices['entries']>('apart');
   /** Change was pressed, and not a button that shares the new version. */
   let changing = $state(false);
   const requests = latest();
@@ -103,6 +106,12 @@
     ]);
   }
 
+  /** With nobody left the entries are apart again: whoever is picked next was not who they were for. */
+  function pick(next: string[]) {
+    picks = next;
+    if (!next.length) entries = 'apart';
+  }
+
   function picked(kind: 'user' | 'group'): string[] {
     const prefix = `${kind}:`;
     return picks.filter((pick) => pick.startsWith(prefix)).map((pick) => pick.slice(prefix.length));
@@ -117,7 +126,7 @@
       if (!isCurrent()) return;
       current = answer;
       const offered = namesIn(answer);
-      picks = picks.filter((pick) => offered.has(pick));
+      pick(picks.filter((name) => offered.has(name)));
     } catch (e) {
       if (!isCurrent() || lost(e)) return;
       loadError = messageOf(e, LOAD_ERROR);
@@ -138,7 +147,7 @@
         link: byLink,
         users: picked('user'),
         groups: picked('group'),
-        entries: share?.together ? 'together' : 'apart',
+        entries,
       });
       if (!isCurrent()) return;
       current = answer;
@@ -159,6 +168,7 @@
     changing = change;
     picks = readers.map(({ kind, id }) => `${kind}:${id}`);
     link = !!share?.by_link;
+    entries = share?.together ? 'together' : 'apart';
     version = next;
     days = share?.expires_at ? '30' : 'none';
     refusal = '';
@@ -169,7 +179,7 @@
     refusal = '';
     choosing = false;
     changing = false;
-    picks = [];
+    pick([]);
     link = false;
     version = 'this';
     days = '30';
@@ -203,10 +213,14 @@
 
 {#snippet whoCanOpen()}
   {#if current}
-    <ShareAudience options={current.options} held={readers} bind:picks bind:link {linkNote} />
-    {#if !share?.together}
-      <p class="caption">What you saved in the page is not shared.</p>
-    {/if}
+    <ShareAudience
+      options={current.options}
+      held={readers}
+      bind:picks={() => picks, pick}
+      bind:link
+      bind:entries
+      {linkNote}
+    />
   {/if}
 {/snippet}
 
@@ -233,14 +247,11 @@
         source={relicSourceAddress(relic.id)}
         audience={linkOnly ? undefined : whoCanOpen}
         bind:version
+        versionNote={kept && share?.older
+          ? 'Others keep the version you shared, which is older than yours. “Open the page” shows yours.'
+          : undefined}
         bind:days
       />
-      {#if kept && share?.older}
-        <p class="caption">
-          Others keep the version you shared, which is older than yours. “Open the page” shows
-          yours.
-        </p>
-      {/if}
       {#if linkOnly && share}
         <p class="caption">{linkNote}</p>
       {/if}
@@ -310,9 +321,11 @@
         {/if}
       </p>
       {@render thisComputerOnly()}
-      {#if !share.together}
-        <p class="caption">What you saved in the page is not shared.</p>
-      {/if}
+      <p class="caption">
+        {share.together
+          ? 'Everyone you picked sees and changes the same entries, also yours.'
+          : 'What you saved in the page is not shared.'}
+      </p>
     </div>
   {:else}
     <p class="line">The page’s file is gone. Ask {botName} to save it again.</p>

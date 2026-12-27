@@ -1,11 +1,17 @@
 <script lang="ts">
   /**
    * Who may open a shared relic: chosen members and groups of this server, and
-   * anyone with the link. The caller holds both and shares nothing until its
-   * own button is pressed.
+   * anyone with the link. For those who were picked it also asks whether they
+   * use the entries saved in the page, which a link never gives. The caller
+   * holds the choices and shares nothing until its own button is pressed.
    */
-  import { Checkbox, Field, MultiSelect, type SelectOption } from '@minot/ui';
-  import type { RelicAudienceOption, RelicReader, RelicShareState } from '$lib/api';
+  import { Checkbox, Field, MultiSelect, OptionCards, type SelectOption } from '@minot/ui';
+  import type {
+    RelicAudienceOption,
+    RelicReader,
+    RelicShareChoices,
+    RelicShareState,
+  } from '$lib/api';
   import { READER_MARKS, readerName } from './audience';
 
   interface Props {
@@ -15,11 +21,19 @@
     /** `user:<id>` and `group:<id>`. */
     picks: string[];
     link: boolean;
+    entries: RelicShareChoices['entries'];
     /** What the choice about the link means for the link there is. */
     linkNote: string;
   }
 
-  let { options, held, picks = $bindable(), link = $bindable(), linkNote }: Props = $props();
+  let {
+    options,
+    held,
+    picks = $bindable(),
+    link = $bindable(),
+    entries = $bindable(),
+    linkNote,
+  }: Props = $props();
 
   /** Two of one name are told apart by their ids, in the list and once picked. */
   function named(kind: RelicReader['kind'], offered: RelicAudienceOption[]): SelectOption[] {
@@ -44,6 +58,9 @@
     return [...offered, ...left];
   });
   const withGroup = $derived(picks.some((pick) => pick.startsWith('group:')));
+  const linkHelp = $derived(
+    link && !picks.length ? `${linkNote} What you saved in the page is not shared.` : linkNote,
+  );
 </script>
 
 <Field
@@ -57,6 +74,27 @@
     placeholder="Search people and groups…"
   />
 </Field>
-<Field label="Anyone with the link" checkbox description={linkNote}>
+<Field label="Anyone with the link" checkbox description={linkHelp}>
   <Checkbox bind:checked={link} />
 </Field>
+{#if picks.length}
+  <Field label="What is saved in it">
+    <OptionCards
+      label="What is saved in it"
+      bind:value={() => entries, (next) => (entries = next as typeof entries)}
+      options={[
+        {
+          value: 'apart',
+          title: 'Kept apart',
+          description: 'Each person has their own entries. Yours are not shared.',
+        },
+        {
+          value: 'together',
+          title: 'Used together',
+          description:
+            'Everyone you picked sees and changes the same entries, also those you made already.',
+        },
+      ]}
+    />
+  </Field>
+{/if}

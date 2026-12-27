@@ -20,6 +20,8 @@
     /** Where its HTML is, as text. */
     source: string;
     version: ShareVersion;
+    /** What the choice of a version means for the one others have now. */
+    versionNote?: string;
     days: ShareDays;
     /** The choice of who can open it. Without one it is anyone with the link, and that is said. */
     audience?: Snippet;
@@ -31,6 +33,7 @@
     preview,
     source,
     version = $bindable(),
+    versionNote,
     days = $bindable(),
     audience,
     t = english,
@@ -58,7 +61,7 @@
     >
   </div>
   {@render audience?.()}
-  <Field label={versionLabel}>
+  <Field label={versionLabel} description={versionNote}>
     <OptionCards
       label={versionLabel}
       bind:value={() => version, (next) => (version = next as ShareVersion)}
