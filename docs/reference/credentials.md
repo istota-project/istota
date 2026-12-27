@@ -303,7 +303,7 @@ Never to a shared room, SMS, mail or the bell. With no private room, none is sen
 | `link_already_sent` | The task sent a link of this kind to this relic already. A link to share a newer version, or to share with other people, may be sent |
 | `too_many_devices` | Ten devices can open the relic |
 | `file_missing` | The relic's file is gone, so there is nothing to share |
-| `unknown_recipient` | No other user with an enabled account, and no group of yours, has the name after `--with` |
+| `unknown_recipient` | No other user with an enabled account, and no group of yours, has the name after `--with`. From `unshare`: the relic is not shared with anybody of that name |
 | `ambiguous` | More than one could be meant. The answer names them |
 | `not_needed` | The name is your own |
 | `too_many_readers` | More than 50 people and groups would have the relic |
