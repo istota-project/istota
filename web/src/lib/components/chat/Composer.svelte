@@ -1378,8 +1378,8 @@
     padding-right: max(0.75rem, var(--safe-right));
   }
   .composer.drag {
-    background: var(--surface-raised);
-    outline: 1px dashed var(--border-default);
+    background: color-mix(in srgb, var(--accent-blue) 12%, var(--surface-base));
+    outline: 1px dashed var(--accent-blue);
     border-radius: 1.6em;
   }
   /* One pill owns the border, radius and focus ring; the field inside is

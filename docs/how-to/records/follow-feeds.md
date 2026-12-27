@@ -91,7 +91,7 @@ Choose a feed, a category, Unread or Starred in the sidebar. On a phone, open it
 
 ## Move your subscriptions in or out
 
-At the bottom of the feed settings, "Import OPML…" adds the feeds of a file from another reader. It removes none, and a feed that you have already is updated. If the page has unsaved changes, it asks first, since the import drops them. "Download OPML" gives you the list. It has the feeds and categories, and not the posts, stars or what you read. An address with a password in it is in the file as it is. A Gmail label is in the file as `gmail:` and its name, without its settings and without the titles, removals, merges and splits of its feeds.
+At the bottom of the feed settings, drop a file from another reader under OPML, or choose it there, and its feeds are added. It removes none, and a feed that you have already is updated. If the page has unsaved changes, it asks first, since the import drops them. "Download OPML" gives you the list. It has the feeds and categories, and not the posts, stars or what you read. An address with a password in it is in the file as it is. A Gmail label is in the file as `gmail:` and its name, without its settings and without the titles, removals, merges and splits of its feeds.
 
 ## Unsubscribe
 

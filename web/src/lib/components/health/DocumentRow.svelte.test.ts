@@ -3,8 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/sv
 import type { HealthDocument } from '$lib/api';
 import { viewer } from '$lib/fileViewer/store.svelte';
 import FileViewerHost from '$lib/fileViewer/FileViewerHost.svelte';
-import DocumentCard from './DocumentCard.svelte';
-import DocumentCardModal from './DocumentCardModal.fixture.svelte';
+import DocumentRow from './DocumentRow.svelte';
+import DocumentRowModal from './DocumentRowModal.fixture.svelte';
 
 const doc: HealthDocument = {
   id: 1,
@@ -27,7 +27,7 @@ afterEach(() => {
 describe('Health document image links', () => {
   it('opens the existing viewer host, downloads the original URL and closes', async () => {
     const open = vi.spyOn(viewer, 'openImages');
-    render(DocumentCard, { doc });
+    render(DocumentRow, { doc });
     render(FileViewerHost);
     const link = screen.getByRole('link', { name: 'scan.png' });
     link.focus();
@@ -46,7 +46,7 @@ describe('Health document image links', () => {
   it.each(['application/pdf', 'text/plain', 'image/svg+xml'])(
     'keeps %s as a download',
     async (mime) => {
-      render(DocumentCard, { doc: { ...doc, mime } });
+      render(DocumentRow, { doc: { ...doc, mime } });
       const event = new MouseEvent('click', { bubbles: true, cancelable: true });
       await fireEvent(screen.getByRole('link', { name: 'scan.png' }), event);
       expect(event.defaultPrevented).toBe(false);
@@ -61,7 +61,7 @@ describe('Health document image links', () => {
     { altKey: true },
     { button: 1 },
   ])('preserves modified clicks: %o', async (options) => {
-    render(DocumentCard, { doc });
+    render(DocumentRow, { doc });
     const event = new MouseEvent('click', { bubbles: true, cancelable: true, ...options });
     await fireEvent(screen.getByRole('link', { name: 'scan.png' }), event);
     expect(event.defaultPrevented).toBe(false);
@@ -69,7 +69,7 @@ describe('Health document image links', () => {
   });
 
   it('closes the menu before opening its image and preserves modified clicks', async () => {
-    render(DocumentCard, { doc });
+    render(DocumentRow, { doc });
     render(FileViewerHost);
     await fireEvent.keyDown(screen.getByLabelText('Document actions'), { key: 'Enter' });
     const link = await screen.findByRole('menuitem', { name: 'Open' });
@@ -91,7 +91,7 @@ describe('Health document image links', () => {
 });
 
 it('keeps a containing documents modal usable after image dismissal', async () => {
-  render(DocumentCardModal, { doc });
+  render(DocumentRowModal, { doc });
   const link = await screen.findByRole('link', { name: 'scan.png' });
   link.focus();
   await fireEvent.click(link);

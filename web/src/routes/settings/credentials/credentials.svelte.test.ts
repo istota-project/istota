@@ -58,12 +58,7 @@ it('groups card actions and uses the shared checkbox field', async () => {
 it('opens optional guidance without toggling the export option', async () => {
   render(Page);
   await screen.findByLabelText('Age public key', { exact: false, selector: 'input' });
-  for (const label of [
-    'KeePass file',
-    'Source key file (optional)',
-    'File passphrase',
-    'Age public key',
-  ]) {
+  for (const label of ['Key file', 'File passphrase', 'Age public key']) {
     expect(screen.getByRole('button', { name: `About ${label}` })).toBeTruthy();
   }
   await fireEvent.click(screen.getByRole('button', { name: 'About Also require a key file' }));

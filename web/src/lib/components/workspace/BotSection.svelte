@@ -69,7 +69,7 @@
         aria-describedby={reachesTasks(home.reach.private) ? `task-reach-${home.id}` : undefined}
         onclick={(event) => onNavigate(event, home.id)}
       >
-        {#snippet icon()}<span class="entry-icon"><Icon icon={House} size="sm" /></span>{/snippet}
+        {#snippet icon()}<Icon icon={House} size="sm" />{/snippet}
         {home.label}
         {#snippet mark()}
           <TaskReachIcon access={home.reach.private} botName={label} id={`task-reach-${home.id}`} />
@@ -83,8 +83,7 @@
         aria-current={current === entry.view ? (viewOpen ? 'page' : 'location') : undefined}
         onclick={(event) => onNavigateView(event, entry.view)}
       >
-        {#snippet icon()}<span class="entry-icon"><Icon icon={entry.icon} size="sm" /></span
-          >{/snippet}
+        {#snippet icon()}<Icon icon={entry.icon} size="sm" />{/snippet}
         {entry.label}
         {#snippet mark()}
           {#if warnings[entry.view]}
@@ -99,10 +98,6 @@
 </section>
 
 <style>
-  .entry-icon {
-    display: inline-flex;
-    color: var(--accent-amber);
-  }
   .view-warning {
     display: flex;
     color: var(--status-warn-fg);

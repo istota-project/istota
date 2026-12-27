@@ -126,7 +126,6 @@
 <style>
   .pin-icon {
     display: inline-flex;
-    color: var(--accent-amber);
   }
   .pin-warning {
     display: inline-flex;

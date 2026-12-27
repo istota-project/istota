@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { ConfirmDialog } from '@minot/ui';
+  import { Alert, ConfirmDialog, FileDropZone } from '@minot/ui';
   import { createConfirm } from '@minot/ui/ui/confirm.svelte';
   import {
     deleteDocument,
@@ -12,7 +12,7 @@
     type HealthDocument,
   } from '$lib/api';
   import { documentName, otherRecordsWarning } from '$lib/health/documents';
-  import DocumentCard from './DocumentCard.svelte';
+  import DocumentRow from './DocumentRow.svelte';
 
   interface Props {
     entityType: DocumentEntity;
@@ -38,8 +38,6 @@
   let fetched = $state<HealthDocument[] | null>(null);
   let error = $state('');
   let uploading = $state(false);
-  let dragging = $state(false);
-  let fileInput = $state<HTMLInputElement | null>(null);
 
   const entity = $derived({ type: entityType, id: entityId });
   const entityKey = $derived(`${entityType}:${entityId}`);
@@ -74,12 +72,11 @@
     onChanged?.();
   }
 
-  async function upload(files: FileList | File[] | null) {
-    if (!files || files.length === 0) return;
+  async function upload(files: File[]) {
     error = '';
     uploading = true;
     try {
-      for (const file of Array.from(files)) {
+      for (const file of files) {
         await uploadDocument(file, entity);
       }
       await refresh();
@@ -87,14 +84,7 @@
       error = e instanceof Error ? e.message : 'Upload failed';
     } finally {
       uploading = false;
-      if (fileInput) fileInput.value = '';
     }
-  }
-
-  function onDrop(e: DragEvent) {
-    e.preventDefault();
-    dragging = false;
-    upload(e.dataTransfer?.files ?? null);
   }
 
   function askDetach(doc: HealthDocument) {
@@ -140,43 +130,22 @@
   }
 </script>
 
-{#if error}
-  <div class="doc-error">{error}</div>
-{/if}
-
-<div class="doc-grid-frame">
-  <ul class="doc-grid">
-    {#each docs as doc (doc.id)}
-      <DocumentCard {doc} {entityType} {entityId} onDetach={askDetach} onDelete={askDelete} />
-    {/each}
-    <li>
-      <!-- The drop zone is the last grid cell rather than a separate band, so
-         "where documents go" and "where documents are" are one target. -->
-      <button
-        type="button"
-        class="dropzone"
-        class:dragging
-        disabled={uploading}
-        ondragover={(e) => {
-          e.preventDefault();
-          dragging = true;
-        }}
-        ondragleave={() => (dragging = false)}
-        ondrop={onDrop}
-        onclick={() => fileInput?.click()}
-      >
-        {uploading ? 'Uploading…' : 'Drop a file, or click to choose'}
-      </button>
-      <input
-        bind:this={fileInput}
-        class="hidden-input"
-        type="file"
-        multiple
-        accept="image/*,application/pdf,text/plain"
-        onchange={(e) => upload((e.currentTarget as HTMLInputElement).files)}
-      />
-    </li>
-  </ul>
+<div class="vstack">
+  {#if docs.length > 0}
+    <ul class="divided-list">
+      {#each docs as doc (doc.id)}
+        <DocumentRow {doc} {entityType} {entityId} onDetach={askDetach} onDelete={askDelete} />
+      {/each}
+    </ul>
+  {/if}
+  {#if error}<Alert appearance="inline" variant="danger" role="alert">{error}</Alert>{/if}
+  <FileDropZone
+    multiple
+    accept="image/*,application/pdf,text/plain"
+    types="PDF, image or text"
+    busy={uploading ? 'Uploading…' : undefined}
+    onFiles={upload}
+  />
 </div>
 
 {#if pending.target}
@@ -191,67 +160,3 @@
     onConfirm={action.run}
   />
 {/if}
-
-<style>
-  /* The grid steps by the width it is given rather than the viewport's: it
-     sits on a page in one place and inside a card in another. Same steps as
-     CardGrid. */
-  .doc-grid-frame {
-    container: doc-grid / inline-size;
-  }
-
-  .doc-grid {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-2);
-  }
-
-  @container doc-grid (min-width: 40rem) {
-    .doc-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-
-  @container doc-grid (min-width: 64rem) {
-    .doc-grid {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-  }
-
-  .dropzone {
-    font: inherit;
-    width: 100%;
-    height: 100%;
-    min-height: 4.5rem;
-    padding: var(--space-3) var(--space-4);
-    background: transparent;
-    border: 1px dashed var(--border-default);
-    border-radius: var(--radius-card);
-    color: var(--text-dim);
-    font-size: var(--text-xs);
-    cursor: pointer;
-  }
-
-  .dropzone:hover:not(:disabled),
-  .dropzone.dragging {
-    border-color: var(--accent-blue);
-    color: var(--text-muted);
-  }
-
-  .dropzone:disabled {
-    cursor: default;
-  }
-
-  .hidden-input {
-    display: none;
-  }
-
-  .doc-error {
-    margin-bottom: var(--space-2);
-    font-size: var(--text-xs);
-    color: var(--status-danger-fg);
-  }
-</style>
