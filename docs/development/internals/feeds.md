@@ -4,7 +4,7 @@ This page covers the code of the feeds module, `src/istota/feeds/`. The behaviou
 
 ## Storage
 
-A user's data is in `feeds.db` at `Config.module_db_path(user_id, "feeds")`: `feed_categories`, `feeds`, `feed_entries`, `entry_images`, `schema_meta`, and the full-text index `feed_entries_fts`. Settings are rows under `feeds_settings.*` in `schema_meta`.
+A user's data is in `feeds.db` at `Config.module_db_path(user_id, "feeds")`: `feed_categories`, `feeds`, `feed_entries`, `entry_images`, `feed_sources`, `feed_newsletters`, `feed_source_queue`, `schema_meta`, and the full-text index `feed_entries_fts`. Settings are rows under `feeds_settings.*` in `schema_meta`.
 
 A poll refreshes an entry that it holds. A field is replaced only by a value that is not empty, and read state and stars are never touched. Only new rows count as new.
 
@@ -17,6 +17,20 @@ Pacing is per host and not per feed, because every Are.na channel is a request t
 A 429 is not an error. It sets `feeds.last_throttled_at`, which the next good fetch clears, and leaves `last_error`, `error_count` and `last_fetched_at` alone. The wait is the largest of the feed's interval, 30 minutes and 60 minutes, or `Retry-After` when that is longer, up to 6 hours. Each `next_poll_at` is moved by up to 10% at random, so that feeds drift apart. A run reports `throttled` beside `errors`, and `partial_error` when every feed was refused. `GET /api/feeds/config` has `throttled_feeds`, which no page shows.
 
 The fetch goes through `sandbox/guarded_http.py`: each hop is checked, and private addresses need a grant.
+
+## Newsletters from Gmail
+
+A source is polled once and fills many feeds, one per newsletter. `sources.py` has the store and the operations, as plain functions over a connection that never commit. `providers/gmail.py` polls. `newsletters/identity.py` decides which newsletter a message belongs to and which messages are skipped, and `newsletters/clean.py` turns a message into an entry's HTML.
+
+One poll lists what Gmail's history shows since the cursor, and writes the ids and the new cursor in one transaction. Then it reads the queued messages one at a time, each stored or dropped in a transaction of its own. A run that is killed loses nothing and stores nothing twice. A cursor that Gmail no longer knows is replaced by a search from `last_read_at`, less ten minutes.
+
+A message goes to the newsletter with its identity whose `match_text` it contains, else to the one with an empty `match_text`, else to a new one. A row with `removed_at` set, or without a feed, drops it.
+
+`gmail_access.py` makes the token. It runs in the poll process and, for the label list, in the web process, and the token goes no further. Its access reasons (`not_connected`, `access_not_granted`, `reconnect_needed`) are not counted as errors, so the poll goes on at the usual interval. The mark check for Istota's own sign-in mail fails closed: the source keeps its cursor and queue, and stores nothing.
+
+Feeds and sources share one run of 180 seconds. While a source is due, feeds stop starting 60 seconds before its end.
+
+The settings save leaves sources and their feeds alone. The card has routes of its own under `GET /api/feeds/sources`, and every change answers with the whole source.
 
 ## Retention
 

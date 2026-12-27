@@ -45,7 +45,7 @@ Subsystems:
 - `briefings.md` — personal/group briefings, source grants, common editions and delivery, All users/default/publisher migration, shared blocks and HTML email
 - `health.md` — health module schema, documents store, OCR/explainer, serialisers, surfaces
 - `location.md` — GPS pings, place detection, visits, Overland/Garmin ingest
-- `feeds.md` — native RSS/Atom/Tumblr/Are.na poller, per-user SQLite, image dedupe
+- `feeds.md` — native RSS/Atom/Tumblr/Are.na poller, per-user SQLite, image dedupe, and the newsletters under a Gmail label
 - `wallet.md` — payment cards, purchase approval, private checkout fills and static-card limits
 - `money.md` — quarterly tax estimator, portfolio snapshots, classifications
 - `memory.md` — USER.md/CHANNEL.md/GROUP.md, per-skill overlays, knowledge graph, playbooks, sleep cycle
@@ -308,6 +308,10 @@ src/istota/
 │   └── unix_connect.py   # Connecting to a Unix socket without following a symlink at its leaf → leaf-modules.md
 ├── briefings/            # Personal/group briefings — source grants, generation, edition/delivery ledger, reader/settings routes (group operations in `group_service.py`, HTTP-free, so a skill CLI can call them) and migration → briefings.md
 ├── feeds/                # Native RSS/Atom/Tumblr/Are.na — poller, SQLite, routes, OPML, image_dedupe
+│   ├── sources.py        # A Gmail label as a source of many feeds, one per newsletter: the store, the queue and cursor, routing, and remove/restore/merge/split; never commits → feeds.md
+│   ├── gmail_access.py   # Whether a user's Gmail may be read, and the token for it, which leaves the poll and the web process nowhere → feeds.md
+│   ├── newsletters/      # identity.py (which newsletter a message is, and which mail is skipped), clean.py (a message as an entry's HTML) → feeds.md
+│   └── providers/gmail.py  # The poll of one label: history since the cursor, then the queued messages one at a time → feeds.md
 ├── health/               # Body stats, bloodwork, biomarker trends, encounters, immunizations, Garmin, OCR
 ├── money/                # Accounting, invoices, work log, portfolio snapshots, the quarterly tax estimator → money.md
 ├── wallet/               # Payment cards, purchase policy and authorization, card-fill claims → wallet.md

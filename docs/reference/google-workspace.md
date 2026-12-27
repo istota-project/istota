@@ -104,6 +104,17 @@ Under `gmail` these run: labels, changing or trashing a message or thread, impor
 
 The owner's own messages reach it, in shared rooms too. A guest's request, somebody else's mail and a task nobody asked for in a shared room do not. A [limited job](sandbox.md#what-each-task-may-reach) needs its owner's approval of `skill:google_workspace`, for Gmail as well.
 
+## Newsletters for the feed reader
+
+A user who adds a Gmail label to [their feeds](modules/feeds.md#newsletters-from-gmail) has it read by a scheduled run, with no task and no model. The run asks Google for a token of its own.
+
+| Gmail level | The token of that run |
+|---|---|
+| Read-only | Can read mail and nothing else |
+| Read and write | **Can also change and send mail**, since Google gives no smaller token for this grant |
+
+The code of the run only reads, whatever the token allows. The feed settings page gets a token in the same way, to list the labels. Neither token is given to a task, a skill or the model.
+
 ## What is stored
 
 The connection is encrypted in Istota's database, one for each user. Disconnect deletes it, and discards Gmail drafts that wait for approval. It does not revoke anything at Google. An access token that a running task holds is valid for up to an hour.
@@ -112,3 +123,4 @@ The connection is encrypted in Istota's database, one for each user. Disconnect 
 
 - [How to connect Google Workspace](../how-to/connect/connect-google-workspace.md)
 - [How to connect your Google account](../how-to/connect/connect-your-google-account.md)
+- [How to follow feeds](../how-to/records/follow-feeds.md#add-newsletters-from-gmail)
