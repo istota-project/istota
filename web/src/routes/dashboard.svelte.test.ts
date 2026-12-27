@@ -234,7 +234,7 @@ describe('the dashboard with a connection', () => {
 
     render(DashboardInLayout);
 
-    expect(await screen.findByText('RSS feed reader')).toBeTruthy();
+    expect(await screen.findByText('All your feeds in one place')).toBeTruthy();
     expect(getMe).toHaveBeenCalledTimes(1);
   });
 });
@@ -245,7 +245,7 @@ describe('the files dashboard card', () => {
     render(DashboardInLayout);
 
     const card = await screen.findByRole('link', {
-      name: 'Files Your files and pins',
+      name: 'Files Your files, shares and relics',
     });
     expect(card.getAttribute('href')).toBe(`${base}/files`);
   });
@@ -255,7 +255,7 @@ describe('the files dashboard card', () => {
     render(DashboardInLayout);
     await screen.findByText('Talk to Istota in the app');
 
-    expect(screen.queryByText('Your files and pins')).toBeNull();
+    expect(screen.queryByText('Your files, shares and relics')).toBeNull();
   });
 
   it('shows the card from a cached offline identity', async () => {
@@ -265,7 +265,9 @@ describe('the files dashboard card', () => {
     readUser.mockResolvedValue(person({ workspace: true }));
     render(DashboardInLayout);
 
-    expect(await screen.findByRole('link', { name: 'Files Your files and pins' })).toBeTruthy();
+    expect(
+      await screen.findByRole('link', { name: 'Files Your files, shares and relics' }),
+    ).toBeTruthy();
   });
 });
 
@@ -278,7 +280,7 @@ describe('the groups dashboard card', () => {
       name: 'Groups Notebooks, members, rooms',
     });
     expect(card.getAttribute('href')).toBe(`${base}/groups/`);
-    const files = screen.getByRole('link', { name: 'Files Your files and pins' });
+    const files = screen.getByRole('link', { name: 'Files Your files, shares and relics' });
     expect(files.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
