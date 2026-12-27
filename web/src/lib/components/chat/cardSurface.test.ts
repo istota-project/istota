@@ -34,12 +34,12 @@ describe('cards in the chat transcript', () => {
     expect(ruleBody(file, selector)).toMatch(/background:\s*var\(--surface-reading-card\)/);
   });
 
-  it('keeps the live activity chip on the same fill', () => {
+  it('keeps the open activity chip and its pinned header on the same fill', () => {
     const source = readFileSync(join(CHAT, 'ActivityTrace.svelte'), 'utf8');
     const style = source.slice(source.indexOf('<style>'));
     expect(style).not.toMatch(/--surface-badge|--surface-card\b/);
-    expect(ruleBody('ActivityTrace.svelte', '  .activity.active')).toMatch(
-      /var\(--surface-reading-card\) 20%[\s\S]*var\(--surface-reading-card\) 80%/,
+    expect(ruleBody('ActivityTrace.svelte', '  .open .head')).toMatch(
+      /background:\s*var\(--surface-reading-card\)/,
     );
   });
 });

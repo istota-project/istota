@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The sidebar in Files shows all its entries at once, where some appeared before others. With many scripts and files kept in Nextcloud it also loads faster, since the page no longer reads every script to draw it.
 - Every list in Files is laid out the same way: an icon, the name, then badges such as Read-write, Shared or Not created yet beside the name. Relics whose shared version is older or missing say so in the badge. Show hidden is now beside Folders first, and checkboxes appear only where files can be deleted.
+- The lists in Groups are laid out like those in Files: a member's role, a room's kind and unread count, and a briefing's draft state are beside the name, where most were at the right edge before. The members in Admin › Groups are drawn the same way.
 - In the feed grid, a click on a picture opens the post, where it enlarged the picture before. Star and a new expand button are at the bottom right of each card, and the date opens the original page. A check there marks a post you have seen. The list still enlarges pictures.
 - Feed cards give the title its own row under the picture, and text that does not fit fades out. Large headings in a post no longer outgrow its title.
 - A picture card whose article opens with its title shows the article's text. Pictures left out because a newer post has them are marked with a small icon at the bottom of the card, which leaves the feed's name its room.
@@ -56,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A development task's scratch directory (`scratch-<task id>` beside the repositories) is removed within half an hour after the task is finished.
 - KeePass files are read and written by Istota's own code in place of `pykeepass`, whose licence (GPL-3.0) clashes with the ledger library's. An import no longer reads a file encrypted with Twofish, and asks for it to be saved again with AES or ChaCha20.
 - The libraries Istota is built on are updated, in the server, the web UI and the browser. That closes the security advisories published for the old versions which could reach an install. Stored credentials, sessions and calendars carry over as they are.
+- The list of actions in a chat answer shows each action in full, on a phone too, and marks the one that is running. The header stays in view while you scroll a long list, so you can close it from anywhere. The moving highlight stays smooth with hundreds of actions.
 
 ### Removed
 

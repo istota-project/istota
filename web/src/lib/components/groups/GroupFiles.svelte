@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { base } from '$app/paths';
   import { Folder } from '@lucide/svelte';
-  import { Icon, Button, EmptyState, Card, LoadState, Timestamp } from '@minot/ui';
+  import { Button, EmptyState, Card, LoadState, Timestamp } from '@minot/ui';
   import { notifyError } from '@minot/ui/stores/notices';
   import {
     getWorkspaceListing,
@@ -13,6 +13,7 @@
   } from '$lib/api';
   import { getCurrentUser } from '$lib/userContext';
   import { viewer } from '$lib/fileViewer/store.svelte';
+  import IndexRow from '$lib/components/workspace/IndexRow.svelte';
   import { fileIcon } from '$lib/components/workspace/filePresentation';
 
   const RECENT = 6;
@@ -140,31 +141,28 @@
   {/snippet}
   <LoadState scope="card" {loading} loadingLabel="Loading files…" {error} empty={!entries.length}>
     {#snippet emptyState()}<EmptyState size="sm">The group folder is empty.</EmptyState>{/snippet}
-    <ul class="files list-reset">
+    <ul class="list-reset">
       {#each entries as entry (entry.name)}
         {@const target = entry.kind === 'file' ? ref(entry) : null}
-        {@const EntryIcon = fileIcon(entry.name)}
-        <li>
-          <span class="entry-icon" aria-hidden="true"
-            >{#if entry.kind === 'dir'}<Icon icon={Folder} size="md" />{:else}<Icon
-                icon={EntryIcon}
-                size="md"
-              />{/if}</span
-          >
-          {#if entry.kind === 'dir'}<a
-              class="name link-quiet"
-              href={folderHref(entry)}
-              title={entry.name}>{entry.name}</a
-            >
-          {:else if target}<button
-              type="button"
-              class="name button-reset"
-              title={entry.name}
-              onclick={() => viewer.openFile(target)}>{entry.name}</button
-            >
-          {:else}<span class="name" title={entry.name}>{entry.name}</span>{/if}
-          <Timestamp class="caption" value={iso(entry)} format="relative" />
-        </li>
+        <IndexRow flush icon={entry.kind === 'dir' ? Folder : fileIcon(entry.name)}>
+          {#snippet name()}
+            {#if entry.kind === 'dir'}<a
+                class="index-name truncate"
+                href={folderHref(entry)}
+                title={entry.name}>{entry.name}</a
+              >
+            {:else if target}<button
+                type="button"
+                class="index-name button-reset truncate"
+                title={entry.name}
+                onclick={() => viewer.openFile(target)}>{entry.name}</button
+              >
+            {:else}<span class="index-name truncate" title={entry.name}>{entry.name}</span>{/if}
+          {/snippet}
+          {#snippet trailing()}
+            <Timestamp class="caption" value={iso(entry)} format="relative" />
+          {/snippet}
+        </IndexRow>
       {/each}
     </ul>
   </LoadState>
@@ -185,7 +183,6 @@
 </Card>
 
 <style>
-  .files li,
   .changes li {
     display: flex;
     align-items: center;
@@ -193,25 +190,8 @@
     padding-block: var(--space-2);
     border-bottom: 1px solid var(--border-subtle);
   }
-  .files li:last-child,
   .changes li:last-child {
     border-bottom: none;
-  }
-  /* The Files table's name cell: an amber icon, the name in the body colour. */
-  .entry-icon {
-    display: flex;
-    flex-shrink: 0;
-    color: var(--accent-amber);
-  }
-  .name {
-    flex: 1;
-    min-width: 0;
-    color: var(--text-primary);
-    text-decoration: none;
-    text-align: left;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .change {
     flex: 1;
@@ -222,8 +202,5 @@
   }
   .change strong {
     font-weight: var(--weight-medium);
-  }
-  button.name:hover {
-    text-decoration: underline;
   }
 </style>
