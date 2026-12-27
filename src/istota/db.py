@@ -1482,6 +1482,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "messages", {"email_note": "TEXT"})
     # Location share map cards. An earlier answer carries no card.
     _add_columns(conn, "messages", {"location_shares": "TEXT"})
+    # ISSUE-1531.
+    _add_columns(conn, "messages", {"steered_task_id": "INTEGER"})
+    _migrate_messages_steered_task(conn)
     # Email on rooms, stage 2. Nothing to backfill: no earlier task was asked
     # whether its host was on the message.
     _add_columns(conn, "tasks", {"host_absent": "INTEGER NOT NULL DEFAULT 0"})
@@ -3160,6 +3163,18 @@ def set_briefing_last_run(conn: sqlite3.Connection, user_id: str, briefing_name:
 
 
 @dataclass
+class SteerNote:
+    """A `!steer` note, as part of the turn it was sent to."""
+
+    text: str
+    created_at: str
+    user_id: str | None
+    # False when the run that answered never got it: it ended first, or the note
+    # went to an earlier attempt, and a retry starts without the notes.
+    read: bool = True
+
+
+@dataclass
 class ConversationMessage:
     # The turn's task id, or 0 for an unanswered turn, which has no task.
     id: int
@@ -3181,6 +3196,7 @@ class ConversationMessage:
     # cursor that orders answered and unanswered turns alike, since `id` is 0
     # for every unanswered turn.
     message_id: int | None = None
+    steer_notes: tuple[SteerNote, ...] = ()
 
 
 @dataclass
@@ -3490,6 +3506,57 @@ def get_conversation_history(
     )
 
 
+def with_steer_notes(
+    conn: sqlite3.Connection, turns: list[ConversationMessage],
+) -> list[ConversationMessage]:
+    """`turns` with each `!steer` note attached to the turn it was sent to.
+
+    A turn is keyed on its task id, so an unanswered one (id 0) has none. The
+    words come from the transcript row, which the user can delete; whether they
+    were read comes from the `task_steers` row with the same words, oldest
+    first. With no such row the note counts as read.
+    """
+    ids = [turn.id for turn in turns if turn.id]
+    if not ids:
+        return turns
+    marks = ", ".join("?" for _ in ids)
+    rows = conn.execute(
+        "SELECT m.steered_task_id AS task_id, m.body, m.created_at, "
+        "COALESCE(m.author_user_id, t.user_id) AS user_id, t.started_at, t.confirmed_at "
+        "FROM messages m JOIN tasks t ON t.id = m.steered_task_id "
+        f"WHERE m.steered_task_id IN ({marks}) ORDER BY m.id",
+        ids,
+    ).fetchall()
+    if not rows:
+        return turns
+    steers: dict[tuple[int, str, str], list[sqlite3.Row]] = {}
+    for steer in conn.execute(
+        "SELECT task_id, user_id, text, status, consumed_at FROM task_steers "
+        f"WHERE task_id IN ({marks}) ORDER BY task_id, seq",
+        ids,
+    ):
+        steers.setdefault((steer["task_id"], steer["user_id"], steer["text"]), []).append(steer)
+    notes: dict[int, list[SteerNote]] = {}
+    for row in rows:
+        matching = steers.get((row["task_id"], row["user_id"], row["body"]))
+        read = True
+        if matching:
+            steer = matching.pop(0)
+            read = steer["status"] == "consumed"
+            # `started_at` is the last attempt's. The run after an approval also
+            # starts again, but it is told what the first one said.
+            consumed_at = steer["consumed_at"] or ""
+            if read and row["started_at"] and consumed_at >= (row["confirmed_at"] or ""):
+                read = consumed_at >= row["started_at"]
+        notes.setdefault(row["task_id"], []).append(
+            SteerNote(row["body"], row["created_at"], row["user_id"], read),
+        )
+    return [
+        replace(turn, steer_notes=tuple(notes[turn.id])) if turn.id in notes else turn
+        for turn in turns
+    ]
+
+
 def _conversation_history_from_tasks(
     conn: sqlite3.Connection,
     conversation_token: str,
@@ -3541,7 +3608,7 @@ def _conversation_history_from_tasks(
     rows = cursor.fetchall()
 
     # Return in oldest-first order
-    return [
+    return with_steer_notes(conn, [
         ConversationMessage(
             id=row["id"],
             prompt=row["prompt"],
@@ -3553,7 +3620,7 @@ def _conversation_history_from_tasks(
             external_sender=_external_sender_for_row(row, user_email_addresses),
         )
         for row in reversed(rows)
-    ]
+    ])
 
 
 def _conversation_history_from_messages(
@@ -3582,9 +3649,11 @@ def _conversation_history_from_messages(
     completed task and a paired assistant row, so an in-flight or failed turn is
     excluded as before. An unanswered row starting with `!` is a command the
     daemon dispatched (a phone room records one as a turn, and every room
-    records a typed `!confirm`), not conversation, so it is left out. The
-    speaker is read off the message row first: an
-    unanswered row has no task to name one, and in a shared room the two differ.
+    records a typed `!confirm`), not conversation, so it is left out. A `!steer`
+    note has no `task_id` either and is no turn: `steered_task_id` names the turn
+    it belongs to, and `with_steer_notes` puts it there. The speaker is read off
+    the message row first: an unanswered row has no task to name one, and in a
+    shared room the two differ.
     """
     query = f"""
         SELECT mu.id AS message_id, mu.task_id AS task_id, mu.body AS prompt,
@@ -3605,6 +3674,7 @@ def _conversation_history_from_messages(
         WHERE mu.room_token = ? AND mu.role = 'user'
           AND (mu.task_id IS NULL OR (t.id IS NOT NULL AND ma.id IS NOT NULL))
           AND (mu.task_id IS NOT NULL OR substr(mu.body, 1, 1) != '!')
+          AND mu.steered_task_id IS NULL
     """
     params: list = [conversation_token]
 
@@ -3646,7 +3716,7 @@ def _conversation_history_from_messages(
             ),
             message_id=row["message_id"],
         ))
-    return history
+    return with_steer_notes(conn, history)
 
 
 def _third_party_label(row) -> str | None:
@@ -4042,7 +4112,7 @@ def get_previous_tasks(
     ]
     # Return in oldest-first order (query fetches newest-first)
     results.reverse()
-    return results
+    return with_steer_notes(conn, results)
 
 
 def get_task_metadata_for_context(
@@ -7417,6 +7487,7 @@ def add_message(
     author_participant_id: int | None = None,
     about_room_token: str | None = None,
     location_shares: list[dict] | None = None,
+    steered_task_id: int | None = None,
 ) -> int:
     """Append a message to a room's canonical transcript. Returns the new id.
 
@@ -7428,6 +7499,8 @@ def add_message(
     never a raw `From:` header. Set at most one; both NULL means "the room
     owner", which is what every pre-migration row falls back to. Readers resolve
     in that order.
+
+    `steered_task_id` is the running task a `!steer` note was sent to.
     """
     if delivery_reference:
         existing = conn.execute("SELECT id FROM messages WHERE delivery_reference=?",
@@ -7439,9 +7512,9 @@ def add_message(
         "(id, room_token, role, body, title, task_id, origin_surface, external_ids, "
         " attachments, attachment_paths, client_msg_id, reply_to_message_id, "
         " author_user_id, author_label, delivery_reference, author_participant_id, "
-        " about_room_token, location_shares) "
+        " about_room_token, location_shares, steered_task_id) "
         f"VALUES ({_NEXT_MESSAGE_ID}, "
-        "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         (
             room_token,
             role,
@@ -7463,6 +7536,7 @@ def add_message(
             author_participant_id,
             about_room_token or None,
             json.dumps(location_shares) if location_shares else None,
+            steered_task_id,
         ),
     ).fetchone()
     return int(row["id"])
@@ -10428,6 +10502,59 @@ def _migrate_messages_author(conn: sqlite3.Connection) -> None:
     conn.execute(
         "INSERT OR IGNORE INTO _migration_state (name) "
         "VALUES ('messages_author_v1')"
+    )
+
+
+def _migrate_messages_steered_task(conn: sqlite3.Connection) -> None:
+    """Link the `!steer` notes stored before `messages.steered_task_id`.
+
+    Nothing recorded which row a steer wrote, so the pair is matched on room,
+    user and text, and only where one steer and one unlinked message match. The
+    same words sent twice are left as they are. A steer whose task retention
+    deleted has no room to look in, and is left too.
+
+    Markered (`messages_steered_task_v1`). It reads only the unanswered user
+    rows of the rooms that were steered in.
+    """
+    try:
+        if conn.execute(
+            "SELECT 1 FROM _migration_state WHERE name = 'messages_steered_task_v1'"
+        ).fetchone():
+            return
+        by_room: dict[str, dict[tuple[str, str], list[int]]] = {}
+        for row in conn.execute(
+            "SELECT s.task_id, s.user_id, s.text, t.conversation_token AS room "
+            "FROM task_steers s JOIN tasks t ON t.id = s.task_id"
+        ).fetchall():
+            steers = by_room.setdefault(row["room"], {})
+            steers.setdefault((row["user_id"], row["text"]), []).append(row["task_id"])
+        for room, steers in by_room.items():
+            notes: dict[tuple[str, str], list[int]] = {}
+            for row in conn.execute(
+                "SELECT id, author_user_id, body FROM messages WHERE room_token = ? "
+                "AND role = 'user' AND task_id IS NULL AND steered_task_id IS NULL",
+                (room,),
+            ):
+                key = (row["author_user_id"], row["body"])
+                if key in steers:
+                    notes.setdefault(key, []).append(row["id"])
+            for key, message_ids in notes.items():
+                if len(message_ids) == 1 and len(steers[key]) == 1:
+                    conn.execute(
+                        "UPDATE messages SET steered_task_id = ? WHERE id = ?",
+                        (steers[key][0], message_ids[0]),
+                    )
+    except sqlite3.OperationalError as e:
+        if "no such table" in str(e).lower():
+            return  # fresh install, messages/tasks not created yet
+        logger.warning("steer note backfill failed: %s", e)
+        return
+    except Exception as e:  # never wedge init over a backfill
+        logger.warning("steer note backfill failed: %s", e)
+        return
+    conn.execute(
+        "INSERT OR IGNORE INTO _migration_state (name) "
+        "VALUES ('messages_steered_task_v1')"
     )
 
 

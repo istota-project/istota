@@ -4779,9 +4779,10 @@ export interface ChatHistoryMessage {
   // derived server-side from the execution trace, so history reconstructs the
   // same interleaved layout as the live stream. `tools` is the fallback.
   // A `gate` is the question a task parked on, with how it was answered
-  // (ISSUE-592); `outcome` is absent while it is still open.
+  // (ISSUE-592); `outcome` is absent while it is still open. A `steer` is a
+  // `!steer` note where the model got it.
   segments?: {
-    kind: 'text' | 'tool' | 'gate';
+    kind: 'text' | 'tool' | 'gate' | 'steer';
     text: string;
     outcome?: 'approved' | 'declined';
   }[];

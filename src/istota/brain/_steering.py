@@ -19,12 +19,26 @@ STEER_FRAME = (
     "you don't have to abandon work already in progress.] {text}"
 )
 
+#: The `execution_trace` entry and `task_events` kind of a note, where the model
+#: got it.
+STEER_TRACE_TYPE = "steer"
+
+NOTE_EXCERPT_CHARS = 500
+
 # How often a brain reads the feed, matching the cancel-poll cadence.
 STEER_POLL_INTERVAL_SECONDS = 2.0
 
 
 def frame_steer(text: str) -> str:
     return STEER_FRAME.format(text=text)
+
+
+def note_excerpt(text: str) -> str:
+    """A note as the activity list shows it, live and from the trace alike."""
+    text = text.strip()
+    if len(text) <= NOTE_EXCERPT_CHARS:
+        return text
+    return text[: NOTE_EXCERPT_CHARS - 1] + "…"
 
 
 class SteerFeed:
@@ -40,6 +54,10 @@ class SteerFeed:
         self._lock = threading.Lock()
         self._delivered: list[str] = []
         self._cursor = 0
+        # Notes the model of this run got, and the most any run's got. Both are
+        # touched by the thread that runs the brain and no other.
+        self._reached = 0
+        self._announced = 0
 
     def __call__(self) -> list[str]:
         """Notes not yet given to the current run: replayed ones first, then new."""
@@ -49,7 +67,19 @@ class SteerFeed:
             self._cursor = len(self._delivered)
             return notes
 
+    def reached_model(self) -> bool:
+        """The next note, in order, went into a model request of this run.
+
+        True the first time over all runs. A restarted run gets the earlier
+        notes again, and the live view has shown those already.
+        """
+        self._reached += 1
+        first = self._reached > self._announced
+        self._announced = max(self._announced, self._reached)
+        return first
+
     def rewind(self) -> None:
         """A new run starts from the original prompt: hand out every note again."""
         with self._lock:
             self._cursor = 0
+        self._reached = 0

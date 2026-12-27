@@ -227,6 +227,23 @@ describe('the server page over the saved copy', () => {
     s.teardown();
   });
 
+  it('draws a stored steer note as a step', async () => {
+    const steered = answer(1, {
+      segments: [
+        { kind: 'tool', text: 'looked' },
+        { kind: 'steer', text: 'a joke too' },
+        { kind: 'text', text: 'reply 1' },
+      ],
+    });
+    const { s, after } = await overSaved([user(1), steered], [user(1), steered]);
+    expect(after[1].segments).toEqual([
+      expect.objectContaining({ kind: 'tool' }),
+      { kind: 'steer', id: 'e1', text: 'a joke too' },
+      expect.objectContaining({ kind: 'text', text: 'reply 1' }),
+    ]);
+    s.teardown();
+  });
+
   it('draws the finished answer over a turn saved in flight', async () => {
     // `cacheableRow` took the status off before it was stored.
     const running: Row = { role: 'assistant', text: '', task_id: 2, created_at: stamp(2) };

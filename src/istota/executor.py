@@ -6481,41 +6481,42 @@ def _ensure_reply_parent_in_history(
     # readers (ISSUE-226).
     address_map = _user_email_address_map(config)
 
-    def _lookup(c: db.sqlite3.Connection) -> tuple[db.Task | None, str | None]:
+    def _lookup(c: db.sqlite3.Connection) -> db.ConversationMessage | None:
         parent = _reply_parent_task(c, task)
         if parent is None:
-            return None, None
-        return parent, db.email_sender_for_task(c, parent.id)
-
-    parent_task, parent_sender = None, None
-    with db.get_db_if_present(config.db_path, conn) as c:
-        if c is not None:
-            parent_task, parent_sender = _lookup(c)
-
-    if parent_task:
-        parent_msg = db.ConversationMessage(
-            id=parent_task.id,
-            prompt=parent_task.prompt,
-            result=parent_task.result or "",
-            created_at=parent_task.created_at or "",
-            actions_taken=parent_task.actions_taken,
-            source_type=parent_task.source_type,
-            user_id=parent_task.user_id,
+            return None
+        turn = db.ConversationMessage(
+            id=parent.id,
+            prompt=parent.prompt,
+            result=parent.result or "",
+            created_at=parent.created_at or "",
+            actions_taken=parent.actions_taken,
+            source_type=parent.source_type,
+            user_id=parent.user_id,
             external_sender=db.external_email_sender(
-                parent_sender, address_map.get(parent_task.user_id or "", []),
+                db.email_sender_for_task(c, parent.id),
+                address_map.get(parent.user_id or "", []),
             ),
         )
-        if parent_task.id not in history_ids:
+        return db.with_steer_notes(c, [turn])[0]
+
+    parent_msg = None
+    with db.get_db_if_present(config.db_path, conn) as c:
+        if c is not None:
+            parent_msg = _lookup(c)
+
+    if parent_msg:
+        if parent_msg.id not in history_ids:
             logger.info(
                 "Force-including reply parent task %d in context for task %d",
-                parent_task.id,
+                parent_msg.id,
                 task.id,
             )
             return [parent_msg] + history, parent_msg
         else:
             logger.debug(
                 "Reply parent task %d already in history for task %d",
-                parent_task.id,
+                parent_msg.id,
                 task.id,
             )
             return history, parent_msg

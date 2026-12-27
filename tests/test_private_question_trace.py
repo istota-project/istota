@@ -14,7 +14,7 @@ import pytest
 
 from istota import confirmations, db, scheduler
 from istota.agent.events import PRIVATE_RELAY_TOOL_DESCRIPTION
-from istota.commands import CommandContext, cmd_export, cmd_more
+from istota.commands import CommandContext, cmd_export, cmd_more, cmd_steer
 from istota.events import EventWriter
 from istota.relay import requests
 from istota.rooms import policy as room_policy
@@ -338,6 +338,26 @@ class TestTheTaskEvents:
         config.scheduler.progress_show_text = True
         assert mod._load_task_events(ident, 0, "bob") == []
         assert len(mod._load_task_events(ident, 0, "alice")) == 1
+
+    @pytest.mark.parametrize("admin_view", [False, True])
+    async def test_a_steer_note_is_its_senders_alone(self, config, mod, rooms, admin_view):
+        """The words of a note are in two events: the preview when it is sent,
+        and the step when the model gets it."""
+        ident = _task(config, rooms.shared)
+        with db.get_db(config.db_path) as conn:
+            db.update_task_status(conn, ident, "running")
+            reply = await cmd_steer(CommandContext(
+                config=config, user_id="alice", surface="web", args=MARKER, conn=conn,
+                conversation_token=rooms.shared))
+        assert "Steering" in reply
+        EventWriter(ident, str(config.db_path)).emit("steer", {"text": MARKER})
+        own = [e for e in mod._load_task_events(ident, 0, "alice") if MARKER in str(e["payload"])]
+        assert [e["kind"] for e in own] == ["progress_text", "steer"]
+        assert mod._load_task_events(ident, 0, "bob", admin_view=admin_view) == []
+        stored = json.dumps([{"type": "tool", "text": "ls"}, {"type": "steer", "text": MARKER}])
+        assert json.loads(confirmations.trace_for_others(stored)) == [
+            {"type": "tool", "text": "ls"},
+        ]
 
     async def test_an_admin_over_the_routes(self, config, mod, rooms):
         from httpx import ASGITransport, AsyncClient
