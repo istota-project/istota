@@ -1,4 +1,5 @@
 <script lang="ts">
+  import FirstLine from './FirstLine.svelte';
   import IndexCaption from './IndexCaption.svelte';
   import { chatFileUrl, type WorkspaceRecent } from '$lib/api';
   import { EmptyState, Icon, KebabMenu, LoadState, Timestamp, type KebabItem } from '@minot/ui';
@@ -52,7 +53,7 @@
           {#each recent.files as file (file.path)}
             {@const { name, folder } = split(file.path)}
             <li class="record-row record-row--divided index-row">
-              <span class="index-icon"><Icon icon={fileIcon(name)} size="sm" /></span>
+              <FirstLine accent><Icon icon={fileIcon(name)} size="sm" /></FirstLine>
               <div class="index-text">
                 <button
                   type="button"
@@ -64,15 +65,17 @@
                   >{folder ? folder.split('/').join(' / ') : 'My files'}</span
                 >
               </div>
-              <Timestamp class="caption index-detail" value={file.changed} format="relative" />
-              <KebabMenu
-                ariaLabel={`Actions for ${file.path}`}
-                items={[
-                  { label: 'Open', onSelect: () => onOpen(file.view_path) },
-                  { label: 'Download', href: chatFileUrl(file.view_path), download: name },
-                  revealAction(file.view_path),
-                ]}
-              />
+              <FirstLine>
+                <Timestamp class="caption index-detail" value={file.changed} format="relative" />
+                <KebabMenu
+                  ariaLabel={`Actions for ${file.path}`}
+                  items={[
+                    { label: 'Open', onSelect: () => onOpen(file.view_path) },
+                    { label: 'Download', href: chatFileUrl(file.view_path), download: name },
+                    revealAction(file.view_path),
+                  ]}
+                />
+              </FirstLine>
             </li>
           {/each}
         </ul>
@@ -93,11 +96,6 @@
   /* A record row (table.css), ruled like the file table beside it. */
   .index-row {
     align-items: center;
-  }
-  .index-icon {
-    display: inline-flex;
-    flex-shrink: 0;
-    color: var(--accent-amber);
   }
   .index-text {
     display: flex;

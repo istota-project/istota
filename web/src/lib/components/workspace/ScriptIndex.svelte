@@ -1,4 +1,5 @@
 <script lang="ts">
+  import FirstLine from './FirstLine.svelte';
   import IndexCaption from './IndexCaption.svelte';
   import type { WorkspaceScriptsIndex } from '$lib/api';
   import { EmptyState, KebabMenu, LoadState, Alert, type KebabItem, Timestamp } from '@minot/ui';
@@ -80,14 +81,16 @@
                 <span class="caption">{file.description || 'No description'}</span>
                 <span class="caption">{scriptUsage(file)}</span>
               </div>
-              <Timestamp class="caption index-detail" value={file.modified} />
-              <KebabMenu
-                ariaLabel={`Actions for ${file.path}`}
-                items={[
-                  { label: 'Open', onSelect: () => onOpen(viewPath) },
-                  revealAction(viewPath),
-                ]}
-              />
+              <FirstLine>
+                <Timestamp class="caption index-detail" value={file.modified} />
+                <KebabMenu
+                  ariaLabel={`Actions for ${file.path}`}
+                  items={[
+                    { label: 'Open', onSelect: () => onOpen(viewPath) },
+                    revealAction(viewPath),
+                  ]}
+                />
+              </FirstLine>
             </li>
           {/each}
         </ul>

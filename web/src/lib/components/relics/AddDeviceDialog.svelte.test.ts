@@ -1,5 +1,5 @@
 /**
- * The Relics page's Add a device: it makes a link on open, shows it as a QR
+ * The Relics view's Add a device: it makes a link on open, shows it as a QR
  * code and as text with a countdown and its two warnings, says who came in
  * through it, and forgets it on close.
  */

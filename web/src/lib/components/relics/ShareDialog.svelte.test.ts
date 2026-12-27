@@ -1,5 +1,5 @@
 /**
- * The Relics page's Share: the choices with their defaults, that what is shared
+ * The Relics view's Share: the choices with their defaults, that what is shared
  * is the version the dialog was opened on, and what it says of a link there is.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
