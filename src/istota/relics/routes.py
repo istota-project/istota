@@ -279,7 +279,7 @@ def relic_version(
 ) -> Response:
     """What an open page compares with what it was loaded with: the page's own version, and its saved data's.
 
-    The second is 0 for a reader whose page has none of that data.
+    The second is null for a reader who does not use that data, also when their page was opened while they did.
     ``device`` tells the page a link opens whether this browser was let in
     already, which only a request to this path can say: the cookie is sent
     nowhere else.
@@ -287,7 +287,7 @@ def relic_version(
     if access is None:
         return _no_access(user_id)
     return JSONResponse({
-        "version": access.version, "data_version": access.relic.data_version if access.uses_saved_data else 0,
+        "version": access.version, "data_version": access.relic.data_version if access.uses_saved_data else None,
         "device": access.device is not None,
     }, headers=_NO_STORE)
 

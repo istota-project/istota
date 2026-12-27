@@ -554,7 +554,7 @@ async def test_an_open_page_of_a_reader_learns_of_the_version_shared_next(client
     async def version():
         return (await _get(client, _url(relic.id, "version"), bob)).json()
 
-    first = {"version": relic.digest, "data_version": 0, "device": False}
+    first = {"version": relic.digest, "data_version": None, "device": False}
     assert await version() == first
     live = _save_later(config)
     assert await version() == first

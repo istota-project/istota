@@ -22,14 +22,15 @@ let version = 'v1';
 /** What a refusal says, which tells one 403 from another. */
 let refused: { error?: string } = {};
 /** The server's counter. Every save here changes something. */
-let entries = 7;
+let entries: number | null = 7;
 const requests = vi.fn(async (address: string, _init?: RequestInit) => {
   if (address !== VIEW.data)
     return new Response(JSON.stringify({ version, data_version: entries, ...refused }), {
       status: status.check,
     });
   if (status.data !== 200) return new Response(JSON.stringify(refused), { status: status.data });
-  const before = entries++;
+  const before = entries ?? 0;
+  entries = before + 1;
   return new Response(JSON.stringify({ before, after: entries }));
 });
 const saves = () =>
@@ -500,6 +501,32 @@ describe('entries used together', () => {
     expect(screen.getByText('Not saved')).toBeInTheDocument();
     expect(screen.getByText(/Everybody has their own entries here now/)).toBeInTheDocument();
     expect(screen.queryByText(/no longer shared with you|keeps trying/)).toBeNull();
+  });
+
+  it('say so before anything is entered, and not that somebody changed them', async () => {
+    const { frame } = open(undefined, READER);
+    entries = null;
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.getByRole('status')).toHaveTextContent(
+      /Everybody has their own entries here now/,
+    );
+    expect(screen.queryByText(/^Changed/)).toBeNull();
+
+    // Shared again, with what was entered meanwhile by somebody else.
+    entries = 9;
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.queryByText(/Everybody has their own entries/)).toBeNull();
+    expect(screen.getByText(/^Changed/)).toBeInTheDocument();
+    expect(frame.isConnected).toBe(true);
+  });
+
+  it('are used together again once a save goes through', async () => {
+    const { frame } = open(undefined, READER);
+    entries = null;
+    await vi.advanceTimersByTimeAsync(300_000);
+    entries = 7;
+    await enter(frame);
+    expect(screen.queryByRole('status')).toBeNull();
   });
 });
 

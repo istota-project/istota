@@ -9691,7 +9691,10 @@ const relicPageHandler: MockHandler = ({ url, method, body }) => {
   const html = mockRelicHtml(relic && !relic.missing ? relic.name : (reading?.page ?? 'trip-plan'));
   const version = createHash('sha256').update(html).digest('hex');
   if (reading?.ended && path.endsWith('/version')) return noAccess;
-  if (path.endsWith('/version')) return { version, data_version: changes, device: false };
+  if (path.endsWith('/version')) {
+    const apart = reading && !reading.together;
+    return { version, data_version: apart ? null : changes, device: false };
+  }
   if (path.endsWith('/source')) return text(html, 'plain');
   if (path.endsWith('/document')) {
     const storage = readFileSync(resolve(__mockDir, '../src/istota/relics/storage.js'), 'utf-8');

@@ -49,7 +49,8 @@ export async function putData(
 
 export interface Versions {
   version: string;
-  data_version: number;
+  /** Null for a reader whose entries are kept apart. */
+  data_version: number | null;
 }
 
 /** What the server has now, or why there is no answer. */
@@ -63,7 +64,8 @@ export async function currentVersion(
     });
     if (!answer.ok) return (await refusalIn(answer)) ?? 'failed';
     const { version, data_version } = (await answer.json()) as Partial<Versions>;
-    return typeof version === 'string' && typeof data_version === 'number'
+    return typeof version === 'string' &&
+      (data_version === null || typeof data_version === 'number')
       ? { version, data_version }
       : 'failed';
   } catch {

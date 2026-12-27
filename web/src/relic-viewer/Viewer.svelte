@@ -75,6 +75,8 @@
   // The server's count of changes to the entries, as this page last heard it.
   // svelte-ignore state_referenced_locally
   let known = view.data_version;
+  // The owner keeps entries apart now, and this page was opened while they were used together.
+  let apart = $state(false);
   let saving = false;
   let savesBegun = 0;
 
@@ -100,6 +102,7 @@
 
   const saver = createSaver(save, (result) => {
     saved = result;
+    if (data !== undefined && result !== 'failed') apart = result === 'apart';
     if (!saver.unsaved()) reloadHeld = backHeld = false;
     if (result === 'signed_out' || result === 'no_access') refusal = result;
     // Kept by this browser, it says nothing of what the server allows.
@@ -149,7 +152,9 @@
       version = answer.version;
       refusal = null;
       // Beside a save of this page's own, nobody can say whose change was counted.
-      if (data !== undefined && !duringSave && begun === savesBegun) heard(answer.data_version);
+      if (data === undefined || duringSave || begun !== savesBegun) return;
+      apart = answer.data_version === null;
+      if (answer.data_version !== null) heard(answer.data_version);
     }
   }
 
@@ -325,11 +330,11 @@
         </Alert>
       {/if}
 
-      {#if saved !== 'saved' && (!refusal || data === undefined)}
+      {#if (saved !== 'saved' || apart) && (!refusal || data === undefined)}
         <Alert variant="warn" title="Not saved" role="status">
           {#if data === undefined}
             This browser does not keep what you enter here, so it is gone when you close the page.
-          {:else if saved === 'apart'}
+          {:else if apart}
             Everybody has their own entries here now, so what you change on this page isn’t kept.
             Open it again to start your own.
           {:else if saved === 'full'}
