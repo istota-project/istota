@@ -12,7 +12,7 @@ A relic opens at the address of your install. If the install answers only on its
 
 1. Say what you want and what it is for: "Make a page with the plan for our trip, with the days, times and addresses", or "Build a game for practising syllables".
 2. The bot answers with an address. Open it in a browser where you are signed in to the web app. It opens for you alone.
-3. To change it, say what: "Add ten more words." It keeps its address and what was entered in it.
+3. To change it, or how it looks, say what: "Add ten more words." It keeps its address and what was entered in it.
 
 What you enter in a relic, such as a score or a list, is saved with it and is there on your other devices too. The bot cannot read it.
 
@@ -48,8 +48,8 @@ Tap the icon once to see that the page comes up. It opens without a sign-in. The
 
 This is for a device with no chat on it, such as a child's tablet. It gets this one page, and none of your account.
 
-1. On a device where you are signed in, open Relics in the web app.
-2. Press "Add a device" beside the relic.
+1. On a device where you are signed in, open Files > Relics in the web app.
+2. Open the menu beside the relic, choose Devices and press "Add a device".
 3. Scan the code with the tablet's camera and open the link there. Or copy the link and send it to the tablet.
 4. On the tablet, press "Open on this device".
 
@@ -57,14 +57,14 @@ The dialog then names the new device and says that it can open this relic.
 
 Whoever uses the tablet sees what you entered in the page, and can change it.
 
-**Closing the dialog does not cancel the link.** Until it is used or the 15 minutes are over, whoever has it can add a device. To end it sooner, press "Add a device" for that relic again: the new link replaces the old one.
+**Closing the dialog does not cancel the link.** Until it is used or the 15 minutes are over, whoever has it can add a device. To end it sooner, make another one for that relic: the new link replaces the old one.
 
-Each device is listed under its relic. Press Remove there to shut one out. A page that is open on it stays on its screen, and saves nothing more. "Sign out everywhere", in Settings on the Account section, and a new password for Istota shut out every device of all your relics.
+Each device is listed under Devices in the relic's menu. Press Remove there to shut one out. A page that is open on it stays on its screen, and saves nothing more. "Sign out everywhere", in Settings on the Account section, and a new password for Istota shut out every device of all your relics.
 
 ## Share it with other people
 
-1. On the Relics page, press Share. Or ask the bot to share it: it sends you a link to a page with the same choices, and **nothing is shared until you press Share there**.
-2. Press "Open the page" and look at it. From the Relics page it opens with your own entries in it, which the others do not get. From a link in chat it opens as they will see it.
+1. In Files > Relics, open the menu beside the relic and choose Share. Or ask the bot to share it: it sends you a link to a page with the same choices, and **nothing is shared until you press Share there**.
+2. Press "Open the page" and look at it. From Files it opens with your own entries in it, which the others do not get. From a link in chat it opens as they will see it.
 3. Under "What is shared", choose:
    - **This version**: what is saved later stays private until you share it again.
    - **This and later versions**: the link shows whatever is saved there later, without asking you. That is right for a dashboard. Do not choose it for a relic that may get something private.
@@ -75,11 +75,11 @@ A link from chat is for the version it was made for. If the relic was saved agai
 
 **Anyone who has the link can open the page**, with no account, also when it was passed on. They do not get what you entered in it. What they enter themselves stays in their own browser, and does not reach you.
 
-You can now ask the bot to mail the link to somebody. When you save a newer version of a relic that is shared as "This version", the Relics page says that the shared one is older. Press Share, then "Share the new version". The link stays the same.
+You can now ask the bot to mail the link to somebody. When you save a newer version of a relic that is shared as "This version", the list says that the shared one is older. Choose Share, then "Share the new version". The link stays the same.
 
 ### Stop sharing
 
-Press Stop under Shared on the Relics page, or tell the bot. The link never works again, and sharing the relic again makes a new one. A page that somebody already has open stays on their screen.
+Choose "Stop sharing" in the relic's menu, or tell the bot. The link never works again, and sharing the relic again makes a new one. A page that somebody already has open stays on their screen.
 
 "Sign out everywhere" does not stop a share. Stop it by hand.
 
@@ -95,10 +95,10 @@ A page that you have open says "Updated" when there is a newer version, within a
 
 ## Remove one
 
-1. On the Relics page, open the menu beside the relic and choose Remove.
+1. In Files > Relics, open the menu beside the relic and choose Remove.
 2. Confirm. What was saved in it is deleted, and its devices and its public link no longer open anything. This cannot be undone.
 
-You can also ask the bot. The file that the relic was made from stays in your files.
+You can also ask the bot. The file that the relic was made from stays in your files. "Reveal source file" in the menu shows it.
 
 ## Ask by text message
 
@@ -106,7 +106,11 @@ You can also ask the bot. The file that the relic was made from stays in your fi
 
 ## Check that it worked
 
-Open Relics in the web app. The relic is there with the time it was saved, and under it are its devices and whether it is shared.
+Open Files > Relics in the web app. The relic is there with the time it was saved, how many devices open it and whether it is shared.
+
+[Search](search.md) finds a relic by its title.
+
+If the bot says that you have as many relics as the server allows, remove one first. If it says that it cannot make one in this conversation, ask in your own private room: a guest and an incognito room cannot make one either.
 
 If a page does not open, it says why:
 

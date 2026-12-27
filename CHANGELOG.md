@@ -23,12 +23,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a recording gives no text, the bot says why: the model is still downloading, memory was short, the recording was too long, or no speech was heard.
 - The text in pictures and scans is read in your language, where it was always read as English before. Under Document languages in Settings you can choose up to 3 languages, and the bot can read one picture again in another. The image holds the data for every language Debian packages, which adds about 340 MB to it.
 
-- **Relics.** Istota can make you a page that opens at its own address on your phone, tablet or computer: a report, an itinerary, a dashboard, a tool or a game. Only you can open it until you share it by link, and the new Relics page lists them, adds a device with a QR code and stops a share. In Safari, in Firefox and on an iPhone or iPad, code in such a page could send out what that page holds, so keep secrets out of it.
+- **Relics.** Istota can make you a page that opens at its own address on your phone, tablet or computer: a report, an itinerary, a dashboard, a tool or a game. Only you can open it until you share it by link, and Relics in the Files sidebar lists them, adds a device with a QR code and stops a share. Search finds a relic by its title. In Safari, in Firefox and on an iPhone or iPad, code in such a page could send out what that page holds, so keep secrets out of it.
 
 ### Changed
 
+- The sidebar in Files shows all its entries at once, where some appeared before others. With many scripts and files kept in Nextcloud it also loads faster, since the page no longer reads every script to draw it.
+- Every list in Files is laid out the same way: an icon, the name, then badges such as Read-write, Shared or Not created yet beside the name. Relics whose shared version is older or missing say so in the badge. Show hidden is now beside Folders first, and checkboxes appear only where files can be deleted.
 - In the feed grid, a click on a picture opens the post, where it enlarged the picture before. Star and a new expand button are at the bottom right of each card, and the date opens the original page. A check there marks a post you have seen. The list still enlarges pictures.
 - Feed cards give the title its own row under the picture, and text that does not fit fades out. Large headings in a post no longer outgrow its title.
+- Sidebar sections stay open or closed as you left them: feed categories, accounts in Money, saved places and email threads in chat. Each browser remembers its own. Files did this already.
 - An open feed post is one narrow column. A tall picture is made to fit the screen instead of filling the width, and the arrow keys keep the address and the place in the feed up to date.
 - The address `/r/` belongs to shared relics, so a folder named `r` in `SITE_DIR` can no longer be opened. If you run a proxy in front of Istota, keep `/r/` and `/istota/relics/` out of its access log.
 - `istota` commands show only warnings and errors beside their own output, no longer log lines such as `alias overrides`. `-v` brings them back, the log file still gets them, and `istota run` and `istota serve` log as before.
@@ -56,6 +59,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The menu button at the end of a table row is level with the row, where it sat a little above it. In a briefing's settings on a phone it is beside the title, no longer alone on a line below.
+- An open briefing's title is the size of every other page title, and on a phone the line under it no longer breaks in the middle of a fact.
+- An approval opened from the bell shows the question. A long answer was cut off before it, so you saw only how the answer began. Open now takes you to the message in the chat that the approval is about.
 - `f` stars the feed post that is open. It starred the one under the pointer in the page behind it.
 - A long article in the feed list is marked as read. One more than two screens tall never was.
 - Only the users in `[devbox] users` are offered the devbox, and only their builds run in it. Where some users had one, everyone else's tasks were offered it too, and their `npm`, `node`, `uv` and similar commands failed. Those now run in the task's sandbox. An empty list is nobody.

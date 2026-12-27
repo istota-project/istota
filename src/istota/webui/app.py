@@ -4258,9 +4258,10 @@ async def api_me(request: Request, response: Response, user: dict = Depends(_req
             features["workspace"] = "drive" in kinds
             # The Files page also holds the index of shares from other servers
             # (#849), which needs no workspace: the bell sends a waiting offer there.
-            features["files"] = features["workspace"] or receiving or "share" in kinds
+            # So does the list of relics.
+            features["files"] = features["workspace"] or receiving or "share" in kinds or features["relics"]
         else:
-            features["files"] = features["workspace"] or receiving
+            features["files"] = features["workspace"] or receiving or features["relics"]
         if _config.google_workspace.enabled:
             features["google_workspace"] = _has_google_token(username)
     # Nextcloud user-token status: null when the feature is off (ephemeral /
@@ -23904,7 +23905,7 @@ from istota.relics import share_routes as _relic_share_routes
 app.include_router(_relic_share_routes.router)
 app.dependency_overrides[_relic_share_routes.client_address] = _client_ip
 
-# The Relics page's own API, on the shared stubs overridden above.
+# The API of Files > Relics, on the shared stubs overridden above.
 from istota.relics import owner_routes as _relic_owner_routes
 
 app.include_router(_relic_owner_routes.router, prefix="/istota/api", tags=["relics"])

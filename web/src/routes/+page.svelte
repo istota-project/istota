@@ -3,7 +3,6 @@
   import { getProfile } from '$lib/api';
   import { onMount } from 'svelte';
   import {
-    AppWindow,
     FolderOpen,
     HeartPulse,
     MapPin,
@@ -107,19 +106,13 @@
       {#if user.features.files ?? user.features.workspace}
         <Card href="{base}/files" class="feature-card">
           <div class="feature-title title-section"><FolderOpen aria-hidden="true" />Files</div>
-          <div class="feature-desc description">Your files and pins</div>
+          <div class="feature-desc description">Your files, shares and relics</div>
         </Card>
       {/if}
       {#if user.features.groups}
         <Card href="{base}/groups/" class="feature-card">
           <div class="feature-title title-section"><Users aria-hidden="true" />Groups</div>
           <div class="feature-desc description">Notebooks, members, rooms</div>
-        </Card>
-      {/if}
-      {#if user.features.relics}
-        <Card href="{base}/relics/" class="feature-card">
-          <div class="feature-title title-section"><AppWindow aria-hidden="true" />Relics</div>
-          <div class="feature-desc description">Pages made for you</div>
         </Card>
       {/if}
       {#if user.features.briefings}
@@ -131,7 +124,7 @@
       {#if user.features.feeds}
         <Card href="{base}/feeds" class="feature-card">
           <div class="feature-title title-section"><Rss aria-hidden="true" />Feeds</div>
-          <div class="feature-desc description">RSS feed reader</div>
+          <div class="feature-desc description">All your feeds in one place</div>
         </Card>
       {/if}
       {#if user.features.location}
@@ -162,10 +155,7 @@
   .feature-grid :global(.welcome-card) {
     grid-column: 1 / -1;
     flex-direction: row;
-    /* Centred rather than top-aligned, because from four columns up the card
-		   stretches to its row's height and the two lines would otherwise sit high
-		   in a box taller than they are. */
-    align-items: center;
+    align-items: flex-start;
     border-left: 2px solid var(--accent-amber);
   }
   /* Three tracks exist from ~740px up (200px min + 1rem gap against the 1rem
@@ -184,7 +174,10 @@
 	   text-scale preference moves. --sigil-filter carries the light-theme
 	   inversion (see app.css). */
   .welcome-sigil {
-    height: 2.75em;
+    /* The greeting's size, so the margin is the space above its capitals and the two tops meet. */
+    font-size: 0.95rem;
+    margin-top: calc((1lh - 1cap) / 2);
+    height: 2.5em;
     width: auto;
     flex: none;
     filter: var(--sigil-filter);

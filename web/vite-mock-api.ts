@@ -8551,6 +8551,7 @@ const searchHandler: MockHandler = ({ url }) => {
     ['rooms', 'Rooms', '/chat/', { room: mockChatRooms[1].token }],
     ['memory', 'Memory', '', {}],
     ['facts', 'Facts', '', {}],
+    ['relics', 'Relics', '', {}],
     ['briefings', 'Briefings', '/briefings/', { id: '1' }],
     ['feeds', 'Feeds', '/feeds/', { entry: '1' }],
     ['health', 'Health', '/health/documents/', { id: '1' }],
@@ -8582,9 +8583,11 @@ const searchHandler: MockHandler = ({ url }) => {
                 link:
                   source === 'memory'
                     ? { type: 'file', path: '/Users/alice/memories/example.md' }
-                    : path
-                      ? { type: 'route', path, params: linkParams }
-                      : null,
+                    : source === 'relics'
+                      ? { type: 'relic', id: mockRelics[0]?.id ?? '' }
+                      : path
+                        ? { type: 'route', path, params: linkParams }
+                        : null,
               },
             ],
     }));
@@ -9211,25 +9214,46 @@ const relicShareHandler: MockHandler = ({ url, method, body }) => {
 
 // ---- The relics themselves, and what a public link opens ----
 // The page around a relic is not the app's, so this serves the built one:
-// `npm run build:render` first. `/r/mock-share` is a shared relic, any other
-// `/r/` address a link that opens nothing, `/r/mock-old` what an old browser
-// gets. `/istota/relics/preview/<token>/` is the owner's look before sharing,
-// `/istota/relics/<id>/` the owner's own.
-const MOCK_RELIC_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Trip plan</title>
-<style>body{font:1rem/1.5 system-ui;max-width:34rem;margin:0 auto;padding:1.5rem;background:#fbf7f0;color:#2b2118}
-textarea{width:100%;box-sizing:border-box;font:inherit}</style></head><body><h1>Trip plan</h1>
-<p>Four days by train, with one change. <a href="https://example.com/timetable">The timetable</a></p>
-<label for="notes">Notes</label><textarea id="notes" rows="6"></textarea>
-<script>const notes=document.getElementById('notes');notes.value=localStorage.getItem('notes')||'';
-notes.addEventListener('input',()=>localStorage.setItem('notes',notes.value));</script></body></html>`;
+// `npm run build:render` first, and again after a change to `src/relic-viewer`.
+//
+// Each relic of `mockRelics` opens the page of its name in `mock-relics/`,
+// with the stylesheet of `src/istota/relics/starter.html` in its empty
+// `<style id="starter">`, so the starter is previewed on real pages. Both are
+// read on every request: save one and an open relic says "Updated" when its
+// tab is shown again. What is entered is kept until the server stops.
+//
+// `/r/mock-share` is a shared relic, any other `/r/` address a link that opens
+// nothing, `/r/mock-old` what an old browser gets.
+// `/istota/relics/preview/<token>/` is the owner's look before sharing. These
+// and the device link's relic all show the trip plan.
+const MOCK_RELIC_PAGES = resolve(__mockDir, 'mock-relics');
+const mockRelicData = new Map<string, Map<string, string>>();
+
+function mockRelicHtml(name: string): string {
+  const starter = readFileSync(resolve(__mockDir, '../src/istota/relics/starter.html'), 'utf-8');
+  const style = /<style id="starter">[^]*?<\/style>/.exec(starter)?.[0] ?? '';
+  const page = readFileSync(resolve(MOCK_RELIC_PAGES, `${name}.html`), 'utf-8');
+  return page.replace('<style id="starter"></style>', () => style);
+}
 
 const isMockRelicPage = (url: string) =>
   url.startsWith('/r/') || /^\/istota\/relics\/[^/?]+/.test(url);
 
-const relicPageHandler: MockHandler = ({ url, method }) => {
-  if (method !== 'GET' || !isMockRelicPage(url)) return undefined;
+const relicPageHandler: MockHandler = ({ url, method, body }) => {
+  if (!isMockRelicPage(url)) return undefined;
   const path = url.split('?')[0];
+  const id = /^\/istota\/relics\/([0-9a-f]{16})\//.exec(path)?.[1] ?? '';
+  const relic = mockRelics.find((listed) => listed.id === id);
+  const saved = mockRelicData.get(id) ?? new Map<string, string>();
+  if (method === 'PUT' && path.endsWith('/data')) {
+    const change = body as { set?: Record<string, string>; remove?: string[]; clear?: boolean };
+    if (change.clear) saved.clear();
+    for (const key of change.remove ?? []) saved.delete(key);
+    for (const [key, value] of Object.entries(change.set ?? {})) saved.set(key, value);
+    mockRelicData.set(id, saved);
+    return { __status: 204 };
+  }
+  if (method !== 'GET') return undefined;
   const text = (raw: string, type: string) => ({
     __raw: raw,
     __contentType: `text/${type}; charset=utf-8`,
@@ -9241,38 +9265,51 @@ const relicPageHandler: MockHandler = ({ url, method }) => {
     const file = resolve(__mockDir, 'build-render/relic-viewer', `viewer.${asset}`);
     return text(readFileSync(file, 'utf-8'), asset === 'js' ? 'javascript' : 'css');
   }
-  if (path.endsWith('/version')) return { version: '1', device: false };
-  if (path.endsWith('/source')) return text(MOCK_RELIC_HTML, 'plain');
+  const html = mockRelicHtml(relic && !relic.missing ? relic.name : 'trip-plan');
+  const version = createHash('sha256').update(html).digest('hex');
+  if (path.endsWith('/version')) return { version, device: false };
+  if (path.endsWith('/source')) return text(html, 'plain');
   if (path.endsWith('/document')) {
     const storage = readFileSync(resolve(__mockDir, '../src/istota/relics/storage.js'), 'utf-8');
-    const saved = path.startsWith('/r/') ? 'null' : '[]';
-    const script = `<script>${storage}(${saved}, 1048576, 500);</script>`;
-    return text(MOCK_RELIC_HTML.replace('<head>', `<head>${script}`), 'html');
+    const entries = path.startsWith('/r/')
+      ? 'null'
+      : JSON.stringify([...saved]).replaceAll('<', '\\u003c');
+    const script = `<script>${storage}(${entries}, 1048576, 500);</script>`;
+    return text(
+      html.replace('<head>', () => `<head>${script}`),
+      'html',
+    );
   }
+  const title = relic?.title ?? 'Trip plan';
   const open = {
     state: 'open',
-    title: 'Trip plan',
+    title,
     sandbox: 'allow-scripts allow-modals',
     document: `${path.replace(/\/$/, '')}/document`,
     bot_name: 'Istota',
   };
+  const own = {
+    ...open,
+    version,
+    data: `${path}data`,
+    check: `${path}version`,
+    sign_in: '/istota/login',
+    device: false,
+  };
   const view = path.startsWith('/istota/relics/preview/')
     ? { ...open, shared: null }
-    : path.startsWith('/istota/')
-      ? {
-          ...open,
-          version: '1',
-          data: `${path}data`,
-          check: `${path}version`,
-          sign_in: '/istota/login',
-          device: false,
-        }
-      : path === '/r/mock-share'
-        ? { ...open, shared: '0123456789abcdef' }
-        : { state: path === '/r/mock-old' ? 'old_browser' : 'ended', bot_name: 'Istota' };
+    : relic?.missing
+      ? { state: 'missing', bot_name: 'Istota' }
+      : relic || path === MOCK_RELIC_ADDRESS
+        ? own
+        : path.startsWith('/istota/')
+          ? { state: 'refused', bot_name: 'Istota', sign_in: '/istota/login' }
+          : path === '/r/mock-share'
+            ? { ...open, shared: '0123456789abcdef' }
+            : { state: path === '/r/mock-old' ? 'old_browser' : 'ended', bot_name: 'Istota' };
   return text(
     `<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Trip plan</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title>
 <link rel="stylesheet" href="/istota/relics/viewer.css">
 <script type="module" src="/istota/relics/viewer.js"></script></head>
 <body><main data-view='${JSON.stringify(view)}'></main></body></html>`,
@@ -9280,8 +9317,14 @@ const relicPageHandler: MockHandler = ({ url, method }) => {
   );
 };
 
-// ---- The Relics page (`routes/relics`) ----
+// ---- The Relics view of Files (`RelicIndex.svelte`) ----
 /**
+ * Open one to see a page made with the starter: "Trip plan" is a document to
+ * print, the long title a report with charts, "Shopping list" and "Reading log"
+ * tools that keep what is entered, "School timetable" a wide table, "Chores" a
+ * dashboard and "Vocabulary trainer" a game with a look of its own. "Recipes"
+ * has no file.
+ *
  * `/relics` lists one relic for each state: one with ten devices and so no room
  * for more, one with none, one whose file is missing, and one with a title and
  * a device name that are as long as they get. Three things happen by themselves:
@@ -9298,7 +9341,7 @@ const relicPageHandler: MockHandler = ({ url, method }) => {
  *
  * `VITE_MOCK_RELICS=empty` starts with none (removing them all gets there too),
  * `local` is an install whose links open on its own computer alone, and `off` is
- * `[relics] enabled = false`: no navigation entry, and the page leaves for `/`.
+ * `[relics] enabled = false`: no entry in the sidebar, and the view says so.
  */
 const MOCK_RELICS = process.env.VITE_MOCK_RELICS ?? '';
 const MOCK_RELIC_MAX_DEVICES = 10;

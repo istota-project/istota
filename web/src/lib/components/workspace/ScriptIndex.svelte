@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { FileCode, FileText } from '@lucide/svelte';
   import IndexCaption from './IndexCaption.svelte';
-  import type { WorkspaceScriptsIndex } from '$lib/api';
+  import IndexRow from './IndexRow.svelte';
+  import type { WorkspaceScriptRef, WorkspaceScriptsIndex } from '$lib/api';
   import { EmptyState, KebabMenu, LoadState, Alert, type KebabItem, Timestamp } from '@minot/ui';
-  import { brokenKind, scriptRefLabel, scriptUsage, type ScriptKind } from './scriptFiles';
+  import { brokenKind, scriptRefSource, scriptRefState, type ScriptKind } from './scriptFiles';
 
   let {
     label,
@@ -48,6 +50,13 @@
   });
 </script>
 
+{#snippet jobs(refs: WorkspaceScriptRef[])}
+  {#each refs as ref, i}{i ? ', ' : ''}{scriptRefSource(ref)}:
+    <span class="job">{ref.name}</span>{scriptRefState(ref)
+      ? ` (${scriptRefState(ref)})`
+      : ''}{/each}
+{/snippet}
+
 <section class="index" aria-label={label}>
   <LoadState {loading} {error} {onRetry}>
     {#if index}
@@ -57,7 +66,7 @@
             <ul class="list-reset">
               {#each broken as item (item.path)}
                 <li>
-                  <strong>{item.path}</strong>: {item.referenced_by.map(scriptRefLabel).join(', ')}
+                  <strong>{item.path}</strong>, used by {@render jobs(item.referenced_by)}
                 </li>
               {/each}
             </ul>
@@ -69,26 +78,35 @@
         <ul class="list-reset">
           {#each files as file (file.path)}
             {@const viewPath = `${index.scripts_view_path}/${file.path}`}
-            <li class="record-row record-row--divided index-row">
-              <div class="index-text">
+            <IndexRow icon={kind === 'script' ? FileCode : FileText}>
+              {#snippet name()}
                 <button
                   type="button"
                   class="index-name button-reset truncate"
                   title={file.path}
                   onclick={() => onOpen(viewPath)}>{file.path}</button
                 >
-                <span class="caption">{file.description || 'No description'}</span>
-                <span class="caption">{scriptUsage(file)}</span>
-              </div>
-              <Timestamp class="caption index-detail" value={file.modified} />
-              <KebabMenu
-                ariaLabel={`Actions for ${file.path}`}
-                items={[
-                  { label: 'Open', onSelect: () => onOpen(viewPath) },
-                  revealAction(viewPath),
-                ]}
-              />
-            </li>
+              {/snippet}
+              <span class="caption" class:lead={file.description}
+                >{file.description || 'No description'}</span
+              >
+              <span class="caption">
+                {#if file.referenced_by.length}Used by {@render jobs(file.referenced_by)}{:else}Not
+                  used by any job{/if}{#if file.mentioned_in.length}{' '}· mentioned in {file
+                    .mentioned_in.length}
+                  {file.mentioned_in.length === 1 ? 'prompt' : 'prompts'}{/if}
+              </span>
+              {#snippet trailing()}
+                <Timestamp class="caption" value={file.modified} />
+                <KebabMenu
+                  ariaLabel={`Actions for ${file.path}`}
+                  items={[
+                    { label: 'Open', onSelect: () => onOpen(viewPath) },
+                    revealAction(viewPath),
+                  ]}
+                />
+              {/snippet}
+            </IndexRow>
           {/each}
         </ul>
       {:else}
@@ -113,26 +131,8 @@
     margin: 0;
     padding: var(--space-3);
   }
-  /* A record row (table.css), ruled like the file table beside it. */
-  .index-row {
-    align-items: center;
-  }
-  .index-text {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-width: 0;
-  }
-  .index-name {
-    align-self: flex-start;
-    max-width: 100%;
-    color: var(--text-primary);
-    text-align: left;
-  }
-  .index-name:hover {
-    text-decoration: underline;
-  }
-  .index-row :global(.index-detail) {
-    white-space: nowrap;
+  /* The job's own name, apart from the words around it. */
+  .job {
+    color: var(--text-secondary);
   }
 </style>

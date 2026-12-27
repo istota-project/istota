@@ -244,12 +244,12 @@ A link that can no longer be used shows the same page whatever the reason.
 
 ### A link that opens a relic
 
-"Add a device" on the Relics page shows the same kind of link to one of the user's own [relics](configuration/core.md#relics), as a QR code and as text. `istota-skill relics link NAME` sends one to a private chat. "Open on this device" lets that browser open the page from then on without a sign-in. It opens that page and nothing else.
+"Add a device" in Files > Relics shows the same kind of link to one of the user's own [relics](configuration/core.md#relics), as a QR code and as text. `istota-skill relics link NAME` sends one to a private chat. "Open on this device" lets that browser open the page from then on without a sign-in. It opens that page and nothing else.
 
 | | |
 |---|---|
 | Works | Once, for one browser. Opened again there, it goes to the page |
-| Devices | Ten for each relic. A further one is refused, and the link stays usable. The Relics page lists them and removes one at once |
+| Devices | Ten for each relic. A further one is refused, and the link stays usable. Files > Relics lists them and removes one at once |
 | Reaches | Other devices, on an install with a public address. On one at `localhost` alone, this computer only |
 | Refused | In a browser signed in as another user. The link stays usable |
 | Not cancelled by | Closing the dialog. A new link for the same relic cancels an unused one |
@@ -258,7 +258,7 @@ A link that can no longer be used shows the same page whatever the reason.
 
 ### A link that shares a relic
 
-A relic has two kinds of links for sharing. `istota-skill relics share NAME` sends the user a one-use link to a page where they look at the relic and press Share, or cancel. That is what makes the public link. Share on the Relics page makes the same one without the first.
+A relic has two kinds of links for sharing. `istota-skill relics share NAME` sends the user a one-use link to a page where they look at the relic and press Share, or cancel. That is what makes the public link. Share in Files > Relics makes the same one without the first.
 
 | | One-use link | Public link |
 |---|---|---|
@@ -272,7 +272,7 @@ The public link is stored encrypted, so its owner can copy it again. The bot can
 
 ### Where a link is sent
 
-A link made on the Relics page is shown there and sent nowhere. The public link of a relic that was shared from a chat goes to the same place as the one-use link did.
+A link made in Files > Relics is shown there and sent nowhere. The public link of a relic that was shared from a chat goes to the same place as the one-use link did.
 
 | You asked in | It goes to |
 |---|---|
@@ -296,7 +296,7 @@ Never to a shared room, SMS, mail or the bell. With no private room, none is sen
 | `not_local` | The name is a generated or deployment credential |
 | `bad_url` | The site is not a host name or an `https://` address without a path |
 | `no_private_room` | You have no private room |
-| `too_many_links` | Five links are unused |
+| `too_many_links` | Five links are unused, or the task sent three to share the same relic |
 | `vault_write_limit` | The task has used its writes |
 | `link_already_sent` | The task sent a link of this kind to this relic already. After the relic is saved again, a link to share the new version may be sent |
 | `too_many_devices` | Ten devices can open the relic |

@@ -67,6 +67,7 @@ The bot's folder and `config/` in it must be real folders. When one of them is a
 | Recent | The files in My files that [changed last](#recent) | |
 | Rooms | A folder for each room you are in, while you are in it | No |
 | Groups | A folder for each of your groups | [Yes](../groups.md#shared-files). The one of All users only by admins |
+| Relics | Your [relics](../../how-to/chat/make-a-small-app.md), unless they are [turned off](../configuration/core.md#relics) | Share, add and remove devices, remove |
 | Configuration, Skill instructions | `USER.md`, `CRON.md`, `TASKS.md`, `HEARTBEAT.md`, and the [overlays](skill-overlays.md) | Edit, with a check |
 | Scripts, Prompt files | What is in `scripts/`, and the jobs that use it | No |
 | From other servers | Folders [shared with Istota](../sharing.md#folders) | No, except to accept or decline |

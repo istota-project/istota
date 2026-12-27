@@ -283,6 +283,7 @@ src/istota/
 │   ├── mail_links.py     # Which links of a newsletter are chrome, which wrap an article, and the tracking params to drop: briefings and feeds → leaf-modules.md
 │   ├── markdown_plain.py # Markdown flattened to the words a reader sees, for the iOS chat push preview → leaf-modules.md
 │   ├── markdown_headings.py # Headings in somebody else's text pushed below the section it sits under: skill overlays, the assignment charter → leaf-modules.md
+│   ├── approval_question.py  # Whether an answer asks its user to approve something, and which paragraph asks: the scheduler's park and the bell → leaf-modules.md
 │   ├── text_match.py     # Literal query terms, FTS/LIKE matching and plain snippets → search.md
 │   ├── visible_text.py   # Text shown to a person who approves something, with undrawn characters spelled out → leaf-modules.md
 │   ├── date_parse.py     # Loose date parsing for text a model or a person typed, validated → leaf-modules.md

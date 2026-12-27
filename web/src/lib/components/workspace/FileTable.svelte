@@ -8,6 +8,7 @@
     WorkspacePinInput,
   } from '$lib/api';
   import {
+    Badge,
     Icon,
     Button,
     Input,
@@ -39,6 +40,7 @@
     drivePath = '',
     place,
     showHidden,
+    onShowHidden,
     href,
     onNavigate,
     pins = [],
@@ -66,6 +68,8 @@
     drivePath?: string;
     place: WorkspacePlace;
     showHidden: boolean;
+    /** Offers Show hidden beside the filter, for a place that has hidden files. */
+    onShowHidden?: (on: boolean) => void;
     href: (place: string, path?: string) => string;
     onNavigate: (event: MouseEvent, place: string, path?: string) => void;
   } = $props();
@@ -241,6 +245,8 @@
   }
 </script>
 
+{#snippet people()}<Icon icon={Users} size="xs" />{/snippet}
+
 <div class="file-controls toolbar control-row">
   <div class="file-filter">
     <Input
@@ -257,6 +263,13 @@
     bind:checked={foldersFirst}
     onchange={() => saveSetting('workspace.foldersFirst', foldersFirst)}
   />
+  {#if onShowHidden}<Checkbox
+      class="hidden-toggle"
+      label="Show hidden"
+      tone="muted"
+      checked={showHidden}
+      onchange={onShowHidden}
+    />{/if}
   <div class="mobile-sort">
     <Select
       ariaLabel="Sort files"
@@ -318,15 +331,16 @@
   <table class="table table--fixed table--interactive" aria-label="Files">
     <thead
       ><tr>
-        <th scope="col" class="col-select"
-          ><Checkbox
-            ariaLabel="Select all visible items"
-            disabled={deleting || !selectable.length}
-            checked={!!selectable.length && selectedEntries.length === selectable.length}
-            indeterminate={selectedEntries.length > 0 && selectedEntries.length < selectable.length}
-            onchange={(on) => (selectedKeys = on ? selectable.map((entry) => entry.key) : [])}
-          /></th
-        >
+        {#if onDelete}<th scope="col" class="col-select"
+            ><Checkbox
+              ariaLabel="Select all visible items"
+              disabled={deleting || !selectable.length}
+              checked={!!selectable.length && selectedEntries.length === selectable.length}
+              indeterminate={selectedEntries.length > 0 &&
+                selectedEntries.length < selectable.length}
+              onchange={(on) => (selectedKeys = on ? selectable.map((entry) => entry.key) : [])}
+            /></th
+          >{/if}
         {#each COLUMNS as column (column.key)}
           <th scope="col" class={column.class} aria-sort={sortAria(sort.directionOf(column.key))}>
             <SortHeader
@@ -344,29 +358,28 @@
       {#each entries as entry (entry.key)}
         {@const iso = entry.modified}
         {@const actions = menuItems(entry)}
-        {@const EntryIcon = fileIcon(entry.name, entry.mime_type)}
         <tr class:is-selected={selectedKeys.includes(entry.key)}>
-          <td class="col-select"
-            ><Checkbox
-              ariaLabel={`Select ${entry.name}`}
-              disabled={deleting || !selectable.some((item) => item.key === entry.key)}
-              checked={selectedKeys.includes(entry.key)}
-              onchange={() => toggle(entry.key)}
-            /></td
-          >
+          {#if onDelete}<td class="col-select"
+              ><Checkbox
+                ariaLabel={`Select ${entry.name}`}
+                disabled={deleting || !selectable.some((item) => item.key === entry.key)}
+                checked={selectedKeys.includes(entry.key)}
+                onchange={() => toggle(entry.key)}
+              /></td
+            >{/if}
           <td>
             <div class="entry-name">
               <span class="entry-icon" aria-hidden="true">
-                {#if entry.kind === 'dir'}<Icon
-                    icon={Folder}
-                    size="md"
-                  />{:else if entry.kind === 'link'}<Icon
-                    icon={Link}
-                    size="md"
-                  />{:else if entry.kind === 'file'}<Icon icon={EntryIcon} size="md" />{:else}<Icon
-                    icon={Minus}
-                    size="md"
-                  />{/if}
+                <Icon
+                  icon={entry.kind === 'dir'
+                    ? Folder
+                    : entry.kind === 'link'
+                      ? Link
+                      : entry.kind === 'file'
+                        ? fileIcon(entry.name, entry.mime_type)
+                        : Minus}
+                  size="sm"
+                />
               </span>
               <div class="entry-label" title={entry.name}>
                 {#if entry.kind === 'dir'}
@@ -408,21 +421,25 @@
                 {/if}
                 {#if entry.share}
                   <span
-                    class="share-marker caption"
+                    class="share-marker"
                     role="img"
                     aria-label={`Shared · ${entry.share.count} ${entry.share.kind} shares`}
-                    title={`Nextcloud ${entry.share.kind} shares`}
                   >
-                    <Icon icon={Users} size="sm" /><span class="marker-label"
-                      >Shared{entry.share.count > 1 ? ` · ${entry.share.count}` : ''}</span
+                    <Badge
+                      size="sm"
+                      variant="info"
+                      icon={people}
+                      title={`Nextcloud ${entry.share.kind} shares`}
+                      ><span class="marker-label"
+                        >Shared{entry.share.count > 1 ? ` · ${entry.share.count}` : ''}</span
+                      ></Badge
                     >
                   </span>
                 {/if}
-                {#if entry.kind === 'link'}<span class="caption marker-label truncate"
-                    >Symbolic link · not followed</span
-                  >{:else if entry.kind === 'other'}<span class="caption marker-label truncate"
-                    >Not a regular file</span
-                  >{/if}
+                {#if entry.kind === 'link'}<Badge
+                    size="sm"
+                    title="A symbolic link. It is not followed.">Link not followed</Badge
+                  >{:else if entry.kind === 'other'}<Badge size="sm">Not a regular file</Badge>{/if}
               </div>
             </div>
           </td>
@@ -486,16 +503,31 @@
   .selection-toolbar :global(button) {
     flex-shrink: 0;
   }
+  /* Wider than the gap inside a checkbox, so each box reads with its own label. */
+  .file-controls {
+    gap: var(--space-2) var(--space-4);
+  }
   .file-filter {
     flex: 1;
     min-width: 10rem;
     max-width: 24rem;
   }
-  .file-controls :global(.folders-toggle) {
+  .file-controls :global(:is(.folders-toggle, .hidden-toggle)) {
     white-space: nowrap;
   }
   .mobile-sort {
     display: none;
+  }
+  /* The outer cells keep the page's inline edge, so the boxes, names and menus stand under the
+     filter and the header's buttons. */
+  tr > :first-child {
+    padding-inline-start: var(--space-3);
+  }
+  tr > .col-actions {
+    padding-inline-end: var(--space-3);
+  }
+  tr > .col-select {
+    width: calc(var(--checkbox-size) + 2 * var(--space-3));
   }
   .col-select + th,
   .col-select + td {
@@ -514,9 +546,6 @@
     .marker-label {
       display: none;
     }
-    .file-controls {
-      gap: var(--space-2);
-    }
   }
 
   .size {
@@ -530,7 +559,7 @@
     min-height: var(--touch-min);
     display: flex;
     align-items: center;
-    gap: var(--space-2);
+    gap: var(--space-3);
     min-width: 0;
   }
   .entry-icon {
@@ -563,10 +592,7 @@
   }
   .share-marker {
     flex-shrink: 0;
-    white-space: nowrap;
     display: flex;
-    align-items: center;
-    gap: var(--space-1);
   }
   .listing-notes {
     padding: var(--space-3);
@@ -581,10 +607,6 @@
     }
     .size {
       width: 4.5rem;
-    }
-    .entry-name {
-      min-height: var(--touch-min);
-      gap: var(--space-2);
     }
   }
   @media (pointer: coarse) {

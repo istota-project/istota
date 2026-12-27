@@ -157,8 +157,8 @@ export function routeFor(request: RoutableRequest, origin: string): Strategy {
   }
 
   // A relic's address can carry the key its home-screen icon opens with, and
-  // everything under it is answered `no-store`. `/relics/` itself is the app's
-  // own page, which lists them.
+  // everything under it is answered `no-store`. `/relics/` itself is the app's,
+  // which goes on to the list in Files.
   if (url.pathname.startsWith(`${base}/relics/`) && url.pathname !== `${base}/relics/`)
     return 'passthrough';
 

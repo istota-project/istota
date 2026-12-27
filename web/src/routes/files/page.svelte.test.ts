@@ -110,7 +110,7 @@ it('reserves the folder button height while the listing loads', async () => {
     }),
   );
   const { container } = render(Workspace);
-  await screen.findByRole('checkbox', { name: 'Show hidden' });
+  await waitFor(() => expect(container.querySelector('.folder-actions')).not.toBeNull());
   const actions = container.querySelector('.folder-actions');
   expect(actions).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'New folder' })).toBeNull();
@@ -140,7 +140,9 @@ it('keeps the standard sidebar uncluttered and shows access beside the folder pa
   await within(sidebar).findByRole('link', { name: 'Shared folder' });
   expect(sidebar.querySelector('.badge')).toBeNull();
   expect(container.querySelector('.folder-toolbar')).toHaveTextContent('Read-write');
-  expect(container.querySelector('.folder-toolbar .lucide-bot')).not.toBeNull();
+  // Straight after the folder's name, not among the buttons.
+  expect(container.querySelector('.folder-title .lucide-bot')).not.toBeNull();
+  expect(container.querySelector('.folder-actions .badge')).toBeNull();
   await screen.findByRole('link', { name: 'notes & drafts' });
   expect(container.querySelector('details')).not.toHaveAttribute('open');
   expect(screen.getByText('Files are stored in a local folder.')).toBeTruthy();
@@ -460,7 +462,7 @@ describe('shares from other servers (#849)', () => {
     });
     // The access the provider gave for this listing, not the one stored before.
     await screen.findByText(
-      /Read only · from Carol \(carol@cloud\.example\.org\) · cloud\.example\.org/,
+      /Read-only · from Carol \(carol@cloud\.example\.org\) · cloud\.example\.org/,
     );
     const path = screen.getByRole('navigation', { name: 'Folder path' });
     expect(within(path).getByRole('link', { name: 'From other servers' })).toBeInTheDocument();
@@ -1058,7 +1060,12 @@ it('lists the configuration files with their sizes and keeps a refused one read-
   const section = await screen.findByRole('region', { name: 'Configuration' });
   await within(section).findByText('USER.md');
   expect(within(section).getByText('2 KB')).toBeTruthy();
-  expect(within(section).getAllByText('Not created yet').length).toBe(2);
+  const states = within(section).getAllByText('Not created yet');
+  expect(states.length).toBe(2);
+  for (const state of states) {
+    expect(state).toHaveClass('badge');
+    expect(state.closest('.badges')!.previousElementSibling).toHaveClass('name');
+  }
   expect(within(section).queryByRole('button', { name: /^Edit / })).toBeNull();
   await openActions('TASKS.md');
   const refusedEdit = await screen.findByRole('menuitem', { name: 'Edit' });
@@ -1226,6 +1233,8 @@ it('clears selection when filtering and never exposes deletion in shared places'
   await fireEvent.click(screen.getByRole('link', { name: 'Project room' }));
   await screen.findByRole('button', { name: 'a.txt' });
   expect(screen.queryByRole('button', { name: 'Delete selected' })).toBeNull();
+  // Selecting only feeds Delete, so there is nothing to select where nothing can be deleted.
+  expect(screen.queryByRole('checkbox', { name: /^Select / })).toBeNull();
 });
 
 it('cancels deletion without a request and clears selection on navigation', async () => {

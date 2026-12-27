@@ -47,7 +47,7 @@
             <span class="place-icon"><Icon icon={group.icon} size="sm" /></span>
           {/snippet}
           {place.label}
-          {#snippet badge()}
+          {#snippet mark()}
             <TaskReachIcon access={place.reach.private} {botName} id={`task-reach-${place.id}`} />
           {/snippet}
         </ListRow>

@@ -215,7 +215,7 @@ export interface User {
     health: boolean;
     briefings: boolean;
     workspace?: boolean;
-    /** The Files page: a workspace, a connection, or shares from other servers (#849). */
+    /** The Files page: a workspace, a connection, relics, or shares from other servers (#849). */
     files?: boolean;
     groups?: boolean;
     google_workspace: boolean;
@@ -227,7 +227,7 @@ export interface User {
     sharing_ocm?: boolean;
     /** Settings > Assignments; absent on a server that predates it. */
     assignments?: boolean;
-    /** The Relics page; absent on a server that predates it. */
+    /** The Relics view of Files; absent on a server that predates it. */
     relics?: boolean;
   };
   // null when the operator hasn't enabled encrypted token storage.
@@ -8034,7 +8034,9 @@ export function setCredentialBackup(
 }
 
 export type SearchLink =
-  { type: 'route'; path: string; params: Record<string, string> } | { type: 'file'; path: string };
+  | { type: 'route'; path: string; params: Record<string, string> }
+  | { type: 'file'; path: string }
+  | { type: 'relic'; id: string };
 export interface SearchHit {
   cursor?: { ts: string; id: number } | null;
   id: string;
@@ -8502,6 +8504,10 @@ export interface WorkspaceScriptsIndex {
 }
 export function getWorkspaceScripts(): Promise<WorkspaceScriptsIndex> {
   return apiFetch('/workspace/scripts');
+}
+/** The same index with every `description` null: the server opens no script to answer it. */
+export function getWorkspaceScriptsOutline(): Promise<WorkspaceScriptsIndex> {
+  return apiFetch('/workspace/scripts?descriptions=false');
 }
 
 export interface WorkspaceRecentFile {

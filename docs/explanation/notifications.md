@@ -12,6 +12,8 @@ A message is good at interrupting and bad at waiting. It arrives in the middle o
 
 So Istota keeps a list. Everything that needs you gets one line under the bell, on every page of the web app. Apart from that, it may also send a message, to Talk, mail, ntfy or your phone. The two do not depend on each other. If the message is lost, the line is still there. If you have set up no destination at all, you still have the list.
 
+A line that asks for your approval shows the question, and Open takes you to the place in the chat where it was asked. A mail from a stranger has no Open, since nothing of it is in a chat until you approve it.
+
 ## A number that means something
 
 The number at the bell counts what is open. It does not count what is new. Having looked at a question is not the same as having answered it, so a question that you saw and left is still counted.

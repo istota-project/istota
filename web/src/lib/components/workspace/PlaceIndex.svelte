@@ -1,8 +1,9 @@
 <script lang="ts">
   import IndexCaption from './IndexCaption.svelte';
   import { MessageSquare, Users } from '@lucide/svelte';
-  import { Icon, EmptyState } from '@minot/ui';
+  import { EmptyState } from '@minot/ui';
   import type { WorkspacePlace } from '$lib/api';
+  import IndexRow from './IndexRow.svelte';
   import ReachBadge from './ReachBadge.svelte';
 
   let {
@@ -30,46 +31,20 @@
     <IndexCaption {caption} {reachNote} />
     <ul class="list-reset">
       {#each places as place (place.id)}
-        <li class="record-row record-row--divided index-row">
-          <a
-            class="index-name"
-            href={href(place.id)}
-            onclick={(event) => onNavigate(event, place.id)}
-            title={place.label}
-          >
-            {#if place.kind === 'group'}<Icon icon={Users} size="sm" />{:else}<Icon
-                icon={MessageSquare}
-                size="sm"
-              />{/if}<span class="index-label truncate">{place.label}</span>
-          </a>
-          <ReachBadge access={place.reach.private} />
-        </li>
+        <IndexRow icon={place.kind === 'group' ? Users : MessageSquare}>
+          {#snippet name()}
+            <a
+              class="index-name truncate"
+              href={href(place.id)}
+              onclick={(event) => onNavigate(event, place.id)}
+              title={place.label}>{place.label}</a
+            >
+          {/snippet}
+          {#snippet badges()}<ReachBadge access={place.reach.private} />{/snippet}
+        </IndexRow>
       {/each}
     </ul>
   {:else}
     <EmptyState>{empty}</EmptyState>
   {/if}
 </section>
-
-<style>
-  /* A record row (table.css), ruled like the file table beside it. */
-  .index-row {
-    align-items: center;
-    justify-content: space-between;
-  }
-  .index-name {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    min-width: 0;
-    color: var(--text-primary);
-    text-decoration: none;
-  }
-  .index-name:hover .index-label {
-    text-decoration: underline;
-  }
-  .index-name :global(svg) {
-    flex-shrink: 0;
-    color: var(--accent-amber);
-  }
-</style>

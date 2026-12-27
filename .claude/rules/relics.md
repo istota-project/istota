@@ -4,6 +4,7 @@ paths:
   - "src/istota/skills/relics/**"
   - "web/src/relic-viewer/**"
   - "web/src/routes/relics/**"
+  - "web/mock-relics/**"
   - "web/src/lib/components/relics/**"
   - "web/src/lib/components/public/Relic*.svelte"
   - "tests/support/relic_probe/**"
@@ -22,7 +23,7 @@ A relic is one self-contained HTML file the agent made, served from the install'
 | `check.py` | `unloadable_refs` in a child process |
 | `store.py` | The one writer of the three tables and of `{db_path.parent}/relics/` |
 | `viewer.py`, `web/src/relic-viewer/` | The page around the frame |
-| `routes.py` | The owner's pages, `share_routes.py` a visitor's and the preview, `owner_routes.py` the Relics page's API |
+| `routes.py` | The owner's pages, `share_routes.py` a visitor's and the preview, `owner_routes.py` the API of the list in Files |
 | `sharing.py` | A share as its owner may see it |
 
 ## Two documents, two policies
@@ -101,6 +102,8 @@ A page with no origin has no `localStorage`, so `storage.js` stands in: reads co
 - The saved data goes in as pairs and not as an object, where `__proto__` is not a key, with `<` and `>` escaped. The script is placed after the doctype. The policy is in a header, so a wrong place can break saving and never the sandbox.
 - No verb reads saved data, by decision: it is what people typed.
 
+**A browser fires no `submit` event in a frame without `allow-forms`**, so a page with an ordinary form did nothing. `storage.js` fires it instead, for a press on the form's button, Enter, and `requestSubmit`, after the fields' own validation. Nothing is ever sent. `allow-forms` stays off, since what was measured was measured without it.
+
 `location.reload()` in a relic breaks its frame until the viewer is loaded again, since the frame may not load its own address. The skill text says so.
 
 ## Files and rows
@@ -108,10 +111,15 @@ A page with no origin has no `localStorage`, so `storage.js` stands in: reads co
 - `save` renames the file into place inside the row's `BEGIN IMMEDIATE`. A crash leaves a file without a row or a row behind its file, never a torn file, and the hourly `relics-reconcile` gate repairs both.
 - **Foreign keys are off on framework connections**, so the schema's `ON DELETE CASCADE` does nothing. Whatever deletes a relic deletes its devices and shares by hand: `store.remove`, `reconcile` and `removal_archive.archive_relics`. A share goes through `store.end_shares`, which takes its `secrets` row too. A fourth table needs a line in all three.
 - The directory is under `db_path.parent`, which every sandbox masks. The `save` verb is the only way in. The database snapshots do not hold the HTML files; a row without its file is `missing`, and the owner is told to have it saved again.
+- The Relics view of Files is the one list of a user's relics (`.claude/rules/web-ui.md`). Web search finds a relic by title and name (`search/framework.py`).
 - No log line has a title, a saved value, a token, a key or a source path. Lines name the relic's id and a reason.
 
 **`save` checks the page in a child** (`check.py`, over `sandbox/child_pipe`). `html.parser` takes time that grows with the square of some input, and a mail or a web page can have steered the file. The parent kills the child at 15 seconds, the child's own alarm ends it if the parent is gone, and on Linux its memory is capped. A check that does not finish refuses the page.
 
 ## The skill
 
-`relics save|list|link|share|unshare|remove`, host-side. `_caller` is the gate of every verb: the task's own row (`_turn_access.calling_turn_passes`), the scopes the proxy withholds, and the incognito flag, never the command line. So a guest, a correspondent, a task nobody asked in a shared room and a public job are refused. A text message is as well, unless the user added `relics` to `weak_turn_scopes`; widening that default is the user's decision. `link` and `share` also ask `secret_links.turn_refusal`, which refuses a scheduled job. The skill needs the `web` and `relics` capabilities.
+`relics starter|save|list|link|share|unshare|remove`, host-side. `_caller` is the gate of every verb but `starter`: the task's own row (`_turn_access.calling_turn_passes`), the scopes the proxy withholds, and the incognito flag, never the command line. So a guest, a correspondent, a task nobody asked in a shared room and a public job are refused. A text message is as well, unless the user added `relics` to `weak_turn_scopes`; widening that default is the user's decision. `link` and `share` also ask `secret_links.turn_refusal`, which refuses a scheduled job. The skill needs the `web` and `relics` capabilities.
+
+**`starter` prints `relics/starter.html`**, the page the skill tells the agent to begin with: raw HTML and no envelope, since the task redirects it into a file. The agent reads that file before it edits it, so it stays short, and no formatter runs on it. The skill text names its classes and colours, and a test holds the two together. Most colours are the web app's. `--chart-1` to `--chart-4` pass the usual colour-blindness checks on the page and on a card in both themes. In the light theme the last three are under 3:1, which is why the text asks for labels or a table. The dark block is for `screen`, so a printed page is light. A relic follows the web app's own light or dark choice, since a frame takes its colour scheme from the page around it (seen in Chrome 159; Safari and Firefox not checked).
+
+**`web/mock-relics/` holds the toy relics of the mock server**, one for each name in `mockRelics` (`web/vite-mock-api.ts`). The mock fills their empty `<style id="starter">` from `starter.html` on each request, so a change to the starter shows in all of them. `npm run build:render` once, then `VITE_MOCK_API=1 npm run dev`, and open Files > Relics. A test holds them to what `save` accepts.

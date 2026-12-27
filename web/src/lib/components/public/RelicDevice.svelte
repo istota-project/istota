@@ -103,7 +103,7 @@
           variant: 'warn',
           body: t(
             'page.relic_device.too_many_body',
-            'Ten devices can open this page already. Remove one in the web app, under Relics, then open this link again.',
+            'Ten devices can open this page already. Remove one in the web app, under Files > Relics, then open this link again.',
           ),
           reload: openLinkAgain,
         };

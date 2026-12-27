@@ -1,7 +1,8 @@
 <script lang="ts">
   import IndexCaption from './IndexCaption.svelte';
+  import IndexRow from './IndexRow.svelte';
   import { chatFileUrl, type WorkspaceRecent } from '$lib/api';
-  import { EmptyState, Icon, KebabMenu, LoadState, Timestamp, type KebabItem } from '@minot/ui';
+  import { EmptyState, KebabMenu, LoadState, Timestamp, type KebabItem } from '@minot/ui';
   import { fileIcon } from './filePresentation';
 
   let {
@@ -51,29 +52,30 @@
         <ul class="list-reset">
           {#each recent.files as file (file.path)}
             {@const { name, folder } = split(file.path)}
-            <li class="record-row record-row--divided index-row">
-              <span class="index-icon"><Icon icon={fileIcon(name)} size="sm" /></span>
-              <div class="index-text">
-                <button
-                  type="button"
-                  class="index-name button-reset truncate"
-                  title={file.path}
-                  onclick={() => onOpen(file.view_path)}>{name}</button
-                >
-                <span class="caption truncate" title={folder || undefined}
-                  >{folder ? folder.split('/').join(' / ') : 'My files'}</span
-                >
-              </div>
-              <Timestamp class="caption index-detail" value={file.changed} format="relative" />
-              <KebabMenu
-                ariaLabel={`Actions for ${file.path}`}
-                items={[
-                  { label: 'Open', onSelect: () => onOpen(file.view_path) },
-                  { label: 'Download', href: chatFileUrl(file.view_path), download: name },
-                  revealAction(file.view_path),
-                ]}
-              />
-            </li>
+            {#snippet title()}
+              <button
+                type="button"
+                class="index-name button-reset truncate"
+                title={file.path}
+                onclick={() => onOpen(file.view_path)}>{name}</button
+              >
+            {/snippet}
+            <IndexRow icon={fileIcon(name)} name={title}>
+              <span class="caption truncate" title={folder || undefined}
+                >{folder ? folder.split('/').join(' / ') : 'My files'}</span
+              >
+              {#snippet trailing()}
+                <Timestamp class="caption" value={file.changed} format="relative" />
+                <KebabMenu
+                  ariaLabel={`Actions for ${file.path}`}
+                  items={[
+                    { label: 'Open', onSelect: () => onOpen(file.view_path) },
+                    { label: 'Download', href: chatFileUrl(file.view_path), download: name },
+                    revealAction(file.view_path),
+                  ]}
+                />
+              {/snippet}
+            </IndexRow>
           {/each}
         </ul>
       {:else if recent.status === 'indexing'}
@@ -89,32 +91,5 @@
   .index-note {
     margin: 0;
     padding: 0 var(--space-3) var(--space-3);
-  }
-  /* A record row (table.css), ruled like the file table beside it. */
-  .index-row {
-    align-items: center;
-  }
-  .index-icon {
-    display: inline-flex;
-    flex-shrink: 0;
-    color: var(--accent-amber);
-  }
-  .index-text {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-width: 0;
-  }
-  .index-name {
-    align-self: flex-start;
-    max-width: 100%;
-    color: var(--text-primary);
-    text-align: left;
-  }
-  .index-name:hover {
-    text-decoration: underline;
-  }
-  .index-row :global(.index-detail) {
-    white-space: nowrap;
   }
 </style>

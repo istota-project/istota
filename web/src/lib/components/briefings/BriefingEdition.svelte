@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { BriefingArchiveItem, BriefingDocument, BriefingDocumentBlock } from '$lib/api';
-  import { CardGrid, HintPopover, Modal, Timestamp } from '@minot/ui';
+  import { CardGrid, HintPopover, Modal, PageHeader, Timestamp } from '@minot/ui';
   import { fileLinks } from '$lib/fileViewer/links';
   import { renderMarkdown } from '$lib/markdown';
   import BriefingBlockCard from './BriefingBlockCard.svelte';
@@ -61,13 +61,9 @@
 </script>
 
 <article class="edition">
-  <header class="edition-head">
-    <div class="edition-title">
-      <h1>{edition.subject || edition.briefing_name}</h1>
-      {#if actions}{@render actions()}{/if}
-    </div>
+  <PageHeader title={edition.subject || edition.briefing_name} {actions}>
     {#if showMetadata}
-      <p class="caption edition-meta">
+      <p class="description edition-meta">
         <span>Just me</span>
         <Timestamp
           value={edition.generated_at}
@@ -80,7 +76,7 @@
       </p>
     {/if}
     {#if meta}{@render meta()}{/if}
-  </header>
+  </PageHeader>
   {#if document}
     <CardGrid masonry>
       {#each document.blocks as block}
@@ -125,40 +121,23 @@
     min-width: 0;
   }
 
-  .edition-head {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-    margin-bottom: var(--space-6);
+  .edition :global(.ui-page-header) {
     overflow-wrap: anywhere;
   }
 
-  /* One line of facts, dot-separated, shared with the group edition's meta. */
-  .edition-head :global(.edition-meta) {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-1) var(--space-2);
+  /* One line of facts, shared with the group edition's meta. It wraps as text does, and each
+     dot belongs to the fact before it, so no line starts with one. */
+  .edition :global(.edition-meta) {
     margin: 0;
   }
 
-  .edition-head :global(.edition-meta > * + *::before) {
-    content: '·';
-    margin-right: var(--space-2);
+  /* A fact moves to the next line whole. */
+  .edition :global(.edition-meta > span) {
+    display: inline-block;
   }
 
-  .edition-title {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--space-2);
-  }
-
-  .edition-head h1 {
-    flex: 1;
-    min-width: 0;
-    margin: 0;
-    font-size: var(--text-xl);
-    line-height: var(--leading-tight);
+  .edition :global(.edition-meta > :not(:last-child)::after) {
+    content: ' ·';
   }
 
   .legacy {

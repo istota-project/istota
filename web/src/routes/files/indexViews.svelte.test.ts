@@ -6,7 +6,9 @@ import type { WorkspacePlace } from '$lib/api';
 import Files from './+page.svelte';
 
 const api = vi.hoisted(() => ({}) as ApiDouble);
-const identity = vi.hoisted(() => ({ user: { username: 'alice', bot_name: 'Helper' } }));
+const identity = vi.hoisted(() => ({
+  user: { username: 'alice', bot_name: 'Helper', features: { relics: false } },
+}));
 vi.mock('$lib/api', () => api);
 vi.mock('$lib/fileViewer/store.svelte', () => ({ viewer: { openFile: vi.fn() } }));
 vi.mock('$lib/userContext', () => ({ getCurrentUser: () => identity }));
@@ -52,6 +54,7 @@ const configFiles = [
 
 beforeEach(() => {
   vi.clearAllMocks();
+  identity.user.features.relics = false;
   localStorage.clear();
   __history.reset('/istota/files');
   api.getWorkspacePins.mockResolvedValue({ pins: [] });
@@ -93,6 +96,77 @@ it('collects the bot folder entries under one section named for the bot', async 
   expect(within(sidebar).queryByText('USER.md')).toBeNull();
   expect(within(sidebar).queryByText('notes')).toBeNull();
   expect(within(sidebar).getByRole('button', { name: /Linked folders/ })).toBeTruthy();
+});
+
+it('has the relics below Groups, where relics are on', async () => {
+  identity.user.features.relics = true;
+  render(Files);
+  const section = await botSection();
+  const link = within(section).getByRole('link', { name: 'Relics' });
+  expect(link).toHaveAttribute('href', '/files?view=relics');
+  await within(section).findByRole('link', { name: 'Scripts' });
+  const labels = within(section)
+    .getAllByRole('link')
+    .map((row) => row.querySelector('.ui-list-row-label')?.textContent?.trim());
+  expect(labels.slice(2, 6)).toEqual(['Rooms', 'Groups', 'Relics', 'Configuration']);
+});
+
+it.each([
+  ['getWorkspacePlaces', () => ({ places: [home, room, group, linked], notes: [] })],
+  ['getWorkspacePins', () => ({ pins: [] })],
+  ['getWorkspaceConfigFiles', () => ({ files: configFiles })],
+  ['getWorkspaceScriptsOutline', () => ({ files: [], broken: [], truncated: false, sources: {} })],
+] as const)('draws the sidebar entries together, once %s has answered', async (name, answer) => {
+  identity.user.features.relics = true;
+  let settle: (value: unknown) => void = () => {};
+  api[name].mockReturnValueOnce(new Promise((done) => (settle = done)));
+  render(Files);
+  await new Promise((done) => setTimeout(done, 20));
+  const sidebar = screen.getByRole('complementary');
+  expect(within(sidebar).queryAllByRole('link')).toEqual([]);
+  settle(answer());
+  const section = await botSection();
+  for (const label of ['My files', 'Relics', 'Skill instructions'])
+    expect(within(section).getByRole('link', { name: label })).toBeTruthy();
+});
+
+it('still draws the entries it has when a request fails', async () => {
+  identity.user.features.relics = true;
+  api.getWorkspacePlaces.mockRejectedValueOnce(new Error('down'));
+  render(Files);
+  expect(within(await botSection()).getByRole('link', { name: 'Relics' })).toBeTruthy();
+});
+
+const tripPlan = {
+  id: '0123456789abcdef',
+  name: 'trip-plan',
+  title: 'Trip plan',
+  address: '/relics/0123456789abcdef/',
+  source_path: 'trips/plan.html',
+  saved_at: '2026-12-20T10:00:00Z',
+  missing: false,
+  devices: [],
+  share: null,
+};
+
+it('lists the relics, and shows the folder one was made in', async () => {
+  identity.user.features.relics = true;
+  api.getRelics.mockResolvedValue({ relics: [tripPlan], max_devices: 10 });
+  render(Files);
+  const index = await openIndex('Relics');
+  expect(await within(index).findByRole('link', { name: 'Trip plan' })).toBeTruthy();
+  await fireEvent.click(within(index).getByRole('button', { name: 'Actions for Trip plan' }));
+  await fireEvent.click(await screen.findByRole('menuitem', { name: 'Reveal source file' }));
+  await waitFor(() => expect(api.getWorkspaceListing).toHaveBeenLastCalledWith('home', 'trips'));
+});
+
+it('is the relics alone where the user has no files', async () => {
+  identity.user.features.relics = true;
+  api.getRelics.mockResolvedValue({ relics: [tripPlan], max_devices: 10 });
+  api.getWorkspacePlaces.mockResolvedValue({ places: [], notes: [] });
+  api.getWorkspaceConfigFiles.mockResolvedValue({ files: [] });
+  render(Files);
+  expect(await screen.findByRole('link', { name: 'Trip plan' })).toBeTruthy();
 });
 
 async function openIndex(name: string) {

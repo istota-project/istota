@@ -182,7 +182,7 @@ Relics are pages, documents, dashboards and small apps Istota makes for a user, 
 
 | Setting | Default | Description |
 |---|---|---|
-| `enabled` | `true` | Off: no relic opens and none is made. Those already there are kept. The Relics page and its link in the bar go too |
+| `enabled` | `true` | Off: no relic opens and none is made. Those already there are kept. Relics goes from the sidebar of Files too |
 | `max_per_user` | `50` | Relics one user can have. Saving an existing one again is never refused for this |
 
 The rest is fixed:
@@ -190,7 +190,7 @@ The rest is fixed:
 | | |
 |---|---|
 | File | One HTML file in UTF-8, at most 10 MB, with its styles, scripts, pictures and fonts inside it |
-| Refused when saved | A page that loads something from elsewhere, and one that openly uses WebRTC, WebTransport or a connection hint such as `preconnect`. A script that hides such a use is not found |
+| Refused when saved | A page that loads something from elsewhere, and one that openly uses WebRTC, WebTransport or a connection hint such as `preconnect`. A script that hides such a use is not found. A page that takes longer than 15 seconds to check is refused too |
 | Saved entries | At most 1 MB and 500 keys for each relic, the same on every device of the owner. A visitor of a shared relic has as much in their own browser |
 | Not available | Other hosts, the microphone, the camera, downloads, use without a connection |
 | Can send out what it holds | Not in a current Chrome or Edge. In Safari, in Firefox and in every browser on an iPhone or iPad, code in the page could |
@@ -198,7 +198,7 @@ The rest is fixed:
 | Devices | 10 for each relic |
 | Public link | One for each relic, for 7 days, 30 days or until it is stopped |
 | Openings of a public link | About 300 an hour for the link, and 150 an hour from one address. Past that, "Too many people are opening this" |
-| Backup | The titles, saved entries, devices and links are in the database and its snapshots. The HTML files are not. After a restore onto a new machine, the Relics page shows each one as missing until it is saved again, and a link shared as "This version" opens nothing until it is shared again |
+| Backup | The titles, saved entries, devices and links are in the database and its snapshots. The HTML files are not. After a restore onto a new machine, Files > Relics shows each one as missing until it is saved again, and a link shared as "This version" opens nothing until it is shared again |
 
 Relics are made on the user's own turn or in their own scheduled job. A guest, somebody else's mail, a job with [Public access](../../how-to/automate/give-a-job-network-access.md#let-it-read-the-open-web) and an incognito room cannot make one, and neither can a text message, unless the user [added `relics`](../messaging/sms.md#what-a-text-can-reach) to what texts may reach.
 

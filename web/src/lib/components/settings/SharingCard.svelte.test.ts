@@ -276,7 +276,7 @@ it('lists pending offers, the sender words as text', () => {
   const list = screen.getByRole('list', { name: 'Folder offers' });
   const rows = within(list).getAllByRole('listitem');
   expect(rows[0]).toHaveTextContent('Taxes 2026');
-  expect(rows[0]).toHaveTextContent('from carol@https://cloud.example.org · cloud.example.org');
+  expect(rows[0]).toHaveTextContent('From carol@https://cloud.example.org · cloud.example.org');
   expect(rows[0]).toHaveTextContent('Waiting');
   expect(rows[1]).toHaveTextContent('<b>Plans</b>');
   expect(rows[1]).toHaveTextContent('Offered again');
@@ -379,9 +379,9 @@ it('lists accepted shares and removes one after confirming', async () => {
   );
   expect(rows[0]).toHaveTextContent('from carol@https://cloud.example.org · cloud.example.org');
   expect(rows[0]).toHaveTextContent('share:7');
-  expect(rows[0]).toHaveTextContent('Read and write');
+  expect(rows[0]).toHaveTextContent('Read-write');
   expect(rows[1]).toHaveTextContent('<i>Old</i>');
-  expect(rows[1]).toHaveTextContent('Read only');
+  expect(rows[1]).toHaveTextContent('Read-only');
   expect(document.querySelector('i')).toBeNull();
   await fireEvent.click(screen.getByRole('button', { name: 'Actions for Taxes 2026' }));
   await fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }));

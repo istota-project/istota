@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Shopping list</title>
+    <style id="starter"></style>
+    <style>
+      .list > li {
+        display: flex;
+        padding: 0;
+      }
+      .list label {
+        flex: 1;
+        min-width: 0;
+      }
+      .list input:checked + span {
+        color: var(--soft);
+        text-decoration: line-through;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Shopping list</h1>
+        <p class="soft" id="count" aria-live="polite"></p>
+      </header>
+      <form class="row" id="add">
+        <input
+          class="grow"
+          id="what"
+          aria-label="Add an item"
+          placeholder="Add an item"
+          autocomplete="off"
+          maxlength="80"
+        />
+        <button class="primary">Add</button>
+      </form>
+      <ul class="list" id="items"></ul>
+      <p class="empty" id="empty">Nothing to buy. Add the first item above.</p>
+      <div class="row">
+        <button type="button" id="clear">Remove what is bought</button
+        ><button type="button" class="plain" id="undo" hidden>Undo</button>
+      </div>
+    </main>
+    <script>
+      'use strict';
+      const first = ['Bread', 'Olive oil', 'Lemons', 'Coffee'].map((name) => ({
+        name,
+        done: false,
+      }));
+      let items = first;
+      let removed = null;
+      try {
+        const saved = JSON.parse(localStorage.getItem('items'));
+        if (Array.isArray(saved)) items = saved;
+      } catch {
+        /* start with the first list */
+      }
+      const byId = (id) => document.getElementById(id);
+
+      function change(next) {
+        items = next;
+        localStorage.setItem('items', JSON.stringify(items));
+        show();
+      }
+
+      function show() {
+        const open = items.filter((item) => !item.done).length;
+        byId('count').textContent = `${open} to buy, ${items.length - open} in the basket`;
+        byId('empty').hidden = items.length > 0;
+        byId('clear').disabled = open === items.length;
+        byId('undo').hidden = removed === null;
+        byId('items').replaceChildren(
+          ...items.map((item) => {
+            const row = document.createElement('li');
+            const label = document.createElement('label');
+            label.className = 'check';
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            box.checked = item.done;
+            // Not drawn again, or the box would lose the focus.
+            box.addEventListener('change', () => {
+              item.done = box.checked;
+              localStorage.setItem('items', JSON.stringify(items));
+              const left = items.filter((other) => !other.done).length;
+              byId('count').textContent = `${left} to buy, ${items.length - left} in the basket`;
+              byId('clear').disabled = left === items.length;
+            });
+            const name = document.createElement('span');
+            name.textContent = item.name;
+            label.append(box, name);
+            row.append(label);
+            return row;
+          }),
+        );
+      }
+
+      byId('add').addEventListener('submit', (event) => {
+        event.preventDefault();
+        const name = byId('what').value.trim();
+        byId('what').value = '';
+        byId('what').focus();
+        if (name) change([...items, { name, done: false }]);
+      });
+      byId('clear').addEventListener('click', () => {
+        removed = items;
+        change(items.filter((item) => !item.done));
+      });
+      byId('undo').addEventListener('click', () => {
+        const before = removed;
+        removed = null;
+        change(before);
+      });
+      show();
+    </script>
+  </body>
+</html>

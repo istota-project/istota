@@ -4,6 +4,7 @@
   import { page } from '$app/state';
   import { onMount, tick } from 'svelte';
   import { onDocumentVisible } from '@minot/ui/ui/visibility';
+  import { loadSetting } from '@minot/ui/ui/persisted';
   import {
     createPlace,
     deletePlace,
@@ -211,7 +212,13 @@
 
   // Each category group's open state, held here rather than in the group so a
   // place selected on the map can open a collapsed group to show its row.
+  // Only the caret saves, so a group opened that way is closed again next time.
   let openGroups: Record<string, boolean> = $state({});
+  const groupKey = (category: string) => `location:section:${category}`;
+
+  function groupOpen(category: string): boolean {
+    return openGroups[category] ?? loadSetting<unknown>(groupKey(category), true) !== false;
+  }
 
   function prefersReducedMotion(): boolean {
     return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
@@ -550,9 +557,8 @@
               label={category}
               count={catPlaces.length}
               collapsible
-              bind:open={
-                () => openGroups[category] ?? true, (open) => (openGroups[category] = open)
-              }
+              storageKey={groupKey(category)}
+              bind:open={() => groupOpen(category), (open) => (openGroups[category] = open)}
             >
               {#each catPlaces as place (place.id)}
                 <ListRow

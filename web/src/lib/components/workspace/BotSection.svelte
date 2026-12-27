@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Icon, CategoryGroup, ListRow } from '@minot/ui';
   import {
+    AppWindow,
     BookOpen,
     FileCode,
     FileText,
@@ -44,10 +45,12 @@
     onNavigateView: (event: MouseEvent, view: IndexView) => void;
   } = $props();
 
-  const ENTRIES: { view: IndexView; label: string; icon: typeof House }[] = [
+  type Entry = { view: IndexView; label: string; icon: typeof House };
+  const ENTRIES: Entry[] = [
     { view: 'recent', label: 'Recent', icon: History },
     { view: 'rooms', label: 'Rooms', icon: MessageSquare },
     { view: 'groups', label: 'Groups', icon: Users },
+    { view: 'relics', label: 'Relics', icon: AppWindow },
     { view: 'config', label: 'Configuration', icon: SlidersHorizontal },
     { view: 'skills', label: 'Skill instructions', icon: BookOpen },
     { view: 'scripts', label: 'Scripts', icon: FileCode },
@@ -68,7 +71,7 @@
       >
         {#snippet icon()}<span class="entry-icon"><Icon icon={House} size="sm" /></span>{/snippet}
         {home.label}
-        {#snippet badge()}
+        {#snippet mark()}
           <TaskReachIcon access={home.reach.private} botName={label} id={`task-reach-${home.id}`} />
         {/snippet}
       </ListRow>
@@ -83,7 +86,7 @@
         {#snippet icon()}<span class="entry-icon"><Icon icon={entry.icon} size="sm" /></span
           >{/snippet}
         {entry.label}
-        {#snippet badge()}
+        {#snippet mark()}
           {#if warnings[entry.view]}
             <span class="view-warning">
               <Icon icon={TriangleAlert} size="sm" label={warnings[entry.view]} />

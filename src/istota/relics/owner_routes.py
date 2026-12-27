@@ -1,4 +1,4 @@
-"""The Relics page's own routes (``/istota/api/relics``): the list, removing a relic or a device, the link for a
+"""What Files > Relics calls (``/istota/api/relics``): the list, removing a relic or a device, the link for a
 new one, and sharing.
 
 Every route is the signed-in user's own and takes no user. A relic that is
@@ -155,7 +155,7 @@ def _make_link(config, user_id: str, relic_id: str, would_be_dead) -> Response:
                 409, "too_many_links", "You have too many unused links open. Use one, or wait for one to expire.",
             )
         language = language_for(conn, config, user_id)
-    logger.info("relic %s: device link %s made on the Relics page", relic_id, link.id)
+    logger.info("relic %s: device link %s made in Files", relic_id, link.id)
     left = secret_links.expiry(link.expires_at) - datetime.now(timezone.utc)
     return JSONResponse({
         "address": secret_links.address(origin, token, language),
@@ -257,7 +257,7 @@ def _make_share(config, user_id: str, relic_id: str, digest: str, follows: bool,
             return not_found()
         return refusal(409, exc.reason, _CANNOT_SHARE[exc.reason])
     store.drop_old_copies(config.db_path, relic_id)
-    logger.info("relic %s: shared on the Relics page", relic_id)
+    logger.info("relic %s: shared in Files", relic_id)
     return _share_state(config, user_id, relic_id)
 
 

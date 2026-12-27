@@ -17,8 +17,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from istota.lib.approval_question import CONFIRMATION_PATTERN
 from istota.scheduler import (
-    CONFIRMATION_PATTERN,
     PROGRESS_MESSAGES,
     UserWorker,
     WorkerPool,
@@ -291,14 +291,14 @@ class TestAsksForConfirmation:
     """#625: only the answer's own final paragraph can ask."""
 
     def test_a_final_question_parks(self):
-        from istota.scheduler import asks_for_confirmation
+        from istota.lib.approval_question import asks_for_confirmation
 
         assert asks_for_confirmation(
             "I drafted the reply to Ana.\n\nShould I proceed?")
 
     def test_an_explanation_of_the_card_does_not(self):
         """#625: a web answer explaining the confirmation card."""
-        from istota.scheduler import asks_for_confirmation
+        from istota.lib.approval_question import asks_for_confirmation
 
         assert not asks_for_confirmation(
             "That card is a confirmation. The bot asks \"Should I proceed?\" "
@@ -307,13 +307,13 @@ class TestAsksForConfirmation:
         )
 
     def test_a_quoted_line_does_not(self):
-        from istota.scheduler import asks_for_confirmation
+        from istota.lib.approval_question import asks_for_confirmation
 
         assert not asks_for_confirmation("Ana wrote:\n\n> Please confirm")
         assert not asks_for_confirmation("Ana wrote:\n> Please confirm\n> by Friday")
 
     def test_fenced_and_inline_code_do_not(self):
-        from istota.scheduler import asks_for_confirmation
+        from istota.lib.approval_question import asks_for_confirmation
 
         assert not asks_for_confirmation(
             "The template reads:\n\n```\nShould I proceed?\n```")
@@ -321,14 +321,14 @@ class TestAsksForConfirmation:
             "The prompt string is `Please confirm`, set in the config.")
 
     def test_the_question_before_a_trailing_code_block_still_parks(self):
-        from istota.scheduler import asks_for_confirmation
+        from istota.lib.approval_question import asks_for_confirmation
 
         assert asks_for_confirmation(
             "I will run this. Should I proceed?\n\n```\nrm old.log\n```")
 
     def test_a_request_introducing_a_draft_parks(self):
         """#634: unfenced content after the request used to hide it."""
-        from istota.scheduler import asks_for_confirmation
+        from istota.lib.approval_question import asks_for_confirmation
 
         assert asks_for_confirmation(
             "I drafted the reply below. Please confirm before I send it:\n\n"
@@ -336,7 +336,7 @@ class TestAsksForConfirmation:
         )
 
     def test_a_request_followed_by_a_list_parks(self):
-        from istota.scheduler import asks_for_confirmation
+        from istota.lib.approval_question import asks_for_confirmation
 
         assert asks_for_confirmation(
             "Should I proceed with deleting these 40 files?\n\n- a.txt\n- b.txt")
@@ -344,7 +344,7 @@ class TestAsksForConfirmation:
     def test_an_earlier_request_must_end_its_paragraph(self):
         """A request that is not the paragraph's last sentence, or that is
         quoted, is still only discussion when prose follows it."""
-        from istota.scheduler import asks_for_confirmation
+        from istota.lib.approval_question import asks_for_confirmation
 
         assert not asks_for_confirmation(
             "Should I proceed? is what the bot asks before a send.\n\n"
@@ -361,7 +361,7 @@ class TestAsksForConfirmation:
     def test_a_draft_holding_its_own_question_or_heading_still_parks(self):
         """The request is not the last paragraph ending in ? or : once the
         draft under it asks something or carries a label."""
-        from istota.scheduler import asks_for_confirmation
+        from istota.lib.approval_question import asks_for_confirmation
 
         assert asks_for_confirmation(
             "Please confirm before I send it:\n\nHi Bob,\n\n"
@@ -371,7 +371,7 @@ class TestAsksForConfirmation:
             "Agenda for Thursday:\n\n- budget\n- hiring\n\nThanks, Alice")
 
     def test_the_request_may_be_bold_follow_a_clause_or_carry_an_aside(self):
-        from istota.scheduler import asks_for_confirmation
+        from istota.lib.approval_question import asks_for_confirmation
 
         assert asks_for_confirmation(
             "**Please confirm before I send it:**\n\nHi Bob,\n\nThursday works.")
@@ -387,7 +387,7 @@ class TestAsksForConfirmation:
 
     def test_an_unquoted_mention_or_a_heading_does_not_park(self):
         """#625's shape without its quote marks: the phrase sits mid-sentence."""
-        from istota.scheduler import asks_for_confirmation
+        from istota.lib.approval_question import asks_for_confirmation
 
         assert not asks_for_confirmation(
             "That card is a confirmation. When it needs approval the bot asks "
@@ -416,12 +416,12 @@ class TestAsksForConfirmation:
         "Should I send this? (yes/no)",
     ])
     def test_1317_a_final_approval_question_parks(self, ask):
-        from istota.scheduler import asks_for_confirmation
+        from istota.lib.approval_question import asks_for_confirmation
 
         assert asks_for_confirmation(f"Here is the draft.\n\nHi Pat,\n\nThe heater is broken.\n\n{ask}")
 
     def test_1317_an_approval_question_introducing_a_draft_parks(self):
-        from istota.scheduler import asks_for_confirmation
+        from istota.lib.approval_question import asks_for_confirmation
 
         assert asks_for_confirmation(
             "Shall I send this reply?\n\nHi Bob,\n\nThursday works.\n\nBest, Alice")
@@ -452,12 +452,12 @@ class TestAsksForConfirmation:
         "Should I send the invoice to your office address?\n\nBest, Alice",
     ])
     def test_1317_other_questions_and_mentions_do_not_park(self, text):
-        from istota.scheduler import asks_for_confirmation
+        from istota.lib.approval_question import asks_for_confirmation
 
         assert not asks_for_confirmation(text)
 
     def test_1317_work_nobody_typed_keeps_the_phrase_rule(self):
-        from istota.scheduler import asks_for_confirmation
+        from istota.lib.approval_question import asks_for_confirmation
 
         text = "Draft below.\n\nShall I send this to Pat?"
         assert asks_for_confirmation(text)
@@ -466,7 +466,7 @@ class TestAsksForConfirmation:
             "Draft below.\n\nShould I proceed?", approval_questions=False)
 
     def test_1317_the_classifier_sees_only_undecided_action_questions(self):
-        from istota.scheduler import approval_question_candidate
+        from istota.lib.approval_question import approval_question_candidate
 
         assert approval_question_candidate(
             "Draft below.\n\nHi Pat,\n\nThe heater is broken.\n\n"
@@ -478,7 +478,7 @@ class TestAsksForConfirmation:
         assert approval_question_candidate("") is None
 
     def test_final_paragraph_drops_quotes_and_fences(self):
-        from istota.scheduler import final_paragraph
+        from istota.lib.approval_question import final_paragraph
 
         assert final_paragraph("one\n\ntwo\nlines\n\n> quoted") == "two\nlines"
         assert final_paragraph("a\n~~~\nb\n~~~") == "a"
@@ -4860,7 +4860,7 @@ class TestDeclaredAsk:
 
     def test_the_answer_is_one_the_rule_lets_through(self):
         """Without the verb only the classifier can still catch it."""
-        from istota.scheduler import approval_question_candidate, asks_for_confirmation
+        from istota.lib.approval_question import approval_question_candidate, asks_for_confirmation
         assert not asks_for_confirmation(_UNRECOGNISED_ASK)
         assert approval_question_candidate(_UNRECOGNISED_ASK) is not None
 
@@ -5240,7 +5240,7 @@ class TestConsumeDeclaredAsk:
 
 class TestCandidateWindow:
     def test_the_classifier_is_shown_the_question_that_chose_the_answer(self):
-        from istota.scheduler import approval_question_candidate
+        from istota.lib.approval_question import approval_question_candidate
         question = "Should I delete the five finished files and keep the plan?"
         answer = (
             "Projects/ has six files. Five are finished. " + question

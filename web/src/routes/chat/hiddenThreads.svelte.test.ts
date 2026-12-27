@@ -97,6 +97,7 @@ const unreadPill = () =>
     .querySelector('[title$="unread"]');
 
 beforeEach(() => {
+  localStorage.clear();
   vi.stubGlobal(
     'fetch',
     vi.fn(() => new Promise<Response>(() => {})),
@@ -123,6 +124,27 @@ describe('the room list with email threads', () => {
     expect(groupNames()).toEqual([]);
     await fireEvent.click(groupToggle());
     expect(groupNames()).toEqual(['Book club']);
+  });
+
+  it('stays open on the next visit once the user opened it', async () => {
+    session().rooms.set([room(1), thread(2, { name: 'Book club' })]);
+    renderPage();
+    await fireEvent.click(await screen.findByRole('button', { name: /Email threads/ }));
+    cleanup();
+    renderPage();
+    await waitFor(() => expect(groupNames()).toEqual(['Book club']));
+  });
+
+  it('does not remember a group that its room opened', async () => {
+    session().rooms.set([room(1), thread(2, { name: 'Book club' })]);
+    session().activeRoomId.set(2);
+    renderPage();
+    await waitFor(() => expect(groupNames()).toEqual(['Book club']));
+    cleanup();
+    session().activeRoomId.set(1);
+    renderPage();
+    await waitFor(() => expect(mainNames()).toEqual(['Room 1']));
+    expect(groupNames()).toEqual([]);
   });
 
   it('draws no group when there is nothing hidden', async () => {

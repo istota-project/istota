@@ -44,7 +44,7 @@ How-to guides give the steps for one job. A few from each group:
 | Install | [Check a new install](how-to/install/check-a-new-install.md), [move from the standalone install](how-to/install/move-from-the-standalone-install.md), [move from bare metal](how-to/install/move-from-bare-metal.md) |
 | Operate | [Manage the stack](how-to/operate/manage-the-stack.md), [update Istota](how-to/operate/update.md), [back it up](how-to/operate/back-up-the-stack.md), [recover a lost installation](how-to/operate/recover-a-lost-installation.md) |
 | Connect | [Choose a model provider](how-to/connect/choose-a-model-provider.md), [set up the bot's mailbox](how-to/connect/set-up-the-bot-mailbox.md), [connect WhatsApp](how-to/connect/connect-whatsapp-by-pairing.md), [connect a Nextcloud](how-to/connect/connect-nextcloud.md) |
-| Chat | [Use web chat](how-to/chat/use-web-chat.md), [share a room](how-to/chat/share-a-room.md) |
+| Chat | [Use web chat](how-to/chat/use-web-chat.md), [share a room](how-to/chat/share-a-room.md), [make a page or a small app](how-to/chat/make-a-small-app.md) |
 | Automate | [Set a reminder](how-to/automate/set-a-reminder.md), [schedule a job](how-to/automate/schedule-a-job.md), [give Istota an assignment](how-to/automate/give-istota-an-assignment.md) |
 | Records | [Import bank transactions](how-to/records/import-bank-transactions.md), [record health data](how-to/records/record-health-data.md), [follow feeds](how-to/records/follow-feeds.md) |
 | Extend | [Find the right way](how-to/extend/index.md), [adjust a skill](how-to/extend/adjust-a-skill.md), [write a custom skill without code](how-to/extend/write-a-skill-without-code.md), [install a plugin](how-to/extend/install-a-plugin.md) |

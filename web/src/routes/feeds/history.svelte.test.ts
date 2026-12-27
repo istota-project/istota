@@ -55,6 +55,7 @@ const currentUrl = () => __history.entries[__history.index].url;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
   __history.reset('/istota/feeds/');
   feedsList.set([]);
   selectedFeedId.set(0);
@@ -90,6 +91,23 @@ function navigate(url: string) {
   page.url = new URL(window.location.href);
   page.state = {};
 }
+
+describe('category groups', () => {
+  it('keeps a collapsed category collapsed on the next visit, and only that one', async () => {
+    await openReader();
+    await fireEvent.click(screen.getByRole('button', { name: 'Show Art' }));
+    expect(screen.queryByRole('button', { name: 'Example art' })).toBeNull();
+    cleanup();
+
+    await openReader();
+    expect(screen.queryByRole('button', { name: 'Example art' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Show Art' }));
+    cleanup();
+
+    await openReader();
+    expect(screen.getByRole('button', { name: 'Example art' })).toBeInTheDocument();
+  });
+});
 
 describe('view counts', () => {
   it('badges Unread and Starred with the totals, and re-reads them after mark-all-read', async () => {

@@ -12,11 +12,11 @@ from pathlib import Path
 
 import pytest
 
-from istota.scheduler import (
+from istota.lib.approval_question import (
     approval_question_candidate,
     asks_for_confirmation,
-    is_no_final_answer,
 )
+from istota.scheduler import is_no_final_answer
 
 CORPUS_PATH = Path(__file__).parent / "fixtures" / "confirmation_corpus.jsonl"
 
@@ -91,7 +91,7 @@ def test_a_question_outside_the_last_two_paragraphs_is_not_a_candidate():
 
 class TestQuestionSentences:
     def test_every_question_keeps_its_question_mark(self):
-        from istota.scheduler import _question_sentences
+        from istota.lib.approval_question import _question_sentences
 
         assert _question_sentences(
             "Do you want me to remove all four? Tell me if you want more. "
@@ -99,7 +99,7 @@ class TestQuestionSentences:
         ) == ["Do you want me to remove all four?", "Or should I wait?"]
 
     def test_closers_markup_and_inline_code_are_stripped(self):
-        from istota.scheduler import _question_sentences
+        from istota.lib.approval_question import _question_sentences
 
         assert _question_sentences("Done. **Okay to clear it?**") == ["Okay to clear it?"]
         assert _question_sentences('Bob asked "Can we do Thursday?" today.') == [
@@ -108,7 +108,7 @@ class TestQuestionSentences:
         assert _question_sentences("Run `rm -rf old?` now.") == []
 
     def test_a_heading_or_a_statement_has_none(self):
-        from istota.scheduler import _question_sentences
+        from istota.lib.approval_question import _question_sentences
 
         assert _question_sentences("### Shall I delete it?") == []
         assert _question_sentences("I deleted it. Nothing else changed.") == []

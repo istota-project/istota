@@ -767,10 +767,10 @@ _TEMPLATES: tuple[Template, ...] = (
     Template(id="page.relic_device.too_many_heading", english="Too many devices",
              note="Heading when the page is open to as many devices as it may be."),
     Template(id="page.relic_device.too_many_body",
-             english=("Ten devices can open this page already. Remove one in the web app, under Relics, "
+             english=("Ten devices can open this page already. Remove one in the web app, under Files > Relics, "
                       "then open this link again."),
-             note="'Relics' names a page of the app, which is in English; keep it.",
-             protected=("Relics",)),
+             note="'Files > Relics' names a page of the app, which is in English; keep it.",
+             protected=("Files > Relics",)),
     Template(id="page.relic_device.dead_heading", english="This link has expired or was already used",
              note="Heading for a one-use link that can no longer be used."),
     Template(id="page.relic_device.dead_body", english="Ask {bot_name} for a new one.",
@@ -828,9 +828,10 @@ _TEMPLATES: tuple[Template, ...] = (
              english="Anyone with this link can open the page. Copy it now.",
              note="Under the public link, when it could not be sent to a chat as well.", safety=True),
     Template(id="page.relic_share.stop_help",
-             english="To stop sharing, use the web app, under Relics, or ask {bot_name}.",
-             note="'Relics' names a page of the app, which is in English; keep it. {bot_name} is the assistant's name.",
-             protected=("Relics",)),
+             english="To stop sharing, use the web app, under Files > Relics, or ask {bot_name}.",
+             note=("'Files > Relics' names a page of the app, which is in English; keep it. "
+                   "{bot_name} is the assistant's name."),
+             protected=("Files > Relics",)),
     Template(id="page.relic_share.cancelled_heading", english="Link cancelled",
              note="Heading once the user cancelled the one-use link."),
     Template(id="page.relic_share.cancelled_body", english="Nothing was shared. You can close this page.",
@@ -869,7 +870,7 @@ _TEMPLATES: tuple[Template, ...] = (
              note="Heading for an unexpected failure."),
     Template(id="page.relic_share.error_body", english="Try again in a moment.",
              note="Body for an unexpected failure while loading."),
-    # What a relic is shared as (`relics/ShareChoices.svelte`), which the Relics page draws too.
+    # What a relic is shared as (`relics/ShareChoices.svelte`), which Files > Relics draws too.
     Template(id="page.relic_choices.preview", english="Open the page",
              note="Link that opens the page, to look at before sharing it."),
     Template(id="page.relic_choices.source", english="View source",

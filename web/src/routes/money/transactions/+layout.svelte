@@ -269,6 +269,7 @@
           label={top}
           count={rows.length}
           collapsible
+          storageKey={`money:section:${top}`}
           active={$selectedAccount === top}
           onSelect={() => selectAccount(top)}
         >

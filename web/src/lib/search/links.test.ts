@@ -8,6 +8,12 @@ describe('search links', () => {
     );
     expect(hrefFor({ type: 'route', path: '//example.com/', params: {} })).toBeNull();
   });
+  it('opens a relic at its own address and takes nothing but an id', () => {
+    const id = 'a1b2c3d4e5f60718';
+    expect(hrefFor({ type: 'relic', id })).toBe(`${base}/relics/${id}/`);
+    for (const bad of ['', '../settings', `${id}/share`, id.toUpperCase()])
+      expect(hrefFor({ type: 'relic', id: bad })).toBeNull();
+  });
   it('leaves files to the viewer and handles absent links', () => {
     expect(hrefFor({ type: 'file', path: '/Users/alice/memories/note.md' })).toBeNull();
     expect(hrefFor(null)).toBeNull();
