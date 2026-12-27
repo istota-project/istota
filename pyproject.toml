@@ -145,6 +145,13 @@ web = [
 ]
 money = [
     "click>=8.2",
+    # beancount is GPL-2.0-only. The FSF calls Apache-2.0 incompatible with
+    # that, and requests, yfinance, aiohttp and about 20 others in the image
+    # are Apache-2.0; recurring-ical-events and x-wr-timezone, LGPL-3.0 or
+    # later, raise the same question. Accepted as common practice: beancount
+    # itself requires `regex`, which is Apache-2.0, so every install of it has
+    # this mix and its authors live with it. A GPL-3.0 package beside it is
+    # not accepted, so none goes in an extra the image installs (ISSUE-1517).
     "beancount>=3.0.0",
     "beanquery>=0.1.0",
     "weasyprint>=62.0",
@@ -241,15 +248,15 @@ test = [
 # name stays so that an install that asks for `istota[sms]` still resolves.
 sms = []
 
-# Reading a user's KeePass credential vault (`[users.<id>] vault_path`).
-# pykeepass pulls `construct`, `argon2-cffi`, `pycryptodomex`, `lxml`, `pyotp`
-# and `importlib-metadata`; two of those carry compiled extensions. That cost is
-# why this is an extra rather than a core dependency, and why the import lives
-# inside `secrets_vault.parse_vault` — a deployment without the extra sees a
-# `VaultLibraryMissing` with a remedy rather than an ImportError at startup, and
-# a sync cycle that stops at the file digest loads none of it.
+# KeePass files, read and written by `credentials/kdbx.py`: the key derivation,
+# the ciphers and the XML. An extra because all three carry compiled code, and
+# imported inside the functions that need them, so an install without it gets
+# `VaultLibraryMissing` with a remedy rather than an ImportError at startup.
+# `kdbx_import.KDBX_LIBRARIES` names the same three for the availability checks.
 vault = [
-    "pykeepass>=4.2",
+    "argon2-cffi>=23.1.0",
+    "lxml>=5.0",
+    "pycryptodomex>=3.20",
 ]
 
 # Meta WhatsApp Cloud API client. `pywa`, not `pywa[server]`: istota already
@@ -346,7 +353,7 @@ enable_error_code = ["ignore-without-code"]
 [[tool.mypy.overrides]]
 # Installed, with no types of their own. Named, so a misspelled import of
 # anything else is still an error.
-module = ["lxml.*", "pykeepass.*", "pyrage.*", "requests.*"]
+module = ["lxml.*", "pyrage.*", "requests.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
@@ -382,7 +389,6 @@ asyncio_mode = "auto"
 [dependency-groups]
 dev = [
     "pytest>=9.0.2",
-    "argon2-cffi>=23.1.0",
     "pytest-asyncio>=0.23.0",
     "pytest-testmon>=2.2.0",
     "pytest-xdist>=3.8.0",
@@ -408,8 +414,9 @@ dev = [
     # python-dotenv: `tests/adversarial/send_t1.py` reads `.env.test` through
     #   it. Undeclared and, unlike the other three, not installed by anything
     #   either — so the script could not run at all.
-    # argon2-cffi: `tests/test_kdbx_worker.py` derives a key with it. It reached
-    #   the venv only as a pykeepass transitive.
+    # pykeepass: the other implementation of KDBX, which `tests/test_kdbx.py`
+    #   compares `credentials/kdbx.py` with in both directions. GPL-3.0, so
+    #   here and never in an extra: the image syncs `--no-dev`.
     # werkzeug: `tests/test_group_briefing_research.py` serves its article
     #   through `werkzeug.serving`. It reached the venv only as a flask one.
     # huggingface-hub: `tests/test_model_cache.py` deletes from a real cache
@@ -417,6 +424,7 @@ dev = [
     "huggingface-hub>=1.0",
     "jinja2>=3.1.0",
     "psutil>=5.9.0",
+    "pykeepass>=4.2",
     "python-dotenv>=1.0.0",
     "pyyaml>=6.0.0",
     "werkzeug>=3.0.0",

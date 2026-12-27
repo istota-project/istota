@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pictures and GIFs that people send, upload or that the bot finds on the web are now opened in a separate process with no network and no access to your files or credentials. A profile picture or bot icon upload is processed by the daemon, so it needs the daemon running.
 - Text messages are sent and checked without the Twilio and Telnyx libraries, which makes the installation about 40 MB smaller. Settings, webhooks and delivery states are the same.
 - Skill commands start faster. Each one used to load the calendar and email code before its own, whichever skill it was.
+- KeePass files are read and written by Istota's own code in place of `pykeepass`, whose licence (GPL-3.0) clashes with the ledger library's. An import no longer reads a file encrypted with Twofish, and asks for it to be saved again with AES or ChaCha20.
 
 ### Removed
 

@@ -40,6 +40,7 @@ import hashlib
 import logging
 import os
 import sqlite3
+import subprocess
 import sys
 import textwrap
 
@@ -90,11 +91,8 @@ def _ours(caplog):
 def _new_db(tmp_path, *, password=PASSPHRASE, name="vault.kdbx"):
     """An empty KDBX at `tmp_path/name`, and the open handle on it.
 
-    Imported inside the helper rather than at module scope: `pykeepass` pulls
-    `lxml`, `argon2-cffi` and `pycryptodomex`, and nothing in this repository
-    should pay that at collection — which is the same rule
-    `credential_read.parse_vault` follows and `test_the_library_import_is_function_scoped`
-    holds it to.
+    Imported inside the helper rather than at module scope, so collection does
+    not pay for `lxml`, `argon2-cffi` and `pycryptodomex`.
     """
     from tests.support.kdbx import create_database
 
@@ -132,43 +130,38 @@ def _load_config_text(tmp_path, body: str):
     return load_config(path)
 
 
-#: The names an "extra not installed" simulation has to make unimportable.
-#: `pykeepass.pykeepass` is in the list because it is the module that actually
-#: *raises*, and leaving it cached is what makes the naive teardown poison the
-#: worker — see `_library_absent`.
-_LIBRARY_MODULES = ("pykeepass", "pykeepass.exceptions", "pykeepass.pykeepass")
-
-
 @contextlib.contextmanager
-def _library_absent():
-    """`import pykeepass` raises ImportError for the body, and only the body.
+def _library_absent(library: str = "argon2"):
+    """`library` cannot be imported for the body, and only the body.
 
     A `None` in `sys.modules` is what the import machinery reads as "this module
-    is known to be absent". **Saving and restoring is the whole of this helper**,
-    and the obvious `del sys.modules[name]` teardown is a live defect rather than
-    an untidiness: it drops the *class objects* along with the modules, so the
-    next `from pykeepass.exceptions import CredentialsError` binds a freshly
-    constructed class while whichever submodule stayed cached goes on raising the
-    original. `except CredentialsError` then misses, and a wrong passphrase
-    arrives as `VaultCorrupt` — the module's own catch-all silently reclassifying
-    it, with no import error anywhere to say why. Measured: the file stays green
-    only because collection order happens to put the locked tests first, and
-    reversing two node ids on one `-n0` run turns `test_a_wrong_passphrase_reads_as_locked`
-    red. That is the shape the project memory records as "a new file green in
-    isolation turns a *different* file red under xdist".
+    is known to be absent", and it is needed for each loaded submodule too,
+    since `from lxml.etree import x` looks there before it looks at `lxml`.
+    `kdbx` is taken out as well, or the copy already loaded would answer.
+
+    **The saved modules go back.** Dropping them instead would have the next
+    import build new exception classes, and an `except CredentialsError` bound
+    to the old ones would miss, in whichever test the worker reaches next.
     """
-    missing = object()
-    saved = {name: sys.modules.get(name, missing) for name in _LIBRARY_MODULES}
-    for name in _LIBRARY_MODULES:
+    import istota.credentials
+
+    module = "istota.credentials.kdbx"
+    hidden = {name for name in sys.modules if name == library or name.startswith(library + ".")}
+    saved = {name: sys.modules[name] for name in hidden | ({module} & set(sys.modules))}
+    attribute = istota.credentials.__dict__.pop("kdbx", None)
+    sys.modules.pop(module, None)
+    for name in hidden | {library}:
         sys.modules[name] = None  # type: ignore[assignment]
     try:
         yield
     finally:
-        for name, module in saved.items():
-            if module is missing:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = module
+        sys.modules.pop(module, None)
+        istota.credentials.__dict__.pop("kdbx", None)
+        for name in hidden | {library}:
+            sys.modules.pop(name, None)
+        sys.modules.update(saved)
+        if attribute is not None:
+            istota.credentials.kdbx = attribute
 
 
 class TestRead:
@@ -1062,15 +1055,48 @@ class TestRead:
         with pytest.raises(VaultUnreadable):
             read_vault_bytes(tmp_path / "vault\0.kdbx")
 
-    def test_an_absent_library_reads_as_library_missing(self, tmp_path):
+    @pytest.mark.parametrize("library", credential_read.KDBX_LIBRARIES)
+    def test_an_absent_library_reads_as_library_missing(self, tmp_path, library):
         """The extra is optional, so a deployment without it gets a mapped error
         with a remedy rather than an ImportError out of a background gate."""
         _, path = _standard_vault(tmp_path)
         data, _ = read_vault_bytes(path)
 
-        with _library_absent():
+        with _library_absent(library):
             with pytest.raises(VaultLibraryMissing):
                 parse_vault(data, PASSPHRASE)
+
+    def test_the_named_libraries_are_the_ones_the_module_imports(self):
+        """`missing_libraries` answers without importing `kdbx`, so its list
+        has to say what `kdbx` needs."""
+        import ast
+
+        from istota.credentials import kdbx
+
+        roots = set()
+        for node in ast.walk(ast.parse(source_of(kdbx))):
+            if isinstance(node, ast.Import):
+                roots |= {alias.name.split(".")[0] for alias in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                roots.add(node.module.split(".")[0])
+        outside = {name for name in roots if name not in sys.stdlib_module_names}
+        assert outside == set(credential_read.KDBX_LIBRARIES)
+
+    def test_one_missing_library_is_enough(self, monkeypatch):
+        import importlib.util
+
+        from istota.config_editor import backup
+        from istota.credentials import backup_export
+
+        assert credential_read.missing_libraries() == []
+        assert backup_export.available() and backup.encrypted_backup_available()
+        real = importlib.util.find_spec
+        for library in credential_read.KDBX_LIBRARIES:
+            monkeypatch.setattr(importlib.util, "find_spec",
+                                lambda name, *args: None if name == library else real(name, *args))
+            assert credential_read.missing_libraries() == [library]
+            assert not backup_export.available()
+            assert not backup.encrypted_backup_available()
 
     def test_simulating_an_absent_library_leaves_the_real_one_working(
         self, tmp_path
@@ -1285,10 +1311,10 @@ class TestRead:
         def _explode(*args, **kwargs):
             raise _Boom(f"choked on <Value>{API_KEY_VALUE}</Value>")
 
-        import pykeepass
+        from istota.credentials import kdbx
 
         with caplog.at_level(logging.DEBUG):
-            with mock.patch.object(pykeepass, "PyKeePass", _explode):
+            with mock.patch.object(kdbx, "load", _explode):
                 with pytest.raises(VaultCorrupt) as caught:
                     parse_vault(data, PASSPHRASE)
 
@@ -1311,11 +1337,9 @@ class TestRead:
         """Which arm a corruption shape takes, pinned.
 
         Every arm produces `VaultCorrupt`, so the class assertions above cannot
-        tell them apart. Measured against pykeepass 4.2.0: only an HMAC mismatch
-        raises `PayloadChecksumError`, and a truncated file — §2's own named
-        mid-write case — dies inside `construct` with a `StreamError` that
-        pykeepass re-raises unmapped. That is why the catch-all's line does not
-        call the failure unexpected."""
+        tell them apart. A failed checksum is mapped and logs nothing, and a
+        truncated file is a `FormatError`, which is not. That is why the
+        catch-all's line does not call the failure unexpected."""
         _, path = _standard_vault(tmp_path)
         whole = path.read_bytes()
 
@@ -1325,7 +1349,7 @@ class TestRead:
 
         said = [r.getMessage() for r in caplog.records
                 if r.name in {"istota.credentials.kdbx_import", "istota.credentials.vault_retire"}]
-        assert said == ["vault: parse failed (construct.core.StreamError)"]
+        assert said == ["vault: parse failed (istota.credentials.kdbx.FormatError)"]
 
     def test_bytes_that_are_not_a_kdbx_take_the_mapped_arm(self, tmp_path, caplog):
         """The control for the one above: a bad *header* is mapped, so it logs
@@ -1538,27 +1562,27 @@ class TestScope:
 
 
 class TestTheLibraryStaysOutOfTheImportGraph:
-    """`pykeepass` is an optional extra pulling two compiled extensions.
+    """`kdbx.py` needs three libraries that only the `vault` extra installs.
 
-    Nothing may load it at import or at collection: a deployment without the
-    extra has to reach `VaultLibraryMissing` rather than an ImportError at
-    startup, `doctor` tests for it with `find_spec` rather than an import, and a
-    sync cycle that stops at the file digest must cost no import at all.
+    Nothing may load it at import: a deployment without the extra has to reach
+    `VaultLibraryMissing` rather than an ImportError at startup, and the
+    availability checks use `find_spec` rather than an import.
     """
 
-    def test_the_library_import_is_function_scoped(self):
-        """A source guard, read through `source_of` so `scripts/qt` selects it —
-        a test asserting against source text executes none of the lines it
-        reads, so testmon would otherwise never run this one."""
-
-
-        source = source_of(credential_read)
-        for line in source.splitlines():
-            if line.startswith(("import ", "from ")):
-                assert "pykeepass" not in line, (
-                    f"module-scope import of pykeepass: {line!r}"
-                )
-        assert "pykeepass" in source, "the guard is looking at the wrong module"
+    def test_no_module_that_uses_it_loads_it_at_import(self):
+        code = (
+            "import sys\n"
+            "import istota.credentials.kdbx_import, istota.credentials.kdbx_export\n"
+            "import istota.credentials.kdbx_worker, istota.credentials.backup_export\n"
+            "import istota.credentials.vault_retire, istota.config_editor.backup, istota.doctor\n"
+            "def loaded():\n"
+            "    return [name for name in ('istota.credentials.kdbx', 'argon2', 'Cryptodome') if name in sys.modules]\n"
+            "print(loaded())\n"
+            "import istota.credentials.kdbx\n"
+            "print(len(loaded()))\n"
+        )
+        ran = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+        assert ran.stdout.split("\n")[:2] == ["[]", "3"]
 
     def test_reading_the_bytes_needs_no_library(self, tmp_path):
         """`read_vault_bytes` is the half that runs every cycle, so it must work
@@ -1898,10 +1922,7 @@ class TestAnInstallationBackupIsRefused:
     def test_a_real_exported_backup_is_refused(self, tmp_path, monkeypatch):
         from istota.config_editor import backup
         from istota.credentials import kdbx_export
-        from tests.support.kdbx import _template_bytes, create_database
 
-        _template_bytes()
-        monkeypatch.setattr("pykeepass.create_database", create_database)
         bundle = backup.Bundle(config_toml=backup.CONFIG_PREAMBLE, file_credentials=[
             backup.FileCredential("istota_email_imap_password", "file", API_KEY_VALUE),
         ])

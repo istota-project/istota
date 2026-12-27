@@ -682,9 +682,9 @@ def deployment_secrets_dir(environ: Mapping[str, str] | None = None) -> Path:
 
 def encrypted_backup_available() -> bool:
     """Whether the vault extra, which writes and reads the KDBX, is installed."""
-    import importlib.util
+    from istota.credentials import kdbx_import
 
-    return importlib.util.find_spec("pykeepass") is not None
+    return not kdbx_import.missing_libraries()
 
 
 def _open_request(db_path: Path | None) -> bool:
@@ -1211,7 +1211,7 @@ def build_installation_kdbx(
 
     configuration = kp.add_entry(root, CONFIGURATION_TITLE, "", "")
     configuration.set_custom_property(_ENTRY_ROLE, "configuration")
-    configuration.add_attachment(kp.add_binary(config_bytes), CONFIG_ATTACHMENT)
+    configuration.add_attachment(CONFIG_ATTACHMENT, config_bytes)
 
     if bundle.file_credentials:
         group = kp.add_group(root, DEPLOYMENT_GROUP)
@@ -1501,6 +1501,8 @@ async def open_installation_backup(
         raise BackupError("backup_locked", "Wrong password or key file.") from None
     except kdbx_import.VaultLibraryMissing:
         raise BackupError("vault_unavailable", "Install the vault extra to open encrypted backups.") from None
+    except kdbx_import.VaultTwofish:
+        raise _invalid(kdbx_import.TWOFISH_REFUSAL) from None
     except kdbx_import.VaultCorrupt:
         raise _invalid() from None
     return parse_installation_backup(opened)

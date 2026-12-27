@@ -74,7 +74,7 @@ A `skip` is not a pass. The forge checks skip when no forge token is configured,
 | `security.key_separation` | Key files are not stored beside the databases or backups they protect |
 | `security.key_file_modes` | The master key, the web token key, the stack's secret files and `istota.env` are not open to group or others |
 | `security.google_oauth_sealed` | Every stored Google OAuth token is sealed with the master key, counted without decrypting |
-| `security.credential_library` | The KeePass import and export libraries are installed. *image* |
+| `security.credential_library` | The libraries for KeePass files and for credential backups are installed. *image* |
 | `security.credential_isolation` | Credential vaults for several users are kept apart by the sandbox |
 | `security.credential_backup` | Scheduled credential backups to registered recipients are not failing or overdue |
 | `security.wallet` | The wallet's payment cards are ready, without showing card details |

@@ -1497,6 +1497,7 @@ dependencies = [
 [package.optional-dependencies]
 all = [
     { name = "aiohttp" },
+    { name = "argon2-cffi" },
     { name = "authlib" },
     { name = "av" },
     { name = "beancount" },
@@ -1513,11 +1514,12 @@ all = [
     { name = "icalendar" },
     { name = "imap-tools" },
     { name = "itsdangerous" },
+    { name = "lxml" },
     { name = "nh3" },
     { name = "numpy" },
     { name = "onnxruntime" },
     { name = "psutil" },
-    { name = "pykeepass" },
+    { name = "pycryptodomex" },
     { name = "pytesseract" },
     { name = "python-dateutil" },
     { name = "python-multipart" },
@@ -1609,6 +1611,7 @@ signaling = [
 ]
 test = [
     { name = "aiohttp" },
+    { name = "argon2-cffi" },
     { name = "authlib" },
     { name = "beancount" },
     { name = "beanquery" },
@@ -1623,8 +1626,9 @@ test = [
     { name = "icalendar" },
     { name = "imap-tools" },
     { name = "itsdangerous" },
+    { name = "lxml" },
     { name = "nh3" },
-    { name = "pykeepass" },
+    { name = "pycryptodomex" },
     { name = "pytesseract" },
     { name = "python-dateutil" },
     { name = "python-multipart" },
@@ -1642,7 +1646,9 @@ transcribe = [
     { name = "pytesseract" },
 ]
 vault = [
-    { name = "pykeepass" },
+    { name = "argon2-cffi" },
+    { name = "lxml" },
+    { name = "pycryptodomex" },
 ]
 web = [
     { name = "authlib" },
@@ -1666,12 +1672,12 @@ whisper = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "argon2-cffi" },
     { name = "flask" },
     { name = "huggingface-hub" },
     { name = "jinja2" },
     { name = "mypy" },
     { name = "psutil" },
+    { name = "pykeepass" },
     { name = "pypdf" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -1686,6 +1692,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aiohttp", marker = "extra == 'money'", specifier = ">=3.10" },
+    { name = "argon2-cffi", marker = "extra == 'vault'", specifier = ">=23.1.0" },
     { name = "authlib", marker = "extra == 'web'", specifier = ">=1.3.0" },
     { name = "av", marker = "extra == 'whisper'", specifier = ">=11" },
     { name = "babel", specifier = ">=2.14" },
@@ -1749,6 +1756,7 @@ requires-dist = [
     { name = "istota", extras = ["whatsapp"], marker = "extra == 'test'" },
     { name = "istota", extras = ["whisper"], marker = "extra == 'all'" },
     { name = "itsdangerous", marker = "extra == 'web'", specifier = ">=2.1.0" },
+    { name = "lxml", marker = "extra == 'vault'", specifier = ">=5.0" },
     { name = "nh3", marker = "extra == 'feeds'", specifier = ">=0.3.8" },
     { name = "numpy", marker = "extra == 'memory-search'", specifier = ">=2.0" },
     { name = "numpy", marker = "extra == 'whisper'", specifier = ">=2.0" },
@@ -1757,7 +1765,7 @@ requires-dist = [
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "pillow-heif", specifier = ">=1.9.0" },
     { name = "psutil", marker = "extra == 'whisper'", specifier = ">=5.9.0" },
-    { name = "pykeepass", marker = "extra == 'vault'", specifier = ">=4.2" },
+    { name = "pycryptodomex", marker = "extra == 'vault'", specifier = ">=3.20" },
     { name = "pyrage", specifier = ">=1.4,<2" },
     { name = "pytesseract", marker = "extra == 'transcribe'", specifier = ">=0.3.10" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
@@ -1790,12 +1798,12 @@ provides-extras = ["push", "dev", "calendar", "contacts", "email", "markets", "t
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "argon2-cffi", specifier = ">=23.1.0" },
     { name = "flask", specifier = ">=3.1.0" },
     { name = "huggingface-hub", specifier = ">=1.0" },
     { name = "jinja2", specifier = ">=3.1.0" },
     { name = "mypy", specifier = "==2.5.0" },
     { name = "psutil", specifier = ">=5.9.0" },
+    { name = "pykeepass", specifier = ">=4.2" },
     { name = "pypdf", specifier = "==6.20.1" },
     { name = "pytest", specifier = ">=9.0.2" },
     { name = "pytest-asyncio", specifier = ">=0.23.0" },

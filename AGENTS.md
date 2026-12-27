@@ -181,6 +181,7 @@ src/istota/
 ├── credentials/          # Secrets and the credential vault
 │   ├── store.py          # Encrypted credential store (Fernet via scrypt-derived key)
 │   ├── names.py          # Credential names, password generation and isolation
+│   ├── kdbx.py           # The KeePass file format: KDBX 3.1 and 4.x read, 4.0 written, our own so that no GPL-3.0 library ships → sandbox.md
 │   ├── kdbx_import.py, kdbx_export.py  # Selected import and fresh in-memory export
 │   ├── kdbx_worker.py    # An untrusted KeePass file opened in a disposable child, behind one installation-wide decrypt slot whose lock the child holds until it exits → sandbox.md
 │   ├── vault_retire.py   # One-time legacy file import; remove after the next release

@@ -3,6 +3,8 @@ from istota.credentials import kdbx_import as credential_read
 import hashlib
 import io
 import re
+import subprocess
+import sys
 from dataclasses import asdict
 
 import pytest
@@ -26,9 +28,6 @@ def keyfile():
 @pytest.fixture
 def cheap(monkeypatch):
     from istota.credentials import kdbx_export
-    from tests.support.kdbx import create_database, _template_bytes
-    _template_bytes()
-    monkeypatch.setattr("pykeepass.create_database", create_database)
     monkeypatch.setattr(kdbx_export, "INTERACTIVE", kdbx_export.ExportOptions(64, 1, 1))
     return kdbx_export
 
@@ -165,3 +164,38 @@ def test_the_shared_helpers_set_the_requested_cost(cheap):  # noqa: F811
     params = PyKeePass(io.BytesIO(data), password=PASSWORD).kdbx.header.value.dynamic_header.kdf_parameters.data.dict
     assert params["$UUID"].value == bytes.fromhex("9e298b1956db4773b23dfc3ec6f0a1e6")
     assert (params["M"].value, params["I"].value, params["P"].value) == (96 * 1024, 2, 1)
+
+
+def test_a_field_named_otp_that_is_not_a_code_comes_back(database, cheap):  # noqa: F811
+    """`otp` is KeePass's own field for a two-factor code, so this one is
+    written as `OTP`, which an import reads as the same name."""
+    seed(database, "portal", "main-value")
+    seed(database, "portal_otp", "printed backup sheet 4", owner="portal")
+    data, _ = cheap.build_kdbx(database, "alice", password=PASSWORD, keyfile=None, options=cheap.INTERACTIVE)
+    [entry] = PyKeePass(io.BytesIO(data), password=PASSWORD).entries
+    assert entry.otp is None and entry.custom_properties["OTP"] == "printed backup sheet 4"
+    read = credential_read.parse_vault(data, PASSWORD)
+    assert read.services == {"portal": "main-value", "portal_otp": "printed backup sheet 4"}
+
+
+def test_a_stored_control_character_does_not_stop_the_export(database, cheap):  # noqa: F811
+    seed(database, "portal", "a\x07b")
+    data, _ = cheap.build_kdbx(database, "alice", password=PASSWORD, keyfile=None, options=cheap.INTERACTIVE)
+    assert credential_read.parse_vault(data, PASSWORD).services == {"portal": "a\x07b"}
+
+
+def test_the_daemon_and_the_web_app_export_without_pykeepass(database):  # noqa: F811
+    """It is GPL-3.0 and beancount, in the same processes, GPL-2.0-only."""
+    seed(database, "portal", "local-value")
+    code = (
+        "import sys\n"
+        "import istota.webui.app, istota.scheduler\n"
+        "from istota.credentials import kdbx_export, kdbx_import\n"
+        "options = kdbx_export.ExportOptions(64, 1, 1)\n"
+        f"data, summary = kdbx_export.build_kdbx({str(database)!r}, 'alice', password='p', keyfile=None, options=options)\n"
+        "print(sorted(kdbx_import.parse_vault(data, 'p').services))\n"
+        "print([name for name in sys.modules if name.split('.')[0] in ('pykeepass', 'construct', 'pyotp')])\n"
+    )
+    ran = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert ran.returncode == 0, ran.stderr[-2000:]
+    assert ran.stdout.split("\n")[-3:-1] == ["['portal']", "[]"]

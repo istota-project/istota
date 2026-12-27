@@ -122,10 +122,7 @@ async def test_an_installation_backup_points_at_the_admin_page(signed_client, co
 
     from istota.config_editor import backup
     from istota.credentials import kdbx_export
-    from tests.support.kdbx import _template_bytes, create_database
 
-    _template_bytes()
-    monkeypatch.setattr("pykeepass.create_database", create_database)
     bundle = backup.Bundle(config_toml=backup.CONFIG_PREAMBLE, file_credentials=[
         backup.FileCredential("istota_email_imap_password", "file", "installation-value-41"),
     ])
@@ -140,6 +137,15 @@ async def test_an_installation_backup_points_at_the_admin_page(signed_client, co
     assert r.json()["detail"] == credential_read.INSTALLATION_BACKUP_REFUSAL
     assert "installation-value-41" not in r.text
     assert store.get_secret(config.db_path, "alice", "vault_entries", "email_imap_password") is None
+
+
+async def test_a_twofish_file_says_what_to_do(signed_client):  # noqa: F811
+    from tests.support import kdbx_file
+
+    r = await signed_client.post(BASE + "/preview", files=upload(kdbx_file.kdbx4("", cipher="twofish")),
+                                 data={"passphrase": kdbx_file.PASSWORD}, headers=ORIGIN)
+    assert (r.status_code, r.json()) == (400, {"detail": credential_read.TWOFISH_REFUSAL})
+    assert "Twofish" in r.text and "AES or ChaCha20" in r.text
 
 
 @pytest.mark.parametrize("suffix", ["", "/preview"])
