@@ -296,7 +296,7 @@ Never to a shared room, SMS, mail or the bell. With no private room, none is sen
 | `not_local` | The name is a generated or deployment credential |
 | `bad_url` | The site is not a host name or an `https://` address without a path |
 | `no_private_room` | You have no private room |
-| `too_many_links` | Five links are unused |
+| `too_many_links` | Five links are unused, or the task sent three to share the same relic |
 | `vault_write_limit` | The task has used its writes |
 | `link_already_sent` | The task sent a link of this kind to this relic already. After the relic is saved again, a link to share the new version may be sent |
 | `too_many_devices` | Ten devices can open the relic |

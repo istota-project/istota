@@ -13,9 +13,8 @@ At 1,024 pixels or wider, the bar at the top has a link for each area. Below tha
 | Link | Shown to |
 |---|---|
 | Chat | Everyone |
-| Files | Everyone with a workspace, a Drive connection or folders shared from another server |
+| Files | Everyone with a workspace, a Drive connection, folders shared from another server, or [relics](configuration/core.md#relics), which are on unless the operator turned them off |
 | Groups | Members of a group, and admins |
-| Relics | Everyone, unless relics are [turned off](configuration/core.md#relics) |
 | Briefings, Feeds, Location, Money, Health | Users with that [module](configuration/modules-and-users.md) |
 | Admin | Admins |
 
@@ -36,7 +35,7 @@ All of them start with `/istota`. Without a sign-in, they lead to the sign-in pa
 | `/files` | [Files](files/workspace.md#the-files-page) | Everyone with files |
 | `/notes/new` | [New note](files/workspace.md#quick-notes) | Everyone |
 | `/groups` | [Groups](groups.md) | Members and admins |
-| `/relics` | Your [relics](configuration/core.md#relics): open or share one, add or remove a device, remove one | Everyone, with relics on |
+| `/relics` | Leads to Relics in [Files](files/workspace.md#the-files-page) | Everyone, with relics on |
 | `/briefings` | The latest [briefings](briefings.md) and the archive | Briefings |
 | `/briefings/settings` | Their content, schedule and delivery | Briefings |
 | `/feeds` | [Feed](modules/feeds.md) reader | Feeds |
@@ -124,9 +123,11 @@ All of them start with `/istota`. Without a sign-in, they lead to the sign-in pa
 | `/auth/error` | A Nextcloud or Google sign-in that failed, and why | Signed out |
 | `/auth/mobile/authorize/[request]` | Approve a sign-in of the iPhone app | Whoever signs in |
 | `/auth/mobile/complete` | The end of that sign-in | The app |
-| `/secret` | [A one-use link](credentials.md#secret-links): enter a credential, connect Google, review a held mail, or approve a job's requests | Whoever has the link |
+| `/secret` | [A one-use link](credentials.md#secret-links): enter a credential, connect Google, review a held mail, approve a job's requests, or open or share a relic | Whoever has the link |
 | `/google/connected` | Google was connected from a link | Whoever has the link |
 | `/setup` | [First setup](setup-questions.md), only while it runs | Whoever has the setup code |
+
+A [relic](../how-to/chat/make-a-small-app.md) has an address of its own, `/istota/relics/<id>/`. It opens for its owner, and in the browsers they let in. One that was shared by a link is at `/r/<token>`, without `/istota`, and opens for anyone who has the address.
 
 An address without its module leads to no data. A link in a notification, `/chat/r/<room>`, opens the room for its members and the chat page for others.
 
