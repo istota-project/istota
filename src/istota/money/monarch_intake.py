@@ -90,7 +90,8 @@ def _fetch(ctx) -> tuple[list[dict], int]:
 
     monarch = config_store.load_monarch(ctx.db_path, secrets=getattr(ctx, "secrets", None))
     lookback = monarch.sync.lookback_days
-    return asyncio.run(transactions.fetch_monarch_transactions(monarch, lookback)), lookback
+    with config_store.monarch_session_watch(ctx.db_path):
+        return asyncio.run(transactions.fetch_monarch_transactions(monarch, lookback)), lookback
 
 
 def _ingest_counts(result: intake.CommitResult) -> dict:

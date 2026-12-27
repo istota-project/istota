@@ -21297,6 +21297,21 @@ async def _secret_route_index(service: str, user_id: str) -> dict | None:
     return await asyncio.to_thread(_user_skill_index, _config, user_id)
 
 
+def _monarch_session_refused(username: str, stored: list[dict]) -> bool:
+    """Whether the last sync found that Monarch no longer takes the session."""
+    from istota.money import config_store
+
+    stored_at = max((entry["updated_at"] or "" for entry in stored), default="")
+    db_path = _config.module_db_path(username, "money")
+    if not stored_at or not db_path.is_file():
+        return False
+    try:
+        return config_store.monarch_session_refused_since(db_path, stored_at)
+    except sqlite3.Error as exc:
+        logger.warning("monarch_session_read_failed error=%s", type(exc).__name__)
+        return False
+
+
 @api_router.get("/settings/module-services/{module}")
 async def settings_module_services(
     module: str,
@@ -21328,10 +21343,16 @@ async def settings_module_services(
     username = user["username"]
     enabled = _config.is_module_enabled(username, module)
     stored = secrets_store.list_user_services(_config.db_path, username)
-    cards = [
-        _build_service_card(service, schema, stored, username=username)
-        for service, schema in schemas.items()
-    ]
+    cards = []
+    for service, schema in schemas.items():
+        extra = {}
+        if service == "monarch":
+            extra["refused"] = await asyncio.to_thread(
+                _monarch_session_refused, username, stored.get(service, []),
+            )
+        cards.append(
+            _build_service_card(service, schema, stored, username=username, extra=extra)
+        )
     return {
         "module": module,
         "module_enabled": enabled,
@@ -21527,10 +21548,8 @@ async def money_monarch_login(
                    f"operator-side fix. {exc}",
         )
     except MonarchCaptchaRequired as exc:
-        # Monarch's bot-protection gate is sticky once tripped. There is no
-        # programmatic way through it; the user must use cookie-paste.
-        # 503 + a UI-friendly message so the SvelteKit form can route them
-        # to the cookie-paste method.
+        # Monarch's bot-protection gate is sticky once tripped, and there is
+        # no programmatic way through it.
         logger.warning("monarch_login_captcha user=%s", user["username"])
         raise HTTPException(status_code=503, detail=str(exc))
     except MonarchCloudflareBlocked as exc:

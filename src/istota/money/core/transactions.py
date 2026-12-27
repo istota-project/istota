@@ -2197,9 +2197,12 @@ def sync_all_profiles(
         return result
 
     # Fetch transactions once for all profiles
+    from istota.money.config_store import monarch_session_watch
+
     lookback = max(p.sync.lookback_days for p in config.profiles)
     try:
-        all_transactions = asyncio.run(fetch_monarch_transactions(config, lookback))
+        with monarch_session_watch(db_path):
+            all_transactions = asyncio.run(fetch_monarch_transactions(config, lookback))
     except Exception as e:
         return {"status": "error", "error": f"Failed to fetch transactions: {e}"}
 

@@ -5,9 +5,8 @@ ledger writes) lives in core.transactions.
 
 Auth: Monarch's web API now enforces Django CSRF on /graphql, so we use
 session cookies (session_id + csrftoken) plus Origin/Referer headers via the
-vendored client at ``istota.money._vendor.monarch_client``. The user pastes
-the cookies once from browser DevTools — they last months on a trusted-device
-login.
+vendored client at ``istota.money._vendor.monarch_client``. The sign-in on the
+money settings page stores them, and they last months.
 """
 
 from __future__ import annotations
@@ -33,10 +32,9 @@ def _build_client(config: MonarchConfig) -> MonarchClient:
     creds = config.credentials
     if not (creds.session_id and creds.csrftoken):
         raise ValueError(
-            "Monarch credentials missing: need session_id and csrftoken cookies. "
-            "Open app.monarch.com in your browser, copy session_id and csrftoken "
-            "from DevTools > Application > Cookies, and store them via the "
-            "money settings page or `istota secret ensure --user <user> "
+            "Monarch credentials missing: not signed in to Monarch. Sign in on "
+            "the money settings page. If Monarch blocks that, store the session "
+            "of a signed-in browser with `istota secret ensure --user <user> "
             "--service monarch --key session_id --value-stdin`, then the same "
             "with `--key csrftoken`."
         )

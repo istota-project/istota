@@ -7930,6 +7930,45 @@ def set_meta(db_path: Path | str, key: str, value: str) -> None:
         )
 
 
+MONARCH_SESSION_REFUSED_AT = "monarch_session_refused_at"
+
+
+@contextmanager
+def monarch_session_watch(db_path: Path | str | None):
+    """Around a sync's fetch: record that Monarch refused the stored session,
+    and forget it once a fetch works. The settings page reads it back. Any
+    other failure says nothing about the session and leaves the record as it
+    is, and a record that cannot be written never fails the sync."""
+    from istota.money._vendor.monarch_client import MonarchAuthError
+
+    def record(refused: bool) -> None:
+        if db_path is None:
+            return
+        try:
+            if refused:
+                now = datetime.datetime.now(datetime.timezone.utc)
+                set_meta(db_path, MONARCH_SESSION_REFUSED_AT, f"{now:%Y-%m-%d %H:%M:%S}")
+            else:
+                delete_meta(db_path, MONARCH_SESSION_REFUSED_AT)
+        except sqlite3.Error as exc:
+            logger.warning("monarch_session_record_failed error=%s", type(exc).__name__)
+
+    try:
+        yield
+    except MonarchAuthError:
+        record(True)
+        raise
+    record(False)
+
+
+def monarch_session_refused_since(db_path: Path | str, stored_at: str) -> bool:
+    """Whether Monarch refused the session stored at ``stored_at``, the
+    ``secrets`` table's UTC ``YYYY-MM-DD HH:MM:SS``. A session stored after
+    the refusal has not been tried yet."""
+    refused_at = get_meta(db_path, MONARCH_SESSION_REFUSED_AT)
+    return bool(refused_at) and refused_at > stored_at
+
+
 def has_invoicing_data(db_path: Path | str) -> bool:
     """True if invoicing collection tables have any rows."""
     init_db(db_path)

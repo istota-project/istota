@@ -293,6 +293,19 @@ class TestErrorHandling:
         assert "CSRF" in str(exc.value)
 
     @pytest.mark.asyncio
+    async def test_a_cloudflare_page_is_not_a_refused_session(self, monkeypatch):
+        """A refused session asks the user to sign in again, which does not
+        help against a block."""
+        _install_fake_monarch(
+            monkeypatch, status=403,
+            body="<!DOCTYPE html><html><body>Cloudflare attention required</body></html>",
+        )
+        client = MonarchClient(MonarchCookieAuth(session_id="s", csrftoken="c"))
+
+        with pytest.raises(MonarchCloudflareBlocked):
+            await client.whoami()
+
+    @pytest.mark.asyncio
     async def test_401_raises_auth_error(self, monkeypatch):
         _install_fake_monarch(monkeypatch, status=401, body='{"detail":"unauth"}')
         client = MonarchClient(MonarchCookieAuth(session_id="s", csrftoken="c"))
@@ -978,11 +991,11 @@ class TestOutdatedClientRecovery:
             await MonarchClient.login_with_credentials(
                 email="a@b.com", password="pw",
             )
-        # Names the settings page's own disclosure label, not a description of
-        # it: the message is read beside that control, and it used to say
-        # "Option B", which named the ordering rather than the method and went
-        # stale the moment the headings were reworded (ISSUE-222).
-        assert "paste cookies from your browser" in str(exc.value).lower()
+        # The web client tells this refusal apart by the word, and the page it
+        # is shown on has no cookie fields to send the user to.
+        msg = str(exc.value).lower()
+        assert "captcha" in msg
+        assert "paste" not in msg
 
     @pytest.mark.asyncio
     async def test_404_treated_as_auth_error(self, monkeypatch):
@@ -997,7 +1010,26 @@ class TestOutdatedClientRecovery:
             await MonarchClient.login_with_credentials(
                 email="a@b.com", password="pw",
             )
-        assert "Invalid email and password" in str(exc.value)
+        assert str(exc.value) == (
+            "Monarch refused the sign-in (HTTP 404): "
+            "Invalid email and password combination"
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [403, 500])
+    async def test_a_refusal_without_a_reason_shows_no_response_body(
+        self, monkeypatch, status,
+    ):
+        """The message is shown on the settings page; the body is in the log."""
+        _install_fake_monarch(
+            monkeypatch, status=status, body="<html>Server Error</html>",
+        )
+
+        with pytest.raises(MonarchAuthError) as exc:
+            await MonarchClient.login_with_credentials(
+                email="a@b.com", password="pw",
+            )
+        assert str(exc.value) == f"Monarch refused the sign-in (HTTP {status})."
 
     @pytest.mark.asyncio
     async def test_cloudflare_block_distinguished(self, monkeypatch):
@@ -1012,10 +1044,9 @@ class TestOutdatedClientRecovery:
             await MonarchClient.login_with_credentials(
                 email="a@b.com", password="pw",
             )
-        # Error message must point operators at the browser fallback.
         msg = str(exc.value).lower()
         assert "cloudflare" in msg
-        assert "paste browser cookies" in msg
+        assert "paste" not in msg
 
     @pytest.mark.asyncio
     async def test_login_2xx_but_no_cookies_raises(self, monkeypatch):
@@ -1166,7 +1197,7 @@ class TestFetchMonarchTransactions:
 
     @pytest.mark.asyncio
     async def test_missing_cookies_raises_actionable_error(self):
-        """The error message must point operators at the cookie-paste workflow."""
+        """The message says where to sign in, and what an operator can store."""
         config = _config_with()  # no creds at all
 
         with pytest.raises(ValueError) as exc:
@@ -1174,7 +1205,7 @@ class TestFetchMonarchTransactions:
         msg = str(exc.value)
         assert "session_id" in msg
         assert "csrftoken" in msg
-        assert "DevTools" in msg
+        assert "money settings page" in msg
 
     @pytest.mark.asyncio
     async def test_returns_results_array(self, monkeypatch):
@@ -1326,4 +1357,4 @@ class TestDebugMonarchCommand:
         envelope = json.loads(result.output)
         assert envelope["status"] == "error"
         assert envelope["auth_ok"] is False
-        assert "session_id" in envelope["error"]
+        assert "money settings page" in envelope["error"]
