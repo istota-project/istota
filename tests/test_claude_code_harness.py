@@ -32,7 +32,7 @@ import pytest
 
 from istota import executor
 from istota.brain import claude_code
-from istota.brain._cli_config_dir import make_cli_config_dir
+from istota.brain._cli_config_dir import CLEANUP_PERIOD_DAYS, make_cli_config_dir
 from istota.brain._events import InitEvent, parse_stream_line
 from istota.brain._types import BrainRequest, HarnessSpec
 from istota.brain.claude_code import (
@@ -428,7 +428,9 @@ class TestTheCliConfigDir:
         link = config_dir / ".credentials.json"
         assert link.is_symlink()
         assert Path(os.readlink(link)) == home / ".claude" / ".credentials.json"
-        assert json.loads((config_dir / "settings.json").read_text()) == {}
+        assert json.loads((config_dir / "settings.json").read_text()) == {
+            "cleanupPeriodDays": CLEANUP_PERIOD_DAYS,
+        }
         seeded = json.loads((config_dir / ".claude.json").read_text())
         assert seeded["hasCompletedOnboarding"] is True
         assert seeded["projects"][str(cwd)]["hasTrustDialogAccepted"] is True
@@ -443,6 +445,12 @@ class TestTheCliConfigDir:
         config_dir = make_cli_config_dir(harness, "api_key", home=str(home), launch_cwd=tmp_path)
 
         assert sorted(p.name for p in config_dir.iterdir()) == [".claude.json", "settings.json"]
+
+    def test_the_cleanup_cutoff_is_not_a_date(self):
+        """A cutoff that is a date can be undercut by a file time the model
+        sets. JavaScript's dates end 8.64e15 ms before 1970."""
+        cutoff_ms = (time.time() - CLEANUP_PERIOD_DAYS * 86_400) * 1000
+        assert cutoff_ms < -8.64e15
 
     def test_an_existing_config_dir_is_refused(self, tmp_path):
         harness = tmp_path / "h-1-ab"

@@ -20,6 +20,11 @@ from pathlib import Path
 
 logger = logging.getLogger("istota.brain.cli_config_dir")
 
+#: Past the range of a JavaScript date on purpose: with a cutoff that is a date,
+#: the model can set an older file time (a tmpfs holds any) and the CLI's sweep
+#: reads into its ``.claude/worktrees`` again. See ``.claude/rules/brain.md``.
+CLEANUP_PERIOD_DAYS = 200_000_000
+
 
 def _write_new_file(path: Path, text: str) -> None:
     """Create ``path`` 0600 and write it; refuse anything already there.
@@ -94,16 +99,21 @@ def make_cli_config_dir(
     """Create ``{harness_dir}/config`` 0700 and fill it for one CLI run.
 
     The directory is created with no ``exist_ok``: anything already at the
-    name fails the harness rather than being adopted. It holds an empty
-    ``settings.json`` (``--settings`` carries istota's document, so nothing of
-    the operator's own settings applies), a seeded ``.claude.json`` for
-    ``launch_cwd``, and under "subscription" a link to the daemon's
-    ``{home}/.claude/.credentials.json``. Nothing else of ``{home}/.claude``
-    is read or linked. Raises ``OSError``; the caller reports it.
+    name fails the harness rather than being adopted. It holds a
+    ``settings.json`` of ``cleanupPeriodDays`` alone (``--settings`` carries
+    istota's document, so nothing of the operator's own settings applies; the
+    period is here because text-only calls share that document and the daemon's
+    own ``~/.claude``, which the CLI should keep cleaning), a seeded
+    ``.claude.json`` for ``launch_cwd``, and under "subscription" a link to the
+    daemon's ``{home}/.claude/.credentials.json``. Nothing else of
+    ``{home}/.claude`` is read or linked. Raises ``OSError``; the caller
+    reports it.
     """
     config_dir = Path(harness_dir) / "config"
     config_dir.mkdir(mode=0o700)
-    _write_new_file(config_dir / "settings.json", "{}")
+    _write_new_file(
+        config_dir / "settings.json", json.dumps({"cleanupPeriodDays": CLEANUP_PERIOD_DAYS}),
+    )
     _seed_onboarding(config_dir, launch_cwd)
     if auth_mode == "subscription":
         _link_credentials(config_dir, home)
