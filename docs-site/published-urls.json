@@ -452,7 +452,8 @@
     "polling",
     "retention",
     "content",
-    "newsletters-from-gmail"
+    "newsletters-from-gmail",
+    "gmail-labels"
   ],
   "/development/internals/health/": [
     "storage",
@@ -2160,7 +2161,8 @@
     "unsubscribe",
     "check-that-it-worked",
     "related",
-    "add-newsletters-from-gmail"
+    "add-newsletters-from-gmail",
+    "read-a-gmail-label-as-feeds"
   ],
   "/how-to/records/import-bank-transactions/": [
     "get-the-file",
@@ -2697,7 +2699,8 @@
     "where-it-can-be-used",
     "what-is-stored",
     "used-by",
-    "newsletters-for-the-feed-reader"
+    "newsletters-for-the-feed-reader",
+    "gmail-labels-in-the-feed-reader"
   ],
   "/reference/groups/": [
     "what-a-group-has",
@@ -2825,7 +2828,8 @@
     "what-the-author-of-a-feed-can-do",
     "with-the-bot",
     "used-by",
-    "newsletters-from-gmail"
+    "newsletters-from-gmail",
+    "gmail-labels"
   ],
   "/reference/modules/health/": [
     "who-can-see-it",

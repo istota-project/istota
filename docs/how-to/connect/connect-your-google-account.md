@@ -21,7 +21,7 @@ This guide shows you how to let the bot use your Google Drive, Gmail, Calendar, 
 
 Gmail is different in one way: mail to people you have not trusted [waits for your approval](../chat/approve-or-discard-held-mail.md), unless your rule for sending mail says otherwise. With Gmail at read and write, the bot can also label mail and move it to the trash. It cannot delete mail for good. It never reads [the sign-in codes and links that Istota mails you](../../reference/messaging/email.md#mail-the-bot-does-not-read).
 
-With Gmail at read-only or more, you can also have [the newsletters under a Gmail label](../records/follow-feeds.md#add-newsletters-from-gmail) in your feeds. That starts only when you add a label there. What is under it can then be read by every task that can read your feeds.
+With Gmail at read-only or more, you can also have [the mail under a Gmail label](../records/follow-feeds.md#read-a-gmail-label-as-feeds) in your feeds. That starts only when you add a label there. What is under it can then be read by every task that can read your feeds.
 
 ## Connect
 
@@ -58,7 +58,7 @@ In a room with other people, the bot can use your Google account when you ask it
 
 ## Take it all back
 
-1. On the card, choose Disconnect. The bot loses the access, except that a task that is running can go on for up to an hour. Mail from Gmail that waited for approval is discarded. Newsletters from Gmail are read no more, and the issues you have stay in your feeds.
+1. On the card, choose Disconnect. The bot loses the access, except that a task that is running can go on for up to an hour. Mail from Gmail that waited for approval is discarded. Gmail labels are not read into your feeds any more, and the posts you have stay.
 2. **Go to [your Google account's connections](https://myaccount.google.com/connections)**, choose the app and remove its access. Istota's Disconnect deletes what Istota has. It does not tell Google. If you do this step alone, it ends the access as well, and the card asks you to reconnect.
 
 What the bot made or changed at Google stays there. What it read stays in the chats, and files it copied stay in your files in Istota.

@@ -104,9 +104,9 @@ Under `gmail` these run: labels, changing or trashing a message or thread, impor
 
 The owner's own messages reach it, in shared rooms too. A guest's request, somebody else's mail and a task nobody asked for in a shared room do not. A [limited job](sandbox.md#what-each-task-may-reach) needs its owner's approval of `skill:google_workspace`, for Gmail as well.
 
-## Newsletters for the feed reader
+## Gmail labels in the feed reader
 
-A user who adds a Gmail label to [their feeds](modules/feeds.md#newsletters-from-gmail) has it read by a scheduled run, with no task and no model. The run asks Google for a token of its own.
+A user who adds a Gmail label to [their feeds](modules/feeds.md#gmail-labels) has it read by a scheduled run, with no task and no model. The run asks Google for a token of its own.
 
 | Gmail level | The token of that run |
 |---|---|
@@ -123,4 +123,4 @@ The connection is encrypted in Istota's database, one for each user. Disconnect 
 
 - [How to connect Google Workspace](../how-to/connect/connect-google-workspace.md)
 - [How to connect your Google account](../how-to/connect/connect-your-google-account.md)
-- [How to follow feeds](../how-to/records/follow-feeds.md#add-newsletters-from-gmail)
+- [How to follow feeds](../how-to/records/follow-feeds.md#read-a-gmail-label-as-feeds)
