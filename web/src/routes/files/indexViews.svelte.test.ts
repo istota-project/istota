@@ -98,7 +98,7 @@ it('collects the bot folder entries under one section named for the bot', async 
   expect(within(sidebar).getByRole('button', { name: /Linked folders/ })).toBeTruthy();
 });
 
-it('links to the Relics page last, where relics are on', async () => {
+it('links to the Relics page below Groups, where relics are on', async () => {
   identity.user.features.relics = true;
   render(Files);
   const section = await botSection();
@@ -106,7 +106,10 @@ it('links to the Relics page last, where relics are on', async () => {
   expect(link).toHaveAttribute('href', '/relics/');
   expect(link).not.toHaveAttribute('aria-current');
   await within(section).findByRole('link', { name: 'Scripts' });
-  expect(within(section).getAllByRole('link').at(-1)).toBe(link);
+  const labels = within(section)
+    .getAllByRole('link')
+    .map((row) => row.querySelector('.ui-list-row-label')?.textContent?.trim());
+  expect(labels.slice(2, 6)).toEqual(['Rooms', 'Groups', 'Relics', 'Configuration']);
 });
 
 async function openIndex(name: string) {
