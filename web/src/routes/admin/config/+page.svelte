@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
   import { page } from '$app/state';
   import {
     getAdminConfig,
@@ -356,6 +357,14 @@
 
   let sections = $derived(filtered.sections);
 
+  /** The sections that have had focus, whose cards stay drawn from then on. */
+  const usedSections = new SvelteSet<string>();
+
+  function onSectionFocus(event: FocusEvent) {
+    const card = (event.target as HTMLElement).closest<HTMLElement>('.config-section');
+    if (card?.dataset.section) usedSections.add(card.dataset.section);
+  }
+
   let matchCount = $derived(sections.reduce((n, s) => n + s.fields.length + s.secrets.length, 0));
 
   async function load() {
@@ -561,7 +570,7 @@
   onMount(load);
 </script>
 
-<div class="settings config-page card-pane">
+<div class="settings config-page card-pane" onfocusin={onSectionFocus}>
   <LoadState {loading} {error} hasData={!!view}>
     {#if view}
       {#if !view.applier.available}
@@ -770,7 +779,11 @@
       {/if}
 
       {#each sections as section (section.key)}
-        <Card title={section.label} class="config-section">
+        <Card
+          title={section.label}
+          class={usedSections.has(section.key) ? 'config-section used' : 'config-section'}
+          data-section={section.key}
+        >
           {#each section.fields as field (field.key)}
             {#if field.key === 'servarr.apps' && appsForm}
               <ServarrAppsEditor
@@ -939,10 +952,9 @@
     content-visibility: auto;
     contain-intrinsic-size: auto 40rem;
   }
-  /* `auto` also clips paint to the card, which cut off a field's suggestion menu
-     where the browser has no top layer for it. The section being edited is on
-     screen, so lifting the containment there costs nothing. */
-  .config-page :global(.config-section:focus-within) {
+  /* `auto` clips a field's suggestion menu to the card. Kept after focus leaves: WebKit
+     skips even an on-screen card that goes back to `auto` (ISSUE-1535). */
+  .config-page :global(.config-section.used) {
     content-visibility: visible;
   }
 

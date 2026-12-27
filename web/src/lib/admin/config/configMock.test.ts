@@ -56,7 +56,22 @@ it('walks a change from preview to applied and moves started_at', async () => {
     });
     expect(stale).toMatchObject({ status: 409, body: { error: 'config_changed' } });
     const preview = await request('POST', '/admin/config/preview', changeSet);
-    expect(preview.body).toMatchObject({ changed: true, changed_sections: ['logging'] });
+    expect(preview.body).toMatchObject({
+      changed: true,
+      changed_sections: ['logging'],
+      moves: [],
+    });
+    const moving = await request('POST', '/admin/config/preview', {
+      ...changeSet,
+      ops: [],
+      move_to_file: ['sms.twilio.auth_token'],
+    });
+    expect(moving.body).toMatchObject({
+      changed: true,
+      changed_sections: ['sms'],
+      secret_names: ['istota_twilio_auth_token'],
+      moves: [{ label: 'sms.twilio.auth_token', file: 'istota_twilio_auth_token' }],
+    });
 
     const refused = await request('POST', '/admin/config/requests', changeSet);
     expect(refused).toMatchObject({ status: 403, body: { field: 'code' } });

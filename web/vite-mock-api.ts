@@ -6038,6 +6038,7 @@ const mockConfigEditor = {
           admins_changed: false,
           changed_sections: ['logging'],
           secret_names: [],
+          moves: [],
           diff_text:
             '--- config.toml\n+++ config.toml\n [logging]\n-level = "DEBUG"\n+level = "INFO"',
           output_text: 'Updated: config.toml',
@@ -6430,6 +6431,15 @@ function mockConfigPreview(body: any) {
     );
   }
   if (adminsChanged) risky.add('admins');
+  const moves = ((body.move_to_file ?? []) as string[]).map((label) => ({
+    label,
+    file: MOCK_FILE_CREDENTIALS[label],
+  }));
+  for (const { label } of moves) {
+    sections.add(label.split('.')[0]);
+    diff.push(`-${label}`);
+  }
+  const secretNames = [...new Set([...Object.keys(secrets), ...moves.map((m) => m.file)])].sort();
   const errors: string[] = [];
   if (adminsChanged && !body.admins.includes('carol')) {
     errors.push('the admin list must contain you');
@@ -6438,11 +6448,12 @@ function mockConfigPreview(body: any) {
     diff: diff.length ? ['--- config.toml', '+++ config.toml', ...diff] : [],
     problems: { blocking: [], warnings: [] },
     errors,
-    changed: ops.length > 0 || Object.keys(secrets).length > 0 || adminsChanged,
+    changed: ops.length > 0 || Object.keys(secrets).length > 0 || moves.length > 0 || adminsChanged,
     changed_sections: [...sections].sort(),
-    changed_keys: ops.length,
+    changed_keys: ops.length + moves.length,
     risky_keys: [...risky].sort(),
-    secret_names: Object.keys(secrets).sort(),
+    secret_names: secretNames,
+    moves,
     admins_changed: adminsChanged,
     running_tasks: 1,
     base_digest: state.digest,
@@ -6477,6 +6488,7 @@ function mockRawPreview(raw: string, ops: any[], secrets: Record<string, string>
     changed_keys: diff.length,
     risky_keys: [],
     secret_names: Object.keys(secrets).sort(),
+    moves: [],
     admins_changed: false,
     running_tasks: 1,
     base_digest: mockConfigEditor.digest,
@@ -6540,6 +6552,7 @@ function mockConfigSubmit(body: any) {
       admins_changed: preview.admins_changed,
       changed_sections: preview.changed_sections,
       secret_names: preview.secret_names,
+      moves: preview.moves.map((move: { label: string }) => move.label),
       diff_text: preview.diff.join('\n'),
       output_text: null,
       created_at: mockIso(),
