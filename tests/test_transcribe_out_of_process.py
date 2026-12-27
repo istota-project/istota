@@ -66,7 +66,7 @@ class TestResults:
         assert ocr_image_out_of_process(shot, timeout=12.5) == {"status": "ok", **fields}
         # Automatic OCR runs the normal mode once, never a second enhanced pass.
         [(op, params, kwargs)] = calls
-        assert (op, params) == ("ocr", {"words": True, "preprocess": False})
+        assert (op, params) == ("ocr", {"words": True, "preprocess": False, "languages": []})
         assert kwargs["timeout"] == 12.5
 
     @pytest.mark.parametrize("change", [

@@ -132,6 +132,10 @@ class UserProfile:
     # never chosen. Read through `i18n.languages.language_for`, which answers
     # English for a tag the operator no longer lists.
     language: str = ""
+    # The languages text in the user's pictures and scans is in, the most common
+    # first: canonical tags, empty for none chosen. Read through
+    # `i18n.document_languages.resolve`.
+    document_languages: list[str] = field(default_factory=list)
     # Legacy migration input; new delivery preferences belong to the group.
     default_briefings: bool = True
     # Deliver briefing email as multipart/alternative (HTML + plain) — default on.
@@ -172,7 +176,8 @@ _PROFILE_COLUMNS = (
     "routing", "default_destination", "default_room",
     "outbound_approval", "answer_unknown_senders", "correspondent_user_md",
     "external_turn_display", "relay_delivery",
-    "calendar_delivery", "language", "default_briefings", "briefing_email_html",
+    "calendar_delivery", "language", "document_languages",
+    "default_briefings", "briefing_email_html",
     "timezone_follow_location", "show_nav_unread_badges", "chat_read_on_view",
     "push_chat_alerts", "push_preview", "push_inbox_categories",
     "google_scopes", "quick_notes_folder", "correspondent_scopes",
@@ -184,7 +189,7 @@ _DICT_COLUMNS = frozenset({"routing", "google_scopes", "push_inbox_categories"})
 _LIST_COLUMNS = frozenset({
     "email_addresses", "disabled_skills", "trusted_email_senders",
     "quiet_email_senders", "disabled_modules", "correspondent_scopes",
-    "weak_turn_scopes",
+    "weak_turn_scopes", "document_languages",
 })
 # Columns stored as INTEGER 0/1 booleans, mapped to the default a missing
 # value means. Per-column rather than one shared default: the briefing pair are
@@ -225,6 +230,7 @@ SELF_EDITABLE_FIELDS = (
     "briefing_email_html", "timezone_follow_location", "show_nav_unread_badges", "chat_read_on_view",
     "external_turn_display", "relay_delivery", "push_chat_alerts", "push_preview", "push_inbox_categories",
     "quick_notes_folder", "calendar_delivery", "weak_turn_scopes", "language",
+    "document_languages",
 )
 ADMIN_EDITABLE_FIELDS = (
     "display_name", "timezone", "email_addresses",
@@ -232,7 +238,7 @@ ADMIN_EDITABLE_FIELDS = (
     "answer_unknown_senders", "correspondent_user_md",
     "disabled_skills", "disabled_modules",
     "max_foreground_workers", "max_background_workers", "sms_phone_number",
-    "correspondent_scopes", "weak_turn_scopes", "language",
+    "correspondent_scopes", "weak_turn_scopes", "language", "document_languages",
 )
 
 
@@ -275,12 +281,17 @@ def stored_correspondent_scopes(conn: sqlite3.Connection, user_id: str) -> list[
     A database without the column, or a value that is not a JSON array of
     strings, reads as none, with a WARNING.
     """
-    return _stored_scope_widening(conn, user_id, "correspondent_scopes")
+    return _stored_name_list(conn, user_id, "correspondent_scopes")
 
 
 def stored_weak_turn_scopes(conn: sqlite3.Connection, user_id: str) -> list[str]:
     """`stored_correspondent_scopes` for what an SMS turn keeps."""
-    return _stored_scope_widening(conn, user_id, "weak_turn_scopes")
+    return _stored_name_list(conn, user_id, "weak_turn_scopes")
+
+
+def stored_document_languages(conn: sqlite3.Connection, user_id: str) -> list[str]:
+    """`stored_correspondent_scopes` for the languages of the user's documents."""
+    return _stored_name_list(conn, user_id, "document_languages")
 
 
 def stored_correspondence_choices(
@@ -309,8 +320,8 @@ def stored_correspondence_choices(
     return row[0] or "", row[1] or ""
 
 
-def _stored_scope_widening(conn: sqlite3.Connection, user_id: str, column: str) -> list[str]:
-    # `column` is one of the two literals above, never caller data.
+def _stored_name_list(conn: sqlite3.Connection, user_id: str, column: str) -> list[str]:
+    # `column` is one of the three literals above, never caller data.
     try:
         row = conn.execute(
             f"SELECT {column} FROM user_profiles WHERE user_id = ?",
@@ -630,6 +641,7 @@ def _row_to_profile(row: sqlite3.Row, *, strict: bool = False) -> UserProfile:
         relay_delivery=str(_row_get(row, "relay_delivery") or ""),
         calendar_delivery=str(_row_get(row, "calendar_delivery") or "invite"),
         language=str(_row_get(row, "language") or ""),
+        document_languages=_parse_json_list(_row_get(row, "document_languages")),
         default_briefings=_coerce_bool(_row_get(row, "default_briefings"), True),
         briefing_email_html=_coerce_bool(
             _row_get(row, "briefing_email_html"), True,
@@ -915,6 +927,8 @@ def _same_value(col: str, current: object, value: object) -> bool:
     stored is never an edit. Each column compares the way ``update_profile``
     would store it.
     """
+    if col == "document_languages":
+        return list(current or []) == _normalized_profile_value(col, value)
     if col in _LIST_COLUMNS:
         return list(current or []) == list(value or [])
     if col in _DICT_COLUMNS:
@@ -1371,6 +1385,7 @@ def insert_profile(conn: sqlite3.Connection, profile: UserProfile, *, replace: b
         profile.relay_delivery or "",
         profile.calendar_delivery or "invite",
         _normalized_profile_value("language", profile.language),
+        json.dumps(_normalized_profile_value("document_languages", profile.document_languages)),
         1 if profile.default_briefings else 0,
         1 if profile.briefing_email_html else 0,
         1 if profile.timezone_follow_location else 0,
@@ -1736,6 +1751,11 @@ def _normalized_profile_value(col: str, value: object) -> object:
         return validate_correspondent_scopes(value)
     if col == "weak_turn_scopes":
         return validate_weak_turn_scopes(value)
+    if col == "document_languages":
+        # Shape only, as for `language`: what is installed can change, and the
+        # web PUT is the writer that checks it.
+        from istota.i18n.document_languages import canonical_list
+        return canonical_list(value)
     if col in _LIST_COLUMNS:
         return list(value or [])
     if col == "push_inbox_categories":

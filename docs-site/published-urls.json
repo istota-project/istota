@@ -2699,7 +2699,8 @@
     "what-stays-english",
     "how-a-translation-is-made",
     "the-language-in-a-link",
-    "used-by"
+    "used-by",
+    "document-languages"
   ],
   "/reference/memory/": [
     "what-is-kept",

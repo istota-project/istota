@@ -48,7 +48,13 @@ def normalize(value: object) -> str:
     if len(text) > _MAX_TAG_CHARS:
         raise ValueError("a language tag is at most 35 characters")
     try:
-        locale = Locale.parse(text.replace("_", "-"), sep="-")
+        tag = text.replace("_", "-")
+        language, _, rest = tag.partition("-")
+        if len(language) == 3 and rest:
+            # Babel swaps a whole alias in for `srp`, `sr-Cyrl-RS`, and the
+            # script and territory given with it would be lost.
+            tag = f"{Locale.parse(language).language}-{rest}"
+        locale = Locale.parse(tag, sep="-")
     except (ValueError, TypeError, UnknownLocaleError):
         raise ValueError(f"not a language tag: {text!r}") from None
     if locale.variant:

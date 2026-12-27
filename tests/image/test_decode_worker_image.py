@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.support import tesseract_packs
+
 from .conftest import assert_ok, run_in
 from .test_cli_harness_init import _BWRAP_GRANT
 
@@ -47,3 +49,17 @@ def test_each_operation_answers_a_picture(report, op):
 
 def test_tesseract_reads_in_there(report):
     assert report["ocr"]["fields"]["text"] == "Account 12345"
+
+
+@pytest.mark.parametrize("tag", ["pl", "uk"])
+def test_a_letter_keeps_its_letters_in_its_own_language(report, tag):
+    letter = report["languages"][tag]
+    assert letter["chosen"] == letter["sent"]
+    assert letter["english"] != letter["sent"]
+
+
+def test_every_debian_language_is_there_and_no_script_data(report):
+    listed = {line.strip() for line in report["listed"]} - {""}
+    # Debian may add one; the recorded ones have to stay.
+    assert set(tesseract_packs.CODES) <= listed
+    assert not {code for code in listed if "/" in code}

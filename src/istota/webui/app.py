@@ -4454,8 +4454,9 @@ async def admin_user_update(
             else:
                 # No room-bearing field is admin-editable, so the target's
                 # room membership is never consulted here.
-                updates[field] = coerce_profile_field(
-                    field, value, user_id, getattr(current, field, None),
+                # Off the loop: `document_languages` may ask Tesseract.
+                updates[field] = await asyncio.to_thread(
+                    coerce_profile_field, field, value, user_id, getattr(current, field, None),
                 )
         except ValueError as exc:
             return _FieldRefusal(400, "invalid_field", [field], str(exc)).response()
@@ -21247,6 +21248,8 @@ _PROFILE_FIELD_SPECS: dict[str, dict] = {
     "timezone":               {"type": "str"},
     # A tag the operator lists under `[i18n] languages`, or '' for English.
     "language":               {"type": "language"},
+    # Up to three languages Tesseract has data for, in order.
+    "document_languages":     {"type": "document_languages"},
     # `talk_channel`, not `str`: both are delivery targets the runtime config
     # reads straight out of the row, so an unchecked write here is a standing
     # post into any conversation whose token the caller has seen (ISSUE-475).
@@ -21879,6 +21882,20 @@ def coerce_profile_field(
         if tag and tag not in offered and tag != (stored or ""):
             raise ValueError(refusal)
         return tag
+    if t == "document_languages":
+        from istota.i18n import document_languages
+        tags = document_languages.canonical_list(value)
+        found = document_languages.installed()
+        # One whose data is gone stays until the user takes it off.
+        new = [tag for tag in tags if tag not in (stored or [])]
+        if new and found is None:
+            raise ValueError(
+                "document languages cannot be added now: the text recognition on this server does not answer",
+            )
+        unknown = [tag for tag in new if not found.code(tag)]
+        if unknown:
+            raise ValueError(f"no text recognition data for: {', '.join(unknown)}")
+        return tags
     if t == "enum":
         # Rejected rather than folded onto the default: a value the code does
         # not recognize is stored as-is and read back as the default, so the
@@ -21983,6 +22000,7 @@ def _relay_delivery_options(user_id: str) -> list[dict]:
 async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
     """Return the current user's profile fields (no plaintext secrets)."""
     from istota import user_profiles
+    from istota.i18n import document_languages
     from istota.i18n import languages as i18n_languages
     from istota.mail.outbound_policy import (
         VALID_POLICIES, below_floor, install_default, resolve_policy,
@@ -22015,6 +22033,13 @@ async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
         "language": profile.language,
         # Empty when `[i18n]` is off, which hides the field.
         "language_options": i18n_languages.options(_config),
+        "document_languages": profile.document_languages,
+        # What Tesseract has data for; empty when it does not answer, and the
+        # page then only keeps or removes what is stored.
+        "document_language_options": await asyncio.to_thread(
+            document_languages.options, profile.document_languages,
+        ),
+        "document_languages_max": document_languages.MAX_LANGUAGES,
         "email_addresses": profile.email_addresses,
         "trusted_email_senders": profile.trusted_email_senders,
         "quiet_email_senders": profile.quiet_email_senders,

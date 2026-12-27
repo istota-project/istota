@@ -137,7 +137,7 @@ def ocr_calls(monkeypatch):
         }
     }
 
-    def fake(path, timeout=60.0, *, config=None):
+    def fake(path, timeout=60.0, *, languages=(), config=None):
         calls.append((path, timeout))
         return calls.state["reply"](path)
 
@@ -148,7 +148,7 @@ def ocr_calls(monkeypatch):
 @pytest.fixture
 def no_ocr(monkeypatch):
     """Refuse to let a test spawn Tesseract without saying so."""
-    def fake(path, timeout=60.0, *, config=None):
+    def fake(path, timeout=60.0, *, languages=(), config=None):
         return {"status": "ok", "text": "", "confidence": 0, "word_count": 0}
 
     monkeypatch.setattr(image_attachments, "ocr_image_out_of_process", fake)
@@ -1687,7 +1687,7 @@ class TestOcrConcurrency:
         live = {"now": 0, "peak": 0}
         lock = threading.Lock()
 
-        def fake(path, timeout=60.0, *, config=None):
+        def fake(path, timeout=60.0, *, languages=(), config=None):
             with lock:
                 live["now"] += 1
                 live["peak"] = max(live["peak"], live["now"])
@@ -1714,7 +1714,7 @@ class TestOcrConcurrency:
         live = {"now": 0, "peak": 0}
         lock = threading.Lock()
 
-        def fake(path, timeout=60.0, *, config=None):
+        def fake(path, timeout=60.0, *, languages=(), config=None):
             with lock:
                 live["now"] += 1
                 live["peak"] = max(live["peak"], live["now"])
@@ -1735,7 +1735,7 @@ class TestOcrConcurrency:
         """A late first child must not reorder the rendered blocks."""
         srcs = [_png(tmp_path / f"n{n}.png") for n in range(4)]
 
-        def fake(path, timeout=60.0, *, config=None):
+        def fake(path, timeout=60.0, *, languages=(), config=None):
             # The first image's child is the slowest to answer.
             time.sleep(0.2 if path.endswith("_n0.png") or "n0" in Path(path).name else 0.01)
             return {
@@ -1775,7 +1775,7 @@ class TestOcrConcurrency:
         """
         srcs = [_png(tmp_path / f"n{n}.png") for n in range(5)]
 
-        def fake(path, timeout=60.0, *, config=None):
+        def fake(path, timeout=60.0, *, languages=(), config=None):
             return {
                 "status": "ok",
                 "text": "w " * image_attachments.OCR_MAX_CHARS_TOTAL,
@@ -1846,7 +1846,7 @@ class TestOcrConcurrency:
         lock = threading.Lock()
         cancelled = threading.Event()
 
-        def fake(path, timeout=60.0, *, config=None):
+        def fake(path, timeout=60.0, *, languages=(), config=None):
             with lock:
                 started.append(path)
             cancelled.set()

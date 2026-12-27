@@ -40,6 +40,10 @@ RUN --mount=type=cache,id=istota-apt-archives,target=/var/cache/apt-build,sharin
     && mkdir -p /var/cache/apt-build/partial \
     && echo 'Dir::Cache::Archives "/var/cache/apt-build";' > /etc/apt/apt.conf.d/zz-build-cache \
     && apt-get update && apt-get upgrade -y \
+    # Every Tesseract language Debian has: a user picks theirs in Settings, and
+    # the image is not built again for one. `osd` finds a page's script; the
+    # script-* packages and `all`, which pulls them in, are left out.
+    && tesseract_packs="$(apt-cache pkgnames tesseract-ocr- | grep -Ev '^tesseract-ocr-(all|script-.*)$')" \
     && apt-get install -y --no-install-recommends \
     curl git sqlite3 \
     # Bubblewrap sandbox (per-invocation filesystem isolation)
@@ -47,7 +51,7 @@ RUN --mount=type=cache,id=istota-apt-archives,target=/var/cache/apt-build,sharin
     # WeasyPrint (accounting/invoicing)
     libpango-1.0-0 libpangocairo-1.0-0 libgdk-pixbuf-2.0-0 libffi-dev libcairo2 \
     # Tesseract OCR (transcribe skill)
-    tesseract-ocr \
+    tesseract-ocr ${tesseract_packs} \
     # pdftotext / pdftoppm (health module: text-native PDF extraction and
     # page rasterising for OCR)
     poppler-utils \

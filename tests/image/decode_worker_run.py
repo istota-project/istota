@@ -14,8 +14,18 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 from istota.config import Config
+from istota.i18n import document_languages
 from istota.sandbox import decode_child, decode_worker
 from istota.sandbox.child_env import clean_env
+
+# fonts-dejavu-core, which fontconfig brings. Pillow's own font has neither alphabet.
+FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+
+# Letters English data does not have, in Latin script and in another one.
+LETTERS = {
+    "pl": "Zgłoś się na czczo między ósmą a dziewiątą",
+    "uk": "Будь ласка, прийдіть натще до кабінету",
+}
 
 PROBE = """
 import json, os, socket
@@ -83,7 +93,28 @@ def main() -> None:
             report[op] = {"fields": answer.fields, "blobs": [len(blob) for blob in answer.blobs]}
         except decode_worker.DecodeError as exc:
             report[op] = {"error": exc.code, "name": exc.name}
+    report["languages"] = {tag: _read_letter(tag, text, config) for tag, text in LETTERS.items()}
+    listed = subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True, timeout=60)
+    report["listed"] = listed.stdout.split("\n")[1:]
     print(json.dumps(report))
+
+
+def _read_letter(tag: str, text: str, config: Config) -> dict:
+    """What comes back for ``text``, read as English and in the resolver's languages."""
+    font = ImageFont.truetype(FONT, 44)
+    picture = Image.new("RGB", (int(font.getlength(text)) + 60, 140), "white")
+    ImageDraw.Draw(picture).text((30, 40), text, fill="black", font=font)
+    png = io.BytesIO()
+    picture.save(png, "PNG")
+    found = {"sent": text}
+    chosen = document_languages.resolve(config, "", [tag])
+    for name, codes in (("english", []), ("chosen", list(chosen.codes))):
+        answer = decode_worker.decode(
+            "ocr", png.getvalue(), {"words": True, "preprocess": False, "languages": codes},
+            timeout=90, max_output=1 << 23, config=config,
+        )
+        found[name] = answer.fields["text"]
+    return found
 
 
 def _mp4() -> bytes:

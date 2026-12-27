@@ -60,6 +60,7 @@ class TestCmdOcr:
         args = MagicMock()
         args.image_path = str(tmp_path / "nonexistent.png")
         args.preprocess = False
+        args.lang = None
 
         result = cmd_ocr(args)
 
@@ -80,6 +81,7 @@ class TestCmdOcr:
         args = MagicMock()
         args.image_path = str(image_path)
         args.preprocess = False
+        args.lang = None
 
         result = cmd_ocr(args)
 
@@ -102,6 +104,7 @@ class TestCmdOcr:
         args = MagicMock()
         args.image_path = str(image_path)
         args.preprocess = True
+        args.lang = None
 
         result = cmd_ocr(args)
 
@@ -124,6 +127,7 @@ class TestCmdOcr:
         args = MagicMock()
         args.image_path = str(image_path)
         args.preprocess = False
+        args.lang = None
 
         result = cmd_ocr(args)
 
@@ -146,6 +150,7 @@ class TestCmdOcr:
         args = MagicMock()
         args.image_path = str(image_path)
         args.preprocess = False
+        args.lang = None
 
         result = cmd_ocr(args)
 
@@ -161,6 +166,7 @@ class TestCmdOcr:
         args = MagicMock()
         args.image_path = str(image_path)
         args.preprocess = False
+        args.lang = None
 
         result = cmd_ocr(args)
 
@@ -178,6 +184,7 @@ class TestCmdOcr:
         args = MagicMock()
         args.image_path = str(image_path)
         args.preprocess = False
+        args.lang = None
 
         result = cmd_ocr(args)
 
@@ -323,12 +330,13 @@ class TestOneTesseractPassPerCall:
         args = MagicMock()
         args.image_path = str(image_path)
         args.preprocess = False
+        args.lang = None
 
         result = cmd_ocr(args)
 
         assert mock_to_data.call_count == 1
         assert mock_to_string.call_count == 0
-        assert set(result) == {"status", "text", "confidence", "word_count"}
+        assert set(result) == {"status", "text", "confidence", "word_count", "languages"}
         assert result["text"] == "Hello World"
 
     @patch("istota.lib.ocr_leaf.pytesseract.image_to_data")
@@ -347,6 +355,7 @@ class TestOneTesseractPassPerCall:
         args = MagicMock()
         args.image_path = str(image_path)
         args.preprocess = False
+        args.lang = None
 
         result = cmd_ocr(args)
 
@@ -368,6 +377,7 @@ class TestOneTesseractPassPerCall:
         args = MagicMock()
         args.image_path = str(image_path)
         args.preprocess = False
+        args.lang = None
 
         result = cmd_ocr(args)
 

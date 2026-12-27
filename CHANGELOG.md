@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `[transcription] model` chooses the model that turns voice messages into text: `cohere-2b` (the default), `cohere-nano` for machines with little memory, a GGUF file on Hugging Face, or an empty value to turn transcription off. `istota setup` asks for it, in the terminal, in the browser and with `--speech-model`. `istota doctor` says whether the model is there.
 - A voice message in a language the model does not know is usually refused, and the bot says which language it heard and asks for the text. Some still get through, mostly very short ones, and come back as wrong text.
 - When a recording gives no text, the bot says why: the model is still downloading, memory was short, the recording was too long, or no speech was heard.
+- The text in pictures and scans is read in your language, where it was always read as English before. Under Document languages in Settings you can choose up to 3 languages, and the bot can read one picture again in another. The image holds the data for every language Debian packages, which adds about 340 MB to it.
 
 ### Changed
 

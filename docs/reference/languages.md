@@ -49,6 +49,22 @@ On a server where a language is in use, a page with a made-up link and that lang
 
 A page that cannot reach the server is in English.
 
+## Document languages
+
+The text in a picture is read by Tesseract, which has to be told the language. Each user can choose up to 3 document languages in Settings, in the Identity card, with the most common one first. This choice does not change the language of Istota's messages. An operator can set it with [`istota user ensure --document-language`](cli/istota.md#options-of-user-ensure) or a [settings plan](settings-plan.md).
+
+A picture is read in the first of these that is there, and always in English too:
+
+1. Languages named for one picture, as in "read this again, it is in Czech"
+2. The user's document languages
+3. The language the user gets Istota's messages in
+
+This holds for pictures sent to the bot and pictures the bot reads itself. The order matters little for clean print and more for a poor scan. Each language makes reading slower.
+
+The stack's image has every language that Debian packages for Tesseract, about 120. A language whose data is missing is left out, and the rest and English are used. Settings then shows it as not installed, and `istota doctor` names it in [`runtime.document_languages`](doctor-checks.md#runtime).
+
+Tags are written as above. A territory is dropped, so `pt-BR` is kept as `pt`. A language with two scripts has a tag for each, such as `sr` and `sr-Latn`. The name Tesseract uses for a language is accepted as well, which is the only way to name an old form such as `spa_old`.
+
 ## Used by
 
 - [How to change your language](../how-to/chat/change-your-language.md)
