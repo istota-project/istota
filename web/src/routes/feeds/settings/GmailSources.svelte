@@ -202,8 +202,18 @@
     return `${n} ${n === 1 ? one : many}`;
   }
 
+  function intervalText(minutes: number): string {
+    const [n, unit] =
+      minutes % 1440 === 0
+        ? [minutes / 1440, 'day']
+        : minutes % 60 === 0
+          ? [minutes / 60, 'hour']
+          : [minutes, 'minute'];
+    return n === 1 ? unit : `${n} ${unit}s`;
+  }
+
   function readingText(source: FeedSource): string {
-    const every = `Checked every ${count(source.poll_interval_minutes, 'minute', 'minutes')}.`;
+    const every = `Checked every ${intervalText(source.poll_interval_minutes)}.`;
     return source.category ? `Category ${categoryTitle(source.category)}. ${every}` : every;
   }
 
@@ -515,8 +525,12 @@
   }
 
   /* As cards, the date and the category share the line under the title, the
-     category last since it can be empty. */
+     category last since it can be empty. The title takes the first line but for
+     the menu, or a short date would move up beside it. */
   @container (max-width: 40rem) {
+    .newsletters :global(td.cell-primary) {
+      flex-basis: calc(100% - 3rem);
+    }
     .newsletters :global(td.newsletter-fact) {
       flex: 0 1 auto;
       color: var(--text-muted);

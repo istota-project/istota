@@ -143,6 +143,20 @@ describe('the labels', () => {
     expect(within(table()).getAllByRole('row')).toHaveLength(3);
   });
 
+  it.each([
+    [90, '90 minutes'],
+    [60, 'hour'],
+    [180, '3 hours'],
+    [1440, 'day'],
+    [10080, '7 days'],
+  ])('says %i minutes as every %s', async (minutes, said) => {
+    vi.mocked(getFeedSources).mockResolvedValue(
+      answer([source({ poll_interval_minutes: minutes })]),
+    );
+    await mountPage();
+    expect(block()).toHaveTextContent(`Checked every ${said}.`);
+  });
+
   it('draws merged newsletters as one row, and tells a split one by its text', async () => {
     vi.mocked(getFeedSources).mockResolvedValue(
       answer([
