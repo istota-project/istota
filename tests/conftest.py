@@ -15,7 +15,7 @@ from .support.env_isolation import (
     SUITE_ENV_DEFAULTS,
     scrubbed_env_names,
 )
-from .support import drift, testmon_compat
+from .support import drift, model_cli, testmon_compat
 
 # At import, and this file is the right place for it in both directions.
 # Early enough: testmon reaches the patched method from `pytest_configure`
@@ -281,6 +281,23 @@ def _no_subscription_usage_lookups(monkeypatch):
 
     monkeypatch.setattr(discovery, "_anthropic_transport", _refuse_discovery)
     monkeypatch.setattr(discovery, "_http_transport", _refuse_discovery)
+
+
+@pytest.fixture(scope="session")
+def _refusing_claude_dir(tmp_path_factory):
+    directory = tmp_path_factory.mktemp(model_cli.STUB_DIR_NAME)
+    model_cli.write_refusing_claude(directory)
+    return directory
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _no_real_model_cli(request, _refusing_claude_dir):
+    """A test that reaches the CLI brain gets a `claude` that fails, never the
+    developer's signed-in one. Module scope, so a module's own fixtures are
+    covered and the `live` tier, which marks whole modules, is not.
+    See `tests/support/model_cli.py`."""
+    with model_cli.no_real_claude(request.node, _refusing_claude_dir):
+        yield
 
 
 @pytest.fixture(autouse=True)
