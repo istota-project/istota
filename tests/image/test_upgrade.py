@@ -1450,3 +1450,144 @@ class TestGroupOwnedRoomsUpgrade:
             "Group upgrade linked": ["upgrade-group", "room"],
             "Group upgrade plain": [None, "room"],
         }
+
+
+@dataclass(frozen=True)
+class MemoryRooms:
+    """`seed/memory_rooms.py state` at each step, and what the product found."""
+
+    anchor: Anchor
+    old: dict
+    migrated: dict
+    maintained: dict
+    replayed: dict
+    found: dict
+    log: str
+
+
+@pytest.fixture(scope="session")
+def memory_rooms(volume_upgrade, istota_image, tmp_path_factory) -> MemoryRooms:
+    """An old release's index, through `init` and the daily maintenance pass.
+
+    The old release wrote a finished turn under its user and again under its
+    room. Its rows are made here and its vectors by the new image's sqlite-vec,
+    since the old image is not built.
+    """
+    root = tmp_path_factory.mktemp("upgrade-memory-rooms")
+    config_dir = root / "config"
+    shutil.copytree(volume_upgrade.config_dir, config_dir)
+    config_file = config_dir / "config.toml"
+    config = tomllib.loads(config_file.read_text())
+    config["workspace_path"] = "/data/db/workspace"
+    config.pop("nextcloud_mount_path", None)
+    config.pop("workspace_mount_path", None)
+    config["nextcloud"]["url"] = ""
+    config_file.write_text(toml_write.dumps(config))
+
+    db_dir = root / "db"
+    path = upgrade.build_anchor_db(REPO, volume_upgrade.anchor.commit, db_dir / "istota.db")
+    (db_dir / "workspace").mkdir()
+    with_vector = []
+    with sqlite3.connect(path) as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(memory_chunks)")}
+        now = conn.execute("SELECT datetime('now', '-1 day')").fetchone()[0]
+        hours_later = conn.execute("SELECT datetime('now', '-20 hours')").fetchone()[0]
+
+        def add(namespace, source_id, text, *, chunk=0, vector=True, written=now):
+            row_id = conn.execute(
+                "INSERT INTO memory_chunks(user_id,source_type,source_id,chunk_index,content,"
+                "content_hash,metadata_json,created_at) VALUES (?,'conversation',?,?,?,?,?,?)",
+                (namespace, source_id, chunk, text, hashlib.sha256(text.encode()).hexdigest(),
+                 json.dumps({"task_id": source_id}), written),
+            ).lastrowid
+            if vector:
+                with_vector.append(str(row_id))
+
+        for namespace in ("upgradeuser", "channel:one"):
+            add(namespace, "101", "the cottonwood permit is filed")
+            add(namespace, "101", "and its second half", chunk=1)
+        add("upgradeuser", "102", "the heronstone delivery is late", vector=False)
+        add("channel:two", "102", "the heronstone delivery is late")
+        for namespace in ("bob", "channel:one"):
+            add(namespace, "103", "the quokkafern code changed", vector=False)
+        add("upgradeuser", "104", "a turn in no room")
+        add("channel:one", "105", "a turn of nobody here")
+        add("upgradeuser", "106", "indexed again later", written=hours_later)
+        add("channel:one", "106", "indexed again later")
+        add("upgradeuser", "107", "Done.")
+        add("channel:one", "108", "Done.")
+    conn.close()
+    require_the_anchor_predates(
+        volume_upgrade.anchor, "room_namespace" in columns, "memory_chunks.room_namespace")
+
+    logs = []
+
+    def run(script):
+        done = _docker_run(istota_image, config_dir, db_dir, ["-c", script], mounts=[(SEED_DIR, "/seed")])
+        assert done.returncode == 0, done.stdout + done.stderr
+        logs.append(done.stderr)
+        return done.stdout
+
+    def witness(command):
+        return run(f"python /seed/memory_rooms.py {command}")
+
+    def state():
+        return json.loads(witness("state /data/db/istota.db"))
+
+    def init_and_maintain():
+        run(_istota("init"))
+        migrated = state()
+        run(f"ISTOTA_CONFIG_PATH={upgrade.CONTAINER_CONFIG} python /seed/memory_rooms.py maintain")
+        return migrated, state()
+
+    witness(f"vectors /data/db/istota.db {' '.join(with_vector)}")
+    old = state()
+    migrated, maintained = init_and_maintain()
+    found = json.loads(witness(
+        "search /data/db/istota.db cottonwood upgradeuser bob channel:one channel:two"))
+    _, replayed = init_and_maintain()
+    return MemoryRooms(volume_upgrade.anchor, old, migrated, maintained, replayed, found, "\n".join(logs))
+
+
+class TestMemoryRoomRows:
+    """A room turn an old release indexed twice becomes one row that both read."""
+
+    def test_the_old_index_had_a_row_for_each_reader(self, memory_rooms):
+        """Otherwise the rest has nothing to observe."""
+        assert len(memory_rooms.old["rows"]) == 14
+        assert not any(room for _user, room, _source in memory_rooms.old["rows"])
+        assert len(memory_rooms.old["vectors"]) == 11
+
+    def test_init_changes_nothing_that_is_stored(self, memory_rooms):
+        assert memory_rooms.migrated == memory_rooms.old
+
+    def test_a_turn_of_a_user_in_a_room_is_one_row(self, memory_rooms):
+        assert sorted(memory_rooms.maintained["rows"], key=str) == sorted([
+            ["upgradeuser", "channel:one", "101"], ["upgradeuser", "channel:one", "101"],
+            ["upgradeuser", "channel:two", "102"], ["bob", "channel:one", "103"],
+            ["upgradeuser", None, "104"], ["channel:one", None, "105"],
+            # Written hours apart, so each keeps the date its reader loses it on.
+            ["upgradeuser", None, "106"], ["channel:one", None, "106"],
+            # One text of two turns.
+            ["upgradeuser", None, "107"], ["channel:one", None, "108"],
+        ], key=str), memory_rooms.log
+
+    def test_every_namespace_reads_what_it_read(self, memory_rooms):
+        """Text, source, date, text index and vector alike."""
+        expected = json.loads(json.dumps(memory_rooms.old["reads"]))
+        assert set(expected) == {"upgradeuser", "bob", "channel:one", "channel:two"}
+        # Only the room's row had this vector, and the row that stays is the user's.
+        assert expected["upgradeuser"]["102#0"]["vector"] is None
+        expected["upgradeuser"]["102#0"]["vector"] = "right"
+        assert memory_rooms.maintained["reads"] == expected, memory_rooms.log
+
+    def test_no_vector_is_left_without_a_row(self, memory_rooms):
+        assert set(memory_rooms.maintained["vectors"]) <= set(memory_rooms.maintained["ids"])
+        assert len(memory_rooms.maintained["vectors"]) == 9
+
+    def test_the_products_own_search_finds_it_from_both_sides(self, memory_rooms):
+        assert memory_rooms.found == {
+            "upgradeuser": ["101"], "channel:one": ["101"], "bob": [], "channel:two": []}
+
+    def test_another_update_and_another_day_change_nothing(self, memory_rooms):
+        assert memory_rooms.replayed == memory_rooms.maintained
