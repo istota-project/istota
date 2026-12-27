@@ -32,6 +32,7 @@ LISTEN = """if (window === top) {
 }"""
 WORDS = """<!doctype html><title>Words</title><body><p id="count"></p><p id="session"></p>
 <button id="more">More</button> <button id="again">Again</button>
+<form id="add"><input id="typed" required><button>Add</button></form><p id="added"></p>
 <a id="down" href="#end">Down</a> <a id="out" href="%s">Out</a>
 <div style="height: 3000px"></div><h2 id="end">The end</h2><script>
 const show = () => { count.textContent = 'count ' + localStorage.getItem('count');
@@ -39,6 +40,7 @@ const show = () => { count.textContent = 'count ' + localStorage.getItem('count'
 more.onclick = () => { localStorage.setItem('count', Number(localStorage.getItem('count')) + 1);
   sessionStorage.setItem('seen', 'yes'); show(); };
 again.onclick = () => location.reload();
+add.onsubmit = (e) => { e.preventDefault(); added.textContent += typed.value + ";"; typed.value = ""; };
 show();</script></body>"""
 
 
@@ -186,6 +188,14 @@ def works(probe, context):
         frame.locator("#more").click()
     done["saved"] = saved.value.status
     done["session"] = frame.locator("#session").text_content()
+
+    # The sandbox allows no forms, so without `storage.js` none of these reaches the page.
+    frame.locator("#add button").click()
+    frame.locator("#typed").fill("by button")
+    frame.locator("#add button").click()
+    frame.locator("#typed").fill("by Enter")
+    frame.locator("#typed").press("Enter")
+    done["added"] = frame.locator("#added").text_content()
     page.reload()
     done["after_reload"] = [frame.locator("#count").text_content(), frame.locator("#session").text_content()]
 

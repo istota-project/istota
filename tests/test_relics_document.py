@@ -87,14 +87,14 @@ globalThis.window = globalThis;
 globalThis.parent = {postMessage: (message, target) => sent.push([message, target])};
 globalThis.document = {currentScript: {remove() {}}};
 globalThis.location = {href: "https://istota.example.com/istota/relics/a/document"};
-globalThis.addEventListener = (type, listener) => { listeners[type] = listener; };
+globalThis.addEventListener = (type, listener) => { (listeners[type] ??= []).push(listener); };
 Object.defineProperty(globalThis, "localStorage", {configurable: true, get() { throw new Error("no storage"); }});
 Object.defineProperty(globalThis, "sessionStorage", {configurable: true, get() { throw new Error("no storage"); }});
 (0, eval)(script);
 const click = (href, extra) => {
   const event = {defaultPrevented: false, preventDefault() { this.defaultPrevented = true; },
                  composedPath: () => [{}, {tagName: "A", href}], ...extra};
-  listeners.click(event);
+  listeners.click.forEach((listener) => listener(event));
   return event.defaultPrevented;
 };
 const attempt = (run) => { try { return run(); } catch (error) { return error.name; } };
