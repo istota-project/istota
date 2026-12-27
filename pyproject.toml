@@ -462,9 +462,9 @@ dev = [
     #   rather than a tool install in the Linux runner, because it reads the
     #   types of the installed dependencies.
     "mypy==2.5.0",
-    "flask>=3.1.0",
+    "flask>=3.1.3",
     # pypdf: `tests/test_browser_pdf_text.py` runs the browser image's PDF
     #   child for real. Pinned to `docker/browser/requirements.txt`'s version,
     #   which that file holds equal.
-    "pypdf==6.20.1",
+    "pypdf==7.4.2",
 ]
