@@ -2,7 +2,7 @@
 
 One set of rules for the two readers of newsletter mail: the briefings source,
 which turns it into markdown for a prompt (``briefings/sources/_html.py``), and
-the feeds module, which keeps it as HTML (``feeds/newsletters/clean.py``).
+the feeds module, which keeps it as HTML (``feeds/mail/clean.py``).
 Best effort on purpose. A rule here decides what a reader is shown and never
 what is safe to open.
 """

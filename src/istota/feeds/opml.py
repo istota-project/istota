@@ -10,7 +10,7 @@ understands two variants of feed URL:
    provider modules. Lets old exports import cleanly.
 
 A Gmail label is one outline, ``gmail:<label>``, in both directions. The feeds
-of its newsletters are in no export: reading the label makes them again.
+of its feeds are in no export: reading the label makes them again.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from istota.feeds.models import (
     FeedsContext,
     default_poll_interval_for,
     detect_source_type,
-    is_newsletter_feed_url,
+    is_mail_feed_url,
     is_source_url,
     normalize_feed_url,
     safe_http_url,
@@ -111,7 +111,7 @@ def _import_outline(
         if is_source_url(xml_url):
             _import_source(conn, xml_url, category_id=parent_category, result=result)
             return
-        if is_newsletter_feed_url(xml_url):
+        if is_mail_feed_url(xml_url):
             result.feeds_skipped += 1
             return
         # Leaf — a feed.

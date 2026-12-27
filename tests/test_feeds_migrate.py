@@ -1,13 +1,15 @@
-"""Tests for the legacy ``feeds.toml`` → SQLite importer and the v13 schema step."""
+"""Tests for the legacy ``feeds.toml`` → SQLite importer and the v13 and v14 schema steps."""
 
 from __future__ import annotations
 
 import logging
 import sqlite3
+from datetime import datetime, timezone
 
 import pytest
 
 from istota.feeds import db as feeds_db
+from istota.feeds import sources
 from istota.feeds._migrate import (
     _DEFAULTS_SENTINEL_KEY,
     _SENTINEL_KEY,
@@ -15,6 +17,7 @@ from istota.feeds._migrate import (
     migrate_legacy_toml,
     seed_default_opml,
 )
+from istota.feeds.models import FetchedItem, is_mail_feed_url
 from istota.feeds.workspace import synthesize_feeds_context
 
 
@@ -130,7 +133,7 @@ def test_a_gmail_address_is_not_a_legacy_subscription(ctx):
 [[feeds]]
 url = "gmail:Newsletters"
 [[feeds]]
-url = "gmail-newsletter:3"
+url = "gmail-feed:3"
 [[feeds]]
 url = "https://example.com/feed.xml"
 """)
@@ -629,7 +632,7 @@ def _v12_db(path):
     try:
         conn.execute("DROP INDEX idx_feeds_source")
         conn.execute("ALTER TABLE feeds DROP COLUMN source_id")
-        for table in ("feed_source_queue", "feed_newsletters", "feed_sources"):
+        for table in ("feed_source_queue", "mail_feeds", "feed_sources"):
             conn.execute(f"DROP TABLE {table}")
         conn.execute("UPDATE schema_meta SET value = '12' WHERE key = 'version'")
         conn.commit()
@@ -697,7 +700,7 @@ class TestSchemaV13:
         feeds_db.init_db(fresh)
 
         tables, others = _schema(fresh)
-        assert {"feed_sources", "feed_newsletters", "feed_source_queue"} <= set(tables)
+        assert {"feed_sources", "mail_feeds", "feed_source_queue"} <= set(tables)
         assert {"idx_feeds_source", "idx_feed_sources_label"} <= set(others)
         assert _schema(old) == (tables, others)
 
@@ -709,5 +712,75 @@ class TestSchemaV13:
         before = _schema(path)
         with feeds_db.connect(path) as conn:
             feeds_db._migrate_v12_to_v13(conn)
+            conn.commit()
+        assert _schema(path) == before
+
+
+def _v13_db(path):
+    """A database as schema v13 left it: a label with one feed and one removed."""
+    now = datetime(2026, 5, 3, tzinfo=timezone.utc)
+    feeds_db.init_db(path)
+    with feeds_db.connect(path) as conn:
+        source = sources.add_source(conn, "gmail:Newsletters", poll_interval_minutes=60)
+        for name in ("harbour", "ledger"):
+            feed_id = sources.route_identity(
+                conn, source.id, identity=f"from:{name}@example.com", title=name.title(),
+                subject="", text="", now=now,
+            )
+            sources.store_message(conn, feed_id, FetchedItem(guid=f"gmail:{name}"), now=now)
+        gone = sources.list_mail_feeds(conn)[-1]
+        sources.remove_mail_feed(conn, gone.id, now=now)
+        conn.execute("UPDATE feeds SET url = replace(url, 'gmail-feed:', 'gmail-newsletter:')")
+        conn.commit()
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("ALTER TABLE mail_feeds RENAME TO feed_newsletters")
+        for column in ("group_by", "skip_auth"):
+            conn.execute(f"ALTER TABLE feed_sources DROP COLUMN {column}")
+        conn.execute("UPDATE schema_meta SET value = '13' WHERE key = 'version'")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+class TestSchemaV14:
+    """The mail feeds take their new name, and a source two settings."""
+
+    def test_the_feeds_and_what_was_removed_are_kept(self, tmp_path):
+        path = tmp_path / "feeds.db"
+        _v13_db(path)
+        with feeds_db.connect(path) as conn:
+            before = [tuple(r) for r in conn.execute("SELECT * FROM feed_newsletters")]
+            entries = [tuple(r) for r in conn.execute("SELECT * FROM feed_entries")]
+        assert len(before) == 2 and len(entries) == 1
+
+        feeds_db.init_db(path)
+
+        with feeds_db.connect(path) as conn:
+            assert [tuple(r) for r in conn.execute("SELECT * FROM mail_feeds")] == before
+            assert [tuple(r) for r in conn.execute("SELECT * FROM feed_entries")] == entries
+            [source] = sources.list_sources(conn)
+            assert (source.group_by, source.skip_auth) == ("sender", True)
+            assert source.poll_interval_minutes == 60
+            [feed] = feeds_db.list_feeds(conn)
+            assert is_mail_feed_url(feed.url) and feed.source_id == source.id
+            # The next mail finds its feed, and the removed one stays away.
+            kept, gone = sources.list_mail_feeds(conn)
+            assert (kept.feed_id, kept.removed, gone.removed) == (feed.id, False, True)
+
+    def test_a_migrated_database_matches_a_fresh_one(self, tmp_path):
+        old, fresh = tmp_path / "old.db", tmp_path / "fresh.db"
+        _v13_db(old)
+        feeds_db.init_db(old)
+        feeds_db.init_db(fresh)
+        assert _schema(old) == _schema(fresh)
+
+    def test_a_second_opener_repeats_the_step_harmlessly(self, tmp_path):
+        path = tmp_path / "feeds.db"
+        _v13_db(path)
+        feeds_db.init_db(path)
+        before = _schema(path)
+        with feeds_db.connect(path) as conn:
+            feeds_db._migrate_v13_to_v14(conn)
             conn.commit()
         assert _schema(path) == before

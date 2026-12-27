@@ -765,8 +765,8 @@ class TestStaleConfigSave:
         assert blocked and all(blocked)
 
 
-class TestNewsletterFeedsInTheSettingsSave:
-    """A newsletter's feed appears by itself, so the page neither shows it nor
+class TestMailFeedsInTheSettingsSave:
+    """A mail feed appears by itself, so the page neither shows it nor
     decides about it."""
 
     def _add_source(self, ctx):
@@ -793,7 +793,7 @@ class TestNewsletterFeedsInTheSettingsSave:
             conn.commit()
         return feed_id
 
-    def _newsletter_entries(self, ctx) -> int:
+    def _mail_feed_entries(self, ctx) -> int:
         with feeds_db.connect(ctx.db_path) as conn:
             return conn.execute(
                 "SELECT COUNT(*) FROM feed_entries WHERE guid = 'gmail:m1'"
@@ -814,7 +814,7 @@ class TestNewsletterFeedsInTheSettingsSave:
 
         assert resp.status_code == 200
         assert resp.json()["sync"]["feeds_removed"] == 0
-        assert self._newsletter_entries(ctx) == 1
+        assert self._mail_feed_entries(ctx) == 1
         reader = client.get("/istota/api/feeds").json()
         assert feed_id in {f["id"] for f in reader["feeds"]}
 
@@ -841,13 +841,13 @@ class TestNewsletterFeedsInTheSettingsSave:
         )
 
         assert resp.status_code == 200
-        assert self._newsletter_entries(ctx) == 1
+        assert self._mail_feed_entries(ctx) == 1
         with feeds_db.connect(ctx.db_path) as conn:
             assert sources.get_source(conn, source_id).category_id is None
 
     @pytest.mark.parametrize("url", [
         "gmail:Newsletters", " GMAIL:Newsletters", "gmail:harbour@example.com",
-        "gmail-newsletter:1",
+        "gmail-feed:1",
     ])
     def test_a_payload_naming_one_is_refused(self, ctx, client, url):
         _seed(ctx)
@@ -861,7 +861,7 @@ class TestNewsletterFeedsInTheSettingsSave:
         )
 
         assert resp.status_code == 400
-        assert "Newsletters from Gmail" in resp.json()["error"]
+        assert "Gmail labels" in resp.json()["error"]
         assert client.get("/istota/api/feeds/config").json()["revision"] == page["revision"]
 
 
@@ -1977,7 +1977,7 @@ class TestTheConfigEndpointNormalizesFeedUrls:
 
 
 # ---------------------------------------------------------------------------
-# Sources: newsletters from Gmail
+# Sources: Gmail labels
 # ---------------------------------------------------------------------------
 
 SOURCES = "/istota/api/feeds/sources"
@@ -2033,7 +2033,7 @@ class Web:
                 conn, source_id, identity=identity, title=title,
                 subject="Issue 1", text=text, now=now)
             if feed_id is not None:
-                sources.store_issue(conn, feed_id, FetchedItem(
+                sources.store_message(conn, feed_id, FetchedItem(
                     guid=f"gmail:{mid}", title="Issue 1", published_at=now.isoformat(),
                 ), now=now)
             conn.commit()
@@ -2050,11 +2050,11 @@ def web(install, monkeypatch):  # noqa: F811 — the imported fixture
 
 @pytest.fixture
 def two(web):
-    """A label with two newsletters: its id, and theirs."""
+    """A label with two mail feeds: its id, and theirs."""
     source = web.add(category="newsletters")
     web.issue(source["id"])
     web.issue(source["id"], "from:notes@harbour.example.com", "Harbour Notes", mid="m2")
-    harbour, ledger = web.page()["sources"][0]["newsletters"]
+    harbour, ledger = web.page()["sources"][0]["feeds"]
     return source["id"], ledger, harbour
 
 
@@ -2069,7 +2069,7 @@ class TestSourcesPage:
             "sources": [],
         }
 
-    def test_a_source_with_its_newsletters(self, web, two):
+    def test_a_source_with_its_mail_feeds(self, web, two):
         source_id, ledger, harbour = two
         with web.install.feeds() as conn:
             conn.execute(
@@ -2081,16 +2081,17 @@ class TestSourcesPage:
         page = web("GET")
         assert page.json()["sources"] == [{
             "id": source_id, "label_id": "Label_1", "label": "Newsletters",
-            "category": "newsletters", "poll_interval_minutes": 15, "skip_transactional": True,
+            "category": "newsletters", "poll_interval_minutes": 15,
+            "group_by": "sender", "skip_auth": True, "skip_transactional": True,
             "last_fetched_at": "2026-05-03T00:00:00+00:00", "last_throttled_at": None,
             "last_error": "Later.", "last_error_reason": "gmail_unavailable", "error_count": 1,
             "skipped": {"transactional": 2, "auth": 1, "unreadable": 3},
-            "newsletters": [harbour, ledger],
+            "feeds": [harbour, ledger],
         }]
         assert ledger == {
             "id": ledger["id"], "feed_id": ledger["feed_id"], "title": "The Weekly Ledger",
             "category": "newsletters", "match_text": "", "removed": False,
-            "last_issue_at": "2026-05-03T00:00:00+00:00",
+            "last_post_at": "2026-05-03T00:00:00+00:00",
         }
         # Neither the mailbox nor the address an identity is made of.
         assert "@" not in page.text
@@ -2179,9 +2180,11 @@ class TestGmailLabels:
 class TestAddingALabel:
     def test_it_is_checked_with_gmail_stored_and_due(self, web):
         source = web.add(
-            category="work", poll_interval_minutes=30, skip_transactional=False)
+            category="work", poll_interval_minutes=30, group_by="label",
+            skip_auth=False, skip_transactional=False)
         assert (source["label"], source["category"]) == ("Newsletters", "work")
         assert source["poll_interval_minutes"] == 30 and source["skip_transactional"] is False
+        assert (source["group_by"], source["skip_auth"]) == ("label", False)
         assert web.page()["sources"] == [source]
         [row] = web.rows("SELECT * FROM feed_sources")
         assert (row["url"], row["label_id"]) == ("gmail:Newsletters", "Label_1")
@@ -2192,7 +2195,8 @@ class TestAddingALabel:
     def test_the_settings_have_defaults(self, web):
         source = web.add()
         assert (source["category"], source["poll_interval_minutes"]) == (None, 15)
-        assert source["skip_transactional"] is True
+        assert source["skip_transactional"] is True and source["skip_auth"] is True
+        assert source["group_by"] == "sender"
 
     @pytest.mark.parametrize("label_id", ["INBOX", "Label_404"])
     def test_a_system_label_and_one_that_is_gone_are_refused(self, web, label_id):
@@ -2216,6 +2220,9 @@ class TestAddingALabel:
         {"label_id": "Label_1", "poll_interval_minutes": True},
         {"label_id": "Label_1", "poll_interval_minutes": "15"},
         {"label_id": "Label_1", "skip_transactional": "no"},
+        {"label_id": "Label_1", "skip_auth": 0},
+        {"label_id": "Label_1", "group_by": "day"},
+        {"label_id": "Label_1", "group_by": None},
     ])
     def test_a_malformed_request_is_refused(self, web, body):
         assert web.refused(400, "POST", json=body)["error"]
@@ -2245,14 +2252,16 @@ class TestAddingALabel:
 class TestChangingASource:
     def test_only_what_is_named_changes(self, web, two):
         source_id, _, harbour = two
-        web.ok("PATCH", f"/{source_id}/newsletters/{harbour['id']}", json={"category": None})
+        web.ok("PATCH", f"/{source_id}/feeds/{harbour['id']}", json={"category": None})
         source = web.ok("PATCH", f"/{source_id}", json={"category": "work"})["source"]
         assert (source["category"], source["poll_interval_minutes"]) == ("work", 15)
         # The one the user moved elsewhere stays there.
-        assert {n["title"]: n["category"] for n in source["newsletters"]} == {
+        assert {n["title"]: n["category"] for n in source["feeds"]} == {
             "The Weekly Ledger": "work", "Harbour Notes": None}
         source = web.ok("PATCH", f"/{source_id}", json={
-            "poll_interval_minutes": 60, "skip_transactional": False})["source"]
+            "poll_interval_minutes": 60, "skip_transactional": False,
+            "group_by": "label", "skip_auth": False})["source"]
+        assert (source["group_by"], source["skip_auth"]) == ("label", False)
         assert (source["category"], source["poll_interval_minutes"]) == ("work", 60)
         assert source["skip_transactional"] is False
         assert web.ok("PATCH", f"/{source_id}", json={"category": None})["source"]["category"] is None
@@ -2260,6 +2269,7 @@ class TestChangingASource:
     @pytest.mark.parametrize("body", [
         {"poll_interval_minutes": 1}, {"poll_interval_minutes": None},
         {"skip_transactional": None}, {"category": "nowhere"}, [],
+        {"category": "work", "group_by": "day"}, {"skip_auth": "no"},
     ])
     def test_a_refused_change_changes_nothing(self, web, two, body):
         before = web.page()
@@ -2287,61 +2297,61 @@ class TestChangingASource:
         ]
 
 
-class TestChangingANewsletter:
+class TestChangingAMailFeed:
     def test_title_and_category(self, web, two):
         source_id, ledger, _ = two
-        source = web.ok("PATCH", f"/{source_id}/newsletters/{ledger['id']}", json={
+        source = web.ok("PATCH", f"/{source_id}/feeds/{ledger['id']}", json={
             "title": "Ledger", "category": "work"})["source"]
-        assert {**ledger, "title": "Ledger", "category": "work"} in source["newsletters"]
+        assert {**ledger, "title": "Ledger", "category": "work"} in source["feeds"]
         reader = web.client.get("/istota/api/feeds").json()
         assert ("Ledger", "work") in {
             (f["title"], f["category"]["title"].split()[0].lower()) for f in reader["feeds"]}
 
     def test_remove_and_restore(self, web, two):
         source_id, ledger, harbour = two
-        path = f"/{source_id}/newsletters/{ledger['id']}"
+        path = f"/{source_id}/feeds/{ledger['id']}"
         source = web.ok("POST", f"{path}/remove")["source"]
-        removed = {**ledger, "feed_id": None, "category": None, "last_issue_at": None,
+        removed = {**ledger, "feed_id": None, "category": None, "last_post_at": None,
                    "removed": True}
-        assert source["newsletters"] == [harbour, removed]
+        assert source["feeds"] == [harbour, removed]
         assert web.issue(source_id, mid="m3") is None
         web.refused(400, "PATCH", path, json={"title": "Ledger"})
         source = web.ok("POST", f"{path}/restore")["source"]
-        [restored] = [n for n in source["newsletters"] if n["id"] == ledger["id"]]
+        [restored] = [n for n in source["feeds"] if n["id"] == ledger["id"]]
         assert restored["removed"] is False and restored["feed_id"] is not None
         assert web.issue(source_id, mid="m3") == restored["feed_id"]
 
     def test_no_issue_is_stored_between_the_check_and_the_change(self, web, two, monkeypatch):
         """A poll routes and stores in one transaction, so holding the lock from
         the first read puts it wholly before the removal or after it."""
-        seen, read = [], sources.get_newsletter
-        monkeypatch.setattr(sources, "get_newsletter", lambda conn, nid: (
+        seen, read = [], sources.get_mail_feed
+        monkeypatch.setattr(sources, "get_mail_feed", lambda conn, nid: (
             seen.append(conn.in_transaction), read(conn, nid))[1])
-        web.ok("POST", f"/{two[0]}/newsletters/{two[1]['id']}/remove")
+        web.ok("POST", f"/{two[0]}/feeds/{two[1]['id']}/remove")
         assert seen[0] is True
 
     def test_a_feed_deleted_some_other_way_shows_as_removed(self, web, two):
         with web.install.feeds() as conn:
             conn.execute("DELETE FROM feeds WHERE id = ?", (two[1]["feed_id"],))
             conn.commit()
-        assert web.rows("SELECT removed_at FROM feed_newsletters WHERE id = ?", two[1]["id"]) == [
+        assert web.rows("SELECT removed_at FROM mail_feeds WHERE id = ?", two[1]["id"]) == [
             {"removed_at": None}]
         [source] = web.page()["sources"]
-        assert [n["removed"] for n in source["newsletters"]] == [False, True]
+        assert [n["removed"] for n in source["feeds"]] == [False, True]
 
     def test_merge(self, web, two):
         source_id, ledger, harbour = two
-        source = web.ok("POST", f"/{source_id}/newsletters/{harbour['id']}/merge",
+        source = web.ok("POST", f"/{source_id}/feeds/{harbour['id']}/merge",
                         json={"into": ledger["id"]})["source"]
-        assert {n["feed_id"] for n in source["newsletters"]} == {ledger["feed_id"]}
-        assert {n["title"] for n in source["newsletters"]} == {"The Weekly Ledger"}
+        assert {n["feed_id"] for n in source["feeds"]} == {ledger["feed_id"]}
+        assert {n["title"] for n in source["feeds"]} == {"The Weekly Ledger"}
         assert len(web.rows("SELECT id FROM feed_entries")) == 2
 
     def test_split(self, web, two):
         source_id, ledger, _ = two
-        source = web.ok("POST", f"/{source_id}/newsletters/{ledger['id']}/split",
+        source = web.ok("POST", f"/{source_id}/feeds/{ledger['id']}/split",
                         json={"match_text": "Weekend edition", "title": "Weekend"})["source"]
-        [weekend] = [n for n in source["newsletters"] if n["title"] == "Weekend"]
+        [weekend] = [n for n in source["feeds"] if n["title"] == "Weekend"]
         assert weekend["match_text"] == "Weekend edition"
         assert web.issue(source_id, text="The weekend edition.", mid="m3") == weekend["feed_id"]
 
@@ -2354,11 +2364,11 @@ class TestChangingANewsletter:
     def test_a_refused_change_changes_nothing(self, web, two, path, body):
         before = web.page()
         method = "POST" if path else "PATCH"
-        answer = web.refused(400, method, f"/{two[0]}/newsletters/{two[1]['id']}{path}", json=body)
+        answer = web.refused(400, method, f"/{two[0]}/feeds/{two[1]['id']}{path}", json=body)
         assert answer["error"] and web.page() == before
 
     def test_merging_into_what_is_not_there(self, web, two):
-        path = f"/{two[0]}/newsletters/{two[1]['id']}/merge"
+        path = f"/{two[0]}/feeds/{two[1]['id']}/merge"
         web.refused(400, "POST", path, json={"into": two[1]["id"]})
         web.refused(404, "POST", path, json={"into": 999})
         web.refused(404, "POST", path, json={"into": 10**30})
@@ -2373,7 +2383,7 @@ _NEWSLETTER_CHANGES = [
 class TestWhoseSourceItIs:
     @pytest.mark.parametrize("method,path,body", [
         ("PATCH", "", {"category": None}), ("DELETE", "", None), ("POST", "/refresh", None),
-        *[(m, f"/newsletters/{{nid}}{p}", b) for m, p, b in _NEWSLETTER_CHANGES],
+        *[(m, f"/feeds/{{nid}}{p}", b) for m, p, b in _NEWSLETTER_CHANGES],
     ])
     def test_another_users_id_does_not_resolve(self, web, two, method, path, body):
         before = web.page()
@@ -2385,10 +2395,10 @@ class TestWhoseSourceItIs:
         assert web.page() == before
 
     @pytest.mark.parametrize("method,path,body", _NEWSLETTER_CHANGES)
-    def test_a_newsletter_of_another_label_does_not_resolve(self, web, two, method, path, body):
+    def test_a_mail_feed_of_another_label_does_not_resolve(self, web, two, method, path, body):
         other = web.add("Label_2")["id"]
         before = web.page()
-        web.refused(404, method, f"/{other}/newsletters/{two[1]['id']}{path}", json=body)
+        web.refused(404, method, f"/{other}/feeds/{two[1]['id']}{path}", json=body)
         assert web.page() == before
 
     def test_the_hosts_checks_hold_on_every_route(self, web):
@@ -2404,12 +2414,12 @@ class TestWhoseSourceItIs:
         assert len(listed) == 11
         web.app.dependency_overrides[verify_origin] = refuse
         for method, path in listed:
-            path = path.replace("{source_id}", "1").replace("{newsletter_id}", "1")
+            path = path.replace("{source_id}", "1").replace("{mail_feed_id}", "1")
             answer = web.client.request(method, path, json={})
             assert (answer.status_code == 403) is (method != "GET"), (method, path)
         web.app.dependency_overrides[require_auth] = refuse
         for method, path in listed:
-            path = path.replace("{source_id}", "1").replace("{newsletter_id}", "1")
+            path = path.replace("{source_id}", "1").replace("{mail_feed_id}", "1")
             assert web.client.request(method, path, json={}).status_code == 403
 
 

@@ -24,7 +24,7 @@ from istota.feeds.cli import cli
 from istota.feeds.models import (
     FeedRecord,
     detect_source_type,
-    is_newsletter_feed_url,
+    is_mail_feed_url,
     is_source_url,
     normalize_feed_url,
     parse_gmail_source,
@@ -189,21 +189,21 @@ class TestGmailSource:
         with pytest.raises(ValueError, match="add a Gmail filter"):
             parse_gmail_source("gmail:harbour@example.com")
 
-    @pytest.mark.parametrize("raw", ["gmail:", "Newsletters", "gmail-newsletter:3", "", None])
+    @pytest.mark.parametrize("raw", ["gmail:", "Newsletters", "gmail-feed:3", "", None])
     def test_a_value_with_no_label_is_refused(self, raw):
         with pytest.raises(ValueError):
             parse_gmail_source(raw)
 
-    def test_a_source_and_a_newsletter_feed_are_told_apart(self):
+    def test_a_source_and_a_mail_feed_are_told_apart(self):
         assert is_source_url(" Gmail:Newsletters")
-        assert not is_source_url("gmail-newsletter:3")
+        assert not is_source_url("gmail-feed:3")
         assert not is_source_url("https://example.com/gmail:x")
-        assert is_newsletter_feed_url("Gmail-Newsletter:3")
-        assert not is_newsletter_feed_url("gmail:Newsletters")
+        assert is_mail_feed_url("Gmail-Feed:3")
+        assert not is_mail_feed_url("gmail:Newsletters")
 
     def test_both_are_of_the_gmail_type(self):
         assert detect_source_type("GMAIL:Newsletters") == "gmail"
-        assert detect_source_type("gmail-newsletter:3") == "gmail"
+        assert detect_source_type("gmail-feed:3") == "gmail"
 
 
 class TestThePollReachesTheRealChannel:

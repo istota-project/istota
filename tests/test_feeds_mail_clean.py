@@ -1,4 +1,4 @@
-"""Cleaning a newsletter's mail body before it is sanitized (`feeds/newsletters/clean.py`)."""
+"""Cleaning a mail body before it is sanitized (`feeds/mail/clean.py`)."""
 
 import ast
 import time
@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from istota.feeds.newsletters import clean
-from istota.feeds.newsletters.clean import clean_newsletter
+from istota.feeds.mail import clean
+from istota.feeds.mail.clean import clean_mail
 from istota.feeds.poller import body_fields
 from istota.lib.mail_links import strip_tracking_params
 
@@ -16,7 +16,7 @@ READER = "reader@example.com"
 
 
 def _html(html, plain="", **kwargs):
-    return clean_newsletter(html, plain, own_address=READER, **kwargs).html
+    return clean_mail(html, plain, own_address=READER, **kwargs).html
 
 
 def _stored(html, plain="", **kwargs):
@@ -49,7 +49,7 @@ ISSUE = """<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "x.dtd
 
 class TestAnIssue:
     def test_what_is_left_is_the_article(self):
-        cleaned = clean_newsletter(ISSUE, "", own_address=READER)
+        cleaned = clean_mail(ISSUE, "", own_address=READER)
         body = body_fields(cleaned.html)
         assert body.content_text == (
             "The tide table Barbarella Kane walked the pier for a week, and wrote down what "
@@ -60,7 +60,7 @@ class TestAnIssue:
         assert cleaned.web_url == "https://click.example.net/x9"
 
     def test_the_uncleaned_text_keeps_what_the_cleaning_took(self):
-        text = clean_newsletter(ISSUE, "Plain  part\nhere", own_address=READER).text
+        text = clean_mail(ISSUE, "Plain  part\nhere", own_address=READER).text
         assert "Boats, tides and a lost key" in text
         assert "Sent to reader@example.com by Harbour Notes, 1 Pier Road. Unsubscribe" in text
         assert text.endswith("Plain part here")
@@ -214,7 +214,7 @@ class TestWebVersion:
     ])
     def test_from_the_label(self, label):
         html = f'<p>words of the issue</p><p><a href="https://example.com/p/1?utm_source=m">{label}</a></p>'
-        cleaned = clean_newsletter(html, "", own_address=READER)
+        cleaned = clean_mail(html, "", own_address=READER)
         assert cleaned.web_url == "https://example.com/p/1"
         assert cleaned.html == "<p>words of the issue</p>"
 
@@ -224,7 +224,7 @@ class TestWebVersion:
     ])
     def test_not_from_another_link(self, label):
         html = f'<p><a href="https://example.com/p/1">{label}</a></p>'
-        cleaned = clean_newsletter(html, "", own_address=READER)
+        cleaned = clean_mail(html, "", own_address=READER)
         assert cleaned.web_url is None
         assert label in cleaned.html
 
@@ -234,18 +234,18 @@ class TestWebVersion:
             '<a href="https://example.com/1">View online</a>'
             '<a href="https://example.com/2">View online</a>'
         )
-        assert clean_newsletter(html, "", own_address=READER).web_url == "https://example.com/1"
+        assert clean_mail(html, "", own_address=READER).web_url == "https://example.com/1"
 
     def test_list_post_comes_first(self):
         html = '<p>words</p><a href="https://example.com/1">View online</a>'
         post = "<mailto:post@example.com>, <https://example.com/p/tides?utm_source=x>"
-        cleaned = clean_newsletter(html, "", own_address=READER, list_post=post)
+        cleaned = clean_mail(html, "", own_address=READER, list_post=post)
         assert cleaned.web_url == "https://example.com/p/tides"
 
     @pytest.mark.parametrize("post", [None, "", "NO", "<mailto:post@example.com>", "<javascript:x>"])
     def test_a_list_post_that_is_no_web_address(self, post):
         html = '<p>words</p><a href="https://example.com/1">View online</a>'
-        cleaned = clean_newsletter(html, "", own_address=READER, list_post=post)
+        cleaned = clean_mail(html, "", own_address=READER, list_post=post)
         assert cleaned.web_url == "https://example.com/1"
 
 
@@ -308,7 +308,7 @@ class TestOwnAddress:
         assert 'href="https://example.com/a?id=1"' in out
 
     def test_removed_from_the_web_version_and_the_plain_part(self):
-        cleaned = clean_newsletter(
+        cleaned = clean_mail(
             "", f"For {READER}: hello", own_address=READER,
             list_post=f"<https://example.com/p?to={READER}>",
         )
@@ -316,7 +316,7 @@ class TestOwnAddress:
         assert cleaned.html == "<p>For : hello</p>"
 
     def test_no_address_removes_nothing(self):
-        assert clean_newsletter("<p>a@example.com</p>", "", own_address="").html == "<p>a@example.com</p>"
+        assert clean_mail("<p>a@example.com</p>", "", own_address="").html == "<p>a@example.com</p>"
 
 
 class TestEmptyBlocks:
@@ -351,7 +351,7 @@ class TestFallback:
 
     def test_too_big(self):
         html = "<p>" + "x" * clean.MAX_INPUT_CHARS + "</p>"
-        cleaned = clean_newsletter(html, self.PLAIN, own_address=READER)
+        cleaned = clean_mail(html, self.PLAIN, own_address=READER)
         assert cleaned.html == self.AS_HTML
         assert cleaned.text == "One <b> line Two & more"
 
@@ -374,7 +374,7 @@ class TestFallback:
         assert _html(f"<p>x&#{'1' * 5000};</p>", self.PLAIN) == self.AS_HTML
 
     def test_neither_part(self):
-        cleaned = clean_newsletter(None, None, own_address=READER)
+        cleaned = clean_mail(None, None, own_address=READER)
         assert (cleaned.html, cleaned.text, cleaned.web_url) == (None, "", None)
 
     def test_an_unclosed_style_does_not_take_the_rest(self):
@@ -439,7 +439,7 @@ def test_no_module_runs_a_css_selector_on_a_parsed_document():
         path for path in SRC.rglob("*.py")
         if "from bs4" in (text := path.read_text(encoding="utf-8")) or "import bs4" in text
     ]
-    assert SRC / "feeds/newsletters/clean.py" in users
+    assert SRC / "feeds/mail/clean.py" in users
     selectors = {"select", "select_one", "css", "soupsieve"}
     for path in users:
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -452,5 +452,5 @@ def test_no_module_runs_a_css_selector_on_a_parsed_document():
 def test_a_link_whose_target_holds_the_readers_address_keeps_its_target():
     link = ("https://click.example.net/c?url=https%3A%2F%2Fexample.com%2Fa%3Fid%3D7%26u%3D"
             + READER.replace("@", "%2540"))
-    html = clean_newsletter(f'<p><a href="{link}">Read it</a></p>', "", own_address=READER).html
+    html = clean_mail(f'<p><a href="{link}">Read it</a></p>', "", own_address=READER).html
     assert 'href="https://example.com/a?id=7"' in html

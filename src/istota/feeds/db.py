@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 
 # Raise this with every schema change: a database already at it skips the
 # schema pass, SCHEMA_SQL included.
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 
 _FTS_STATEMENTS = (
@@ -71,7 +71,8 @@ _FTS_STATEMENTS = (
 )
 
 
-# Sources (schema v13): one row polled once, making one feed per newsletter.
+# Sources (schema v13): one row polled once, making any number of feeds. Each of
+# those is a `mail_feeds` row, which says what mail goes to which `feeds` row.
 _SOURCE_STATEMENTS = (
     """CREATE TABLE IF NOT EXISTS feed_sources (
         id INTEGER PRIMARY KEY,
@@ -96,14 +97,17 @@ _SOURCE_STATEMENTS = (
         last_throttled_at TEXT,
         last_error TEXT,
         last_error_reason TEXT,
-        error_count INTEGER NOT NULL DEFAULT 0
+        error_count INTEGER NOT NULL DEFAULT 0,
+        -- sender: a feed for each sender or mailing list. label: one for all.
+        group_by TEXT NOT NULL DEFAULT 'sender',
+        skip_auth INTEGER NOT NULL DEFAULT 1
     )""",
     """CREATE UNIQUE INDEX IF NOT EXISTS idx_feed_sources_label
         ON feed_sources(provider, label_id) WHERE label_id IS NOT NULL""",
-    """CREATE TABLE IF NOT EXISTS feed_newsletters (
+    """CREATE TABLE IF NOT EXISTS mail_feeds (
         id INTEGER PRIMARY KEY,
         source_id INTEGER NOT NULL REFERENCES feed_sources(id) ON DELETE CASCADE,
-        -- list:<id> or from:<address>
+        -- list:<id>, from:<address> or label:all
         identity TEXT NOT NULL,
         match_text TEXT NOT NULL DEFAULT '',
         -- The feed's last title, for a restore.
@@ -156,7 +160,7 @@ CREATE TABLE IF NOT EXISTS feeds (
     last_error TEXT,
     error_count INTEGER NOT NULL DEFAULT 0,
     poll_interval_minutes INTEGER NOT NULL DEFAULT 30,
-    -- The source that made this feed, for a newsletter's; NULL for every feed
+    -- The source that made this feed, for a mail feed; NULL for every feed
     -- the user subscribed to.
     source_id INTEGER REFERENCES feed_sources(id) ON DELETE CASCADE,
     next_poll_at TEXT
@@ -745,6 +749,26 @@ def _migrate_v12_to_v13(conn: sqlite3.Connection) -> None:
         conn.execute(statement)
 
 
+def _migrate_v13_to_v14(conn: sqlite3.Connection) -> None:
+    """Name the mail feeds for what they are, and add two settings of a source.
+
+    v13 called them newsletters. A database that came through this process's
+    own v13 step has the new names already.
+    """
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'feed_newsletters'"
+    ).fetchone():
+        conn.execute("ALTER TABLE feed_newsletters RENAME TO mail_feeds")
+    conn.execute(
+        "UPDATE feeds SET url = 'gmail-feed:' || substr(url, length('gmail-newsletter:') + 1) "
+        "WHERE source_id IS NOT NULL AND url LIKE 'gmail-newsletter:%'"
+    )
+    sqlite_util.add_columns(conn, "feed_sources", {
+        "group_by": "TEXT NOT NULL DEFAULT 'sender'",
+        "skip_auth": "INTEGER NOT NULL DEFAULT 1",
+    })
+
+
 _MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (2, _migrate_v1_to_v2),
     (3, _migrate_v2_to_v3),
@@ -758,6 +782,7 @@ _MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (11, _migrate_v10_to_v11),
     (12, _migrate_v11_to_v12),
     (13, _migrate_v12_to_v13),
+    (14, _migrate_v13_to_v14),
 ]
 
 

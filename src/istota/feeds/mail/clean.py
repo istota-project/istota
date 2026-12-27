@@ -1,4 +1,4 @@
-"""A newsletter's mail body as HTML worth reading, before ``sanitize_html``.
+"""A mail body as HTML worth reading, before ``sanitize_html``.
 
 Sanitizing decides what is safe and keeps no ``style``, ``width`` or
 ``height``, so whatever needs those is decided here: what is hidden, what is a
@@ -70,17 +70,17 @@ class Cleaned:
     #: for a split's phrase in it; it is never shown. The plain part alone when
     #: the HTML could not be read.
     text: str
-    #: The issue on the publisher's site.
+    #: The mail's own page on the sender's site.
     web_url: str | None
 
 
-def clean_newsletter(
+def clean_mail(
     html: str | None, plain: str | None, *, own_address: str, list_post: str | None = None,
 ) -> Cleaned:
     """Clean one message, given its decoded HTML and plain text parts.
 
     ``list_post`` is the ``List-Post`` header, which some publishers point at
-    the issue's own page. HTML that is too big, too deep or empty once cleaned
+    the mail's own page. HTML that is too big, too deep or empty once cleaned
     falls back to the plain part. One too costly to sanitize is dropped.
     """
     html, plain = html or "", (plain or "")[:MAX_INPUT_CHARS]
@@ -147,7 +147,7 @@ def _plain_as_html(plain: str, address: str) -> str:
 
 
 class _TooBig(Exception):
-    """More nesting or more elements than a newsletter has."""
+    """More nesting or more elements than mail has."""
 
 
 class _Soup(BeautifulSoup):
