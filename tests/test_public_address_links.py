@@ -47,13 +47,12 @@ class TestTheGenerators:
     def test_the_address_a_twilio_signature_is_held_to(self, tmp_path, monkeypatch, site, host):
         from urllib.parse import urlencode
 
-        pytest.importorskip("twilio")
         from fastapi.testclient import TestClient
-        from twilio.request_validator import RequestValidator
 
         from istota.transport.sms.providers.registry import make_provider_registry
         from istota.webui import webhook_receiver as receiver
         from tests import test_sms_twilio as twilio
+        from tests.support.sms_provider import twilio_signature
 
         config = twilio._config(tmp_path)
         config.site = site
@@ -67,7 +66,7 @@ class TestTheGenerators:
             url = f"https://{signed_for}/webhooks/sms/twilio"
             return client.post("/webhooks/sms/twilio", content=urlencode(params).encode(), headers={
                 "content-type": "application/x-www-form-urlencoded",
-                "x-twilio-signature": RequestValidator("webhook-secret").compute_signature(url, params),
+                "x-twilio-signature": twilio_signature("webhook-secret", url, params),
                 "host": "elsewhere.example.net",
             }).status_code
 
