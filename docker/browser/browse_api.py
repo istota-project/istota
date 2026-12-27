@@ -1,9 +1,10 @@
 """Browser automation API — Flask endpoints.
 
 Chrome is launched directly (no Patchright ownership), with no scripts
-injected into pages. Patchright connects via CDP only for content
-extraction, disconnecting before navigation so Cloudflare
-cannot detect an attached debugger.
+injected into pages. Patchright joins over CDP and stays connected while a
+page loads. The address is typed with xdotool, and nothing is evaluated in the
+page while a challenge may be running. See _navigate_and_wait, and
+_goto_through_exit for the pages that load with page.goto instead.
 """
 
 import atexit
@@ -870,7 +871,7 @@ def _tab_index_of(page):
 
 
 # ---------------------------------------------------------------------------
-# Navigation flow: disconnect CDP -> xdotool -> reconnect CDP
+# Navigation flow: connect CDP -> type the address with xdotool -> wait -> read
 # ---------------------------------------------------------------------------
 
 class NavigationMismatch(RuntimeError):

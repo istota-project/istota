@@ -41,19 +41,19 @@ Everything passes except the WebGL renderer, which names SwiftShader. That is a 
 
 ## Working Configuration
 
-- **Patchright 1.50.0** — avoids `Runtime.enable` at CDP protocol level
-- **Real Google Chrome** (`google-chrome-stable` via `executable_path`) — genuine TLS fingerprint (JA3/JA4)
-- **`headless=False`** on Xvfb display — avoids all headless detection
-- **`no_viewport=True`** — disables Playwright's fixed viewport emulation (1280x720 default); viewport matches Chrome's window size naturally
-- **No CDP locale override** — `locale` param omitted to avoid `Emulation.setLocaleOverride` (causes worker language inconsistency). System locale set via container `LANG=en_US.UTF-8` + Chrome `--lang=en-US,en` flag
-- **No CDP timezone override** — `timezone_id` param omitted to avoid `Emulation.setTimezoneOverride`. Timezone set natively via `ENV TZ=Europe/Berlin` in Dockerfile + passed through entrypoint
-- **OS-level input via xdotool** — mouse movements and scrolling use `xdotool` (X11 events) instead of CDP `Input.dispatchMouseEvent`. X11 events are indistinguishable from real hardware input, defeating DataDome's screenX/pageX coordinate leak detection
+- **Patchright 1.50.0** — avoids `Runtime.enable` at CDP protocol level. It joins a running Chrome with `connect_over_cdp` and stays connected across navigations
+- **Real Google Chrome** — genuine TLS fingerprint (JA3/JA4). `chrome.py` starts `google-chrome-stable` as a subprocess with `--remote-debugging-port`; Patchright does not launch it
+- **Headed on an Xvfb display** — started without `--headless`, which avoids all headless detection
+- **No viewport emulation** — pages in the profile's own context have the size of Chrome's window. A context opened for a named VPN exit passes `no_viewport=True`, without which Playwright would emulate 1280x720
+- **No CDP locale override** — no page that opens a site is given a `locale`, to avoid `Emulation.setLocaleOverride` (causes worker language inconsistency). System locale set via container `LANG=en_US.UTF-8` + Chrome `--lang=en-US,en` flag
+- **No CDP timezone override** — nor a `timezone_id`, to avoid `Emulation.setTimezoneOverride`. Timezone set natively via `ENV TZ=Europe/Berlin` in Dockerfile. `document_render.py` sets both, for Istota's own documents only
+- **OS-level input via xdotool** — mouse, keyboard and scrolling use `xdotool` (X11 events) instead of CDP `Input.dispatchMouseEvent`. X11 events are indistinguishable from real hardware input, defeating DataDome's screenX/pageX coordinate leak detection. A selector `click` or `fill` that cannot take the X11 path falls back to `page.click` or `page.fill`, and its result says so in `path`
 - **Native navigator properties** — no JS overrides for webdriver, plugins, mimeTypes, languages, platform, hardwareConcurrency, deviceMemory. All use Chrome's native values to avoid property descriptor detection
 - **No scripts injected into pages** — see [No stealth script](#no-stealth-script)
+- **Navigation by keyboard** — with two exceptions, see [Cloudflare Challenge](#cloudflare-challenge-economistcom--fixed)
 - **Patchright source patches** (applied in Dockerfile):
   - `crPage.js`: renamed `injected-playwright-init-script-` → `x-init-` (removes "playwright" from injected `<script>` class names)
   - `crPage.js`: renamed `__playwright_utility_world__` → `__chrome_utility_world__` (removes "playwright" from CDP world name)
-  - `crPage.js`: patched `_evaluateOnNewDocument` to call real CDP `Page.addScriptToEvaluateOnNewDocument` instead of Patchright's no-op (which stores scripts for route-based injection via `Fetch.enable`). This avoids DataDome detecting `Fetch.enable` while still injecting stealth scripts before page JS executes
 
 ## Chrome Launch Flags
 
@@ -67,8 +67,9 @@ Everything passes except the WebGL renderer, which names SwiftShader. That is a 
 --disable-features=DnsOverHttps                  # Use Docker DNS, not hardcoded DoH
 --disable-client-side-phishing-detection         # Reduce background network requests
 --disable-component-update                       # Reduce background network requests
---enable-logging=stderr --v=0                    # Chrome errors in container logs
 ```
+
+These are the flags that bear on detection. `launch_chrome` in `chrome.py` has the full list, with the profile, the debugging port, the egress proxy, the memory limits and the flags that suppress dialogs. Chrome's own log is off unless `CHROME_LOG_STDERR` is set.
 
 Note: `AsyncDns` is intentionally left enabled. Chrome's async DNS resolver is non-blocking and reads Docker's `127.0.0.11` from `/etc/resolv.conf`. Disabling it forces synchronous `getaddrinfo()` with a limited thread pool, causing address bar DNS hangs when background queries (prediction, Safe Browsing) occupy all threads.
 
@@ -95,7 +96,7 @@ Patchright's `locale="en-US"` uses CDP `Emulation.setLocaleOverride` which only 
 
 Two issues layered on top of each other:
 
-1. **Injected `<script>` DOM elements**: Patchright injects init scripts as `<script class="injected-playwright-init-script-{hex}">` elements. Detection scripts run before Patchright's `DOMContentLoaded` cleanup. **Fix:** Patched Patchright source to rename the class prefix.
+1. **Injected `<script>` DOM elements**: Patchright injects any init scripts it is given as `<script class="injected-playwright-init-script-{hex}">` elements. Detection scripts run before Patchright's `DOMContentLoaded` cleanup. **Fix:** Patched Patchright source to rename the class prefix.
 
 2. **`Object.defineProperty` traps created detectable own properties**: Detection checks `"__pwInitScripts" in window`, not the value — any own property triggers detection. **Fix:** Removed traps, leaving only `delete`. With Patchright 1.50.0's route-based injection, these globals are never set in the main world.
 
@@ -144,13 +145,13 @@ Mesa took about 10 to 50% more CPU on ordinary pages, with no clear difference i
 - **Base:** `python:3.12-slim-trixie` with real `google-chrome-stable`
 - **User:** Non-root `browser` user (entrypoint drops from root via `setpriv`), with Chrome's own sandbox on, so no `--no-sandbox` infobar
 - **Display:** Xvfb 1440x900, x11vnc, noVNC on port 6080. Each x11vnc also listens on a Unix socket, `/run/istota-browser-console/<sha256(user)[:32]>.sock` (`-unixsock`), which the web container's admin console connects to through the shared `browser-console` volume
-- **Input:** `xdotool` for OS-level X11 mouse/keyboard events (replaces CDP input)
-- **Browser window:** `--window-size=1440,900` (Chrome sizes itself without a WM; `no_viewport=True` ensures viewport matches window). The real X11 window comes out 1439x899 and the page viewport inside it 1439x812 — an 87px UI inset that `visual.py` derives per capture rather than assuming
+- **Input:** `xdotool` for OS-level X11 mouse/keyboard events (CDP input is only the fallback of the selector actions)
+- **Browser window:** `--window-size=1440,900` (Chrome sizes itself without a WM; nothing emulates a viewport, so the page has the size of the window). The real X11 window comes out 1439x899 and the page viewport inside it 1439x812 — an 87px UI inset that `visual.py` derives per capture rather than assuming
 - **Visual mode:** `/screenshot` records the coordinate frame it captured in; `/interact` clicks a point on it through xdotool. See the Cloudflare interstitial section below
 - **Locale:** `LANG=en_US.UTF-8` (generated via `locales` package)
 - **Timezone:** `TZ=Europe/Berlin` (OS-level, not CDP emulation)
-- **Resources:** 2 CPUs, 3GB memory, 2GB shm
-- **Monitoring:** Background resource monitor (30s interval), request logging, Chrome stderr logging, page crash/context close event handlers
+- **Resources:** 3GB memory and 2GB shm by default (`BROWSER_MEMORY_LIMIT`, `BROWSER_SHM_SIZE`), no CPU limit
+- **Monitoring:** Background resource monitor (30s interval), request logging, page crash handler, Chrome stderr logging with `CHROME_LOG_STDERR`
 - **Health endpoint:** `/health` (basic) or `/health?v=1` (Chrome process detail, memory breakdown)
 
 ### DataDome (NYTimes) — Fixed
@@ -159,16 +160,16 @@ Two separate DataDome detection vectors were fixed:
 
 **1. CDP Input Events:** DataDome detected CDP-dispatched input events (`Input.dispatchMouseEvent` via `page.mouse.move()`) through screenX/pageX coordinate leaks.
 
-**Fix:** Replaced all CDP input with OS-level X11 events via `xdotool`:
+**Fix:** Replaced CDP input with OS-level X11 events via `xdotool`:
 - `xdotool mousemove --screen 0 X Y` for mouse movement
 - `xdotool key Page_Down` / `xdotool key Page_Up` for scrolling
-- `xdotool click 1` for clicks
+- `xdotool mousedown 1`, a dwell, `xdotool mouseup 1` for clicks
 
 xdotool sends events through the X11 event pipeline, which Chrome receives as genuine OS input — indistinguishable from real hardware. Also removed `timezone_id` param (CDP `Emulation.setTimezoneOverride`) in favor of OS-level `TZ` env var.
 
-**2. Fetch.enable / Route-Based Injection:** Patchright's `_evaluateOnNewDocument` is a no-op that only pushes scripts to an array. Actual injection happens via HTTP response modification: the network manager intercepts responses via `Fetch.enable`, prepends `<script>` tags, and serves modified HTML via `Fetch.fulfillRequest`. DataDome detects `Fetch.enable` and blocks the session. Even a `"void 0;"` init script triggers this.
+**2. Route-Based Injection:** Patchright's `_evaluateOnNewDocument` only pushes a script to an array. A registered init script is injected by changing the HTTP response: the driver intercepts the document through `Fetch`, prepends a `<script>` tag, and serves the modified HTML via `Fetch.fulfillRequest`. In February 2026 DataDome blocked sessions that did this, even with a `"void 0;"` init script.
 
-**Fix:** Patched `_evaluateOnNewDocument` in `crPage.js` to call the real CDP `Page.addScriptToEvaluateOnNewDocument` instead. This injects scripts into Chrome's V8 engine directly (before any page JS), without intercepting HTTP responses. The array-based storage is removed, so the route-based injection path never activates and `Fetch.enable` is never sent.
+**Fix:** Register no init script on a page that opens a site, so no response is rewritten. Patchright 1.50.0 still sends `Fetch.enable` for every page it attaches to (`setRequestInterception(true)` in `crPage.js`) and continues each request unchanged, so `Fetch.enable` alone is present on every page. If a script is ever needed before a page's own, `Page.addScriptToEvaluateOnNewDocument` injects it without changing the response, but Patchright's `add_init_script` does not use it.
 
 ### Cloudflare Challenge (economist.com) — Fixed
 
@@ -178,15 +179,18 @@ Cloudflare challenge page ("Just a moment...") would spin forever when navigated
 
 **1. CDP Page.navigate:** `page.goto()` sends the CDP `Page.navigate` command. Manual browsing uses the address bar (keyboard input). Cloudflare's challenge JS can detect that navigation was triggered programmatically.
 
-**Fix:** Navigate via xdotool keyboard input — `Ctrl+L` (focus address bar), type URL, `Enter`. Uses X11 events identical to manual browsing. Falls back to CDP if xdotool fails. Applied to first navigation in new sessions; reused sessions already have the Cloudflare clearance cookie.
+**Fix:** Navigate via xdotool keyboard input — `Ctrl+L` (focus address bar), type URL, `Enter`. Uses X11 events identical to manual browsing. Every address opened in the profile's own tabs is typed, in new and reused sessions alike, and one that fails is reported rather than sent over CDP. Patchright is connected throughout and hears the navigation commit.
 
-**One exception:** the omnibox folds case against addresses it remembers, so typing `/article` goes to a remembered `/Article` and the server never sees the typed spelling. Turning off saved history does not stop it (measured; shortcuts are the likely second source). When a typed navigation lands on another spelling of the requested address, the one retry uses `page.goto`, because no keystroke reaches that address. Every other navigation stays on the keyboard.
+**Two exceptions use `page.goto`.**
+
+- A retry on case. The omnibox folds case against addresses it remembers, so typing `/article` goes to a remembered `/Article` and the server never sees the typed spelling. Turning off saved history does not stop it (measured; shortcuts are the likely second source). When a typed navigation lands on another spelling of the requested address, the one retry uses `page.goto`, because no keystroke reaches that address.
+- A page read through a named VPN exit (`_goto_through_exit`). It opens in a fresh context, whose proxy setting is what picks the exit, and loads with `page.goto`.
 
 **2. CDP Runtime.evaluate during challenge window:** Immediately after navigation, we called `page.evaluate()` for DataDome detection. This sends `Runtime.evaluate` CDP commands while Cloudflare's challenge JS is running its fingerprinting checks. The challenge detects active CDP usage and fails.
 
-**Fix:** Added 3-5 second passive wait (no CDP evaluate calls) after navigation. DataDome and captcha checks moved to after this window. `page.wait_for_timeout()` is a pure timer that doesn't send CDP commands.
+**Fix:** Added a passive wait of 2 to 5 seconds (no CDP evaluate calls) after navigation. DataDome and captcha checks moved to after this window. `page.wait_for_timeout()` is a pure timer that doesn't send CDP commands.
 
-A page whose window title is a challenge's first gets 8 seconds to clear by itself (`CHALLENGE_SELF_CLEAR_S`), while only the title is read, over X11. The 3-5 second wait follows, and then the press described below.
+A page whose window title is a challenge's first gets 8 seconds to clear by itself (`CHALLENGE_SELF_CLEAR_S`), while only the title is read, over X11. The passive wait follows, and then the press described below.
 
 ### Cloudflare Interstitial Checkbox (visual mode) — Fixed
 
@@ -322,11 +326,11 @@ nobody vetted would be held down across whatever runs next.
 ### Behavioral Realism Improvements
 
 Replaced uniform-random timing model with human motor patterns:
-- **Gaussian timing** — `random.gauss(0.008, 0.003)` bell-curve distribution matching real motor control
-- **Fitts's Law speed profile** — slow at start (acceleration), fast in middle, slow at end (deceleration) via `delay * (1 + 2 * abs(0.5 - progress))`
-- **Reading pause** — 1.5-4s pause after page load before any interaction
-- **Micro-jitter** — ±1-2px gaussian perturbation on each mouse position
-- **Idle moments** — 30% chance of 0.3-1.0s pause between movements (thinking/reading)
+- **Gaussian timing** — every pause is a bell curve clamped to a range (`browsing.gauss_clamp`), matching real motor control
+- **Fitts's Law speed profile** — slow at start (acceleration), fast in middle, slow at end (deceleration) via `0.008 + 0.014 * (1 - sin(progress * pi))` seconds a step
+- **Reading pause** — 2-5s after page load (`_challenge_settle_pause`), before any interaction
+- **Micro-jitter** — up to 1.5px of uniform perturbation on each mouse position
+- **Idle moments** — 20% chance of a further 0.2-1.2s pause between movements (thinking/reading)
 
 ## Signals that do not work, and one test shape that lies
 
