@@ -34,6 +34,8 @@ from istota.feeds.models import (
     default_poll_interval_for,
     detect_source_type,
     http_image_url,
+    is_newsletter_feed_url,
+    is_source_url,
     normalize_feed_url,
     safe_http_url,
 )
@@ -482,6 +484,7 @@ async def api_get_config(ctx: FeedsContext = Depends(get_user_context)):
             revision = _config_revision(conn)
             cats = feeds_db.list_categories(conn)
             feeds = feeds_db.list_feeds(conn)
+            subscriptions = feeds_db.list_subscriptions(conn)
             default_interval = feeds_db.get_default_poll_interval(conn)
             image_dedupe_window = feeds_db.get_image_dedupe_window_days(conn)
             retention_days = feeds_db.get_entry_retention_days(conn)
@@ -490,7 +493,7 @@ async def api_get_config(ctx: FeedsContext = Depends(get_user_context)):
             unread = feeds_db.count_entries(conn, status="unread")
         cfg = _config_payload_from_db(
             cats,
-            feeds,
+            subscriptions,
             default_interval,
             image_dedupe_window,
             entry_retention_days=retention_days,
@@ -518,7 +521,7 @@ async def api_get_config(ctx: FeedsContext = Depends(get_user_context)):
                 "error_count": f.error_count,
                 "last_throttled_at": f.last_throttled_at,
             }
-            for f in feeds
+            for f in subscriptions
         ]
         return cfg, revision, diagnostics, feed_state
 
@@ -539,6 +542,7 @@ async def api_put_config(
 ):
     """Replace the user's subscriptions with the request body. Wholesale-
     replace semantics: feeds and categories not in the payload are removed.
+    The feeds a source made are outside it, and are neither read nor removed.
 
     ``revision`` is what the page's GET returned. A save without one, or with
     one the stored list has moved past, is refused before anything is written:
@@ -675,6 +679,8 @@ def _validate_feeds_config(cfg: dict) -> str | None:
         raw_url = str(f.get("url") or "").strip()
         if not raw_url:
             return "every feed needs a non-empty url"
+        if is_source_url(raw_url) or is_newsletter_feed_url(raw_url):
+            return "A Gmail label is added under Newsletters from Gmail, not as a subscription."
         # A provider identifier that normalizes away — `arena:`, `arena:/` —
         # is refused here rather than skipped in the apply loop (ISSUE-432).
         # The save is wholesale-replace, so a skipped feed is also a *deleted*
@@ -816,7 +822,8 @@ def _config_revision(conn: sqlite3.Connection) -> str:
     Covers every value the save replaces, but not an RSS feed's title or site:
     a poll fills an empty title and follows the feed's site, so counting them
     would refuse a save because a poll ran. A title changed elsewhere since
-    the page was read is therefore written back as the page has it.
+    the page was read is therefore written back as the page has it. Nor does
+    it cover a source's feeds, which appear by themselves and are not saved.
     """
     feeds = conn.execute(
         """
@@ -824,6 +831,7 @@ def _config_revision(conn: sqlite3.Connection) -> str:
                CASE WHEN f.source_type = 'rss' THEN NULL ELSE f.title END,
                CASE WHEN f.source_type = 'rss' THEN NULL ELSE f.site_url END
         FROM feeds f LEFT JOIN feed_categories c ON c.id = f.category_id
+        WHERE f.source_id IS NULL
         ORDER BY f.url
         """
     ).fetchall()
@@ -987,7 +995,7 @@ def _apply_config_to_db(
             else:
                 feeds_updated += 1
 
-        for feed in feeds_db.list_feeds(conn):
+        for feed in feeds_db.list_subscriptions(conn):
             if feed.url not in payload_urls:
                 feeds_db.delete_feed(conn, feed.url)
                 feeds_removed += 1

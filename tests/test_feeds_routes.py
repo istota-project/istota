@@ -16,7 +16,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from istota.feeds import db as feeds_db
-from istota.feeds import routes
+from istota.feeds import routes, sources
 from istota.feeds.models import EntryRecord, FeedsContext
 from istota.feeds.routes import (
     get_user_context,
@@ -755,6 +755,106 @@ class TestStaleConfigSave:
         )
         assert resp.status_code == 200
         assert blocked and all(blocked)
+
+
+class TestNewsletterFeedsInTheSettingsSave:
+    """A newsletter's feed appears by itself, so the page neither shows it nor
+    decides about it."""
+
+    def _add_source(self, ctx):
+        with feeds_db.connect(ctx.db_path) as conn:
+            source = sources.add_source(
+                conn, "gmail:Newsletters",
+                category_id=feeds_db.get_category_by_slug(conn, "tumblr").id,
+            )
+            conn.commit()
+        return source.id
+
+    def _issue_arrives(self, ctx, source_id, identity="from:harbour@example.com"):
+        now = datetime(2026, 5, 3, tzinfo=timezone.utc)
+        with feeds_db.connect(ctx.db_path) as conn:
+            feed_id = sources.route_identity(
+                conn, source_id, identity=identity, title="Harbour Notes",
+                subject="Issue 1", text="Tides.", now=now,
+            )
+            feeds_db.insert_entries(conn, feed_id, [EntryRecord(
+                id=0, feed_id=feed_id, guid="gmail:m1", title="Issue 1", url=None,
+                author=None, content_html="<p>Tides.</p>", content_text="Tides.",
+                published_at=now.isoformat(), fetched_at=now.isoformat(),
+            )])
+            conn.commit()
+        return feed_id
+
+    def _newsletter_entries(self, ctx) -> int:
+        with feeds_db.connect(ctx.db_path) as conn:
+            return conn.execute(
+                "SELECT COUNT(*) FROM feed_entries WHERE guid = 'gmail:m1'"
+            ).fetchone()[0]
+
+    def test_one_that_appears_behind_the_page_neither_refuses_nor_is_deleted(
+        self, ctx, client,
+    ):
+        _seed(ctx)
+        source_id = self._add_source(ctx)
+        page = client.get("/istota/api/feeds/config").json()
+        feed_id = self._issue_arrives(ctx, source_id)
+
+        resp = client.put(
+            "/istota/api/feeds/config",
+            json={"config": page["config"], "revision": page["revision"]},
+        )
+
+        assert resp.status_code == 200
+        assert resp.json()["sync"]["feeds_removed"] == 0
+        assert self._newsletter_entries(ctx) == 1
+        reader = client.get("/istota/api/feeds").json()
+        assert feed_id in {f["id"] for f in reader["feeds"]}
+
+    def test_the_page_is_not_shown_them(self, ctx, client):
+        _seed(ctx)
+        self._issue_arrives(ctx, self._add_source(ctx))
+        page = client.get("/istota/api/feeds/config").json()
+        expected = {"tumblr:nemfrog", "https://example.com/feed.xml"}
+        assert {f["url"] for f in page["config"]["feeds"]} == expected
+        assert {s["url"] for s in page["feed_state"]} == expected
+
+    def test_deleting_the_category_keeps_the_source_and_its_feed(self, ctx, client):
+        _seed(ctx)
+        source_id = self._add_source(ctx)
+        self._issue_arrives(ctx, source_id)
+        page = client.get("/istota/api/feeds/config").json()
+        page["config"]["categories"] = []
+        for feed in page["config"]["feeds"]:
+            feed.pop("category", None)
+
+        resp = client.put(
+            "/istota/api/feeds/config",
+            json={"config": page["config"], "revision": page["revision"]},
+        )
+
+        assert resp.status_code == 200
+        assert self._newsletter_entries(ctx) == 1
+        with feeds_db.connect(ctx.db_path) as conn:
+            assert sources.get_source(conn, source_id).category_id is None
+
+    @pytest.mark.parametrize("url", [
+        "gmail:Newsletters", " GMAIL:Newsletters", "gmail:harbour@example.com",
+        "gmail-newsletter:1",
+    ])
+    def test_a_payload_naming_one_is_refused(self, ctx, client, url):
+        _seed(ctx)
+        self._issue_arrives(ctx, self._add_source(ctx))
+        page = client.get("/istota/api/feeds/config").json()
+        page["config"]["feeds"].append({"url": url})
+
+        resp = client.put(
+            "/istota/api/feeds/config",
+            json={"config": page["config"], "revision": page["revision"]},
+        )
+
+        assert resp.status_code == 400
+        assert "Newsletters from Gmail" in resp.json()["error"]
+        assert client.get("/istota/api/feeds/config").json()["revision"] == page["revision"]
 
 
 class TestATitleInTheSettingsSave:
