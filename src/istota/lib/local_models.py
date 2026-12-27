@@ -15,6 +15,7 @@ model never loads one.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import logging
@@ -22,6 +23,8 @@ import os
 import re
 import shutil
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -252,16 +255,32 @@ def resolve(ref: HubFile) -> LocalModel:
     if not re.fullmatch(r"[0-9a-f]{40}", metadata.commit_hash or ""):
         raise ModelFileError(f"Hugging Face names no commit for {ref.id}")
     model = _hub_model(ref, metadata.commit_hash, metadata.etag, metadata.size)
-    _write_records({**resolved_models(), ref.id: model})
+    with _records_lock():
+        models = resolved_models()
+        # Another first use may have answered while this one asked the Hub.
+        if ref.id in models:
+            return models[ref.id]
+        _write_records({**models, ref.id: model})
     logger.info("%s is commit %s from now on", ref.id, metadata.commit_hash)
     return model
 
 
 def forget_resolved(name: str) -> None:
     """Drop the record of an id, so its next download takes the newest commit."""
-    models = resolved_models()
-    if models.pop(name, None) is not None:
-        _write_records(models)
+    with _records_lock():
+        models = resolved_models()
+        if models.pop(name, None) is not None:
+            _write_records(models)
+
+
+@contextmanager
+def _records_lock() -> Iterator[None]:
+    """One change to the record at a time, among threads and processes alike."""
+    path = _memory_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(f"{path.name}.lock"), "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        yield
 
 
 def _write_records(models: dict[str, LocalModel]) -> None:
@@ -269,8 +288,8 @@ def _write_records(models: dict[str, LocalModel]) -> None:
         name: {"commit": model.revision, "sha256": model.files[0].sha256, "size": model.files[0].size}
         for name, model in models.items()
     }
+    # Under `_records_lock`, so no other writer has this name.
     path = _memory_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f"{path.name}.{os.getpid()}")
     temporary.write_text(json.dumps(records, indent=2) + "\n", encoding="utf-8")
     os.replace(temporary, path)
