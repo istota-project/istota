@@ -395,7 +395,7 @@ class TestThePinnedDefaultAndRelays:
 
 
 class TestTheBellItem:
-    def test_a_phone_question_has_no_buttons(self, db_path, tmp_path):
+    def test_a_phone_question_is_not_answered_here(self, db_path, tmp_path):
         from istota.notifications.resolvers import confirmation
         from istota.notifications.sources import NotificationRow
 
@@ -411,7 +411,10 @@ class TestTheBellItem:
             )
             view = confirmation.RESOLVER.resolve(config, conn, row)
         assert view is not None
-        assert view.actions == ()
+        assert [a.method for a in view.actions] == ["LINK"]
+        assert view.actions[0].href.endswith(f"/t/{task_id}")
+        # A link answers nothing, so the row keeps its Dismiss.
+        assert view.dismissible is True
         assert "Reply by SMS" in view.body
         # Where the text did not arrive, the owed push sends the user here (#638).
         assert "Delete the archive?" in view.body
@@ -453,7 +456,7 @@ class TestTheBellItem:
             "Delete five, or all six?\n\n"
             "Approval asked for: Delete the five <b>finished</b> files"
         )
-        assert bool(view.actions) == (surface == "web")
+        assert ("confirm" in {a.id for a in view.actions}) == (surface == "web")
 
     def test_a_park_without_one_reads_as_before(self, db_path, tmp_path):
         config = _config(db_path, tmp_path)
@@ -809,9 +812,10 @@ class TestTheBugInThePrivateEmailRoom:
         assert "WhatsApp" not in view.body
         assert "Reply by" not in view.body
         actions = {a.id: a for a in view.actions}
-        assert set(actions) == {"confirm", "discard"}
+        assert set(actions) == {"confirm", "discard", "open"}
         assert actions["confirm"].endpoint == f"/chat/tasks/{task_id}/confirm"
         assert actions["discard"].endpoint == f"/chat/tasks/{task_id}/cancel"
+        assert actions["open"].href.endswith(f"/t/{task_id}")
 
     @web_only
     async def test_the_plain_route_confirms_it(self, client, db_path, tmp_path):
@@ -927,7 +931,7 @@ class TestAnsweredByText:
     def test_neither_private_room_is_a_preview_room(self, db_path, tmp_path):
         """Design 5: the bell is where a relay-held park in the private email
         room or the SMS chat is approved, so neither may count as a room that
-        shows its preview, or the bell would offer an Open link instead."""
+        shows its preview, or the bell would offer no Confirm."""
         from istota.rooms.private_replies import preview_rooms
 
         config = _config(db_path, tmp_path)
@@ -977,7 +981,7 @@ class TestTheBellForAParkTheWebAnswers:
                                source_type="whatsapp", name="a")
             for ident in (minted.task_id, held):
                 view = _bell(config, conn, ident)
-                assert view.actions == ()
+                assert {a.id for a in view.actions} <= {"open"}
                 assert "Reply by WhatsApp" in view.body
 
 

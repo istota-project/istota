@@ -365,6 +365,12 @@ stdlib-only leaf, imports nothing from istota.
 
 `is_valid_timezone(name)`: whether `name` is a non-empty string `ZoneInfo` loads, False for anything else, never raising. Two boolean copies existed, `config._is_valid_timezone` (WhatsApp Cloud's `business_timezone`) and `setup_wizard._is_valid_timezone` (the first admin's zone), and the CRON.md parser became a third caller with a job's `timezone` (#976); neither module is a fair import for `cron_loader`, so both copies went and all three import this. The config copy was the careful one and is the body: `OSError` is caught because `ZoneInfo` resolves the name as a path under the tzdata directories, so a 300-character value raises `ENAMETOOLONG`; the wizard's copy caught `Exception` and refused an empty name, and the explicit refusal of an empty or non-string name came from it. Abbreviations (`PST`, `EDT`) are not zones. Case is the filesystem's: `america/new_york` loads on a case-insensitive macOS volume and not on the Linux image, so tests use canonical spellings. Not converted: the callers that wrap `ZoneInfo` inline and return a zone or a fallback (`webui/app._resolve_tz`, `workspace/quick_notes`, `settings_plan/profiles`, `transport/whatsapp/outbound`), a different shape. `offset_name(offset)` (`UTC+HH:MM`) is the name a calendar row carries for a zone only its sender's VTIMEZONE defines; the calendar skill's CalDAV path and `sharing/ics._zone_name` share it, and the skill's `_zone_named` reads it back (#1271). stdlib-only leaf, imports nothing from istota, never raises.
 
+## lib/approval_question.py
+
+Whether an answer asks its user to approve something, and which paragraph does. `asks_for_confirmation` and `approval_question_candidate` are the scheduler's park decision (`.claude/rules/scheduler.md`, "Success"); `asking_paragraph` names the paragraph they decided on, for the bell, which cannot show a long answer whole (#1526). Moved out of `scheduler.py` because the bell renders in the web process, which must not import the scheduler, and a second rule for "where is the question" missed bold, `Please confirm …:` and a draft with questions of its own.
+
+stdlib-only leaf, imports nothing from istota.
+
 ## lib/llm_json.py
 
 Where a markdown code fence starts and ends in **model** output: `lib/toml_fence.py`'s question about a string the model wrote. The expressions it replaced had two different defects, each in its own file:

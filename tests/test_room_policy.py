@@ -565,7 +565,7 @@ class TestGuestReplyThroughTheScheduler:
         assert bell["body"] == confirmation_source.ROOM_POST_BELL_BODY
         assert REPLY not in bell["body"]
         assert REPLY in item.body
-        assert {a.id for a in item.actions} == {"confirm", "discard"}
+        assert {a.id for a in item.actions} == {"confirm", "discard", "open"}
         assert rooms == 1
         sends = [c.args["message"] for c in fake_talk.calls_to("grp", method="send_message")]
         assert SHARED_ROOM_NOTICE in sends
