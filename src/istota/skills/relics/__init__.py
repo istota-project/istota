@@ -13,6 +13,8 @@ unless the user added `relics` to what those may reach. `link` then also asks
 what every link of this kind asks (`webui.secret_links.turn_refusal`), so a
 scheduled job sends none, and its answer never holds the link. `share` asks the
 same and shares nothing: it sends the user a link to the page where they decide.
+`--with` names whom that page would add, and `unshare --with` takes somebody out,
+which needs nobody's approval.
 `list` gives the address of a shared relic on those same turns alone, from what
 `setup_env` read when the task began: the key that opens a share's token is in no
 skill's environment.
@@ -25,11 +27,14 @@ import json
 import logging
 import os
 import sys
+from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING, NoReturn
 
+from istota import db
 from istota.confirmations import flatten
 from istota.lib.visible_text import visible_line
-from istota.relics import check, document, sharing, store
+from istota.relics import audience, check, document, sharing, store
 from istota.sandbox.host_paths import open_resolved, user_workspace_root
 from istota.skills._cli import error_envelope, parse_and_resolve, run_skill_cli
 from istota.skills._hostpath import EGRESS, host_path
@@ -195,17 +200,43 @@ def cmd_save(args: argparse.Namespace) -> dict:
             "address": _address(config, relic)}
 
 
+#: Why an entry of a share lets nobody in.
+_NO_ACCESS = {"archived": "the group is archived", "left": "the user is no longer in the group",
+              "disabled": "the account is switched off"}
+
+
+def _audience(config: Config, share: store.Share) -> dict:
+    with db.get_db(config.db_path) as conn:
+        names = audience.names(conn, config, share.user_id, share.readers)
+        states = [audience.state(conn, config, share.user_id, reader) for reader in share.readers]
+    shut = [f"{name}: {_NO_ACCESS[state]}" for name, state in zip(names, states, strict=True) if state != "ok"]
+    return {
+        "with": [name for name, state in zip(names, states, strict=True) if state == "ok"],
+        **({"no_access": shut} if shut else {}),
+        "entries": "together" if share.together else "kept apart",
+    }
+
+
 def _shared(config: Config, relic: store.Relic, *, with_address: bool) -> dict | None:
     share = store.share_of(config.db_path, relic.user_id, relic.id)
     if share is None:
         return None
-    said = {"versions": "this and later" if share.follows else "one", "until": share.expires_at or "it is stopped"}
+    said = {"versions": "this and later" if share.follows else "one", "until": share.expires_at or "it is stopped",
+            "public_link": share.by_link}
+    if share.readers:
+        said.update(_audience(config, share))
     if share.missing or (not share.follows and share.digest != relic.digest):
-        said["note"] = ("the shared copy is gone and the link opens nothing" if share.missing
-                        else "the shared version is older than the saved one") + "; `relics share` offers the new one"
-    if not with_address:
+        # Without a name, `share` proposes a public link, which this share has not got.
+        offer = "`relics share`" if share.by_link else "`relics share` with `--with` and one of those who have it"
+        said["note"] = ("the shared copy is gone and opens for nobody" if share.missing
+                        else "the shared version is older than the saved one") + f"; {offer} offers the new one"
+    if not with_address or not share.by_link:
         return said
     token = _share_tokens().get(share.id)
+    # A link turned off and on since the task began has another token.
+    opened = store.share_for_token(config.db_path, token) if token else None
+    if opened is None or opened.id != share.id:
+        token = None
     address = sharing.address(config, token) if token else None
     if address:
         return {**said, "address": address}
@@ -231,21 +262,28 @@ def cmd_list(args: argparse.Namespace) -> dict:
     return {"status": "ok", "relics": listed}
 
 
-#: Links of one kind to one relic a task may send, each for another version of it.
+#: Links of one kind to one relic a task may send, each for another version of it or other people.
 _MAX_LINKS_PER_TASK = 3
 
 
-def _once_per_task(task_id: int, intent: str, relic_id: str, digest: str | None):
+def _asked_for(params: dict) -> tuple:
+    """What a link of one kind to one relic is for: the version, and whom it names."""
+    readers = params.get("readers")
+    return params.get("digest"), None if readers is None else frozenset(map(tuple, readers))
+
+
+def _once_per_task(task_id: int, intent: str, params: dict):
     """The ``check`` for `issue_and_queue`: a task sends one link of a kind to one relic, used or not.
 
-    A link to share is for one version, so a page saved again since may have another.
+    A link to share is for one version and one choice of people, so a page saved
+    again since, or other names, may have another.
     """
     def check(conn) -> None:
-        sent = [row[0] for row in conn.execute(
-            "SELECT json_extract(params, '$.digest') FROM secret_links WHERE task_id = ? AND intent = ? "
-            "AND json_extract(params, '$.relic_id') = ?", (task_id, intent, relic_id),
+        sent = [_asked_for(json.loads(row[0])) for row in conn.execute(
+            "SELECT params FROM secret_links WHERE task_id = ? AND intent = ? "
+            "AND json_extract(params, '$.relic_id') = ?", (task_id, intent, params["relic_id"]),
         ).fetchall()]
-        if digest in sent:
+        if _asked_for(params) in sent:
             raise secret_links.LinkRefused(
                 "link_already_sent", "a link was already sent for this request; the user should use that one")
         if len(sent) >= _MAX_LINKS_PER_TASK:
@@ -266,17 +304,18 @@ def _own_turn(config: Config, user_id: str) -> int:
     return task_id
 
 
-def _send_link(config: Config, relic: store.Relic, task_id: int, intent: str, template: str, **params: str) -> dict:
+def _send_link(config: Config, relic: store.Relic, task_id: int, intent: str, template: str, **extra: object) -> dict:
     # The agent chose the title, and the message is the host's.
     title = visible_line(flatten(relic.title))
+    params = {"relic_id": relic.id, **extra}
 
     def compose(address: str, expires: str, r) -> str:
         return r(template, title=title, address=address, expires=expires)
 
     try:
         link, delivered_to = secret_links.issue_and_queue(
-            config, user_id=relic.user_id, task_id=task_id, intent=intent, params={"relic_id": relic.id, **params},
-            compose=compose, check=_once_per_task(task_id, intent, relic.id, params.get("digest")))
+            config, user_id=relic.user_id, task_id=task_id, intent=intent, params=params,
+            compose=compose, check=_once_per_task(task_id, intent, params))
     except secret_links.LinkRefused as exc:
         raise Refusal(exc.reason, exc.message) from None
     return {"status": "ok", "name": relic.slug, "expires_at": secret_links.iso_expiry(link),
@@ -302,12 +341,47 @@ def cmd_share(args: argparse.Namespace) -> dict:
     if relic is None:
         raise Refusal("not_found", _NO_SUCH_NAME)
     task_id = _own_turn(config, user_id)
+    readers, names = _whom_to_add(config, relic, args.readers) if args.readers is not None else ((), [])
     digest = store.document_digest(config.db_path, relic.id)
     if digest is None:
         raise Refusal("file_missing", f"the relic's file is gone; save it again from {relic.source_path}")
-    return {**_send_link(config, relic, task_id, "relic_share", "link.relic.share", digest=digest),
-            "shared": False, "next": "the user decides on the page behind the link; `relics list` has the "
-                                     "address once they did"}
+    if not readers:
+        return {**_send_link(config, relic, task_id, "relic_share", "link.relic.share", digest=digest),
+                "shared": False, "next": "the user decides on the page behind the link; `relics list` has the "
+                                         "address once they did"}
+    sent = _send_link(config, relic, task_id, "relic_share", "link.relic.share", digest=digest,
+                      readers=[[reader.kind, reader.name] for reader in readers])
+    return {**sent, "with": names, "shared": False,
+            "next": "the user decides on the page behind the link, and nobody was given access yet. This link "
+                    "replaces one sent before for this relic, so it has to name everybody the user asked for"}
+
+
+_UNKNOWN = "no other member and no group of the user's has this name; ask the user whom they mean"
+_AMBIGUOUS = "more than one could be meant; ask the user which, then use its `with` from the candidates"
+_NOT_NEEDED = "this is the user, who can open their own relics"
+
+
+def _whom_to_add(config: Config, relic: store.Relic, asked: list[str]) -> tuple[tuple[store.Reader, ...], list[str]]:
+    share = store.share_of(config.db_path, relic.user_id, relic.id)
+    with db.get_db(config.db_path) as conn:
+        try:
+            readers = audience.resolve(conn, config, relic.user_id, asked)
+        except audience.NotResolved as exc:
+            raise _not_resolved(conn, config, relic.user_id, exc, _UNKNOWN) from None
+        names = audience.names(conn, config, relic.user_id, readers)
+    if len({*readers, *(share.readers if share else ())}) > store.MAX_READERS:
+        raise Refusal("too_many_readers", f"a relic can be shared with {store.MAX_READERS} people and groups at most")
+    return readers, names
+
+
+def _not_resolved(conn, config: Config, user_id: str, exc: audience.NotResolved, unknown: str) -> Refusal:
+    message = {"unknown_recipient": unknown, "ambiguous": _AMBIGUOUS, "not_needed": _NOT_NEEDED}[exc.reason]
+    if exc.reason != "ambiguous":
+        return Refusal(exc.reason, message, name=exc.name)
+    names = audience.names(conn, config, user_id, exc.candidates)
+    return Refusal(exc.reason, message, name=exc.name, candidates=[
+        {"with": f"{reader.kind}:{reader.name}", "name": name}
+        for reader, name in zip(exc.candidates, names, strict=True)])
 
 
 def cmd_unshare(args: argparse.Namespace) -> dict:
@@ -315,9 +389,38 @@ def cmd_unshare(args: argparse.Namespace) -> dict:
     relic = _named(config, user_id, args.name)
     if relic is None:
         raise Refusal("not_found", _NO_SUCH_NAME)
+    if args.readers is not None:
+        return _take_out(config, relic, args.readers)
     if not store.unshare(config.db_path, user_id, relic.id):
-        raise Refusal("not_shared", "this relic is not shared")
+        raise Refusal("not_shared", _NOT_SHARED)
     return {"status": "ok", "name": relic.slug, "shared": False}
+
+
+_NOT_SHARED = "this relic is not shared"
+_NOT_HELD = "the relic is not shared with anybody of this name; `relics list` has whom it is shared with"
+
+
+def _take_out(config: Config, relic: store.Relic, asked: list[str]) -> dict:
+    """Narrows the audience, so it needs no approval. One wrong name takes nobody out."""
+    with db.get_db(config.db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        share = store.share_of(config.db_path, relic.user_id, relic.id)
+        if share is None:
+            raise Refusal("not_shared", _NOT_SHARED)
+        try:
+            readers = audience.resolve_held(conn, config, share, asked)
+        except audience.NotResolved as exc:
+            raise _not_resolved(conn, config, relic.user_id, exc, _NOT_HELD) from None
+        left = sharing.take_out(conn, config, share, readers)
+        reached = audience.people(conn, config, replace(share, readers=left)) if left else set()
+        still = [reader for reader in readers if reader.kind == "user" and reader.name in reached]
+        names = partial(audience.names, conn, config, relic.user_id)
+        answer = {"status": "ok", "name": relic.slug, "shared": bool(left) or share.by_link,
+                  "removed": names(readers), "with": names(left), "public_link": share.by_link}
+        if still:
+            answer["still_in_a_group"] = names(still)
+    store.drop_old_copies(config.db_path, relic.id)
+    return answer
 
 
 def cmd_remove(args: argparse.Namespace) -> dict:
@@ -341,8 +444,13 @@ def build_parser() -> argparse.ArgumentParser:
     link.add_argument("name")
     share = verbs.add_parser("share", help="Send the user a one-use link to the page where they can share a relic")
     share.add_argument("name")
+    share.add_argument("--with", dest="readers", action="append", metavar="WHO",
+                       help="A person or group to share it with, by name or id; repeat it for more. "
+                            "Without it, the page offers a public link")
     unshare = verbs.add_parser("unshare", help="Stop sharing a relic; its public link never works again")
     unshare.add_argument("name")
+    unshare.add_argument("--with", dest="readers", action="append", metavar="WHO",
+                         help="Only take this person or group out; repeat it for more")
     remove = verbs.add_parser("remove", help="Delete a relic and what was saved in it")
     remove.add_argument("name")
     return parser
