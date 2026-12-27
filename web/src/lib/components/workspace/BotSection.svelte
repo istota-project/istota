@@ -71,7 +71,7 @@
       >
         {#snippet icon()}<span class="entry-icon"><Icon icon={House} size="sm" /></span>{/snippet}
         {home.label}
-        {#snippet badge()}
+        {#snippet mark()}
           <TaskReachIcon access={home.reach.private} botName={label} id={`task-reach-${home.id}`} />
         {/snippet}
       </ListRow>
@@ -86,7 +86,7 @@
         {#snippet icon()}<span class="entry-icon"><Icon icon={entry.icon} size="sm" /></span
           >{/snippet}
         {entry.label}
-        {#snippet badge()}
+        {#snippet mark()}
           {#if warnings[entry.view]}
             <span class="view-warning">
               <Icon icon={TriangleAlert} size="sm" label={warnings[entry.view]} />

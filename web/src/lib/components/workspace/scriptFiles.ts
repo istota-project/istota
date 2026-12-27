@@ -16,20 +16,13 @@ const STATES: Record<WorkspaceScriptRef['state'], string> = {
   admin_only: 'admin only',
 };
 
-export function scriptRefLabel(ref: WorkspaceScriptRef): string {
-  const state = STATES[ref.state];
-  return `${SOURCE_FILES[ref.source]}: ${ref.name}${state ? ` (${state})` : ''}`;
+export function scriptRefSource(ref: WorkspaceScriptRef): string {
+  return SOURCE_FILES[ref.source];
 }
 
-export function scriptUsage(file: WorkspaceScript): string {
-  const parts = [
-    file.referenced_by.length
-      ? `Used by ${file.referenced_by.map(scriptRefLabel).join(', ')}`
-      : 'Not used by any job',
-  ];
-  const mentions = file.mentioned_in.length;
-  if (mentions) parts.push(`mentioned in ${mentions} ${mentions === 1 ? 'prompt' : 'prompts'}`);
-  return parts.join(' · ');
+/** What keeps the job from running, or nothing while it runs. */
+export function scriptRefState(ref: WorkspaceScriptRef): string {
+  return STATES[ref.state];
 }
 
 /** A missing path belongs to the prompt files when a job names it as its prompt file. */

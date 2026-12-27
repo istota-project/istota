@@ -20,7 +20,6 @@
     type KebabItem,
     PageLoading,
     LoadState,
-    Checkbox,
     LoadMore,
     Meter,
     ShellScrollReset,
@@ -415,6 +414,10 @@
   let listingLoading = $state(false);
   let listingError = $state('');
   let showHidden = $state(loadSetting<boolean>('workspace.showHidden', false) === true);
+  function setShowHidden(on: boolean) {
+    showHidden = on;
+    saveSetting('workspace.showHidden', on);
+  }
   let fileInput = $state<HTMLInputElement>();
   let folderOpen = $state(false);
   let folderName = $state('');
@@ -734,6 +737,8 @@
   });
 </script>
 
+{#snippet botOff()}<Icon icon={BotOff} size="xs" />{/snippet}
+
 <AppShell>
   {#snippet header()}
     <ShellHeader
@@ -906,6 +911,7 @@
         {:else if view === 'config' || view === 'skills'}
           <ConfigIndex
             label={INDEX_VIEW_LABELS[view]}
+            {botName}
             caption={view === 'config'
               ? `${botName} reads these as instructions.`
               : "Added to a skill's instructions whenever it loads."}
@@ -928,43 +934,45 @@
       <EmptyState>This place is no longer available.</EmptyState>
     {:else}
       <div class="folder-toolbar toolbar toolbar--bar">
-        <nav aria-label="Folder path">
-          <ol>
-            {#if parentView}
+        <div class="folder-title hstack wrap">
+          <nav aria-label="Folder path">
+            <ol>
+              {#if parentView}
+                <li>
+                  <a
+                    href={viewHref(parentView)}
+                    onclick={(event) => navigateView(event, parentView!)}
+                    >{INDEX_VIEW_LABELS[parentView]}</a
+                  ><span class="muted" aria-hidden="true">/</span>
+                </li>
+              {/if}
               <li>
-                <a href={viewHref(parentView)} onclick={(event) => navigateView(event, parentView!)}
-                  >{INDEX_VIEW_LABELS[parentView]}</a
-                ><span class="muted" aria-hidden="true">/</span>
-              </li>
-            {/if}
-            <li>
-              <a
-                href={href(place.id)}
-                onclick={(event) => navigate(event, place.id)}
-                aria-current={!selected?.path ? 'page' : undefined}>{place.label}</a
-              >
-            </li>
-            {#each (selected?.path || '').split('/').filter(Boolean) as part, i}
-              {@const parts = selected!.path.split('/').filter(Boolean)}
-              <li>
-                <span class="muted" aria-hidden="true">/</span><a
-                  href={href(place.id, parts.slice(0, i + 1).join('/'))}
-                  onclick={(event) => navigate(event, place!.id, parts.slice(0, i + 1).join('/'))}
-                  aria-current={i === parts.length - 1 ? 'page' : undefined}
-                  >{breadcrumbLabel(part)}</a
+                <a
+                  href={href(place.id)}
+                  onclick={(event) => navigate(event, place.id)}
+                  aria-current={!selected?.path ? 'page' : undefined}>{place.label}</a
                 >
               </li>
-            {/each}
-          </ol>
-        </nav>
-        <div class="folder-actions hstack wrap">
+              {#each (selected?.path || '').split('/').filter(Boolean) as part, i}
+                {@const parts = selected!.path.split('/').filter(Boolean)}
+                <li>
+                  <span class="muted" aria-hidden="true">/</span><a
+                    href={href(place.id, parts.slice(0, i + 1).join('/'))}
+                    onclick={(event) => navigate(event, place!.id, parts.slice(0, i + 1).join('/'))}
+                    aria-current={i === parts.length - 1 ? 'page' : undefined}
+                    >{breadcrumbLabel(part)}</a
+                  >
+                </li>
+              {/each}
+            </ol>
+          </nav>
           {#if place.kind === 'nextcloud'}
-            <Badge size="sm"
-              ><span class="only-you"><Icon icon={BotOff} size="xs" />Only you</span></Badge
-            >
+            <Badge size="sm" icon={botOff}>Only you</Badge>
           {:else}
             <ReachBadge access={place.reach.private} />
           {/if}
+        </div>
+        <div class="folder-actions hstack wrap">
           {#if place.kind === 'group'}
             <HeaderNav
               ariaLabel="Group"
@@ -1002,15 +1010,6 @@
                 enqueue(Array.from(event.currentTarget.files || []));
                 event.currentTarget.value = '';
               }}
-            />
-          {/if}
-          {#if place.browsable && place.kind !== 'drive'}
-            <Checkbox
-              class="hidden-toggle"
-              label="Show hidden"
-              tone="muted"
-              bind:checked={showHidden}
-              onchange={() => saveSetting('workspace.showHidden', showHidden)}
             />
           {/if}
         </div>
@@ -1126,6 +1125,7 @@
             onRefresh={() => loadFolder(selected!)}
             {place}
             {showHidden}
+            onShowHidden={setShowHidden}
             {href}
             {pins}
             pinsBusy={pinsBusy || pinsLoading}
@@ -1143,7 +1143,7 @@
     bind:open={editorOpen}
     fileKey={editing.name}
     title={editing.name}
-    description={configFileDescription(editing)}
+    description={configFileDescription(editing, botName)}
     ariaLabel={`${editing.name} (markdown)`}
     placeholder="This file is empty."
     loadFailed="Couldn't load this file."
@@ -1198,11 +1198,6 @@
 </FormModal>
 
 <style>
-  .only-you {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-1);
-  }
   .pin-error {
     padding: var(--space-2) var(--space-3);
     display: flex;
@@ -1266,6 +1261,7 @@
     justify-content: space-between;
     font-size: var(--text-sm);
   }
+  .folder-title,
   nav {
     min-width: 0;
   }
@@ -1296,20 +1292,11 @@
   a:hover {
     text-decoration: underline;
   }
-  .folder-toolbar :global(.hidden-toggle) {
-    white-space: nowrap;
-  }
-  .folder-toolbar :global(.ui-checkbox-input) {
-    margin: 0;
-  }
   @media (pointer: coarse) {
     li a {
       min-height: var(--touch-min);
       display: inline-flex;
       align-items: center;
-    }
-    .folder-toolbar :global(.hidden-toggle) {
-      min-height: var(--touch-min);
     }
   }
 </style>
