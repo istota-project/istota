@@ -1885,6 +1885,38 @@ class TestAdminStats:
         assert "resolve_errors" not in stats
         assert stats["feeds_total"] == 0
 
+    def test_admin_stats_feeds_counts_the_polls_of_gmail_labels(self, tmp_path):
+        """A label is polled in place of its newsletters' feeds, whose own rows
+        never say a poll ran or failed. A database from before labels existed
+        has no table for them yet, and is still read."""
+        import istota.webui.app as mod
+        from istota.feeds import db as feeds_db
+        from istota.feeds import sources
+
+        config = self._config_with_admin(tmp_path)
+        db_path = config.module_db_path("alice", "feeds")
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        feeds_db.init_db(db_path)
+        with feeds_db.connect(db_path) as conn:
+            for label in ("Newsletters", "Reading"):
+                sources.add_source(conn, f"gmail:{label}")
+            conn.execute(
+                "UPDATE feed_sources SET last_fetched_at = '2026-05-03T00:00:00+00:00', "
+                "error_count = id - 1")
+            conn.commit()
+
+        _patch_app(config)
+        stats = mod._admin_module_feeds()
+        assert (stats["poll_errors_24h"], stats["feeds_total"]) == (1, 0)
+        assert stats["last_poll"].startswith("2026-05-03T00:00:00")
+
+        with feeds_db.connect(db_path) as conn:
+            conn.execute("DROP TABLE feed_sources")
+            conn.commit()
+        stats = mod._admin_module_feeds()
+        assert (stats["poll_errors_24h"], stats["last_poll"]) == (0, None)
+        assert "resolve_errors" not in stats
+
     async def test_admin_stats_includes_health_module(self, tmp_path):
         """The health module surfaces per-user panel/stat counts + last update."""
         from istota import health as health_mod

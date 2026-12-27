@@ -6191,14 +6191,21 @@ def _admin_module_feeds(framework_conn: sqlite3.Connection | None = None) -> dic
                 entries_unread += conn.execute(
                     "SELECT COUNT(*) AS n FROM feed_entries WHERE status = 'unread'",
                 ).fetchone()["n"]
-                row = conn.execute(
-                    "SELECT MAX(last_fetched_at) AS lp FROM feeds",
-                ).fetchone()
-                if row["lp"] and (last_poll is None or row["lp"] > last_poll):
-                    last_poll = row["lp"]
-                poll_errors += conn.execute(
-                    "SELECT COUNT(*) AS n FROM feeds WHERE error_count > 0",
-                ).fetchone()["n"]
+                # A Gmail label is polled in place of the feeds it makes. Its table
+                # comes with the user's next poll or visit after an upgrade.
+                polled = ["feeds"]
+                if conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'feed_sources'",
+                ).fetchone():
+                    polled.append("feed_sources")
+                for table in polled:
+                    row = conn.execute(
+                        "SELECT MAX(last_fetched_at) AS lp, "
+                        f"COALESCE(SUM(error_count > 0), 0) AS errors FROM {table}",
+                    ).fetchone()
+                    if row["lp"] and (last_poll is None or row["lp"] > last_poll):
+                        last_poll = row["lp"]
+                    poll_errors += row["errors"]
         except sqlite3.Error:
             logger.exception("feeds db read failed for %s", user_id)
             resolve_errors += 1
