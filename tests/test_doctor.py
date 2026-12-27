@@ -5494,6 +5494,21 @@ class TestTheDeveloperContainerChecks:
             assert by_name[name].status == SKIP
         assert "[devbox] enabled is false" in by_name["developer.container.transport"].detail
 
+    @pytest.mark.parametrize("node", [None, "/usr/bin/node"])
+    def test_with_no_devbox_a_missing_node_is_said_with_what_gives_it(
+        self, make_config, tmp_path, monkeypatch, node
+    ):
+        """A task's `npm: not found` has its reason here (ISSUE-1521)."""
+        which = doctor.shutil.which
+        monkeypatch.setattr(
+            doctor.shutil, "which", lambda name, **kw: node if name == "node" else which(name, **kw))
+        config = _container_config(make_config, tmp_path, devbox=False)
+
+        detail = _container_results(monkeypatch, config)["developer.container.transport"].detail
+
+        assert ("no Node.js" in detail) is (node is None)
+        assert ("INSTALL_NODE=1" in detail) is (node is None)
+
     def test_the_skip_names_the_developer_skill_when_that_is_what_is_off(
         self, make_config, tmp_path, monkeypatch
     ):

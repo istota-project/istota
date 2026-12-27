@@ -70,6 +70,8 @@ x-istota-build: &istota_build
     # defaults apply.
     - INSTALL_CLAUDE_CODE
     - CLAUDE_CODE_VERSION
+    # Node is off unless host.env's INSTALL_NODE or the config asks for it.
+    - INSTALL_NODE
     # host.env's Debian mirror, unset unless it names one.
     - APT_MIRROR
     # The commit and the name `istota-stack` builds, since the image carries

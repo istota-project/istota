@@ -111,6 +111,7 @@ HOST_ENV_VARS = {
     "LISTEN_PORT": "istota_listen_port",
     "RELEASE_SIGNING_KEY": "istota_release_signing_key",
     "CLAUDE_CODE_VERSION": "istota_claude_code_version",
+    "INSTALL_NODE": "istota_install_node",
     "APT_MIRROR": "istota_apt_mirror",
     "SSL_CERT_FILE": "istota_ssl_cert_file",
     "SSL_CERT_DIR": "istota_ssl_cert_dir",
