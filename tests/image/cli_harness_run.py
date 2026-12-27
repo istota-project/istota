@@ -3,7 +3,8 @@
 The real brain, harness, launcher and tool server, and the pinned `claude`,
 with a bogus API key: the CLI spawns its MCP servers, prints `system/init`
 before its first API request and then ends on that request, so no tool call
-runs and the frame is the whole subject. The container has no network. The
+runs and the frame is the whole subject (`HARNESS_STEER` is the exception: a
+whole run on a scripted model). The container has no network. The
 CLI keeps its own endpoint, which it cannot reach (it waits about 20 s at
 start-up for that), except where a case needs
 an answer: those point it at a local server that records each request body
@@ -30,6 +31,12 @@ Configured by environment:
   (`_wait_for_sweep`). `dir` makes `{cwd}/.claude/worktrees` a real directory,
   `link` a link to one outside the cwd. The cwd has to be on a tmpfs, for the
   file times.
+- `HARNESS_STEER`: a `!steer` note sent through a `SteerFeed` to a run the
+  local server answers with a scripted model (`_SteeredModel`). `call` sends it
+  while the first answer's Bash call runs, `late` while the first answer is
+  still being streamed. The prompt and the note each name a file in the cwd
+  with `@`. The server's frames are the testbed's, so `testbed/` has to be on
+  `PYTHONPATH`.
 - `HARNESS_CONTROL`: a negative control. `drop-tools` takes `--tools` out of
   the argv; `open-cwd` plants a `CLAUDE.md` in the cwd and drops
   `--setting-sources user` and `CLAUDE_CODE_DISABLE_CLAUDE_MDS`; `tmp-unset`
@@ -40,20 +47,24 @@ Configured by environment:
   `sweep-ages-worktrees` empties the harness's `settings.json`, so the sweep
   has the CLI's own 30-day cutoff; `sweep-dated-cutoff` gives it the longest
   period whose cutoff is still a date; `sweep-not-due` plants the sweep's
-  `.last-cleanup` marker, so it never runs.
+  `.last-cleanup` marker, so it never runs; `steer-input-closed` closes stdin
+  after the prompt; `attachments-on` drops `CLAUDE_CODE_DISABLE_ATTACHMENTS`.
 
 The daemon's own temp dir is moved off `/tmp` first, so its files do not count
 against the `/tmp` check. The last stdout line is a JSON report.
 """
 
 import dataclasses
+import fcntl
 import json
 import os
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
 from pathlib import Path
@@ -66,12 +77,22 @@ WRAP = os.environ.get("HARNESS_WRAP", "")
 STRACE = os.environ.get("HARNESS_STRACE", "1") != "0"
 CAPTURE = os.environ.get("HARNESS_CAPTURE", "") == "1"
 WORKTREES = os.environ.get("HARNESS_WORKTREES", "")
+STEER = os.environ.get("HARNESS_STEER", "")
 SENTINEL_BRANCH = "istota-sentinel-1322"
 WORKTREE_SENTINEL = "istota-sentinel-1525"
 #: 2023, and a time before the first JavaScript date, which a tmpfs keeps.
 STALE_MTIMES = (1_700_000_000, -9_000_000_000_000)
 SWEEP_DEADLINE_SECONDS = 60
 PLANTED_MARKER = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+STEER_PROMPT = "Do the work. The plan is in @in-prompt.txt"
+STEER_NOTE = "leave out the last step, as @in-note.txt says"
+#: What the two files hold, which only an attachment would send to the model.
+STEER_SENTINELS = {"note": "istota-sentinel-in-note", "prompt": "istota-sentinel-in-prompt"}
+STEER_ANSWERS = ("the first answer", "the second answer")
+#: How long a run waits for a note that does not come, as under a control.
+NOTE_DEADLINE_SECONDS = 20
+#: The note is off the pipe; how long the CLI gets to queue it.
+NOTE_SETTLE_SECONDS = 0.5
 SIX = ["Read", "Write", "Edit", "Grep", "Glob", "Bash"]
 USER = "alice"
 
@@ -170,23 +191,27 @@ def _wait_for_sweep(harness_root: Path) -> bool:
     return False
 
 
-def _model_server(requests: list[str], hold) -> str:
+def _refuse(handler) -> None:
+    """A 400 the CLI does not retry."""
+    body = b'{"type":"error","error":{"type":"invalid_request_error","message":"captured"}}'
+    handler.send_response(400)
+    handler.send_header("content-type", "application/json")
+    handler.send_header("content-length", str(len(body)))
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+def _model_server(requests: list[str], respond) -> str:
     """A local stand-in for the model endpoint: records each request body and
-    answers a 400 the CLI does not retry, once ``hold()`` returns. Returns its
-    base URL."""
+    has ``respond(handler, body)`` answer it. Returns its base URL."""
     import http.server
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             length = int(self.headers.get("content-length") or 0)
-            requests.append(self.rfile.read(length).decode("utf-8", "replace"))
-            hold()
-            body = b'{"type":"error","error":{"type":"invalid_request_error","message":"captured"}}'
-            self.send_response(400)
-            self.send_header("content-type", "application/json")
-            self.send_header("content-length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            body = self.rfile.read(length).decode("utf-8", "replace")
+            requests.append(body)
+            respond(self, body)
 
         def log_message(self, *args):
             pass
@@ -194,6 +219,86 @@ def _model_server(requests: list[str], hold) -> str:
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return f"http://127.0.0.1:{server.server_address[1]}"
+
+
+class _SteeredModel:
+    """The scripted model and the note's sender for `HARNESS_STEER`.
+
+    The first request is answered with a Bash call (`call`) or with text
+    (`late`), and that answer is not finished until the CLI has taken the note
+    from its stdin. The second is answered with text and ends the run.
+    """
+
+    def __init__(self, cwd: Path) -> None:
+        self.turns: list[dict] = []
+        self._lock = threading.Lock()
+        self._sent = False
+        # Files, because the Bash call waits on one and makes the other.
+        self._started = cwd / "steer-started"
+        self._note_taken = cwd / "steer-note-taken"
+        (cwd / "in-note.txt").write_text(STEER_SENTINELS["note"])
+        (cwd / "in-prompt.txt").write_text(STEER_SENTINELS["prompt"])
+
+    def claim(self) -> list[str]:
+        if self._sent or not self._started.exists():
+            return []
+        self._sent = True
+        return [STEER_NOTE]
+
+    def note_written(self, stdin) -> None:
+        """Wait for the CLI to empty the pipe, then let its turn finish."""
+        deadline = time.monotonic() + NOTE_DEADLINE_SECONDS
+        while time.monotonic() < deadline:
+            waiting = fcntl.ioctl(stdin.fileno(), termios.FIONREAD, struct.pack("i", 0))
+            if struct.unpack("i", waiting)[0] == 0:
+                break
+            time.sleep(0.05)
+        time.sleep(NOTE_SETTLE_SECONDS)
+        self._note_taken.touch()
+
+    def _hold(self) -> None:
+        deadline = time.monotonic() + NOTE_DEADLINE_SECONDS
+        while not self._note_taken.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+    def respond(self, handler, body: str) -> None:
+        from testbed.services.model_endpoint import _anthropic_turn_frames, _is_title_request
+
+        request = json.loads(body)
+        path = handler.path.split("?", 1)[0]
+        if path != "/v1/messages" or _is_title_request(request):
+            _refuse(handler)
+            return
+        with self._lock:
+            self.turns.append(request)
+            number = len(self.turns)
+        if number > 2:
+            _refuse(handler)
+            return
+        if number == 1 and STEER == "call":
+            turn = {"tool_calls": [{
+                "id": "toolu_steer", "name": "mcp__istota__Bash",
+                "arguments": {"command": (
+                    f"touch {self._started}; n=0; "
+                    f"until [ -e {self._note_taken} ] || [ $n -ge {NOTE_DEADLINE_SECONDS * 10} ]; "
+                    "do sleep 0.1; n=$((n+1)); done; echo call-finished"
+                )},
+            }]}
+        else:
+            turn = {"text": STEER_ANSWERS[number - 1]}
+        frames = _anthropic_turn_frames(turn, request.get("model", ""))
+        handler.send_response(200)
+        handler.send_header("content-type", "text/event-stream")
+        handler.end_headers()
+        if number == 1 and STEER == "late":
+            # Everything but the block's end: the answer's text is out and the
+            # response is still open.
+            handler.wfile.write(b"".join(frames[:-3]))
+            handler.wfile.flush()
+            self._started.touch()
+            self._hold()
+            frames = frames[-3:]
+        handler.wfile.write(b"".join(frames))
 
 
 def _comm(pid: int) -> str:
@@ -241,6 +346,8 @@ def main() -> int:
     wrapper.chmod(stat.S_IRWXU)
 
     from istota.brain import _tool_harness, claude_code
+    from istota.brain._cli_input import CliInput
+    from istota.brain._steering import SteerFeed, frame_steer
     from istota.brain._types import BrainRequest, HarnessSpec
     from istota.config import Config, SecurityConfig
     from istota.executor import (
@@ -298,9 +405,20 @@ def main() -> int:
             (handle.config_dir / ".last-cleanup").write_text(PLANTED_MARKER)
         if CONTROL == "sweep-dated-cutoff":
             (handle.config_dir / "settings.json").write_text('{"cleanupPeriodDays": 100000000}')
+        if CONTROL == "attachments-on":
+            env.pop("CLAUDE_CODE_DISABLE_ATTACHMENTS", None)
         return env
 
     claude_code._harness_cli_env = controlled_env
+
+    releases: list[int] = []
+    release_calls = claude_code.release_calls
+
+    def recording_release(handle):
+        releases.append(1)
+        release_calls(handle)
+
+    claude_code.release_calls = recording_release
 
     if CONTROL == "skip-report":
         launcher = bin_dir / "no_report_launcher.py"
@@ -341,13 +459,19 @@ def main() -> int:
     swept: list[bool] = []
     hold_lock = threading.Lock()
 
-    def hold():
+    def refuse_after_the_sweep(handler, body):
         with hold_lock:
             if WORKTREES and not swept:
                 swept.append(_wait_for_sweep(root))
+        _refuse(handler)
 
-    if CAPTURE or WORKTREES:
-        endpoint = {"ANTHROPIC_BASE_URL": _model_server(requests, hold)}
+    if STEER:
+        # `steered` is made below, once the cwd is known.
+        endpoint = {"ANTHROPIC_BASE_URL": _model_server(
+            requests, lambda handler, body: steered.respond(handler, body),
+        )}
+    elif CAPTURE or WORKTREES:
+        endpoint = {"ANTHROPIC_BASE_URL": _model_server(requests, refuse_after_the_sweep)}
     else:
         endpoint = {"CLAUDE_CODE_MAX_RETRIES": "0"}
     outside = BASE / "outside"
@@ -409,8 +533,28 @@ def main() -> int:
                    "TMPDIR": str(daemon_tmp)}
         roots = None
 
+    steered = None
+    feed = None
+    if STEER:
+        steered = _SteeredModel(Path(cwd))
+        feed = SteerFeed(steered.claim)
+
+        class SteeredInput(CliInput):
+            def __init__(self, stdin, prompt, feed):
+                super().__init__(
+                    stdin, prompt, None if CONTROL == "steer-input-closed" else feed,
+                )
+
+            def _write(self, text):
+                sent = super()._write(text)
+                if sent and text != self._prompt:
+                    steered.note_written(self._stdin)
+                return sent
+
+        claude_code.CliInput = SteeredInput
+
     req = BrainRequest(
-        prompt="Say OK.",
+        prompt=STEER_PROMPT if STEER else "Say OK.",
         allowed_tools=allowed,
         cwd=cwd,
         env=req_env,
@@ -422,6 +566,7 @@ def main() -> int:
         fs_read_roots=roots,
         fs_write_roots=roots,
         harness=harness,
+        poll_steers=feed,
     )
 
     planted = _planted(ws / ".claude", outside)
@@ -439,7 +584,10 @@ def main() -> int:
 
     report = {
         "init": frames[0] if frames else None,
+        "inits": [sorted(frame.get("tools") or []) for frame in frames],
+        "releases": len(releases),
         "stop_reason": result.stop_reason,
+        "trace": json.loads(result.execution_trace or "[]"),
         "result_text": (result.result_text or "")[:600],
         "cwd": str(cwd),
         "harness_dirs": harness_dirs,
@@ -472,6 +620,10 @@ def main() -> int:
         "outside": str(outside),
         "planted_missing": sorted(set(planted) - set(_planted(ws / ".claude", outside))),
         "worktree_sentinel": WORKTREE_SENTINEL,
+        "turns": steered.turns if steered is not None else [],
+        "note": frame_steer(STEER_NOTE),
+        "steer_sentinels": STEER_SENTINELS,
+        "answers": STEER_ANSWERS,
     }
     print(json.dumps(report))
     return 0
