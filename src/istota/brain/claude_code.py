@@ -1,10 +1,11 @@
 """ClaudeCodeBrain — wraps the `claude` CLI subprocess.
 
 Owns:
-- Building the `claude -p - ...` command.
+- Building the `claude -p ...` command.
 - Running a tool-granting request on the tool harness: the CLI outside the
   sandbox, its tools in the bwrapped tool server (`_tool_harness.py`).
-- Spawning the subprocess, writing the prompt over stdin.
+- Spawning the subprocess, writing the prompt over stdin. On the harness stdin
+  stays open for `!steer` notes until the first result (`_cli_input.py`).
 - Parsing --output-format stream-json into StreamEvents and forwarding them.
 - Auto-retry on transient Anthropic API errors (5xx/429).
 
@@ -822,6 +823,11 @@ def _success_frame_stop_reason(text: str) -> str | None:
     return None
 
 
+def _is_genuine_result(event: ResultEvent) -> bool:
+    """Whether a turn ended in an answer, and not in an error or a banner."""
+    return event.success and _success_frame_stop_reason(event.text.strip()) is None
+
+
 def _failure_stop_reason(text: str) -> str:
     """Classify a failure's text into ``usage_limit`` / ``transient_api_error``
     / ``error``.
@@ -1200,6 +1206,7 @@ class _HarnessRun:
         self.env: dict[str, str] = {}
         self.expected_tools: frozenset[str] = frozenset()
         self.expected_servers: tuple[str, ...] = (HARNESS_MCP_SERVER,)
+        self.cli_input: CliInput | None = None
         self._process: subprocess.Popen | None = None
         self._lock = threading.Lock()
 
@@ -1278,10 +1285,10 @@ class ClaudeCodeBrain:
 
     kind = BRAIN_KIND
 
-    # The headless `claude -p` subprocess reads its whole prompt on stdin, then
-    # stdin closes — there is no open channel to the running model, so mid-flight
-    # steering is impossible by construction (see the !steer spec).
-    supports_steering = False
+    # A note goes to the CLI's stdin as one more stream-json user message, which
+    # it takes into its next model request. Only a run with tools reads one: a
+    # text-only call is a single request whose stdin is closed after the prompt.
+    supports_steering = True
 
     # This brain speaks the Anthropic model namespace. Operators key an
     # ``[models.aliases.<name>]`` sub-table on this string.
@@ -2068,6 +2075,11 @@ class ClaudeCodeBrain:
                 result_text=f"Execution error: {e}",
                 stop_reason="error",
             )
+        finally:
+            # On every way out: a writer left polling would claim notes for a
+            # CLI that is gone, and take them from the next one.
+            if harness is not None and harness.cli_input is not None:
+                harness.cli_input.stop()
         result.usage = usage_types.from_cli_result(
             accounting.get("result_frame"),
             accounting.get("requests") or [],
@@ -2152,11 +2164,14 @@ class ClaudeCodeBrain:
             except (BrokenPipeError, OSError):
                 pass  # process may have exited / closed stdin early
 
-        cli_input: CliInput | None = None
         stdin_thread: threading.Thread | None = None
         if harness is not None:
-            cli_input = CliInput(process.stdin, req.prompt, None)
-            cli_input.start()
+            if req.poll_steers is not None:
+                # This process has only the prompt, so it needs the notes an
+                # earlier one was given.
+                req.poll_steers.rewind()
+            harness.cli_input = CliInput(process.stdin, req.prompt, req.poll_steers)
+            harness.cli_input.start()
         else:
             stdin_thread = threading.Thread(target=_write_stdin, daemon=True)
             stdin_thread.start()
@@ -2284,6 +2299,9 @@ class ClaudeCodeBrain:
                     accounting["result_frame"] = event.raw
                     if harness is not None:
                         harness.handle.result_seen = True
+                        # After a failed turn a waiting note is left for the
+                        # retry or the fallback.
+                        harness.cli_input.finish(claim=_is_genuine_result(event))
                 elif isinstance(event, ContextManagementEvent):
                     execution_trace.append({"type": "cm_boundary"})
                     continue  # don't stream CM markers
@@ -2340,8 +2358,8 @@ class ClaudeCodeBrain:
                         logger.debug("cancel_check raised", exc_info=True)
 
             # Before the wait: a CLI whose stdin is still open does not exit.
-            if cli_input is not None:
-                cli_input.stop()
+            if harness is not None:
+                harness.cli_input.stop()
             process.wait()
             stderr_thread.join(timeout=5)
             if stdin_thread is not None:

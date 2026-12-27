@@ -6,8 +6,8 @@ from istota.commands import _STEERABLE_KINDS
 
 
 class TestSupportsSteering:
-    def test_claude_code_false(self):
-        assert ClaudeCodeBrain().supports_steering is False
+    def test_claude_code_true(self):
+        assert ClaudeCodeBrain().supports_steering is True
 
     def test_native_true(self):
         from istota.config import BrainConfig, NativeBrainConfig
@@ -28,5 +28,6 @@ class TestSupportsSteering:
 
 
 class TestSteerableKinds:
-    def test_v1_native_only(self):
+    def test_the_command_still_refuses_claude_code(self):
+        """The brain takes notes; the command accepts them in a later stage."""
         assert _STEERABLE_KINDS == frozenset({"native"})

@@ -46,6 +46,11 @@ built from an allowlist and carries no variable of ours):
 replaced with the harness directory, read from the MCP config, and this
 process's pid.
 - `sleep_before_calls`, `sleep_before_result`, `sleep_after_result`: seconds.
+- `wait_for_steers`: with stream-json input, how many messages after the prompt
+  to wait for before the result. The end of stdin ends the wait too, so a brain
+  that closes early gives a result with the messages missing, not a hang.
+- `result`: the text of the result, the call results by default.
+- `result_frame`: fields laid over the `result` frame, for a failed turn.
 - `exit`: the exit status, 0 by default.
 
 Run as `python3 fake_claude_cli.py <argv>` from a `claude` shim on PATH.
@@ -118,6 +123,9 @@ class _MessageInput:
     def __init__(self, record_path):
         self._record_path = record_path
         self.result_printed = False
+        self._changed = threading.Condition()
+        self._later = 0
+        self._ended = False
         self.prompt = self._receive(sys.stdin.readline())
         self._thread = threading.Thread(target=self._collect, daemon=True)
         self._thread.start()
@@ -134,8 +142,20 @@ class _MessageInput:
         return text
 
     def _collect(self) -> None:
-        for line in sys.stdin:
-            self._receive(line)
+        try:
+            for line in sys.stdin:
+                self._receive(line)
+                with self._changed:
+                    self._later += 1
+                    self._changed.notify_all()
+        finally:
+            with self._changed:
+                self._ended = True
+                self._changed.notify_all()
+
+    def wait_for_later(self, count: int) -> None:
+        with self._changed:
+            self._changed.wait_for(lambda: self._later >= count or self._ended)
 
     def wait_for_end(self) -> None:
         self._thread.join()
@@ -312,6 +332,8 @@ def main(argv: list[str]) -> int:
     if plan.get("results_file"):
         with open(plan["results_file"], "w") as fh:
             json.dump(texts, fh)
+    if messages is not None:
+        messages.wait_for_later(plan.get("wait_for_steers", 0))
     time.sleep(plan.get("sleep_before_result", 0))
     for mcp in servers:
         mcp.close()
@@ -319,7 +341,8 @@ def main(argv: list[str]) -> int:
     if messages is not None:
         messages.result_printed = True
     _emit({"type": "result", "subtype": "success",
-           "result": plan.get("result", "\n".join(texts) or "done")})
+           "result": plan.get("result", "\n".join(texts) or "done"),
+           **plan.get("result_frame", {})})
     time.sleep(plan.get("sleep_after_result", 0))
     if messages is not None:
         messages.wait_for_end()

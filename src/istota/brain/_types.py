@@ -188,12 +188,12 @@ class BrainRequest:
     cancel_check: Callable[[], bool] | None = None
 
     # Returns any steering messages (raw user text) that have arrived for this
-    # task since the last call, marking them consumed (`!steer`). A
-    # steering-capable brain (NativeBrain) polls this off its event loop and
-    # injects each as a user turn at the next loop boundary; other brains ignore
-    # it. ``None`` = no steering channel wired for this task (the common case for
-    # non-native / non-steerable brains). The executor supplies it only when the
-    # resolved brain ``supports_steering``. A feed rather than a bare callable
+    # task since the last call, marking them consumed (`!steer`). NativeBrain
+    # polls this off its event loop and injects each as a user turn at the next
+    # loop boundary; ClaudeCodeBrain writes each to the CLI's stdin, on a run
+    # with tools only. ``None`` = no steering channel, which is every caller
+    # but a task. The executor supplies it only when the resolved brain
+    # ``supports_steering``. A feed rather than a bare callable
     # so a run that starts over from ``prompt`` can be given the notes again:
     # whoever starts it calls ``rewind()`` first.
     poll_steers: SteerFeed | None = None
@@ -436,8 +436,10 @@ class Brain(Protocol):
     def supports_steering(self) -> bool:
         """Whether this brain can accept a steering message mid-run (`!steer`).
 
-        A steering-capable brain drains ``req.poll_steers`` at its loop
-        boundaries and injects each as a user turn without restarting the task.
+        A steering-capable brain drains ``req.poll_steers`` while it runs and
+        gives each to the model as a user turn without restarting the task:
+        NativeBrain at its loop boundaries, ClaudeCodeBrain through the CLI,
+        which takes one in at the next tool boundary.
         The command layer reads this (plus a v1 kind allowlist) to decide whether
         to accept a steer or refuse gracefully. Defaults ``False`` so a brain
         that hasn't opted in is never asked to steer.
