@@ -203,7 +203,7 @@ class TestReleaseShVerifiesBeforeItPushes:
         git("remote", "add", "origin", str(origin))
         git("push", "-q", "-u", "origin", "main")
         result = subprocess.run(
-            ["bash", "scripts/release.sh", "9.9.9", "--no-announcement", "--skip-catalog-check"],
+            ["bash", "scripts/release.sh", "9.9.9", "--no-announcement", "--skip-catalog-check", "--skip-advisory-check"],
             cwd=work, env=env, capture_output=True, text=True, timeout=120,
         )
         return result, origin, env
