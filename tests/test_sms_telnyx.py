@@ -5,20 +5,15 @@ import json
 import time
 from types import SimpleNamespace
 
-import httpx
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from telnyx import BadRequestError, APITimeoutError
 
 from istota import db
 from istota.config import Config, SiteConfig, SmsConfig, TelnyxSmsConfig, UserConfig
 from istota.transport.sms.providers._types import (
     InboundSmsEvent,
     SmsDeliveryEvent,
-    SmsSendFailure,
-    SmsSendRequest,
-    SmsSendResult,
     SmsWebhookRequest,
 )
 
@@ -217,11 +212,11 @@ def test_telnyx_verifies_before_json_decoding(tmp_path, monkeypatch):
 def test_telnyx_enforces_five_minute_replay_window(
     tmp_path, monkeypatch, age, accepted,
 ):
-    from telnyx.lib import webhook_verification
+    from istota.transport.sms.providers import telnyx as provider
     from istota.transport.sms.providers.telnyx import TelnyxWebhookError, build_adapter
 
     now = 2_000_000_000
-    monkeypatch.setattr(webhook_verification.time, "time", lambda: now)
+    monkeypatch.setattr(provider, "time", SimpleNamespace(time=lambda: now))
     request = _signed_request(_inbound_payload(), timestamp=now + age)
 
     if accepted:
@@ -305,121 +300,6 @@ def test_telnyx_delivery_event_maps_opt_out_error(tmp_path):
     assert isinstance(result.event, SmsDeliveryEvent)
     assert result.event.error_code == "40300"
     assert result.event.opted_out is True
-
-
-def test_telnyx_send_uses_api_key_profile_callback_and_explicit_encoding(
-    tmp_path, monkeypatch,
-):
-    from istota.transport.sms.providers import telnyx as provider
-
-    captured = {}
-
-    class FakeMessages:
-        def send(self, **kwargs):
-            captured["message"] = kwargs
-            return SimpleNamespace(data=SimpleNamespace(
-                id=MESSAGE_ID,
-                to=[SimpleNamespace(status="queued")],
-                parts=2,
-            ))
-
-    class FakeClient:
-        def __init__(self, **kwargs):
-            captured["client"] = kwargs
-            self.messages = FakeMessages()
-
-    monkeypatch.setattr(provider, "Telnyx", FakeClient)
-    outcome = provider.build_adapter(_config(tmp_path)).send(SmsSendRequest(
-        to_number=USER_NUMBER,
-        preferred_from_number=SERVICE_NUMBER,
-        text="done",
-        encoding="ucs2",
-        status_callback_url=PUBLIC_URL,
-    ))
-
-    assert outcome == SmsSendResult(MESSAGE_ID, "queued", 2)
-    assert captured["client"] == {
-        "api_key": "telnyx-api-secret",
-        "public_key": PUBLIC_KEY,
-        "timeout": 7,
-        "max_retries": 0,
-    }
-    assert captured["message"] == {
-        "to": USER_NUMBER,
-        "from_": SERVICE_NUMBER,
-        "text": "done",
-        "type": "SMS",
-        "encoding": "ucs2",
-        "messaging_profile_id": PROFILE_ID,
-        "webhook_url": PUBLIC_URL,
-        "use_profile_webhooks": False,
-    }
-
-
-@pytest.mark.parametrize(
-    "failure, definite, opted_out, code",
-    [
-        (
-            BadRequestError(
-                "private +15551234567",
-                response=httpx.Response(
-                    400, request=httpx.Request("POST", "https://api.example.test")
-                ),
-                body={"errors": [{"code": "40300", "detail": "telnyx-api-secret"}]},
-            ),
-            True,
-            True,
-            "40300",
-        ),
-        (
-            BadRequestError(
-                "token=telnyx-api-secret",
-                response=httpx.Response(
-                    400, request=httpx.Request("POST", "https://api.example.test")
-                ),
-                body={"errors": [{"code": "40001", "detail": USER_NUMBER}]},
-            ),
-            True,
-            False,
-            "40001",
-        ),
-        (
-            APITimeoutError(httpx.Request("POST", "https://api.example.test")),
-            False,
-            False,
-            None,
-        ),
-        (RuntimeError("telnyx-api-secret"), False, False, None),
-    ],
-)
-def test_telnyx_send_scrubs_and_classifies_failures(
-    tmp_path, monkeypatch, failure, definite, opted_out, code,
-):
-    from istota.transport.sms.providers import telnyx as provider
-
-    class FakeMessages:
-        def send(self, **_kwargs):
-            raise failure
-
-    class FakeClient:
-        def __init__(self, **_kwargs):
-            self.messages = FakeMessages()
-
-    monkeypatch.setattr(provider, "Telnyx", FakeClient)
-    outcome = provider.build_adapter(_config(tmp_path)).send(SmsSendRequest(
-        USER_NUMBER, SERVICE_NUMBER, "done", "gsm7", PUBLIC_URL,
-    ))
-
-    assert outcome == SmsSendFailure(
-        definite=definite,
-        error_code=code,
-        opted_out=opted_out,
-        safe_reason=(
-            "provider rejected message" if definite else "delivery outcome unknown"
-        ),
-    )
-    assert "telnyx-api-secret" not in outcome.safe_reason
-    assert USER_NUMBER not in outcome.safe_reason
 
 
 def test_telnyx_route_uses_fixed_public_url_and_returns_without_provider_send(

@@ -49,6 +49,7 @@ An adapter in `transport/sms/providers/` checks signatures, reads the payload, s
 - The webhook answers 200 or 204 once the event is committed. The work of a request is a task, so no agent runs on that path. When a question waits in the chat, the small reply classifier runs before the database lock and before the answer, for up to `draft_reply_timeout_seconds`.
 - Twilio signs the exact public URL, which is built from `[site] hostname` and never from a forwarded header.
 - Twilio states that the adapter does not know are acknowledged and dropped. Telnyx ones are refused with 400.
+- A send is one POST over `httpx`. Nothing repeats it and no redirect is followed, since a second request could text somebody twice. An answer that is not 2xx is a definite refusal, with the provider's code. A timeout, a broken connection or an answer that cannot be read is `unknown`.
 - Both sends name the status callback, so the portal's own setting for it is not used.
 - The segment count is of GSM-7 septets, or of UTF-16 code units when a character does not fit.
 - Two instances behind one failover address need the same database.

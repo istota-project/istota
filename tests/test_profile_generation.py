@@ -439,10 +439,10 @@ class TestTheCallers:
         from urllib.parse import urlencode
 
         from fastapi.testclient import TestClient
-        from twilio.request_validator import RequestValidator
 
         from istota.transport.sms.providers.registry import make_provider_registry
         from istota.webui import webhook_receiver as receiver
+        from tests.support.sms_provider import twilio_signature
         from tests.test_sms_twilio import (
             PUBLIC_URL, USER_NUMBER, _config as _sms_config, _inbound_params,
         )
@@ -458,9 +458,7 @@ class TestTheCallers:
         config._profile_checked_at = 0.0  # the check above was not a request
 
         params = _inbound_params(NumMedia="0")
-        signature = RequestValidator("webhook-secret").compute_signature(
-            PUBLIC_URL, params,
-        )
+        signature = twilio_signature("webhook-secret", PUBLIC_URL, params)
         monkeypatch.setattr(receiver, "_config", config)
         monkeypatch.setattr(receiver, "_sms_providers", make_provider_registry(config))
         monkeypatch.setattr(receiver, "reload_config", lambda: None)

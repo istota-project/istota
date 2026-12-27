@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import os
 from collections.abc import Iterator
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlsplit
 
-from requests.exceptions import RequestException
-from twilio.base.exceptions import TwilioRestException
-from twilio.http.http_client import TwilioHttpClient
-from twilio.request_validator import RequestValidator
-from twilio.rest import Client
+import httpx
 
 from ....config import Config
+from ._http import post_once
 from ._types import (
     MAX_WEBHOOK_BODY,
     InboundSmsEvent,
@@ -20,6 +21,7 @@ from ._types import (
     SmsOptOutAction,
     SmsProviderAdapter,
     SmsSendFailure,
+    SmsSendOutcome,
     SmsSendRequest,
     SmsSendResult,
     SmsWebhookError,
@@ -98,6 +100,41 @@ def _parse_fields(request: SmsWebhookRequest) -> _FormFields:
     return _FormFields(pairs)
 
 
+def _valid_signature(auth_token: str, url: str, fields: _FormFields, signature: str) -> bool:
+    """Whether Twilio signed this form for this address.
+
+    The HMAC is over the address and every field, sorted, a repeated value
+    counting once. Twilio may sign the address with its port or without.
+    """
+    try:
+        address = urlsplit(url)
+        port = address.port
+    except ValueError:
+        return False
+    if port:
+        without_port = address._replace(netloc=address.netloc.split(":")[0]).geturl()
+        with_port = address.geturl()
+    else:
+        without_port = address.geturl()
+        default_port = 443 if address.scheme == "https" else 80
+        with_port = address._replace(netloc=f"{address.netloc}:{default_port}").geturl()
+    signed_fields = "".join(
+        name + value
+        for name in sorted(fields)
+        for value in sorted(set(fields.getlist(name)))
+    )
+    # Bytes: `compare_digest` raises on a str that is not ASCII, and the
+    # sender chose this one.
+    presented = signature.encode("utf-8", "surrogatepass")
+    valid = False
+    for candidate in (without_port, with_port):
+        digest = hmac.new(
+            auth_token.encode(), (candidate + signed_fields).encode(), hashlib.sha1,
+        ).digest()
+        valid |= hmac.compare_digest(base64.b64encode(digest), presented)
+    return valid
+
+
 def _required(fields: _FormFields, name: str) -> str:
     value = fields.get(name)
     if not value:
@@ -150,14 +187,16 @@ def _delivery_status(value: str) -> SmsDeliveryStatus | None:
 def _parse_webhook(
     request: SmsWebhookRequest,
     *,
-    validator: RequestValidator,
+    auth_token: str,
     account_sid: str,
     messaging_service_sid: str,
     service_numbers: frozenset[str],
 ) -> SmsWebhookResult:
     fields = _parse_fields(request)
     signature = header_value(request.headers, "x-twilio-signature")
-    if not signature or not validator.validate(request.public_url, fields, signature):
+    if not signature or not _valid_signature(
+        auth_token, request.public_url, fields, signature,
+    ):
         raise TwilioWebhookError("invalid signature")
     if fields.get("AccountSid") != account_sid:
         raise TwilioWebhookError("unexpected account")
@@ -209,32 +248,50 @@ def _parse_webhook(
     return SmsWebhookResult(event, 200, "application/xml", _TWIML_RESPONSE)
 
 
-def _send(client: Client, config: Config, request: SmsSendRequest):
+def _api_host() -> str:
+    """Twilio's API host, in the edge and region the environment names."""
+    edge = os.environ.get("TWILIO_EDGE", "")
+    region = os.environ.get("TWILIO_REGION", "") or (edge and "us1")
+    return ".".join(part for part in ("api", edge, region, "twilio.com") if part)
+
+
+def _rejection_code(response: httpx.Response) -> str | None:
+    """Twilio's error code, or the HTTP status when its answer has none."""
     try:
-        message = client.messages.create(
-            to=request.to_number,
-            from_=request.preferred_from_number,
-            body=request.text,
-            messaging_service_sid=config.sms.twilio.messaging_service_sid,
-            status_callback=request.status_callback_url,
+        code = response.json().get("code", response.status_code)
+    except Exception:
+        code = response.status_code
+    return None if code is None else str(code)
+
+
+def _send(config: Config, request: SmsSendRequest) -> SmsSendOutcome:
+    twilio = config.sms.twilio
+    try:
+        response = post_once(
+            f"https://{_api_host()}/2010-04-01/Accounts/{twilio.account_sid}/Messages.json",
+            timeout=config.sms.request_timeout_seconds,
+            auth=(twilio.api_key_sid, twilio.api_key_secret),
+            form={
+                "To": request.to_number,
+                "StatusCallback": request.status_callback_url,
+                "From": request.preferred_from_number,
+                "MessagingServiceSid": twilio.messaging_service_sid,
+                "Body": request.text,
+            },
         )
-        message_sid = str(getattr(message, "sid", "") or "")
-        if not message_sid:
+        if not response.is_success:
+            code = _rejection_code(response)
+            return SmsSendFailure(True, code, code == "21610", "provider rejected message")
+        message = response.json()
+        message_sid = str(message.get("sid") or "")
+        status = _STATUS_MAP.get(str(message.get("status") or "").lower())
+        if not message_sid or status is None:
             return SmsSendFailure(False, None, False, "delivery outcome unknown")
-        status = _STATUS_MAP.get(str(getattr(message, "status", "") or "").lower())
-        if status is None:
-            return SmsSendFailure(False, None, False, "delivery outcome unknown")
-        raw_segments = getattr(message, "num_segments", None)
         try:
-            segments = int(raw_segments) if raw_segments not in (None, "") else None
-        except (TypeError, ValueError):
+            segments = int(message.get("num_segments"))
+        except (OverflowError, TypeError, ValueError):
             segments = None
         return SmsSendResult(message_sid, status, segments)
-    except TwilioRestException as exc:
-        code = str(exc.code) if exc.code is not None else None
-        return SmsSendFailure(True, code, code == "21610", "provider rejected message")
-    except RequestException:
-        return SmsSendFailure(False, None, False, "delivery outcome unknown")
     except Exception:
         return SmsSendFailure(False, None, False, "delivery outcome unknown")
 
@@ -242,29 +299,18 @@ def _send(client: Client, config: Config, request: SmsSendRequest):
 def build_adapter(config: Config) -> SmsProviderAdapter:
     """Build a Twilio adapter whose exceptions never cross its boundary."""
     twilio = config.sms.twilio
-    validator = RequestValidator(twilio.auth_token)
-    http_client = TwilioHttpClient(
-        timeout=config.sms.request_timeout_seconds,
-        max_retries=0,
-    )
-    client = Client(
-        twilio.api_key_sid,
-        twilio.api_key_secret,
-        twilio.account_sid,
-        http_client=http_client,
-    )
 
     def parse(request: SmsWebhookRequest) -> SmsWebhookResult:
         return _parse_webhook(
             request,
-            validator=validator,
+            auth_token=twilio.auth_token,
             account_sid=twilio.account_sid,
             messaging_service_sid=twilio.messaging_service_sid,
             service_numbers=frozenset(config.sms.service_numbers),
         )
 
-    def send(request: SmsSendRequest):
-        return _send(client, config, request)
+    def send(request: SmsSendRequest) -> SmsSendOutcome:
+        return _send(config, request)
 
     return SmsProviderAdapter(name="twilio", parse_webhook=parse, send=send)
 

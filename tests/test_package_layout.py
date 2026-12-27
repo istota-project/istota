@@ -247,8 +247,7 @@ def _all_modules() -> list[str]:
 
 # Round-robin chunks, each in its own interpreter, so xdist can spread the sweep
 # across workers (ISSUE-619). Round-robin rather than contiguous because the few
-# heavy modules cluster by package (transport.sms.providers.telnyx alone pulls in
-# about 3,000 third-party modules); contiguous slices left one chunk four times
+# heavy modules cluster by package; contiguous slices left one chunk four times
 # the others. Chunks share nothing: each starts a fresh process.
 SWEEP_CHUNKS = 8
 

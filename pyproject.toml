@@ -237,10 +237,9 @@ test = [
     "istota[vault]",
     "istota[push]",
 ]
-sms = [
-    "telnyx[webhooks]>=4.178.0",
-    "twilio>=9.11.1",
-]
+# Empty on purpose: both SMS providers are reached with core dependencies. The
+# name stays so that an install that asks for `istota[sms]` still resolves.
+sms = []
 
 # Reading a user's KeePass credential vault (`[users.<id>] vault_path`).
 # pykeepass pulls `construct`, `argon2-cffi`, `pycryptodomex`, `lxml`, `pyotp`
