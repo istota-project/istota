@@ -126,7 +126,7 @@ To remove the VM and keep the folder, its backups and the master key, so that yo
    istota-stack destroy
    ```
 
-   `destroy` asks you to type the VM's name. If it refuses because the Keychain has no copy of the master key, run `istota-stack create`, which copies it. If the Keychain has a different key, rename the `istota.local` item in Keychain Access first. Do not add `--force` unless you are ready to lose the backups: without that key nothing can open them.
+   `destroy` asks you to type the VM's name. If it refuses because the Keychain has no copy of the master key, or another VM's key, run `istota-stack create`, which copies this VM's key. Do not add `--force` unless you are ready to lose the backups: without that key nothing can open them.
 2. Remove the commands:
 
    ```bash
@@ -134,7 +134,7 @@ To remove the VM and keep the folder, its backups and the master key, so that yo
    rm -f ~/.local/share/istota/istota.yaml ~/.local/share/istota/scripts-release
    ```
 
-To delete everything, use `istota-stack destroy --purge` in step 1. It deletes the workspace folder with all your files and backups, the master key and the saved settings, and nothing is left to restore from. It lists what it will delete before you confirm.
+To delete everything, use `istota-stack destroy --purge` in step 1. It deletes the workspace folder with all your files and backups, the VM's master key and the saved settings, and nothing is left to restore from. It lists what it will delete before you confirm. The key of an earlier VM stays in the Keychain, and it names that item.
 
 With the app:
 
@@ -143,7 +143,7 @@ With the app:
 3. Quit Istota and drag it to the Trash.
 4. Delete `~/Library/Application Support/Istota` and `~/Library/WebKit/org.istota.desktop`.
 
-Delete the folder, and the `istota.local` item in Keychain Access, only when you want nothing left to restore from.
+Delete the folder, and the `istota.local` items in Keychain Access, only when you want nothing left to restore from.
 
 ## Check that it worked
 

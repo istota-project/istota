@@ -44,7 +44,7 @@ If a step fails, `create` prints the step and the last lines of its output. Corr
 
 If the setup page was closed, Ctrl-C was pressed, nobody entered the code within an hour or the page was idle for an hour, nothing was set up. `istota-stack create` starts it again with a new code. `istota-stack setup-cancel` from another shell ends a setup that has no terminal to press Ctrl-C in.
 
-If `create` stops because the Keychain already holds a different key, rename the old item (`istota.local`) in Keychain Access and run it again. Do not delete it: it is the only thing that opens an earlier VM's backups.
+If the Keychain holds the key of an earlier VM, `create` leaves it there and puts the new key beside it, in an item with the account `secret-key-istota:2`. Do not delete the old item: it is the only thing that opens the earlier VM's backups.
 
 ## Check the release key
 
