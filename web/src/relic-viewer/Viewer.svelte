@@ -3,6 +3,9 @@
    * A relic, filling the window, with the viewer's notices over its bottom
    * edge. The frame's page is untrusted: it reaches the viewer through
    * `messages.ts` alone, and nothing it sends is drawn as markup.
+   *
+   * A shared one has a line under the frame that says so. What is entered in it
+   * stays in this browser (`visitor.ts`), or, in the owner's preview, nowhere.
    */
   import { onDestroy } from 'svelte';
   import { Alert, Button } from '@minot/ui';
@@ -10,10 +13,19 @@
   import { onDocumentVisible } from '@minot/ui/ui/visibility';
   import { outsideLink, pageMessage, type OutsideLink } from './messages';
   import { currentVersion, putData } from './remote';
-  import { createSaver, type SaveResult } from './saver';
-  import type { OpenView } from './view';
+  import { createSaver, type Change, type SaveResult } from './saver';
+  import type { OpenView, SharedView } from './view';
+  import { saveVisitorData, visitorData } from './visitor';
 
-  let { view, reload }: { view: OpenView; reload: () => void } = $props();
+  let { view, reload }: { view: OpenView | SharedView; reload: () => void } = $props();
+
+  // A page is opened once, as one or the other.
+  // svelte-ignore state_referenced_locally
+  const shared = 'shared' in view ? view : null;
+  // svelte-ignore state_referenced_locally
+  const own = 'shared' in view ? null : view;
+  // The frame's page starts with these: `storage.js` reads them from its name.
+  const entered = shared?.shared ? JSON.stringify(visitorData(shared.shared)) : undefined;
 
   const VERSION_CHECK_MS = 5 * 60_000;
   // How long a new address is on screen before it can be opened, so that a page
@@ -30,16 +42,18 @@
   let putOff = $state<string | null>(null);
   let reloading = $state(false);
 
-  const updated = $derived(version !== null && version !== view.version && version !== putOff);
+  const updated = $derived(version !== null && version !== own?.version && version !== putOff);
 
-  const saver = createSaver(
-    (change) => putData(view.data, change),
-    (result) => {
-      saved = result;
-      if (result === 'signed_out') signedOut = true;
-      else if (result === 'saved') signedOut = false;
-    },
-  );
+  async function save(change: Change): Promise<SaveResult> {
+    if (own) return putData(own.data, change);
+    return shared?.shared ? saveVisitorData(shared.shared, change) : 'saved';
+  }
+
+  const saver = createSaver(save, (result) => {
+    saved = result;
+    if (result === 'signed_out') signedOut = true;
+    else if (result === 'saved') signedOut = false;
+  });
 
   let linkTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -74,8 +88,8 @@
   // starts, and the frame is only made after this script has run.
   window.addEventListener('message', onMessage);
 
-  async function check() {
-    const answer = await currentVersion(view.check);
+  async function check(address: string) {
+    const answer = await currentVersion(address);
     if (answer === 'signed_out') signedOut = true;
     else if (answer !== 'failed') {
       version = answer.version;
@@ -89,7 +103,7 @@
 
   document.addEventListener('visibilitychange', onHidden);
   const stop = [
-    startPolling(check, VERSION_CHECK_MS),
+    own ? startPolling(() => check(own.check), VERSION_CHECK_MS) : () => {},
     onDocumentVisible(() => void saver.flush()),
     () => document.removeEventListener('visibilitychange', onHidden),
     () => window.removeEventListener('message', onMessage),
@@ -107,74 +121,109 @@
   }
 </script>
 
-<!-- `sandbox` stays before `src`. -->
-<iframe
-  bind:this={frame}
-  class="relic-frame"
-  sandbox={view.sandbox}
-  referrerpolicy="no-referrer"
-  title={view.title}
-  src={view.document}
-></iframe>
+<div class="viewer">
+  <div class="viewer-stage" class:over-line={shared}>
+    <!-- `sandbox` and `name` stay before `src`. -->
+    <iframe
+      bind:this={frame}
+      class="relic-frame"
+      sandbox={view.sandbox}
+      name={entered}
+      referrerpolicy="no-referrer"
+      title={view.title}
+      src={view.document}
+    ></iframe>
 
-<div class="viewer-notices">
-  {#if signedOut && view.device}
-    <Alert variant="warn" title="This device can no longer open this page" role="status">
-      <p>
-        What you change here isn’t saved. Ask for a new link to this page and open it in this
-        browser, and it will be. Keep this page open.
-      </p>
-    </Alert>
-  {:else if signedOut}
-    <Alert variant="warn" title="You are signed out" role="status">
-      <p>What you change here isn’t saved until you sign in again. Keep this page open.</p>
-      <div class="viewer-actions">
-        <Button variant="primary" href={view.sign_in} target="_blank" rel="noopener">Sign in</Button
-        >
-      </div>
-    </Alert>
-  {:else if saved !== 'saved'}
-    <Alert variant="warn" title="Not saved" role="status">
-      {#if saved === 'full'}
-        This page has more to save than there is room for.
-      {:else}
-        Istota keeps trying while this page is open.
+    <div class="viewer-notices">
+      {#if signedOut && own?.device}
+        <Alert variant="warn" title="This device can no longer open this page" role="status">
+          <p>
+            What you change here isn’t saved. Ask for a new link to this page and open it in this
+            browser, and it will be. Keep this page open.
+          </p>
+        </Alert>
+      {:else if signedOut}
+        <Alert variant="warn" title="You are signed out" role="status">
+          <p>What you change here isn’t saved until you sign in again. Keep this page open.</p>
+          <div class="viewer-actions">
+            <Button variant="primary" href={own?.sign_in} target="_blank" rel="noopener"
+              >Sign in</Button
+            >
+          </div>
+        </Alert>
+      {:else if saved !== 'saved'}
+        <Alert variant="warn" title="Not saved" role="status">
+          {#if shared}
+            This browser does not keep what you enter here, so it is gone when you close the page.
+          {:else if saved === 'full'}
+            This page has more to save than there is room for.
+          {:else}
+            Istota keeps trying while this page is open.
+          {/if}
+        </Alert>
       {/if}
-    </Alert>
-  {/if}
 
-  {#if updated}
-    <Alert variant="info" title="Updated" role="status">
-      <p>There is a newer version of this page.</p>
-      <div class="viewer-actions">
-        <Button variant="primary" onclick={reloadSaved} disabled={reloading}>Reload</Button>
-        <Button variant="secondary" onclick={() => (putOff = version)}>Later</Button>
-      </div>
-    </Alert>
-  {/if}
+      {#if updated}
+        <Alert variant="info" title="Updated" role="status">
+          <p>There is a newer version of this page.</p>
+          <div class="viewer-actions">
+            <Button variant="primary" onclick={reloadSaved} disabled={reloading}>Reload</Button>
+            <Button variant="secondary" onclick={() => (putOff = version)}>Later</Button>
+          </div>
+        </Alert>
+      {/if}
 
-  {#if link}
-    <Alert variant="info" title="Open {link.place}?" role="status">
-      <p class="viewer-address">{link.href}</p>
-      <div class="viewer-actions">
-        <Button
-          variant="primary"
-          href={link.href}
-          target="_blank"
-          rel="noopener noreferrer"
-          disabled={!linkReady}
-          onclick={() => setTimeout(closeLink)}>Open</Button
-        >
-        <Button variant="secondary" onclick={closeLink}>Not now</Button>
-      </div>
-    </Alert>
+      {#if link}
+        <Alert variant="info" title="Open {link.place}?" role="status">
+          <p class="viewer-address">{link.href}</p>
+          <div class="viewer-actions">
+            <Button
+              variant="primary"
+              href={link.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              disabled={!linkReady}
+              onclick={() => setTimeout(closeLink)}>Open</Button
+            >
+            <Button variant="secondary" onclick={closeLink}>Not now</Button>
+          </div>
+        </Alert>
+      {/if}
+    </div>
+  </div>
+  {#if shared}
+    <footer class="viewer-line caption">
+      {#if shared.shared}
+        Shared from {shared.bot_name}
+      {:else}
+        Preview: what anyone with the link would see
+      {/if}
+    </footer>
   {/if}
 </div>
 
 <style>
-  .relic-frame {
+  .viewer {
     position: fixed;
     inset: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .viewer-stage {
+    --stage-safe-bottom: var(--safe-bottom);
+    position: relative;
+    flex: 1;
+    min-height: 0;
+  }
+
+  /* The line under it has the window's bottom edge. */
+  .viewer-stage.over-line {
+    --stage-safe-bottom: 0px;
+  }
+
+  .relic-frame {
+    display: block;
     width: 100%;
     height: 100%;
     border: 0;
@@ -184,12 +233,22 @@
     /* design-lint-allow-end */
   }
 
+  /* Below the frame and not over it, so the page can neither draw it nor cover it. */
+  .viewer-line {
+    padding: var(--space-1) max(var(--space-3), var(--safe-right))
+      max(var(--space-1), var(--safe-bottom)) max(var(--space-3), var(--safe-left));
+    border-top: 1px solid var(--border-default);
+    background: var(--surface-base);
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+
   .viewer-notices {
-    position: fixed;
+    position: absolute;
     z-index: var(--z-notice);
     left: max(var(--space-3), var(--safe-left));
     right: max(var(--space-3), var(--safe-right));
-    bottom: max(var(--space-3), var(--safe-bottom));
+    bottom: max(var(--space-3), var(--stage-safe-bottom));
     display: flex;
     flex-direction: column;
     gap: var(--space-2);

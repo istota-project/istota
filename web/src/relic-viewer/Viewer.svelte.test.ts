@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import Viewer from './Viewer.svelte';
-import type { OpenView } from './view';
+import type { OpenView, SharedView } from './view';
 
 const VIEW: OpenView = {
   state: 'open',
@@ -27,7 +27,7 @@ const saves = () =>
     .filter(([address]) => address === VIEW.data)
     .map(([, init]) => JSON.parse(String(init?.body)));
 
-function open(reload = vi.fn(), view = VIEW) {
+function open(reload = vi.fn(), view: OpenView | SharedView = VIEW) {
   render(Viewer, { view, reload });
   const frame = document.querySelector('iframe')!;
   return { frame, reload };
@@ -298,5 +298,73 @@ describe('a newer version', () => {
     status.check = 200;
     await vi.advanceTimersByTimeAsync(300_000);
     expect(screen.queryByRole('link', { name: 'Sign in' })).toBeNull();
+  });
+});
+
+describe('a relic somebody shared', () => {
+  const KEY = 'istota:relic-share:fedcba9876543210';
+  const SHARED: SharedView = {
+    state: 'open',
+    shared: 'fedcba9876543210',
+    title: 'Words',
+    sandbox: VIEW.sandbox,
+    document: '/r/the-key/document',
+    bot_name: 'Zoe',
+  };
+
+  beforeEach(() => localStorage.clear());
+
+  it('says so under the frame, where the page cannot reach', () => {
+    const { frame } = open(undefined, SHARED);
+    const line = screen.getByText('Shared from Zoe');
+    expect(line.compareDocumentPosition(frame)).toBe(Node.DOCUMENT_POSITION_PRECEDING);
+    expect(frame.parentElement!.contains(line)).toBe(false);
+  });
+
+  it('starts with what this browser entered before, and keeps more of it', async () => {
+    localStorage.setItem(KEY, '[["a","1"]]');
+    const { frame } = open(undefined, SHARED);
+    expect(frame.name).toBe('[["a","1"]]');
+    await say({ type: 'set', key: 'b', value: '2' }, frame.contentWindow);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(localStorage.getItem(KEY)).toBe('[["a","1"],["b","2"]]');
+    expect(screen.queryByText('Not saved')).toBeNull();
+  });
+
+  it('asks the server for nothing, however long it is open', async () => {
+    const { frame } = open(undefined, SHARED);
+    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+    await vi.advanceTimersByTimeAsync(600_000);
+    visibility('hidden');
+    visibility('visible');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).not.toHaveBeenCalled();
+    expect(screen.queryByRole('link', { name: 'Sign in' })).toBeNull();
+  });
+
+  it('works and says so when the browser keeps nothing', async () => {
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError');
+    });
+    const { frame } = open(undefined, SHARED);
+    expect(frame.name).toBe('[]');
+    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(screen.getByText('Not saved')).toBeInTheDocument();
+    expect(screen.getByText(/gone when you close the page/)).toBeInTheDocument();
+  });
+
+  it('is in the owner’s preview a page that keeps nothing anywhere', async () => {
+    localStorage.setItem('istota:relic-share:null', '[["a","1"]]');
+    const { frame } = open(undefined, { ...SHARED, shared: null });
+    expect(frame.hasAttribute('name')).toBe(false);
+    await say({ type: 'set', key: 'b', value: '2' }, frame.contentWindow);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(localStorage).toHaveLength(1);
+    expect(localStorage.getItem('istota:relic-share:null')).toBe('[["a","1"]]');
+    expect(requests).not.toHaveBeenCalled();
+    expect(screen.queryByText('Not saved')).toBeNull();
+    expect(screen.getByText('Preview: what anyone with the link would see')).toBeInTheDocument();
+    expect(screen.queryByText(/Shared from/)).toBeNull();
   });
 });

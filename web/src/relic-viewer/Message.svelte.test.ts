@@ -30,6 +30,15 @@ describe('a page with no frame', () => {
   });
 });
 
+describe('a link that opens nothing', () => {
+  it('says nothing of why, and offers no way in', () => {
+    render(Message, { view: { state: 'ended', bot_name: 'Zoe' } });
+    expect(screen.getByRole('heading')).toHaveTextContent('This link opens nothing');
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(document.body.textContent).toMatch(/may no longer be shared/);
+  });
+});
+
 describe('the launch key', () => {
   it('leaves the address, and going back does not bring it back', () => {
     history.pushState(null, '', '/istota/relics/0123456789abcdef/?k=secret-key');

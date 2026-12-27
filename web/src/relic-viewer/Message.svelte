@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** The page where there is no relic to show: refused, a browser too old for the frame, a lost file. */
+  /** The page where there is no relic to show: refused, a browser too old for the frame, a lost file, a link that ended. */
   import { Button } from '@minot/ui';
   import PublicPage from '$lib/components/public/PublicPage.svelte';
   import type { MessageView } from './view';
@@ -10,6 +10,7 @@
     refused: 'This opens only for its owner',
     old_browser: 'This browser can’t open this page',
     missing: 'This page’s file is gone',
+    ended: 'This link opens nothing',
   };
 </script>
 
@@ -23,6 +24,11 @@
     <p class="message">
       Pages made by {view.bot_name} need a newer browser. If yours is up to date, open this address over
       https.
+    </p>
+  {:else if view.state === 'ended'}
+    <p class="message">
+      The page may no longer be shared, or the address may be incomplete. Ask whoever sent it to
+      you.
     </p>
   {:else}
     <p class="message">Ask {view.bot_name} to save it again. What you saved in it is kept.</p>

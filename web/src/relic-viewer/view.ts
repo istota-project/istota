@@ -1,4 +1,5 @@
 // What `istota/relics/viewer.py` wrote into the page for this script to show.
+// The shared view is `istota/relics/share_routes.py`'s.
 
 export interface OpenView {
   state: 'open';
@@ -14,12 +15,24 @@ export interface OpenView {
   device: boolean;
 }
 
+/** Opened by a link somebody was sent, or its owner's look at it before sharing. */
+export interface SharedView {
+  state: 'open';
+  title: string;
+  sandbox: string;
+  document: string;
+  bot_name: string;
+  /** The share's id, which names what this browser keeps for it; null in the owner's preview. */
+  shared: string | null;
+}
+
 export type MessageView =
   | { state: 'refused'; bot_name: string; sign_in: string }
   | { state: 'old_browser'; bot_name: string }
-  | { state: 'missing'; bot_name: string };
+  | { state: 'missing'; bot_name: string }
+  | { state: 'ended'; bot_name: string };
 
-export type View = OpenView | MessageView;
+export type View = OpenView | SharedView | MessageView;
 
 /** The address a home-screen icon opens has the key the server just took for a cookie. */
 export function forgetLaunchKey(): void {
