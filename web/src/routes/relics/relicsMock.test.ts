@@ -145,6 +145,42 @@ it('opens one as its owner, its reader, a visitor and in the preview, with the v
   expect([answer.status, JSON.parse(answer.body)]).toEqual([403, { error: 'no_access' }]);
 });
 
+it('shows entries used together to who shares them and to who reads them', async () => {
+  const open = mockServer('', String);
+  const view = async (path: string) => {
+    const page = (await open('GET', path)).body as string;
+    return JSON.parse(/data-view='([^']*)'/.exec(page)![1]);
+  };
+  const { relics } = (await mockServer()('GET', '/relics')).body as { relics: Relic[] };
+  const lent = relics.find((relic) => relic.share?.together)!;
+  expect(await view(lent.address)).toMatchObject({
+    data: `${lent.address}data`,
+    line: { kind: 'owner_together', people: 1, groups: 1 },
+  });
+  const apart = relics.find((relic) => relic.share?.readers.length && !relic.share.together)!;
+  expect(await view(apart.address)).not.toHaveProperty('line');
+
+  const reader = '/istota/relics/fedcba9876543212/';
+  const read = await view(reader);
+  expect(read).toMatchObject({
+    data: `${reader}data`,
+    line: { kind: 'reader_together', name: 'Erin' },
+  });
+  expect(read).not.toHaveProperty('shared');
+  await open('PUT', read.data, { set: { 'item:1': 'Milk' } });
+  expect((await open('GET', read.document)).body).toContain('"Milk"');
+  expect(JSON.parse((await open('GET', read.check)).body).data_version).toBe(1);
+
+  const ended = await view('/istota/relics/fedcba9876543213/');
+  for (const [method, path] of [
+    ['PUT', ended.data],
+    ['GET', ended.check],
+  ]) {
+    const answer = await open(method, path, method === 'PUT' ? { set: { a: '1' } } : undefined);
+    expect([answer.status, JSON.parse(answer.body)]).toEqual([403, { error: 'no_access' }]);
+  }
+});
+
 it('keeps what two open pages add to one list, and counts each change once', async () => {
   const { relics } = (await mockServer()('GET', '/relics')).body as { relics: Relic[] };
   const { address } = relics.find((relic) => relic.name === 'shopping')!;
