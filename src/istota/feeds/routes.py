@@ -105,9 +105,15 @@ def _map_entry(
     # protocol-relative URL is resolved.
     stored = [raw for raw in (entry.image_urls or []) if http_image_url(raw)]
     images = [http_image_url(raw) for raw in stored if raw not in hidden]
+    # Who sent a mail, where the feed's own name does not say it: a feed for a
+    # whole label, or a merged one.
+    sender = (entry.author or "") if feed and feed.source_id is not None else ""
+    if sender and sender.casefold() == (feed.title or "").casefold():
+        sender = ""
     return {
         "id": entry.id,
         "title": entry.title or "",
+        "sender": sender,
         "url": safe_http_url(entry.url) or "",
         # Stored bodies were sanitised under whatever rules held when they
         # were written, so they are sanitised again here (ISSUE-780).

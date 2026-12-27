@@ -3295,6 +3295,7 @@ interface MockFeedSource {
 interface MockEntry {
   id: number;
   title: string;
+  sender?: string;
   url: string;
   content: string;
   images: string[];
@@ -3342,6 +3343,8 @@ const DEFAULT_READER_FEEDS: MockFeedSource[] = [
     site_url: 'https://are.na/cats',
     category: { id: 3, title: 'Are.na' },
   },
+  // A Gmail label read into one feed, so its posts name who sent them.
+  { id: 6, title: 'Bug reports', site_url: '', category: { id: 1, title: 'Blogs' } },
 ];
 
 // When ``scripts/dev/seed_feed_preview.py`` has run, it drops real, freshly
@@ -3406,6 +3409,7 @@ function generateMockEntries(): MockEntry[] {
   const total = 180;
   for (let i = 0; i < total; i++) {
     const feed = mockReaderFeeds[i % mockReaderFeeds.length];
+    const isMail = feed.title === 'Bug reports';
     // Spread over ~30 days; published earlier than created by a small jitter
     // so the two sort orders produce visibly different results.
     const publishedAt = new Date(baseTime - i * 3.5 * 60 * 60 * 1000);
@@ -3459,6 +3463,9 @@ function generateMockEntries(): MockEntry[] {
     entries.push({
       id: i + 1,
       title,
+      sender: isMail
+        ? ['Max Renn', 'nicki.brand.reports@example.com', ''][Math.floor(i / 6) % 3]
+        : undefined,
       url: `${feed.site_url}/posts/${i + 1}`,
       content: `<p>${snippet}</p><p>This is mock content number ${i + 1}, served by the dev mock API.</p>`,
       images,

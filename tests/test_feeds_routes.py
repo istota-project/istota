@@ -142,7 +142,7 @@ class TestGetFeeds:
         body = client.get("/istota/api/feeds").json()
         entry = body["entries"][0]
         expected = {
-            "id", "title", "url", "content", "images", "duplicate_image_count",
+            "id", "title", "sender", "url", "content", "images", "duplicate_image_count",
             "embed_url", "file_url", "media_url", "media_type", "feed",
             "status", "starred", "starred_at", "published_at", "created_at",
         }
@@ -2175,6 +2175,28 @@ class TestGmailLabels:
         assert answer["error"] in (READ_LATER, "Google needs to be connected again.")
         assert "@" not in answer["error"] and "backend error" not in caplog.text
         assert TOKEN not in caplog.text
+
+
+def test_a_post_names_its_sender_where_the_feeds_name_does_not(web):
+    now = datetime(2026, 5, 3, tzinfo=timezone.utc)
+    source = web.add(group_by="label")
+    with web.install.feeds() as conn:
+        feed_id = sources.route_identity(
+            conn, source["id"], identity="label:all", title="Harbour Notes",
+            subject="", text="", now=now)
+        for n, author in enumerate(["Max Renn", "harbour notes", None]):
+            sources.store_message(conn, feed_id, FetchedItem(
+                guid=f"gmail:{n}", title=f"Post {n}", author=author), now=now)
+        rss = feeds_db.upsert_feed(
+            conn, url="https://example.com/feed.xml", title="Example", site_url=None,
+            source_type="rss", category_id=None, poll_interval_minutes=30)
+        feeds_db.insert_entries(conn, rss, [feeds_db.entry_record(
+            rss, FetchedItem(guid="r", title="Post 3", author="Max Renn"),
+            fetched_at=now.isoformat())])
+        conn.commit()
+    entries = web.client.get("/istota/api/feeds").json()["entries"]
+    assert {e["title"]: e["sender"] for e in entries} == {
+        "Post 0": "Max Renn", "Post 1": "", "Post 2": "", "Post 3": ""}
 
 
 class TestAddingALabel:

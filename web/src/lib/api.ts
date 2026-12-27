@@ -1876,6 +1876,8 @@ export interface Feed {
 export interface FeedEntry {
   id: number;
   title: string;
+  /** Who sent a mail, when the feed's own name does not say it. */
+  sender?: string;
   url: string;
   content: string;
   images: string[];

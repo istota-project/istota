@@ -338,6 +338,7 @@
     <a class="feed-name" href={`${base}/feeds/?feed=${entry.feed.id}`} title="Show only this feed"
       >{entry.feed.title}</a
     >
+    {#if entry.sender}<span class="sender" title={entry.sender}>{entry.sender}</span>{/if}
     {#if permalink}
       <a
         href={permalink}

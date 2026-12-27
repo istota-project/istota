@@ -1007,6 +1007,13 @@
     color: var(--text-secondary);
   }
 
+  .feed-grid :global(.sender) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .feed-grid :global(.meta-end) {
     display: flex;
     align-items: center;

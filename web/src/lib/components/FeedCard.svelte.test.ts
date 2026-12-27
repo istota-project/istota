@@ -79,6 +79,13 @@ describe('FeedCard is independent of the display toggles', () => {
     expect(getByText('A post title')).toBeTruthy();
   });
 
+  it('names the sender of a mail beside its feed', () => {
+    const { container } = mount(entry({ sender: 'Max Renn' }));
+    expect(container.querySelector('.meta')).toHaveTextContent(/Max Renn/);
+    cleanup();
+    expect(mount(entry()).container.querySelector('.sender')).toBeNull();
+  });
+
   it('renders a text entry the same either way', () => {
     showText.set(false);
     const { container } = mount(entry({ images: [] }));

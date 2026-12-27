@@ -284,6 +284,7 @@
     }}
   >
     {#snippet metadata()}
+      {#if entry?.sender}{entry.sender} ·{/if}
       <Timestamp value={entry.published_at} options={DATE_OPTIONS} />
     {/snippet}
     {#snippet actions()}
