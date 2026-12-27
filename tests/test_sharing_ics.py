@@ -241,6 +241,11 @@ class TestValidateFeed:
         raw = _vcal("", name=r"Family\, kids\; C:\\dir\nTwo")
         assert ics.validate_feed(raw).name == "Family, kids; C:\\dir Two"
 
+    @pytest.mark.parametrize("params", ["", ";VALUE=TEXT"])
+    def test_a_name_loses_one_layer_of_escapes_with_a_type_or_without(self, params):
+        raw = _vcal("").replace(b"VERSION:2.0", f"VERSION:2.0\r\nX-WR-CALNAME{params}:C:\\\\new".encode())
+        assert ics.validate_feed(raw).name == "C:\\new"
+
     def test_a_long_name_is_bounded(self):
         info = ics.validate_feed(_vcal("", name="x" * 500))
         assert len(info.name) == 120

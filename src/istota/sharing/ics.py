@@ -339,17 +339,20 @@ _ESCAPED = re.compile(r"\\([\\;,nN])")
 
 def validate_feed(raw: bytes) -> FeedInfo:
     """The feed's name if ``raw`` parses as a VCALENDAR; ``not_a_calendar`` otherwise."""
+    from icalendar import vUnknown
+
     if not raw:
         raise FeedError("not_a_calendar")
     try:
         calendar = _parse(raw)
     except Exception:
         raise FeedError("not_a_calendar") from None
-    # icalendar leaves the escapes in a property it does not know.
-    name = _ESCAPED.sub(
-        lambda m: " " if m[1] in "nN" else m[1], str(calendar.get("X-WR-CALNAME", "")),
-    )
-    return FeedInfo(name=" ".join(name.split())[:NAME_MAX_CHARS] or None)
+    name = calendar.get("X-WR-CALNAME", "")
+    # icalendar leaves the escapes in a property it does not know, unless the
+    # feed names its type.
+    if isinstance(name, vUnknown):
+        name = _ESCAPED.sub(lambda m: " " if m[1] in "nN" else m[1], name)
+    return FeedInfo(name=" ".join(str(name).split())[:NAME_MAX_CHARS] or None)
 
 
 # ------------------------------------------------------------------- fetching
