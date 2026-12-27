@@ -3224,21 +3224,22 @@ CREATE TABLE IF NOT EXISTS auth_mail_ids (
 );
 
 -- One-purpose links that let a user enter a secret, answer one held outbound
--- draft, or decide a scheduled job's declared requests, without a web session (istota.webui.secret_links). Only
+-- draft, decide a scheduled job's declared requests, or open one relic on a device, without a web session
+-- (istota.webui.secret_links). `relic_share` and `shared` are there for sharing a relic, which nothing issues yet. Only
 -- token digests are stored, and params never holds a secret. Not joined to web_auth_identities, so a user with no
 -- native web login can still be sent one.
 CREATE TABLE IF NOT EXISTS secret_links (
     id INTEGER PRIMARY KEY,
     token_hash TEXT NOT NULL UNIQUE,
     user_id TEXT NOT NULL,
-    intent TEXT NOT NULL CHECK (intent IN ('credential', 'google_connect', 'draft_review', 'job_approval')),
+    intent TEXT NOT NULL CHECK (intent IN ('credential', 'google_connect', 'draft_review', 'job_approval', 'relic_device', 'relic_share')),
     params TEXT NOT NULL DEFAULT '{}',
     task_id INTEGER NOT NULL,
     room_token TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     expires_at TEXT NOT NULL,
     used_at TEXT,
-    outcome TEXT CHECK (outcome IN ('stored', 'cancelled', 'failed', 'superseded', 'consent_started', 'connected', 'sent', 'discarded', 'approved', 'denied')),
+    outcome TEXT CHECK (outcome IN ('stored', 'cancelled', 'failed', 'superseded', 'consent_started', 'connected', 'sent', 'discarded', 'approved', 'denied', 'allowed', 'shared')),
     failures INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_secret_links_user ON secret_links(user_id, used_at, expires_at);
@@ -3258,6 +3259,22 @@ CREATE TABLE IF NOT EXISTS relics (
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (user_id, slug)
 );
+
+-- Browsers a relic's owner let in for that relic alone. Digests only, looked up
+-- by. Foreign keys are off on this database's connections, so whatever deletes
+-- a relic deletes these too.
+CREATE TABLE IF NOT EXISTS relic_devices (
+    id INTEGER PRIMARY KEY,
+    relic_id TEXT NOT NULL REFERENCES relics(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL,             -- the owner
+    cookie_hash TEXT NOT NULL UNIQUE,
+    launch_hash TEXT NOT NULL UNIQUE,  -- of the key a home-screen icon opens with
+    label TEXT NOT NULL,
+    epoch INTEGER NOT NULL,            -- the owner's credential epoch when allowed
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    last_used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_relic_devices_relic ON relic_devices(relic_id);
 
 -- Things a user shared with Istota through an open protocol
 -- (istota.sharing.sources): an ICS feed or an OCM folder share. The bearer

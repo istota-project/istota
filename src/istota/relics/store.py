@@ -1,18 +1,27 @@
 """Relics on disk and in the framework database: the one place either is written.
 
 A relic is one row of `relics` and one file, `{db_path.parent}/relics/<id>.html`,
-in a directory every sandbox masks. Every function takes the database's path
-and opens its own connection.
+in a directory every sandbox masks. Every function but `allow_device` takes the
+database's path and opens its own connection.
 
 `save` renames the new file into place inside the row's write transaction, so a
 crash can leave a file without its row, or one row behind its file, and never a
 torn file. `reconcile` repairs both. A caller that binds a decision to
 `Relic.digest` must still hash the bytes it acts on.
+
+A device is a browser the owner let in for one relic, a row of `relic_devices`.
+Its cookie holds a random value of which the row has the digest. The key its
+home-screen icon opens with is made from that value, so the manifest can name
+the key without the key being stored, and nobody who has the key can work back
+to the cookie. An icon may start in a storage of its own, where the key itself
+then becomes the cookie: one row, two values that open it.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -27,7 +36,9 @@ from pathlib import Path
 
 from istota.db import database_present, get_db
 from istota.lib.atomic_write import write_bytes_atomic
+from istota.lib.tokens import hash_token, new_token
 from istota.sandbox.confined import open_dir, open_regular
+from istota.webui.auth import current_epoch
 
 logger = logging.getLogger("istota.relics.store")
 
@@ -42,6 +53,11 @@ MAX_DATA_KEYS = 500
 #: file before its row is visible.
 ORPHAN_SECONDS = 3600
 
+MAX_DEVICES = 10
+#: As long as the cookie, renewed by use.
+DEVICE_DAYS = 400
+_LAST_USED_SECONDS = 60
+
 _ID = re.compile(r"[0-9a-f]{16}")
 _SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _PAGE_FILE = re.compile(r"([0-9a-f]{16})(?:\.shared)?\.html")
@@ -52,7 +68,8 @@ _COLUMNS = "id, user_id, slug, title, source_path, size, digest, created_at, upd
 
 
 class RelicError(ValueError):
-    """A refusal with a fixed ``reason``: ``bad_name``, ``not_utf8``, ``too_large`` or ``too_many``."""
+    """A refusal with a fixed ``reason``: ``bad_name``, ``not_utf8``, ``too_large``, ``too_many``,
+    ``too_many_devices`` or ``not_found``."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -72,6 +89,18 @@ class Relic:
     updated_at: str
     #: The row is there and the file is not, as after a database restore.
     missing: bool
+
+
+@dataclass(frozen=True)
+class Device:
+    id: int
+    relic_id: str
+    user_id: str
+    label: str
+    created_at: str
+    last_used_at: str | None
+    #: What this browser's home-screen icon opens with; empty in a list.
+    launch_key: str = field(default="", repr=False)
 
 
 @dataclass(frozen=True)
@@ -193,11 +222,13 @@ def read_document(db_path: Path, relic_id: str) -> bytes | None:
 
 
 def remove(db_path: Path, user_id: str, relic_id: str) -> bool:
-    """Delete the relic with its saved data and its file. False when it is not the user's."""
+    """Delete the relic with its saved data, its devices and its file. False when it is not the user's."""
     with get_db(db_path) as conn:
         gone = conn.execute(
             "DELETE FROM relics WHERE id = ? AND user_id = ?", (relic_id, user_id),
         ).rowcount == 1
+        if gone:
+            conn.execute("DELETE FROM relic_devices WHERE relic_id = ?", (relic_id,))
     if gone:
         delete_files(db_path, relic_id)
     return gone
@@ -257,6 +288,118 @@ def merge_data(db_path: Path, user_id: str, relic_id: str, change: DataChange) -
         return True
 
 
+# --- devices -----------------------------------------------------------------
+
+
+def launch_key(cookie: str) -> str:
+    """The key the home-screen icon of the browser holding ``cookie`` opens with."""
+    made = hmac.new(cookie.encode("utf-8"), b"istota relic launch key", hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(made).rstrip(b"=").decode("ascii")
+
+
+def _device(row: sqlite3.Row, launch_key: str = "") -> Device:
+    return Device(id=row["id"], relic_id=row["relic_id"], user_id=row["user_id"], label=row["label"],
+                  created_at=row["created_at"], last_used_at=row["last_used_at"], launch_key=launch_key)
+
+
+_IN_USE = f"COALESCE(d.last_used_at, d.created_at) > datetime('now', '-{DEVICE_DAYS} days')"
+
+
+def _live(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
+    return row["epoch"] == current_epoch(conn, row["user_id"])
+
+
+def allow_device(conn: sqlite3.Connection, user_id: str, relic_id: str, label: str) -> str:
+    """Let one browser open the relic and return the value of its cookie, which is not stored.
+
+    In the caller's ``BEGIN IMMEDIATE``, so a link is spent and its device made
+    together. Raises `RelicError` ``not_found`` or ``too_many_devices``. A
+    device that has ended is taken out and does not count.
+    """
+    if not conn.in_transaction:
+        raise ValueError("allow_device requires the caller's write transaction")
+    epoch = current_epoch(conn, user_id)
+    if epoch is None or conn.execute(
+        "SELECT 1 FROM relics WHERE id = ? AND user_id = ?", (relic_id, user_id),
+    ).fetchone() is None:
+        raise RelicError("not_found")
+    _forget_ended(conn, "d.relic_id = ?", (relic_id,))
+    held = conn.execute("SELECT COUNT(*) FROM relic_devices WHERE relic_id = ?", (relic_id,)).fetchone()[0]
+    if held >= MAX_DEVICES:
+        raise RelicError("too_many_devices")
+    cookie, cookie_hash, _tail = new_token()
+    conn.execute(
+        "INSERT INTO relic_devices (relic_id, user_id, cookie_hash, launch_hash, label, epoch) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (relic_id, user_id, cookie_hash, hash_token(launch_key(cookie)), label, epoch),
+    )
+    return cookie
+
+
+def device_for_cookie(db_path: Path, relic_id: str, cookie: str) -> Device | None:
+    """The live device of this relic whose browser sent ``cookie``, or None."""
+    return _find_device(db_path, relic_id, cookie, ("cookie_hash", "launch_hash"))
+
+
+def device_for_launch_key(db_path: Path, relic_id: str, key: str) -> Device | None:
+    """The live device of this relic whose icon opens with ``key``, or None."""
+    return _find_device(db_path, relic_id, key, ("launch_hash",))
+
+
+def _find_device(db_path: Path, relic_id: str, value: str, columns: tuple[str, ...]) -> Device | None:
+    if not 0 < len(value) <= 256:
+        return None
+    digest = hash_token(value)
+    with get_db(db_path, busy_timeout_ms=2000) as conn:
+        row = conn.execute(
+            "SELECT d.* FROM relic_devices d JOIN relics r ON r.id = d.relic_id AND r.user_id = d.user_id "
+            f"WHERE d.relic_id = ? AND ({' OR '.join(f'd.{column} = ?' for column in columns)}) AND {_IN_USE}",
+            (relic_id, *[digest] * len(columns)),
+        ).fetchone()
+        if row is None or not _live(conn, row):
+            return None
+        try:
+            conn.execute(
+                "UPDATE relic_devices SET last_used_at = datetime('now') WHERE id = ? AND "
+                "(last_used_at IS NULL OR last_used_at <= datetime('now', ?))",
+                (row["id"], f"-{_LAST_USED_SECONDS} seconds"),
+            )
+        except sqlite3.OperationalError as exc:
+            logger.debug("a relic device's last use was not recorded: %s", exc)
+    return _device(row, value if row["launch_hash"] == digest else launch_key(value))
+
+
+def list_devices(db_path: Path, user_id: str, relic_id: str) -> list[Device]:
+    """The browsers that may open the relic, the last allowed first."""
+    with get_db(db_path) as conn:
+        rows = conn.execute(
+            f"SELECT d.* FROM relic_devices d WHERE d.relic_id = ? AND d.user_id = ? AND {_IN_USE} "
+            "ORDER BY d.id DESC", (relic_id, user_id),
+        ).fetchall()
+        return [_device(row) for row in rows if _live(conn, row)]
+
+
+def remove_device(db_path: Path, user_id: str, relic_id: str, device_id: int) -> bool:
+    """Shut one browser out. False when it is not one of this user's relic."""
+    with get_db(db_path) as conn:
+        return conn.execute(
+            "DELETE FROM relic_devices WHERE id = ? AND relic_id = ? AND user_id = ?",
+            (device_id, relic_id, user_id),
+        ).rowcount == 1
+
+
+def _forget_ended(conn: sqlite3.Connection, where: str = "1", params: tuple = ()) -> int:
+    """Delete the devices nothing can open with again: unused too long, or from before a sign-out everywhere."""
+    ended = [
+        row["id"] for row in conn.execute(
+            f"SELECT d.*, {_IN_USE} AS in_use FROM relic_devices d WHERE {where}", params,
+        ).fetchall()
+        if not row["in_use"] or not _live(conn, row)
+    ]
+    conn.executemany("DELETE FROM relic_devices WHERE id = ?", [(device_id,) for device_id in ended])
+    return len(ended)
+
+
 # --- upkeep ------------------------------------------------------------------
 
 
@@ -265,10 +408,14 @@ def reconcile(db_path: Path) -> Reconciled:
 
     A file no row names is deleted once it is `ORPHAN_SECONDS` old, a row whose
     file holds something else gets the file's size and digest, and a row whose
-    file is missing stays, for its owner to save again.
+    file is missing stays, for its owner to save again. A device that has ended,
+    or whose relic is gone, is deleted.
     """
     if not database_present(db_path):
         return Reconciled()
+    with get_db(db_path) as conn:
+        conn.execute("DELETE FROM relic_devices WHERE relic_id NOT IN (SELECT id FROM relics)")
+        _forget_ended(conn)
     folder = open_dir(relics_dir(db_path))
     names = []
     if folder is not None:

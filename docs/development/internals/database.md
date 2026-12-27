@@ -135,8 +135,9 @@ See [notifications and the inbox](web.md#notifications).
 | `web_auth_step_ups` | Step-up confirmations for sensitive actions, bound to the session and the action |
 | `web_mobile_auth_requests` | Short-lived browser approvals for the iOS app's sign-in; raw codes and verifiers are never stored |
 | `web_mobile_pairings` | QR sign-in codes a signed-in browser shows for the iOS app ([mobile pairing](../../reference/protocols/mobile-pairing-v1.md)): a digest of each five-minute, single-use code, the minting user's sign-in method, credential epoch and time of sign-in, and the handoff request a spend created |
-| `secret_links` | One-purpose links that let a user enter a secret without a web session (`webui/secret_links.py`); token digests only, and `params` never holds a secret |
+| `secret_links` | One-purpose links that let a user do one thing without a web session, such as entering a secret (`webui/secret_links.py`); token digests only, and `params` never holds a secret |
 | `relics` | Pages Istota made for a user (`relics/store.py`): owner, name, title, digest and what the page has saved. The HTML is a file of its own under `{db_path.parent}/relics/` |
+| `relic_devices` | Browsers allowed to open one relic each: digests of the cookie and of the home-screen launch key, the browser's name and the credential epoch it was allowed under. Foreign keys are not enforced, so whatever deletes a relic deletes these too |
 | `push_devices` | Native push registrations: platform token, auth binding, encryption keys, relay route and enrolment state |
 | `push_state` | Per-user chat watermark: the last message pushed |
 | `push_relay_revocations` | Relay routes still to be revoked after a device was removed or re-enrolled; names the capability file, never the capability |
