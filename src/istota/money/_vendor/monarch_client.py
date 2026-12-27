@@ -58,14 +58,18 @@ add them here rather than reaching back into the third-party package.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
+import ssl
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
+from http.cookies import SimpleCookie
 from typing import Any
 
-import aiohttp
+import httpx
 
 
 logger = logging.getLogger(__name__)
@@ -126,20 +130,15 @@ _discovered_version: str | None = None
 _VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}\Z")
 
 # Sent on every request. Not cosmetic: Cloudflare fronts app.monarch.com and
-# 403s aiohttp's default "Python/3.x aiohttp/3.y" User-Agent, so leaving it
-# unset makes discovery fail from a host where curl succeeds (verified
-# 2026-07-30). A stock browser UA is what the endpoints expect to see.
+# 403s an HTTP library's default User-Agent, so leaving it unset makes
+# discovery fail from a host where curl succeeds (verified 2026-07-30). A stock
+# browser UA is what the endpoints expect to see.
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
-# app.monarch.com sends a Content-Security-Policy header (~9.5 KB) well over
-# aiohttp's 8190-byte default field cap, which surfaces as a bogus 400 "Got
-# more than 8190 bytes when reading" before the body is ever parsed. Applied to
-# all three sessions, not just discovery: api.monarch.com is under the same
-# fronting and a response header's size must not decide whether a call works.
-_MAX_HEADER_FIELD_BYTES = 65536
+_MAX_REDIRECTS = 9
 
 DEFAULT_TIMEOUT_SECS = 60
 VERSION_FETCH_TIMEOUT_SECS = 15
@@ -153,7 +152,8 @@ class MonarchAuthError(Exception):
 
 class MonarchAPIError(Exception):
     """Raised when the API returns a non-2xx response that isn't an auth issue,
-    or when the GraphQL response contains an ``errors`` array."""
+    when the GraphQL response contains an ``errors`` array, or when no usable
+    response came back at all."""
 
 
 class MonarchMFARequired(Exception):
@@ -253,36 +253,135 @@ def device_uuid_for(email: str) -> str:
     return str(uuid.uuid5(_DEVICE_UUID_NAMESPACE, email.strip().lower()))
 
 
+def _new_client(cookies: Mapping[str, str] | None = None) -> httpx.AsyncClient:
+    """A client for one operation.
+
+    The environment is not read, so no proxy variable applies. Certificates
+    are the system's, which OpenSSL lets ``SSL_CERT_FILE`` and ``SSL_CERT_DIR``
+    replace.
+    """
+    return httpx.AsyncClient(
+        cookies=dict(cookies or {}),
+        verify=ssl.create_default_context(),
+        trust_env=False,
+        timeout=None,  # `_send` bounds the whole exchange instead
+        follow_redirects=True,
+        max_redirects=_MAX_REDIRECTS,
+    )
+
+
+async def _send(
+    client: httpx.AsyncClient,
+    method: str,
+    url: str,
+    headers: Mapping[str, str],
+    *,
+    timeout_seconds: float,
+    body: str | None = None,
+) -> tuple[int, str]:
+    """One request and its whole answer, as ``(status, text)``.
+
+    ``timeout_seconds`` covers everything from the connection to the last byte,
+    redirects included. A GET whose connection drops is sent once more; a POST
+    never is.
+    """
+    # Cloudflare judges the client by the bytes it sends, so the request is
+    # built by hand, with its cookies in name order. `client.build_request` adds
+    # `Connection: keep-alive` and puts the library's headers before ours.
+    sent = {**headers, "Accept-Encoding": client.headers["Accept-Encoding"]}
+    sends_left = 2 if method == "GET" else 1
+    try:
+        async with asyncio.timeout(timeout_seconds):
+            while True:
+                sends_left -= 1
+                request = httpx.Request(
+                    method, url, headers=sent, cookies=client.cookies,
+                    content=body,
+                )
+                if "Cookie" in request.headers:
+                    pairs = request.headers["Cookie"].split("; ")
+                    request.headers["Cookie"] = "; ".join(
+                        sorted(pairs, key=lambda pair: pair.partition("=")[0])
+                    )
+                try:
+                    response = await client.send(request)
+                    break
+                except (
+                    httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError,
+                ):
+                    if not sends_left:
+                        raise
+    except TimeoutError:
+        raise TimeoutError(
+            f"Monarch did not answer within {timeout_seconds} seconds"
+        ) from None
+    except httpx.ProtocolError:
+        # Its text, and its cause's, quote the header that was refused, which
+        # can be the session cookie.
+        raise MonarchAPIError(
+            "The request to Monarch failed: the connection closed early or a "
+            "header was malformed"
+        ) from None
+    except httpx.HTTPError as exc:
+        raise MonarchAPIError(
+            f"The request to Monarch failed: {str(exc) or type(exc).__name__}"
+        ) from exc
+    # Strict, where `response.text` would put replacement characters into a
+    # transaction.
+    return response.status_code, response.content.decode(response.encoding or "utf-8")
+
+
+def _is_cookie_value(value: str) -> bool:
+    """Whether a value can be sent, in a cookie and in a header, as it is."""
+    return value.isascii() and value.isprintable() and value == value.strip()
+
+
+def _cookie_values(client: httpx.AsyncClient) -> dict[str, str]:
+    """The cookies a client holds by name, the last one set winning.
+
+    ``client.cookies.get`` raises when a name is set for two domains or paths.
+    Values a server sent in quotes come back without them.
+    """
+    decode = SimpleCookie().value_decode
+    return {
+        cookie.name: decode(cookie.value)[0]
+        for cookie in client.cookies.jar if cookie.value
+    }
+
+
 async def _fetch_csrf_token(
-    session: "aiohttp.ClientSession", jar: "aiohttp.CookieJar",
+    client: httpx.AsyncClient, *, timeout_seconds: float,
 ) -> str | None:
-    """Prime the jar with a csrftoken cookie and hand back its value.
+    """Prime the client with a csrftoken cookie and hand back its value.
 
     Best-effort: returns ``None`` on any failure. Live probing showed the login
     route reaches credential validation without a CSRF token, so a bootstrap
     failure must not block the attempt — sending no header is strictly better
-    than refusing to try. Shares the caller's session (and its jar) so the
-    cookie it sets is the one the login POST sends back.
+    than refusing to try. Uses the caller's client so the cookie it sets is the
+    one the login POST sends back.
     """
     try:
-        async with session.get(
-            CSRF_URL,
-            headers={"Accept": "application/json", "User-Agent": USER_AGENT},
-        ) as resp:
-            if resp.status != 200:
-                logger.warning(
-                    "monarch_csrf_bootstrap_status status=%s", resp.status,
-                )
-                return None
+        status, _text = await _send(
+            client, "GET", CSRF_URL,
+            {"Accept": "application/json", "User-Agent": USER_AGENT},
+            timeout_seconds=timeout_seconds,
+        )
     except Exception as exc:  # noqa: BLE001 — bootstrap is best-effort
         logger.warning("monarch_csrf_bootstrap_failed error=%s", exc)
         return None
+    if status != 200:
+        logger.warning("monarch_csrf_bootstrap_status status=%s", status)
+        return None
 
-    for cookie in jar:
-        if cookie.key == "csrftoken" and cookie.value:
-            return cookie.value
-    logger.warning("monarch_csrf_bootstrap_no_cookie")
-    return None
+    csrftoken = _cookie_values(client).get("csrftoken")
+    if not csrftoken:
+        logger.warning("monarch_csrf_bootstrap_no_cookie")
+        return None
+    if not _is_cookie_value(csrftoken):
+        logger.warning("monarch_csrf_bootstrap_unusable")
+        client.cookies.delete("csrftoken")
+        return None
+    return csrftoken
 
 
 def _current_client_version() -> str:
@@ -323,29 +422,19 @@ async def fetch_live_client_version(
     having tried.
     """
     try:
-        timeout = aiohttp.ClientTimeout(total=timeout_seconds)
-        async with aiohttp.ClientSession(
-            timeout=timeout,
-            max_line_size=_MAX_HEADER_FIELD_BYTES,
-            max_field_size=_MAX_HEADER_FIELD_BYTES,
-        ) as session:
-            async with session.get(
-                VERSION_URL,
-                headers={
-                    "Accept": "application/json",
-                    "User-Agent": USER_AGENT,
-                },
-            ) as resp:
-                if resp.status != 200:
-                    logger.warning(
-                        "monarch_version_fetch_status status=%s", resp.status,
-                    )
-                    return None
-                text = await resp.text()
+        async with _new_client() as client:
+            status, text = await _send(
+                client, "GET", VERSION_URL,
+                {"Accept": "application/json", "User-Agent": USER_AGENT},
+                timeout_seconds=timeout_seconds,
+            )
     except Exception as exc:  # noqa: BLE001 — discovery is strictly best-effort
         logger.warning("monarch_version_fetch_failed error=%s", exc)
         return None
 
+    if status != 200:
+        logger.warning("monarch_version_fetch_status status=%s", status)
+        return None
     version = _safe_json(text).get("version")
     if not isinstance(version, str) or not _VERSION_RE.match(version.strip()):
         logger.warning(
@@ -413,7 +502,7 @@ class MonarchClient:
     """Stateless GraphQL caller for ``api.monarch.com``.
 
     A single instance can issue many calls. Each call opens a short-lived
-    aiohttp session with the configured cookies — there's no persistent
+    HTTP client with the configured cookies — there's no persistent
     connection pool because Monarch sync is a once-per-day batch and the
     overhead is negligible.
     """
@@ -428,8 +517,15 @@ class MonarchClient:
             raise MonarchAuthError(
                 "Monarch cookie auth requires both session_id and csrftoken"
             )
+        for name in ("session_id", "csrftoken"):
+            if not _is_cookie_value(getattr(auth, name)):
+                raise MonarchAuthError(
+                    f"The stored Monarch {name} is not a cookie value: it holds "
+                    f"a space at an end, a line break or a character outside "
+                    f"ASCII. Copy it from the browser again."
+                )
         self._auth = auth
-        self._timeout = aiohttp.ClientTimeout(total=timeout_seconds)
+        self._timeout_seconds = timeout_seconds
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -444,9 +540,12 @@ class MonarchClient:
         }
 
     def _cookies(self) -> dict[str, str]:
+        # Quoted where a value holds characters a cookie should not, which httpx
+        # would send as they are.
+        encode = SimpleCookie().value_encode
         return {
-            "session_id": self._auth.session_id,
-            "csrftoken": self._auth.csrftoken,
+            "csrftoken": encode(self._auth.csrftoken)[1],
+            "session_id": encode(self._auth.session_id)[1],
         }
 
     async def _post_graphql(
@@ -457,55 +556,51 @@ class MonarchClient:
             "variables": variables or {},
             "query": query,
         })
-        async with aiohttp.ClientSession(
-            cookies=self._cookies(), timeout=self._timeout,
-            max_line_size=_MAX_HEADER_FIELD_BYTES,
-            max_field_size=_MAX_HEADER_FIELD_BYTES,
-        ) as session:
-            async with session.post(
-                GRAPHQL_URL, data=body, headers=self._headers(),
-            ) as resp:
-                text = await resp.text()
-                if resp.status in (401, 403):
-                    snippet = text[:_MAX_BODY_LOG_CHARS]
-                    logger.warning(
-                        "monarch_auth_rejected operation=%s status=%s body=%s",
-                        operation, resp.status, snippet,
-                    )
-                    raise MonarchAuthError(
-                        f"Monarch rejected credentials (HTTP {resp.status}): "
-                        f"{snippet}"
-                    )
-                if resp.status >= 400:
-                    snippet = text[:_MAX_BODY_LOG_CHARS]
-                    logger.warning(
-                        "monarch_api_error operation=%s status=%s body=%s",
-                        operation, resp.status, snippet,
-                    )
-                    raise MonarchAPIError(
-                        f"Monarch API error (HTTP {resp.status}): {snippet}"
-                    )
-                try:
-                    payload = json.loads(text)
-                except json.JSONDecodeError as exc:
-                    snippet = text[:_MAX_BODY_LOG_CHARS]
-                    logger.warning(
-                        "monarch_bad_json operation=%s body=%s",
-                        operation, snippet,
-                    )
-                    raise MonarchAPIError(
-                        f"Monarch returned non-JSON response: {snippet}"
-                    ) from exc
-                if payload.get("errors"):
-                    err = payload["errors"]
-                    logger.warning(
-                        "monarch_graphql_errors operation=%s errors=%s",
-                        operation, json.dumps(err)[:_MAX_BODY_LOG_CHARS],
-                    )
-                    raise MonarchAPIError(
-                        f"Monarch GraphQL errors: {json.dumps(err)[:_MAX_BODY_LOG_CHARS]}"
-                    )
-                return payload.get("data") or {}
+        async with _new_client(self._cookies()) as client:
+            status, text = await _send(
+                client, "POST", GRAPHQL_URL, self._headers(),
+                timeout_seconds=self._timeout_seconds, body=body,
+            )
+        if status in (401, 403):
+            snippet = text[:_MAX_BODY_LOG_CHARS]
+            logger.warning(
+                "monarch_auth_rejected operation=%s status=%s body=%s",
+                operation, status, snippet,
+            )
+            raise MonarchAuthError(
+                f"Monarch rejected credentials (HTTP {status}): "
+                f"{snippet}"
+            )
+        if status >= 400:
+            snippet = text[:_MAX_BODY_LOG_CHARS]
+            logger.warning(
+                "monarch_api_error operation=%s status=%s body=%s",
+                operation, status, snippet,
+            )
+            raise MonarchAPIError(
+                f"Monarch API error (HTTP {status}): {snippet}"
+            )
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError as exc:
+            snippet = text[:_MAX_BODY_LOG_CHARS]
+            logger.warning(
+                "monarch_bad_json operation=%s body=%s",
+                operation, snippet,
+            )
+            raise MonarchAPIError(
+                f"Monarch returned non-JSON response: {snippet}"
+            ) from exc
+        if payload.get("errors"):
+            err = payload["errors"]
+            logger.warning(
+                "monarch_graphql_errors operation=%s errors=%s",
+                operation, json.dumps(err)[:_MAX_BODY_LOG_CHARS],
+            )
+            raise MonarchAPIError(
+                f"Monarch GraphQL errors: {json.dumps(err)[:_MAX_BODY_LOG_CHARS]}"
+            )
+        return payload.get("data") or {}
 
     async def whoami(self) -> dict[str, Any]:
         """Tiny ``me`` query — useful for auth health checks."""
@@ -636,10 +731,6 @@ class MonarchClient:
         if email_otp:
             payload["email_otp"] = email_otp
 
-        # CookieJar(unsafe=True) so cookies set by api.monarch.com (an IP-less
-        # public host where aiohttp's default jar drops cookies) actually stick.
-        jar = aiohttp.CookieJar(unsafe=True)
-        timeout = aiohttp.ClientTimeout(total=timeout_seconds)
         headers = {
             "Accept": "application/json",
             "Content-Type": "application/json",
@@ -657,122 +748,117 @@ class MonarchClient:
         }
         body = json.dumps(payload)
 
-        async with aiohttp.ClientSession(
-            cookie_jar=jar, timeout=timeout,
-            max_line_size=_MAX_HEADER_FIELD_BYTES,
-            max_field_size=_MAX_HEADER_FIELD_BYTES,
-        ) as session:
-            csrftoken = await _fetch_csrf_token(session, jar)
+        async with _new_client() as client:
+            csrftoken = await _fetch_csrf_token(
+                client, timeout_seconds=timeout_seconds,
+            )
             if csrftoken:
                 headers["X-CSRFToken"] = csrftoken
+            status, text = await _send(
+                client, "POST", WEB_LOGIN_URL, headers,
+                timeout_seconds=timeout_seconds, body=body,
+            )
+            cookies = _cookie_values(client)
+        snippet = text[:_MAX_BODY_LOG_CHARS]
 
-            async with session.post(
-                WEB_LOGIN_URL, data=body, headers=headers,
-            ) as resp:
-                text = await resp.text()
-                snippet = text[:_MAX_BODY_LOG_CHARS]
+        if _looks_like_cloudflare(status, text):
+            logger.warning(
+                "monarch_login_cloudflare_blocked status=%s body=%s",
+                status, snippet,
+            )
+            raise MonarchCloudflareBlocked(
+                "Monarch login blocked by Cloudflare. Programmatic "
+                "login from this host is unavailable; paste browser "
+                "cookies (session_id + csrftoken) instead."
+            )
 
-                if _looks_like_cloudflare(resp.status, text):
-                    logger.warning(
-                        "monarch_login_cloudflare_blocked status=%s body=%s",
-                        resp.status, snippet,
-                    )
-                    raise MonarchCloudflareBlocked(
-                        "Monarch login blocked by Cloudflare. Programmatic "
-                        "login from this host is unavailable; paste browser "
-                        "cookies (session_id + csrftoken) instead."
-                    )
-
-                if resp.status == 403:
-                    # Distinguish three flavors of 403:
-                    #  - MFA required (we need a TOTP code)
-                    #  - Client outdated (the version we sent was refused)
-                    #  - Everything else (bad creds, etc.)
-                    parsed = _safe_json(text)
-                    detail = parsed.get("detail", "") if text else ""
-                    error_code = parsed.get("error_code", "")
-                    # Monarch emails a one-time code when it doesn't recognise
-                    # the device. Distinct from TOTP: different field, and the
-                    # user has to go and fetch it rather than read it off an
-                    # authenticator. Checked before the MFA branch because the
-                    # detail text ("Retrieve the code from your email to
-                    # continue login") contains no "mfa" marker but the two
-                    # challenges are otherwise easy to conflate.
-                    if error_code == "EMAIL_OTP_REQUIRED":
-                        logger.warning(
-                            "monarch_login_email_otp_required body=%s", snippet,
-                        )
-                        raise MonarchEmailOTPRequired(
-                            detail or "Email one-time code required"
-                        )
-                    if "mfa" in detail.lower() or error_code in (
-                        "REQUIRES_MFA", "MFA_REQUIRED",
-                    ):
-                        logger.warning(
-                            "monarch_login_mfa_required body=%s", snippet,
-                        )
-                        raise MonarchMFARequired(detail or "MFA required")
-                    if _OUTDATED_MARKER in detail.lower():
-                        logger.warning(
-                            "monarch_login_client_outdated sent=%s body=%s",
-                            client_version, snippet,
-                        )
-                        raise MonarchClientOutdated(detail)
-                    logger.warning(
-                        "monarch_login_403 body=%s", snippet,
-                    )
-                    raise MonarchAuthError(
-                        f"Monarch login rejected (403): {snippet}"
-                    )
-
-                # 429 with CAPTCHA_REQUIRED is Monarch's bot-protection gate
-                # — distinct from generic rate-limiting and from credential
-                # failures. Once tripped, programmatic login is permanently
-                # dead for that (account, IP) pair.
-                parsed = _safe_json(text)
-                if (
-                    resp.status == 429
-                    and parsed.get("error_code") == "CAPTCHA_REQUIRED"
-                ):
-                    logger.warning(
-                        "monarch_login_captcha_required body=%s", snippet,
-                    )
-                    raise MonarchCaptchaRequired(
-                        "Monarch requires a CAPTCHA we can't solve "
-                        "programmatically. Use \"Paste cookies from your "
-                        "browser\" on the money settings page instead."
-                    )
-
-                # Monarch returns 404 (not 401) for "Invalid email and
-                # password combination". 401 / 404 / other 4xx all map to
-                # MonarchAuthError so the UI can show "wrong credentials".
-                if resp.status >= 400:
-                    logger.warning(
-                        "monarch_login_failed status=%s body=%s",
-                        resp.status, snippet,
-                    )
-                    raise MonarchAuthError(
-                        f"Monarch login failed (HTTP {resp.status}): {snippet}"
-                    )
-
-                # 2xx — extract cookies. The Set-Cookie headers from
-                # api.monarch.com populate the jar; pull session_id + csrftoken
-                # out by name.
-                cookies = {c.key: c.value for c in jar}
-                session_id = cookies.get("session_id")
-                csrftoken = cookies.get("csrftoken")
-                if not (session_id and csrftoken):
-                    logger.warning(
-                        "monarch_login_no_cookies cookies=%s body=%s",
-                        sorted(cookies.keys()), snippet,
-                    )
-                    raise MonarchAuthError(
-                        "Monarch login returned no session cookies. "
-                        f"Cookies seen: {sorted(cookies.keys())}"
-                    )
-                return MonarchCookieAuth(
-                    session_id=session_id, csrftoken=csrftoken,
+        if status == 403:
+            # Distinguish three flavors of 403:
+            #  - MFA required (we need a TOTP code)
+            #  - Client outdated (the version we sent was refused)
+            #  - Everything else (bad creds, etc.)
+            parsed = _safe_json(text)
+            detail = parsed.get("detail", "") if text else ""
+            error_code = parsed.get("error_code", "")
+            # Monarch emails a one-time code when it doesn't recognise
+            # the device. Distinct from TOTP: different field, and the
+            # user has to go and fetch it rather than read it off an
+            # authenticator. Checked before the MFA branch because the
+            # detail text ("Retrieve the code from your email to
+            # continue login") contains no "mfa" marker but the two
+            # challenges are otherwise easy to conflate.
+            if error_code == "EMAIL_OTP_REQUIRED":
+                logger.warning(
+                    "monarch_login_email_otp_required body=%s", snippet,
                 )
+                raise MonarchEmailOTPRequired(
+                    detail or "Email one-time code required"
+                )
+            if "mfa" in detail.lower() or error_code in (
+                "REQUIRES_MFA", "MFA_REQUIRED",
+            ):
+                logger.warning(
+                    "monarch_login_mfa_required body=%s", snippet,
+                )
+                raise MonarchMFARequired(detail or "MFA required")
+            if _OUTDATED_MARKER in detail.lower():
+                logger.warning(
+                    "monarch_login_client_outdated sent=%s body=%s",
+                    client_version, snippet,
+                )
+                raise MonarchClientOutdated(detail)
+            logger.warning(
+                "monarch_login_403 body=%s", snippet,
+            )
+            raise MonarchAuthError(
+                f"Monarch login rejected (403): {snippet}"
+            )
+
+        # 429 with CAPTCHA_REQUIRED is Monarch's bot-protection gate
+        # — distinct from generic rate-limiting and from credential
+        # failures. Once tripped, programmatic login is permanently
+        # dead for that (account, IP) pair.
+        parsed = _safe_json(text)
+        if (
+            status == 429
+            and parsed.get("error_code") == "CAPTCHA_REQUIRED"
+        ):
+            logger.warning(
+                "monarch_login_captcha_required body=%s", snippet,
+            )
+            raise MonarchCaptchaRequired(
+                "Monarch requires a CAPTCHA we can't solve "
+                "programmatically. Use \"Paste cookies from your "
+                "browser\" on the money settings page instead."
+            )
+
+        # Monarch returns 404 (not 401) for "Invalid email and
+        # password combination". 401 / 404 / other 4xx all map to
+        # MonarchAuthError so the UI can show "wrong credentials".
+        if status >= 400:
+            logger.warning(
+                "monarch_login_failed status=%s body=%s",
+                status, snippet,
+            )
+            raise MonarchAuthError(
+                f"Monarch login failed (HTTP {status}): {snippet}"
+            )
+
+        # 2xx — pull session_id + csrftoken out of what was set.
+        session_id = cookies.get("session_id")
+        csrftoken = cookies.get("csrftoken")
+        if not (session_id and csrftoken):
+            logger.warning(
+                "monarch_login_no_cookies cookies=%s body=%s",
+                sorted(cookies.keys()), snippet,
+            )
+            raise MonarchAuthError(
+                "Monarch login returned no session cookies. "
+                f"Cookies seen: {sorted(cookies.keys())}"
+            )
+        return MonarchCookieAuth(
+            session_id=session_id, csrftoken=csrftoken,
+        )
 
     async def get_transactions(
         self,
