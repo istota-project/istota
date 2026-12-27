@@ -114,7 +114,9 @@ An update follows a change of the release key only when the tag carries it, sign
 
 `rollback` asks the previous release whether it can run the database, and exits 3 when it cannot. It needs that release's images. When they are gone, `istota-stack update <previous tag>` builds them. A tag that no longer names what the update recorded is refused with 65.
 
-Release 0.59.0 and older know only one reader for a turn in the [memory search](../memory.md#searching). While one of them runs on the database of a newer release, the other people in a room do not find the turns that were stored once for their author and the room. Removing a user, or a shorter `memory_retention_days` for users than for rooms, then deletes such turns for the room too. The next update brings back what is still there. Nobody can read more than before.
+Release 0.59.0 and older know only one reader for a turn in the [memory search](../memory.md#searching). While one of them runs on the database of a newer release, the other people in a room do not find the turns that were stored once for their author and the room. Removing a user, or a shorter `memory_retention_days` for users than for rooms, then deletes such turns for the room too. The next update brings back what is still there.
+
+A release that old also misses a check on such turns. In a room that was private before others joined, the bot can then recall words from an old message that the room's transcript does not show, when the message's author asks there. This concerns messages older than `task_retention_days` only.
 
 ### What update removes
 
