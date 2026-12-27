@@ -1,5 +1,6 @@
 """Stage 2 of the !steer spec: every brain declares `supports_steering`."""
 
+from istota.brain import KNOWN_BRAIN_KINDS
 from istota.brain.claude_code import ClaudeCodeBrain
 from istota.brain.native import NativeBrain
 from istota.commands import _STEERABLE_KINDS
@@ -28,6 +29,5 @@ class TestSupportsSteering:
 
 
 class TestSteerableKinds:
-    def test_the_command_still_refuses_claude_code(self):
-        """The brain takes notes; the command accepts them in a later stage."""
-        assert _STEERABLE_KINDS == frozenset({"native"})
+    def test_the_command_accepts_every_shipped_kind(self):
+        assert _STEERABLE_KINDS == frozenset(KNOWN_BRAIN_KINDS)

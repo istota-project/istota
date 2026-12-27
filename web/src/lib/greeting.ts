@@ -55,8 +55,7 @@ export interface TipContext {
 /* A tip is only worth showing if it is true here, so each carries the condition
    that makes it true. Deliberately no tip for anything a deployment can be
    missing without the client being able to tell (voice transcription needs the
-   whisper extra; `!steer` only works on the native brain) — a tip that doesn't
-   work is worse than no tip. */
+   whisper extra) — a tip that doesn't work is worse than no tip. */
 const TIPS: { text: string; when?: (ctx: TipContext) => boolean }[] = [
   {
     text: 'Email me at {email}. Attachments welcome, and replies stay in the thread.',

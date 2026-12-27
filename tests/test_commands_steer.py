@@ -98,12 +98,28 @@ class TestTargetResolution:
 
 
 class TestSteerability:
-    async def test_claude_code_refuses_and_writes_nothing(self, make_config):
+    async def test_claude_code_accepts(self, make_config):
         config = make_config(brain_kind="claude_code")
         with db.get_db(config.db_path) as conn:
             tid = _running_task(conn)
             out = await cmd_steer(_ctx(config, conn, args="focus on auth"))
-            assert "headless" in out.lower()
+            assert out.startswith(f"Steering task #{tid}")
+            assert [s.text for s in db.claim_pending_steers(conn, tid)] == ["focus on auth"]
+
+    async def test_an_unknown_kind_is_refused_and_writes_nothing(
+        self, make_config, monkeypatch,
+    ):
+        """No shipped brain is outside the set, so the resolver is given one."""
+        config = make_config()
+        monkeypatch.setattr(
+            "istota.commands.resolve_brain_kind",
+            lambda *a, **kw: BrainConfig(kind="other_brain"),
+        )
+        with db.get_db(config.db_path) as conn:
+            tid = _running_task(conn)
+            out = await cmd_steer(_ctx(config, conn, args="focus on auth"))
+            assert "`other_brain`" in out
+            assert "can't be steered" in out
             assert db.count_pending_steers(conn, tid) == 0
 
     async def test_native_accepts(self, make_config):
@@ -118,6 +134,52 @@ class TestSteerability:
             assert steers[0].text == "focus on auth"
             assert steers[0].source == "talk"
             assert steers[0].user_id == "alice"
+
+
+class TestATaskWithoutTools:
+    """A personal briefing on the CLI is one text-only request that never reads
+    the feed. On native the loop drains the notes after its one turn."""
+
+    REFUSAL = (
+        "This task is a single step and can't be steered. "
+        "Wait for it to finish and reply normally."
+    )
+
+    async def test_refused_on_claude_code(self, make_config):
+        config = make_config(brain_kind="claude_code")
+        with db.get_db(config.db_path) as conn:
+            db.register_room(conn, "room1", "alice", origin="talk", name="Room 1")
+            tid = _running_task(conn, source_type="briefing")
+            out = await cmd_steer(_ctx(config, conn, args="only the weather"))
+            assert out == self.REFUSAL
+            assert db.count_pending_steers(conn, tid) == 0
+            assert db.get_task_events(conn, tid) == []
+            assert conn.execute(
+                "SELECT COUNT(*) FROM messages WHERE body = 'only the weather'",
+            ).fetchone()[0] == 0
+
+    async def test_accepted_on_native(self, make_config):
+        config = make_config()
+        with db.get_db(config.db_path) as conn:
+            tid = _running_task(conn, source_type="briefing")
+            out = await cmd_steer(_ctx(config, conn, args="only the weather"))
+            assert "Steering" in out
+            assert db.count_pending_steers(conn, tid) == 1
+
+    @pytest.mark.parametrize("deployment, briefings, accepted", [
+        ("claude_code", "native", True),
+        ("native", "claude_code", False),
+    ])
+    async def test_the_brain_is_the_one_briefings_resolve_to(
+        self, make_config, deployment, briefings, accepted,
+    ):
+        config = make_config(brain_kind=deployment)
+        config.brain.source_type_overrides = {"briefing": briefings}
+        with db.get_db(config.db_path) as conn:
+            tid = _running_task(conn, source_type="briefing")
+            out = await cmd_steer(_ctx(config, conn, args="only the weather"))
+            assert (out != self.REFUSAL) is accepted
+            assert db.count_pending_steers(conn, tid) == int(accepted)
 
 
 class TestDepthCap:
@@ -258,85 +320,58 @@ class TestHiddenAlias:
 
 
 class TestSteerabilityFollowsTheTasksOwnBrain:
-    """The gate reads `tasks.brain`, so its refusal names the brain the room
-    actually runs rather than the deployment default.
+    """The gate resolves the brain as the executor does: `tasks.brain`, where
+    the operator lists that kind, before the deployment's default.
 
-    Both directions, and that pairing is the point: a gate reading only
-    `config.brain.kind` passes the first of these by accident, since the
-    deployment it runs on is `native` either way.
+    A briefing shows which brain was resolved, since the CLI refuses it and
+    native takes it.
     """
 
-    def _brain_config(self, kind, *selectable):
-        from istota.config import BrainConfig, NativeBrainConfig
+    async def _steer(self, make_config, *, deployment, pin, selectable):
+        config = make_config(brain_kind=deployment)
+        config.brain.room_selectable = selectable
+        with db.get_db(config.db_path) as conn:
+            tid = db.create_task(
+                conn, prompt="p", user_id="alice", source_type="briefing",
+                conversation_token="room1", brain=pin,
+            )
+            db.update_task_status(conn, tid, "running")
+            out = await cmd_steer(_ctx(config, conn, args="focus on auth"))
+            return out, db.count_pending_steers(conn, tid)
 
-        return BrainConfig(
-            kind=kind,
-            native=NativeBrainConfig(),
-            room_selectable=list(selectable),
+    async def test_a_pin_to_claude_code_on_a_native_deployment(self, make_config):
+        out, pending = await self._steer(
+            make_config, deployment="native", pin="claude_code",
+            selectable=["claude_code"],
         )
+        assert "can't be steered" in out
+        assert pending == 0
 
-    async def test_a_room_pinned_to_claude_code_refuses_on_a_native_deployment(
-        self, make_config,
-    ):
-        config = make_config()  # kind="native"
-        config.brain = self._brain_config("native", "claude_code")
-        with db.get_db(config.db_path) as conn:
-            tid = db.create_task(
-                conn, prompt="p", user_id="alice", source_type="talk",
-                conversation_token="room1", brain="claude_code",
-            )
-            db.update_task_status(conn, tid, "running")
-            out = await cmd_steer(_ctx(config, conn, args="focus on auth"))
-            assert "headless" in out.lower()
-            assert db.count_pending_steers(conn, tid) == 0
+    async def test_a_pin_to_native_on_a_claude_code_deployment(self, make_config):
+        out, pending = await self._steer(
+            make_config, deployment="claude_code", pin="native", selectable=["native"],
+        )
+        assert "Steering" in out
+        assert pending == 1
 
-    async def test_a_room_pinned_to_native_accepts_on_a_claude_code_deployment(
-        self, make_config,
-    ):
-        config = make_config(brain_kind="claude_code")
-        config.brain = self._brain_config("claude_code", "native")
-        with db.get_db(config.db_path) as conn:
-            tid = db.create_task(
-                conn, prompt="p", user_id="alice", source_type="talk",
-                conversation_token="room1", brain="native",
-            )
-            db.update_task_status(conn, tid, "running")
-            out = await cmd_steer(_ctx(config, conn, args="focus on auth"))
-            assert "Steering" in out
-            assert db.count_pending_steers(conn, tid) == 1
-
-    async def test_a_pin_the_operator_no_longer_allows_is_ignored_by_the_gate(
-        self, make_config,
-    ):
+    async def test_a_pin_the_operator_no_longer_allows_is_ignored(self, make_config):
         """`resolve_brain_kind` refuses an unallowlisted override, and the gate
-        has to follow it rather than the column — otherwise it accepts a note
-        for a brain the task is demonstrably not running."""
-        config = make_config(brain_kind="claude_code")
-        config.brain = self._brain_config("claude_code")  # native no longer listed
-        with db.get_db(config.db_path) as conn:
-            tid = db.create_task(
-                conn, prompt="p", user_id="alice", source_type="talk",
-                conversation_token="room1", brain="native",
-            )
-            db.update_task_status(conn, tid, "running")
-            out = await cmd_steer(_ctx(config, conn, args="focus on auth"))
-            assert "headless" in out.lower()
-            assert db.count_pending_steers(conn, tid) == 0
+        has to follow it rather than the column."""
+        out, pending = await self._steer(
+            make_config, deployment="claude_code", pin="native", selectable=[],
+        )
+        assert "can't be steered" in out
+        assert pending == 0
 
-    async def test_a_row_still_pinned_to_the_retired_tmux_kind_follows_the_deployment(
+    async def test_a_pin_to_the_retired_tmux_kind_follows_the_deployment(
         self, make_config,
     ):
-        config = make_config()  # kind="native"
-        config.brain = self._brain_config("native", "claude_code")
-        with db.get_db(config.db_path) as conn:
-            tid = db.create_task(
-                conn, prompt="p", user_id="alice", source_type="talk",
-                conversation_token="room1", brain="tmux_claude",
-            )
-            db.update_task_status(conn, tid, "running")
-            out = await cmd_steer(_ctx(config, conn, args="focus on auth"))
-            assert "Steering" in out
-            assert db.count_pending_steers(conn, tid) == 1
+        out, pending = await self._steer(
+            make_config, deployment="native", pin="tmux_claude",
+            selectable=["claude_code"],
+        )
+        assert "Steering" in out
+        assert pending == 1
 
 
 class TestSteeringFromAWeakSurface:
