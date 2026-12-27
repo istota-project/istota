@@ -1,8 +1,8 @@
 """Relics on disk and in the framework database: the one place either is written.
 
 A relic is one row of `relics` and one file, `{db_path.parent}/relics/<id>.html`,
-in a directory every sandbox masks. Every function but `allow_device` takes the
-database's path and opens its own connection.
+in a directory every sandbox masks. Every function but `allow_device` and
+`share` takes the database's path and opens its own connection.
 
 `save` renames the new file into place inside the row's write transaction, so a
 crash can leave a file without its row, or one row behind its file, and never a
@@ -15,6 +15,13 @@ home-screen icon opens with is made from that value, so the manifest can name
 the key without the key being stored, and nobody who has the key can work back
 to the cookie. An icon may start in a storage of its own, where the key itself
 then becomes the cookie: one row, two values that open it.
+
+A share is a row of `relic_shares`, its token in a `secrets` row, and, unless it
+follows the relic, a copy named by the relic and the copy's own digest,
+`<id>.<digest>.shared.html`. A visitor is only ever served the copy whose digest
+the row has, so no crash, save or restore can put other content behind a link.
+The two keys of a link are apart because the page can read its own address: it
+learns the one its document is loaded with, and never the one people open.
 """
 
 from __future__ import annotations
@@ -34,6 +41,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from istota.credentials import store as credential_store
 from istota.db import database_present, get_db
 from istota.lib.atomic_write import write_bytes_atomic
 from istota.lib.tokens import hash_token, new_token
@@ -58,18 +66,26 @@ MAX_DEVICES = 10
 DEVICE_DAYS = 400
 _LAST_USED_SECONDS = 60
 
+#: The lengths a share can be given; None is until its owner stops it.
+SHARE_DAYS = (7, 30, None)
+#: Of the `secrets` rows with the tokens, keyed by share id. Registered nowhere
+#: else, which is what keeps them out of the credentials a user or a task has.
+SHARE_SERVICE = "relic_share"
+
 _ID = re.compile(r"[0-9a-f]{16}")
+_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
-_PAGE_FILE = re.compile(r"([0-9a-f]{16})(?:\.shared)?\.html")
+_PAGE_FILE = re.compile(r"([0-9a-f]{16})\.html")
+_COPY_FILE = re.compile(r"([0-9a-f]{16})\.[0-9a-f]{64}\.shared\.html")
 # What `write_bytes_atomic` leaves behind when the process dies before its rename.
-_STAGING_FILE = re.compile(r"\.[0-9a-f]{16}(?:\.shared)?\.html\..+")
+_STAGING_FILE = re.compile(r"\.[0-9a-f]{16}(?:\.[0-9a-f]{64}\.shared)?\.html\..+")
 
 _COLUMNS = "id, user_id, slug, title, source_path, size, digest, created_at, updated_at"
 
 
 class RelicError(ValueError):
     """A refusal with a fixed ``reason``: ``bad_name``, ``not_utf8``, ``too_large``, ``too_many``,
-    ``too_many_devices`` or ``not_found``."""
+    ``too_many_devices``, ``not_found``, ``missing``, ``changed`` or ``no_key``."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -104,6 +120,23 @@ class Device:
 
 
 @dataclass(frozen=True)
+class Share:
+    #: Public, and says nothing of the relic: a visitor's browser files its entries under it.
+    id: str
+    relic_id: str
+    user_id: str
+    title: str
+    #: Serves each later version too, rather than the copy.
+    follows: bool
+    #: Of the version that was shared.
+    digest: str
+    expires_at: str | None
+    created_at: str
+    #: What it would serve is not on disk, so it is refused.
+    missing: bool
+
+
+@dataclass(frozen=True)
 class DataChange:
     """What one page changed in its saved data: ``clear`` first, then the keys."""
 
@@ -131,15 +164,19 @@ def _file_name(relic_id: str) -> str:
     return f"{relic_id}.html"
 
 
-def _has_file(db_path: Path | str, relic_id: str) -> bool:
+def _copy_name(relic_id: str, digest: str) -> str:
+    return f"{relic_id}.{digest}.shared.html"
+
+
+def _has_file(db_path: Path | str, name: str) -> bool:
     try:
-        return stat.S_ISREG(os.lstat(relics_dir(db_path) / _file_name(relic_id)).st_mode)
+        return stat.S_ISREG(os.lstat(relics_dir(db_path) / name).st_mode)
     except OSError:
         return False
 
 
 def _relic(db_path: Path | str, row: sqlite3.Row) -> Relic:
-    return Relic(**dict(row), missing=not _has_file(db_path, row["id"]))
+    return Relic(**dict(row), missing=not _has_file(db_path, _file_name(row["id"])))
 
 
 def save(
@@ -212,23 +249,32 @@ def list_for_user(db_path: Path, user_id: str) -> list[Relic]:
 
 def read_document(db_path: Path, relic_id: str) -> bytes | None:
     """The relic's HTML as it was saved. The caller has checked who asks."""
-    if not valid_id(relic_id):
-        return None
-    fd = open_regular(relics_dir(db_path), (_file_name(relic_id),))
+    return _read(db_path, _file_name(relic_id)) if valid_id(relic_id) else None
+
+
+def _read(db_path: Path, name: str) -> bytes | None:
+    fd = open_regular(relics_dir(db_path), (name,))
     if fd is None:
         return None
     with os.fdopen(fd, "rb") as handle:
         return handle.read()
 
 
+def document_digest(db_path: Path, relic_id: str) -> str | None:
+    """The digest of the relic's own bytes, which the row's can be behind after a crash."""
+    content = read_document(db_path, relic_id)
+    return None if content is None else hashlib.sha256(content).hexdigest()
+
+
 def remove(db_path: Path, user_id: str, relic_id: str) -> bool:
-    """Delete the relic with its saved data, its devices and its file. False when it is not the user's."""
+    """Delete the relic with its saved data, devices, share and files. False when it is not the user's."""
     with get_db(db_path) as conn:
         gone = conn.execute(
             "DELETE FROM relics WHERE id = ? AND user_id = ?", (relic_id, user_id),
         ).rowcount == 1
         if gone:
             conn.execute("DELETE FROM relic_devices WHERE relic_id = ?", (relic_id,))
+            end_shares(conn, "relic_id = ?", (relic_id,))
     if gone:
         delete_files(db_path, relic_id)
     return gone
@@ -238,8 +284,9 @@ def delete_files(db_path: Path | str, relic_id: str) -> None:
     """Delete what is on disk for a relic whose row is gone."""
     if not valid_id(relic_id):
         return
-    for name in (_file_name(relic_id), f"{relic_id}.shared.html"):
-        (relics_dir(db_path) / name).unlink(missing_ok=True)
+    folder = relics_dir(db_path)
+    for path in (folder / _file_name(relic_id), *folder.glob(f"{relic_id}.*.shared.html")):
+        path.unlink(missing_ok=True)
 
 
 # --- saved data --------------------------------------------------------------
@@ -400,6 +447,171 @@ def _forget_ended(conn: sqlite3.Connection, where: str = "1", params: tuple = ()
     return len(ended)
 
 
+# --- shares ------------------------------------------------------------------
+
+
+_SHARE_LIVE = "(s.expires_at IS NULL OR s.expires_at > datetime('now'))"
+_SHARE_ROWS = (
+    "SELECT s.*, r.title AS live_title FROM relic_shares s "
+    f"JOIN relics r ON r.id = s.relic_id AND r.user_id = s.user_id WHERE {_SHARE_LIVE}"
+)
+
+
+def frame_key(token: str) -> str:
+    """What the document of the link ``token`` is loaded with."""
+    made = hmac.new(token.encode("utf-8"), b"istota relic share document", hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(made).rstrip(b"=").decode("ascii")
+
+
+def _share(db_path: Path, row: sqlite3.Row) -> Share:
+    follows = bool(row["follows"])
+    name = _file_name(row["relic_id"]) if follows else _copy_name(row["relic_id"], row["digest"])
+    return Share(
+        id=row["id"], relic_id=row["relic_id"], user_id=row["user_id"],
+        title=row["live_title"] if follows else row["title"], follows=follows, digest=row["digest"],
+        expires_at=row["expires_at"], created_at=row["created_at"], missing=not _has_file(db_path, name),
+    )
+
+
+def share(
+    conn: sqlite3.Connection, db_path: Path, user_id: str, relic_id: str, *,
+    digest: str, follows: bool, days: int | None, via: str,
+) -> tuple[Share, str]:
+    """Share the version a person was shown, and return the share with its token.
+
+    ``digest`` is of the bytes they saw, and the file's own bytes are held to it.
+    A relic already shared keeps its link. In the caller's ``BEGIN IMMEDIATE``,
+    so a one-use link is spent and its share made together; call
+    `drop_old_copies` after the commit. Raises `RelicError` ``not_found``,
+    ``missing``, ``changed`` or ``no_key``.
+    """
+    if not conn.in_transaction:
+        raise ValueError("share requires the caller's write transaction")
+    if type(days) not in (int, type(None)) or days not in SHARE_DAYS:
+        raise ValueError("a share lasts 7 days, 30 days or until it is stopped")
+    relic = conn.execute(
+        "SELECT title FROM relics WHERE id = ? AND user_id = ?", (relic_id, user_id),
+    ).fetchone()
+    if relic is None:
+        raise RelicError("not_found")
+    content = read_document(db_path, relic_id)
+    if content is None:
+        raise RelicError("missing")
+    if hashlib.sha256(content).hexdigest() != digest:
+        raise RelicError("changed")
+    if not credential_store.secret_key_available():
+        raise RelicError("no_key")
+
+    def held() -> sqlite3.Row | None:
+        return conn.execute(f"{_SHARE_ROWS} AND s.relic_id = ?", (relic_id,)).fetchone()
+
+    current = held()
+    token = None if current is None else _token(conn, _share(db_path, current))
+    if token is None:
+        end_shares(conn, "relic_id = ?", (relic_id,))
+        token, token_hash, _tail = new_token()
+        share_id = secrets.token_hex(8)
+        conn.execute(
+            "INSERT INTO relic_shares (id, relic_id, user_id, token_hash, frame_hash, title, follows, digest, "
+            "created_via) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (share_id, relic_id, user_id, token_hash, hash_token(frame_key(token)), relic["title"], follows,
+             digest, via),
+        )
+        credential_store.set_secret(None, user_id, SHARE_SERVICE, share_id, token, connection=conn)
+    conn.execute(
+        "UPDATE relic_shares SET title = ?, follows = ?, digest = ?, "
+        "expires_at = CASE WHEN ? IS NULL THEN NULL ELSE datetime('now', '+' || ? || ' days') END "
+        "WHERE relic_id = ?",
+        (relic["title"], follows, digest, days, days, relic_id),
+    )
+    if not follows:
+        write_bytes_atomic(relics_dir(db_path) / _copy_name(relic_id, digest), content, mode=0o600, fsync=True)
+    return _share(db_path, held()), token
+
+
+def drop_old_copies(db_path: Path, relic_id: str) -> None:
+    """Delete the copies of a relic that no share serves any more."""
+    if not valid_id(relic_id):
+        return
+    with get_db(db_path) as conn:
+        # The write lock, since a share writes its copy before its row is visible.
+        conn.execute("BEGIN IMMEDIATE")
+        served = _served_copies(conn)
+        for path in relics_dir(db_path).glob(f"{relic_id}.*.shared.html"):
+            if path.name not in served:
+                path.unlink(missing_ok=True)
+
+
+def _served_copies(conn: sqlite3.Connection) -> set[str]:
+    rows = conn.execute("SELECT relic_id, digest FROM relic_shares WHERE NOT follows")
+    return {_copy_name(row["relic_id"], row["digest"]) for row in rows}
+
+
+def unshare(db_path: Path, user_id: str, relic_id: str) -> bool:
+    """End the relic's link for good. False when the user has none for it."""
+    with get_db(db_path) as conn:
+        ended = end_shares(conn, "relic_id = ? AND user_id = ?", (relic_id, user_id))
+    if ended:
+        drop_old_copies(db_path, relic_id)
+    return bool(ended)
+
+
+def end_shares(conn: sqlite3.Connection, where: str, params: tuple = ()) -> list[str]:
+    """Delete the shares ``where`` finds, with their tokens. Returns whose copies are to go."""
+    rows = conn.execute(f"SELECT id, relic_id, user_id FROM relic_shares WHERE {where}", params).fetchall()
+    for row in rows:
+        credential_store.delete_secret(None, row["user_id"], SHARE_SERVICE, row["id"], connection=conn)
+        conn.execute("DELETE FROM relic_shares WHERE id = ?", (row["id"],))
+    return [row["relic_id"] for row in rows]
+
+
+def share_of(db_path: Path, user_id: str, relic_id: str) -> Share | None:
+    """The relic's share, for its owner."""
+    with get_db(db_path) as conn:
+        row = conn.execute(f"{_SHARE_ROWS} AND s.relic_id = ? AND s.user_id = ?", (relic_id, user_id)).fetchone()
+    return None if row is None else _share(db_path, row)
+
+
+def share_token(db_path: Path, share: Share) -> str | None:
+    """The token of a share, for its owner to copy again. None when it cannot be read."""
+    with get_db(db_path) as conn:
+        return _token(conn, share)
+
+
+def _token(conn: sqlite3.Connection, share: Share) -> str | None:
+    return credential_store.get_secret(None, share.user_id, SHARE_SERVICE, share.id, connection=conn, touch=False)
+
+
+def share_for_token(db_path: Path, token: str) -> Share | None:
+    """The share a visitor's link opens, or None for one that never was or has ended."""
+    return _find_share(db_path, "token_hash", token)
+
+
+def share_for_frame(db_path: Path, key: str) -> Share | None:
+    """The share whose document is loaded with ``key``, or None."""
+    return _find_share(db_path, "frame_hash", key)
+
+
+def _find_share(db_path: Path, column: str, value: str) -> Share | None:
+    if not _TOKEN.fullmatch(value):
+        return None
+    with get_db(db_path, busy_timeout_ms=2000) as conn:
+        row = conn.execute(f"{_SHARE_ROWS} AND s.{column} = ?", (hash_token(value),)).fetchone()
+        if row is None or current_epoch(conn, row["user_id"]) is None:
+            return None
+    return _share(db_path, row)
+
+
+def shared_document(db_path: Path, share: Share) -> bytes | None:
+    """The HTML a visitor gets, or None. A copy that is lost or altered is refused, never the live page instead."""
+    if share.follows:
+        return read_document(db_path, share.relic_id)
+    content = _read(db_path, _copy_name(share.relic_id, share.digest))
+    if content is None or hashlib.sha256(content).hexdigest() != share.digest:
+        return None
+    return content
+
+
 # --- upkeep ------------------------------------------------------------------
 
 
@@ -408,14 +620,22 @@ def reconcile(db_path: Path) -> Reconciled:
 
     A file no row names is deleted once it is `ORPHAN_SECONDS` old, a row whose
     file holds something else gets the file's size and digest, and a row whose
-    file is missing stays, for its owner to save again. A device that has ended,
-    or whose relic is gone, is deleted.
+    file is missing stays, for its owner to save again. A device or a share that
+    has ended, or whose relic is gone, is deleted, a share with its token and copy.
     """
     if not database_present(db_path):
         return Reconciled()
     with get_db(db_path) as conn:
         conn.execute("DELETE FROM relic_devices WHERE relic_id NOT IN (SELECT id FROM relics)")
         _forget_ended(conn)
+        ended = end_shares(
+            conn, "(expires_at IS NOT NULL AND expires_at <= datetime('now')) OR NOT EXISTS "
+            "(SELECT 1 FROM relics r WHERE r.id = relic_shares.relic_id AND r.user_id = relic_shares.user_id)",
+        )
+        conn.execute("DELETE FROM secrets WHERE service = ? AND key NOT IN (SELECT id FROM relic_shares)",
+                     (SHARE_SERVICE,))
+    for relic_id in ended:
+        drop_old_copies(db_path, relic_id)
     folder = open_dir(relics_dir(db_path))
     names = []
     if folder is not None:
@@ -426,10 +646,11 @@ def reconcile(db_path: Path) -> Reconciled:
     # After the listing, so a file seen above whose save has finished has its row here.
     with get_db(db_path) as conn:
         digests = {row["id"]: row["digest"] for row in conn.execute("SELECT id, digest FROM relics")}
+        served = _served_copies(conn)
     removed = 0
     for name in names:
         page = _PAGE_FILE.fullmatch(name)
-        orphan = page is not None and page[1] not in digests
+        orphan = page[1] not in digests if page else _COPY_FILE.fullmatch(name) and name not in served
         if (orphan or _STAGING_FILE.fullmatch(name)) and _delete_if_old(relics_dir(db_path) / name):
             removed += 1
     corrected = missing = 0

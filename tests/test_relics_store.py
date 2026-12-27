@@ -200,7 +200,7 @@ def test_reconcile_removes_files_nobody_owns_and_leaves_the_rest(path):
     relic = _save(path)
     folder = path.parent / "relics"
     gone = "0" * 16
-    names = [f"{gone}.html", f"{gone}.shared.html", f".{gone}.html.ab12", f".{relic.id}.html.ab12"]
+    names = [f"{gone}.html", f"{gone}.{'a' * 64}.shared.html", f".{gone}.html.ab12", f".{relic.id}.html.ab12"]
     kept = [f"{relic.id}.html", "notes.txt"]
     for name in [*names, *kept]:
         (folder / name).write_bytes(PAGE)

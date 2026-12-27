@@ -3224,9 +3224,8 @@ CREATE TABLE IF NOT EXISTS auth_mail_ids (
 );
 
 -- One-purpose links that let a user enter a secret, answer one held outbound
--- draft, decide a scheduled job's declared requests, or open one relic on a device, without a web session
--- (istota.webui.secret_links). `relic_share` and `shared` are there for sharing a relic, which nothing issues yet. Only
--- token digests are stored, and params never holds a secret. Not joined to web_auth_identities, so a user with no
+-- draft, decide a scheduled job's declared requests, or open one relic on a device or share it, without a web session
+-- (istota.webui.secret_links). Only token digests are stored, and params never holds a secret. Not joined to web_auth_identities, so a user with no
 -- native web login can still be sent one.
 CREATE TABLE IF NOT EXISTS secret_links (
     id INTEGER PRIMARY KEY,
@@ -3275,6 +3274,23 @@ CREATE TABLE IF NOT EXISTS relic_devices (
     last_used_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_relic_devices_relic ON relic_devices(relic_id);
+
+-- The one link a relic is shared by. The token is a `secrets` row, service
+-- `relic_share` under this id, and only its digest is here. Deleted with the
+-- relic by hand too, together with that row and the copy on disk.
+CREATE TABLE IF NOT EXISTS relic_shares (
+    relic_id TEXT PRIMARY KEY REFERENCES relics(id) ON DELETE CASCADE,
+    id TEXT NOT NULL UNIQUE,           -- 16 random hex characters, public: a visitor's entries are kept under it
+    user_id TEXT NOT NULL,             -- the owner
+    token_hash TEXT NOT NULL UNIQUE,   -- what people open
+    frame_hash TEXT NOT NULL UNIQUE,   -- what the document is loaded with
+    title TEXT NOT NULL,               -- of the version that was shared
+    follows INTEGER NOT NULL,          -- 1 serves the current version, 0 the copy
+    digest TEXT NOT NULL,              -- sha256 of the version that was shared
+    expires_at TEXT,                   -- NULL until it is stopped
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_via TEXT NOT NULL CHECK (created_via IN ('web', 'link'))
+);
 
 -- Things a user shared with Istota through an open protocol
 -- (istota.sharing.sources): an ICS feed or an OCM folder share. The bearer
