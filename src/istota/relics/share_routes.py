@@ -35,7 +35,9 @@ from fastapi.responses import Response
 
 from istota.lib.rate_limit import SlidingWindow
 from istota.relics import document, policy, store, viewer
-from istota.relics.routes import NO_VIEWER, current_config, message_page, page_origin
+from istota.relics.routes import (
+    NO_VIEWER, current_config, live_share, message_page, page_origin, shared_page,
+)
 from istota.webui import secret_links
 
 logger = logging.getLogger("istota.relics.share_routes")
@@ -90,15 +92,6 @@ def _over_share_limit(share: store.Share) -> bool:
     return not _share_window.admit(share.id, time.monotonic())
 
 
-def _live(config, share: store.Share | None) -> store.Share | None:
-    if share is None or share.user_id not in config.users:
-        return None
-    if share.missing:
-        logger.warning("the share of relic %s opens nothing: copy_missing", share.relic_id)
-        return None
-    return share
-
-
 def _switched_on(config) -> bool:
     return config is not None and config.relics.enabled
 
@@ -114,11 +107,12 @@ def shared_viewer(
     headers = {**policy.message_headers(), **_ROBOTS}
     if _over_address_limit(address):
         return _too_many(headers)
-    share = _live(config, store.share_for_token(config.db_path, token)) if _switched_on(config) else None
+    share = live_share(config, store.share_for_token(config.db_path, token)) if _switched_on(config) else None
     if share is not None and _over_share_limit(share):
         return _too_many(headers)
     path = f"/r/{store.frame_key(token)}/document"
-    answer = _viewer(request, config, origin, title=share and share.title, shared=share and share.id, path=path)
+    entries = {"shared": share.id, "line": {"kind": "link", "name": config.bot_name}} if share else {}
+    answer = _viewer(request, config, origin, title=share and share.title, path=path, entries=entries)
     answer.headers.update(_ROBOTS)
     return answer
 
@@ -135,21 +129,13 @@ async def shared_document(
         return _too_many(headers)
     page = None
     if policy.document_request_refusal(request.headers) is None and _switched_on(config):
-        share = _live(config, await asyncio.to_thread(store.share_for_frame, config.db_path, key))
+        share = live_share(config, await asyncio.to_thread(store.share_for_frame, config.db_path, key))
         if share is not None and _over_share_limit(share):
             return _too_many(headers)
         if share is not None:
             async with _MAKING:
-                page = await asyncio.to_thread(_shared_page, config, share)
+                page = await asyncio.to_thread(shared_page, config, share)
     return _document(page, headers)
-
-
-def _shared_page(config, share: store.Share) -> bytes | None:
-    html = store.shared_document(config.db_path, share)
-    if html is None:
-        logger.warning("the share of relic %s opens nothing: copy_missing", share.relic_id)
-        return None
-    return document.compose_for_visitor(html.decode("utf-8"))
 
 
 def _document(page: bytes | None, headers: dict[str, str]) -> Response:
@@ -159,9 +145,12 @@ def _document(page: bytes | None, headers: dict[str, str]) -> Response:
 
 
 def _viewer(
-    request: Request, config, origin: str | None, *, title: str | None, shared: str | None, path: str,
+    request: Request, config, origin: str | None, *, title: str | None, path: str, entries: dict,
 ) -> Response:
-    """The page around the document at ``path``, or the one that says a link opens nothing."""
+    """The page around the document at ``path``, or the one that says a link opens nothing.
+
+    ``entries`` is where what is entered goes, and the line under the frame that says whose page it is.
+    """
     files = viewer.assets()
     if files is None:
         logger.warning("no relic can open: the web build has no viewer")
@@ -170,10 +159,7 @@ def _viewer(
         return message_page(files, "ended", "This link opens nothing", config, 404)
     if policy.document_request_refusal(request.headers) == "no_fetch_metadata":
         return message_page(files, "old_browser", title, config)
-    view = {
-        "state": "open", "shared": shared, "title": title, "sandbox": policy.FRAME_SANDBOX, "document": path,
-        "bot_name": config.bot_name,
-    }
+    view = {"state": "open", "title": title, "sandbox": policy.FRAME_SANDBOX, "document": path, **entries}
     return Response(viewer.page(view, title, files), media_type="text/html; charset=utf-8",
                     headers=policy.viewer_headers(origin, path))
 
@@ -204,8 +190,8 @@ def preview_viewer(
     key: str, request: Request, config=Depends(current_config), found=Depends(_previewed),
     origin: str | None = Depends(page_origin),
 ) -> Response:
-    return _viewer(request, config, origin, title=found and found[0].title, shared=None,
-                   path=preview_address(key, "document"))
+    return _viewer(request, config, origin, title=found and found[0].title, path=preview_address(key, "document"),
+                   entries={"line": {"kind": "preview"}})
 
 
 @router.get("/istota/relics/preview/{key}/document", include_in_schema=False)
@@ -236,6 +222,6 @@ def not_a_link(
 ) -> Response:
     if _over_address_limit(address):
         return _too_many({**policy.message_headers(), **_ROBOTS})
-    answer = _viewer(request, config, None, title=None, shared=None, path="")
+    answer = _viewer(request, config, None, title=None, path="", entries={})
     answer.headers.update(_ROBOTS)
     return answer

@@ -1589,6 +1589,7 @@ CREATE TABLE IF NOT EXISTS credential_task_grants (
     _migrate_correspondent_scopes(conn)
     _migrate_weak_turn_scopes(conn)
     _migrate_relics_data_version(conn)
+    _migrate_relic_share_audience(conn)
     # After the schema-creating migrations and before `executescript`, which is
     # what makes it one-way: `schema.sql` no longer declares the table, so
     # nothing recreates what this drops.
@@ -11832,6 +11833,14 @@ def _migrate_weak_turn_scopes(conn: sqlite3.Connection) -> None:
 def _migrate_relics_data_version(conn: sqlite3.Connection) -> None:
     """The counter an open relic compares, so that it can say its entries changed elsewhere."""
     _add_columns(conn, "relics", {"data_version": "INTEGER NOT NULL DEFAULT 0"})
+
+
+def _migrate_relic_share_audience(conn: sqlite3.Connection) -> None:
+    """Whether a share has a link and whether its readers share entries. An older share is a link alone."""
+    _add_columns(conn, "relic_shares", {
+        "by_link": "INTEGER NOT NULL DEFAULT 1",
+        "together": "INTEGER NOT NULL DEFAULT 0",
+    })
 
 
 def _migrate_notifications_push_pending(conn: sqlite3.Connection) -> None:

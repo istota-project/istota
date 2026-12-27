@@ -676,6 +676,36 @@ const mockNotifications = [
     status_note: null,
     dismissed: false,
   },
+  // Erin's "Weekend shopping" of `MOCK_RELICS_READ`, which is in the user's
+  // "Shared with you". `mockRedirects` sends its link on, as the server does.
+  {
+    id: 142,
+    source: 'relic_share',
+    severity: 'info' as const,
+    actionable: false,
+    title: 'A relic was shared with you',
+    body: 'Weekend shopping\nShared by Erin',
+    link: null,
+    occurrences: 1,
+    created_at: new Date(Date.now() - 25 * 60_000).toISOString(),
+    updated_at: new Date(Date.now() - 25 * 60_000).toISOString(),
+    seen_at: null,
+    object_type: 'relic_share',
+    object_id: 'mock-share',
+    actions: [
+      {
+        id: 'open',
+        label: 'Open relics',
+        kind: 'primary' as const,
+        method: 'LINK' as const,
+        endpoint: null,
+        href: '/files/relics',
+      },
+    ],
+    status_note: null,
+    dismissible: true,
+    dismissed: false,
+  },
   {
     id: 92,
     source: 'cron_job',
@@ -7241,11 +7271,12 @@ const notificationsHandler: MockHandler = ({ url, method, body }) => {
     return { ok: true };
   }
   if (path === '/istota/api/notifications/seen' && method === 'POST') {
-    // Only `task_alert` auto-resolves on seen, and only when the client's
+    // Only these two auto-resolve on seen, and only when the client's
     // `updated_at` still matches -- the same version check the store makes.
     for (const seen of body?.seen ?? []) {
       const row = mockNotifications.find((n) => n.id === seen.id);
-      if (row && row.source === 'task_alert' && row.updated_at === seen.updated_at) {
+      const closes = row?.source === 'task_alert' || row?.source === 'relic_share';
+      if (row && closes && row.updated_at === seen.updated_at) {
         row.dismissed = true;
       }
     }
@@ -8874,6 +8905,18 @@ const searchHandler: MockHandler = ({ url }) => {
                         ? { type: 'route', path, params: linkParams }
                         : null,
               },
+              // Somebody else's, which a hit says.
+              ...(source === 'relics' ? mockSharedWithCarol.slice(0, 1) : []).map((shared) => ({
+                id: `relics:${shared.id}`,
+                kind: 'relic',
+                title: shared.title,
+                subtitle: `Shared by ${shared.owner.display_name}`,
+                snippet: shared.title,
+                highlights: [],
+                date: '2026-10-01T12:00:00Z',
+                badges: [],
+                link: { type: 'relic', id: shared.id },
+              })),
             ],
     }));
   return {
@@ -9442,17 +9485,44 @@ const relicDeviceHandler: MockHandler = ({ url, method, body }) => {
 // Open `/istota/secret?token=mock-share` (with the caution), `mock-share-again`
 // (shared already, and no chat to send the address to), `mock-share-changed`
 // (saved again since), `mock-share-late` (saved again before the tap) or
-// `mock-share-other` (another account's). The preview and the public address
-// they lead to are `relicPageHandler`'s.
+// `mock-share-other` (another account's). These name people:
+// `mock-share-people` (a person and a group, for a relic not shared yet),
+// `mock-share-add` (the same two for one that has people and a public link),
+// `mock-share-together` (a person, where the entries are used together),
+// `mock-share-nobody` (none of them can be given access any more) and
+// `mock-share-nobody-late` (that, found out at the tap). `mock-share-public`
+// adds the public link to a relic that people have. The preview and the public
+// address they lead to are `relicPageHandler`'s.
+const MOCK_SHARE_BOB = { kind: 'user', name: 'Bob' };
+const MOCK_SHARE_FAMILY = { kind: 'group', name: 'Family' };
 const MOCK_SHARE_LINKS: Record<string, Record<string, unknown>> = {
   'mock-share': {
     caution:
       'This link was requested partway through other work. Only continue if you want other people to be able to open the page it names.',
   },
-  'mock-share-again': { shared: true },
+  'mock-share-again': { shared: true, has_link: true },
   'mock-share-changed': { changed: true },
   'mock-share-late': { late: true },
   'mock-share-other': { other_account: true },
+  'mock-share-people': { with: [MOCK_SHARE_BOB, MOCK_SHARE_FAMILY] },
+  'mock-share-add': {
+    shared: true,
+    with: [MOCK_SHARE_BOB, MOCK_SHARE_FAMILY],
+    has: [
+      { kind: 'user', name: 'Carol' },
+      { kind: 'group', name: 'Allotment neighbours and friends' },
+    ],
+    has_link: true,
+  },
+  'mock-share-together': {
+    shared: true,
+    with: [MOCK_SHARE_BOB],
+    has: [{ kind: 'user', name: 'Carol' }],
+    together: true,
+  },
+  'mock-share-public': { shared: true, has: [MOCK_SHARE_BOB, MOCK_SHARE_FAMILY] },
+  'mock-share-nobody': { nobody: true },
+  'mock-share-nobody-late': { with: [MOCK_SHARE_BOB], nobody_late: true },
 };
 const mockShareSpent = new Set<string>();
 
@@ -9470,6 +9540,7 @@ const relicShareHandler: MockHandler = ({ url, method, body }) => {
   if (link.other_account) return { __status: 403, state: 'other_account', ...view };
   if (method === 'GET') {
     if (link.changed) return { state: 'changed', ...view };
+    if (link.nobody) return { state: 'nobody', ...view };
     return {
       state: 'pending',
       ...view,
@@ -9478,6 +9549,10 @@ const relicShareHandler: MockHandler = ({ url, method, body }) => {
         preview: `/istota/relics/preview/${token}/`,
         source: `/istota/relics/preview/${token}/source`,
         shared: !!link.shared,
+        with: link.with ?? [],
+        has: link.has ?? [],
+        has_link: !!link.has_link,
+        together: !!link.together,
       },
       expires: '11:14 UTC',
       caution: link.caution ?? null,
@@ -9488,12 +9563,16 @@ const relicShareHandler: MockHandler = ({ url, method, body }) => {
     return { state: 'cancelled', ...common };
   }
   if (link.late) return { __status: 409, state: 'changed', ...common };
+  if (link.nobody_late) return { __status: 409, state: 'nobody', ...common };
   mockShareSpent.add(token);
   return {
     state: 'shared',
     ...common,
-    address: `https://istota.example.com/r/${mockToken()}`,
-    sent: !link.shared,
+    address: link.with
+      ? `https://istota.example.com${MOCK_RELIC_ADDRESS}`
+      : `https://istota.example.com/r/${mockToken()}`,
+    with: link.with ?? [],
+    sent: token !== 'mock-share-again' && token !== 'mock-share-add',
   };
 };
 
@@ -9511,7 +9590,67 @@ const relicShareHandler: MockHandler = ({ url, method, body }) => {
 // `/r/mock-share` is a shared relic, any other `/r/` address a link that opens
 // nothing, `/r/mock-old` what an old browser gets.
 // `/istota/relics/preview/<token>/` is the owner's look before sharing. These
-// and the device link's relic all show the trip plan.
+// and the device link's relic all show the trip plan. "Shopping list" is the
+// user's own with its entries used together.
+//
+// These five are other people's, shared with this user or with a group she is
+// in, and so in "Shared with you" (Files > Relics), the newest first:
+//
+//   - `/istota/relics/fedcba9876543210/`: the trip plan, entries kept apart.
+//   - `/istota/relics/fedcba9876543211/`: the same, and Erin stops sharing it once
+//     it is open: go to another tab and come back.
+//   - `/istota/relics/fedcba9876543212/`: a shopping list whose entries they use
+//     together. A second tab is somebody else.
+//   - `/istota/relics/fedcba9876543213/`: the same, stopped once it is open.
+//   - `/istota/relics/fedcba9876543214/`: Dave's, with a long title and no end.
+interface MockRelicRead {
+  title: string;
+  /** Its file in `mock-relics/`. */
+  page: string;
+  owner: { user_id: string; display_name: string };
+  /** Days it is still shared for, null until its owner stops it. */
+  days: number | null;
+  /** The groups it is shared with. Without one it is shared with the user by name. */
+  groups?: string[];
+  ended?: true;
+  together?: true;
+}
+const MOCK_ERIN = { user_id: 'erin', display_name: 'Erin' };
+const MOCK_DAVE = { user_id: 'dave', display_name: 'Dave' };
+const MOCK_RELICS_READ: Record<string, MockRelicRead> = {
+  fedcba9876543212: {
+    title: 'Weekend shopping',
+    page: 'shopping',
+    owner: MOCK_ERIN,
+    days: 28,
+    groups: ['team'],
+    together: true,
+  },
+  fedcba9876543210: { title: 'Trip plan', page: 'trip-plan', owner: MOCK_ERIN, days: 5 },
+  fedcba9876543214: {
+    title:
+      'What each of us does at home this month, who cooks on which evening, and what is left to repair before the winter',
+    page: 'chores',
+    owner: MOCK_DAVE,
+    days: null,
+    groups: ['team', 'reading-circle'],
+  },
+  fedcba9876543211: {
+    title: 'Trip plan, stopped once open',
+    page: 'trip-plan',
+    owner: MOCK_ERIN,
+    days: 5,
+    ended: true,
+  },
+  fedcba9876543213: {
+    title: 'Weekend shopping, stopped once open',
+    page: 'shopping',
+    owner: MOCK_ERIN,
+    days: 28,
+    ended: true,
+    together: true,
+  },
+};
 const MOCK_RELIC_PAGES = resolve(__mockDir, 'mock-relics');
 const mockRelicData = new Map<string, Map<string, string>>();
 const mockRelicChanges = new Map<string, number>();
@@ -9531,9 +9670,13 @@ const relicPageHandler: MockHandler = ({ url, method, body }) => {
   const path = url.split('?')[0];
   const id = /^\/istota\/relics\/([0-9a-f]{16})\//.exec(path)?.[1] ?? '';
   const relic = mockRelics.find((listed) => listed.id === id);
+  const reading = MOCK_RELICS_READ[id];
+  const noAccess = { __status: 403, error: 'no_access' };
   const saved = mockRelicData.get(id) ?? new Map<string, string>();
   const changes = mockRelicChanges.get(id) ?? 0;
   if (method === 'PUT' && path.endsWith('/data')) {
+    if (reading?.ended) return noAccess;
+    if (reading && !reading.together) return { __status: 403, error: 'apart' };
     const change = body as { set?: Record<string, string>; remove?: string[]; clear?: boolean };
     const former = JSON.stringify([...saved]);
     if (change.clear) saved.clear();
@@ -9556,49 +9699,65 @@ const relicPageHandler: MockHandler = ({ url, method, body }) => {
     const file = resolve(__mockDir, 'build-render/relic-viewer', `viewer.${asset}`);
     return text(readFileSync(file, 'utf-8'), asset === 'js' ? 'javascript' : 'css');
   }
-  const html = mockRelicHtml(relic && !relic.missing ? relic.name : 'trip-plan');
+  const html = mockRelicHtml(relic && !relic.missing ? relic.name : (reading?.page ?? 'trip-plan'));
   const version = createHash('sha256').update(html).digest('hex');
-  if (path.endsWith('/version')) return { version, data_version: changes, device: false };
+  if (reading?.ended && path.endsWith('/version')) return noAccess;
+  if (path.endsWith('/version')) {
+    const apart = reading && !reading.together;
+    return { version, data_version: apart ? null : changes, device: false };
+  }
   if (path.endsWith('/source')) return text(html, 'plain');
   if (path.endsWith('/document')) {
     const storage = readFileSync(resolve(__mockDir, '../src/istota/relics/storage.js'), 'utf-8');
-    const entries = path.startsWith('/r/')
-      ? 'null'
-      : JSON.stringify([...saved]).replaceAll('<', '\\u003c');
+    const entries =
+      (reading && !reading.together) || path.startsWith('/r/')
+        ? 'null'
+        : JSON.stringify([...saved]).replaceAll('<', '\\u003c');
     const script = `<script>${storage}(${entries}, 1048576, 500);</script>`;
     return text(
       html.replace('<head>', () => `<head>${script}`),
       'html',
     );
   }
-  const title = relic?.title ?? 'Trip plan';
+  const title = relic?.title ?? reading?.title ?? 'Trip plan';
   const open = {
     state: 'open',
     title,
     sandbox: 'allow-scripts allow-modals',
     document: `${path.replace(/\/$/, '')}/document`,
-    bot_name: 'Istota',
   };
-  const own = {
+  const checked = {
     ...open,
     version,
-    data_version: changes,
-    data: `${path}data`,
     check: `${path}version`,
     sign_in: '/istota/login',
     device: false,
   };
+  const own = { ...checked, data_version: changes, data: `${path}data` };
+  const reached = (relic?.share?.together ? relic.share.readers : [])
+    .filter(({ state }) => state === 'ok')
+    .map(({ kind }) => kind);
+  const groups = reached.filter((kind) => kind === 'group').length;
+  const told = reached.length > 0 && {
+    line: { kind: 'owner_together', people: reached.length - groups, groups },
+  };
+  const name = reading?.owner.display_name;
+  const read = reading?.together
+    ? { ...own, line: { kind: 'reader_together', name } }
+    : { ...checked, shared: `${id}:carol`, line: { kind: 'reader', name } };
   const view = path.startsWith('/istota/relics/preview/')
-    ? { ...open, shared: null }
+    ? { ...open, line: { kind: 'preview' } }
     : relic?.missing
       ? { state: 'missing', bot_name: 'Istota' }
       : relic || path === MOCK_RELIC_ADDRESS
-        ? own
-        : path.startsWith('/istota/')
-          ? { state: 'refused', bot_name: 'Istota', sign_in: '/istota/login' }
-          : path === '/r/mock-share'
-            ? { ...open, shared: '0123456789abcdef' }
-            : { state: path === '/r/mock-old' ? 'old_browser' : 'ended', bot_name: 'Istota' };
+        ? { ...own, ...told }
+        : reading
+          ? read
+          : path.startsWith('/istota/')
+            ? { state: 'refused', bot_name: 'Istota', sign_in: '/istota/login' }
+            : path === '/r/mock-share'
+              ? { ...open, shared: '0123456789abcdef', line: { kind: 'link', name: 'Istota' } }
+              : { state: path === '/r/mock-old' ? 'old_browser' : 'ended', bot_name: 'Istota' };
   return text(
     `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#1a1a1a"><title>${title}</title>
@@ -9627,13 +9786,27 @@ const relicPageHandler: MockHandler = ({ url, method, body }) => {
  *   - A sixth unused link is refused, as on the server: open Add a device on six
  *     relics in a row.
  *
- * "Reading log" is shared, the long title too with an older version, "School
- * timetable" with later versions and no end, "Chores" by a copy that is gone.
- * The first Share on "Vocabulary trainer" finds it saved again meanwhile.
+ * What each says of its share, in its row and in the Share dialog:
  *
- * `VITE_MOCK_RELICS=empty` starts with none (removing them all gets there too),
- * `local` is an install whose links open on its own computer alone, and `off` is
- * `[relics] enabled = false`: no entry in the sidebar, and the view says so.
+ *   - "Trip plan" is not shared, nor is "Vocabulary trainer", whose first Share
+ *     finds it saved again meanwhile.
+ *   - "Reading log": by its link alone.
+ *   - "Shopping list": with people and a group, and no link. Their entries are
+ *     used together.
+ *   - The long title: with people, a group and its link, an older version.
+ *   - "School timetable": later versions, no end, and beside one entry that
+ *     works an archived group, a group the owner left and a disabled account.
+ *   - "Chores": its shared copy is gone.
+ *
+ * Below them are other people's (`MOCK_RELICS_READ`), and a group's page lists
+ * what is shared with it: Team has two of others and two of the user's own, Reading
+ * circle one of Dave's, and All users none.
+ *
+ * `VITE_MOCK_RELICS=empty` starts with none of the user's own (removing them all
+ * gets there too), `none` with none from others either, `local` is an install
+ * whose links open on its own computer alone, `alone` is one with a single
+ * member, whose relics are shared by link or not at all, and `off` is `[relics] enabled = false`: no entry in the sidebar, and the view says
+ * so.
  */
 const MOCK_RELICS = process.env.VITE_MOCK_RELICS ?? '';
 const MOCK_RELIC_MAX_DEVICES = 10;
@@ -9651,12 +9824,47 @@ interface MockRelic {
   share: MockRelicShare | null;
 }
 
+interface MockRelicReader {
+  kind: 'user' | 'group';
+  id: string;
+  label: string;
+  state: 'ok' | 'archived' | 'left' | 'disabled';
+}
+
 interface MockRelicShare {
   follows: boolean;
   older: boolean;
   missing: boolean;
   expires_at: string | null;
   shared_at: string;
+  by_link: boolean;
+  together: boolean;
+  readers: MockRelicReader[];
+}
+
+const MOCK_RELIC_OPTIONS =
+  MOCK_RELICS === 'alone'
+    ? { users: [], groups: [] }
+    : {
+        users: ['Bob', 'Erin', 'Frank', 'Grace', 'Kasia'].map((label) => ({
+          id: label.toLowerCase(),
+          label,
+        })),
+        groups: [
+          { id: 'all-users', label: 'All users' },
+          { id: 'reading-circle', label: 'Reading circle' },
+          { id: 'team', label: 'Team' },
+        ],
+      };
+
+/** `user:bob`, `group:team`, and why it lets nobody in, if it does not. */
+function mockRelicReader(
+  entry: string,
+  label: string,
+  state: MockRelicReader['state'] = 'ok',
+): MockRelicReader {
+  const [kind, id] = entry.split(':') as [MockRelicReader['kind'], string];
+  return { kind, id, label, state };
 }
 
 const mockAgo = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString();
@@ -9678,7 +9886,11 @@ function mockRelicShare(days: number | null, more: Partial<MockRelicShare> = {})
     missing: false,
     expires_at: days === null ? null : mockAgo(-24 * days),
     shared_at: mockAgo(40),
+    by_link: true,
+    together: false,
+    readers: [],
     ...more,
+    ...(MOCK_RELICS === 'alone' && { by_link: true, together: false, readers: [] }),
   };
 }
 
@@ -9706,7 +9918,7 @@ function mockRelic(
 }
 
 const mockRelics: MockRelic[] =
-  MOCK_RELICS === 'empty'
+  MOCK_RELICS === 'empty' || MOCK_RELICS === 'none'
     ? []
     : [
         mockRelic(
@@ -9734,7 +9946,16 @@ const mockRelics: MockRelic[] =
               3,
             ),
           ],
-          { share: mockRelicShare(6, { older: true }) },
+          {
+            share: mockRelicShare(6, {
+              older: true,
+              readers: [
+                mockRelicReader('user:grace', 'Grace'),
+                mockRelicReader('user:frank', 'Frank'),
+                mockRelicReader('group:team', 'Team'),
+              ],
+            }),
+          },
         ),
         mockRelic(
           4,
@@ -9748,19 +9969,77 @@ const mockRelics: MockRelic[] =
               i * 7 + 1,
             ),
           ),
-          { share: mockRelicShare(null, { follows: true }) },
+          {
+            share: mockRelicShare(null, {
+              follows: true,
+              by_link: false,
+              readers: [
+                mockRelicReader('user:dave', 'Dave', 'disabled'),
+                mockRelicReader('user:kasia', 'Kasia'),
+                mockRelicReader('group:chess-club', 'Chess club', 'archived'),
+                mockRelicReader('group:choir', 'Choir', 'left'),
+              ],
+            }),
+          },
         ),
         mockRelic(5, 'recipes', 'Recipes', 200, [mockRelicDevice('Safari on iPhone', 500, 210)], {
           missing: true,
         }),
-        mockRelic(6, 'shopping', 'Shopping list', 260, [
-          mockRelicDevice('Chrome on Android', 300, 261),
-        ]),
+        mockRelic(
+          6,
+          'shopping',
+          'Shopping list',
+          260,
+          [mockRelicDevice('Chrome on Android', 300, 261)],
+          {
+            share: mockRelicShare(28, {
+              by_link: false,
+              together: true,
+              readers: [
+                mockRelicReader('user:erin', 'Erin'),
+                mockRelicReader('group:team', 'Team'),
+              ],
+            }),
+          },
+        ),
         mockRelic(7, 'chores', 'Chores', 400, [], {
           share: mockRelicShare(20, { missing: true }),
         }),
         mockRelic(8, 'words', 'Vocabulary trainer', 900),
       ];
+
+const mockSharedWithCarol = ['alone', 'none', 'off'].includes(MOCK_RELICS)
+  ? []
+  : Object.entries(MOCK_RELICS_READ).map(([id, { title, owner, days }]) => ({
+      id,
+      title,
+      address: `/istota/relics/${id}/`,
+      owner,
+      expires_at: days === null ? null : mockAgo(-24 * days),
+    }));
+
+/** What the page of a group lists: others' relics, and the user's own. Undefined while relics are off. */
+function mockGroupRelics(groupId: string) {
+  if (MOCK_RELICS === 'off') return undefined;
+  const others = mockSharedWithCarol.filter(({ id }) =>
+    MOCK_RELICS_READ[id].groups?.includes(groupId),
+  );
+  const own = mockRelics
+    .filter(
+      ({ share }) =>
+        share &&
+        !share.missing &&
+        share.readers.some(({ kind, id }) => kind === 'group' && id === groupId),
+    )
+    .map(({ id, title, address, share }) => ({
+      id,
+      title,
+      address,
+      owner: { user_id: 'carol', display_name: 'Carol' },
+      expires_at: share!.expires_at,
+    }));
+  return [...others, ...own];
+}
 
 /** The unused links by relic: when each was made and when it ends. */
 const mockRelicLive = new Map<string, { made: number; ends: number }>();
@@ -9769,28 +10048,68 @@ let mockSavedMeanwhile = true;
 
 function mockShareState(relic: MockRelic) {
   const origin = MOCK_RELICS === 'local' ? 'http://127.0.0.1:8181' : 'https://istota.example.com';
+  const digest = relic.missing ? null : `${relic.id}${mockSavedMeanwhile ? '' : '-saved-again'}`;
   return {
-    digest: relic.missing ? null : `${relic.id}${mockSavedMeanwhile ? '' : '-saved-again'}`,
+    digest,
     share: relic.share && {
       ...relic.share,
-      address: `${origin}/r/${relic.id.replaceAll('0', 'Rk7')}`,
+      digest: relic.share.older ? `${relic.id}-shared` : (digest ?? relic.id),
+      address: relic.share.by_link ? `${origin}/r/${relic.id.replaceAll('0', 'Rk7')}` : null,
     },
+    page_address: `${origin}${relic.address}`,
+    options: MOCK_RELIC_OPTIONS,
     this_computer_only: MOCK_RELICS === 'local',
   };
 }
 
-function mockShare(relic: MockRelic, sent: { version?: string; days?: number | null }) {
+interface MockShareChoices {
+  digest: string;
+  version: 'this' | 'later';
+  days: number | null;
+  link: boolean;
+  users: string[];
+  groups: string[];
+  entries: 'apart' | 'together';
+}
+
+function mockShare(relic: MockRelic, sent: MockShareChoices) {
+  const refuse = (error: string, detail: string) => ({ __status: 409, error, detail });
   if (relic.name === 'words' && mockSavedMeanwhile) {
     mockSavedMeanwhile = false;
-    return {
-      __status: 409,
-      error: 'changed',
-      detail:
-        'This relic was saved again while you were looking at it. Look at it again, then share it.',
-    };
+    return refuse(
+      'changed',
+      'This relic was saved again while you were looking at it. Look at it again, then share it.',
+    );
   }
+  const held = relic.share?.readers ?? [];
+  const readers = [
+    ...sent.users.map((id) => ({ kind: 'user' as const, id, offered: MOCK_RELIC_OPTIONS.users })),
+    ...sent.groups.map((id) => ({
+      kind: 'group' as const,
+      id,
+      offered: MOCK_RELIC_OPTIONS.groups,
+    })),
+  ].map(({ kind, id, offered }) => {
+    const option = offered.find((one) => one.id === id);
+    return option
+      ? mockRelicReader(`${kind}:${id}`, option.label)
+      : held.find((reader) => reader.kind === kind && reader.id === id);
+  });
+  if (readers.includes(undefined)) {
+    return refuse(
+      'unknown_reader',
+      'Somebody you picked can no longer be added. Look at the list again.',
+    );
+  }
+  const keptOlder = !!relic.share?.older && sent.digest === mockShareState(relic).share?.digest;
   relic.share = {
-    ...mockRelicShare(sent.days ?? null, { follows: sent.version === 'later' }),
+    ...mockRelicShare(sent.days, {
+      follows: sent.version === 'later',
+      older: keptOlder && sent.version === 'this',
+      by_link: sent.link,
+      together: sent.entries === 'together' && readers.length > 0,
+      readers: readers.filter((reader) => reader !== undefined),
+    }),
     shared_at: mockAgo(0),
   };
   return mockShareState(relic);
@@ -9813,7 +10132,11 @@ const relicsHandler: MockHandler = ({ url, method, body }) => {
       mockRelicLive.delete(reading.id);
       reading.devices.unshift(mockRelicDevice('Safari on iPhone', 0, null));
     }
-    return { max_devices: MOCK_RELIC_MAX_DEVICES, relics: mockRelics };
+    return {
+      max_devices: MOCK_RELIC_MAX_DEVICES,
+      relics: mockRelics,
+      shared_with_you: mockSharedWithCarol,
+    };
   }
   const relic = mockRelics.find((listed) => listed.id === id);
   if (!relic) return gone;
@@ -9830,7 +10153,7 @@ const relicsHandler: MockHandler = ({ url, method, body }) => {
   }
   if (what === 'share') {
     if (method === 'GET') return mockShareState(relic);
-    if (method === 'POST') return mockShare(relic, body ?? {});
+    if (method === 'POST') return mockShare(relic, body);
     if (!relic.share) return gone;
     relic.share = null;
     return { __status: 204 };
@@ -10700,6 +11023,7 @@ function mockGroups(path: string, method: string) {
         files: 'Groups/reading-circle/: every member can add, change and delete these files',
       },
       file_activity: [],
+      relics: mockGroupRelics('reading-circle'),
     };
   if (path === '/istota/api/groups/reading-circle/memory')
     return {
@@ -10726,6 +11050,7 @@ function mockGroups(path: string, method: string) {
         files: 'Groups/all-users/: every member can add, change and delete these files',
       },
       file_activity: [],
+      relics: mockGroupRelics('all-users'),
     };
   if (path === '/istota/api/groups/all-users/memory')
     return {
@@ -10753,6 +11078,7 @@ function mockGroups(path: string, method: string) {
         files: 'Groups/team/: every member can add, change and delete these files',
       },
       file_activity: mockTeamFileActivity,
+      relics: mockGroupRelics('team'),
     };
   if (path === '/istota/api/groups/team/memory')
     return {
@@ -26075,11 +26401,24 @@ function emptyMoneyRead(ctx: MockReq, body: unknown): unknown {
   return emptyArrays(body);
 }
 
+/** Addresses a notification links to, which the server answers with a redirect. */
+const mockRedirects: Record<string, string> = {
+  '/istota/files/relics': '/istota/files?view=relics',
+  '/istota/files/shares': '/istota/files?view=shares',
+};
+
 export function mockApi(): Plugin {
   return {
     name: 'istota-mock-api',
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
+        const target = mockRedirects[req.url ?? ''];
+        if (target) {
+          res.statusCode = 302;
+          res.setHeader('Location', target);
+          res.end();
+          return;
+        }
         // Money's routes live under /istota/api/money, already covered by the
         // /istota/api/ prefix — kept explicit so the intent survives a refactor.
         if (

@@ -16,7 +16,9 @@ is shared by the skill proxy's ``vault_link_request`` and the host-side
 ``google_workspace connect-link``, ``relics link`` and ``relics share`` verbs, so
 all of them pass the same gates and reach the user by the same private-room delivery. A
 ``relic_device`` link lets the browser it is opened in open one relic from then on.
-A ``relic_share`` link lets the user share one version of a relic, named by its ``digest``.
+A ``relic_share`` link lets the user share one version of a relic, named by its ``digest``:
+with the members and groups in ``readers``, a list of ``[kind, name]``, or by a public link
+when it has no such field.
 The owner's own click in Files > Relics makes one too (`relics/owner_routes.py`),
 with ``issue`` directly and ``NO_TASK``: the page shows it, and no room gets it.
 
@@ -202,10 +204,23 @@ def _check_request(user_id, intent, params, task_id, room_token, ttl_seconds) ->
         digest = params.get("digest")
         if not isinstance(digest, str) or not _SET_DIGEST_RE.fullmatch(digest):
             raise SecretLinkError("invalid")
+        if "readers" in params and not _is_reader_list(params["readers"]):
+            raise SecretLinkError("invalid")
     if type(task_id) is not int or not isinstance(room_token, str):
         raise SecretLinkError("invalid")
     if type(ttl_seconds) is not int or ttl_seconds <= 0:
         raise SecretLinkError("invalid")
+
+
+def _is_reader_list(readers: object) -> bool:
+    """A non-empty list of ``[kind, name]``: an empty one would share like a link that names nobody."""
+    from istota.relics.store import MAX_READERS
+
+    return (
+        isinstance(readers, list) and 0 < len(readers) <= MAX_READERS
+        and all(isinstance(entry, list) and len(entry) == 2 and entry[0] in ("user", "group")
+                and isinstance(entry[1], str) and entry[1] for entry in readers)
+    )
 
 
 def issue(

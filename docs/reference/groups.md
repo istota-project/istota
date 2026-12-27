@@ -15,6 +15,7 @@ A group is a named set of users of one install, with a notebook, a folder, store
 | Stored values | A key-value store, `group_kv`, for lists and counters that tasks keep |
 | Rooms | [The group's own](#group-rooms), and rooms that are linked to it |
 | Briefings | [Group briefings](briefings.md#sources-for-a-group) |
+| Relics | [Relics](../how-to/chat/make-a-small-app.md#share-it-with-other-people) that members share with the group, on the Groups page as Relics. Each stays its owner's, who can take it back |
 
 **The rule for all of it:** everything in a group may be said in front of every member, present and future, in any room where the group is used. No single line can be kept from a member.
 
@@ -47,7 +48,7 @@ A group is marked "Needs owner" when no owner can sign in. Each admin gets a not
 |---|---|
 | Added | Reads the notebook, files, stored values, briefings and group rooms, from the beginning. Whoever adds them has to acknowledge that. A web room that is only linked to the group is not opened to them |
 | Role changed | Recorded, with the old and the new role |
-| Leaves, or is removed | Loses all of it with the next request, also in a page that is open. Leaves the group rooms, where their unfinished tasks are stopped and nothing from them is posted. Their messages stay there |
+| Leaves, or is removed | Loses all of it with the next request, also in a page that is open. Leaves the group rooms, where their unfinished tasks are stopped and nothing from them is posted. Their messages stay there. Relics they shared with the group no longer open for its members |
 | Account disabled | Stays a member, but cannot sign in, manage the group or be made owner |
 | Account [removed](user-removal.md) | The membership ends. It is never refused for want of an owner |
 

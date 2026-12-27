@@ -30,8 +30,8 @@ def quiet(config, monkeypatch):
     from istota.relics import share_routes
 
     monkeypatch.setenv("ISTOTA_SECRET_KEY", "a" * 64)
-    for user in config.users:
-        user_profiles.ensure_profile(config.db_path, user)
+    for user, held in config.users.items():
+        user_profiles.ensure_profile(config.db_path, user, display_name=held.display_name)
     share_routes.reset_limits()
 
 
@@ -70,7 +70,7 @@ async def test_the_link_opens_the_page_with_no_account(client, config, relic):
         assert page.headers.get_list(name) == [value], name
     assert _view(page) == {
         "state": "open", "shared": made.id, "title": "Words", "sandbox": policy.FRAME_SANDBOX,
-        "document": document, "bot_name": config.bot_name,
+        "document": document, "line": {"kind": "link", "name": config.bot_name},
     }
     inside = await _get(client, document, None, FRAMED)
     assert (inside.status_code, inside.headers["content-type"]) == (200, "text/html; charset=utf-8")
@@ -353,8 +353,8 @@ async def test_the_preview_is_what_a_visitor_will_see(client, config, relic):
     assert page.status_code == 200
     document = f"/istota/relics/preview/{key}/document"
     assert _view(page) == {
-        "state": "open", "shared": None, "title": "Words", "sandbox": policy.FRAME_SANDBOX,
-        "document": document, "bot_name": config.bot_name,
+        "state": "open", "title": "Words", "sandbox": policy.FRAME_SANDBOX, "document": document,
+        "line": {"kind": "preview"},
     }
     for name, value in policy.viewer_headers("https://example.com", document).items():
         assert page.headers.get_list(name) == [value], name

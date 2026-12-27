@@ -389,3 +389,47 @@ async def test_group_times_are_sent_as_utc_instants(client, configured):
     promoted = await client.patch(BASE + "/admin/groups/family",
                                   json={"revision": 1, "user_id": "alice", "role": "member"})
     assert promoted.status_code == 200 and promoted.json()["created_at"] == sent
+
+
+@pytest.fixture
+def lent(configured):
+    """Bob's relic, shared with Family and by name with carol, who is not in it, and one that alice gets by name."""
+    from istota.relics import store
+    path = configured._config.db_path
+    made = {}
+    for slug, readers in (("chores", [("group", "family"), ("user", "carol")]), ("gift-list", [("user", "alice")])):
+        relic = store.save(path, "bob", slug=slug, title=slug.title(), source_path=f"{slug}.html", content=b"<p>",
+                           max_per_user=50)
+        with db.get_db(path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            store.share(conn, path, "bob", relic.id, digest=relic.digest, follows=False, days=None, via="web",
+                        readers=[store.Reader(*reader) for reader in readers], by_link=False, together=False)
+        made[slug] = relic.id
+    store.save(path, "bob", slug="chores", title="Chores by age", source_path="chores.html", content=b"<p>new",
+               max_per_user=50)
+    return made
+
+
+async def test_member_detail_lists_the_relics_shared_with_the_group(client, configured, lent):
+    """The same for every member, its owner included, by the title that is served; and never to whom else."""
+    listed = [{"id": lent["chores"], "title": "Chores", "address": f"/istota/relics/{lent['chores']}/",
+               "owner": {"user_id": "bob", "display_name": "Bob"}, "expires_at": None}]
+    for member in ("alice", "bob"):
+        session(client, configured, member)
+        detail = (await client.get(BASE + "/groups/family")).json()
+        assert detail["relics"] == listed
+        assert "carol" not in json.dumps(detail).lower()
+    session(client, configured, "carol")
+    assert (await client.get(BASE + "/groups/private")).json()["relics"] == []
+
+
+async def test_admin_detail_does_not_say_what_is_shared(client, configured, lent):
+    session(client, configured, "admin")
+    answer = await client.get(BASE + "/admin/groups/family")
+    assert answer.status_code == 200
+    assert "relics" not in answer.json() and "chores" not in answer.text.lower()
+
+
+async def test_member_detail_has_no_relics_where_they_are_switched_off(client, configured, lent):
+    configured._config.relics.enabled = False
+    assert "relics" not in (await client.get(BASE + "/groups/family")).json()

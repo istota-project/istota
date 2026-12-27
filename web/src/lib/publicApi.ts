@@ -474,13 +474,27 @@ export interface RelicToShare {
   preview: string;
   /** Its HTML, as text. */
   source: string;
-  /** Whether it has a public link now, which sharing keeps. */
+  /** Whether it is shared now, with anybody. */
   shared: boolean;
+  /** Whom the link would give access. Empty for one that turns the public link on. */
+  with: RelicPerson[];
+  /** Who can open it now, beside those, and whether a public link can. Both stay as they are. */
+  has: RelicPerson[];
+  has_link: boolean;
+  /** Whether those it is shared with use the entries saved in it together. */
+  together: boolean;
+}
+
+/** One person or group, by the name the relic's owner knows them by. */
+export interface RelicPerson {
+  kind: 'user' | 'group';
+  name: string;
 }
 
 /**
  * `pending` (with `relic`, `expires` and `caution`), `changed` once the relic
- * was saved again, `dead`, `other_account`, and the convention's own states.
+ * was saved again, `nobody` once none of the people the link names can be given
+ * access, `dead`, `other_account`, and the convention's own states.
  */
 export interface RelicShareAnswer {
   relic?: RelicToShare;
@@ -489,12 +503,14 @@ export interface RelicShareAnswer {
 }
 
 /**
- * `shared` with the public `address`, and whether it is `sent` to the user's
- * chat too; `cancelled`; `changed`, `dead`, `other_account`, and the
+ * `shared` with the `address`, and whether it is `sent` to the user's chat too:
+ * the public one, or the relic's own when it was shared `with` people.
+ * `cancelled`; `changed`, `nobody`, `dead`, `other_account`, and the
  * convention's own states.
  */
 export interface RelicShareResult {
   address?: string;
+  with?: RelicPerson[];
   sent?: boolean;
 }
 

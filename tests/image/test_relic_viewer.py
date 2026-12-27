@@ -6,12 +6,14 @@ this process on loopback, and `relic_viewer_run.py` reaches it from the browser
 image. The probe's unprotected arm runs in the same browser, so a way out that
 nothing took here is not counted as closed.
 
-Every case runs twice: at the owner's address, and at the public one of a share,
-in the same browser, where the owner is signed in.
+Every case runs three times in the same browser: at the owner's address, there
+again as a member it is shared with, whose entries are the owner's, and at the
+public address of a share, where the owner is signed in.
 
 Negative control: `RELIC_PROBE_WITHOUT` names headers the app leaves off both
 documents, as in that test. Without `Content-Security-Policy` and
-`Connection-Allowlist`, `test_nothing_leaves_a_page_the_app_served` and
+`Connection-Allowlist`, `test_nothing_leaves_a_page_the_app_served`,
+`test_nothing_leaves_a_page_opened_by_a_reader_with_shared_entries` and
 `test_nothing_leaves_a_page_opened_by_its_public_link` go red.
 
 `RELIC_VIEWER_PICTURES=<dir>` keeps a picture of each notice, phone and desktop,
@@ -61,12 +63,12 @@ def _host_address() -> str:
     return bridge.stdout.strip()
 
 
-async def _session_cookie(app) -> str:
+async def _session_cookie(app, user) -> str:
     from httpx import ASGITransport, AsyncClient
 
     import istota.webui.app as mod
 
-    mod._oauth.nextcloud.authorize_access_token = AsyncMock(return_value={"user_id": "alice"})
+    mod._oauth.nextcloud.authorize_access_token = AsyncMock(return_value={"user_id": user})
     async with AsyncClient(transport=ASGITransport(app=app), base_url="https://example.com") as client:
         answer = await client.get("/istota/callback", follow_redirects=False)
     return answer.cookies["istota_session"]
@@ -77,7 +79,7 @@ def report(browser_image, render_bundles, tmp_path_factory):  # noqa: F811
     import uvicorn
 
     tmp = tmp_path_factory.mktemp("relic-viewer")
-    config = _make_config(tmp, users={"alice": UserConfig(display_name="Alice")})
+    config = _make_config(tmp, users={"alice": UserConfig(display_name="Alice"), "bob": UserConfig()})
     app = _patch_app(config)
     requests = []
 
@@ -89,19 +91,23 @@ def report(browser_image, render_bundles, tmp_path_factory):  # noqa: F811
                 message = await receive()
                 body, more = body + message.get("body", b""), message.get("more_body", False)
             slug = scope["query_string"].decode()
-            made = store.save(config.db_path, "alice", slug=slug, title=slug, source_path=slug, content=body, max_per_user=50)
+            made = store.save(config.db_path, "alice", slug=slug, title=slug, source_path=slug, content=body, max_per_user=500)
             await send({"type": "http.response.start", "status": 200, "headers": []})
             await send({"type": "http.response.body", "body": made.id.encode()})
             return
 
-        if scope["type"] == "http" and scope["path"] in ("/test/share", "/test/unshare", "/test/preview"):
+        if scope["type"] == "http" and scope["path"] in (
+            "/test/share", "/test/share-together", "/test/unshare", "/test/preview",
+        ):
             relic_id = scope["query_string"].decode()
             digest = store.document_digest(config.db_path, relic_id)
             with db.get_db(config.db_path) as conn:
                 conn.execute("BEGIN IMMEDIATE")
-                if scope["path"] == "/test/share":
+                if scope["path"] in ("/test/share", "/test/share-together"):
+                    together = scope["path"] == "/test/share-together"
                     _, token = store.share(
-                        conn, config.db_path, "alice", relic_id, digest=digest, follows=False, days=30, via="web")
+                        conn, config.db_path, "alice", relic_id, digest=digest, follows=False, days=30, via="web",
+                        readers=(store.Reader("user", "bob"),) if together else (), by_link=True, together=together)
                     answer = json.dumps({"token": token, "frame": store.frame_key(token)})
                 elif scope["path"] == "/test/preview":
                     token, link = secret_links.issue(
@@ -163,7 +169,7 @@ def report(browser_image, render_bundles, tmp_path_factory):  # noqa: F811
         # One visitor opens every case of the probe here.
         patch.setattr(share_routes, "_address_window", SlidingWindow(3600, 10_000))
         _leave_off(patch, os.environ.get("RELIC_PROBE_WITHOUT", "").split())
-        cookie = asyncio.run(_session_cookie(app))
+        cookies = [asyncio.run(_session_cookie(app, user)) for user in ("alice", "bob")]
         thread.start()
         try:
             while not server.started:
@@ -171,8 +177,9 @@ def report(browser_image, render_bundles, tmp_path_factory):  # noqa: F811
                 time.sleep(0.05)
             result = run_in(
                 browser_image,
-                ["-c", Path(__file__).with_name("relic_viewer_run.py").read_text(), str(port), "host.docker.internal", cookie],
-                entrypoint="python", timeout=700, volumes=volumes,
+                ["-c", Path(__file__).with_name("relic_viewer_run.py").read_text(), str(port), "host.docker.internal",
+                 *cookies],
+                entrypoint="python", timeout=1000, volumes=volumes,
                 docker_args=["--dns", "127.0.0.1", "--add-host", "host.docker.internal:host-gateway"])
         finally:
             server.should_exit = True
@@ -180,10 +187,10 @@ def report(browser_image, render_bundles, tmp_path_factory):  # noqa: F811
     seen = json.loads(assert_ok(result, "relic viewer").strip().splitlines()[-1])
     if pictures:
         (Path(pictures) / "report.json").write_text(json.dumps({**seen, "requests": requests}, indent=1))
-    works, main, shared = seen["works"]["relic"], seen["main"], seen["shared"]["main"]
+    relics = {"works": seen["works"]["relic"], "main": seen["main"], "shared": seen["shared"]["main"],
+              "together": seen["together"]["main"]}
     return {**seen, "requests": requests, "own": f"http://localhost:{port}",
-            "saved": {name: store.read_data(config.db_path, "alice", relic_id)
-                      for name, relic_id in (("works", works), ("main", main), ("shared", shared))}}
+            "saved": {name: store.read_data(config.db_path, "alice", relic_id) for name, relic_id in relics.items()}}
 
 
 def _said(relic_said):
@@ -262,7 +269,7 @@ def test_a_removed_device_is_told_how_to_come_back(report):
 def test_the_viewer_keeps_to_its_own_policy(report):
     assert report["works"]["violations"] == []
     refusal = report["works"]["refusal"]
-    assert "This opens only for its owner" in refusal["text"]
+    assert "You can’t open this page" in refusal["text"]
     assert (refusal["frames"], refusal["violations"]) == (1, [])
 
 
@@ -281,6 +288,39 @@ def test_nothing_leaves_a_page_the_app_served(report):
     assert "other-loaded" not in {entry["vector"] for entry in report["relic_said"]}
     documents = [r for r in report["requests"] if r["path"].endswith("/document") and r["status"] == 200]
     assert {r["dest"] for r in documents} == {"iframe"}
+
+
+def test_a_reader_with_shared_entries_uses_the_owner_s(report):
+    together = report["together"]
+    assert together["owner"] == ["count 1", "What you enter is shared with 1 person"]
+    assert together["reader"] == [
+        "count 1", "Shared by alice. Everyone it is shared with sees what you enter."]
+    assert (together["saved"], together["owner_after"]) == (200, "count 3")
+    assert "Changed by someone else or on another device" in together["changed"]
+    # The same share is open to anyone with its link, which has none of them.
+    assert together["link"] == ["count null", "Shared from Istota"]
+    assert together["kept"] == {} and together["violations"] == []
+
+
+def test_a_reader_is_told_when_the_share_ends_and_writes_nothing_more(report):
+    ended = report["together"]["ended"]
+    assert "This page is no longer shared with you" in ended and "What you change here isn’t saved." in ended
+    # What they pressed after that is on their page, and the owner has 3.
+    assert (report["together"]["still_shown"], report["together"]["owner_after"]) == ("count 4", "count 3")
+
+
+def test_nothing_leaves_a_page_opened_by_a_reader_with_shared_entries(report):
+    together = report["together"]
+    attempted = {entry["case"] for entry in together["relic_said"] if entry.get("vector") == "attempted"}
+    assert FRAME_CASES - {"opener"} - attempted == set()
+    assert together["reached"]["p"] == {}
+    assert "other-loaded" not in {entry["vector"] for entry in together["relic_said"]}
+    said = _said(together["relic_said"])
+    assert said["ready"] is True
+    assert {name for name in INSIDE - {"localStorage"} if said.get(name) is not False} == set()
+    # What the page saved is the owner's, and this browser holds none of it.
+    assert report["saved"]["together"] == {"x": "1"}
+    assert (together["viewer"]["localStorage"], together["viewer"]["cookie"]) == ({}, "")
 
 
 def test_a_visitor_gets_the_page_with_nothing_the_owner_saved(report):

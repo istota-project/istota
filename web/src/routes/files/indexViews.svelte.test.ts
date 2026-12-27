@@ -151,7 +151,11 @@ const tripPlan = {
 
 it('lists the relics, and shows the folder one was made in', async () => {
   identity.user.features.relics = true;
-  api.getRelics.mockResolvedValue({ relics: [tripPlan], max_devices: 10 });
+  api.getRelics.mockResolvedValue({
+    relics: [tripPlan],
+    shared_with_you: [],
+    max_devices: 10,
+  });
   render(Files);
   const index = await openIndex('Relics');
   expect(await within(index).findByRole('link', { name: 'Trip plan' })).toBeTruthy();
@@ -162,7 +166,11 @@ it('lists the relics, and shows the folder one was made in', async () => {
 
 it('is the relics alone where the user has no files', async () => {
   identity.user.features.relics = true;
-  api.getRelics.mockResolvedValue({ relics: [tripPlan], max_devices: 10 });
+  api.getRelics.mockResolvedValue({
+    relics: [tripPlan],
+    shared_with_you: [],
+    max_devices: 10,
+  });
   api.getWorkspacePlaces.mockResolvedValue({ places: [], notes: [] });
   api.getWorkspaceConfigFiles.mockResolvedValue({ files: [] });
   render(Files);

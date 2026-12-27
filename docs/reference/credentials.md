@@ -258,21 +258,23 @@ A link that can no longer be used shows the same page whatever the reason.
 
 ### A link that shares a relic
 
-A relic has two kinds of links for sharing. `istota-skill relics share NAME` sends the user a one-use link to a page where they look at the relic and press Share, or cancel. That is what makes the public link. Share in Files > Relics makes the same one without the first.
+`istota-skill relics share NAME` sends the user a one-use link to a page where they look at the relic and press Share, or cancel. With `--with WHO`, repeated for each person or group, Share gives those people access. Without it, Share makes a public link. Files > Relics does both without a one-use link.
+
+People and groups get no link of their own. They open the relic at its address, `/istota/relics/<id>/`, signed in, and the address opens for nobody it is not shared with.
 
 | | One-use link | Public link |
 |---|---|---|
 | Address | `/istota/secret?token=…` | `/r/…` |
 | Works | Once, for the version it was made for. After a newer save it shares nothing | As often as it is opened, for anyone who has it, without a sign-in |
-| Expires | As a secret link | After 7 or 30 days, or when it is stopped |
-| Opens | A preview without the user's saved entries | The version that was shared, or the newest one if "This and later versions" was chosen. Never the user's saved entries |
-| Ends early | When it is replaced by a newer one | When the relic or the account is removed, or the account is disabled. Not when the user signs out everywhere |
+| Expires | As a secret link | After 7 or 30 days, or when it is stopped. The people and groups of the same relic lose access at the same time |
+| Opens | A preview without the user's saved entries, the names the link adds, and the names of those who have access already. It lists no other user, because it opens without a sign-in | The version that was shared, or the newest one if "This and later versions" was chosen. Never the user's saved entries |
+| Ends early | When it is replaced by a newer one for the same relic | When "Anyone with the link" is unticked, when the relic or the account is removed, or the account is disabled. Not when the user signs out everywhere |
 
-The public link is stored encrypted, so its owner can copy it again. The bot can read it on its owner's own turn, and not in a scheduled job. A scheduled job can stop a share and cannot ask for one. A relic has one public link, and sharing it again keeps that link unless it was stopped or had expired.
+The public link is stored encrypted, so its owner can copy it again. The bot can read it on its owner's own turn, and not in a scheduled job. A scheduled job can stop a share or take somebody out of it (`istota-skill relics unshare NAME --with WHO`), and cannot ask for one. A relic has one public link, and sharing it again keeps that link unless it was stopped, turned off or had expired.
 
 ### Where a link is sent
 
-A link made in Files > Relics is shown there and sent nowhere. The public link of a relic that was shared from a chat goes to the same place as the one-use link did.
+A link made in Files > Relics is shown there and sent nowhere. When a relic is shared from a chat, its public link, or its own address where it was shared with people, goes to the same place as the one-use link did.
 
 | You asked in | It goes to |
 |---|---|
@@ -298,9 +300,13 @@ Never to a shared room, SMS, mail or the bell. With no private room, none is sen
 | `no_private_room` | You have no private room |
 | `too_many_links` | Five links are unused, or the task sent three to share the same relic |
 | `vault_write_limit` | The task has used its writes |
-| `link_already_sent` | The task sent a link of this kind to this relic already. After the relic is saved again, a link to share the new version may be sent |
+| `link_already_sent` | The task sent a link of this kind to this relic already. A link to share a newer version, or to share with other people, may be sent |
 | `too_many_devices` | Ten devices can open the relic |
 | `file_missing` | The relic's file is gone, so there is nothing to share |
+| `unknown_recipient` | No other user with an enabled account, and no group of yours, has the name after `--with`. From `unshare`: the relic is not shared with anybody of that name |
+| `ambiguous` | More than one could be meant. The answer names them |
+| `not_needed` | The name is your own |
+| `too_many_readers` | More than 50 people and groups would have the relic |
 
 ### What is recorded
 

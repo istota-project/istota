@@ -6,16 +6,19 @@ import { forgetLaunchKey, readView } from './view';
 afterEach(cleanup);
 
 describe('a page with no frame', () => {
-  it('sends anybody who may not open it to sign in', () => {
+  it('sends anybody who may not open it to sign in, and says what else can help', () => {
     render(Message, {
       view: { state: 'refused', bot_name: 'Istota', sign_in: '/istota/login?next=relic-1' },
     });
-    expect(screen.getByRole('heading')).toHaveTextContent('This opens only for its owner');
+    expect(screen.getByRole('heading')).toHaveTextContent('You can’t open this page');
     expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute(
       'href',
       '/istota/login?next=relic-1',
     );
-    expect(screen.getByText(/ask Istota for a link/)).toBeInTheDocument();
+    const text = document.body.textContent;
+    expect(text).toMatch(/yours or was shared with you/);
+    expect(text).toMatch(/signed in already/);
+    expect(text).toMatch(/ask Istota for a link/);
   });
 
   it('says why an old browser does not open it', () => {

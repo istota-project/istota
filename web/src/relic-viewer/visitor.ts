@@ -1,6 +1,7 @@
-// What a visitor enters in a shared relic: kept in their own browser, and sent
-// nowhere. All of one share's pairs are one entry in the viewer's
-// `localStorage`, which the app uses too, so no key a page chooses is ever a
+// What somebody enters in a relic shared with them: kept in their own browser,
+// and sent nowhere. The server names it after the share, and for a reader who is
+// signed in after them too, since two may use one browser. All the pairs under
+// one name are one entry in the viewer's `localStorage`, which the app uses too, so no key a page chooses is ever a
 // key there, and the size is held here. The page has a cap of its own
 // (`istota/relics/storage.js`), but the page is untrusted.
 
@@ -21,9 +22,9 @@ const isPair = (value: unknown): value is Pair =>
   value.every((part: unknown) => typeof part === 'string');
 
 /** What was entered before, or nothing: also where the browser gives the page no storage. */
-export function visitorData(share: string): Pair[] {
+export function visitorData(name: string): Pair[] {
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(PREFIX + share) ?? '[]');
+    const stored: unknown = JSON.parse(localStorage.getItem(PREFIX + name) ?? '[]');
     return Array.isArray(stored) && stored.every(isPair) ? stored : [];
   } catch {
     return [];
@@ -47,12 +48,12 @@ function bytesOf(pairs: Map<string, string>): number {
 }
 
 /** Applied to what is stored now, which another tab may have changed. */
-export function saveVisitorData(share: string, change: Change): SaveResult {
-  const pairs = new Map(change.clear ? [] : visitorData(share));
+export function saveVisitorData(name: string, change: Change): SaveResult {
+  const pairs = new Map(change.clear ? [] : visitorData(name));
   for (const key of change.remove ?? []) pairs.delete(key);
   for (const [key, value] of Object.entries(change.set ?? {})) pairs.set(key, value);
   if (pairs.size > MAX_KEYS || bytesOf(pairs) > MAX_BYTES) return 'full';
-  const own = PREFIX + share;
+  const own = PREFIX + name;
   try {
     if (pairs.size === 0) {
       localStorage.removeItem(own);

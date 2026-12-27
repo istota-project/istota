@@ -38,6 +38,7 @@ The category is its name in Settings > Notifications.
 | Egress refused | `egress_refused` | A job or assignment was refused a host or skill that is not approved for it. One item for each | Review | Nothing refused is left to decide, or the job is gone |
 | Connected services | `connected_service` | Garmin, Nextcloud or Google no longer accepts the stored sign-in | Reconnect | It is connected again, or disconnected |
 | Shared source | `shared_source` | A folder that somebody [offered from another server](sharing.md) | Review. Accept too, when there is one | No offer waits |
+| Shared relics | `relic_share` | A [relic](../how-to/chat/make-a-small-app.md) that somebody on this server shared with you, by name or with a group you are in. Not one that is shared with All users | Open relics | You see it, or you can no longer open the relic |
 | Assignments | `assignment` | A step for you, a pause, a proposed end, a low budget, a report, or the end of an [assignment](assignments.md) | Open assignment, Open in chat, Open folder | Its condition ends. A report, and the news that it ended, when you see it |
 | Health reviews | `health_panel` | A lab report whose values were read and not checked | Review | It is checked or deleted |
 | Group briefings | `group_briefing` | A new edition, or a source that waits for your approval | Open | You open the edition, or the request is decided |
@@ -131,7 +132,7 @@ The phone shows the decrypted preview as its iOS settings say, on the lock scree
 
 Under `relay`, a phone with iOS 15 or 16 gets no push. Neither way sends an alert a second time.
 
-The alert for a chat message that carries a one-use link never has the message's text in it, whatever the settings. That covers a link to enter a secret, to review a held mail and to approve a job's requests.
+The alert for a chat message that carries a one-use link never has the message's text in it, whatever the settings. That covers a link to enter a secret, to open or share a relic, to review a held mail and to approve a job's requests. The message with the address of a relic you shared is treated the same way.
 
 The formats are [private push version 1](protocols/private-push-v1.md) and [version 2](protocols/private-push-v2.md), which also protects against a later quantum computer. A phone keeps the version it enrolled with.
 

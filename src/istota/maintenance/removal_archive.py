@@ -544,10 +544,11 @@ def archive_records(conn: sqlite3.Connection, archive: Archive, user_id: str) ->
 def archive_relics(conn: sqlite3.Connection, archive: Archive, user_id: str) -> int:
     """Archive the user's relics, saved data included, and note their ids.
 
-    The browsers let in to them and the links they are shared by are deleted
-    and not archived: they are bearer rows, and no foreign key takes them along. The files are named by id alone,
-    so the ids are in the manifest before the commit for `_delete_relic_files`
-    to find them, on a rerun too.
+    The browsers let in to them and the shares they have are deleted and not
+    archived: they are ways in, and no foreign key takes them along. The user is
+    also taken out of what others shared with them, which can end such a share.
+    The files are named by id alone, so the ids are in the manifest before the
+    commit for `_delete_relic_files` to find them, on a rerun too.
     """
     from istota.relics import store as relic_store
 
@@ -559,6 +560,9 @@ def archive_relics(conn: sqlite3.Connection, archive: Archive, user_id: str) -> 
     relic_store.end_shares(conn, "user_id = ?", (user_id,))
     for relic_id in ids:
         relic_store.end_shares(conn, "relic_id = ?", (relic_id,))
+    unshared = relic_store.forget_reader(conn, user_id)
+    if unshared:
+        note(archive, "relic_shares_ended", sorted(set(recorded(archive).get("relic_shares_ended") or []) | set(unshared)))
     return archive_rows(conn, archive, "relics", "user_id = ?", (user_id,))
 
 
@@ -1115,12 +1119,17 @@ def _archive_room_folders(config: "Config", archive: Archive, refs: list[str],
 
 
 def _delete_relic_files(config: "Config", archive: Archive, report: RemovalReport) -> None:
-    """Delete the HTML files of the relics the removal archived.
+    """Delete the HTML files of the relics the removal archived, and the copies of the shares it ended.
 
     An id with a live row is one a rolled-back run noted, and keeps its file.
     """
     from istota.relics import store
 
+    for relic_id in recorded(archive).get("relic_shares_ended") or []:
+        try:
+            store.drop_old_copies(config.db_path, relic_id)
+        except OSError as exc:
+            report.problems.append(f"the shared copy of relic {relic_id} was not deleted: {exc}")
     ids = recorded(archive).get("relic_ids") or []
     if not ids:
         return

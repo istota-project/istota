@@ -37,7 +37,11 @@ function link(more: Partial<RelicDeviceLink> = {}): RelicDeviceLink {
 }
 
 function listed(...devices: RelicDevice[]) {
-  api.getRelics.mockResolvedValue({ relics: [{ ...relic, devices }], max_devices: 10 });
+  api.getRelics.mockResolvedValue({
+    relics: [{ ...relic, devices }],
+    shared_with_you: [],
+    max_devices: 10,
+  });
 }
 
 function mount() {

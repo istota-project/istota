@@ -52,12 +52,16 @@ def save(path, content, user="alice", slug="trip", title="Trip"):
                       max_per_user=50)
 
 
-def share(path, relic, *, content=FIRST, follows=False, days=30, via="web"):
+BOB = store.Reader("user", "bob")
+FAMILY = store.Reader("group", "family")
+
+
+def share(path, relic, *, content=FIRST, follows=False, days=30, via="web", readers=(), by_link=True, together=False):
     """Share ``relic`` as its owner does who was shown ``content``."""
     with db.get_db(path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         made = store.share(conn, path, relic.user_id, relic.id, digest=hashlib.sha256(content).hexdigest(),
-                           follows=follows, days=days, via=via)
+                           follows=follows, days=days, via=via, readers=readers, by_link=by_link, together=together)
     store.drop_old_copies(path, relic.id)
     return made
 
@@ -81,8 +85,12 @@ def _files(path):
     return sorted(os.listdir(store.relics_dir(path)))
 
 
+def _reader_rows(path):
+    return [(row["kind"], row["name"]) for row in _rows(path, "SELECT * FROM relic_share_readers ORDER BY kind, name")]
+
+
 def _nothing_left(path):
-    return _rows(path) == [] and _secrets(path) == [] and not [f for f in _files(path) if "shared" in f]
+    return _rows(path) == _secrets(path) == _reader_rows(path) == [] and not [f for f in _files(path) if "shared" in f]
 
 
 # --- the token ---------------------------------------------------------------
@@ -186,7 +194,7 @@ def test_a_crash_between_the_copy_and_the_row_changes_nothing_for_a_visitor(path
     with pytest.raises(sqlite3.IntegrityError), db.get_db(path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         store.share(conn, path, "alice", relic.id, digest=hashlib.sha256(SECOND).hexdigest(), follows=False,
-                    days=30, via="web")
+                    days=30, via="web", readers=(), by_link=True, together=False)
         raise sqlite3.IntegrityError("the process went away here")
     assert served(path, token) == FIRST
     _age_files(path)
@@ -225,11 +233,13 @@ def test_a_link_can_be_turned_from_one_kind_to_the_other(path, relic):
 
 
 def test_a_link_whose_token_cannot_be_read_is_replaced(path, relic):
-    _made, token = share(path, relic)
+    made, token = share(path, relic)
     with db.get_db(path) as conn:
         conn.execute("UPDATE secrets SET encrypted_value = 'x' WHERE service = 'relic_share'")
-    _again, other = share(path, relic)
+    again, other = share(path, relic)
     assert other != token and served(path, token) is None and served(path, other) == FIRST
+    # Visitors' browsers keep their entries under it.
+    assert again.id == made.id
     assert len(_rows(path)) == len(_secrets(path)) == 1
 
 
@@ -237,7 +247,8 @@ def test_only_the_owner_can_share_and_only_what_is_there(path, relic):
     for user, relic_id in (("bob", relic.id), ("alice", "0123456789abcdef")):
         with pytest.raises(store.RelicError) as refused, db.get_db(path) as conn:
             conn.execute("BEGIN IMMEDIATE")
-            store.share(conn, path, user, relic_id, digest=relic.digest, follows=False, days=30, via="web")
+            store.share(conn, path, user, relic_id, digest=relic.digest, follows=False, days=30, via="web",
+                        readers=(), by_link=True, together=False)
         assert refused.value.reason == "not_found"
     (store.relics_dir(path) / f"{relic.id}.html").unlink()
     with pytest.raises(store.RelicError) as refused:
@@ -248,7 +259,160 @@ def test_only_the_owner_can_share_and_only_what_is_there(path, relic):
 
 def test_a_share_is_made_inside_the_callers_transaction(path, relic):
     with db.get_db(path) as conn, pytest.raises(ValueError):
-        store.share(conn, path, "alice", relic.id, digest=relic.digest, follows=False, days=30, via="web")
+        store.share(conn, path, "alice", relic.id, digest=relic.digest, follows=False, days=30, via="web",
+                    readers=(), by_link=True, together=False)
+
+
+# --- the audience --------------------------------------------------------------
+
+
+def _refused(path, relic, **choices):
+    with pytest.raises(store.RelicError) as refused:
+        share(path, relic, **choices)
+    return refused.value.reason
+
+
+def test_the_audience_is_kept_as_it_was_given(path, relic):
+    made, token = share(path, relic, readers=(FAMILY, BOB, BOB), by_link=False, together=True)
+    assert token is None
+    assert (made.by_link, made.together, set(made.readers), len(made.readers)) == (False, True, {BOB, FAMILY}, 2)
+    assert store.share_of(path, "alice", relic.id) == made
+    # The whole audience is sent each time, so the last one holds.
+    again, token = share(path, relic, readers=(FAMILY,))
+    assert (again.id, again.by_link, again.together, again.readers) == (made.id, True, False, (FAMILY,))
+    assert store.share_for_token(path, token) == again
+
+
+def test_a_share_needs_an_audience_of_a_sane_size(path, relic):
+    assert _refused(path, relic, by_link=False) == "no_audience"
+    many = tuple(store.Reader("user", f"user{n}") for n in range(store.MAX_READERS + 1))
+    assert _refused(path, relic, readers=many) == "too_many_readers"
+    assert _nothing_left(path)
+    made, _token = share(path, relic, readers=many[1:] + many[1:], by_link=False)
+    assert len(made.readers) == store.MAX_READERS
+
+
+def test_entries_are_used_together_only_by_readers(path, relic):
+    made, _token = share(path, relic, together=True)
+    assert made.together is False
+
+
+def test_turning_the_link_off_ends_its_address_for_good(path, relic):
+    made, token = share(path, relic, readers=(BOB,))
+    before = _rows(path)[0]
+    held, none = share(path, relic, readers=(BOB,), by_link=False)
+    assert (held.id, none) == (made.id, None)
+    assert served(path, token) is None and store.share_for_frame(path, store.frame_key(token)) is None
+    assert store.share_token(path, held) is None and _secrets(path) == []
+    assert store.share_tokens(path, "alice") == {}
+    row = _rows(path)[0]
+    assert row["token_hash"] != before["token_hash"] and row["frame_hash"] != before["frame_hash"]
+    # Saving the same choice again leaves the row's random values alone.
+    share(path, relic, readers=(BOB,), by_link=False)
+    assert _rows(path)[0]["token_hash"] == row["token_hash"]
+
+    again, other = share(path, relic, readers=(BOB,))
+    assert again.id == made.id and other != token
+    assert served(path, token) is None and served(path, other) == FIRST
+    assert store.share_for_frame(path, store.frame_key(other)) == again
+    assert store.share_tokens(path, "alice") == {made.id: other}
+
+
+def test_a_share_with_the_link_off_opens_nothing_even_for_its_own_digests(path, relic):
+    """The digests and the switch each hold by themselves."""
+    _made, token = share(path, relic, readers=(BOB,))
+    with db.get_db(path) as conn:
+        conn.execute("UPDATE relic_shares SET by_link = 0")
+    assert store.share_for_token(path, token) is None
+    assert store.share_for_frame(path, store.frame_key(token)) is None
+    assert store.share_tokens(path, "alice") == {}
+    store.reconcile(path)
+    assert _secrets(path) == []
+
+
+def test_a_share_with_people_needs_no_master_key(path, relic, monkeypatch):
+    monkeypatch.delenv("ISTOTA_SECRET_KEY")
+    made, token = share(path, relic, readers=(BOB,), by_link=False)
+    assert token is None and store.shared_document(path, made) == FIRST
+    assert _refused(path, relic, readers=(BOB,)) == "no_key"
+    assert store.share_of(path, "alice", relic.id) == made
+
+
+def test_changing_the_audience_leaves_the_version(path, relic):
+    made, token = share(path, relic)
+    save(path, SECOND, title="Trip with the hotel bill")
+    again, same = share(path, relic, content=FIRST, readers=(BOB,), days=None)
+    assert (again.id, same, again.digest, again.title) == (made.id, token, relic.digest, "Trip")
+    assert (again.expires_at, again.readers) == (None, (BOB,))
+    assert served(path, token) == FIRST
+    # The live file can be gone, which is nothing to those who get the copy.
+    (store.relics_dir(path) / f"{relic.id}.html").unlink()
+    share(path, relic, content=FIRST)
+    assert served(path, token) == FIRST
+    save(path, SECOND, title="Trip 2")
+    moved, same = share(path, relic, content=SECOND, readers=(BOB,))
+    assert (moved.id, same, moved.title) == (made.id, token, "Trip 2")
+    assert served(path, token) == SECOND
+
+
+def test_the_version_already_shared_does_not_stand_for_later_ones(path, relic):
+    share(path, relic)
+    save(path, SECOND)
+    assert _refused(path, relic, content=FIRST, follows=True) == "changed"
+    share(path, relic, content=SECOND, follows=True)
+    save(path, FIRST)
+    # Its row has the digest it was shared at, and it serves no such copy.
+    assert _refused(path, relic, content=SECOND) == "changed"
+
+
+@pytest.mark.parametrize("harm", ["missing", "altered"])
+def test_an_audience_is_not_changed_over_a_lost_copy(path, relic, harm):
+    share(path, relic)
+    save(path, SECOND)
+    [copy] = [store.relics_dir(path) / f for f in _files(path) if "shared" in f]
+    copy.unlink() if harm == "missing" else copy.write_bytes(SECOND)
+    assert _refused(path, relic, content=FIRST, readers=(BOB,)) == "changed"
+    assert _reader_rows(path) == []
+
+
+def test_taking_readers_out(path, relic):
+    share(path, relic, readers=(BOB, FAMILY), by_link=False, together=True)
+
+    def take_out(*readers):
+        with db.get_db(path) as conn:
+            return store.remove_readers(conn, relic.id, readers)
+
+    assert take_out(store.Reader("group", "bob"), store.Reader("user", "family")) == 0
+    assert take_out(BOB) == 1
+    assert store.share_of(path, "alice", relic.id).readers == (FAMILY,)
+    assert take_out(BOB, FAMILY) == 1
+    store.drop_old_copies(path, relic.id)
+    assert _nothing_left(path)
+
+
+def test_a_link_outlives_its_last_reader_and_the_shared_entries_do_not(path, relic):
+    """A reader added later must not find the entries open by an old choice."""
+    _made, token = share(path, relic, readers=(BOB,), together=True)
+    with db.get_db(path) as conn:
+        store.remove_readers(conn, relic.id, (BOB,))
+    held = store.share_of(path, "alice", relic.id)
+    assert (held.readers, held.together) == ((), False)
+    assert served(path, token) == FIRST
+
+
+def test_a_share_from_before_there_were_readers_opens_as_it_did(path, relic):
+    made, token = share(path, relic)
+    with sqlite3.connect(path) as conn:
+        conn.execute("DROP TABLE relic_share_readers")
+        for column in ("by_link", "together"):
+            conn.execute(f"ALTER TABLE relic_shares DROP COLUMN {column}")
+    db.init_db(path)
+    assert store.share_for_token(path, token) == made
+    assert (made.by_link, made.together, made.readers) == (True, False, ())
+    assert store.share_for_frame(path, store.frame_key(token)) == made
+    assert served(path, token) == FIRST and store.share_token(path, made) == token
+    store.reconcile(path)
+    assert served(path, token) == FIRST
 
 
 # --- how long ------------------------------------------------------------------
@@ -312,7 +476,7 @@ def test_stopping_leaves_the_relic_and_other_shares(path, relic):
 
 @pytest.mark.parametrize("follows", [False, True])
 def test_removing_the_relic_takes_the_share_with_it(path, relic, follows):
-    _made, token = share(path, relic, follows=follows)
+    _made, token = share(path, relic, follows=follows, readers=(BOB, FAMILY))
     assert store.remove(path, "bob", relic.id) is False
     assert served(path, token) == FIRST
     assert store.remove(path, "alice", relic.id) is True
@@ -322,20 +486,34 @@ def test_removing_the_relic_takes_the_share_with_it(path, relic, follows):
 
 def test_the_hourly_upkeep_clears_an_ended_share(path, relic):
     kept_relic = save(path, FIRST, slug="other")
-    _made, kept = share(path, kept_relic)
-    share(path, relic)
+    _made, kept = share(path, kept_relic, readers=(FAMILY,))
+    share(path, relic, readers=(BOB,))
     with db.get_db(path) as conn:
         conn.execute("UPDATE relic_shares SET expires_at = datetime('now', '-1 second') WHERE relic_id = ?",
                      (relic.id,))
     store.reconcile(path)
     assert [row["relic_id"] for row in _rows(path)] == [kept_relic.id]
     assert len(_secrets(path)) == 1
+    assert _reader_rows(path) == [("group", "family")]
     assert len([f for f in _files(path) if "shared" in f]) == 1
     assert served(path, kept) == FIRST
 
 
+def test_the_hourly_upkeep_ends_a_share_that_reaches_nobody(path, relic):
+    other = save(path, FIRST, slug="other")
+    share(path, other, readers=(FAMILY,), by_link=False)
+    share(path, relic, readers=(BOB,), by_link=False)
+    with db.get_db(path) as conn:
+        conn.execute("DELETE FROM relic_share_readers WHERE name = 'bob'")
+        conn.execute("INSERT INTO relic_share_readers (share_id, kind, name) VALUES ('fedcba9876543210', 'user', 'bob')")
+    store.reconcile(path)
+    assert [row["relic_id"] for row in _rows(path)] == [other.id]
+    assert _reader_rows(path) == [("group", "family")]
+    assert len([f for f in _files(path) if "shared" in f]) == 1
+
+
 def test_the_hourly_upkeep_clears_what_a_restore_left(path, relic):
-    share(path, relic)
+    share(path, relic, readers=(BOB,))
     with db.get_db(path) as conn:
         conn.execute("DELETE FROM relics")
         credentials.set_secret(None, "bob", "relic_share", "fedcba9876543210", "stray", connection=conn)

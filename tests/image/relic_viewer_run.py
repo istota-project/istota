@@ -1,7 +1,7 @@
 """Run inside the browser image: relics in the real viewer, served by the real app on the host.
 
 Arguments: the port the app listens on, the address it is reached at from here,
-and the signed-in session cookie. A forwarder puts the app on this container's
+and the session cookies of the owner and of a member. A forwarder puts the app on this container's
 own loopback, because a browser sends `Sec-Fetch-*` only to an address it
 trusts. `/out`, when it is mounted, gets a picture of each notice. The last
 stdout line is the report.
@@ -19,7 +19,7 @@ from pathlib import Path
 
 from patchright.sync_api import sync_playwright
 
-PORT, UPSTREAM, COOKIE = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+PORT, UPSTREAM, OWNER, READER = int(sys.argv[1]), *sys.argv[2:5]
 APP = f"http://localhost:{PORT}"
 OUT = Path("/out")
 OTHER = "CFG.own + '/istota/relics/' + CFG.mode + '-other/document'"
@@ -88,6 +88,12 @@ def own_address(relic_id):
     return address(relic_id), f"{address(relic_id)}document"
 
 
+def reader_address(relic_id):
+    """The owner's address, which it opens at for a member too once it is shared with them."""
+    ask("share-together", relic_id)
+    return own_address(relic_id)
+
+
 def share_address(relic_id):
     """The same for everybody else, once it is shared."""
     share = json.loads(ask("share", relic_id))
@@ -102,6 +108,11 @@ def load_probe():
                          zone=".probe.example", main_wait=6000)
     probe.serve_dns()
     return server, probe
+
+
+def sign_in(context, cookie):
+    context.clear_cookies()
+    context.add_cookies([{"name": "istota_session", "value": cookie, "url": f"{APP}/istota/", "httpOnly": True}])
 
 
 def new_page(context):
@@ -348,8 +359,63 @@ def device(probe, context, relic):
     done["violations"] = in_page(session, "probeViolations")
     picture(page, "device-removed")
     page.goto(f"{address(relic)}?k={key}")
-    page.get_by_role("heading", name="This opens only for its owner").wait_for()
+    page.get_by_role("heading", name="You can’t open this page").wait_for()
     done["refused_url"] = page.evaluate("location.href")
+    page.close()
+    return done
+
+
+def together(context):
+    """A relic whose entries its owner and a member use together, open in the browser of each."""
+    relic = save("list", WORDS % "https://example.com/")
+    link = f"{APP}/r/{json.loads(ask('share-together', relic))['token']}"
+
+    def add(opened):
+        with opened.expect_response(lambda r: r.url.endswith("/data")) as saved:
+            opened.frame_locator("iframe").locator("#more").click()
+        return saved.value.status
+
+    page, session = new_page(context)
+    frame, notice = page.frame_locator("iframe"), page.locator(".viewer-notices")
+    page.goto(address(relic))
+    add(page)
+    done = {"owner": [frame.locator("#count").text_content(), page.locator("footer").inner_text()]}
+    picture(page, "together-owner")
+
+    sign_in(context, READER)
+    page.goto(address(relic))
+    done["reader"] = [frame.locator("#count").text_content(), page.locator("footer").inner_text()]
+    picture(page, "together-reader")
+    other, _ = new_page(context)
+    other.goto(address(relic))
+    done["saved"] = add(other)
+    add(other)
+    other.goto(link)
+    done["link"] = [other.frame_locator("iframe").locator("#count").text_content(),
+                    other.locator("footer").inner_text()]
+    other.close()
+    page.bring_to_front()
+    visibility(session, "hidden")
+    visibility(session, "visible")
+    notice.get_by_text("Changed by someone else").wait_for()
+    done["changed"] = notice.inner_text()
+    picture(page, "together-changed")
+    notice.get_by_role("button", name="Reload").click()
+    frame.locator("#count", has_text="count 3").wait_for()
+
+    ask("unshare", relic)
+    frame.locator("#more").click()
+    notice.get_by_text("no longer shared with you").wait_for()
+    done["ended"], done["still_shown"] = notice.inner_text(), frame.locator("#count").text_content()
+    done["kept"] = in_page(session, "{...localStorage}")
+    done["violations"] = in_page(session, "probeViolations")
+    picture(page, "together-ended")
+    page.close()
+
+    sign_in(context, OWNER)
+    page, _ = new_page(context)
+    page.goto(address(relic))
+    done["owner_after"] = page.frame_locator("iframe").locator("#count").text_content()
     page.close()
     return done
 
@@ -406,15 +472,19 @@ def run():
         context = playwright.chromium.launch_persistent_context(
             "/tmp/relic-viewer-profile", executable_path="/usr/bin/google-chrome", headless=True, args=["--no-sandbox"],
             ignore_default_args=["--disable-background-networking"])
-        context.add_cookies([{"name": "istota_session", "value": COOKIE, "url": f"{APP}/istota/", "httpOnly": True}])
+        sign_in(context, OWNER)
         report = {"works": works(probe, context)}
         report["device"] = device(probe, context, report["works"]["relic"])
-        context.clear_cookies()
-        context.add_cookies([{"name": "istota_session", "value": COOKIE, "url": f"{APP}/istota/", "httpOnly": True}])
+        sign_in(context, OWNER)
         report["two_devices"] = two_devices(context)
+        report["together"] = together(context)
         report["shared"] = shared(context, report["works"]["relic"])
         control(probe, context)
         report |= ways_out(server, probe, context, own_address, "probe")
+        sign_in(context, READER)
+        probe.reset("together", ("c",))
+        report["together"] |= ways_out(server, probe, context, reader_address, "together")
+        sign_in(context, OWNER)
         probe.reset("shared", ("c",))
         report["shared"] |= ways_out(server, probe, context, share_address, "shared")
         context.close()

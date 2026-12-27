@@ -4,10 +4,12 @@ from datetime import date
 from pathlib import Path
 
 from istota import db, storage
+from istota.groups.policy import user_label
 from istota.lib.date_parse import iso_utc
 from istota.lib.text_match import fts5_match, like_predicate, make_snippet, terms_to_plain, text_matches
 from istota.memory.knowledge_graph import CURRENT_FACT_SQL
 from istota.memory.search import search
+from istota.relics import store as relic_store
 from istota.search.core import Provider, ProviderResult, SearchHit, open_with_deadline
 from istota.search.links import file_link, relic_link, route
 from istota.webui.chat_files import ChatFileError, resolve_chat_file
@@ -131,7 +133,11 @@ def facts(ctx, terms, mode, limit, offset):
 
 
 def relics(ctx, terms, mode, limit, offset):
-    """By title and name. What a page shows or saves is never read here."""
+    """The user's own by title and name, and others' by the title they are served to the user.
+
+    The live title or the name of a shared one would tell that it has a newer
+    version. What a page shows or saves is never read here.
+    """
     if not ctx.config.relics.enabled:
         return ProviderResult([], False)
     with open_with_deadline(lambda **options: db.get_db(ctx.config.db_path, **options), ctx.deadline) as conn:
@@ -139,13 +145,22 @@ def relics(ctx, terms, mode, limit, offset):
             "SELECT id, slug, title, updated_at FROM relics WHERE user_id=? ORDER BY updated_at DESC, slug",
             (ctx.user_id,),
         ).fetchall()
-    matched = [row for row in rows if text_matches(f"{row['title']} {row['slug']}", terms, mode, fold=True)]
+        shared = relic_store.shared_with(conn, ctx.config, ctx.user_id)
+    found = [{"id": row["id"], "title": row["title"], "name": row["slug"], "said": None, "date": row["updated_at"]}
+             for row in rows]
+    for share in shared:
+        owner = " ".join(user_label(ctx.config, share.user_id)["display_name"].split())
+        found.append({"id": share.relic_id, "title": share.title, "name": "", "said": f"Shared by {owner}",
+                      "date": share.created_at})
+    matched = [relic for relic in found
+               if text_matches(f"{relic['title']} {relic['name']}", terms, mode, fold=True)]
+    matched.sort(key=lambda relic: relic["date"], reverse=True)
     hits = []
-    for row in matched[offset:offset + limit]:
-        shown = row["title"] if text_matches(row["title"], terms, "relaxed", fold=True) else row["slug"]
+    for relic in matched[offset:offset + limit]:
+        shown = relic["title"] if text_matches(relic["title"], terms, "relaxed", fold=True) else relic["name"]
         snippet, highlights = make_snippet(shown, terms, fold=True)
-        hits.append(SearchHit(f"relics:{row['id']}", "relic", row["title"], None, snippet, highlights,
-                              iso_utc(row["updated_at"]), relic_link(row["id"]), []))
+        hits.append(SearchHit(f"relics:{relic['id']}", "relic", relic["title"], relic["said"], snippet, highlights,
+                              iso_utc(relic["date"]), relic_link(relic["id"]), []))
     return ProviderResult(hits, len(matched) > offset + limit)
 
 

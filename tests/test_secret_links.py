@@ -527,9 +527,22 @@ class TestRelicDeviceLinks:
             assert secret_links.spent_link(conn, link.id)[1] == "allowed"
         assert secret_links.peek(db_path, token) is None
 
-    def test_sharing_is_not_built_yet(self, db_path):
+    def test_a_link_to_share_names_one_version(self, db_path):
         with pytest.raises(SecretLinkError):
             _issued(db_path, intent="relic_share", params={"relic_id": self.RELIC})
+
+    @pytest.mark.parametrize("readers", [
+        None, [], {}, "bob", ["bob"], [["user"]], [["user", ""]], [["user", 7]], [["room", "x"]],
+        [["user", "bob", "x"]], [["user", "bob"], None], [["user", f"u{n}"] for n in range(51)],
+    ])
+    def test_the_people_it_names_are_a_list_of_kind_and_name(self, db_path, readers):
+        """An empty list would read as the public link does, which names nobody."""
+        params = {"relic_id": self.RELIC, "digest": "0" * 64}
+        with pytest.raises(SecretLinkError):
+            _issued(db_path, intent="relic_share", params={**params, "readers": readers})
+        token, _link = _issued(db_path, intent="relic_share",
+                               params={**params, "readers": [["user", "bob"], ["group", "family"]]})
+        assert secret_links.peek(db_path, token).params["readers"] == [["user", "bob"], ["group", "family"]]
 
 
 class TestRecordFailure:

@@ -18,7 +18,9 @@ istota-skill relics save <file.html> --name trip-plan --title "Trip plan"
 istota-skill relics list
 istota-skill relics link trip-plan
 istota-skill relics share trip-plan
+istota-skill relics share trip-plan --with anna --with "Book club"
 istota-skill relics unshare trip-plan
+istota-skill relics unshare trip-plan --with anna
 istota-skill relics remove trip-plan
 ```
 
@@ -28,18 +30,27 @@ On WhatsApp, SMS or Talk, run `link` after you save a new page. The user gets a 
 
 ## Sharing one with other people
 
-When the user wants somebody else to see a relic, run `share`. It shares nothing by itself: the user gets a message with a link to a page where they look at the relic and choose what is shared and for how long. Say that it follows. Once they have shared it, the address is sent to them, and `list` has it under `shared`, so you can put it in a mail they ask for. Give out only that address: the one from `save` opens for the user alone.
+There are two ways to let somebody else see a relic:
 
-A later save does not reach the people with the link unless the user chose later versions. `list` says when they see an older version; run `share` again if the user wants to share the new one, on the same link. `unshare` stops it for good and needs no approval. A scheduled job can neither share nor read the address.
+- `share --with NAME` for people who have an account here and for the user's groups. They open it at the address from `save`, signed in, and nobody else can. Prefer it when the user names such a person or group. Repeat `--with` for each one.
+- `share` without a name for a public link, which opens for anyone who has it. Use it for somebody with no account here.
 
-What the user saved in the page is never shared. A page that shows only saved entries is empty for other people, so put in the file what they should see.
+Neither shares anything by itself. The user gets a message with a link to a page where they look at the relic, choose what is shared and for how long, and press Share. Say that the link follows, and do not say that something is shared before `list` shows it. Name everybody in one call, because a second link for the same relic replaces the first. What the user shares is added to whoever can open it already.
+
+A name is a person's or group's name or id. On `ambiguous`, ask the user which one they mean and use the `with` of that candidate. On `unknown_recipient`, ask whom they mean. Do not offer the public link in place of a person unless the user agrees that anyone with the link may open it.
+
+`list` has it all under `shared`: `with` names the people and groups, and `address` is the public link, there only while one is on. That address you may put in a mail the user asks for. The one from `save` is of no use to somebody it was not shared with.
+
+A later save does not reach other people unless the user chose later versions. `list` says when they see an older version, and how to offer the new one. `unshare --with NAME` takes one person or group out, and `unshare` alone stops it for everybody and ends the public link for good. Neither needs approval. `still_in_a_group` in the answer names those who can still open it through a group. A scheduled job can take people out, but it can neither share nor read the public address.
+
+Each person has their own entries in a shared page and does not see the user's. The user can choose in the web app, under Files > Relics, that everybody it is shared with uses the same ones, for a shopping list for example. `entries` in `list` says which it is. Visitors with the public link start with an empty page either way, so put in the file what they should see.
 
 ## Writing the page
 
 - Everything goes inline: styles, scripts, pictures and fonts as `data:` addresses. The page can load nothing from outside. `save` refuses with `will_not_load` and a list when something points outside. At most 10 MB.
 - Ordinary links to other sites work. The user sees the address and confirms before one opens.
 - Keep what the user enters in `localStorage`. It is saved with the relic and follows them between devices. You cannot read it.
-- Give each entry in a list a key of its own (`item:<id>`) and write only the one that changed. A list under one key loses what another device added. A page has 500 keys at most, so group many small entries, for example one key for each day.
+- Give each entry in a list a key of its own (`item:<id>`) and write only the one that changed. A list under one key loses what another device or person added. A page has 500 keys at most, so group many small entries, for example one key for each day.
 - Do not call `location.reload()`: it breaks the page until the user opens it again. Redraw instead.
 - No microphone, camera or downloads. `window.print()` works, so give a document a print stylesheet.
 - Make it work by touch at phone size. The page already lies clear of the phone's notch and home bar, so `env(safe-area-inset-*)` is 0 in it. A dashboard says when its data is from.
