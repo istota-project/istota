@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { base } from '$app/paths';
   import { goto } from '$app/navigation';
   import {
@@ -70,12 +71,16 @@
     }
   }
 
+  // Leaving ends the wait; the daemon still finishes the extraction.
+  const unmounted = new AbortController();
+  onDestroy(() => unmounted.abort());
+
   async function doExtract() {
     if (panelId == null) return;
     error = '';
     extracting = true;
     try {
-      const resp = await extractHealthPanel(panelId);
+      const resp = await extractHealthPanel(panelId, unmounted.signal);
       extracted = resp.biomarkers.map((b, idx) => ({
         id: -(idx + 1),
         panel_id: panelId!,

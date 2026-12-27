@@ -23,8 +23,9 @@ import {
   type ImportCommitResult,
   type LedgerSettingsRow,
 } from '$lib/money/api';
+import { answerFetch, STALLED } from '$lib/test/fetchAnswers';
 import { preview } from '$lib/components/money/importFixtures';
-import { notifyWarning } from '@minot/ui/stores/notices';
+import { notifyError, notifyWarning } from '@minot/ui/stores/notices';
 
 vi.mock('$lib/money/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('$lib/money/api')>()),
@@ -252,6 +253,36 @@ describe('the transaction import page', () => {
 
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(getTransactionImport).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps following the classifier past a read nobody answers', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date(Date.parse(COMMITTED_AT) + 60_000));
+    vi.mocked(commitTransactionImport).mockResolvedValue({
+      status: 'ok',
+      batch: committed('pending', { pending: 3, done: 0, failed: 0, updated: 0 }),
+      result: RESULT,
+      mapped_accounts: [],
+      classifier_queued: true,
+    });
+    const real = await vi.importActual<typeof import('$lib/money/api')>('$lib/money/api');
+    vi.mocked(getTransactionImport).mockImplementation(real.getTransactionImport);
+    answerFetch(STALLED, {
+      status: 'ok',
+      batch: committed('done', { pending: 0, done: 3, failed: 0, updated: 2 }),
+      preview: null,
+    });
+    render(Page);
+    await dropFile();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Import 5 transactions' }));
+    await screen.findByText('4 imported · 2 to review');
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toContain(
+        'Classifier updated 2 transactions.',
+      ),
+    );
+    vi.unstubAllGlobals();
   });
 
   it('shows no classifier line when none was queued', async () => {
@@ -619,7 +650,10 @@ describe('a statement that needs converting', () => {
     expect(getConversion).not.toHaveBeenCalled();
 
     await act(() => vi.advanceTimersByTimeAsync(2000));
-    expect(getConversion).toHaveBeenCalledWith(31);
+    expect(getConversion).toHaveBeenCalledWith(31, {
+      timeoutMs: expect.any(Number),
+      signal: expect.any(AbortSignal),
+    });
     await act(() => vi.advanceTimersByTimeAsync(2000));
     expect(getConversion).toHaveBeenCalledTimes(2);
     expect(await screen.findByText('Layout written by the model')).toBeTruthy();
@@ -630,6 +664,64 @@ describe('a statement that needs converting', () => {
 
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(getConversion).toHaveBeenCalledTimes(2);
+  });
+
+  it('goes on past a read nobody answers and one that is dropped', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const real = await vi.importActual<typeof import('$lib/money/api')>('$lib/money/api');
+    vi.mocked(getConversion).mockImplementation(real.getConversion);
+    const reading = conversion({ state: 'pending', method: '', checks: {}, rows: [] });
+    answerWith(reading);
+    const fetch = answerFetch(STALLED, new TypeError('Failed to fetch'), {
+      status: 'ok',
+      conversion: conversion(),
+    });
+    render(Page);
+    await dropFile();
+    await screen.findByText(/Reading the statement/);
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(await screen.findByText('3 rows')).toBeTruthy();
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(
+      Array(3).fill(expect.stringMatching(/\/transactions\/conversions\/31$/)),
+    );
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    [404, 'That statement was cancelled elsewhere.'],
+    [403, 'Money is switched off'],
+  ])('stops following a conversion the server refuses with a %i', async (status, message) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    answerWith(conversion({ state: 'pending', method: '', checks: {}, rows: [] }));
+    vi.mocked(getConversion).mockRejectedValue(
+      new ApiError(status, { error: 'Money is switched off' }),
+    );
+    render(Page);
+    await dropFile();
+    await screen.findByText(/Reading the statement/);
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(status === 404 ? notifyWarning : notifyError).toHaveBeenCalledWith(
+      message,
+      expect.anything(),
+    );
+    expect(screen.queryByText(/Reading the statement/)).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(getConversion).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts no read for a file that finishes uploading after the page has gone', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let uploaded!: (resp: never) => void;
+    vi.mocked(stageTransactionImport).mockReturnValue(
+      new Promise((resolve) => (uploaded = resolve)),
+    );
+    render(Page);
+    await dropFile();
+    await waitFor(() => expect(stageTransactionImport).toHaveBeenCalled());
+    cleanup();
+    uploaded({ status: 'ok', conversion: conversion({ state: 'pending' }) } as never);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(getConversion).not.toHaveBeenCalled();
   });
 
   it('picks the existing import account the hint names, and stages with it', async () => {

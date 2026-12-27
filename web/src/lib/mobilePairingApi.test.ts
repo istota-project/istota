@@ -64,7 +64,9 @@ describe('QR sign-in code API', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
     const controller = new AbortController();
-    expect(await getMobilePairing(4, controller.signal)).toEqual({ status: 'signing_in' });
+    expect(await getMobilePairing(4, { signal: controller.signal })).toEqual({
+      status: 'signing_in',
+    });
     expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/api\/mobile\/pairings\/4$/);
     expect(fetchMock.mock.calls[0][1]?.signal).toBe(controller.signal);
   });

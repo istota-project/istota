@@ -10,6 +10,8 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { get } from 'svelte/store';
+import { answerFetch, STALLED } from './test/fetchAnswers';
+import { getConversion, getTransactionImport } from './money/api';
 
 type Api = typeof import('./api');
 type Connectivity = typeof import('./stores/connectivity');
@@ -255,6 +257,72 @@ describe('a read that never answers', () => {
     );
     await vi.advanceTimersByTimeAsync(20_000);
     expect(await Promise.race([failed, Promise.resolve('hanging')])).toBe(true);
+  });
+});
+
+describe('a read with a time limit and a caller that can cancel it', () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const outcomeOf = (read: Promise<unknown>) =>
+    read.then(
+      () => 'answered',
+      () => 'failed',
+    );
+
+  it('is reported as a gap when the limit passes', async () => {
+    answerFetch(STALLED);
+    const outcome = outcomeOf(
+      api.getAdminDoctor({ timeoutMs: 5_000, signal: new AbortController().signal }),
+    );
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(get(connectivity.online)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await outcome).toBe('failed');
+    expect(get(connectivity.online)).toBe(false);
+  });
+
+  it('is not reported when the caller cancels it', async () => {
+    const fetch = answerFetch(STALLED);
+    const caller = new AbortController();
+    const outcome = outcomeOf(api.getAdminDoctor({ timeoutMs: 5_000, signal: caller.signal }));
+    caller.abort();
+    expect(await outcome).toBe('failed');
+    expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    // The limit went with the request.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(get(connectivity.online)).toBe(true);
+  });
+
+  it('is not sent to a server when the caller had already gone', async () => {
+    answerFetch(STALLED);
+    const outcome = outcomeOf(
+      api.getAdminDoctor({ timeoutMs: 5_000, signal: AbortSignal.abort() }),
+    );
+    expect(await outcome).toBe('failed');
+    expect(get(connectivity.online)).toBe(true);
+  });
+
+  it.each([
+    ['the doctor report', (limits: object) => api.getAdminDoctor(limits)],
+    ['a QR sign-in', (limits: object) => api.getMobilePairing(4, limits)],
+    ['the relics', (limits: object) => api.getRelics(limits)],
+    ['a mail account test', (limits: object) => api.getMailAccountTest('abc', limits)],
+    ['the shared blocks', (limits: object) => api.getSharedBlocks(limits)],
+    ['a group briefing run', (limits: object) => api.getGroupBriefingRun('g', 'n', 4, limits)],
+    ['the scheduled jobs', (limits: object) => api.getScheduledJobs(limits)],
+    ['a statement conversion', (limits: object) => getConversion(31, limits)],
+    ['a transaction import', (limits: object) => getTransactionImport(9, limits)],
+  ])('keeps to both: %s', async (_name, read) => {
+    answerFetch(STALLED);
+    const limited = outcomeOf(read({ timeoutMs: 1_000 }));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await Promise.race([limited, 'hanging'])).toBe('failed');
+    const caller = new AbortController();
+    const cancelled = outcomeOf(read({ timeoutMs: 1_000, signal: caller.signal }));
+    caller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await Promise.race([cancelled, 'hanging'])).toBe('failed');
   });
 });
 

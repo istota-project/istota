@@ -31,7 +31,8 @@
   } from '$lib/api';
   import { Alert, Button, CopyField, Modal } from '@minot/ui';
   import QrCode from '$lib/components/QrCode.svelte';
-  import { pause } from '$lib/doctorRun';
+  import { POLL_TIMEOUT_MS } from '$lib/requestLimits';
+  import { waitForAnswer } from '$lib/waitForAnswer';
 
   interface Props {
     open: boolean;
@@ -122,7 +123,7 @@
   async function lastLook(id: number, signal: AbortSignal | undefined) {
     let status: PairingStatus = 'expired';
     try {
-      ({ status } = await getMobilePairing(id, signal));
+      ({ status } = await getMobilePairing(id, { timeoutMs: POLL_TIMEOUT_MS, signal }));
     } catch {
       // The countdown has already answered.
     }
@@ -142,34 +143,31 @@
   }
 
   async function follow(id: number, signal: AbortSignal) {
-    const until = Date.now() + POLL_LIMIT_MS;
-    let failures = 0;
-    while (Date.now() < until) {
-      await pause(POLL_MS, signal);
+    let status: PairingStatus | null;
+    try {
+      status = await waitForAnswer(
+        (limits) => getMobilePairing(id, limits),
+        (read) => {
+          settle(read.status);
+          return read.status === 'pending' || read.status === 'signing_in'
+            ? undefined
+            : read.status;
+        },
+        {
+          pollMs: POLL_MS,
+          deadlineMs: POLL_LIMIT_MS,
+          maxFailures: MAX_POLL_FAILURES,
+          signal,
+        },
+      );
+    } catch (e) {
       if (signal.aborted) return;
-      let status: PairingStatus;
-      try {
-        ({ status } = await getMobilePairing(id, signal));
-      } catch (e) {
-        if (signal.aborted) return;
-        if (e instanceof AuthError) {
-          onAuthLost();
-          return;
-        }
-        failures += 1;
-        if (failures >= MAX_POLL_FAILURES) {
-          if (view.kind === 'code') view = { ...view, lost: true };
-          return;
-        }
-        continue;
-      }
-      if (signal.aborted) return;
-      failures = 0;
-      settle(status);
-      if (status !== 'pending' && status !== 'signing_in') return;
+      if (e instanceof AuthError) onAuthLost();
+      else if (view.kind === 'code') view = { ...view, lost: true };
+      return;
     }
     // A sign-in still unfinished this long after the scan is not coming.
-    if (!signal.aborted) settle('expired');
+    if (!status && !signal.aborted) settle('expired');
   }
 
   function stop() {

@@ -1,4 +1,5 @@
 import { getAdminDoctor, requestDoctorRun, type DoctorReport } from '$lib/api';
+import { waitForAnswer } from '$lib/waitForAnswer';
 
 // The daemon answers a request on its next tick (a second or so) and a deep
 // run spawns a sandbox namespace, so this is generous; past it the daemon is
@@ -24,23 +25,9 @@ export interface DoctorRunOptions {
   signal?: AbortSignal;
 }
 
-/** Wait `ms`, or less if `signal` aborts first. Shared with the QR sign-in dialog's poll. */
-export function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal?.aborted) return resolve();
-    const done = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal?.addEventListener('abort', done, { once: true });
-  });
-}
-
 /**
- * Ask the daemon for a doctor run and poll `/admin/doctor` until it answers
- * that request or `WAIT_MS` passes. Errors from either call propagate, except
+ * Ask the daemon for a doctor run and read `/admin/doctor` until it answers
+ * that request or `WAIT_MS` passes. A refused request or read propagates, except
  * once `signal` has aborted: then the result is `cancelled` and nothing is
  * thrown, so a caller that has gone raises no notice on another page.
  */
@@ -50,33 +37,29 @@ export async function waitForDoctorRun(
 ): Promise<DoctorRunResult> {
   let report: DoctorReport | null = null;
   let askedDeep = deep;
-  const cancelled = (): DoctorRunResult => ({
-    answered: false,
-    cancelled: true,
-    deep: askedDeep,
-    report,
-  });
+  let answered = false;
   try {
     const asked = await requestDoctorRun(deep);
     askedDeep = asked.deep;
-    if (signal?.aborted) return cancelled();
-    const until = Date.now() + WAIT_MS;
-    while (Date.now() < until) {
-      await pause(POLL_MS, signal);
-      if (signal?.aborted) return cancelled();
-      const next = await getAdminDoctor();
-      if (signal?.aborted) return cancelled();
-      report = next;
-      onReport?.(report);
-      // The daemon's own marker, not a report's request_id: the next sweep
-      // overwrites that, and a failed run still answers.
-      if (report.answered?.id === asked.id) {
-        return { answered: true, cancelled: false, deep: asked.deep, report };
-      }
-    }
-    return { answered: false, cancelled: false, deep: asked.deep, report };
+    const answer = await waitForAnswer(
+      getAdminDoctor,
+      (next) => {
+        report = next;
+        onReport?.(next);
+        // The daemon's own marker, not a report's request_id: the next sweep
+        // overwrites that, and a failed run still answers.
+        return next.answered?.id === asked.id ? next : undefined;
+      },
+      { pollMs: POLL_MS, deadlineMs: WAIT_MS, signal },
+    );
+    answered = answer !== null;
   } catch (e) {
-    if (signal?.aborted) return cancelled();
-    throw e;
+    if (!signal?.aborted) throw e;
   }
+  return {
+    answered,
+    cancelled: !answered && signal?.aborted === true,
+    deep: askedDeep,
+    report,
+  };
 }

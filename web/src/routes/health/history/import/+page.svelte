@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
   import { Plus, X } from '@lucide/svelte';
   import { base } from '$app/paths';
@@ -46,6 +47,10 @@
   let nextId = 1;
   let parsed: Row[] = $state([]);
 
+  // Leaving ends the wait; the daemon still finishes the extraction.
+  const unmounted = new AbortController();
+  onDestroy(() => unmounted.abort());
+
   async function doExtract() {
     if (!file) return;
     error = '';
@@ -54,7 +59,7 @@
     documentId = null;
     extracting = true;
     try {
-      const out = await extractEncounters(file);
+      const out = await extractEncounters(file, unmounted.signal);
       documentId = out.document_id;
       parsed = out.rows.map((row) => ({
         ...row,

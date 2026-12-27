@@ -30,6 +30,7 @@ import {
 } from '$lib/api';
 import Page from './+page.svelte';
 import { browserNavigation } from '$lib/components/setup/finishing';
+import { answerFetch, STALLED } from '$lib/test/fetchAnswers';
 
 const MODELS = {
   anthropic: { base_url: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-6' },
@@ -2151,6 +2152,15 @@ describe('a re-run over a configured stack', () => {
     afterEach(() => {
       vi.useRealTimers();
       vi.unstubAllGlobals();
+    });
+
+    it('gives up on a poll left on a dead connection and asks again', async () => {
+      const fetch = answerFetch(STALLED);
+      await openRerun('review');
+      await fireEvent.click(await screen.findByRole('button', { name: 'Finish setup' }));
+      await screen.findByText('Settings saved');
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(fetch.mock.calls.length).toBeGreaterThan(1);
     });
 
     it('says the stack is restarting, not that it is starting for the first time', async () => {

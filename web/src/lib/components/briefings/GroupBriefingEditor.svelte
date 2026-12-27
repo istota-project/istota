@@ -1,6 +1,6 @@
 <script lang="ts">
   import { createConfirm } from '@minot/ui/ui/confirm.svelte';
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { base } from '$app/paths';
   import {
     getGroup,
@@ -54,6 +54,7 @@
   import { briefingsRefreshNonce } from '$lib/stores/briefings';
   import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
   import { getCurrentUser } from '$lib/userContext';
+  import { waitForAnswer } from '$lib/waitForAnswer';
   import { formatDateTime } from '@minot/ui/dateFormat';
   import BlockBuilder from './BlockBuilder.svelte';
   import BriefingEdition from './BriefingEdition.svelte';
@@ -456,9 +457,9 @@
     busy = true;
     try {
       const created = await runGroupBriefing(group, name, kind, crypto.randomUUID());
-      pending = created;
       runs = [created, ...runs];
       runsTotal += 1;
+      void follow(created);
     } catch (e) {
       fail(e);
     } finally {
@@ -466,34 +467,31 @@
     }
   }
 
-  // Follow a run the owner just started until it settles.
-  $effect(() => {
-    const current = pending;
-    if (!current) return;
-    let active = true;
-    const timer = setTimeout(async () => {
-      try {
-        const next = await getGroupBriefingRun(group, name, current.id);
-        if (!active) return;
-        runs = runs.map((r) => (r.id === next.id ? next : r));
-        if (['queued', 'researching', 'generating'].includes(next.state)) pending = next;
-        else {
-          pending = null;
-          if (next.state === 'preview_ready') viewing = next;
-          if (next.state === 'published') await loadDeliveries();
-        }
-      } catch (e) {
-        if (active) {
-          pending = null;
-          fail(e);
-        }
-      }
-    }, 1500);
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  });
+  const unmounted = new AbortController();
+  onDestroy(() => unmounted.abort());
+
+  /** Follow a run the owner just started until it settles. The daemon ends it, so there is no deadline. */
+  async function follow(started: GroupBriefingRun) {
+    const { signal } = unmounted;
+    pending = started;
+    try {
+      const settled = await waitForAnswer(
+        (limits) => getGroupBriefingRun(group, name, started.id, limits),
+        (next) => {
+          runs = runs.map((r) => (r.id === next.id ? next : r));
+          return ['queued', 'researching', 'generating'].includes(next.state) ? undefined : next;
+        },
+        { pollMs: 1500, signal },
+      );
+      pending = null;
+      if (settled?.state === 'preview_ready') viewing = settled;
+      if (settled?.state === 'published') await loadDeliveries();
+    } catch (e) {
+      if (signal.aborted) return;
+      pending = null;
+      fail(e);
+    }
+  }
 
   async function retry() {
     const target = retrying.target;

@@ -8,12 +8,11 @@
     type ConfigRequest,
   } from '$lib/api';
   import { Alert, Button, Card, Spinner } from '@minot/ui';
+  import { waitForAnswer } from '$lib/waitForAnswer';
   import {
     NOT_PICKED_UP_MS,
     POLL_MS,
-    POLL_TIMEOUT_MS,
     RESTART_DEADLINE_MS,
-    backoffMs,
     restartPollTimeoutMs,
     restartedAfter,
   } from './progress';
@@ -29,61 +28,76 @@
   let { requestId, onApplied, onDismiss }: Props = $props();
 
   let request = $state<ConfigRequest | null>(null);
-  let phase = $state<'following' | 'restarting' | 'finished' | 'lost'>('following');
+  let phase = $state<'following' | 'restarting' | 'finished' | 'lost' | 'refused'>('following');
   let notPickedUp = $state(false);
   let unreachable = $state(false);
   let cancelling = $state(false);
   let cancelError = $state('');
-  let active = true;
+  let refusal = $state('');
+  const waiting = new AbortController();
+  const { signal } = waiting;
 
   const TERMINAL = new Set(['applied', 'unchanged', 'refused', 'failed', 'cancelled']);
 
-  function sleep(ms: number) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+  /** Follow the request to its end, and an applied one to the restarted process. */
+  async function follow() {
+    try {
+      const done = await waitForRequest();
+      if (!done) return;
+      if (done.status === 'applied') await waitForRestart(done.finished_at);
+      else phase = 'finished';
+    } catch (e) {
+      if (signal.aborted) return;
+      phase = 'refused';
+      refusal = e instanceof Error ? e.message : '';
+    }
   }
 
-  async function follow() {
+  /** Null only once the page has gone or the change was cancelled here. */
+  function waitForRequest() {
     const since = Date.now();
-    let failures = 0;
-    while (active) {
-      try {
-        request = await getConfigRequest(requestId, POLL_TIMEOUT_MS);
-        failures = 0;
-        unreachable = false;
-      } catch {
-        failures += 1;
-        unreachable = true;
-      }
-      if (request && TERMINAL.has(request.status)) break;
+    const checkPickedUp = () => {
       notPickedUp = request?.status === 'pending' && Date.now() - since >= NOT_PICKED_UP_MS;
-      await sleep(failures ? backoffMs(failures) : POLL_MS);
-    }
-    if (!active || !request) return;
-    if (request.status === 'applied') await waitForRestart(request.finished_at);
-    else phase = 'finished';
+    };
+    return waitForAnswer(
+      // No signal: a read left behind ends at its own limit.
+      ({ timeoutMs }) => getConfigRequest(requestId, timeoutMs),
+      (next) => {
+        request = next;
+        unreachable = false;
+        checkPickedUp();
+        return TERMINAL.has(next.status) ? next : undefined;
+      },
+      {
+        pollMs: POLL_MS,
+        readAtOnce: true,
+        signal,
+        onFailure: () => {
+          unreachable = true;
+          checkPickedUp();
+        },
+      },
+    );
   }
 
   /** After `applied` the host restarts the stack; the result is only the new
    *  state once a process that started after the change answers. */
   async function waitForRestart(finishedAt: string | null) {
     phase = 'restarting';
-    const deadline = Date.now() + RESTART_DEADLINE_MS;
-    let failures = 0;
-    while (active && Date.now() < deadline) {
-      try {
-        const view = await getAdminConfig(restartPollTimeoutMs(failures));
-        failures = 0;
-        if (restartedAfter(view.started_at, finishedAt)) {
-          phase = 'finished';
-          onApplied(view);
-          return;
-        }
-      } catch {
-        failures += 1;
-      }
-      await sleep(failures ? backoffMs(failures) : POLL_MS);
-    }
-    if (active) phase = 'lost';
+    const view = await waitForAnswer(
+      ({ timeoutMs }) => getAdminConfig(timeoutMs),
+      (next) => (restartedAfter(next.started_at, finishedAt) ? next : undefined),
+      {
+        pollMs: POLL_MS,
+        readAtOnce: true,
+        deadlineMs: RESTART_DEADLINE_MS,
+        readTimeoutMs: restartPollTimeoutMs,
+        signal,
+      },
+    );
+    if (signal.aborted) return;
+    phase = view ? 'finished' : 'lost';
+    if (view) onApplied(view);
   }
 
   async function cancel() {
@@ -92,6 +106,8 @@
     try {
       await cancelConfigRequest(requestId);
       request = request ? { ...request, status: 'cancelled' } : request;
+      phase = 'finished';
+      waiting.abort();
     } catch (e) {
       cancelError = e instanceof Error ? e.message : 'The request could not be cancelled.';
     } finally {
@@ -101,9 +117,7 @@
 
   onMount(() => {
     void follow();
-    return () => {
-      active = false;
-    };
+    return () => waiting.abort();
   });
 </script>
 
@@ -116,6 +130,11 @@
       <code>istota-stack down</code>, then <code>istota-stack up</code>. The change's history is
       kept for when the web returns.
     </Alert>
+  {:else if phase === 'refused'}
+    <Alert appearance="inline" variant="warn">
+      This page can no longer follow this change. Reload it to see where the change stands.
+    </Alert>
+    {#if refusal}<p class="caption">{refusal}</p>{/if}
   {:else if phase === 'restarting'}
     <p><Spinner /> Applied. Waiting for Istota to restart…</p>
   {:else if !request || request.status === 'pending'}
@@ -166,7 +185,7 @@
     <pre class="output">{request.output_text}</pre>
   {/if}
 
-  {#if phase === 'finished' || phase === 'lost'}
+  {#if phase === 'finished' || phase === 'lost' || phase === 'refused'}
     <div class="form-actions">
       <Button variant="secondary" onclick={onDismiss}>Dismiss</Button>
     </div>

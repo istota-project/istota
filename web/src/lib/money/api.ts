@@ -4,6 +4,7 @@ import { base } from '$app/paths';
 // own and exported it, so `e instanceof AuthError` was `false` across the two
 // modules — latent only because no file imported from both.
 import { AuthError } from '$lib/api';
+import { limitRequest, type RequestLimits } from '$lib/requestLimits';
 
 /**
  * A non-OK response, carrying the status and the parsed error envelope.
@@ -29,23 +30,35 @@ class ApiError extends Error {
   }
 }
 
-async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  // `base` is istota's URL prefix (e.g. /istota). Money's routes live under /api/money.
-  const resp = await fetch(`${base}/api/money${path}`, {
-    ...init,
-    credentials: 'same-origin',
-  });
-  if (resp.status === 401) throw new AuthError();
-  if (!resp.ok) {
-    let payload: any = null;
-    try {
-      payload = await resp.json();
-    } catch {
-      // Non-JSON error body — the status alone has to carry the message.
+async function apiFetch<T>(
+  path: string,
+  init?: RequestInit,
+  callerLimits: RequestLimits = {},
+): Promise<T> {
+  const limits = limitRequest(callerLimits);
+  try {
+    // `base` is istota's URL prefix (e.g. /istota). Money's routes live under /api/money.
+    const resp = await fetch(`${base}/api/money${path}`, {
+      ...init,
+      credentials: 'same-origin',
+      // As `lib/api.ts` has it: a stalled read would hold back its own retry.
+      ...(limits.signal ? { signal: limits.signal, cache: 'no-store' } : {}),
+    });
+    if (resp.status === 401) throw new AuthError();
+    if (!resp.ok) {
+      let payload: any = null;
+      try {
+        payload = await resp.json();
+      } catch {
+        // Non-JSON error body — the status alone has to carry the message.
+      }
+      throw new ApiError(resp.status, payload);
     }
-    throw new ApiError(resp.status, payload);
+    // Awaited, so the limit covers the body too.
+    return await resp.json();
+  } finally {
+    limits.release();
   }
-  return resp.json();
 }
 
 export interface AccountRow {
@@ -3165,8 +3178,9 @@ export async function stageTransactionImport(
 /** The preview while staged (null afterwards), and the batch's counts. */
 export async function getTransactionImport(
   batchId: number,
+  limits?: RequestLimits,
 ): Promise<{ status: string; batch: ImportBatch; preview: ImportPreview | null }> {
-  return apiFetch(`/transactions/import/${batchId}`);
+  return apiFetch(`/transactions/import/${batchId}`, undefined, limits);
 }
 
 /** 409 with `unmapped_accounts` while any account in the batch is unmapped. */
@@ -3326,8 +3340,8 @@ export interface StageConversionInput {
 }
 
 /** The page polls this while the daemon reads the statement. 404 once cancelled. */
-export async function getConversion(id: number): Promise<ConversionAnswer> {
-  return apiFetch(`/transactions/conversions/${id}`);
+export async function getConversion(id: number, limits?: RequestLimits): Promise<ConversionAnswer> {
+  return apiFetch(`/transactions/conversions/${id}`, undefined, limits);
 }
 
 /**

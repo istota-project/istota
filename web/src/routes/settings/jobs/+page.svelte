@@ -37,6 +37,7 @@
   import { notifyError, notifySuccess, notifyWarning } from '@minot/ui/stores/notices';
   import { createConfirm } from '@minot/ui/ui/confirm.svelte';
   import { latest } from '@minot/ui/ui/latest';
+  import { waitForAnswer } from '$lib/waitForAnswer';
 
   const LIST_HREF = `${base}/settings/jobs`;
   const CONFIG_EDITOR_HREF = `${base}/files?view=config`;
@@ -56,12 +57,12 @@
   let syncIsSlow = $state(false);
   const deleting = createConfirm<ScheduledJob>();
   const loads = latest();
-  const syncWaits = latest();
-  let syncTimer: ReturnType<typeof setTimeout> | undefined;
+  let syncWait = new AbortController();
+  let destroyed = false;
   onDestroy(() => {
+    destroyed = true;
     loads.dispose();
-    syncWaits.dispose();
-    clearTimeout(syncTimer);
+    syncWait.abort();
   });
 
   // A pending row has a null id too, so nothing selected must not match it.
@@ -106,21 +107,22 @@
     if (!wasNew) notifyWarning(JOB_GONE);
   }
 
-  /** `quiet` is a read nobody asked for, which says nothing when it fails. */
-  async function refresh({ quiet = false } = {}) {
+  function show(result: ScheduledJobs) {
+    const first = data === null;
+    data = result;
+    loadError = '';
+    if (first) selectedId = selection.current()?.job ?? null;
+    leaveIfGone();
+  }
+
+  async function refresh() {
     const current = loads.next();
     try {
       const result = await getScheduledJobs();
-      if (!current()) return;
-      const first = data === null;
-      data = result;
-      loadError = '';
-      if (first) selectedId = selection.current()?.job ?? null;
-      leaveIfGone();
+      if (current()) show(result);
     } catch (e) {
       if (!current()) return;
       if (e instanceof AuthError) identity.expireSession();
-      else if (quiet) return;
       else if (data) notifyError((e as Error).message || FALLBACK_LOAD_ERROR);
       else loadError = (e as Error).message || FALLBACK_LOAD_ERROR;
     } finally {
@@ -137,22 +139,37 @@
   onMount(refresh);
 
   /** A save leaves the row to the daemon's next sync, about a minute away, so read until
-   *  no row is pending, each read awaited before the next is timed. */
+   *  no row is pending. Nobody asked for these reads, so a failed one says nothing. */
   async function waitForSync() {
-    const current = syncWaits.next();
-    clearTimeout(syncTimer);
+    syncWait.abort();
+    // A save can finish after the page has gone.
+    if (destroyed) return;
+    syncWait = new AbortController();
+    const { signal } = syncWait;
     syncIsSlow = false;
-    const deadline = Date.now() + SYNC_WAIT_MS;
-    await refresh();
-    while (current() && anyPending) {
-      if (Date.now() >= deadline) {
-        syncIsSlow = true;
-        return;
-      }
-      await new Promise((resolve) => {
-        syncTimer = setTimeout(resolve, SYNC_READ_MS);
-      });
-      if (current()) await refresh({ quiet: true });
+    let current = () => true;
+    try {
+      const synced = await waitForAnswer(
+        (limits) => {
+          current = loads.next();
+          return getScheduledJobs(limits);
+        },
+        (result) => {
+          // An action's own refresh is newer than this read.
+          if (!current()) return undefined;
+          show(result);
+          return !anyPending || undefined;
+        },
+        { pollMs: SYNC_READ_MS, readAtOnce: true, deadlineMs: SYNC_WAIT_MS, signal },
+      );
+      if (synced || signal.aborted) return;
+      if (anyPending) syncIsSlow = true;
+      // The new row never came, so no read since the save has worked.
+      else notifyError(FALLBACK_LOAD_ERROR);
+    } catch (e) {
+      if (signal.aborted) return;
+      if (e instanceof AuthError) identity.expireSession();
+      else notifyError((e as Error).message || FALLBACK_LOAD_ERROR);
     }
   }
 

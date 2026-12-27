@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { X } from '@lucide/svelte';
   import { goto } from '$app/navigation';
   import { base } from '$app/paths';
@@ -69,6 +69,10 @@
     if (rows.length === 0) error = nothing;
   }
 
+  // Leaving ends the wait; the daemon still finishes the extraction.
+  const unmounted = new AbortController();
+  onDestroy(() => unmounted.abort());
+
   async function doExtract() {
     if (!file) return;
     error = '';
@@ -77,7 +81,7 @@
     documentId = null;
     extracting = true;
     try {
-      const out = await extractImmunizations(file);
+      const out = await extractImmunizations(file, unmounted.signal);
       documentId = out.document_id;
       warnings = out.warnings || [];
       take(out.rows, 'No immunizations were found in this file.');

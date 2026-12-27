@@ -45,6 +45,7 @@
     type StagedImport,
   } from '$lib/money/api';
   import { conversionOpen } from '$lib/money/statementConversion';
+  import { waitForAnswer } from '$lib/waitForAnswer';
   import { IMPORT_SOURCES } from '$lib/money/importSources';
   import {
     balanceSheetAccounts,
@@ -239,7 +240,7 @@
       const resp = await stageTransactionImport(picked, opts);
       if (isConversionAnswer(resp)) {
         conversion = resp.conversion;
-        if (conversionOpen(resp.conversion)) schedulePoll(() => pollConversion(resp.conversion.id));
+        if (conversionOpen(resp.conversion)) void followConversion(resp.conversion.id);
       } else {
         showStaged(resp);
       }
@@ -284,7 +285,7 @@
   }
 
   function reset() {
-    stopPolling();
+    stopWaiting();
     if (result) void loadRecent();
     file = null;
     conversion = null;
@@ -313,21 +314,26 @@
 
   // ----- a converted statement -----
 
-  async function pollConversion(id: number) {
+  async function followConversion(id: number) {
+    const signal = nextWait();
     try {
-      const resp = await getConversion(id);
-      if (destroyed || conversion?.id !== id) return;
-      conversion = resp.conversion;
+      await waitForAnswer(
+        (limits) => getConversion(id, limits),
+        (resp) => {
+          conversion = resp.conversion;
+          return !conversionOpen(resp.conversion) || undefined;
+        },
+        { pollMs: POLL_MS, signal },
+      );
     } catch (e) {
-      if (destroyed || conversion?.id !== id) return;
+      if (signal.aborted) return;
+      reset();
       if (e instanceof ApiError && e.status === 404) {
-        reset();
         notifyWarning('That statement was cancelled elsewhere.', NOTICE);
-        return;
+      } else {
+        notifyError(e instanceof Error ? e.message : 'Could not read the statement', NOTICE);
       }
-      // A missed read keeps the last state; the next one tries again.
     }
-    if (conversion && conversionOpen(conversion)) schedulePoll(() => pollConversion(id));
   }
 
   async function continueConversion(input: StageConversionInput) {
@@ -363,7 +369,7 @@
   // (the effect above); the failed one is removed beside it.
   async function retryConversion() {
     const target = conversion;
-    stopPolling();
+    stopWaiting();
     conversion = null;
     if (!target) return;
     try {
@@ -389,8 +395,7 @@
       preview = null;
       now = Date.now();
       if (resp.classifier_queued || classifierOpen(resp.batch.model_state)) {
-        const batchId = resp.batch.id;
-        schedulePoll(() => pollOnce(batchId));
+        void followClassifier(resp.batch.id);
       }
     } catch (e) {
       if (
@@ -429,40 +434,45 @@
     }
   }
 
-  // ----- polling: a conversion the daemon is reading, then the classifier line -----
+  // ----- waiting: a conversion the daemon is reading, then the classifier line -----
 
-  let pollTimer: ReturnType<typeof setTimeout> | null = null;
+  // One at a time. Neither has a deadline here: the daemon ends both.
+  let wait = new AbortController();
   let destroyed = false;
 
-  function stopPolling() {
-    if (pollTimer) clearTimeout(pollTimer);
-    pollTimer = null;
+  function stopWaiting() {
+    wait.abort();
   }
 
-  function schedulePoll(read: () => Promise<void>) {
-    stopPolling();
-    pollTimer = setTimeout(() => {
-      pollTimer = null;
-      void read();
-    }, POLL_MS);
+  function nextWait(): AbortSignal {
+    stopWaiting();
+    // An upload can finish after the page has gone.
+    if (!destroyed) wait = new AbortController();
+    return wait.signal;
   }
 
-  async function pollOnce(batchId: number) {
+  async function followClassifier(batchId: number) {
+    const signal = nextWait();
+    // The line says so when the classifier has not started for a while.
+    const tick = () => (now = Date.now());
     try {
-      const resp = await getTransactionImport(batchId);
-      if (destroyed || batch?.id !== batchId) return;
-      batch = resp.batch;
+      await waitForAnswer(
+        (limits) => getTransactionImport(batchId, limits),
+        (resp) => {
+          tick();
+          batch = resp.batch;
+          return !classifierOpen(resp.batch.model_state) || undefined;
+        },
+        { pollMs: POLL_MS, signal, onFailure: tick },
+      );
     } catch {
-      // A missed read keeps the last line; the next one tries again.
+      // A read the server refuses keeps the last line, which only reports.
     }
-    if (destroyed || batch?.id !== batchId) return;
-    now = Date.now();
-    if (classifierOpen(batch.model_state)) schedulePoll(() => pollOnce(batchId));
   }
 
   onDestroy(() => {
     destroyed = true;
-    stopPolling();
+    stopWaiting();
   });
 
   const modelLine = $derived(batch && result ? classifierLine(batch, now) : null);

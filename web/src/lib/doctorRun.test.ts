@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
+import { answerFetch, STALLED } from '$lib/test/fetchAnswers';
 const api = vi.hoisted(() => ({}) as ApiDouble);
 vi.mock('$lib/api', () => api);
 await fillApiDouble(api, { getAdminDoctor: vi.fn(), requestDoctorRun: vi.fn() });
@@ -7,6 +8,7 @@ import { POLL_MS, WAIT_MS, waitForDoctorRun } from './doctorRun';
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
@@ -112,4 +114,25 @@ it('swallows a failure that lands after the abort rather than throwing it', asyn
   const result = await pending;
   expect(result.cancelled).toBe(true);
   expect(api.getAdminDoctor).not.toHaveBeenCalled();
+});
+
+it('goes on past a report nobody sends and one that is dropped', async () => {
+  vi.useFakeTimers();
+  const real = await vi.importActual<typeof import('$lib/api')>('$lib/api');
+  api.requestDoctorRun.mockResolvedValue({ id: 'r5', deep: false });
+  api.getAdminDoctor.mockImplementation(real.getAdminDoctor);
+  answerFetch(STALLED, new TypeError('Failed to fetch'), report({ id: 'r5', deep: false }));
+  const pending = waitForDoctorRun(false);
+  await vi.advanceTimersByTimeAsync(20_000);
+  await expect(pending).resolves.toMatchObject({ answered: true, cancelled: false });
+});
+
+it('ends with the reason when the server refuses the report', async () => {
+  vi.useFakeTimers();
+  api.requestDoctorRun.mockResolvedValue({ id: 'r6', deep: false });
+  api.getAdminDoctor.mockRejectedValue(Object.assign(new Error('admin only'), { status: 403 }));
+  const settled = expect(waitForDoctorRun(false)).rejects.toThrow('admin only');
+  await vi.advanceTimersByTimeAsync(POLL_MS);
+  await settled;
+  expect(api.getAdminDoctor).toHaveBeenCalledTimes(1);
 });

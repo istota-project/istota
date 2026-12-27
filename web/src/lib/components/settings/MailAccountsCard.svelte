@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import {
     AuthError,
     deleteMailAccount,
@@ -64,13 +65,19 @@
     return count === 1 ? '1 held message' : `${count} held messages`;
   }
 
+  // Leaving ends a test's wait; the daemon still finishes it.
+  const unmounted = new AbortController();
+  onDestroy(() => unmounted.abort());
+
   async function test(account: MailAccount) {
     if (!writable || tests[account.id]?.state === 'running') return;
     tests[account.id] = { state: 'running' };
     try {
-      const result = await waitForMailAccountTest(account.id);
+      const result = await waitForMailAccountTest(account.id, unmounted.signal);
+      if (unmounted.signal.aborted) return;
       tests[account.id] = result ? { state: 'answered', result } : { state: 'unanswered' };
     } catch (e) {
+      if (unmounted.signal.aborted) return;
       delete tests[account.id];
       if (e instanceof AuthError) onError(e);
       else notifyError((e as Error).message || 'The test could not be started.');

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
 import type { Relic, RelicDevice, RelicDeviceLink } from '$lib/api';
+import { answerFetch, STALLED } from '$lib/test/fetchAnswers';
 
 const api = vi.hoisted(() => ({}) as ApiDouble);
 vi.mock('$lib/api', () => api);
@@ -68,6 +69,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.resetAllMocks();
 });
 
@@ -154,6 +156,29 @@ describe('a device that comes in', () => {
   });
 });
 
+describe('a read nobody answers', () => {
+  beforeEach(async () => {
+    const real = await vi.importActual<typeof import('$lib/api')>('$lib/api');
+    api.getRelics.mockImplementation(real.getRelics);
+  });
+
+  it('is given up on, and the device is still found', async () => {
+    const devices = [device(2, 'Safari on iPad'), device(1, 'Safari on Mac')];
+    answerFetch(STALLED, { relics: [{ ...relic, devices }] });
+    mount();
+    await advance(20_000);
+    expect(screen.getByRole('status')).toHaveTextContent('Safari on iPad');
+  });
+
+  it('does not keep the link on screen for good', async () => {
+    api.createRelicDeviceLink.mockResolvedValue(link({ expires_in: 7 }));
+    answerFetch(STALLED);
+    mount();
+    await advance(30_000);
+    expect(screen.getByText('This link has expired.')).toBeInTheDocument();
+  });
+});
+
 describe('when it cannot go on', () => {
   it('offers a new link once this one has expired', async () => {
     api.createRelicDeviceLink.mockResolvedValue(link({ expires_in: 7 }));
@@ -165,6 +190,17 @@ describe('when it cannot go on', () => {
     await advance(0);
     expect(api.createRelicDeviceLink).toHaveBeenCalledTimes(2);
     expect(qr()).toBeInTheDocument();
+  });
+
+  it('keeps the link until it expires when the server refuses a read', async () => {
+    api.createRelicDeviceLink.mockResolvedValue(link({ expires_in: 60 }));
+    api.getRelics.mockRejectedValue(Object.assign(new Error('off'), { status: 403 }));
+    mount();
+    await advance(59_000);
+    expect(qr()).toBeInTheDocument();
+    expect(api.getRelics).toHaveBeenCalledTimes(1);
+    await advance(1_000);
+    expect(screen.getByText('This link has expired.')).toBeInTheDocument();
   });
 
   it('says why the server made none, and tries again on request', async () => {

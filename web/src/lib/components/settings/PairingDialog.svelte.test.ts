@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
 import type { MobilePairing, PairingStatus } from '$lib/api';
+import { answerFetch, STALLED } from '$lib/test/fetchAnswers';
 
 const api = vi.hoisted(() => ({}) as ApiDouble);
 vi.mock('$lib/api', () => api);
@@ -60,6 +61,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
   api.createMobilePairing.mockReset();
   api.getMobilePairing.mockReset();
@@ -94,7 +96,10 @@ describe('showing a code', () => {
     expect(screen.getByText('Your phone is signed in.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
     expect(props.onChanged).toHaveBeenCalledTimes(1);
-    expect(api.getMobilePairing).toHaveBeenCalledWith(7, expect.any(AbortSignal));
+    expect(api.getMobilePairing).toHaveBeenCalledWith(7, {
+      timeoutMs: expect.any(Number),
+      signal: expect.any(AbortSignal),
+    });
 
     const calls = api.getMobilePairing.mock.calls.length;
     await advance(POLL_MS * 5);
@@ -119,7 +124,10 @@ describe('showing a code', () => {
     expect(qr()).toBeInTheDocument();
     expect(screen.getByText('Expires in 5:00')).toBeInTheDocument();
     await advance(POLL_MS);
-    expect(api.getMobilePairing).toHaveBeenLastCalledWith(8, expect.any(AbortSignal));
+    expect(api.getMobilePairing).toHaveBeenLastCalledWith(8, {
+      timeoutMs: expect.any(Number),
+      signal: expect.any(AbortSignal),
+    });
   });
 
   it('reads the status once more at its own deadline, so a code spent at the last moment shows connected', async () => {
@@ -175,12 +183,54 @@ describe('a failed poll', () => {
     expect(api.getMobilePairing).toHaveBeenCalledTimes(calls);
   });
 
+  it('says contact was lost at once when the server no longer knows the code', async () => {
+    api.getMobilePairing.mockRejectedValue(Object.assign(new Error('not_found'), { status: 404 }));
+    mount();
+    await advance(0);
+    await advance(POLL_MS);
+    expect(screen.getByText(/Lost contact with the server/)).toBeInTheDocument();
+    await advance(POLL_MS * 5);
+    expect(api.getMobilePairing).toHaveBeenCalledTimes(1);
+  });
+
   it('hands an expired session to the page', async () => {
     api.getMobilePairing.mockRejectedValue(new api.AuthError());
     const props = mount();
     await advance(0);
     await advance(POLL_MS);
     expect(props.onAuthLost).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a poll nobody answers', () => {
+  beforeEach(async () => {
+    const real = await vi.importActual<typeof import('$lib/api')>('$lib/api');
+    api.getMobilePairing.mockImplementation(real.getMobilePairing);
+  });
+
+  it('is given up on, and the phone is still followed', async () => {
+    answerFetch(STALLED, { status: 'connected' });
+    const props = mount();
+    await advance(15_000);
+    expect(screen.getByText('Your phone is signed in.')).toBeInTheDocument();
+    expect(props.onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts as a failure, and a run of them says contact was lost', async () => {
+    answerFetch(STALLED);
+    mount();
+    await advance(25_000);
+    expect(screen.queryByText(/Lost contact with the server/)).toBeNull();
+    await advance(15_000);
+    expect(screen.getByText(/Lost contact with the server/)).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledTimes(MAX_POLL_FAILURES);
+  });
+
+  it('does not keep a code on screen after its countdown', async () => {
+    answerFetch(STALLED);
+    mount();
+    await advance(300_000 + 12_000);
+    expect(screen.getByText('This code has expired.')).toBeInTheDocument();
   });
 });
 
