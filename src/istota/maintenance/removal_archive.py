@@ -291,13 +291,14 @@ def archive_rows(
 def archive_memory(conn: sqlite3.Connection, archive: Archive, user_id: str) -> dict:
     """The user's memory (#1196): the index deleted, the rest archived.
 
-    The `channel:<token>` copies of a room's turns belong to the room and stay.
+    A turn a room reads too belongs to the room and stays with it, though it
+    counts as deleted here: the user no longer reads it.
     """
-    from istota.memory.search import delete_chunk_ids
+    from istota.memory.search import release_chunk_ids
 
     chunk_ids = [r[0] for r in conn.execute(
         "SELECT id FROM memory_chunks WHERE user_id = ?", (user_id,))]
-    delete_chunk_ids(conn, chunk_ids)
+    release_chunk_ids(conn, user_id, chunk_ids)
     moved = {"memory_chunks_deleted": len(chunk_ids)}
     for table in ("knowledge_facts", "knowledge_facts_audit", "sleep_cycle_state"):
         moved[table] = archive_rows(conn, archive, table, "user_id = ?", (user_id,))
