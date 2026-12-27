@@ -138,7 +138,8 @@ See [notifications and the inbox](web.md#notifications).
 | `secret_links` | One-purpose links that let a user do one thing without a web session, such as entering a secret (`webui/secret_links.py`); token digests only, and `params` never holds a secret |
 | `relics` | Pages Istota made for a user (`relics/store.py`): owner, name, title, digest and what the page has saved. The HTML is a file of its own under `{db_path.parent}/relics/` |
 | `relic_devices` | Browsers allowed to open one relic each: digests of the cookie and of the home-screen launch key, the browser's name and the credential epoch it was allowed under. Foreign keys are not enforced, so whatever deletes a relic deletes these too |
-| `relic_shares` | The one public link a relic is shared by: digests of its two keys, whether it follows later versions, the digest of the shared version and when it ends. The token is an encrypted row of `secrets`, service `relic_share`, and the frozen copy a file beside the relic's. Deleted with the relic by hand too |
+| `relic_shares` | The one share of a relic: whether it follows later versions, the digest of the shared version, when it ends, whether it has a public link and the digests of that link's two keys. The token is an encrypted row of `secrets`, service `relic_share`, and the frozen copy a file beside the relic's. Deleted with the relic by hand too |
+| `relic_share_readers` | The users and groups a share opens for. Group membership is checked on each request and not copied here. Deleted with the share by hand |
 | `push_devices` | Native push registrations: platform token, auth binding, encryption keys, relay route and enrolment state |
 | `push_state` | Per-user chat watermark: the last message pushed |
 | `push_relay_revocations` | Relay routes still to be revoked after a device was removed or re-enrolled; names the capability file, never the capability |

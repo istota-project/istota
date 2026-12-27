@@ -3277,22 +3277,37 @@ CREATE TABLE IF NOT EXISTS relic_devices (
 );
 CREATE INDEX IF NOT EXISTS idx_relic_devices_relic ON relic_devices(relic_id);
 
--- The one link a relic is shared by. The token is a `secrets` row, service
--- `relic_share` under this id, and only its digest is here. Deleted with the
--- relic by hand too, together with that row and the copy on disk.
+-- The one share of a relic: which version, until when, and for whom, which is the
+-- link, the readers of `relic_share_readers`, or both. The link's token is a
+-- `secrets` row, service `relic_share` under this id, and only its digest is
+-- here. With no link the two digests are of random values nobody has. Deleted
+-- with the relic by hand too, together with that row, the readers and the copy on disk.
 CREATE TABLE IF NOT EXISTS relic_shares (
     relic_id TEXT PRIMARY KEY REFERENCES relics(id) ON DELETE CASCADE,
     id TEXT NOT NULL UNIQUE,           -- 16 random hex characters, public: a visitor's entries are kept under it
     user_id TEXT NOT NULL,             -- the owner
-    token_hash TEXT NOT NULL UNIQUE,   -- what people open
+    token_hash TEXT NOT NULL UNIQUE,   -- what people with the link open
     frame_hash TEXT NOT NULL UNIQUE,   -- what the document is loaded with
     title TEXT NOT NULL,               -- of the version that was shared
     follows INTEGER NOT NULL,          -- 1 serves the current version, 0 the copy
     digest TEXT NOT NULL,              -- sha256 of the version that was shared
     expires_at TEXT,                   -- NULL until it is stopped
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    created_via TEXT NOT NULL CHECK (created_via IN ('web', 'link'))
+    created_via TEXT NOT NULL CHECK (created_via IN ('web', 'link')),
+    by_link INTEGER NOT NULL DEFAULT 1,  -- 0: /r/ opens nothing
+    together INTEGER NOT NULL DEFAULT 0  -- 1: readers use the relic's own saved data
 );
+
+-- Members and groups a share opens for. Whether a group lets somebody in is asked
+-- of its live membership on each request. Deleted with the share by hand, in store.end_shares.
+CREATE TABLE IF NOT EXISTS relic_share_readers (
+    share_id TEXT NOT NULL REFERENCES relic_shares(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('user', 'group')),
+    name TEXT NOT NULL,                -- a user id or a group id
+    added_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (share_id, kind, name)
+);
+CREATE INDEX IF NOT EXISTS idx_relic_share_readers_name ON relic_share_readers(kind, name);
 
 -- Things a user shared with Istota through an open protocol
 -- (istota.sharing.sources): an ICS feed or an OCM folder share. The bearer

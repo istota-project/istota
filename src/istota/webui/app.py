@@ -3028,7 +3028,7 @@ def _answer_relic_share(token: object, action: str, follows: bool, days: int | N
         try:
             share, share_token = store.share(
                 conn, _config.db_path, link.user_id, link.params["relic_id"], digest=link.params["digest"],
-                follows=follows, days=days, via="link")
+                follows=follows, days=days, via="link", readers=(), by_link=True, together=False)
         except store.RelicError as exc:
             results = {"not_found": "invalid", "missing": "changed", "changed": "changed"}
             return {"result": results.get(exc.reason, "error")}

@@ -101,7 +101,8 @@ def report(browser_image, render_bundles, tmp_path_factory):  # noqa: F811
                 conn.execute("BEGIN IMMEDIATE")
                 if scope["path"] == "/test/share":
                     _, token = store.share(
-                        conn, config.db_path, "alice", relic_id, digest=digest, follows=False, days=30, via="web")
+                        conn, config.db_path, "alice", relic_id, digest=digest, follows=False, days=30, via="web",
+                        readers=(), by_link=True, together=False)
                     answer = json.dumps({"token": token, "frame": store.frame_key(token)})
                 elif scope["path"] == "/test/preview":
                     token, link = secret_links.issue(

@@ -251,7 +251,8 @@ def _make_share(config, user_id: str, relic_id: str, digest: str, follows: bool,
     try:
         with get_db(config.db_path) as conn:
             conn.execute("BEGIN IMMEDIATE")
-            store.share(conn, config.db_path, user_id, relic_id, digest=digest, follows=follows, days=days, via="web")
+            store.share(conn, config.db_path, user_id, relic_id, digest=digest, follows=follows, days=days, via="web",
+                        readers=(), by_link=True, together=False)
     except store.RelicError as exc:
         if exc.reason == "not_found":
             return not_found()

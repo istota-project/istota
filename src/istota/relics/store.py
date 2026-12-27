@@ -1,8 +1,9 @@
 """Relics on disk and in the framework database: the one place either is written.
 
 A relic is one row of `relics` and one file, `{db_path.parent}/relics/<id>.html`,
-in a directory every sandbox masks. Every function but `allow_device` and
-`share` takes the database's path and opens its own connection.
+in a directory every sandbox masks. A function that takes the database's path
+opens its own connection, and one that takes a connection works in the caller's
+transaction.
 
 `save` renames the new file into place inside the row's write transaction, so a
 crash can leave a file without its row, or one row behind its file, and never a
@@ -16,12 +17,18 @@ the key without the key being stored, and nobody who has the key can work back
 to the cookie. An icon may start in a storage of its own, where the key itself
 then becomes the cookie: one row, two values that open it.
 
-A share is a row of `relic_shares`, its token in a `secrets` row, and, unless it
-follows the relic, a copy named by the relic and the copy's own digest,
-`<id>.<digest>.shared.html`. A visitor is only ever served the copy whose digest
-the row has, so no crash, save or restore can put other content behind a link.
-The two keys of a link are apart because the page can read its own address: it
-learns the one its document is loaded with, and never the one people open.
+A share is a row of `relic_shares` and, unless it follows the relic, a copy named
+by the relic and the copy's own digest, `<id>.<digest>.shared.html`. Whoever it
+opens for is only ever served the copy whose digest the row has, so no crash,
+save or restore can put other content behind a share. It opens for its readers,
+members and groups in `relic_share_readers`, for anyone who has its link, or for
+both. The link's token is in a `secrets` row. Its two keys are apart because the
+page can read its own address: it learns the one its document is loaded with, and
+never the one people open. `/r/` finds a share by the digests of these, and a share
+with its link off has digests of values nobody has.
+
+`share_for_reader` and `shared_with` are the rule of who a share lets in as a
+reader. They ask for the live membership of a group each time, and copy it nowhere.
 """
 
 from __future__ import annotations
@@ -37,12 +44,13 @@ import secrets
 import sqlite3
 import stat
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from istota.credentials import store as credential_store
-from istota.db import database_present, get_db
+from istota.db import database_present, get_db, is_group_member, list_user_groups
 from istota.lib.atomic_write import write_bytes_atomic
 from istota.lib.tokens import hash_token, new_token
 from istota.sandbox.confined import open_dir, open_regular
@@ -68,6 +76,8 @@ _LAST_USED_SECONDS = 60
 
 #: The lengths a share can be given; None is until its owner stops it.
 SHARE_DAYS = (7, 30, None)
+#: Members and groups one share can name.
+MAX_READERS = 50
 #: Of the `secrets` rows with the tokens, keyed by share id. Registered nowhere
 #: else, which is what keeps them out of the credentials a user or a task has.
 SHARE_SERVICE = "relic_share"
@@ -85,7 +95,8 @@ _COLUMNS = "id, user_id, slug, title, source_path, size, digest, data_version, c
 
 class RelicError(ValueError):
     """A refusal with a fixed ``reason``: ``bad_name``, ``not_utf8``, ``too_large``, ``too_many``,
-    ``too_many_devices``, ``not_found``, ``missing``, ``changed`` or ``no_key``."""
+    ``too_many_devices``, ``not_found``, ``missing``, ``changed``, ``no_key``, ``no_audience`` or
+    ``too_many_readers``."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -123,6 +134,15 @@ class Device:
 
 
 @dataclass(frozen=True)
+class Reader:
+    """A member of the install, or a group of them, that a share opens for."""
+
+    kind: Literal["user", "group"]
+    #: The user's id or the group's.
+    name: str
+
+
+@dataclass(frozen=True)
 class Share:
     #: Public, and says nothing of the relic: a visitor's browser files its entries under it.
     id: str
@@ -137,6 +157,11 @@ class Share:
     created_at: str
     #: What it would serve is not on disk, so it is refused.
     missing: bool
+    #: Opens for anyone who has its link.
+    by_link: bool
+    #: Its readers use the relic's own saved data. Never so for the link.
+    together: bool
+    readers: tuple[Reader, ...]
 
 
 @dataclass(frozen=True)
@@ -479,27 +504,40 @@ def frame_key(token: str) -> str:
     return base64.urlsafe_b64encode(made).rstrip(b"=").decode("ascii")
 
 
-def _share(db_path: Path, row: sqlite3.Row) -> Share:
+def _share(conn: sqlite3.Connection, db_path: Path, row: sqlite3.Row) -> Share:
     follows = bool(row["follows"])
     name = _file_name(row["relic_id"]) if follows else _copy_name(row["relic_id"], row["digest"])
     return Share(
         id=row["id"], relic_id=row["relic_id"], user_id=row["user_id"],
         title=row["live_title"] if follows else row["title"], follows=follows, digest=row["digest"],
         expires_at=row["expires_at"], created_at=row["created_at"], missing=not _has_file(db_path, name),
+        by_link=bool(row["by_link"]), together=bool(row["together"]), readers=_readers(conn, row["id"]),
     )
+
+
+def _readers(conn: sqlite3.Connection, share_id: str) -> tuple[Reader, ...]:
+    rows = conn.execute(
+        "SELECT kind, name FROM relic_share_readers WHERE share_id = ? ORDER BY kind DESC, name", (share_id,),
+    )
+    return tuple(Reader(row["kind"], row["name"]) for row in rows)
 
 
 def share(
     conn: sqlite3.Connection, db_path: Path, user_id: str, relic_id: str, *,
     digest: str, follows: bool, days: int | None, via: str,
-) -> tuple[Share, str]:
-    """Share the version a person was shown, and return the share with its token.
+    readers: Iterable[Reader], by_link: bool, together: bool,
+) -> tuple[Share, str | None]:
+    """Share the version a person was shown, and return the share with its token, None without a link.
 
     ``digest`` is of the bytes they saw, and the file's own bytes are held to it.
-    A relic already shared keeps its link. In the caller's ``BEGIN IMMEDIATE``,
-    so a one-use link is spent and its share made together; call
-    `drop_old_copies` after the commit. Raises `RelicError` ``not_found``,
-    ``missing``, ``changed`` or ``no_key``.
+    It can also be the one a share that does not follow already serves: then the
+    copy is held to it, and its audience and end change while its version stays.
+    ``readers`` and ``by_link`` are the whole audience from now on, and the caller
+    has checked whom the owner may name. A relic already shared keeps the share's
+    id, and its link while it has one. In the caller's ``BEGIN IMMEDIATE``, so a
+    one-use link is spent and its share made together; call `drop_old_copies`
+    after the commit. Raises `RelicError` ``not_found``, ``missing``, ``changed``,
+    ``no_key``, ``no_audience`` or ``too_many_readers``.
     """
     if not conn.in_transaction:
         raise ValueError("share requires the caller's write transaction")
@@ -510,39 +548,66 @@ def share(
     ).fetchone()
     if relic is None:
         raise RelicError("not_found")
-    content = read_document(db_path, relic_id)
-    if content is None:
-        raise RelicError("missing")
-    if hashlib.sha256(content).hexdigest() != digest:
-        raise RelicError("changed")
-    if not credential_store.secret_key_available():
-        raise RelicError("no_key")
+    readers = tuple(dict.fromkeys(readers))
+    if not readers and not by_link:
+        raise RelicError("no_audience")
+    if len(readers) > MAX_READERS:
+        raise RelicError("too_many_readers")
 
     def held() -> sqlite3.Row | None:
         return conn.execute(f"{_SHARE_ROWS} AND s.relic_id = ?", (relic_id,)).fetchone()
 
     current = held()
-    token = None if current is None else _token(conn, _share(db_path, current))
-    if token is None:
+    title, content = relic["title"], read_document(db_path, relic_id)
+    if content is None or hashlib.sha256(content).hexdigest() != digest:
+        kept = None
+        if current is not None and not (follows or current["follows"]) and current["digest"] == digest:
+            kept = shared_document(db_path, _share(conn, db_path, current))
+        if kept is None:
+            raise RelicError("missing" if content is None else "changed")
+        title, content = current["title"], kept
+    if by_link and not credential_store.secret_key_available():
+        raise RelicError("no_key")
+
+    if current is None:
         end_shares(conn, "relic_id = ?", (relic_id,))
-        token, token_hash, _tail = new_token()
         share_id = secrets.token_hex(8)
         conn.execute(
             "INSERT INTO relic_shares (id, relic_id, user_id, token_hash, frame_hash, title, follows, digest, "
-            "created_via) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (share_id, relic_id, user_id, token_hash, hash_token(frame_key(token)), relic["title"], follows,
-             digest, via),
+            "created_via, by_link) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+            (share_id, relic_id, user_id, new_token()[1], new_token()[1], title, follows, digest, via),
         )
-        credential_store.set_secret(None, user_id, SHARE_SERVICE, share_id, token, connection=conn)
+    else:
+        share_id = current["id"]
+    had_link = current is not None and bool(current["by_link"])
+    token = None
+    if by_link:
+        if had_link:
+            token = _token(conn, _share(conn, db_path, current))
+        if token is None:
+            token, token_hash, _tail = new_token()
+            _set_link(conn, share_id, token_hash, hash_token(frame_key(token)))
+            credential_store.set_secret(None, user_id, SHARE_SERVICE, share_id, token, connection=conn)
+    elif had_link:
+        _set_link(conn, share_id, new_token()[1], new_token()[1])
+        credential_store.delete_secret(None, user_id, SHARE_SERVICE, share_id, connection=conn)
     conn.execute(
-        "UPDATE relic_shares SET title = ?, follows = ?, digest = ?, "
+        "UPDATE relic_shares SET title = ?, follows = ?, digest = ?, by_link = ?, together = ?, "
         "expires_at = CASE WHEN ? IS NULL THEN NULL ELSE datetime('now', '+' || ? || ' days') END "
-        "WHERE relic_id = ?",
-        (relic["title"], follows, digest, days, days, relic_id),
+        "WHERE id = ?",
+        (title, follows, digest, by_link, together and bool(readers), days, days, share_id),
     )
+    conn.execute("DELETE FROM relic_share_readers WHERE share_id = ?", (share_id,))
+    conn.executemany("INSERT INTO relic_share_readers (share_id, kind, name) VALUES (?, ?, ?)",
+                     [(share_id, reader.kind, reader.name) for reader in readers])
     if not follows:
         write_bytes_atomic(relics_dir(db_path) / _copy_name(relic_id, digest), content, mode=0o600, fsync=True)
-    return _share(db_path, held()), token
+    return _share(conn, db_path, held()), token
+
+
+def _set_link(conn: sqlite3.Connection, share_id: str, token_hash: str, frame_hash: str) -> None:
+    conn.execute("UPDATE relic_shares SET token_hash = ?, frame_hash = ? WHERE id = ?",
+                 (token_hash, frame_hash, share_id))
 
 
 def drop_old_copies(db_path: Path, relic_id: str) -> None:
@@ -564,7 +629,7 @@ def _served_copies(conn: sqlite3.Connection) -> set[str]:
 
 
 def unshare(db_path: Path, user_id: str, relic_id: str) -> bool:
-    """End the relic's link for good. False when the user has none for it."""
+    """End the relic's share for everybody. False when the user has none for it."""
     with get_db(db_path) as conn:
         ended = end_shares(conn, "relic_id = ? AND user_id = ?", (relic_id, user_id))
     if ended:
@@ -573,36 +638,76 @@ def unshare(db_path: Path, user_id: str, relic_id: str) -> bool:
 
 
 def end_shares(conn: sqlite3.Connection, where: str, params: tuple = ()) -> list[str]:
-    """Delete the shares ``where`` finds, with their tokens. Returns whose copies are to go."""
+    """Delete the shares ``where`` finds, with their tokens and readers. Returns whose copies are to go."""
     rows = conn.execute(f"SELECT id, relic_id, user_id FROM relic_shares WHERE {where}", params).fetchall()
     for row in rows:
         credential_store.delete_secret(None, row["user_id"], SHARE_SERVICE, row["id"], connection=conn)
+        conn.execute("DELETE FROM relic_share_readers WHERE share_id = ?", (row["id"],))
         conn.execute("DELETE FROM relic_shares WHERE id = ?", (row["id"],))
     return [row["relic_id"] for row in rows]
+
+
+def remove_readers(conn: sqlite3.Connection, relic_id: str, readers: Iterable[Reader]) -> int:
+    """Take ``readers`` out of the relic's share, and return how many were in it.
+
+    A share that then has neither a reader nor a link is ended. The caller has
+    checked whose relic it is, and calls `drop_old_copies` after the commit.
+    """
+    removed = sum(
+        conn.execute(
+            "DELETE FROM relic_share_readers WHERE kind = ? AND name = ? "
+            "AND share_id IN (SELECT id FROM relic_shares WHERE relic_id = ?)",
+            (reader.kind, reader.name, relic_id),
+        ).rowcount for reader in readers
+    )
+    _settle_audiences(conn)
+    return removed
+
+
+def forget_reader(conn: sqlite3.Connection, user_id: str) -> list[str]:
+    """Take a removed account out of every share, so that a later one with its id inherits nothing.
+
+    Returns the relics whose share that ended, for `drop_old_copies`.
+    """
+    conn.execute("DELETE FROM relic_share_readers WHERE kind = 'user' AND name = ?", (user_id,))
+    return _settle_audiences(conn)
+
+
+def _settle_audiences(conn: sqlite3.Connection) -> list[str]:
+    """End the shares that open for nobody, and return their relics.
+
+    One that has its link alone no longer has shared entries, or a reader added
+    later would find them open by a choice made for others.
+    """
+    without_readers = "NOT EXISTS (SELECT 1 FROM relic_share_readers a WHERE a.share_id = relic_shares.id)"
+    conn.execute(f"UPDATE relic_shares SET together = 0 WHERE together AND {without_readers}")
+    return end_shares(conn, f"NOT by_link AND {without_readers}")
 
 
 def share_of(db_path: Path, user_id: str, relic_id: str) -> Share | None:
     """The relic's share, for its owner."""
     with get_db(db_path) as conn:
         row = conn.execute(f"{_SHARE_ROWS} AND s.relic_id = ? AND s.user_id = ?", (relic_id, user_id)).fetchone()
-    return None if row is None else _share(db_path, row)
+        return None if row is None else _share(conn, db_path, row)
 
 
 def share_token(db_path: Path, share: Share) -> str | None:
-    """The token of a share, for its owner to copy again. None when it cannot be read."""
+    """The token of a share, for its owner to copy again. None when it cannot be read or there is no link."""
     with get_db(db_path) as conn:
         return _token(conn, share)
 
 
 def share_tokens(db_path: Path, user_id: str) -> dict[str, str]:
-    """The token of each of the user's shares by the share's id, for a program that has no key to read one."""
+    """The token of each of the user's links by the share's id, for a program that has no key to read one."""
     with get_db(db_path) as conn:
         rows = conn.execute(f"{_SHARE_ROWS} AND s.user_id = ?", (user_id,)).fetchall()
-        found = {row["id"]: _token(conn, _share(db_path, row)) for row in rows}
+        found = {row["id"]: _token(conn, _share(conn, db_path, row)) for row in rows}
     return {share_id: token for share_id, token in found.items() if token}
 
 
 def _token(conn: sqlite3.Connection, share: Share) -> str | None:
+    if not share.by_link:
+        return None
     return credential_store.get_secret(None, share.user_id, SHARE_SERVICE, share.id, connection=conn, touch=False)
 
 
@@ -620,14 +725,58 @@ def _find_share(db_path: Path, column: str, value: str) -> Share | None:
     if not _TOKEN.fullmatch(value):
         return None
     with get_db(db_path, busy_timeout_ms=2000) as conn:
-        row = conn.execute(f"{_SHARE_ROWS} AND s.{column} = ?", (hash_token(value),)).fetchone()
+        row = conn.execute(f"{_SHARE_ROWS} AND s.by_link AND s.{column} = ?", (hash_token(value),)).fetchone()
         if row is None or current_epoch(conn, row["user_id"]) is None:
             return None
-    return _share(db_path, row)
+        return _share(conn, db_path, row)
+
+
+def share_for_reader(db_path: Path, relic_id: str, user_id: str) -> Share | None:
+    """The share that opens the relic for ``user_id``, or None. A database error raises.
+
+    Never for the owner, who opens it by another right. As for a link, the
+    caller has still to check that the config has the owner and that the share
+    is not ``missing``.
+    """
+    with get_db(db_path, busy_timeout_ms=2000) as conn:
+        row = conn.execute(f"{_SHARE_ROWS} AND s.relic_id = ?", (relic_id,)).fetchone()
+        if row is None:
+            return None
+        found = _share(conn, db_path, row)
+        return found if _lets_in(conn, found, user_id) else None
+
+
+def shared_with(conn: sqlite3.Connection, config, user_id: str) -> list[Share]:
+    """Every share that opens for ``user_id`` as `share_for_reader` has it, the newest first.
+
+    Without those whose owner is not in the config.
+    """
+    groups = list_user_groups(conn, user_id)
+    named = f"a.kind = 'user' AND a.name = ? OR a.kind = 'group' AND a.name IN ({', '.join('?' * len(groups))})"
+    rows = conn.execute(
+        f"{_SHARE_ROWS} AND s.id IN (SELECT a.share_id FROM relic_share_readers a WHERE {named}) "
+        "ORDER BY s.created_at DESC, s.id", (user_id, *groups),
+    ).fetchall()
+    found = [_share(conn, config.db_path, row) for row in rows if row["user_id"] in config.users]
+    return [share for share in found if _lets_in(conn, share, user_id)]
+
+
+def _lets_in(conn: sqlite3.Connection, share: Share, user_id: str) -> bool:
+    """Whether a live share opens for ``user_id``: named, or in a named group its owner is in too."""
+    if user_id == share.user_id or current_epoch(conn, share.user_id) is None or current_epoch(conn, user_id) is None:
+        return False
+    for reader in share.readers:
+        if reader.kind == "user" and reader.name == user_id:
+            return True
+        if reader.kind == "group" and all(
+            is_group_member(conn, reader.name, member) for member in (user_id, share.user_id)
+        ):
+            return True
+    return False
 
 
 def shared_document(db_path: Path, share: Share) -> bytes | None:
-    """The HTML a visitor gets, or None. A copy that is lost or altered is refused, never the live page instead."""
+    """The HTML a visitor or a reader gets, or None. A copy that is lost or altered is refused, never the live page instead."""
     if share.follows:
         return read_document(db_path, share.relic_id)
     content = _read(db_path, _copy_name(share.relic_id, share.digest))
@@ -645,7 +794,8 @@ def reconcile(db_path: Path) -> Reconciled:
     A file no row names is deleted once it is `ORPHAN_SECONDS` old, a row whose
     file holds something else gets the file's size and digest, and a row whose
     file is missing stays, for its owner to save again. A device or a share that
-    has ended, or whose relic is gone, is deleted, a share with its token and copy.
+    has ended, or whose relic is gone, is deleted, a share with its token, readers
+    and copy. So is a share that opens for nobody.
     """
     if not database_present(db_path):
         return Reconciled()
@@ -656,7 +806,9 @@ def reconcile(db_path: Path) -> Reconciled:
             conn, "(expires_at IS NOT NULL AND expires_at <= datetime('now')) OR NOT EXISTS "
             "(SELECT 1 FROM relics r WHERE r.id = relic_shares.relic_id AND r.user_id = relic_shares.user_id)",
         )
-        conn.execute("DELETE FROM secrets WHERE service = ? AND key NOT IN (SELECT id FROM relic_shares)",
+        conn.execute("DELETE FROM relic_share_readers WHERE share_id NOT IN (SELECT id FROM relic_shares)")
+        ended += _settle_audiences(conn)
+        conn.execute("DELETE FROM secrets WHERE service = ? AND key NOT IN (SELECT id FROM relic_shares WHERE by_link)",
                      (SHARE_SERVICE,))
     for relic_id in ended:
         drop_old_copies(db_path, relic_id)
