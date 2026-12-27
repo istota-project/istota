@@ -1,5 +1,5 @@
 """A cleaned mail body as the text between its block tags, for the modules that
-take a publisher's own parts out of it (``substack.py``, ``semafor.py``).
+take a publisher's own parts out of it (``substack.py``, ``semafor.py``, ``platforms.py``).
 
 The body is the list ``clean.py`` writes: one tag or one text to an item. Every
 pass is linear, as there.
@@ -33,6 +33,11 @@ class Segment(NamedTuple):
     #: Where its link goes, when all of its text is one link.
     href: str
     picture: bool
+
+
+def letters(text: str) -> str:
+    """The text to compare by: no case, spaces or punctuation."""
+    return re.sub(r"[\W_]+", "", text).casefold()
 
 
 def segments_of(out: list[str]) -> list[Segment]:

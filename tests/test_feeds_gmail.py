@@ -7,6 +7,7 @@ test also holds that no request changes the mailbox.
 from __future__ import annotations
 
 import ast
+import json
 import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
@@ -365,6 +366,30 @@ def test_an_issue_is_stored_as_the_reader_wants_it(feeds, mailbox):
     assert entry["content_text"].startswith("Tide tables")
     [marker] = feeds.rows("SELECT last_items_seen_at FROM feeds")
     assert entry["last_seen_at"] == entry["fetched_at"] == marker["last_items_seen_at"]
+
+
+def test_a_logo_on_top_of_every_post_is_not_the_hero(feeds, mailbox):
+    def add(n, *pictures):
+        html = "".join(
+            f'<img src="https://harbour.example.com/{p}.png"><p>words</p>' for p in pictures)
+        mailbox.add(newsletter(subject=f"Issue {n}", html=html), at=1_772_362_800 + n)
+
+    add(1, "logo", "one")
+    add(2, "logo", "two", "a", "b", "three")
+    # The picture was in the post before, but far down.
+    add(3, "logo", "three")
+    add(4, "logo")
+    feeds.poll()
+    entries = {e["title"]: e for e in feeds.entries()}
+    heroes = {
+        title: [url.rsplit("/", 1)[1] for url in json.loads(e["image_urls"] or "[]")]
+        for title, e in entries.items()
+    }
+    assert heroes == {
+        "Issue 1": ["logo.png"], "Issue 2": ["two.png"], "Issue 3": ["three.png"], "Issue 4": [],
+    }
+    assert "logo.png" not in entries["Issue 2"]["content_html"]
+    assert "a.png" in entries["Issue 2"]["content_html"]
 
 
 def test_the_web_version_is_the_address(feeds, mailbox):

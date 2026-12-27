@@ -291,6 +291,78 @@ class TestSemafor:
         assert "<img" in _html(f'<p>words</p><img src="{src}">')
 
 
+class TestTheServicesThatSendNewsletters:
+    """Mailchimp, Buttondown and beehiiv (``mail/platforms.py``)."""
+
+    ADDRESS = "<p>Harbour Notes</p><p>12 Quay Street</p><p>Port Example</p>"
+
+    def _text(self, html, subject="Low tide"):
+        return " | ".join(_stored(html, subject=subject).content_text.split("\n"))
+
+    def _post(self, html, subject="Low tide"):
+        return _stored(html, subject=subject)
+
+    def test_mailchimp(self):
+        post = self._post(
+            '<p>NOTE: This may be cut short. <a href="https://mailchi.mp/harbour/12">View it in full</a>.</p>'
+            '<p>If a friend forwarded it to you, <a href="https://harbour.us2.list-manage.com/subscribe">'
+            "subscribe here</a>.</p>"
+            "<p>The water was low.</p>"
+            "<p><em>Copyright © 2026 Harbour Notes</em></p><p>Our mailing address is:</p>" + self.ADDRESS +
+            "<p>Want to change how you receive these emails?</p>"
+            '<img src="https://cdn-images.mailchimp.com/monkey_rewards/a.png">')
+        assert post.content_text.strip() == "The water was low."
+        assert post.image_urls == []
+
+    def test_a_long_reason_for_the_mail_starts_the_footer(self):
+        text = self._text(
+            '<p>The <a href="https://us.list-manage.com/a">water</a> was low.</p>'
+            f"<p>You're receiving this email because you subscribed. {'It comes on Sundays. ' * 30}</p>"
+            + self.ADDRESS)
+        assert text.strip() == "The water was low."
+
+    def test_buttondown(self):
+        text = self._text(
+            "<h1>Harbour Notes</h1><p>A blog about tides.</p><h2>Low tide</h2><p>The water was low.</p>"
+            "<h2>Share and subscribe:</h2>"
+            '<p>Received this email from a friend? <a href="https://buttondown.com/harbour">Subscribe here.</a></p>'
+            '<p>Powered by <a href="https://buttondown.com/refer/harbour">Buttondown</a>.</p>',
+            subject="[Harbour Notes] Low tide")
+        assert text.strip() == "The water was low."
+
+    def test_beehiiv(self):
+        link = "https://link.mail.beehiiv.com/ss/c/1"
+        picture = "https://media.beehiiv.com/uploads/asset/file/tide.jpg"
+        post = self._post(
+            '<img src="https://media.beehiiv.com/uploads/asset/file/logo.png"><h1>Low tide</h1>'
+            f'<p>In partnership with</p><p><a href="{link}"><img src="https://media.beehiiv.com/ad.png"></a></p>'
+            f'<p>The water was low.</p><img src="{picture}"><p>Yours, Barbarella</p>'
+            f'<p>Update your email preferences or unsubscribe <a href="{link}">here</a></p>'
+            f'<p>© 2026 Harbour Notes</p>{self.ADDRESS}<p><a href="{link}">Powered by beehiiv</a></p>')
+        assert " ".join(post.content_text.split()) == "The water was low. Yours, Barbarella"
+        assert post.image_urls == [picture] and "ad.png" not in post.content_html
+
+    def test_the_only_picture_is_kept_above_the_title(self):
+        picture = "https://media.beehiiv.com/uploads/asset/file/tide.jpg"
+        assert self._post(f'<img src="{picture}"><h1>Low tide</h1><p>words</p>').image_urls == [picture]
+
+    def test_a_footer_line_with_a_paragraph_below_it_is_no_footer(self):
+        text = self._text(
+            '<p><a href="https://mailchi.mp/a">Tides</a></p><p>Our mailing address is new.</p>'
+            f"<p>{'The harbour office moved. ' * 20}</p>")
+        assert "Our mailing address is new." in text and "The harbour office moved." in text
+
+    def test_other_mail_keeps_the_same_words(self):
+        assert "Our mailing address is new." in self._text("<p>words</p><p>Our mailing address is new.</p>")
+
+
+def test_the_senders_photo_of_buy_me_a_coffee_is_not_the_hero():
+    photo = "https://cdn.buymeacoffee.com/uploads/profile_pictures/2026/01/a.jpg@300w_0e.jpg"
+    picture = "https://cdn.buymeacoffee.com/uploads/project_updates/2026/01/b.jpg"
+    post = _stored(f'<img src="{photo}"><p>words</p><img src="{picture}">')
+    assert post.image_urls == [picture]
+
+
 class TestARepeatedTitle:
     @pytest.mark.parametrize("heading", [
         "<h1>Grand tour: part 2</h1>",
