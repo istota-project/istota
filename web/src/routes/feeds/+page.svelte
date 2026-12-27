@@ -202,7 +202,11 @@
     requestAnimationFrame(() => {
       const card = document.querySelector<HTMLElement>(`.card-slot[data-entry-id="${id}"] > .card`);
       card?.scrollIntoView({ block: 'nearest' });
-      card?.focus({ preventScroll: true });
+      // In the list the card is no tab stop, its expand button is.
+      const stop = card?.hasAttribute('tabindex')
+        ? card
+        : card?.querySelector<HTMLElement>('.expand-btn');
+      stop?.focus({ preventScroll: true });
     });
   }
 
@@ -513,6 +517,7 @@
               onViewed={handleViewed}
               onStarToggle={handleStarConfirmed}
               onOpen={() => openReader(entry.id)}
+              openOnClick={$viewMode !== 'list'}
             />
           </div>
         {/each}
