@@ -3539,10 +3539,11 @@ def with_steer_notes(
         if matching:
             steer = matching.pop(0)
             read = steer["status"] == "consumed"
-            # `started_at` is the last attempt's. A confirmed run also starts
-            # again, but it is told what the first one said.
-            if read and row["started_at"] and not row["confirmed_at"]:
-                read = (steer["consumed_at"] or "") >= row["started_at"]
+            # `started_at` is the last attempt's. The run after an approval also
+            # starts again, but it is told what the first one said.
+            consumed_at = steer["consumed_at"] or ""
+            if read and row["started_at"] and consumed_at >= (row["confirmed_at"] or ""):
+                read = consumed_at >= row["started_at"]
         notes.setdefault(row["task_id"], []).append(
             SteerNote(row["body"], row["created_at"], row["user_id"], read),
         )

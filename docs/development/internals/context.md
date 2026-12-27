@@ -32,7 +32,7 @@ A `!steer` note belongs to the turn it was sent to and is never a turn of its ow
 [15:48] Bot: ...
 ```
 
-A note that the run never got says so. That is one dropped at the end of the task, or one read only by an attempt that failed, since the next attempt starts without it.
+A note that the run never got says so. That is one dropped at the end of the task, or one read only by an attempt that failed, since the next attempt starts without it. A note taken in the last moment of a run, which the CLI never got, does not say so.
 
 ## Shared rooms
 

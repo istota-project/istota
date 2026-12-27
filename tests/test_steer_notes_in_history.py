@@ -140,6 +140,25 @@ class TestTheReader:
         [turn] = db.get_conversation_history(conn, ROOM)
         assert [n.read for n in turn.steer_notes] == [False]
 
+    @pytest.mark.parametrize("confirmed_at, read", [
+        ("2026-09-01 15:50:00", True),  # the run after the approval knows of it
+        ("2026-09-01 15:48:00", False),  # a restart after the approval does not
+    ])
+    async def test_a_note_to_a_confirmed_task(self, config, conn, confirmed_at, read):
+        task_id = _ask(conn, "two")
+        await _steer(config, conn, "a note")
+        conn.execute(
+            "UPDATE task_steers SET status = 'consumed', consumed_at = '2026-09-01 15:49:00' "
+            "WHERE task_id = ?", (task_id,),
+        )
+        conn.execute(
+            "UPDATE tasks SET started_at = '2026-09-01 15:55:00', confirmed_at = ? WHERE id = ?",
+            (confirmed_at, task_id),
+        )
+        _answer(conn, task_id, "2")
+        [turn] = db.get_conversation_history(conn, ROOM)
+        assert [n.read for n in turn.steer_notes] == [read]
+
     async def test_the_tasks_path_and_the_recent_tasks_carry_it(self, config, conn):
         task_id = await _steered_turn(config, conn)
         # One unmirrored answer keeps the whole room on the `tasks` path.
