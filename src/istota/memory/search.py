@@ -251,15 +251,34 @@ def _mark_vec_unavailable(state: str, reason: str) -> None:
         )
 
 
+def _mark_vec_available() -> None:
+    global _vec_available, _vec_failure
+    with _vec_lock:
+        _vec_available = True
+        _vec_failure = None
+
+
+def _has_vec_extension(conn: sqlite3.Connection) -> bool:
+    try:
+        conn.execute("SELECT vec_version()").fetchone()
+    except sqlite3.Error:
+        return False
+    return True
+
+
 def enable_vec_extension(conn: sqlite3.Connection) -> bool:
-    """Load sqlite-vec into `conn`. Returns True if successful.
+    """Load sqlite-vec into `conn`, once. Returns True if it is there.
 
     A failure is cached for the process. A failed load, as opposed to a
     missing package, is logged once at WARNING (ISSUE-1096).
     """
-    global _vec_available, _vec_failure
     if _vec_available is False:
         return False
+    # A second load registers the same functions again, which SQLite refuses
+    # while a statement is open, and FTS5 holds one until its writes commit.
+    if _has_vec_extension(conn):
+        _mark_vec_available()
+        return True
 
     try:
         import sqlite_vec
@@ -279,9 +298,7 @@ def enable_vec_extension(conn: sqlite3.Connection) -> bool:
         reason = " ".join(str(e).split())[:300] or type(e).__name__
         _mark_vec_unavailable("failed", reason)
         return False
-    with _vec_lock:
-        _vec_available = True
-        _vec_failure = None
+    _mark_vec_available()
     return True
 
 
