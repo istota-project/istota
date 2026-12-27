@@ -166,7 +166,7 @@ sudo istota-stack compact           # how much is empty; stops nothing
 sudo istota-stack compact --apply   # stops Istota for up to a few minutes
 ```
 
-It is worth it after `istota memory purge-program-output --apply`, after a shorter `memory_retention_days` took effect, and a day after an update from 0.59.0 or older, when the two copies those releases kept of a room's messages have become one. Run `--apply` when no important task is running. [What it needs and when it refuses](../../reference/cli/istota-stack.md#compact).
+It is worth it after `istota memory purge-program-output --apply`, after a shorter `memory_retention_days` took effect, and [once after an update from 0.59.0 or older](upgrade-from-an-old-release.md#if-the-database-should-give-back-its-space). Run `--apply` when no important task is running. [What it needs and when it refuses](../../reference/cli/istota-stack.md#compact).
 
 ## Check that it worked
 

@@ -111,6 +111,35 @@ Older releases transcribed recordings with Whisper. Istota now uses [another mod
 4. Wait for the download after the first start, 1.4 GB for the default model. Recordings are not transcribed until it is there.
 5. Delete the old Whisper files: `sudo istota local-models prune` lists them, and `--yes` deletes them.
 
+## If the database should give back its space
+
+Applies if you come from 0.59.0 or older and people talk to the bot in rooms. Those releases stored each message in a room twice for memory search. The new one makes the two copies one on its own, but the database file stays as large as it was until you compact it. This step is optional, and you can choose the time.
+
+1. Wait a day after the update. The copies are merged by a daily pass, and compacting before it gives back little.
+2. Check that the pass has run:
+
+   ```bash
+   sudo istota-stack compose logs --since 48h daemon | grep -E 'Folded|Folding'
+   ```
+
+   `Folded` with a number says that it has. `Folding … failed` names the reason, and the next day's pass tries again. No line a day after the update means that there was nothing to merge.
+
+3. See how much space there is to give back, and whether the disk has enough room for the work. This stops nothing:
+
+   ```bash
+   sudo istota-stack compact
+   ```
+
+4. When no important task is running, give the space back:
+
+   ```bash
+   sudo istota-stack compact --apply
+   ```
+
+   It stops Istota for up to a few minutes, cuts off a task that is running, and starts Istota again.
+
+On a Mac, leave out `sudo`. No memory is lost. If it refuses or fails, see [what each exit code means](../../reference/cli/istota-stack.md#compact).
+
 ## Compare an old config
 
 If your `config.toml` was written by a release that made it from environment variables, two things may differ from a new install. `[security.network] enabled` may be `false`, which gives tasks the whole network. Set it to `true`, or delete the line. For the rest, `docker/istota/config-diff.py` in the checkout compares two config files by key.
