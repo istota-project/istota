@@ -62,7 +62,7 @@ Boundaries and operations:
 - `testing.md` — why each verification rule below is what it is
 - `docs.md` — the documentation: where the page-type rules are, and what the structure and moved-section checks refuse
 - `committing.md` — the two scans of a commit and its message, and how they fail
-- `releases.md` — cutting a release, and the announcement that opens one
+- `releases.md` — cutting a release, the announcement that opens one, and the check for known advisories in the lock files
 - `leaf-modules.md` — single-purpose modules that belong nowhere else
 
 ## Project Structure

@@ -1,0 +1,15 @@
+# Advisories that scripts/check-advisories.py does not fail on, each with a
+# reason and a date to look again. An entry past its date fails. An entry holds
+# for every lock file that has the package, so its reason has to be true of all.
+#
+# [[accepted]]
+# id = "GHSA-xxxx-xxxx-xxxx"  # any id the report prints for the advisory
+# package = "name"
+# reason = "Why it can stay for now."
+# review_by = 2027-01-31
+
+[[accepted]]
+id = "GHSA-rr9w-vmjp-9cg9"
+package = "pillow"
+reason = "No fixed release yet. The crash needs an ImageMath divide or modulo, and neither Istota nor the browser image uses ImageMath."
+review_by = 2027-02-28

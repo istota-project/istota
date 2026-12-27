@@ -1,0 +1,21 @@
+name: Advisories
+
+# An advisory is usually published while nobody is changing a lock file. A run
+# fails on one that is not accepted, and when PyPI or npm could not be asked.
+on:
+  schedule:
+    - cron: '23 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the lock files for known advisories
+        run: python3 scripts/check-advisories.py

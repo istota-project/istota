@@ -103,6 +103,23 @@ When several branches are fixed at the same time, run only the test files that c
 
 Nine markers are left out of every ordinary run. [Test tiers](test-tiers.md) has what each needs, what it covers and its command. If you cannot run the tier that covers your change, say so in the merge request, name the tier, and ask for the run before the merge.
 
+### Check the lock files for known advisories
+
+```bash
+python3 scripts/check-advisories.py
+```
+
+This asks PyPI and npm for the published security advisories of every package in `uv.lock`, `docker/browser/requirements.txt` and the three `package-lock.json` files. It needs `npm`, the network and about half a minute. Run it when you change one of those files. It also runs before a release, which an advisory stops, and once a week on GitHub.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Nothing beyond the accepted advisories |
+| 1 | A lock file or the list of accepted advisories cannot be read, or the script failed |
+| 3 | An advisory that is not accepted, or an accepted one past its date |
+| 4 | Something could not be checked, and nothing was found in the rest |
+
+Update the package where you can. If an advisory has to stay for now, add it to `scripts/accepted-advisories.toml` with the reason and a date to look at it again. The entry applies to every lock file that has the package.
+
 ## The frontend suite
 
 `web/` is checked separately from Python. A change to one half needs only the checks of that half. Install with `npm ci` in `web/` first.
