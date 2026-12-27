@@ -6,9 +6,17 @@
     type BriefingTarget,
     type GroupBriefingGeneration,
   } from '$lib/api';
-  import { FormModal, Alert, OptionCards, type OptionCard, Field, TextArea } from '@minot/ui';
+  import {
+    FormModal,
+    FormStack,
+    Alert,
+    OptionCards,
+    type OptionCard,
+    Field,
+    TextArea,
+  } from '@minot/ui';
   import { briefingsRefreshNonce } from '$lib/stores/briefings';
-  import { briefingSettingsUrl, GROUP_SOURCE_KINDS } from './briefingSettings';
+  import { briefingSettingsUrl, GROUP_SOURCE_KINDS, sourceKindLabel } from './briefingSettings';
 
   type SourceDraft = {
     kind: string;
@@ -73,7 +81,10 @@
     from.blocks.flatMap((b) =>
       b.sources
         .filter((s) => !GROUP_KINDS.includes(s.kind) || s.enabled === false)
-        .map((s) => `${b.title}: ${s.kind}${s.enabled === false ? ' (switched off)' : ''}`),
+        .map(
+          (s) =>
+            `${b.title}: ${sourceKindLabel(s.kind)}${s.enabled === false ? ' (switched off)' : ''}`,
+        ),
     ),
   );
   const keptBlocks = $derived(
@@ -132,23 +143,23 @@
   open={true}
   title="Duplicate to a group"
   description="The copy starts switched off. Shared personal sources need their owners' approval again."
-  width="34rem"
+  width="640px"
   submitLabel="Create copy"
   busyLabel="Creating…"
   canSubmit={!!target}
   onSubmit={create}
   onCancel={onClose}
 >
-  <div class="duplicate vstack">
+  <FormStack>
     {#if choices.length}
       <OptionCards {options} bind:value={target} label="Group to copy into" />
     {:else}
       <p class="caption">You are not an owner of any group you could copy this into.</p>
     {/if}
     {#if dropped.length}
-      <Alert title="Left out of the copy" collapsed={false}>
+      <Alert appearance="inline" title="Left out of the copy">
         These sources cannot run in a group briefing:
-        <ul>
+        <ul class="dropped">
           {#each dropped as item}<li>{item}</li>{/each}
         </ul>
       </Alert>
@@ -157,20 +168,16 @@
       <Field
         label="What should it cover?"
         hint="Nothing in the original can be used by a group, so the copy starts from instructions."
-        wide
       >
         <TextArea rows={3} bind:value={prompt} />
       </Field>
     {/if}
-  </div>
+  </FormStack>
 </FormModal>
 
 <style>
-  .duplicate p,
-  .duplicate ul {
+  .dropped {
     margin: 0;
-  }
-  .duplicate ul {
     padding-left: var(--space-4);
   }
 </style>

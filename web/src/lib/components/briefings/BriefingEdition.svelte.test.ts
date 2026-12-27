@@ -138,7 +138,7 @@ it('opens the partial-source explanation on demand without adding text to the ca
   render(BriefingEdition, { edition });
   const warning = screen.getByRole('button', { name: 'Some sources unavailable' });
   expect(warning.querySelector('svg')).not.toBeNull();
-  expect(warning.closest('.block-title')).not.toBeNull();
+  expect(warning.closest('.ui-card-head')).not.toBeNull();
   expect(
     within(screen.getByRole('region', { name: 'Calendar' })).queryByRole('button', {
       name: 'Some sources unavailable',

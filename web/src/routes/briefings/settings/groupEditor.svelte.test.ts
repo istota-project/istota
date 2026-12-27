@@ -166,20 +166,57 @@ async function openEditor(user = alice) {
   await screen.findByRole('heading', { name: 'News' });
 }
 
-it('edits a group briefing in place and saves it through the header save', async () => {
+it('says a group briefing that is not there was not found, as for a personal one', async () => {
+  api.getGroupBriefing.mockRejectedValueOnce(Object.assign(new Error('gone'), { status: 404 }));
+  visit('/istota/briefings/settings/?group=research&briefing=gone');
+  render(Harness, { component: Page, user: alice });
+  await screen.findByText('Briefing not found');
+  expect(screen.getByRole('heading', { name: 'Briefings' })).toBeInTheDocument();
+  expect(screen.queryByLabelText('Briefing actions')).toBeNull();
+});
+
+it('holds the header back until the briefing is read, and offers a failed read again', async () => {
+  api.getGroupBriefing.mockRejectedValueOnce(new Error('down'));
+  visit('/istota/briefings/settings/?group=research&briefing=news');
+  render(Harness, { component: Page, user: alice });
+  await screen.findByText('Could not load this briefing.');
+  expect(screen.queryByText(/generated once/)).toBeNull();
+  expect(screen.queryByLabelText('Briefing actions')).toBeNull();
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await screen.findByRole('heading', { name: 'News' });
+  expect(screen.getByText(/generated once/)).toBeInTheDocument();
+});
+
+async function openSchedule() {
+  const card = screen
+    .getByRole('heading', { name: 'Schedule and delivery' })
+    .closest<HTMLElement>('.ui-card')!;
+  await fireEvent.click(within(card).getByRole('button', { name: 'Edit' }));
+  return screen.findByRole('dialog', { name: 'Edit schedule and delivery' });
+}
+
+it('edits a group briefing in a dialog and saves that part alone', async () => {
   await openEditor();
   expect(screen.getByText(/^Research · 3 members · generated once/)).toBeInTheDocument();
-  await fireEvent.input(screen.getByRole('textbox', { name: /^Title/ }), {
+  const dialog = await openSchedule();
+  await fireEvent.input(within(dialog).getByRole('textbox', { name: /^Title/ }), {
     target: { value: 'Morning news' },
   });
-  await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
   await waitFor(() =>
     expect(api.saveGroupBriefing).toHaveBeenCalledWith(
       'research',
-      expect.objectContaining({ title: 'Morning news', revision: 1, enabled: false }),
+      expect.objectContaining({
+        title: 'Morning news',
+        revision: 1,
+        enabled: false,
+        generation: expect.objectContaining({ prompt: 'Summarize the news' }),
+      }),
       'news',
     ),
   );
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(screen.getByRole('heading', { name: 'Morning news' })).toBeInTheDocument();
 });
 
 it('says why it cannot run and keeps generation off until an owner approves', async () => {
@@ -199,31 +236,43 @@ it('says the briefing must be on before Generate now, and leaves Preview usable'
   const generate = screen.getByRole('button', { name: 'Generate now' });
   expect(preview).toBeEnabled();
   expect(generate).toBeDisabled();
-  expect(screen.getByText(/To use Generate now, turn on Enabled and save/)).toBeInTheDocument();
+  expect(screen.getByText(/Turn the briefing on to use Generate now/)).toBeInTheDocument();
 
-  // The server reads the saved switch, so turning it on is not enough.
-  await fireEvent.click(screen.getByRole('checkbox', { name: /^Enabled/ }));
-  expect(generate).toBeDisabled();
-  expect(screen.getByText('Save your changes first.')).toBeInTheDocument();
-
-  await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Turn on' }));
   await waitFor(() => expect(generate).toBeEnabled());
-  expect(screen.queryByText(/To use Generate now/)).toBeNull();
+  expect(api.saveGroupBriefing).toHaveBeenCalledWith(
+    'research',
+    expect.objectContaining({ enabled: true, revision: 1 }),
+    'news',
+  );
+  expect(screen.queryByText(/to use Generate now/)).toBeNull();
 });
 
-it('keeps Generate now off after an unsaved switch-off, and once it is saved', async () => {
+it('turns Generate now off with the briefing', async () => {
   saved.enabled = true;
   await openEditor();
   const generate = screen.getByRole('button', { name: 'Generate now' });
   expect(generate).toBeEnabled();
-  await fireEvent.click(screen.getByRole('checkbox', { name: /^Enabled/ }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Turn off' }));
+  expect(await screen.findByText(/Turn the briefing on to use Generate now/)).toBeInTheDocument();
   expect(generate).toBeDisabled();
-  expect(screen.getByText('Save your changes first.')).toBeInTheDocument();
-  await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-  expect(
-    await screen.findByText(/To use Generate now, turn on Enabled and save/),
-  ).toBeInTheDocument();
-  expect(generate).toBeDisabled();
+});
+
+it('switches written instructions to blocks, one for each source', async () => {
+  contribution('alice', true);
+  await openEditor();
+  const card = screen.getByRole('heading', { name: 'Content' }).closest<HTMLElement>('.ui-card')!;
+  await fireEvent.click(within(card).getByRole('button', { name: 'Edit' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Edit content' });
+  await fireEvent.click(within(dialog).getByRole('radio', { name: /Build from blocks/ }));
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(api.saveGroupBriefing).toHaveBeenCalledTimes(1));
+  const payload = api.saveGroupBriefing.mock.calls[0][1];
+  expect(payload.generation_mode).toBe('blocks');
+  // The source keeps the id its owner's approval names.
+  expect(payload.generation.blocks[0].sources).toEqual([
+    { id: 'notes', kind: 'personal_file', config: { owner_id: 'alice', path: 'notes.md' } },
+  ]);
 });
 
 it.each([true, false])('offers only Preview during a hold (enabled: %s)', async (enabled) => {
@@ -277,13 +326,17 @@ it('shows a contributing member only their own sources and no editing', async ()
 
 it('keeps the draft and says so plainly when ownership is lost mid-edit', async () => {
   await openEditor();
-  await fireEvent.input(screen.getByRole('textbox', { name: /^Title/ }), {
+  const dialog = await openSchedule();
+  await fireEvent.input(within(dialog).getByRole('textbox', { name: /^Title/ }), {
     target: { value: 'Kept draft' },
   });
   api.saveGroupBriefing.mockRejectedValue(Object.assign(new Error('forbidden'), { status: 403 }));
-  await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
   expect(await screen.findByText('You can no longer edit this briefing')).toBeInTheDocument();
-  expect(screen.getByRole('textbox', { name: /^Title/ })).toHaveValue('Kept draft');
+  expect(within(dialog).getByRole('alert')).toHaveTextContent(
+    'You can no longer edit this briefing.',
+  );
+  expect(within(dialog).getByRole('textbox', { name: /^Title/ })).toHaveValue('Kept draft');
 });
 
 it('retries failed deliveries from the saved edition after a duplicate warning', async () => {
@@ -308,7 +361,7 @@ it('retries failed deliveries from the saved edition after a duplicate warning',
   });
   api.retryGroupBriefingDelivery.mockResolvedValue({ retried: 2 });
   await openEditor();
-  expect(await screen.findByText('1 sent · 1 failed · 1 uncertain')).toBeInTheDocument();
+  expect((await screen.findAllByText('1 sent · 1 failed · 1 uncertain')).length).toBeGreaterThan(0);
   await fireEvent.keyDown(screen.getByLabelText('Edition actions'), { key: 'Enter' });
   await fireEvent.click(await screen.findByRole('menuitem', { name: 'Retry failed deliveries' }));
   const confirm = await screen.findByRole('dialog', { name: 'Retry failed deliveries' });
@@ -449,9 +502,9 @@ it('lists personal-only sources a group copy cannot keep', async () => {
   await fireEvent.keyDown(screen.getByLabelText('Briefing actions'), { key: 'Enter' });
   await fireEvent.click(await screen.findByRole('menuitem', { name: 'Duplicate to a group' }));
   const dialog = await screen.findByRole('dialog', { name: 'Duplicate to a group' });
-  expect(within(dialog).getByText('Day: calendar')).toBeInTheDocument();
-  expect(within(dialog).getByText('Day: markets (switched off)')).toBeInTheDocument();
-  expect(within(dialog).queryByText(/: email/)).not.toBeInTheDocument();
+  expect(within(dialog).getByText('Day: Calendar')).toBeInTheDocument();
+  expect(within(dialog).getByText('Day: Markets (switched off)')).toBeInTheDocument();
+  expect(within(dialog).queryByText(/: Newsletters/)).not.toBeInTheDocument();
   await fireEvent.click(within(dialog).getByRole('button', { name: 'Create copy' }));
   await waitFor(() => expect(api.saveGroupBriefing).toHaveBeenCalledTimes(1));
   const payload = api.saveGroupBriefing.mock.calls[0][1];
@@ -492,7 +545,7 @@ it('mutes group briefings from Delivery, with a group-wide row that covers each 
   visit('/istota/briefings/settings/?view=delivery');
   render(Harness, { layout: Layout, component: Page, user: alice });
   const all = await screen.findByRole('checkbox', {
-    name: 'Mute delivery of all Research briefings',
+    name: 'Mute delivery of every Research briefing',
   });
   const one = screen.getByRole('checkbox', { name: 'Mute delivery of News' });
   expect(one).not.toBeDisabled();
@@ -510,7 +563,7 @@ it('mutes group briefings from Delivery, with a group-wide row that covers each 
   expect(api.saveGroupBriefingPreferences).not.toHaveBeenCalled();
 });
 
-it('shows an administrator hold, locks Enabled alone, and marks it in the sidebar', async () => {
+it('shows an administrator hold, locks the switch alone, and marks it in the sidebar', async () => {
   saved.held = { at: '2026-10-15T09:00:00Z', by_label: 'Rosa Admin' };
   // `base` is '' under vitest; the sidebar shows settings only on that path.
   visit('/briefings/settings/?group=research&briefing=news');
@@ -522,8 +575,9 @@ it('shows an administrator hold, locks Enabled alone, and marks it in the sideba
   expect(
     screen.getByText('This briefing will not run until an administrator resumes it.'),
   ).toBeInTheDocument();
-  expect(screen.getByRole('checkbox', { name: /^Enabled/ })).toBeDisabled();
-  expect(screen.getByRole('textbox', { name: /^Title/ })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Turn on' })).toBeDisabled();
+  const dialog = await openSchedule();
+  expect(within(dialog).getByRole('textbox', { name: /^Title/ })).toBeEnabled();
   expect(await screen.findByTitle('Paused by an administrator')).toBeInTheDocument();
   expect(screen.queryByTitle('Draft')).toBeNull();
 });
@@ -534,8 +588,7 @@ it('reports a refused enable while held as a failed action, not lost access', as
   api.saveGroupBriefing.mockRejectedValue(
     Object.assign(new Error('An administrator has paused this briefing'), { status: 409 }),
   );
-  await fireEvent.click(screen.getByRole('checkbox', { name: /^Enabled/ }));
-  await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Turn on' }));
   await waitFor(() =>
     expect(get(currentNotice)).toMatchObject({
       message: 'An administrator has paused this briefing',

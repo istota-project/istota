@@ -94,7 +94,7 @@ describe('what a blank number means', () => {
     render(SourceConfigFields, { kind: 'shared_block', config: { name: 'x' }, onChange: vi.fn() });
     await fireEvent.click(screen.getByRole('button', { name: 'About Max age (hours)' }));
     expect(await screen.findByText(/Leave blank for no limit/)).toBeInTheDocument();
-    expect(screen.getByRole('spinbutton')).toHaveAttribute('placeholder', 'no limit');
+    expect(screen.getByRole('spinbutton')).toHaveAttribute('placeholder', 'No limit');
   });
 });
 

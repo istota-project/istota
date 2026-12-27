@@ -1355,7 +1355,7 @@ class TestTheBriefingsPage:
         return {
             ("Sources", "| Kind | Reads | Settings |"): set(briefing_models.SOURCE_KINDS),
             ("Sources for a group", "| Kind | Reads |"): set(briefing_models.GROUP_SOURCE_KINDS),
-            ("Shared blocks", "| Render mode | Made by |"): set(briefing_models.SHARED_RENDER_MODES),
+            ("Shared blocks", "| Format | In the web app | Made by |"): set(briefing_models.SHARED_RENDER_MODES),
             ("Editions of a group", "| State | Meaning |\n|---|---|\n| `queued`"):
                 column_values("group_briefing_runs", "state"),
             ("Editions of a group", "| State | Meaning |\n|---|---|\n| `pending`"):

@@ -15,6 +15,7 @@
     Select,
     type SelectOption,
     Field,
+    FormGrid,
     Checkbox,
     Chip,
   } from '@minot/ui';
@@ -156,6 +157,22 @@
     onChange({ senders: senders.filter((s) => s !== v) });
   }
 
+  const DAYS_BACK_OPTIONS = [
+    { value: '0', label: 'None' },
+    { value: '1', label: '1 day' },
+    { value: '7', label: '7 days' },
+    { value: '30', label: '30 days' },
+  ];
+  const CALENDAR_FIELDS = [
+    { value: 'time', label: 'Time' },
+    { value: 'title', label: 'Title' },
+    { value: 'description', label: 'Description' },
+    { value: 'attendees', label: 'Attendees' },
+    { value: 'links', label: 'Links' },
+    { value: 'location', label: 'Location' },
+  ];
+  const calendarFields = $derived((config.fields as string[]) ?? ['time', 'title']);
+
   const rssValue = $derived.by(() => {
     const ref = config.feed_ref as { kind: string; value: number } | undefined;
     return ref ? `${ref.kind}:${ref.value}` : '';
@@ -226,37 +243,43 @@
           fullWidth
         /></Field
       >
-      <p class="caption">Disclosed fields (time and title by default):</p>
-      {#each ['time', 'title', 'description', 'attendees', 'links', 'location'] as field}
-        <Field label={field} checkbox
-          ><Checkbox
-            checked={((config.fields as string[]) ?? ['time', 'title']).includes(field)}
-            onchange={(on) => {
-              const fields = (config.fields as string[]) ?? ['time', 'title'];
-              onChange({
-                fields: on ? [...fields, field] : fields.filter((f) => f !== field),
-              });
-            }}
+      <div class="field-group" role="group" aria-label="What is shared of each event">
+        <span class="description">What is shared of each event</span>
+        <div class="field-checks">
+          {#each CALENDAR_FIELDS as field (field.value)}
+            <Checkbox
+              label={field.label}
+              checked={calendarFields.includes(field.value)}
+              onchange={(on) =>
+                onChange({
+                  fields: on
+                    ? [...calendarFields, field.value]
+                    : calendarFields.filter((f) => f !== field.value),
+                })}
+            />
+          {/each}
+        </div>
+      </div>
+      <FormGrid min="10rem">
+        <Field label="Days back"
+          ><Select
+            value={String(config.lookback_days ?? 0)}
+            options={DAYS_BACK_OPTIONS}
+            onValueChange={(v) => onChange({ lookback_days: Number(v) })}
+            ariaLabel="Days back"
+            fullWidth
           /></Field
         >
-      {/each}
-      <Field label="Days back"
-        ><Select
-          value={String(config.lookback_days ?? 0)}
-          options={[0, 1, 7, 30].map((n) => ({ value: String(n), label: String(n) }))}
-          onValueChange={(v) => onChange({ lookback_days: Number(v) })}
-          ariaLabel="Days back"
-        /></Field
-      >
-      <Field label="Days ahead"
-        ><Select
-          value={String(config.lookahead_days ?? 1)}
-          options={DAYS_AHEAD_OPTIONS}
-          onValueChange={(v) => onChange({ lookahead_days: Number(v) })}
-          ariaLabel="Days ahead"
-          fullWidth
-        /></Field
-      >
+        <Field label="Days ahead"
+          ><Select
+            value={String(config.lookahead_days ?? 1)}
+            options={DAYS_AHEAD_OPTIONS}
+            onValueChange={(v) => onChange({ lookahead_days: Number(v) })}
+            ariaLabel="Days ahead"
+            fullWidth
+          /></Field
+        >
+      </FormGrid>
       <Field
         label="Include private-marked events"
         checkbox
@@ -268,8 +291,8 @@
       >
     {/if}
   {:else}<p class="caption">
-      Save the draft to request this member's contribution. Their private resources are only visible
-      to them.
+      Save this source to ask the member for it. Only they can see and choose their private files
+      and calendars.
     </p>{/if}
 {:else if fileKinds.includes(kind)}
   <Field
@@ -303,17 +326,7 @@
     />
   </Field>
   {#if config.mode === 'senders'}
-    <Field label="Sender filters" hint="fnmatch patterns, e.g. *@semafor.com or news@axios.com">
-      <div class="chip-list">
-        {#each senders as s (s)}
-          <Chip size="xs" removable removeLabel="Remove {s}" onremove={() => removeSender(s)}
-            >{s}</Chip
-          >
-        {/each}
-        {#if senders.length === 0}
-          <span class="caption">No senders yet.</span>
-        {/if}
-      </div>
+    <Field label="Sender filters" hint="An address, or a pattern with *, such as *@example.com.">
       <div class="hstack">
         <Input
           type="text"
@@ -327,10 +340,17 @@
             }
           }}
         />
-        <Button variant="secondary" size="sm" onclick={addSender} disabled={!newSender.trim()}
-          >Add</Button
-        >
+        <Button variant="secondary" onclick={addSender} disabled={!newSender.trim()}>Add</Button>
       </div>
+      {#if senders.length}
+        <div class="chip-list">
+          {#each senders as s (s)}
+            <Chip size="xs" removable removeLabel="Remove {s}" onremove={() => removeSender(s)}
+              >{s}</Chip
+            >
+          {/each}
+        </div>
+      {/if}
     </Field>
   {/if}
   <Field label="Lookback (hours)" hint="Leave blank to use the briefing default.">
@@ -338,7 +358,7 @@
       type="number"
       min="1"
       value={(config.lookback_hours as number) ?? ''}
-      placeholder="default"
+      placeholder="Default"
       oninput={(e) => patchNumber('lookback_hours', (e.target as HTMLInputElement).value)}
     />
   </Field>
@@ -381,22 +401,20 @@
   {#if feedsFailed}
     <p class="caption">{FEEDS_FAILED_MESSAGE}</p>
   {:else if rssOptions.length === 0}
-    <p class="caption">No feeds available — subscribe in the Feeds module first.</p>
+    <p class="caption">No feeds yet. Subscribe to one in Feeds first.</p>
   {/if}
-  <div class="inline-fields">
-    <Field label="Max entries">
-      <Input
-        type="number"
-        min="1"
-        value={(config.limit as number) ?? ''}
-        placeholder="10"
-        oninput={(e) => patchNumber('limit', (e.target as HTMLInputElement).value)}
-      />
-    </Field>
-    <Field label="Unread only" checkbox>
-      <Checkbox checked={!!config.unread_only} onchange={(on) => onChange({ unread_only: on })} />
-    </Field>
-  </div>
+  <Field label="Max entries">
+    <Input
+      type="number"
+      min="1"
+      value={(config.limit as number) ?? ''}
+      placeholder="10"
+      oninput={(e) => patchNumber('limit', (e.target as HTMLInputElement).value)}
+    />
+  </Field>
+  <Field label="Unread only" checkbox>
+    <Checkbox checked={!!config.unread_only} onchange={(on) => onChange({ unread_only: on })} />
+  </Field>
 {:else if kind === 'browse'}
   <Field label="Source">
     <Select
@@ -424,12 +442,14 @@
     </Field>
   {/if}
 {:else if kind === 'markets'}
-  <p class="caption">Leave blank for the default index &amp; futures set.</p>
-  <Field label="Indices" hint="Comma-separated symbols, e.g. ^GSPC, ^IXIC">
+  <Field
+    label="Indices"
+    hint="Symbols separated by commas, such as ^GSPC, ^IXIC. Leave blank for the default set."
+  >
     <Input
       type="text"
       value={((config.indices as string[]) ?? []).join(', ')}
-      placeholder="default"
+      placeholder="Default set"
       oninput={(e) =>
         onChange({
           indices: (e.target as HTMLInputElement).value
@@ -439,11 +459,11 @@
         })}
     />
   </Field>
-  <Field label="Futures" hint="Comma-separated symbols.">
+  <Field label="Futures" hint="Symbols separated by commas. Leave blank for the default set.">
     <Input
       type="text"
       value={((config.futures as string[]) ?? []).join(', ')}
-      placeholder="default"
+      placeholder="Default set"
       oninput={(e) =>
         onChange({
           futures: (e.target as HTMLInputElement).value
@@ -458,10 +478,7 @@
     Reads your connected calendars and Istota's own. Calendars added by address are left out.
   </p>
 {:else if kind === 'shared_block'}
-  <Field
-    label="Shared block"
-    hint="Pre-made content generated once for everyone (world headlines, markets, curated digests). Spliced in verbatim."
-  >
+  <Field label="Shared block" hint="Made once for everyone on this server and added as it is.">
     <Select
       value={(config.name as string) ?? ''}
       options={sharedBlockOptions}
@@ -479,19 +496,13 @@
       type="number"
       min="1"
       value={(config.max_age_hours as number) ?? ''}
-      placeholder="no limit"
+      placeholder="No limit"
       oninput={(e) => patchNumber('max_age_hours', (e.target as HTMLInputElement).value)}
     />
   </Field>
 {/if}
 
 <style>
-  .inline-fields {
-    display: flex;
-    gap: 1.25rem;
-    align-items: flex-end;
-    flex-wrap: wrap;
-  }
   /* Typography is the global .caption; only the <p> reset stays here. */
   p.caption {
     margin: 0.1rem 0;
@@ -500,6 +511,17 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-1);
-    margin-bottom: var(--space-2);
+    margin-top: var(--space-2);
+  }
+  /* The label a Field has, over a row of checkboxes that name themselves. */
+  .field-group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+  .field-checks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-4);
   }
 </style>

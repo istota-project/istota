@@ -9,7 +9,7 @@
     type BriefingDocument,
     type BriefingPreviewResponse,
   } from '$lib/api';
-  import { Alert, Button, Modal, OptionCards, PageLoading } from '@minot/ui';
+  import { Alert, Button, Modal, PageLoading, ToggleGroup } from '@minot/ui';
   import BriefingEdition from './BriefingEdition.svelte';
 
   let {
@@ -30,9 +30,9 @@
   let edition = $state<BriefingArchiveItem | null>(null);
   let rendered = $state<BriefingPreviewResponse | null>(null);
   const formats = [
-    { value: 'web', title: 'Web' },
-    { value: 'html', title: 'HTML email' },
-    { value: 'plain', title: 'Plain text' },
+    { value: 'web', label: 'Web' },
+    { value: 'html', label: 'HTML email' },
+    { value: 'plain', label: 'Plain text' },
   ];
   const proposed = $derived.by(() => {
     const ordered: BriefingBlockSave[] = blocks.map((block) =>
@@ -145,12 +145,12 @@
       This shows saved edition content with the proposed layout. It does not generate new content.
       Blocks without saved content use labelled placeholders.
     </p>
-    <OptionCards
+    <ToggleGroup
       options={formats}
       value={mode}
       label="Preview format"
-      onchange={(value) => {
-        mode = value;
+      onValueChange={(value) => {
+        mode = value as string;
       }}
     />
     {#if loading}

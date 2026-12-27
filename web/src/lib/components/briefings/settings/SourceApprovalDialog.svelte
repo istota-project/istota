@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import type { BriefingSourceApproval } from '$lib/api';
-  import { FormModal, type SelectOption, Field, Checkbox } from '@minot/ui';
+  import { FormModal, FormStack, type SelectOption, Field, Checkbox } from '@minot/ui';
   import SourceConfigFields from '../SourceConfigFields.svelte';
   import { calendarDisclosure, channelLabel } from './briefingSettings';
 
@@ -52,7 +52,7 @@
     ? `Your shared ${calendar ? 'calendar' : 'file'}`
     : `Share your ${calendar ? 'calendar' : 'file'}`}
   description="A group briefing uses this on every run."
-  width="36rem"
+  width="640px"
   submitLabel={approval.approved ? 'Stop sharing' : 'Approve'}
   busyLabel={approval.approved ? 'Stopping…' : 'Approving…'}
   submitVariant={approval.approved ? 'danger' : 'primary'}
@@ -60,7 +60,7 @@
   onSubmit={() => (approval.approved ? onRevoke() : onApprove(config))}
   onCancel={onClose}
 >
-  <div class="approval">
+  <FormStack>
     {#if !approval.approved}
       <SourceConfigFields
         kind={approval.resource.kind}
@@ -75,7 +75,7 @@
         ownerFixed
       />
     {/if}
-    <dl class="kv facts">
+    <dl class="kv">
       <dt>Shared with</dt>
       <dd>{audience}</dd>
       <dt>Delivered by</dt>
@@ -99,24 +99,5 @@
         <Checkbox bind:checked={agreed} disabled={!chosen} />
       </Field>
     {/if}
-  </div>
+  </FormStack>
 </FormModal>
-
-<style>
-  .approval {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-4);
-  }
-  .facts {
-    --kv-gap: var(--space-4);
-    row-gap: var(--space-2);
-    margin: 0;
-  }
-  .facts dt {
-    color: var(--text-muted);
-  }
-  .facts dd {
-    margin: 0;
-  }
-</style>

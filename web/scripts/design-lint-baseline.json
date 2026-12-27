@@ -1,6 +1,6 @@
 {
   "src/lib/components/briefings/SourceConfigFields.svelte": {
-    "off-scale-space": 2
+    "off-scale-space": 1
   },
   "src/lib/components/chat/ActivityTrace.svelte": {
     "off-scale-space": 2

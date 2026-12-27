@@ -6,27 +6,21 @@
     BriefingSourceDraft,
     EmailAccount,
   } from '$lib/api';
-  import { Trash2 } from '@lucide/svelte';
   import {
     Button,
     ConfirmDialog,
-    EmptyState,
+    Field,
+    FormGrid,
     FormModal,
-    IconButton,
+    FormStack,
     Input,
-    OptionCards,
     Select,
     TextArea,
     type SelectOption,
-    Field,
-    FormStack,
-    Checkbox,
-    Disclosure,
   } from '@minot/ui';
   import { createDraft } from '@minot/ui/ui/draft.svelte';
-  import SourceConfigFields from './SourceConfigFields.svelte';
   import BriefingPreview from './BriefingPreview.svelte';
-  import { sourceKindLabel } from './settings/briefingSettings';
+  import SourceList from './SourceList.svelte';
 
   interface Props {
     initial: BriefingBlockSave;
@@ -39,6 +33,11 @@
     feedsFailed?: boolean;
     allowPreview?: boolean;
     allowSourceDisable?: boolean;
+    /** Sources alone: written instructions have no use for the rest of a block. */
+    sourcesOnly?: boolean;
+    /** An As is block is copied with no model, as in a group briefing, so there
+     *  is nothing to instruct. A personal one still goes through the model. */
+    copiesAsIs?: boolean;
     userId?: string;
     fileOptions?: string[];
     calendarOptions?: SelectOption[];
@@ -57,6 +56,8 @@
     feedsFailed = false,
     allowPreview = true,
     allowSourceDisable = true,
+    sourcesOnly = false,
+    copiesAsIs = false,
     userId = '',
     fileOptions = [],
     calendarOptions = [],
@@ -74,6 +75,7 @@
     options: original.options ?? {},
     sources: original.sources ?? [],
   });
+  const noun = $derived(sourcesOnly ? 'source' : 'block');
   let saving = $state(false);
   let previewing = $state(false);
   let titleError = $state('');
@@ -83,21 +85,18 @@
     const value = (form.value.options.presentation as { width?: string } | null)?.width;
     return value === 'wide' || value === 'full' ? value : 'auto';
   });
-  const kindOptions: SelectOption[] = $derived(
-    sourceKinds.map((kind) => ({
-      value: kind,
-      label: sourceKindLabel(kind),
-      disabled: kind === 'rss' && !feedsAvailable,
-    })),
-  );
-  const widths = [
-    { value: 'auto', title: 'Automatic', description: 'One column' },
-    { value: 'wide', title: 'Wide', description: 'Two columns' },
-    { value: 'full', title: 'Full width', description: 'Every column' },
+  const WIDTHS: SelectOption[] = [
+    { value: 'auto', label: 'Automatic', description: 'One column' },
+    { value: 'wide', label: 'Wide', description: 'Two columns' },
+    { value: 'full', label: 'Full width', description: 'Every column' },
   ];
-  const renderOptions = [
-    { value: 'synthesis', label: 'Synthesis (summarize)' },
-    { value: 'structured', label: 'Structured (verbatim)' },
+  const FORMATS: SelectOption[] = [
+    {
+      value: 'synthesis',
+      label: 'Summarized',
+      description: 'The model writes it from the sources',
+    },
+    { value: 'structured', label: 'As is', description: 'The sources, with no rewriting' },
   ];
 
   function close() {
@@ -118,21 +117,6 @@
         width: value,
       },
     };
-  }
-
-  function patchSource(index: number, patch: Record<string, unknown>) {
-    const config = { ...form.value.sources[index].config, ...patch };
-    for (const [key, value] of Object.entries(patch)) {
-      if (value === undefined || value === null) delete config[key];
-    }
-    form.value.sources[index] = { ...form.value.sources[index], config };
-  }
-
-  function addSource(kind: string) {
-    form.value.sources = [
-      ...form.value.sources,
-      { kind, config: kind.startsWith('personal_') ? { owner_id: userId } : {}, enabled: true },
-    ];
   }
 
   function setOption(key: string, value: unknown) {
@@ -191,110 +175,69 @@
 
 <FormModal
   bind:open
-  title={form.value.id ? 'Edit block' : 'New block'}
-  width="680px"
-  submitLabel="Save block"
+  title={form.value.id ? `Edit ${noun}` : `New ${noun}`}
+  width="640px"
+  submitLabel={`Save ${noun}`}
   onSubmit={save}
   onCancel={close}
 >
-  <FormStack disabled={saving} gap={6}>
-    <Field label="Title" error={titleError}>
-      <Input bind:value={form.value.title} />
-    </Field>
-    <section aria-label="Block sources" class="sources">
-      <div class="section-head">
-        <h3 class="micro-label">Sources</h3>
-        <!-- Remounted after each add: the trigger is an action, so it must go
-             back to its placeholder rather than show the kind just picked. -->
-        {#key form.value.sources.length}
+  <FormStack disabled={saving}>
+    {#if !sourcesOnly}
+      <Field label="Title" error={titleError}>
+        <Input bind:value={form.value.title} />
+      </Field>
+    {/if}
+    <SourceList
+      bind:sources={form.value.sources}
+      kinds={sourceKinds}
+      unavailableKinds={feedsAvailable ? [] : ['rss']}
+      allowDisable={allowSourceDisable}
+      {browseOptions}
+      {rssOptions}
+      {feedsFailed}
+      {sharedBlockOptions}
+      {userId}
+      {fileOptions}
+      {calendarOptions}
+      {emailAccounts}
+    />
+    {#if feedsFailed && sourceKinds.includes('rss')}
+      <p class="caption">Feeds could not be loaded, so a feed source cannot be added.</p>
+    {:else if !feedsAvailable && sourceKinds.includes('rss')}
+      <p class="caption">Enable Feeds and subscribe to a feed first to use a feed source.</p>
+    {/if}
+    {#if !sourcesOnly}
+      <FormGrid min="14rem">
+        <Field label="Format">
           <Select
-            value=""
-            options={kindOptions}
-            placeholder="Add source"
-            ariaLabel="Add source"
-            align="end"
-            onValueChange={addSource}
+            value={form.value.render_mode}
+            options={FORMATS}
+            fullWidth
+            ariaLabel="Format"
+            onValueChange={(value) => {
+              form.value.render_mode = value;
+            }}
           />
-        {/key}
-      </div>
-      {#if form.value.sources.length === 0}
-        <EmptyState size="sm">No sources yet. Add one to fill this block.</EmptyState>
-      {/if}
-      {#each form.value.sources as source, index}
-        <div class="source-entry" class:off={source.enabled === false}>
-          <div class="source-head">
-            <span class="source-kind">{sourceKindLabel(source.kind)}</span>
-            {#if allowSourceDisable || source.enabled === false}
-              <Checkbox
-                label="Enabled"
-                tone="muted"
-                checked={source.enabled !== false}
-                onchange={(on) => {
-                  form.value.sources[index] = { ...source, enabled: on };
-                }}
-              />
-            {/if}
-            <IconButton
-              size="sm"
-              danger
-              label={`Remove source ${index + 1}`}
-              title="Remove source"
-              onclick={() => {
-                form.value.sources = form.value.sources.filter((_, i) => i !== index);
-              }}
-              icon={Trash2}
-            />
-          </div>
-          <div class="source-body">
-            <SourceConfigFields
-              kind={source.kind}
-              config={source.config ?? {}}
-              onChange={(patch) => patchSource(index, patch)}
-              {browseOptions}
-              {rssOptions}
-              {feedsFailed}
-              {sharedBlockOptions}
-              {userId}
-              {fileOptions}
-              {calendarOptions}
-              {emailAccounts}
-            />
-          </div>
-        </div>
-      {/each}
-      {#if feedsFailed && sourceKinds.includes('rss')}
-        <p class="caption">Feeds could not be loaded, so a feed source cannot be added.</p>
-      {:else if !feedsAvailable && sourceKinds.includes('rss')}
-        <p class="caption">Enable Feeds and subscribe to a feed first to use a feed source.</p>
-      {/if}
-    </section>
-    <section
-      class="width-options vstack"
-      style:--vstack-gap="var(--space-2)"
-      aria-label="Block width"
-    >
-      <h3 class="micro-label">Width</h3>
-      <OptionCards options={widths} value={width} label="Width" onchange={setWidth} />
-      <p class="caption">Applies to future editions.</p>
-    </section>
-    <div class="advanced">
-      <Disclosure summary="Advanced">
-        <div class="advanced-fields">
-          <Field label="Directive" hint="How to treat this block's sources.">
-            <TextArea bind:value={form.value.directive} rows={3} />
-          </Field>
-          <Field label="Render mode">
-            <Select
-              value={form.value.render_mode}
-              options={renderOptions}
-              fullWidth
-              ariaLabel="Render mode"
-              onValueChange={(value) => {
-                form.value.render_mode = value;
-              }}
-            />
-          </Field>
-          <Field label="Story count">
+        </Field>
+        <Field
+          label="Width"
+          hint="How much of the page the block takes on a wide screen, from the next edition on."
+        >
+          <Select
+            value={width}
+            options={WIDTHS}
+            fullWidth
+            ariaLabel="Width"
+            onValueChange={setWidth}
+          />
+        </Field>
+      </FormGrid>
+      {#if !(copiesAsIs && form.value.render_mode === 'structured')}
+        <Field label="Instructions" hint="How to treat this block's sources. Optional.">
+          <TextArea bind:value={form.value.directive} rows={3} />
+        </Field>
+        <FormGrid min="14rem">
+          <Field label="Story count" hint="Leave blank to let the model decide.">
             <Input
               type="number"
               min="1"
@@ -307,15 +250,15 @@
                 )}
             />
           </Field>
-          <Field label="Tone">
+          <Field label="Tone" hint="A word or two, such as brief or conversational.">
             <Input
               value={(form.value.options.tone as string) ?? ''}
               oninput={(event) => setOption('tone', event.currentTarget.value)}
             />
           </Field>
-        </div>
-      </Disclosure>
-    </div>
+        </FormGrid>
+      {/if}
+    {/if}
   </FormStack>
   {#snippet extraActions()}
     {#if allowPreview}
@@ -344,8 +287,8 @@
 {#if discard}
   <ConfirmDialog
     open={true}
-    title="Discard block changes"
-    message="Are you sure you want to discard your unsaved block changes?"
+    title={`Discard ${noun} changes`}
+    message="Are you sure you want to discard your unsaved changes?"
     confirmLabel="Discard changes"
     cancelLabel="Keep editing"
     onConfirm={onCancel}
@@ -355,73 +298,3 @@
     }}
   />
 {/if}
-
-<style>
-  .sources,
-  .advanced-fields {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-    min-width: 0;
-  }
-  h3,
-  p {
-    margin: 0;
-  }
-  .section-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2);
-  }
-  .sources {
-    gap: var(--space-2);
-  }
-  .source-entry {
-    display: flex;
-    flex-direction: column;
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-card);
-    background: var(--surface-card);
-    min-width: 0;
-  }
-  .source-head {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-    padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
-  }
-  .source-kind {
-    flex: 1;
-    min-width: 0;
-    font-size: var(--text-sm);
-    font-weight: var(--weight-semibold);
-  }
-  .source-body {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-    padding: 0 var(--space-3);
-  }
-  /* A kind with no settings (markets, calendar) leaves the card as its header. */
-  .source-body:not(:empty) {
-    padding-bottom: var(--space-3);
-  }
-  .source-entry.off .source-kind,
-  .source-entry.off .source-body {
-    opacity: 0.6;
-  }
-  /* Three short choices sit side by side rather than as three tall cards. */
-  @media (min-width: 641px) {
-    .width-options :global(.option-cards) {
-      flex-direction: row;
-    }
-    .width-options :global(.option-card) {
-      flex: 1;
-    }
-  }
-  .advanced {
-    border-top: 1px solid var(--border-subtle);
-    padding-top: var(--space-4);
-  }
-</style>

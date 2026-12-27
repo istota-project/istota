@@ -171,7 +171,9 @@ LABELS = [
     (ASSIGNMENT, "Open folder", ASSIGNMENTS / "AssignmentDetail.svelte"),
     (ASSIGNMENT, "Confirm and finish…", ASSIGNMENTS / "AssignmentDetail.svelte"),
     (DASHBOARD, "Full width", BRIEFINGS / "BlockEditor.svelte"),
-    (DASHBOARD, "Structured (verbatim)", BRIEFINGS / "BlockEditor.svelte"),
+    (DASHBOARD, "As is", BRIEFINGS / "BlockEditor.svelte"),
+    (DASHBOARD, "Schedule and delivery", BRIEFINGS / "settings" / "ScheduleCard.svelte"),
+    (DASHBOARD, "Turn on", BRIEFINGS / "settings" / "ScheduleCard.svelte"),
     (DASHBOARD, "Story count", BRIEFINGS / "BlockEditor.svelte"),
     (DASHBOARD, "File path", BRIEFINGS / "SourceConfigFields.svelte"),
 ]

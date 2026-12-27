@@ -564,6 +564,7 @@ it('opens group briefings through Groups when personal Briefings is disabled', a
         group_id: 'team',
         name: 'digest',
         title: 'Team digest',
+        cron: '0 7 * * *',
         enabled: true,
         channel: 'email',
         last_run: { id: 9, state: 'published', published_at: '2026-10-15T07:00:00Z' },
@@ -573,6 +574,7 @@ it('opens group briefings through Groups when personal Briefings is disabled', a
         group_id: 'team',
         name: 'draft',
         title: 'Research',
+        cron: '30 8 * * 1-5',
         enabled: false,
         channel: 'in_app',
       },
@@ -588,7 +590,7 @@ it('opens group briefings through Groups when personal Briefings is disabled', a
   expect(screen.queryByRole('link', { name: 'Research' })).toBeNull();
   const draft = screen.getByText('Research').closest('li')!;
   expect(badgesBesideName(draft)).toEqual(['Draft']);
-  expect(within(draft).getByText('In app')).toBeTruthy();
+  expect(within(draft).getByText('Weekdays at 08:30 · In app')).toBeTruthy();
   const published = screen.getByText('Team digest').closest('li')!;
   expect(badgesBesideName(published)).toEqual([]);
   expect(screen.getAllByRole('link', { name: 'Edit' })[0]).toHaveAttribute(

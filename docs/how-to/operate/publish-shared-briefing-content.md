@@ -22,16 +22,16 @@ You need to be an admin who is named in the admins file. With an empty file nobo
 
 1. Open Briefings, choose the cog, Briefing settings, and then Shared blocks.
 2. Choose New shared block and give it a name. Briefings refer to that name, so do not change it later.
-3. Under Cron, write when it is made. The time zone is that of all shared blocks, UTC unless you [set another](../../reference/configuration/scheduler.md#briefings). Choose a time some minutes before the first briefing that reads it.
-4. Under Render mode, choose Synthesis to have the model write the section, or Structured to take over the text as it is, without a model.
-5. For Synthesis, write a Directive: "The eight most important stories, neutral, one line each."
-6. Add the sources. Only web pages, markets and the shared newsletters can be used.
+3. Under Schedule, write when it is made, as a cron expression. The time zone is that of all shared blocks, UTC unless you [set another](../../reference/configuration/scheduler.md#briefings). Choose a time some minutes before the first briefing that reads it.
+4. Under Format, choose Summarized to have the model write the section, or "As is" to take over the text without a model.
+5. For Summarized, write Instructions: "The eight most important stories, neutral, one line each."
+6. Choose "Add source" for each source. Only web pages, markets and the shared newsletters can be used.
 7. Leave Trusted off. It takes effect only for a block that reads nothing but figures, such as Markets. A block with pages or mail in it is marked as text of other people whatever you choose, so that an instruction hidden in a page does not pass as yours.
 8. Choose "Save shared block".
 
 ## Make a block with a research task
 
-Follow the same steps, but choose "Agent (research task)" under Render mode. The block then has a Task prompt and no sources.
+Follow the same steps, but choose Agent under Format. The block then has a Task prompt and no sources.
 
 The task can read web pages and follow links, signed in as nobody. It has no user's files, memory, mail or `kv` store, and it cannot scroll or click in a page. Whatever it answers is the block. It is never trusted.
 

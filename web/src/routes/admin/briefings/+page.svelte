@@ -16,16 +16,19 @@
   import {
     Badge,
     ConfirmDialog,
+    DataTable,
     EmptyState,
     Input,
     KebabMenu,
     LoadState,
+    type DataTableColumn,
     type KebabItem,
     Card,
     Timestamp,
   } from '@minot/ui';
   import { ConfirmStepUpDialog } from '$lib/components/settings';
   import { createConfirm } from '@minot/ui/ui/confirm.svelte';
+  import ScheduleText from '$lib/components/briefings/settings/ScheduleText.svelte';
   import { channelLabel, derivedTitle } from '$lib/components/briefings/settings/briefingSettings';
   import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
 
@@ -187,7 +190,83 @@
       : `Delete ${row.title} from ${row.owner}? It stops running and leaves the ` +
           "group's settings. Members keep its published editions.";
   }
+
+  const columnsFor = (ownerHeading: string): DataTableColumn<Row>[] => [
+    {
+      key: 'briefing',
+      label: 'Briefing',
+      value: (r) => r.title,
+      sortable: true,
+      primary: true,
+    },
+    { key: 'owner', label: ownerHeading, value: (r) => r.owner, sortable: true, cardHidden: true },
+    { key: 'schedule', label: 'Runs', value: (r) => r.cron, width: '11rem', cardHidden: true },
+    {
+      key: 'delivery',
+      label: 'Delivery',
+      value: (r) => r.delivery,
+      width: '6rem',
+      cardHidden: true,
+    },
+    {
+      key: 'state',
+      label: 'State',
+      value: (r) => STATE_LABEL[r.state],
+      width: '9rem',
+      cardHidden: true,
+    },
+    {
+      key: 'last',
+      label: 'Last run',
+      value: (r) => r.lastRun,
+      sortable: true,
+      width: '7rem',
+      cardHidden: true,
+    },
+    {
+      key: 'actions',
+      label: '',
+      value: () => null,
+      width: 'var(--table-actions-width)',
+      class: 'col-actions',
+    },
+  ];
 </script>
+
+{#snippet state(row: Row)}
+  <Badge size="sm" variant={STATE_VARIANT[row.state]}>{STATE_LABEL[row.state]}</Badge>
+{/snippet}
+
+{#snippet owner(row: Row)}
+  {row.owner}{#if row.owners}<span class="caption owners">{row.owners}</span>{/if}
+{/snippet}
+
+{#snippet cell(row: Row, col: DataTableColumn<Row>)}
+  {#if col.key === 'briefing'}
+    <span class="name">
+      <span class="title-card">{row.title}</span>
+      <span class="card-only">{@render state(row)}</span>
+    </span>
+    <p class="caption">{row.name}</p>
+    <p class="caption card-only">{row.owner} · {row.delivery}</p>
+    <p class="caption card-only">
+      <ScheduleText cron={row.cron} />{row.timezone ? `, ${row.timezone}` : ''}
+    </p>
+  {:else if col.key === 'owner'}
+    {@render owner(row)}
+  {:else if col.key === 'schedule'}
+    <ScheduleText cron={row.cron} />
+    {#if row.timezone}<p class="caption">{row.timezone}</p>{/if}
+  {:else if col.key === 'state'}
+    {@render state(row)}
+  {:else if col.key === 'last'}
+    <Timestamp value={row.lastRun} format="relative" empty="Never" />
+  {:else if col.key === 'actions'}
+    <KebabMenu items={rowActions(row)} ariaLabel="Actions for {row.title}" />
+  {:else}
+    {col.value(row)}
+  {/if}
+{/snippet}
 
 <div class="settings admin-page card-pane">
   <LoadState
@@ -206,60 +285,21 @@
           bind:value={filter}
         />
       </div>
-      {#snippet table(rows: Row[], label: string, ownerHeading: string)}
-        <div class="table-scroll">
-          <table class="table table--fixed briefings-grid" aria-label={label}>
-            <thead
-              ><tr
-                ><th scope="col" class="col-owner">{ownerHeading}</th>
-                <th scope="col" class="col-briefing">Briefing</th>
-                <th scope="col" class="col-schedule">Schedule</th>
-                <th scope="col" class="col-delivery">Delivery</th>
-                <th scope="col" class="col-state">State</th>
-                <th scope="col" class="col-last">Last run</th>
-                <th scope="col" class="col-actions" aria-label="Actions"></th></tr
-              ></thead
-            >
-            <tbody>
-              {#each rows as row (row.id)}
-                <tr>
-                  <td class="col-owner">
-                    <div class="cell-main">{row.owner}</div>
-                    {#if row.owners}<div class="caption">{row.owners}</div>{/if}
-                  </td>
-                  <td class="col-briefing">
-                    <div class="cell-main">{row.title}</div>
-                    <div class="caption">{row.name}</div>
-                  </td>
-                  <td class="col-schedule">
-                    <code>{row.cron}</code>
-                    {#if row.timezone}<div class="caption">{row.timezone}</div>{/if}
-                  </td>
-                  <td class="col-delivery">{row.delivery}</td>
-                  <td class="col-state">
-                    <Badge size="sm" variant={STATE_VARIANT[row.state]}
-                      >{STATE_LABEL[row.state]}</Badge
-                    >
-                  </td>
-                  <td class="col-last truncate"
-                    ><Timestamp value={row.lastRun} format="relative" empty="Never" /></td
-                  >
-                  <td class="col-actions">
-                    <KebabMenu items={rowActions(row)} ariaLabel="Actions for {row.title}" />
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-      {/snippet}
-
       <Card
         title="Personal briefings"
         description="A paused briefing does not run, and its owner cannot turn it back on until an administrator resumes it."
       >
         {#if personalRows.length}
-          {@render table(personalRows, 'Personal briefings', 'Owner')}
+          <DataTable
+            columns={columnsFor('Owner')}
+            rows={personalRows}
+            {cell}
+            rowKey={(r) => r.id}
+            label="Personal briefings"
+            firstDirection="ascending"
+            bleed
+            cards
+          />
         {:else if needle}
           <EmptyState size="sm">No personal briefings match the filter.</EmptyState>
         {:else}
@@ -272,7 +312,16 @@
         description="Deleting a group briefing removes it from the group's settings. Members keep its published editions."
       >
         {#if groupRows.length}
-          {@render table(groupRows, 'Group briefings', 'Group')}
+          <DataTable
+            columns={columnsFor('Group')}
+            rows={groupRows}
+            {cell}
+            rowKey={(r) => r.id}
+            label="Group briefings"
+            firstDirection="ascending"
+            bleed
+            cards
+          />
         {:else if needle}
           <EmptyState size="sm">No group briefings match the filter.</EmptyState>
         {:else}
@@ -318,42 +367,14 @@
   .filter-row :global(.filter-input) {
     flex: 1;
   }
-  .cell-main {
+  .name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-2);
     overflow-wrap: anywhere;
   }
-  .briefings-grid .caption {
-    margin: 0;
-    overflow-wrap: anywhere;
-  }
-  /* Briefing is the unsized column: the min-width reserves it 12rem past the
-     sized ones, and adminTables.test.ts holds the sum. */
-  .briefings-grid {
-    min-width: 53rem;
-  }
-  .col-owner {
-    width: 9rem;
-  }
-  .col-schedule {
-    width: 9rem;
-  }
-  .col-delivery {
-    width: 5.5rem;
-  }
-  .col-state {
-    width: 8.5rem;
-  }
-  .col-last {
-    width: 6.5rem;
-  }
-  /* Narrow: keep every column and scroll sideways; the min-width tightens
-     with Owner and Schedule. */
-  @container settings (max-width: 40rem) {
-    .briefings-grid {
-      min-width: 50rem;
-    }
-    .col-owner,
-    .col-schedule {
-      width: 7.5rem;
-    }
+  .owners {
+    display: block;
   }
 </style>

@@ -14,13 +14,16 @@
     type OptionCard,
     Card,
     Field,
+    FormGrid,
+    FormStack,
     TextArea,
   } from '@minot/ui';
+  import CronField from './CronField.svelte';
   import { DeliveryFields } from '$lib/components/settings';
   import { firstOutput } from '$lib/deliveryDescriptor';
   import { briefingsRefreshNonce } from '$lib/stores/briefings';
   import { notifyError } from '@minot/ui/stores/notices';
-  import { briefingSettingsUrl, channelLabel, derivedTitle, slugify } from './briefingSettings';
+  import { briefingSettingsUrl, channelLabel, slugify } from './briefingSettings';
 
   let {
     targets,
@@ -149,63 +152,56 @@
   title="Basics"
   description="It is created switched off, so nothing runs until you have added its content and turned it on."
 >
-  <Field
-    label="Title"
-    hint="Shown on every edition, followed by its date. The briefing's name is derived from it."
-  >
-    <Input bind:value={title} placeholder="Morning news" />
-  </Field>
-  <div class="field-row">
-    <Field
-      label="Schedule"
-      hint="A cron expression, for example 0 7 * * 1-5 for weekdays at 07:00."
-    >
-      <Input bind:value={cron} monospace />
-    </Field>
-    {#if group}
-      <Field label="Timezone" hint="One schedule for everyone in the group.">
-        <Input bind:value={timezone} placeholder={deploymentTimezone} />
-      </Field>
-    {/if}
+  <div class="basics">
+    <FormStack>
+      <FormGrid min="18rem">
+        <Field label="Title" hint="Shown on every edition, followed by its date.">
+          <Input bind:value={title} placeholder="Morning news" />
+        </Field>
+        <CronField bind:value={cron} />
+        {#if group}
+          <Field label="Timezone" hint="One schedule for everyone in the group.">
+            <Input bind:value={timezone} placeholder={deploymentTimezone} />
+          </Field>
+          <Field
+            label="Delivery"
+            hint="Each member receives it at their own address for this channel. Every edition is also readable in Briefings."
+          >
+            <Select
+              value={channel}
+              options={channels.map((c) => ({ value: c, label: channelLabel(c) }))}
+              onValueChange={(v) => (channel = v)}
+              ariaLabel="Delivery"
+              fullWidth
+            />
+          </Field>
+        {/if}
+      </FormGrid>
+      {#if group}
+        <Field
+          label="What should it cover?"
+          hint="The instructions for each edition. You can switch to building it from blocks afterwards."
+        >
+          <TextArea
+            rows={4}
+            bind:value={prompt}
+            placeholder="A short morning briefing on what the team shipped and what is blocked."
+          />
+        </Field>
+      {:else}
+        <DeliveryFields
+          {outputs}
+          talkRooms={rooms}
+          output={personalOutput}
+          {room}
+          onOutputChange={(v) => (output = v)}
+          onRoomChange={(v) => (room = v)}
+        />
+      {/if}
+    </FormStack>
   </div>
-  {#if group}
-    <Field
-      label="Delivery"
-      hint="Each member receives it at their own address for this channel. Every edition is also readable in Briefings."
-    >
-      <Select
-        value={channel}
-        options={channels.map((c) => ({ value: c, label: channelLabel(c) }))}
-        onValueChange={(v) => (channel = v)}
-        ariaLabel="Delivery"
-        fullWidth
-      />
-    </Field>
-    <Field
-      label="What should it cover?"
-      hint="The instructions for each edition. You can switch to building it from blocks afterwards."
-      wide
-    >
-      <TextArea
-        rows={4}
-        bind:value={prompt}
-        placeholder="A short morning briefing on what the team shipped and what is blocked."
-      />
-    </Field>
-  {:else}
-    <DeliveryFields
-      {outputs}
-      talkRooms={rooms}
-      output={personalOutput}
-      {room}
-      onOutputChange={(v) => (output = v)}
-      onRoomChange={(v) => (room = v)}
-    />
-  {/if}
-  <div class="actions">
-    <span class="caption"
-      >{(!saving && problem) || `Saved as ${name}${group ? '' : ` · ${derivedTitle(name)}`}`}</span
-    >
+  {#snippet footer()}
+    <span class="caption problem">{(!saving && problem) || `Saved as ${name}`}</span>
     <Button
       variant="primary"
       onclick={create}
@@ -213,21 +209,15 @@
       loading={saving}
       loadingLabel="Creating…">Create briefing</Button
     >
-  </div>
+  {/snippet}
 </Card>
 
 <style>
-  .field-row {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
-    gap: var(--space-3);
-    align-items: start;
+  /* One right edge for the pairs of fields and the full line under them. */
+  .basics {
+    --field-max: none;
   }
-  .actions {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-3);
-    margin-top: var(--space-2);
+  .problem {
+    flex: 1;
   }
 </style>
