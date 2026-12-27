@@ -1,8 +1,9 @@
 """HTML sanitization for feed entry content.
 
-``bleach`` does the sanitising. Without it (an install lacking the ``feeds``
-extra) no HTML is kept at all: the body is reduced to escaped text, because
-a regex blacklist cannot be made safe (ISSUE-780).
+``nh3`` does the sanitising, through :mod:`istota.lib.html_clean`. Without it
+(an install lacking the ``feeds`` extra) no HTML is kept at all: the body is
+reduced to escaped text, because a regex blacklist cannot be made safe
+(ISSUE-780).
 """
 
 from __future__ import annotations
@@ -12,11 +13,8 @@ import re
 from functools import lru_cache
 from urllib.parse import parse_qs, urlparse
 
-try:
-    import bleach  # type: ignore
-    _HAS_BLEACH = True
-except ImportError:
-    _HAS_BLEACH = False
+from istota.lib.html_clean import HAS_NH3 as _HAS_NH3
+from istota.lib.html_clean import clean_html, drop_raw_text_elements
 
 
 # Tags safe to keep in feed content. Tightening over time is fine, but
@@ -47,49 +45,100 @@ ALLOWED_ATTRS = {
     "th": ["scope"],
 }
 
-# Checked by bleach on every URL attribute. `data:` is here for the media
-# tags only; `_allow_attribute` keeps it off a link.
+# Allowed in every URL attribute. `data:` is here for the media tags only;
+# `_filter_attribute` keeps it off a link.
 ALLOWED_PROTOCOLS = ["http", "https", "mailto", "data"]
 
+# Set by being there, whatever their value.
+_BOOLEAN_ATTRS = frozenset({"controls", "playsinline", "loop", "muted"})
+
 LINK_PROTOCOLS = frozenset({"http", "https", "mailto"})
+MEDIA_PROTOCOLS = frozenset(ALLOWED_PROTOCOLS)
 
-# What a browser ignores inside a URL scheme: C0 controls, space, DEL.
-_URL_IGNORED_RE = re.compile(r"[\x00-\x20\x7f]+")
+# What a browser ignores inside a URL scheme (C0 controls, space, DEL), and
+# what an older or laxer one might: C1 controls, any other space, a backtick,
+# the replacement character.
+_URL_IGNORED_RE = re.compile(r"[\x00-\x20\x7f-\xa0\s`\ufffd]+")
 
 
-def _link_scheme_allowed(value: str) -> bool:
-    """Whether an ``<a href>`` value is relative or uses a link protocol.
+def _scheme_allowed(value: str, protocols: frozenset[str]) -> bool:
+    """Whether an address is relative or uses one of ``protocols``.
 
-    bleach hands the value over with its character references intact, so
-    they are decoded first. bleach's own protocol check still runs after.
+    nh3 hands the value over decoded. It is decoded once more, so that an
+    address escaped twice is judged by what it would turn into.
     """
     normalized = _URL_IGNORED_RE.sub("", html_module.unescape(value)).lower()
     scheme, sep, _ = normalized.partition(":")
     if not sep or any(ch in scheme for ch in "/?#"):
         return True
-    return scheme in LINK_PROTOCOLS
+    return scheme in protocols
 
 
-def _allow_attribute(tag: str, name: str, value: str) -> bool:
-    if name not in ALLOWED_ATTRS.get(tag, ()):
-        return False
-    if tag == "a" and name == "href":
-        return _link_scheme_allowed(value)
-    return True
+_SRCSET_ADDRESS_RE = re.compile(r"[\s,]*(\S+)")
+
+
+def _srcset_candidates(value: str) -> list[str]:
+    """The candidates of a ``srcset``, split as a browser splits them.
+
+    Each is an address and its descriptors, up to a comma outside parentheses.
+    The address may hold commas of its own, as a ``data:`` URL does.
+    """
+    candidates = []
+    pos = 0
+    while True:
+        address = _SRCSET_ADDRESS_RE.match(value, pos)
+        if address is None:
+            return candidates
+        pos = address.end()
+        if not address.group(1).endswith(","):
+            in_parens = False
+            while pos < len(value) and (in_parens or value[pos] != ","):
+                if value[pos] in "()":
+                    in_parens = value[pos] == "("
+                pos += 1
+        candidate = value[address.start(1):pos].strip().rstrip(",")
+        if candidate:
+            candidates.append(candidate)
+
+
+def _allowed_srcset(value: str) -> str | None:
+    """``value`` without the candidates whose address may not be loaded."""
+    candidates = _srcset_candidates(value)
+    # "10:30.jpg" is a file name: a scheme starts with a letter.
+    kept = [
+        c for c in candidates
+        if c[0].isdigit() or _scheme_allowed(c, MEDIA_PROTOCOLS)
+    ]
+    if len(kept) == len(candidates):
+        return value
+    return ", ".join(kept) or None
+
+
+def _filter_attribute(tag: str, name: str, value: str) -> str | None:
+    """The value to keep, or None. nh3 has already applied the allowlists."""
+    if name == "srcset":
+        return _allowed_srcset(value)
+    if name == "href":
+        return value if _scheme_allowed(value, LINK_PROTOCOLS) else None
+    if name in ("src", "poster"):
+        return value if _scheme_allowed(value, MEDIA_PROTOCOLS) else None
+    if name in _BOOLEAN_ATTRS:
+        return ""
+    return value
 
 
 def sanitize_html(html: str | None) -> str | None:
     """Sanitise HTML for storage and for serving. Returns None for empty input.
 
-    Without bleach the result is escaped text with no markup at all.
+    Without nh3 the result is escaped text with no markup at all.
     """
     if not html:
         return None
-    if not _HAS_BLEACH:
+    if not _HAS_NH3:
         return _text_only(html)
     if len(html) > _CACHED_BODY_MAX_CHARS:
-        return _bleach_clean(html)
-    return _bleach_clean_cached(html)
+        return _clean(html)
+    return _clean_cached(html)
 
 
 # The feeds API re-sanitises every stored body it serves, and the web
@@ -99,17 +148,17 @@ _CACHED_BODY_MAX_CHARS = 64 * 1024
 
 
 @lru_cache(maxsize=256)
-def _bleach_clean_cached(html: str) -> str:
-    return _bleach_clean(html)
+def _clean_cached(html: str) -> str:
+    return _clean(html)
 
 
-def _bleach_clean(html: str) -> str:
-    cleaned = bleach.clean(
+def _clean(html: str) -> str:
+    cleaned = clean_html(
         html,
         tags=ALLOWED_TAGS,
-        attributes=_allow_attribute,
-        protocols=ALLOWED_PROTOCOLS,
-        strip=True,
+        attributes=ALLOWED_ATTRS,
+        url_schemes=ALLOWED_PROTOCOLS,
+        attribute_filter=_filter_attribute,
     )
     return _ensure_video_controls(cleaned)
 
@@ -128,50 +177,21 @@ def _ensure_video_controls(html: str) -> str:
 
     Runs after sanitisation, so it only ever sees tags the allowlist already
     passed — escaped ``&lt;video&gt;`` in prose is text by then and does not
-    match.
+    match. ``controls=""`` is how nh3 writes it, so cleaning a stored body
+    again changes nothing.
     """
     def _add(match: re.Match) -> str:
         attrs = match.group(1)
         if _CONTROLS_ATTR_RE.search(attrs):
             return match.group(0)
-        return f"<video controls{attrs}>"
+        return f'<video controls=""{attrs}>'
 
     return _VIDEO_TAG_RE.sub(_add, html)
 
 
-_RAW_TEXT_OPEN_RE = re.compile(r"<\s*(script|style)\b", re.IGNORECASE)
-
-
-def _drop_raw_text_elements(html: str) -> str:
-    """Remove ``<script>`` and ``<style>`` elements, bodies included.
-
-    A linear scan: a lazy regex rescans to the end of the input for every
-    unclosed opening tag, which is quadratic on hostile input. An unclosed
-    element runs to the end of the input, as it does in a browser.
-    """
-    lower = html.lower()
-    parts = []
-    pos = 0
-    while True:
-        match = _RAW_TEXT_OPEN_RE.search(html, pos)
-        if match is None:
-            parts.append(html[pos:])
-            break
-        parts.append(html[pos:match.start()])
-        close = lower.find("</" + match.group(1).lower(), match.end())
-        if close == -1:
-            break
-        end = lower.find(">", close)
-        if end == -1:
-            break
-        parts.append(" ")
-        pos = end + 1
-    return "".join(parts)
-
-
 def _text_only(html: str) -> str | None:
-    """The body as escaped text, for an install without bleach."""
-    text = html_to_text(_drop_raw_text_elements(html))
+    """The body as escaped text, for an install without nh3."""
+    text = html_to_text(drop_raw_text_elements(html))
     if not text:
         return None
     return html_module.escape(text, quote=False)
@@ -315,6 +335,12 @@ _EMPTY_ANCHOR_RE = re.compile(r"<a\b[^>]*>\s*</a>", re.IGNORECASE)
 _EMPTY_WRAPPER_RE = re.compile(
     r"<(p|figure|picture|div|span)\b[^>]*>\s*</\1>", re.IGNORECASE
 )
+# A no-break space beside a removed image counts as empty. One in a block of its
+# own is the author's spacing and stays.
+_REMOVED = "\x00"
+_REMOVED_BESIDE_SPACE_RE = re.compile(
+    r"(?<=>)(?:\s|&nbsp;)*\x00(?:\s|&nbsp;|\x00)*(?=</)"
+)
 
 
 def remove_images(html: str | None, urls: list[str]) -> str | None:
@@ -334,10 +360,11 @@ def remove_images(html: str | None, urls: list[str]) -> str | None:
         tag = match.group(0)
         src = _SRC_ATTR_RE.search(tag)
         if src and image_identity(src.group(1)) in targets:
-            return ""
+            return _REMOVED
         return tag
 
     out = _IMG_TAG_RE.sub(_strip, html)
+    out = _REMOVED_BESIDE_SPACE_RE.sub("", out).replace(_REMOVED, "")
     # Collapse wrappers our removal emptied; loop for nesting (a → p → figure).
     for _ in range(3):
         collapsed = _EMPTY_ANCHOR_RE.sub("", out)

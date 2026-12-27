@@ -9,10 +9,6 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from requests.exceptions import ReadTimeout
-from telnyx import APITimeoutError, BadRequestError
-from twilio.base.exceptions import TwilioRestException
-from twilio.request_validator import RequestValidator
 
 from istota import db
 from istota.config import (
@@ -31,6 +27,7 @@ from istota.transport.sms.providers._types import (
     SmsWebhookRequest,
 )
 from tests.support.drift import source_of
+from tests.support.sms_provider import answer_sends, twilio_signature
 
 
 SERVICE_NUMBER = "+15551230000"
@@ -78,9 +75,7 @@ def _config(tmp_path, provider: str) -> Config:
 
 def _twilio_request(fields) -> SmsWebhookRequest:
     url = "https://assistant.example.test/webhooks/sms/twilio"
-    signature = RequestValidator("twilio-webhook-secret").compute_signature(
-        url, fields,
-    )
+    signature = twilio_signature("twilio-webhook-secret", url, fields)
     return SmsWebhookRequest(
         raw_body=urlencode(fields).encode(),
         headers={
@@ -284,52 +279,18 @@ def test_webhook_receiver_depends_only_on_common_provider_contract():
     assert ".providers._types" in source
 
 
-def _provider_failure(provider: str, kind: str):
-    if provider == "twilio":
-        if kind == "ambiguous":
-            return ReadTimeout("twilio-api-secret")
-        code = 21610 if kind == "opt_out" else 21211
-        return TwilioRestException(
-            400, "/Messages", f"twilio-api-secret {USER_NUMBER}", code,
-        )
+def _provider_answer(provider: str, kind: str):
     if kind == "ambiguous":
-        return APITimeoutError(httpx.Request("POST", "https://api.example.test"))
-    code = "40300" if kind == "opt_out" else "40001"
-    return BadRequestError(
-        f"telnyx-api-secret {USER_NUMBER}",
-        response=httpx.Response(
-            400, request=httpx.Request("POST", "https://api.example.test")
-        ),
-        body={"errors": [{"code": code, "detail": "telnyx-api-secret"}]},
-    )
-
-
-def _adapter_with_send_failure(provider: str, config: Config, monkeypatch, failure):
+        return httpx.ReadTimeout(f"{provider}-api-secret")
     if provider == "twilio":
-        from istota.transport.sms.providers import twilio as module
-
-        class FakeMessages:
-            def create(self, **_kwargs):
-                raise failure
-
-        class FakeClient:
-            def __init__(self, *_args, **_kwargs):
-                self.messages = FakeMessages()
-
-        monkeypatch.setattr(module, "Client", FakeClient)
-    else:
-        from istota.transport.sms.providers import telnyx as module
-
-        class FakeMessages:
-            def send(self, **_kwargs):
-                raise failure
-
-        class FakeClient:
-            def __init__(self, **_kwargs):
-                self.messages = FakeMessages()
-
-        monkeypatch.setattr(module, "Telnyx", FakeClient)
-    return module.build_adapter(config)
+        return httpx.Response(400, json={
+            "code": 21610 if kind == "opt_out" else 21211,
+            "message": f"twilio-api-secret {USER_NUMBER}",
+        })
+    return httpx.Response(400, json={"errors": [{
+        "code": "40300" if kind == "opt_out" else "40001",
+        "detail": f"telnyx-api-secret {USER_NUMBER}",
+    }]})
 
 
 @pytest.mark.parametrize("provider", ["twilio", "telnyx"])
@@ -337,10 +298,8 @@ def _adapter_with_send_failure(provider: str, config: Config, monkeypatch, failu
 def test_sms_adapter_conformance_classifies_and_scrubs_failures(
     provider, kind, tmp_path, monkeypatch,
 ):
-    config = _config(tmp_path, provider)
-    adapter = _adapter_with_send_failure(
-        provider, config, monkeypatch, _provider_failure(provider, kind),
-    )
+    answer_sends(monkeypatch, _provider_answer(provider, kind))
+    adapter = _build_adapter(provider, _config(tmp_path, provider))
 
     outcome = adapter.send(SmsSendRequest(
         USER_NUMBER,

@@ -62,7 +62,7 @@ Boundaries and operations:
 - `testing.md` — why each verification rule below is what it is
 - `docs.md` — the documentation: where the page-type rules are, and what the structure and moved-section checks refuse
 - `committing.md` — the two scans of a commit and its message, and how they fail
-- `releases.md` — cutting a release, and the announcement that opens one
+- `releases.md` — cutting a release, the announcement that opens one, and the check for known advisories in the lock files
 - `leaf-modules.md` — single-purpose modules that belong nowhere else
 
 ## Project Structure
@@ -181,6 +181,7 @@ src/istota/
 ├── credentials/          # Secrets and the credential vault
 │   ├── store.py          # Encrypted credential store (Fernet via scrypt-derived key)
 │   ├── names.py          # Credential names, password generation and isolation
+│   ├── kdbx.py           # The KeePass file format: KDBX 3.1 and 4.x read, 4.0 written, our own so that no GPL-3.0 library ships → sandbox.md
 │   ├── kdbx_import.py, kdbx_export.py  # Selected import and fresh in-memory export
 │   ├── kdbx_worker.py    # An untrusted KeePass file opened in a disposable child, behind one installation-wide decrypt slot whose lock the child holds until it exits → sandbox.md
 │   ├── vault_retire.py   # One-time legacy file import; remove after the next release
@@ -276,6 +277,7 @@ src/istota/
 │   ├── toml_write.py     # The tree's one TOML writer: the wizard, `istota apply` and the testbed → leaf-modules.md
 │   ├── rclone_conf.py    # The VM's rclone remote for a Nextcloud account, and rclone's `obscure` without rclone → leaf-modules.md
 │   ├── llm_json.py       # The same, for a fence in *model* output; anchored closer, linear walk → leaf-modules.md
+│   ├── html_clean.py     # One allowlist pass with `nh3` over HTML somebody else wrote: feed bodies and mail → leaf-modules.md
 │   ├── markdown_plain.py # Markdown flattened to the words a reader sees, for the iOS chat push preview → leaf-modules.md
 │   ├── markdown_headings.py # Headings in somebody else's text pushed below the section it sits under: skill overlays, the assignment charter → leaf-modules.md
 │   ├── text_match.py     # Literal query terms, FTS/LIKE matching and plain snippets → search.md

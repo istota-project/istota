@@ -26,7 +26,7 @@ Newsletters are link soup, so extraction is best-effort by design:
 * duplicates collapse and the total is capped, so link soup can't flood the
   prompt.
 
-``bleach`` (the ``feeds`` extra) is preferred for the parse because it
+``nh3`` (the ``feeds`` extra) is preferred for the parse because it
 normalises attribute quoting and drops junk markup robustly, but the regex
 fallback still *preserves links* — the whole point of the module — so the
 feature works without the dep, just less robustly on nested markup.
@@ -39,13 +39,12 @@ import logging
 import re
 from urllib.parse import parse_qsl, quote, unquote, urlparse
 
-try:
-    import bleach  # type: ignore
-
-    _HAS_BLEACH = True
-except ImportError:  # pragma: no cover - exercised via monkeypatch
-    _HAS_BLEACH = False
-
+from istota.lib.html_clean import HAS_NH3 as _HAS_NH3
+from istota.lib.html_clean import (
+    clean_html,
+    drop_raw_text_elements,
+    replace_control_characters,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -56,16 +55,14 @@ DEFAULT_MAX_LINKS = 20
 # to carry the body.
 _MAX_LABEL_CHARS = 220
 
-# Tags kept through the bleach pass. Anchors carry the payload; the block
+# Tags kept through the nh3 pass. Anchors carry the payload; the block
 # elements are kept only so the flattening step below can still turn them into
-# newlines (bleach would otherwise collapse the newsletter into one line).
+# newlines (nh3 would otherwise collapse the newsletter into one line).
 _KEEP_TAGS = [
     "a", "p", "div", "br", "li", "ul", "ol", "tr", "td", "table", "span",
     "strong", "b", "em", "i", "h1", "h2", "h3", "h4", "h5", "h6",
 ]
 
-_SCRIPT_RE = re.compile(r"<\s*script\b[^>]*>.*?<\s*/\s*script\s*>", re.IGNORECASE | re.DOTALL)
-_STYLE_RE = re.compile(r"<\s*style\b[^>]*>.*?<\s*/\s*style\s*>", re.IGNORECASE | re.DOTALL)
 _COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 # Zero/one-pixel tracking images (same shape _strip_html drops).
 _PIXEL_RE = re.compile(
@@ -75,7 +72,7 @@ _PIXEL_RE = re.compile(
 
 # `<a ... href=... >inner</a>`. `[^>]*` on the attribute run and a non-greedy
 # inner match keep this workable on the malformed markup newsletters ship; the
-# bleach pass (when available) normalises the tag first so this is exact.
+# nh3 pass (when available) normalises the tag first so this is exact.
 _ANCHOR_RE = re.compile(
     r"<a\b([^>]*)>(.*?)</a\s*>", re.IGNORECASE | re.DOTALL,
 )
@@ -196,31 +193,37 @@ def _safe_label(text: str) -> str:
     return label
 
 
-def _normalize(html: str, protocols: tuple[str, ...] = ("http", "https")) -> str:
-    """Pre-clean, then sanitise with bleach when it's installed.
+# nh3 drops an `href` it cannot parse (a port that is a word, an unfilled
+# `{{host}}`), and here the address is text for a reader. Under another name it
+# is not checked; `html_to_markdown` takes only http(s) and mailto from it.
+_HREF_ALIAS = "istota-raw-"
+_HREF_NAME_RE = re.compile(r"\b(?=href\s*=)", re.IGNORECASE)
 
-    ``<script>``/``<style>``/comments/pixels go first because bleach strips
-    those *tags* but keeps their raw text content, which would dump CSS into
-    the prompt.
+
+def _normalize(html: str) -> str:
+    """Pre-clean, then sanitise with nh3 when it's installed.
+
+    Script and style elements go first for the spellings only this module takes
+    for one (``< script >``) and for an install without nh3. What follows one
+    that is never closed is kept.
     """
-    out = _COMMENT_RE.sub(" ", html)
-    out = _SCRIPT_RE.sub(" ", out)
-    out = _STYLE_RE.sub(" ", out)
+    # Only up to the last comment that ends: the lazy pattern rescans the rest
+    # of the body for every one that does not.
+    commented, end, rest = html.rpartition("-->")
+    out = _COMMENT_RE.sub(" ", commented + end) + rest
+    out = drop_raw_text_elements(out, keep_unclosed=True)
     out = _PIXEL_RE.sub(" ", out)
-    if not _HAS_BLEACH:
-        return out
+    if not _HAS_NH3:
+        return replace_control_characters(out)
     try:
-        return bleach.clean(
-            out,
-            tags=_KEEP_TAGS,
-            attributes={"a": ["href"]},
-            protocols=list(protocols),
-            strip=True,
-            strip_comments=True,
+        cleaned = clean_html(
+            _HREF_NAME_RE.sub(_HREF_ALIAS, out),
+            tags=_KEEP_TAGS, attributes={"a": [_HREF_ALIAS + "href"]}, url_schemes=(),
         )
+        return cleaned.replace(_HREF_ALIAS, "")
     except Exception as e:  # noqa: BLE001 - a sanitiser hiccup must not lose the body
-        logger.debug("bleach normalisation failed, using raw HTML: %s", e)
-        return out
+        logger.debug("nh3 normalisation failed, using raw HTML: %s", e)
+        return replace_control_characters(out)
 
 
 def html_to_markdown(
@@ -243,7 +246,7 @@ def html_to_markdown(
 
     from ...skills.briefing import _strip_html
 
-    normalized = _normalize(html) if curate else _normalize(html, ("http", "https", "mailto"))
+    normalized = _normalize(html)
 
     kept: dict[str, None] = {}  # ordered set of URLs already linked
     links: list[str] = []  # rendered markdown, indexed by placeholder number

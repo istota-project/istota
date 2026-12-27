@@ -19288,6 +19288,8 @@ async def _import_credentials(request: Request, user_id: str, *, preview_only: b
         logger.error("credential import: the file worker is unavailable")
         return JSONResponse({"detail": "This server cannot open files right now. Ask the operator to check it."},
                             status_code=503, headers=headers)
+    except credential_read.VaultTwofish:
+        return JSONResponse({"detail": credential_read.TWOFISH_REFUSAL}, status_code=400, headers=headers)
     except (credential_read.VaultCorrupt, kdbx_worker.WorkerFailed):
         return JSONResponse({"detail": "Not a KeePass file Istota can read."}, status_code=400, headers=headers)
     except credential_read.VaultLibraryMissing:

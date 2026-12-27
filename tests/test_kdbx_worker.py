@@ -27,6 +27,7 @@ import pytest
 from istota.credentials import kdbx_import, kdbx_worker
 from istota.credentials.kdbx_worker import WorkerLimits
 from istota.lib.file_lock import exclusive_lock
+from tests.support import kdbx_file
 
 PASSWORD = "SENTINEL-worker-password-5e2b"
 VALUE = "worker-fixture-value-42"
@@ -80,16 +81,8 @@ def lock_path(tmp_path):
     return tmp_path / ".config-backup-decrypt.lock"
 
 
-@pytest.fixture
-def cheap(monkeypatch):
-    from tests.support.kdbx import _template_bytes, create_database
-
-    _template_bytes()
-    monkeypatch.setattr("pykeepass.create_database", create_database)
-
-
 def _vault(*, group="Reserved", entries=1, subgroup_depth=0, attachment=b"", password=PASSWORD):
-    from pykeepass import create_database
+    from tests.support.kdbx import create_database
 
     kp = create_database(io.BytesIO(), password=password)
     root = kp.add_group(kp.root_group, group)
@@ -115,7 +108,7 @@ def _open(data, lock_path, **kwargs):
 
 
 class TestTheRealChild:
-    def test_it_returns_the_named_group_as_plain_data(self, cheap, lock_path):
+    def test_it_returns_the_named_group_as_plain_data(self, lock_path):
         answer = _open(_vault(attachment=b"a = 1\n"), lock_path)
         assert answer["matches"] == 1
         [entry] = answer["group"]["entries"]
@@ -125,11 +118,11 @@ class TestTheRealChild:
         assert entry["attachments"][0]["filename"] == "config.toml"
         assert not _held(lock_path)
 
-    def test_no_such_group_is_no_match(self, cheap, lock_path):
+    def test_no_such_group_is_no_match(self, lock_path):
         answer = _open(_vault(group="istota"), lock_path)
         assert answer == {"ok": True, "matches": 0, "group": None}
 
-    def test_a_wrong_password_is_locked(self, cheap, lock_path):
+    def test_a_wrong_password_is_locked(self, lock_path):
         with pytest.raises(kdbx_import.VaultLocked):
             _open(_vault(), lock_path, password="wrong")
         assert not _held(lock_path)
@@ -144,7 +137,7 @@ class TestTheRealChild:
         ("attachments", lambda: _vault(attachment=b"x" * (LIMITS.attachment_bytes + 1))),
         ("text", lambda: _vault(entries=12, attachment=b"")),
     ])
-    def test_each_limit_is_enforced_in_the_child(self, cheap, lock_path, limit, vault):
+    def test_each_limit_is_enforced_in_the_child(self, lock_path, limit, vault):
         limits = LIMITS
         if limit == "text":
             limits = WorkerLimits(entries=16, depth=1, text_bytes=12 * len(VALUE), attachment_bytes=4096)
@@ -152,7 +145,7 @@ class TestTheRealChild:
             _open(vault(), lock_path, limits=limits)
         assert caught.value.limit == limit
 
-    def test_the_limits_at_their_maximum_pass(self, cheap, lock_path):
+    def test_the_limits_at_their_maximum_pass(self, lock_path):
         answer = _open(_vault(entries=LIMITS.entries - 1, subgroup_depth=1,
                               attachment=b"x" * LIMITS.attachment_bytes), lock_path)
         assert len(answer["group"]["entries"]) == LIMITS.entries - 1
@@ -216,7 +209,7 @@ class TestReadingAUsersVault:
         with pytest.raises(kdbx_import.VaultLocked):
             kdbx_worker.read_vault(self._data(), "wrong", None, lock_path=lock_path)
 
-    def test_an_installation_backup_is_refused(self, cheap, lock_path):
+    def test_an_installation_backup_is_refused(self, lock_path):
         data = _vault(group=kdbx_import.INSTALLATION_BACKUP_GROUP)
         with pytest.raises(kdbx_import.InstallationBackupRefused):
             kdbx_worker.read_vault(data, PASSWORD, None, lock_path=lock_path)
@@ -252,6 +245,37 @@ class TestReadingAUsersVault:
         assert reply == {"ok": False, "error": "too_costly"}
         with pytest.raises(kdbx_import.VaultTooCostly):
             kdbx_worker._raise_refusal(reply)
+
+
+class TestAFileItCannotFinish:
+    @pytest.mark.parametrize("make", [kdbx_file.kdbx4, kdbx_file.kdbx3])
+    def test_twofish_keeps_its_own_answer_across_the_pipe(self, lock_path, make):
+        data = make("", cipher="twofish")
+        with pytest.raises(kdbx_import.VaultTwofish) as caught:
+            kdbx_worker.read_vault(data, kdbx_file.PASSWORD, None, lock_path=lock_path)
+        assert str(caught.value) == kdbx_import.TWOFISH_REFUSAL
+        with pytest.raises(kdbx_import.VaultTwofish):
+            _open(data, lock_path, password=kdbx_file.PASSWORD)
+
+    def test_a_derivation_with_no_end_is_stopped(self, lock_path):
+        """The rounds and the iterations are the file's to choose, and nothing
+        but the deadline bounds them."""
+        import struct
+
+        rounds = kdbx_file.kdf_variants("aes", R=struct.pack("<Q", 2 ** 63))
+        passes = kdbx_file.kdf_variants("argon2id", I=struct.pack("<Q", 2 ** 32 - 1))
+        for kdf_field in (rounds, passes):
+            with pytest.raises(kdbx_worker.WorkerTimeout):
+                kdbx_worker.read_vault(kdbx_file.kdbx4("", kdf_field=kdf_field), kdbx_file.PASSWORD, None,
+                                       lock_path=lock_path, timeout=2)
+            assert not _held(lock_path)
+
+    def test_a_kdbx_3_file_reads_like_any_other(self, lock_path):
+        protect = kdbx_file.Protector(kdbx_file.SALSA20)
+        body = kdbx_file.entry(kdbx_file.string("Title", "portal") + kdbx_file.string("Password", VALUE, protect))
+        read = kdbx_worker.read_vault(kdbx_file.kdbx3(kdbx_file.document(body)), kdbx_file.PASSWORD, None,
+                                      lock_path=lock_path)
+        assert read.services == {"portal": VALUE}
 
 
 class TestTheParentsBounds:
@@ -393,7 +417,7 @@ class TestAdmission:
                 parent.kill()
                 parent.wait()
 
-    def test_the_slot_is_free_after_a_successful_open(self, cheap, lock_path):
+    def test_the_slot_is_free_after_a_successful_open(self, lock_path):
         _open(_vault(), lock_path)
         assert not _held(lock_path)
         _open(_vault(), lock_path)
