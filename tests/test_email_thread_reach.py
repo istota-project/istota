@@ -22,6 +22,7 @@ from istota.memory.knowledge_graph import add_fact, ensure_table
 from .test_shared_room_restriction import HEALTH_DB, _binds, _capturing_brain, _user_dir
 from . import test_shared_room_restriction as _base
 from tests.support.mail_sends import capture_sends
+from tests.support.memory_index import readers
 
 config = _base.config
 _bwrap_flag_cache = _base._bwrap_flag_cache
@@ -483,8 +484,7 @@ class TestTheAutoIndex:
             process_one_task(config)
         with db.get_db(config.db_path) as conn:
             assert db.get_task(conn, task_id).status == "completed"
-            rows = conn.execute("SELECT DISTINCT user_id FROM memory_chunks").fetchall()
-        return token, {row[0] for row in rows}
+            return token, readers(conn)
 
     def test_a_correspondents_turn_is_in_the_channel_namespace_only(self, config):
         token, namespaces = self._namespaces(config, _thread_turn)

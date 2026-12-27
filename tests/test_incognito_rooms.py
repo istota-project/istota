@@ -37,6 +37,7 @@ from istota.skills.room import main as room_main
 from istota.skills.tasks import main as tasks_main
 from tests import test_group_room_prompt as prompts
 from tests import test_shared_room_restriction as harness
+from tests.support.memory_index import readers
 
 config = harness.config
 _bwrap_flag_cache = harness._bwrap_flag_cache
@@ -187,8 +188,7 @@ class TestNothingOut:
             process_one_task(config)
         with db.get_db(config.db_path) as conn:
             assert db.get_task(conn, task_id).status == "completed"
-            rows = conn.execute("SELECT DISTINCT user_id FROM memory_chunks").fetchall()
-        return {row[0] for row in rows}
+            return readers(conn)
 
     def test_the_auto_index_skips_a_room_deleted_as_the_turn_ended(self, config):
         """ISSUE-1407: the turn is indexed after its task is finished, and from

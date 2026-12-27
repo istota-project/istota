@@ -37,6 +37,7 @@ from istota.transport.email.inbound import poll_emails
 
 from istota.transport.email import email_conversation_token
 
+from .support.memory_index import readers
 from .support.rooms import promoted_room
 
 ROOM = "rm_web123"
@@ -273,19 +274,9 @@ class TestTheHistoryFallback:
 # ---------------------------------------------------------------------------
 
 
-def _channel_chunks(db_path):
+def _who_reads_the_turn(db_path):
     with db.get_db(db_path) as conn:
-        return conn.execute(
-            "SELECT COUNT(*) FROM memory_chunks WHERE user_id = ?",
-            (f"channel:{ROOM}",),
-        ).fetchone()[0]
-
-
-def _user_chunks(db_path):
-    with db.get_db(db_path) as conn:
-        return conn.execute(
-            "SELECT COUNT(*) FROM memory_chunks WHERE user_id = ?", (USER,),
-        ).fetchone()[0]
+        return readers(conn)
 
 
 class TestTheRoomsMemoryNamespace:
@@ -313,7 +304,7 @@ class TestTheRoomsMemoryNamespace:
         ):
             process_one_task(config)
 
-        assert _channel_chunks(db_path) == 0
+        assert f"channel:{ROOM}" not in _who_reads_the_turn(db_path)
 
     @patch("istota.scheduler.post_result_to_email", return_value=True)
     @patch("istota.scheduler.run_coro", return_value=True)
@@ -332,7 +323,7 @@ class TestTheRoomsMemoryNamespace:
         ):
             process_one_task(config)
 
-        assert _user_chunks(db_path) > 0
+        assert USER in _who_reads_the_turn(db_path)
 
 
 # ---------------------------------------------------------------------------
