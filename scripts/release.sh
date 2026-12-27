@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cut a new release: move CHANGELOG [Unreleased] to a versioned section,
 # bump pyproject.toml, commit, sign a tag with the section as its body,
-# push to origin. The GitHub mirror's release.yml workflow creates the
+# push to origin (scripts/push-release.sh). The release.yml workflow creates the
 # GitHub Release from the tag annotation.
 #
 # The [Unreleased] section must open with the release announcement: prose
@@ -21,13 +21,19 @@
 # does not accept: the release runs `scripts/check-advisories.py` and refuses on
 # one, and also when PyPI or npm gave no answer. --skip-advisory-check bypasses it.
 #
-# Usage: scripts/release.sh 0.7.0 [--codename "Name"] [--no-announcement] [--skip-catalog-check] [--skip-advisory-check]
+# --check runs every refusal above and a trial signature, and writes nothing.
+# --no-push cuts and verifies the release in this checkout only;
+# scripts/push-release.sh publishes it.
+#
+# Usage: scripts/release.sh 0.7.0 [--check | --no-push] [--codename "Name"] [--no-announcement] [--skip-catalog-check] [--skip-advisory-check]
 
 set -euo pipefail
 
 REQUIRE_ANNOUNCEMENT=1
 CHECK_CATALOG=1
 CHECK_ADVISORIES=1
+CHECK_ONLY=0
+PUSH=1
 NEW=""
 CODENAME=""
 while [ $# -gt 0 ]; do
@@ -35,6 +41,8 @@ while [ $# -gt 0 ]; do
     --no-announcement) REQUIRE_ANNOUNCEMENT=0 ;;
     --skip-catalog-check) CHECK_CATALOG=0 ;;
     --skip-advisory-check) CHECK_ADVISORIES=0 ;;
+    --check) CHECK_ONLY=1 ;;
+    --no-push) PUSH=0 ;;
     --codename)
       [ $# -ge 2 ] || { echo "--codename needs a name" >&2; exit 1; }
       CODENAME="$2"; shift ;;
@@ -201,6 +209,24 @@ if stray:
 ANNOUNCEMENT_CHECK
 fi
 
+if [ "$CHECK_ONLY" = 1 ]; then
+  # A signed commit no ref points at, made with the config the tag is signed
+  # with: a locked agent or the wrong key shows here, before the cut.
+  TRIAL_SIGNERS=$(mktemp)
+  trap 'rm -f "$TRIAL_SIGNERS"' EXIT
+  printf 'releases namespaces="git" %s\n' "$(head -n 1 host/release-signing-key.pub)" > "$TRIAL_SIGNERS"
+  TRIAL=$(git commit-tree -S -m "trial release signature" 'HEAD^{tree}') || {
+    echo "git could not sign with user.signingkey (above): is the release key in ssh-agent?" >&2
+    exit 1
+  }
+  if ! git -c "gpg.ssh.allowedSignersFile=${TRIAL_SIGNERS}" verify-commit "$TRIAL" >/dev/null 2>&1; then
+    echo "user.signingkey is not the key in host/release-signing-key.pub; every install would refuse the tag" >&2
+    exit 1
+  fi
+  echo "$TAG can be cut; nothing was changed"
+  exit 0
+fi
+
 # Move [Unreleased] → [NEW] - DATE, add fresh empty [Unreleased] above,
 # update link references at bottom.
 python3 - "$NEW" "$DATE" "$REPO_URL" "$CODENAME" <<'PY'
@@ -322,79 +348,15 @@ TITLE="Release $TAG"
 # it, verbatim cleanup does not add one back, and git appends the signature
 # straight after the message, where `git verify-tag` cannot find it.
 TAG_MSG=$(mktemp)
-TAG_SIGNERS=$(mktemp)
-WALK_SECTION=$(mktemp)
-trap 'rm -f "$TAG_MSG" "$TAG_SIGNERS" "$WALK_SECTION"' EXIT
+trap 'rm -f "$TAG_MSG"' EXIT
 printf '%s\n\n%s\n\n%s' "$TITLE" "$NOTES" "$MAC_DIGESTS" > "$TAG_MSG"
 git tag -s "$TAG" --cleanup=verbatim -F "$TAG_MSG"
-# Read once and tested as text: under pipefail a `cat-file | grep -q` fails
-# when grep closes the pipe early on a match.
-TAG_BODY="$(git cat-file tag "$TAG")"
-if ! grep -qx -- '-----BEGIN SSH SIGNATURE-----' <<<"$TAG_BODY"; then
-  echo "the signature on $TAG is not on a line of its own; not pushing" >&2
-  exit 1
+if [ "$PUSH" = 0 ]; then
+  scripts/push-release.sh --verify-only "$TAG"
+  echo "Cut ${TITLE#Release } in this checkout; nothing was pushed. scripts/push-release.sh $TAG publishes it."
+  exit 0
 fi
-# Every install verifies the tag against the key it trusts, and a release moves
-# that key only through a rotation record leading to host/release-signing-key.pub
-# (host/release-keys/). A tag that does not verify against that file as it
-# stands in the tagged commit would be refused everywhere. Checked as an
-# install checks it: no global or system git config, OpenPGP and X.509 off.
-RELEASE_KEY="$(git show "${TAG}:host/release-signing-key.pub" 2>/dev/null | head -n 1)" || RELEASE_KEY=""
-printf 'releases namespaces="git,istota-images" %s\n' "$RELEASE_KEY" > "$TAG_SIGNERS"
-if [ -z "$RELEASE_KEY" ] || ! GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git \
-    -c gpg.format=ssh \
-    -c "gpg.ssh.allowedSignersFile=${TAG_SIGNERS}" \
-    -c gpg.openpgp.program=false \
-    -c gpg.x509.program=false \
-    verify-tag "$TAG" >/dev/null 2>&1; then
-  echo "$TAG does not verify against host/release-signing-key.pub in the tagged commit; not pushing." >&2
-  echo "Every install would refuse it. The commit and the tag are local: delete the tag (git tag -d $TAG)," >&2
-  echo "set user.signingkey to the key in host/release-signing-key.pub, and sign it again." >&2
-  exit 1
-fi
-# An install trusting the previous release's key reaches the tagged key only
-# through the records in the tagged tree. Followed with the tagged
-# istota-stack's own walk, its release tags section run against this checkout.
-PREVIOUS_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${TAG}^" 2>/dev/null)" || PREVIOUS_TAG=""
-PREVIOUS_KEY=""
-if [ -n "$PREVIOUS_TAG" ]; then
-  PREVIOUS_KEY="$(git show "${PREVIOUS_TAG}:host/release-signing-key.pub" 2>/dev/null | head -n 1)" || PREVIOUS_KEY=""
-fi
-if [ -n "$PREVIOUS_KEY" ] && [ "$PREVIOUS_KEY" != "$RELEASE_KEY" ]; then
-  git show "${TAG}:host/istota-stack" 2>/dev/null \
-    | sed -n '/^# --- release tags ---/,/^# --- builds and images ---/p' > "$WALK_SECTION" || true
-  if ! CHAIN_STOP="$(
-    set +e
-    # Read by the sourced section: the checkout it runs git in, and the
-    # signers file it names, which the walk never verifies against.
-    # shellcheck disable=SC2034
-    SRC="$(git rev-parse --show-toplevel)"
-    # shellcheck disable=SC2034
-    ALLOWED_SIGNERS=/dev/null
-    # shellcheck source=/dev/null
-    . "$WALK_SECTION"
-    if ! declare -F walk_release_key >/dev/null; then
-      echo "the tagged host/istota-stack has no rotation walk"
-      exit 1
-    fi
-    walk="$(walk_release_key "$TAG" "$PREVIOUS_KEY" 0)"
-    reached="$(sed -n 's/^head //p' <<<"$walk")"
-    reached_fp="$(key_fingerprint "$reached")"
-    tagged_fp="$(key_fingerprint "$RELEASE_KEY")"
-    if [ -n "$reached_fp" ] && [ "$reached_fp" = "$tagged_fp" ]; then
-      exit 0
-    fi
-    stopped="$(sed -n 's/^stopped //p' <<<"$walk")"
-    echo "${stopped:-no record leads from it to the tagged key}"
-    exit 1
-  )"; then
-    echo "$TAG changes the release key from ${PREVIOUS_TAG}'s, but host/release-keys/ in the tagged commit does not chain from that key to host/release-signing-key.pub: ${CHAIN_STOP}; not pushing." >&2
-    echo "Every install would refuse it. The commit and the tag are local: delete the tag (git tag -d $TAG)," >&2
-    echo "commit the rotation record scripts/rotate-release-key.sh wrote, and cut again." >&2
-    exit 1
-  fi
-fi
-git push --follow-tags
+scripts/push-release.sh "$TAG"
 
 echo
 echo "Released ${TITLE#Release } to origin."
