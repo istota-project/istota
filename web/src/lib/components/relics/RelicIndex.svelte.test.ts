@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
-import type { Relic, RelicDevice, RelicShare } from '$lib/api';
+import type { Relic, RelicDevice, RelicReader, RelicShare, SharedRelic } from '$lib/api';
 
 const api = vi.hoisted(() => ({}) as ApiDouble);
 vi.mock('$lib/api', () => api);
@@ -49,7 +49,19 @@ function relic(more: Partial<Relic> = {}): Relic {
 }
 
 function lists(...relics: Relic[]) {
-  api.getRelics.mockResolvedValue({ relics, max_devices: 10 });
+  api.getRelics.mockResolvedValue({ relics, shared_with_you: [], max_devices: 10 });
+}
+
+const CHORES: SharedRelic = {
+  id: 'a'.repeat(16),
+  title: 'Chores',
+  address: `/istota/relics/${'a'.repeat(16)}/`,
+  owner: { user_id: 'erin', display_name: 'Erin' },
+  expires_at: '2027-01-26T10:00:00Z',
+};
+
+function shares(own: Relic[], ...shared: SharedRelic[]) {
+  api.getRelics.mockResolvedValue({ relics: own, shared_with_you: shared, max_devices: 10 });
 }
 
 function failure(status: number) {
@@ -231,6 +243,9 @@ function share(more: Partial<RelicShare> = {}): RelicShare {
     missing: false,
     expires_at: '2027-01-26T10:00:00Z',
     shared_at: '2026-12-27T10:00:00Z',
+    by_link: true,
+    together: false,
+    readers: [],
     ...more,
   };
 }
@@ -256,6 +271,56 @@ it('says which relics are shared, what of them and until when', async () => {
   expect(within(await row('Notes')).queryByText('Shared')).toBeNull();
 });
 
+const reader = (
+  label: string,
+  kind: RelicReader['kind'] = 'user',
+  state: RelicReader['state'] = 'ok',
+): RelicReader => ({ kind, id: label.toLowerCase(), label, state });
+
+it.each([
+  ['Bob gets one version', { by_link: false, readers: [reader('Bob')] }],
+  [
+    'Bob and Family (group) get this and later versions',
+    { by_link: false, follows: true, readers: [reader('Bob'), reader('Family', 'group')] },
+  ],
+  [
+    'Bob, Carol, Erin, 2 more and anyone with the link get one version',
+    { readers: ['Bob', 'Carol', 'Erin', 'Frank', 'Liam'].map((name) => reader(name)) },
+  ],
+  // An entry that lets nobody in is not said to.
+  [
+    'Bob gets one version',
+    { by_link: false, readers: [reader('Bob'), reader('Dave', 'user', 'disabled')] },
+  ],
+  [
+    'Nobody it is shared with can open it now.',
+    { by_link: false, readers: [reader('Club', 'group', 'archived')] },
+  ],
+])('says who gets it: %s', async (said, more: Partial<RelicShare>) => {
+  lists(relic({ share: share(more) }));
+  show();
+  await row('Trip plan');
+  const line = screen.getByText(/ version|can open it now/);
+  expect(line.textContent?.replace(/\s+/g, ' ').trim()).toMatch(
+    new RegExp(`^${said.replace(/[().]/g, '\\$&')}`),
+  );
+});
+
+it.each([
+  [/^Stop sharing Trip plan\? Its link stops working .* makes a new one\.$/, {}],
+  [
+    /^Stop sharing Trip plan\? The people and groups .* can no longer open it\.$/,
+    { by_link: false, readers: [reader('Bob')] },
+  ],
+  [/can no longer open it, and its link stops working .* for good\./, { readers: [reader('Bob')] }],
+])('says what stopping ends: %s', async (said, more: Partial<RelicShare>) => {
+  lists(relic({ share: share(more) }));
+  show();
+  await fireEvent.click((await menu('Trip plan')).getByRole('menuitem', { name: 'Stop sharing' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Stop sharing' }));
+  expect(dialog.getByText(said)).toBeVisible();
+});
+
 it('says when the shared version is older, and when its copy is gone', async () => {
   lists(
     relic({ share: share({ older: true }) }),
@@ -266,7 +331,7 @@ it('says when the shared version is older, and when its copy is gone', async () 
   show();
   expect(within(await row('Trip plan')).getByText(/older than yours/)).toBeInTheDocument();
   const gone = within(await row('Chart'));
-  expect(gone.getByText(/the link opens nothing/)).toBeInTheDocument();
+  expect(gone.getByText(/opens for nobody you shared it with/)).toBeInTheDocument();
   expect(gone.queryByText(/older than yours/)).toBeNull();
   const lost = within(await row('Notes'));
   expect(lost.queryByText(/older than yours/)).toBeNull();
@@ -282,7 +347,9 @@ it('asks before it ends a link, from the menu and from the dialog', async () => 
   lists(relic({ share: share() }));
   api.getRelicShare.mockResolvedValue({
     digest: 'd1',
-    share: { ...share(), address: 'https://istota.example.invalid/r/tok' },
+    share: { ...share(), digest: 'd1', address: 'https://istota.example.invalid/r/tok' },
+    page_address: null,
+    options: { users: [], groups: [] },
     this_computer_only: false,
   });
   show();
@@ -299,4 +366,40 @@ it('asks before it ends a link, from the menu and from the dialog', async () => 
   await fireEvent.click(dialog.getByRole('button', { name: 'Stop sharing' }));
   await waitFor(() => expect(api.unshareRelic).toHaveBeenCalledWith('0123456789abcdef'));
   expect(notices.notifySuccess).toHaveBeenCalledWith('No longer shared.');
+});
+
+it('lists what others shared below the own ones, with who did and until when, and only Open', async () => {
+  shares([relic()], CHORES, { ...CHORES, id: 'b'.repeat(16), title: 'Notes', expires_at: null });
+  show();
+  const list = within(await screen.findByRole('list', { name: 'Shared with you' }));
+  expect(list.getAllByRole('listitem')).toHaveLength(2);
+  const own = screen.getByRole('listitem', { name: 'Trip plan' });
+  const shared = list.getByRole('listitem', { name: 'Chores' });
+  expect(own.compareDocumentPosition(shared)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(shared).toHaveTextContent(/Shared by Erin, until .*(Jan|2027)/);
+  expect(list.getByRole('listitem', { name: 'Notes' })).toHaveTextContent('until they stop it');
+  const link = within(shared).getByRole('link', { name: 'Chores' });
+  expect(link).toHaveAttribute('href', CHORES.address);
+  expect(link).toHaveAttribute('data-sveltekit-reload');
+  const items = await menu('Chores');
+  expect(labels(items)).toEqual(['Open']);
+  const open = items.getByRole('menuitem', { name: 'Open' });
+  expect(open).toHaveAttribute('href', CHORES.address);
+  expect(open).toHaveAttribute('data-sveltekit-reload');
+});
+
+it('has no such list while nothing is shared with the user', async () => {
+  show();
+  await row('Trip plan');
+  expect(screen.queryByText('Shared with you')).toBeNull();
+  expect(screen.getAllByRole('list')).toHaveLength(1);
+});
+
+it('says that none are the user’s own beside those of others', async () => {
+  shares([], CHORES);
+  show();
+  expect(await row('Chores')).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'No relics of your own yet' })).toBeInTheDocument();
+  expect(screen.getByText(/Relics are things Octo makes for you/)).toBeInTheDocument();
+  expect(screen.queryByText(/^Pages Octo made for you/)).toBeNull();
 });

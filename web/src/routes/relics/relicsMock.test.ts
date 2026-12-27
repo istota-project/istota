@@ -7,7 +7,7 @@ import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ViteDevServer } from 'vite';
 import { mockApi } from '../../../vite-mock-api';
-import type { Relic } from '$lib/api';
+import type { GroupDetail, Relic, RelicList, SharedRelic } from '$lib/api';
 
 function mockServer(prefix = '/istota/api', read: (raw: string) => unknown = JSON.parse) {
   let middleware: (req: IncomingMessage, res: ServerResponse, next: () => void) => void;
@@ -41,9 +41,28 @@ it('has a share in every state, and shares and stops as the server does', async 
   expect(shares.some((share) => share.expires_at === null)).toBe(true);
   const path = `/relics/${relics.find((relic) => !relic.share && !relic.missing)!.id}/share`;
   expect((await request('GET', path)).body.share).toBeNull();
-  const made = (await request('POST', path)).body;
-  expect(Object.keys(made).sort()).toEqual(['digest', 'share', 'this_computer_only']);
+  const { digest, options } = (await request('GET', path)).body;
+  const choices = {
+    digest,
+    version: 'this',
+    days: 30,
+    link: true,
+    users: [options.users[0].id],
+    groups: [options.groups[0].id],
+    entries: 'apart',
+  };
+  const made = (await request('POST', path, choices)).body;
+  expect(Object.keys(made).sort()).toEqual([
+    'digest',
+    'options',
+    'page_address',
+    'share',
+    'this_computer_only',
+  ]);
   expect(made.share.address).toMatch(/\/r\//);
+  expect(made.share.readers).toHaveLength(2);
+  const strangers = await request('POST', path, { ...choices, users: ['nobody'] });
+  expect(strangers.body.error).toBe('unknown_reader');
   expect(JSON.stringify(await list())).not.toContain('/r/');
   expect((await request('DELETE', path)).status).toBe(204);
   expect((await request('DELETE', path)).status).toBe(404);
@@ -104,6 +123,64 @@ it('has a page of its own for every relic with a file, made with the starter or 
   expect((await open('GET', missing.address)).body).toContain('"state":"missing"');
 });
 
+it('opens one as its owner, its reader, a visitor and in the preview, with the view each gets', async () => {
+  const open = mockServer('', String);
+  const view = async (path: string) => {
+    const page = (await open('GET', path)).body as string;
+    return JSON.parse(/data-view='([^']*)'/.exec(page)![1]);
+  };
+  const reader = '/istota/relics/fedcba9876543210/';
+  expect(await view('/istota/relics/0123456789abcdef/')).toMatchObject({ data_version: 0 });
+  const read = await view(reader);
+  expect(read).toMatchObject({
+    line: { kind: 'reader', name: 'Erin' },
+    check: `${reader}version`,
+  });
+  expect(read).not.toHaveProperty('data');
+  expect((await open('GET', `${reader}document`)).body).toContain('(null, ');
+  expect((await view('/r/mock-share')).line.kind).toBe('link');
+  expect(await view('/istota/relics/preview/mock/')).toMatchObject({ line: { kind: 'preview' } });
+  const ended = await view('/istota/relics/fedcba9876543211/');
+  const answer = await open('GET', ended.check);
+  expect([answer.status, JSON.parse(answer.body)]).toEqual([403, { error: 'no_access' }]);
+});
+
+it('shows entries used together to who shares them and to who reads them', async () => {
+  const open = mockServer('', String);
+  const view = async (path: string) => {
+    const page = (await open('GET', path)).body as string;
+    return JSON.parse(/data-view='([^']*)'/.exec(page)![1]);
+  };
+  const { relics } = (await mockServer()('GET', '/relics')).body as { relics: Relic[] };
+  const lent = relics.find((relic) => relic.share?.together)!;
+  expect(await view(lent.address)).toMatchObject({
+    data: `${lent.address}data`,
+    line: { kind: 'owner_together', people: 1, groups: 1 },
+  });
+  const apart = relics.find((relic) => relic.share?.readers.length && !relic.share.together)!;
+  expect(await view(apart.address)).not.toHaveProperty('line');
+
+  const reader = '/istota/relics/fedcba9876543212/';
+  const read = await view(reader);
+  expect(read).toMatchObject({
+    data: `${reader}data`,
+    line: { kind: 'reader_together', name: 'Erin' },
+  });
+  expect(read).not.toHaveProperty('shared');
+  await open('PUT', read.data, { set: { 'item:1': 'Milk' } });
+  expect((await open('GET', read.document)).body).toContain('"Milk"');
+  expect(JSON.parse((await open('GET', read.check)).body).data_version).toBe(1);
+
+  const ended = await view('/istota/relics/fedcba9876543213/');
+  for (const [method, path] of [
+    ['PUT', ended.data],
+    ['GET', ended.check],
+  ]) {
+    const answer = await open(method, path, method === 'PUT' ? { set: { a: '1' } } : undefined);
+    expect([answer.status, JSON.parse(answer.body)]).toEqual([403, { error: 'no_access' }]);
+  }
+});
+
 it('keeps what two open pages add to one list, and counts each change once', async () => {
   const { relics } = (await mockServer()('GET', '/relics')).body as { relics: Relic[] };
   const { address } = relics.find((relic) => relic.name === 'shopping')!;
@@ -139,4 +216,36 @@ it('keeps what two open pages add to one list, and counts each change once', asy
   expect(text()).toContain('Eggs');
   const version = JSON.parse((await server('GET', `${address}version`)).body as string);
   expect(version.data_version).toBe(2);
+});
+
+it('lists other people’s relics with the title of a page that opens, and none of the user’s own', async () => {
+  const request = mockServer();
+  const { relics, shared_with_you } = (await request('GET', '/relics')).body as RelicList;
+  expect(shared_with_you.some(({ expires_at }) => expires_at === null)).toBe(true);
+  expect(shared_with_you.some(({ title }) => title.length > 100)).toBe(true);
+  const group = async (id: string) => {
+    const detail = (await request('GET', `/groups/${id}`)).body as GroupDetail;
+    return { shared: detail.relics!, members: detail.members.map(({ user_id }) => user_id) };
+  };
+  const groups = [await group('team'), await group('reading-circle')];
+  expect((await group('all-users')).shared).toEqual([]);
+  for (const { shared, members } of groups)
+    for (const { owner } of shared) expect(members).toContain(owner.user_id);
+
+  const open = mockServer('', String);
+  const listed = [...shared_with_you, ...groups.flatMap(({ shared }) => shared)];
+  for (const { title, address, owner } of listed) {
+    const page = (await open('GET', address)).body as string;
+    const view = JSON.parse(/data-view='([^']*)'/.exec(page)![1]);
+    expect(view).toMatchObject({ state: 'open', title });
+    if (owner.user_id !== 'carol') expect(view.line.name).toBe(owner.display_name);
+  }
+  const ids = (some: { id: string }[]) => some.map(({ id }) => id);
+  expect(shared_with_you.every(({ owner }) => owner.user_id !== 'carol')).toBe(true);
+  // What Team lists of the user's own is what its Share dialog names Team in.
+  const own = groups[0].shared.filter(({ owner }: SharedRelic) => owner.user_id === 'carol');
+  expect(ids(own)).toEqual(
+    ids(relics.filter(({ share }) => share?.readers.some(({ id }) => id === 'team'))),
+  );
+  expect(own.length).toBeGreaterThan(0);
 });

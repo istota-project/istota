@@ -2950,17 +2950,32 @@ export interface RelicDevice {
   last_used_at: string | null;
 }
 
-/** A relic's public link, as the list says it: not where it opens. */
+/** A member of the server, or a group, that a relic is shared with. */
+export interface RelicReader {
+  kind: 'user' | 'group';
+  id: string;
+  /** The display name. A group's does not say that it is one. */
+  label: string;
+  /** Whether it lets anybody in now: the group was archived, the owner left it, or the account is disabled. */
+  state: 'ok' | 'archived' | 'left' | 'disabled';
+}
+
+/** How a relic is shared, as the list says it: not where its public link opens. */
 export interface RelicShare {
   /** Serves later versions too, rather than a copy of the one shared. */
   follows: boolean;
-  /** Visitors get an earlier version than the relic has now. */
+  /** Others get an earlier version than the relic has now. */
   older: boolean;
   /** What it serves is gone, so it opens nothing until it is shared again. */
   missing: boolean;
   /** Null until somebody stops it. */
   expires_at: string | null;
   shared_at: string;
+  /** Opens for anyone who has its link. */
+  by_link: boolean;
+  /** The readers use the owner's own saved entries. */
+  together: boolean;
+  readers: RelicReader[];
 }
 
 /** A page Istota made for the user. */
@@ -2979,8 +2994,21 @@ export interface Relic {
   share: RelicShare | null;
 }
 
+/** A relic somebody shared, as those it is shared with see it: the version they are served. */
+export interface SharedRelic {
+  id: string;
+  title: string;
+  /** Where it opens, a path on this origin. The server's page, not the app's. */
+  address: string;
+  owner: { user_id: string; display_name: string };
+  /** Null until its owner stops sharing it. */
+  expires_at: string | null;
+}
+
 export interface RelicList {
   relics: Relic[];
+  /** What others shared with the user, the newest first. None that would not open. */
+  shared_with_you: SharedRelic[];
   max_devices: number;
 }
 
@@ -2996,15 +3024,35 @@ export interface RelicDeviceLink {
   devices: RelicDevice[];
 }
 
-/** What the relic is now, and its share with the address. */
+export interface RelicAudienceOption {
+  id: string;
+  label: string;
+}
+
+/** What the relic is now, its share, and whom it can be shared with. */
 export interface RelicShareState {
   /** Names the version sharing would share; null when its file is gone. */
   digest: string | null;
-  share: (RelicShare & { address: string | null }) | null;
+  /** `digest` is the version a share that does not follow serves, `address` its public link. */
+  share: (RelicShare & { digest: string; address: string | null }) | null;
+  /** Where members open it; null where the server has no web address. */
+  page_address: string | null;
+  options: { users: RelicAudienceOption[]; groups: RelicAudienceOption[] };
   this_computer_only: boolean;
 }
 
-/** The caller's relics, the last saved first. 404 while `[relics]` is off. */
+/** One press of Share: the version, how long, and the whole audience. */
+export interface RelicShareChoices {
+  digest: string;
+  version: 'this' | 'later';
+  days: 7 | 30 | null;
+  link: boolean;
+  users: string[];
+  groups: string[];
+  entries: 'apart' | 'together';
+}
+
+/** The caller's relics, the last saved first, and those shared with them. 404 while `[relics]` is off. */
 export function getRelics(): Promise<RelicList> {
   return apiFetch('/relics');
 }
@@ -3034,23 +3082,19 @@ export function getRelicShare(id: string): Promise<RelicShareState> {
 }
 
 /**
- * Give a relic a public link, or its link another version or end. 409 `changed`
- * when `digest` is not the version it has now.
+ * Share a relic, or change who has it, which version and until when. 409
+ * `changed` when `digest` is neither the version it has now nor the one its
+ * share keeps, `unknown_reader` for somebody not in `options`.
  */
-export function shareRelic(
-  id: string,
-  digest: string,
-  version: 'this' | 'later',
-  days: 7 | 30 | null,
-): Promise<RelicShareState> {
+export function shareRelic(id: string, choices: RelicShareChoices): Promise<RelicShareState> {
   return apiFetch(`/relics/${encodeURIComponent(id)}/share`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ digest, version, days }),
+    body: JSON.stringify(choices),
   });
 }
 
-/** End a relic's public link for good. */
+/** End a relic's share for everybody, its public link for good. */
 export function unshareRelic(id: string): Promise<void> {
   return apiFetch(`/relics/${encodeURIComponent(id)}/share`, { method: 'DELETE' });
 }
@@ -6901,7 +6945,8 @@ export function isSafeActionPath(path: string | null | undefined): path is strin
 /** Whether an action path is answered by the server rather than by a page.
  *  `/chat/r/<room>[/t/<task>]` is the deep-link redirect (#624) and
  *  `/files/assignments/<id>` an assignment's folder (#848), `/files/shares` the
- *  index of shares from other servers (#849), `/settings/jobs/open/<id>` and
+ *  index of shares from other servers (#849), `/files/relics` the relics in Files,
+ *  `/settings/jobs/open/<id>` and
  *  `/settings/assignments/open/<id>` a job's or an assignment's page, `/reconnect`
  *  the Nextcloud authorize round trip: the frontend is prerendered with no route
  *  there, so their links must make the client do a full navigation. */
@@ -6909,6 +6954,7 @@ const SERVER_ACTION_PREFIXES = [
   '/chat/r/',
   '/files/assignments/',
   '/files/shares',
+  '/files/relics',
   '/settings/jobs/open/',
   '/settings/assignments/open/',
   '/reconnect',
@@ -8894,6 +8940,8 @@ export interface GroupDetail extends GroupSummary {
   disclosure: GroupDisclosure;
   /** The newest web writes to the group's folder, newest first; members only. */
   file_activity?: GroupFileEvent[];
+  /** What is shared with the group, the caller's own included; members only, and absent while relics are off. */
+  relics?: SharedRelic[];
 }
 export interface GroupRoomCreated {
   group_id: string;

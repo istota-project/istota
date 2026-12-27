@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import Viewer from './Viewer.svelte';
-import type { OpenView, SharedView } from './view';
+import type { OpenView } from './view';
 
-const VIEW: OpenView = {
+const VIEW = {
   state: 'open',
   title: 'Words',
   sandbox: 'allow-scripts allow-modals',
@@ -15,19 +15,22 @@ const VIEW: OpenView = {
   check: '/istota/relics/0123456789abcdef/version',
   sign_in: '/istota/login?next=relic-0123456789abcdef',
   device: false,
-};
+} satisfies OpenView;
 
 let status = { data: 200, check: 200 };
 let version = 'v1';
+/** What a refusal says, which tells one 403 from another. */
+let refused: { error?: string } = {};
 /** The server's counter. Every save here changes something. */
-let entries = 7;
+let entries: number | null = 7;
 const requests = vi.fn(async (address: string, _init?: RequestInit) => {
   if (address !== VIEW.data)
-    return new Response(JSON.stringify({ version, data_version: entries }), {
+    return new Response(JSON.stringify({ version, data_version: entries, ...refused }), {
       status: status.check,
     });
-  if (status.data !== 200) return new Response('{}', { status: status.data });
-  const before = entries++;
+  if (status.data !== 200) return new Response(JSON.stringify(refused), { status: status.data });
+  const before = entries ?? 0;
+  entries = before + 1;
   return new Response(JSON.stringify({ before, after: entries }));
 });
 const saves = () =>
@@ -35,7 +38,7 @@ const saves = () =>
     .filter(([address]) => address === VIEW.data)
     .map(([, init]) => JSON.parse(String(init?.body)));
 
-function open(reload = vi.fn(), view: OpenView | SharedView = VIEW) {
+function open(reload = vi.fn(), view: OpenView = VIEW) {
   render(Viewer, { view, reload });
   const frame = document.querySelector('iframe')!;
   return { frame, reload };
@@ -57,6 +60,7 @@ beforeEach(() => {
   requests.mockClear();
   status = { data: 200, check: 200 };
   version = 'v1';
+  refused = {};
   entries = 7;
 });
 
@@ -235,6 +239,35 @@ describe('saving', () => {
     expect(screen.queryByText('This device can no longer open this page')).toBeNull();
   });
 
+  it.each([
+    [false, 'You can no longer open this page'],
+    [true, 'This device can no longer open this page'],
+  ])(
+    'says it was refused, not signed out, in a signed-in browser: device %s',
+    async (device, title) => {
+      const { frame } = open(undefined, { ...VIEW, device });
+      status.data = 403;
+      refused = { error: 'no_access' };
+      await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(screen.getByText(title)).toBeInTheDocument();
+      expect(screen.getByText(/What you change here isn’t saved/)).toBeInTheDocument();
+      expect(screen.queryByText('Not saved')).toBeNull();
+      expect(screen.queryByRole('link')).toBeNull();
+      status.data = 200;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(screen.queryByRole('status')).toBeNull();
+    },
+  );
+
+  it('takes no other 403 for that', async () => {
+    const { frame } = open();
+    status.data = 403;
+    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(screen.getByText('Not saved')).toBeInTheDocument();
+  });
+
   it('does not wait when the page is put away', async () => {
     const { frame } = open();
     await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
@@ -296,6 +329,27 @@ describe('a newer version', () => {
     status.check = 200;
     await vi.advanceTimersByTimeAsync(300_000);
     expect(screen.queryByRole('link', { name: 'Sign in' })).toBeNull();
+  });
+});
+
+describe('the line under the frame', () => {
+  it('is not there for the owner', () => {
+    open();
+    expect(document.querySelector('footer')).toBeNull();
+  });
+
+  it.each([
+    [1, 0, '1 person'],
+    [3, 0, '3 people'],
+    [0, 1, '1 group'],
+    [0, 2, '2 groups'],
+    [1, 1, '1 person and 1 group'],
+    [2, 3, '2 people and 3 groups'],
+  ])('tells the owner who has their entries: %i people, %i groups', (people, groups, who) => {
+    open(undefined, { ...VIEW, line: { kind: 'owner_together', people, groups } });
+    expect(document.querySelector('footer')!.textContent!.trim()).toBe(
+      `What you enter is shared with ${who}`,
+    );
   });
 });
 
@@ -386,6 +440,92 @@ describe('entries changed on another device', () => {
     expect(screen.getByText('Updated')).toBeInTheDocument();
     expect(screen.getByText(/changed on another device/)).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Later' }));
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+});
+
+describe('entries used together', () => {
+  const READER: OpenView = { ...VIEW, line: { kind: 'reader_together', name: 'Alice' } };
+  const OWNER: OpenView = { ...VIEW, line: { kind: 'owner_together', people: 1, groups: 0 } };
+  const enter = async (frame: HTMLIFrameElement) => {
+    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+    await vi.advanceTimersByTimeAsync(500);
+  };
+
+  beforeEach(() => localStorage.clear());
+
+  it('go to the server for a reader too, and they are told who sees them', async () => {
+    const { frame } = open(undefined, READER);
+    expect(document.querySelector('footer')!.textContent!.trim()).toBe(
+      'Shared by Alice. Everyone it is shared with sees what you enter.',
+    );
+    expect(frame.hasAttribute('name')).toBe(false);
+    await enter(frame);
+    expect(saves()).toEqual([{ set: { a: '1' } }]);
+    expect(localStorage).toHaveLength(0);
+  });
+
+  it.each([
+    ['a reader', READER],
+    ['the owner', OWNER],
+  ])('may have been changed by somebody else, which %s is told', async (_who, view) => {
+    open(undefined, view);
+    entries = 8;
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.getByText('Changed by someone else or on another device')).toBeInTheDocument();
+    version = 'v2';
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.getByText('Updated')).toBeInTheDocument();
+    expect(
+      screen.getByText(/was changed by someone else or on another device\.$/),
+    ).toBeInTheDocument();
+  });
+
+  it('end for a reader with the share, and what they enter then is not said to be saved', async () => {
+    const { frame } = open(undefined, READER);
+    status.data = 403;
+    refused = { error: 'no_access' };
+    await enter(frame);
+    const notice = screen.getByRole('status');
+    expect(notice).toHaveTextContent('This page is no longer shared with you');
+    expect(notice).toHaveTextContent('What you change here isn’t saved.');
+    expect(notice).not.toHaveTextContent(/removed|signed in as somebody else/);
+    expect(frame.isConnected).toBe(true);
+  });
+
+  it('can stop being shared while the page still is', async () => {
+    const { frame } = open(undefined, READER);
+    status.data = 403;
+    refused = { error: 'apart' };
+    await enter(frame);
+    expect(screen.getByText('Not saved')).toBeInTheDocument();
+    expect(screen.getByText(/Everybody has their own entries here now/)).toBeInTheDocument();
+    expect(screen.queryByText(/no longer shared with you|keeps trying/)).toBeNull();
+  });
+
+  it('say so before anything is entered, and not that somebody changed them', async () => {
+    const { frame } = open(undefined, READER);
+    entries = null;
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.getByRole('status')).toHaveTextContent(
+      /Everybody has their own entries here now/,
+    );
+    expect(screen.queryByText(/^Changed/)).toBeNull();
+
+    // Shared again, with what was entered meanwhile by somebody else.
+    entries = 9;
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.queryByText(/Everybody has their own entries/)).toBeNull();
+    expect(screen.getByText(/^Changed/)).toBeInTheDocument();
+    expect(frame.isConnected).toBe(true);
+  });
+
+  it('are used together again once a save goes through', async () => {
+    const { frame } = open(undefined, READER);
+    entries = null;
+    await vi.advanceTimersByTimeAsync(300_000);
+    entries = 7;
+    await enter(frame);
     expect(screen.queryByRole('status')).toBeNull();
   });
 });
@@ -481,15 +621,15 @@ describe('what is not saved', () => {
   });
 });
 
-describe('a relic somebody shared', () => {
+describe('a relic somebody shared by link', () => {
   const KEY = 'istota:relic-share:fedcba9876543210';
-  const SHARED: SharedView = {
+  const SHARED: OpenView = {
     state: 'open',
     shared: 'fedcba9876543210',
     title: 'Words',
     sandbox: VIEW.sandbox,
     document: '/r/the-key/document',
-    bot_name: 'Zoe',
+    line: { kind: 'link', name: 'Zoe' },
   };
 
   beforeEach(() => localStorage.clear());
@@ -537,7 +677,11 @@ describe('a relic somebody shared', () => {
 
   it('is in the owner’s preview a page that keeps nothing anywhere', async () => {
     localStorage.setItem('istota:relic-share:null', '[["a","1"]]');
-    const { frame } = open(undefined, { ...SHARED, shared: null });
+    const { frame } = open(undefined, {
+      ...SHARED,
+      shared: undefined,
+      line: { kind: 'preview' },
+    });
     expect(frame.hasAttribute('name')).toBe(false);
     await say({ type: 'set', key: 'b', value: '2' }, frame.contentWindow);
     await vi.advanceTimersByTimeAsync(500);
@@ -547,6 +691,108 @@ describe('a relic somebody shared', () => {
     expect(screen.queryByText('Not saved')).toBeNull();
     expect(screen.getByText('Preview: what anyone with the link would see')).toBeInTheDocument();
     expect(screen.queryByText(/Shared from/)).toBeNull();
+  });
+});
+
+describe('a relic shared with this reader', () => {
+  const NAME = 'fedcba9876543210:bob';
+  const KEY = `istota:relic-share:${NAME}`;
+  const READER: OpenView = {
+    state: 'open',
+    title: 'Words',
+    sandbox: VIEW.sandbox,
+    version: 'v1',
+    document: VIEW.document,
+    check: VIEW.check,
+    sign_in: VIEW.sign_in,
+    device: false,
+    shared: NAME,
+    line: { kind: 'reader', name: 'Alice' },
+  };
+  const enter = async (frame: HTMLIFrameElement, value = '1') => {
+    await say({ type: 'set', key: 'a', value }, frame.contentWindow);
+    await vi.advanceTimersByTimeAsync(500);
+  };
+
+  beforeEach(() => localStorage.clear());
+
+  it('names who shared it under the frame, where the page cannot reach', () => {
+    const { frame } = open(undefined, READER);
+    const line = screen.getByText('Shared by Alice');
+    expect(line.compareDocumentPosition(frame)).toBe(Node.DOCUMENT_POSITION_PRECEDING);
+    expect(frame.parentElement!.contains(line)).toBe(false);
+  });
+
+  it('keeps the entries in this browser, apart from another reader’s', async () => {
+    localStorage.setItem(KEY, '[["a","mine"]]');
+    localStorage.setItem('istota:relic-share:fedcba9876543210:carol', '[["a","hers"]]');
+    const { frame } = open(undefined, READER);
+    expect(frame.name).toBe('[["a","mine"]]');
+    await enter(frame, 'new');
+    expect(localStorage.getItem(KEY)).toBe('[["a","new"]]');
+    expect(localStorage.getItem('istota:relic-share:fedcba9876543210:carol')).toContain('hers');
+    expect(saves()).toEqual([]);
+  });
+
+  it('learns of a newer version, and never of what somebody else entered', async () => {
+    const { frame, reload } = open(undefined, READER);
+    entries = 9;
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(requests).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('status')).toBeNull();
+    version = 'v2';
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.getByText('Updated')).toBeInTheDocument();
+    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+    await fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(KEY)).toBe('[["a","1"]]');
+  });
+
+  it('says when it is no longer shared, until it is again', async () => {
+    const { frame } = open(undefined, READER);
+    version = 'v2';
+    await vi.advanceTimersByTimeAsync(300_000);
+    status.check = 403;
+    refused = { error: 'no_access' };
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.getByText('This page is no longer shared with you')).toBeInTheDocument();
+    expect(screen.queryByText('You are signed out')).toBeNull();
+    // A reload would only take the page away.
+    expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull();
+    // What is entered is kept here as before, and that says nothing of the access.
+    await enter(frame);
+    expect(localStorage.getItem(KEY)).toBe('[["a","1"]]');
+    expect(screen.getByText('This page is no longer shared with you')).toBeInTheDocument();
+    expect(frame.isConnected).toBe(true);
+    status.check = 200;
+    refused = {};
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.queryByText('This page is no longer shared with you')).toBeNull();
+  });
+
+  it('says when they are signed out, and that nothing they enter is lost by it', async () => {
+    open(undefined, READER);
+    status.check = 401;
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.getByText('You are signed out')).toBeInTheDocument();
+    expect(screen.getByText(/kept in this browser/)).toBeInTheDocument();
+    expect(screen.queryByText(/isn’t saved/)).toBeNull();
+    expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', VIEW.sign_in);
+  });
+
+  it('says that this browser keeps nothing, also when access is gone', async () => {
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError');
+    });
+    const { frame } = open(undefined, READER);
+    status.check = 403;
+    refused = { error: 'no_access' };
+    await vi.advanceTimersByTimeAsync(300_000);
+    await enter(frame);
+    expect(screen.getByText('This page is no longer shared with you')).toBeInTheDocument();
+    expect(screen.getByText(/gone when you close the page/)).toBeInTheDocument();
   });
 });
 

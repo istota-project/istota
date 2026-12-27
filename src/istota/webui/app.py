@@ -2933,15 +2933,23 @@ async def relic_device_answer(request: Request):
     return answer
 
 
+def _relic_people(conn, user_id: str, readers) -> list[dict]:
+    from istota.relics import audience
+
+    names = audience.names(conn, _config, user_id, readers)
+    return [{"kind": reader.kind, "name": name} for reader, name in zip(readers, names, strict=True)]
+
+
 def _relic_share_lookup(token: object) -> dict | None:
     """What a live ``relic_share`` link's page shows, or None. Writes nothing.
 
     None as `_relic_device_lookup`'s. ``changed`` when the relic is no longer
-    the version the link was made for.
+    the version the link was made for, ``nobody`` when none of the people it
+    names can be given access.
     """
     from istota import db
     from istota.i18n import render
-    from istota.relics import share_routes, store
+    from istota.relics import audience, share_routes, sharing, store
     from istota.webui import secret_links
 
     if not _config.relics.enabled:
@@ -2955,14 +2963,23 @@ def _relic_share_lookup(token: object) -> dict | None:
             return None
         page = _page_language(conn, link.user_id, "relic_share")
         caution = secret_links.caution(link, r=functools.partial(render.render, conn, page["lang"]))
+        proposal = sharing.proposed(conn, _config, link.user_id, relic.id, link.params.get("readers"))
+        adds = has = []
+        if proposal is not None:
+            adds = _relic_people(conn, link.user_id, proposal.readers)
+            has = _relic_people(conn, link.user_id, [
+                reader for reader in proposal.held if reader not in proposal.readers
+                and audience.state(conn, _config, link.user_id, reader) == "ok"])
     key = secret_links.preview_key(link, token)
     return {
-        "link": link, "page": page, "caution": caution,
+        "link": link, "page": page, "caution": caution, "nobody": proposal is None,
         "changed": store.document_digest(_config.db_path, relic.id) != link.params["digest"],
         "relic": {
             "title": relic.title, "preview": share_routes.preview_address(key),
             "source": share_routes.preview_address(key, "source"),
-            "shared": store.share_of(_config.db_path, link.user_id, relic.id) is not None,
+            "shared": proposal is not None and bool(proposal.held or proposal.has_link),
+            "with": adds, "has": has, "has_link": proposal is not None and proposal.has_link,
+            "together": proposal is not None and proposal.together,
         },
         "expires": secret_links.local_clock(_config, link.user_id, secret_links.expiry(link.expires_at),
                                             language=page["lang"]),
@@ -2974,9 +2991,12 @@ async def relic_share_view(request: Request):
     """The relic a ``relic_share`` link would share. Writes nothing, since chat apps fetch links.
 
     ``dead`` (400) and ``other_account`` (403) as `relic_device_view`'s;
-    ``changed`` when the relic was saved again since the link was made; else
-    ``pending`` with the title, the addresses of the preview and the source,
-    whether it is shared now, the expiry and the link's caution.
+    ``changed`` when the relic was saved again since the link was made;
+    ``nobody`` when nobody it names can be given access; else ``pending`` with
+    the title, the addresses of the preview and the source, whom it would add
+    (``with``, empty for a public link), who has access now (``has`` and
+    ``has_link``), the expiry and the link's caution. The page lists no other
+    member, since it opens without signing in.
     """
     try:
         view = await asyncio.to_thread(_relic_share_lookup, request.query_params.get("token", ""))
@@ -2990,6 +3010,8 @@ async def relic_share_view(request: Request):
         return await _public_view_answer(request, "other_account", 403, **page)
     if view["changed"]:
         return await _public_view_answer(request, "changed", **page)
+    if view["nobody"]:
+        return await _public_view_answer(request, "nobody", **page)
     return await _public_view_answer(
         request, "pending", relic=view["relic"], expires=view["expires"], caution=view["caution"], **page)
 
@@ -2997,11 +3019,12 @@ async def relic_share_view(request: Request):
 def _answer_relic_share(token: object, action: str, follows: bool, days: int | None) -> dict:
     """Spend a live ``relic_share`` link on sharing the version it was made for, or cancel it.
 
+    It adds what it proposes to the audience there is by then (`sharing.proposed`).
     One ``BEGIN IMMEDIATE`` for the link, the share and the message with its
     address, which the daemon sends. Returns ``{"result": ...}``: ``invalid``,
-    ``account_refused`` (link spent ``failed``), ``cancelled``, ``changed`` or
-    ``error`` (link kept), or ``shared`` with the ``address`` and whether it is
-    ``sent`` to a chat.
+    ``account_refused`` (link spent ``failed``), ``cancelled``, ``changed``,
+    ``nobody`` or ``error`` (link kept), or ``shared`` with the ``address``, the
+    people it was shared ``with`` and whether it is ``sent`` to a chat.
     """
     from istota import db
     from istota.confirmations import flatten
@@ -3023,22 +3046,33 @@ def _answer_relic_share(token: object, action: str, follows: bool, days: int | N
         if action == "cancel":
             secret_links.spend(conn, link.id, "cancelled")
             return {"result": "cancelled"}
-        if secret_links.link_origin(_config) is None:
+        origin = secret_links.link_origin(_config)
+        if origin is None:
             return {"result": "error"}
+        proposal = sharing.proposed(conn, _config, link.user_id, link.params["relic_id"], link.params.get("readers"))
+        if proposal is None:
+            return {"result": "nobody"}
         try:
-            share, share_token = store.share(
-                conn, _config.db_path, link.user_id, link.params["relic_id"], digest=link.params["digest"],
-                follows=follows, days=days, via="link")
+            share, share_token = sharing.make(
+                conn, _config, link.user_id, link.params["relic_id"], digest=link.params["digest"],
+                follows=follows, days=days, via="link", **proposal.choices())
         except store.RelicError as exc:
             results = {"not_found": "invalid", "missing": "changed", "changed": "changed"}
             return {"result": results.get(exc.reason, "error")}
-        address = sharing.address(_config, share_token)
         secret_links.spend(conn, link.id, "shared")
-        text = render.render(conn, language_for(conn, _config, link.user_id), "link.relic.shared",
-                             title=visible_line(flatten(share.title)), address=address)
-        sent = private_replies.enqueue_relic_share(conn, _config, link=link, share_id=share.id, text=text)
+        said = functools.partial(render.render, conn, language_for(conn, _config, link.user_id),
+                                 title=visible_line(flatten(share.title)))
+        people = _relic_people(conn, link.user_id, proposal.readers)
+        if people:
+            address = f"{origin}{_relic_routes.address(share.relic_id)}"
+            text = said("link.relic.shared_with", names=", ".join(person["name"] for person in people), address=address)
+        else:
+            address = sharing.address(_config, share_token)
+            text = said("link.relic.shared", address=address)
+        sent = private_replies.enqueue_relic_share(
+            conn, _config, link=link, share_id=share.id, text=text, readers=proposal.readers)
     store.drop_old_copies(_config.db_path, share.relic_id)
-    return {"result": "shared", "address": address, "sent": sent is not None}
+    return {"result": "shared", "address": address, "with": people, "sent": sent is not None}
 
 
 @public_router.post("/relic-share")
@@ -3047,8 +3081,10 @@ async def relic_share_answer(request: Request):
 
     ``version`` is ``this`` or ``later``, ``days`` is ``7``, ``30`` or ``none``.
     The origin, the CSRF token and the JSON body are `_read_public_json`'s.
-    ``shared`` carries the address and whether it is ``sent`` to a chat too.
-    ``changed`` (409) keeps the link and shares nothing. Language as the GET's.
+    ``shared`` carries the address, the people it was shared ``with`` and
+    whether it is ``sent`` to a chat too: the public address, or the relic's own
+    where the link names people. ``changed`` and ``nobody`` (409) keep the link
+    and share nothing. Language as the GET's.
     """
     try:
         body = await _read_public_json(request, _RELIC_SHARE_FIELDS)
@@ -3078,8 +3114,9 @@ async def relic_share_answer(request: Request):
     if result in ("invalid", "account_refused"):
         return _public_answer("dead", 400, **(await _hinted_page_language(request)))
     if result == "shared":
-        return _public_answer("shared", address=outcome["address"], sent=outcome["sent"], **page)
-    return _public_answer(result, {"changed": 409, "error": 500}.get(result, 200), **page)
+        shared = {key: outcome[key] for key in ("address", "with", "sent")}
+        return _public_answer("shared", **shared, **page)
+    return _public_answer(result, {"changed": 409, "nobody": 409, "error": 500}.get(result, 200), **page)
 
 
 def _credential_link_payload(view: dict) -> dict:
@@ -17285,6 +17322,12 @@ async def files_share_index():
     A notification link is a bare path, so the query the page reads is added here.
     """
     return RedirectResponse(url="/istota/files?view=shares", status_code=302)
+
+
+@auth_router.get("/files/relics")
+async def files_relic_index():
+    """The bell's link for a relic somebody shared: the Relics view of the Files page."""
+    return RedirectResponse(url="/istota/files?view=relics", status_code=302)
 
 
 def _chat_retry_task(task_id: int, username: str, resume: bool):

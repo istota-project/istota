@@ -136,6 +136,12 @@ describe('isServerActionPath', () => {
     expect(isServerActionPath('/settings/assignments/open/7')).toBe(true);
   });
 
+  it('takes the two views of Files that a notification opens as server navigations', () => {
+    expect(isServerActionPath('/files/shares')).toBe(true);
+    expect(isServerActionPath('/files/relics')).toBe(true);
+    expect(isServerActionPath('/files')).toBe(false);
+  });
+
   it('leaves the pages themselves to the client', () => {
     expect(isServerActionPath('/settings/jobs')).toBe(false);
     expect(isServerActionPath('/settings/assignments')).toBe(false);

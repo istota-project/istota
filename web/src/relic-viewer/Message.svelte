@@ -7,7 +7,7 @@
   let { view, back = null }: { view: MessageView; back?: string | null } = $props();
 
   const titles = {
-    refused: 'This opens only for its owner',
+    refused: 'You can’t open this page',
     old_browser: 'This browser can’t open this page',
     missing: 'This page’s file is gone',
     ended: 'This link opens nothing',
@@ -17,7 +17,9 @@
 <PublicPage botName={view.bot_name} title={titles[view.state]}>
   {#if view.state === 'refused'}
     <p class="message">
-      If it is yours, sign in, or ask {view.bot_name} for a link that opens it on this device.
+      Sign in if it is yours or was shared with you. If you are signed in already, it may no longer
+      be shared: ask whoever owns it. For a page of your own, you can also ask {view.bot_name} for a link
+      that opens it on this device.
     </p>
     <Button variant="primary" href={view.sign_in}>Sign in</Button>
   {:else if view.state === 'old_browser'}

@@ -10,6 +10,11 @@
    * at. Sharing is the button's POST, because chat apps fetch a link to preview
    * it.
    *
+   * A link can name people and groups, and is then for them and no public link.
+   * Whatever it proposes is added to who can open the relic already. There is no
+   * picker: the page opens without signing in, so it lists nobody the link does
+   * not name or the relic is not shared with.
+   *
    * Every fixed string goes through `t` with its English beside its id, as in
    * `GoogleLink`.
    */
@@ -22,6 +27,7 @@
     answerRelicShare,
     getRelicShare,
     webAddress,
+    type RelicPerson,
     type RelicToShare,
     type ShareDays,
     type ShareVersion,
@@ -56,6 +62,8 @@
   let days = $state<ShareDays>('30');
   let address = $state('');
   let sent = $state(false);
+  /** Whom it was shared with, empty for the public link. */
+  let sharedWith = $state<RelicPerson[]>([]);
   let busy = $state<'share' | 'cancel' | null>(null);
   let lang = $state<string | undefined>(undefined);
   let strings = $state<Strings | undefined>(undefined);
@@ -93,6 +101,16 @@
           body: t(
             'page.relic_share.changed_body',
             'It is no longer the version this link was made for, so nothing was shared. Ask {bot_name} for a new link.',
+            { bot_name: botName },
+          ),
+        };
+      case 'nobody':
+        return {
+          heading: t('page.relic_share.nobody_heading', 'Nobody left to share it with'),
+          variant: 'warn',
+          body: t(
+            'page.relic_share.nobody_body',
+            'The people and groups this link names can no longer be given access, so nothing was shared. Ask {bot_name} for a new link.',
             { bot_name: botName },
           ),
         };
@@ -173,11 +191,57 @@
     answered = true;
     address = webAddress(result.address) ?? '';
     sent = result.sent === true;
+    sharedWith = result.with ?? [];
     outcome = result.state === 'shared' && !address ? 'error' : result.state;
   }
 
   onMount(() => {
     void load();
+  });
+
+  function names(people: RelicPerson[]): string {
+    return people
+      .map(({ kind, name }) =>
+        kind === 'group' ? t('page.relic_share.group', '{name} (group)', { name }) : name,
+      )
+      .join(', ');
+  }
+
+  const hasAccess = $derived(
+    [
+      relic?.has_link ? t('page.relic_share.has_link', 'Anyone with the link') : '',
+      names(relic?.has ?? []),
+    ]
+      .filter(Boolean)
+      .join(', '),
+  );
+
+  /** What sharing means, unless it is no more than a first public link. */
+  const meaning = $derived.by(() => {
+    if (!relic?.with.length)
+      return relic?.has.length
+        ? t(
+            'page.relic_share.link_too',
+            'Anyone with the link can open it as well. They do not see what is saved in the page.',
+          )
+        : undefined;
+    const said = [
+      t('page.relic_share.signed_in', 'Whoever you share it with opens it after signing in.'),
+    ];
+    if (relic.with.some(({ kind }) => kind === 'group'))
+      said.push(t('page.relic_share.joiners', 'People who join the group later can open it too.'));
+    said.push(
+      relic.together
+        ? t(
+            'page.relic_share.entries_together',
+            'They see and change the same entries as you, also those made already.',
+          )
+        : t(
+            'page.relic_share.entries_apart',
+            'Each person has their own entries. Yours are not shared.',
+          ),
+    );
+    return said.join(' ');
   });
 
   const shown = $derived(
@@ -209,21 +273,37 @@
       {/if}
     {:else if outcome === 'shared'}
       <CopyField
-        label={t('page.relic_share.address', 'Link to the page')}
+        label={sharedWith.length
+          ? t('page.relic_share.own_address', 'Address of the page')
+          : t('page.relic_share.address', 'Link to the page')}
         value={address}
         monospace
       />
       <p class="link-help" role="status">
-        {sent
-          ? t(
-              'page.relic_share.shared_in_chat',
-              'Anyone with this link can open the page. {bot_name} sends it to your chat as well.',
-              { bot_name: botName },
-            )
-          : t(
-              'page.relic_share.shared_here',
-              'Anyone with this link can open the page. Copy it now.',
-            )}
+        {#if sharedWith.length}
+          {sent
+            ? t(
+                'page.relic_share.people_in_chat',
+                '{names} can open it at this address after signing in. {bot_name} sends it to your chat as well.',
+                { names: names(sharedWith), bot_name: botName },
+              )
+            : t(
+                'page.relic_share.people_here',
+                '{names} can open it at this address after signing in. Copy it now.',
+                { names: names(sharedWith) },
+              )}
+        {:else}
+          {sent
+            ? t(
+                'page.relic_share.shared_in_chat',
+                'Anyone with this link can open the page. {bot_name} sends it to your chat as well.',
+                { bot_name: botName },
+              )
+            : t(
+                'page.relic_share.shared_here',
+                'Anyone with this link can open the page. Copy it now.',
+              )}
+        {/if}
       </p>
       <p class="link-help caption">
         {t(
@@ -236,6 +316,14 @@
       <dl class="kv link-summary">
         <dt>{t('page.relic_share.page', 'Page')}</dt>
         <dd>{relic.title}</dd>
+        {#if relic.with.length}
+          <dt>{t('page.relic_share.with', 'Share with')}</dt>
+          <dd>{names(relic.with)}</dd>
+        {/if}
+        {#if hasAccess}
+          <dt>{t('page.relic_share.has_access', 'Has access now')}</dt>
+          <dd>{hasAccess}</dd>
+        {/if}
         <dt>{t('page.relic_share.expires', 'Link expires')}</dt>
         <dd>{expires}</dd>
       </dl>
@@ -250,6 +338,7 @@
         {botName}
         preview={relic.preview}
         source={relic.source}
+        {meaning}
         {t}
         bind:version
         bind:days
@@ -258,8 +347,11 @@
         <p class="link-help caption">
           {t(
             'page.relic_share.already',
-            'This page is shared already. Sharing it again keeps the same link and uses these choices.',
+            'This page is shared already. The version and the time you choose here apply to everyone who can open it.',
           )}
+          {#if relic.has_link}
+            {t('page.relic_share.link_stays', 'The link stays the same.')}
+          {/if}
         </p>
       {/if}
       <div class="link-actions control-row">

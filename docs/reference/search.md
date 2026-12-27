@@ -16,7 +16,7 @@ It opens with the magnifier in the bar, with Cmd+K or Ctrl+K, or with `/` outsid
 | Rooms | Their names | The room |
 | Memory | `USER.md`, memory files, rooms' notes and playbooks | The file, or the room |
 | Facts | What the bot holds to be true now | Nothing. The fact is in the result |
-| Relics | Titles, and the names the bot gave them. Not what a relic shows or what is saved in it | The relic |
+| Relics | Titles, and the names the bot gave them. Those that somebody shared with you too, by the title of the version you get. Not what a relic shows or what is saved in it | The relic |
 | Briefings | Subjects and texts of past ones | The briefing |
 | Feeds | Titles, authors and texts | The entry |
 | Health | Your documents, lab reports and values, visits, diagnoses, immunizations and medications. Not the general explanations | The record |

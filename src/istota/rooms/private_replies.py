@@ -1652,12 +1652,13 @@ def enqueue_secret_link(conn, config, *, actor_user_id: str, task_id: int,
     return {"status": row["state"], "delivered_to": dest.surface}
 
 
-def enqueue_relic_share(conn, config, *, link, share_id: str, text: str) -> str | None:
+def enqueue_relic_share(conn, config, *, link, share_id: str, text: str, readers=()) -> str | None:
     """Queue the address of the relic a ``relic_share`` link shared, to the room the link went to.
 
-    From the page behind the link, in its transaction, so after the task that
-    asked has ended. The daemon sends it (`_claim`), unless the share was
-    stopped by then. Returns the surface it goes to, or None when the user has
+    ``readers`` are the people the message names, or empty when it holds the
+    public link. From the page behind the link, in its transaction, so after the
+    task that asked has ended. The daemon sends it (`_claim`), unless what it
+    says is over by then (`_claim_relic_share`). Returns the surface it goes to, or None when the user has
     no private room, which costs the message and never the share.
     """
     task = db.get_task(conn, link.task_id)
@@ -1666,13 +1667,18 @@ def enqueue_relic_share(conn, config, *, link, share_id: str, text: str) -> str 
     dest = _secret_link_destination(conn, config, link.user_id, link.room_token)
     if dest is None:
         return None
+    if readers:
+        about = {"relic_readers": [[reader.kind, reader.name] for reader in readers]}
+    else:
+        row = conn.execute("SELECT token_hash FROM relic_shares WHERE id = ?", (share_id,)).fetchone()
+        about = {"relic_link": row["token_hash"]}
     try:
         _store_request(
             conn, actor_user_id=link.user_id, task_id=link.task_id, request_key=f"relic-share-{link.id}",
             kind="secret_link", recipient_user_id=link.user_id, text=text, service_body=text, template_body=None,
             provider="room", binding_fingerprint=_fingerprint(link.user_id, link.room_token),
             destination={"kind": "private_reply", "about": link.room_token, "user": link.user_id,
-                         "relic_share_id": share_id},
+                         "relic_share_id": share_id, **about},
             task_may_have_ended=True,
         )
     except RequestError as exc:
@@ -1681,11 +1687,24 @@ def enqueue_relic_share(conn, config, *, link, share_id: str, text: str) -> str 
     return dest.surface
 
 
-def _claim_relic_share(conn, share_id: object) -> None:
-    if conn.execute(
-        "SELECT 1 FROM relic_shares WHERE id = ? AND (expires_at IS NULL OR expires_at > datetime('now'))",
-        (share_id,),
-    ).fetchone() is None:
+def _claim_relic_share(conn, destination: dict) -> None:
+    """Refuse a message whose public link is off or another one by now, or with nobody it names left in the share."""
+    share_id = destination["relic_share_id"]
+    share = conn.execute(
+        "SELECT by_link, token_hash FROM relic_shares WHERE id = ? "
+        "AND (expires_at IS NULL OR expires_at > datetime('now'))", (share_id,),
+    ).fetchone()
+    if share is None:
+        raise RequestError("link_superseded")
+    named = destination.get("relic_readers")
+    if named:
+        left = {(row["kind"], row["name"]) for row in conn.execute(
+            "SELECT kind, name FROM relic_share_readers WHERE share_id = ?", (share_id,))}
+        holds = any((kind, name) in left for kind, name in named)
+    else:
+        # A row queued by a release that kept no `relic_link` says nothing of which it is.
+        holds = share["by_link"] and destination.get("relic_link", share["token_hash"]) == share["token_hash"]
+    if not holds:
         raise RequestError("link_superseded")
 
 
@@ -1985,7 +2004,7 @@ def _claim(config, request_id: str, fresh: bool) -> dict | None:
                 # it would only teach the user to expect links that do not work.
                 shared = "relic_share_id" in destination
                 if shared:
-                    _claim_relic_share(conn, destination["relic_share_id"])
+                    _claim_relic_share(conn, destination)
                 elif not secret_links.is_live(conn, destination.get("secret_link_id"), user):
                     _, outcome = secret_links.spent_link(conn, destination.get("secret_link_id"))
                     raise RequestError("link_superseded" if outcome == "superseded" else "link_unavailable")

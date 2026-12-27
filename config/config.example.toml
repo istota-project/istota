@@ -1651,7 +1651,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # ============================================================================
 # Pages, documents, dashboards and small apps Istota makes for a user, each one
 # HTML file served from [site] hostname. One opens for its owner, on the devices
-# its owner added, and for anyone with a link its owner made to share it.
+# its owner added, and for the users, groups or public link its owner shares it with.
 # [relics]
 # enabled = true                  # off: none opens and none is made; those there are kept
 # max_per_user = 50               # one more is refused; saving one again always works

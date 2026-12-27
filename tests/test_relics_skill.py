@@ -1,6 +1,7 @@
 """`istota-skill relics`: which turns may use it, what `save` takes and refuses, `list`, `link` and `remove`."""
 
 import hashlib
+import json
 import os
 import re
 import signal
@@ -10,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from istota import db
+from istota import db, user_profiles
 from istota.config import RelicsConfig, SiteConfig, UserConfig, WebConfig
 from istota.relics import check, document, store
 from istota.rooms import scopes as room_scopes
@@ -584,7 +585,7 @@ def test_the_address_is_read_on_the_user_s_own_turn(asking, key, monkeypatch):
     [listed] = _run("list")["relics"]
     assert listed["shared"].pop("address") == f"https://istota.example.com/r/{token}"
     assert listed["shared"].pop("until") > relic.created_at
-    assert listed["shared"] == {"versions": "one"}
+    assert listed["shared"] == {"versions": "one", "public_link": True}
     store.save(asking.db_path, "alice", slug="trip", title="Trip", source_path="x", content=b"<p>new</p>",
                max_per_user=50)
     assert "older" in _run("list")["relics"][0]["shared"]["note"]
@@ -636,6 +637,222 @@ def test_somebody_else_s_relic_is_neither_shared_nor_stopped(asking, key):
     assert _links(asking) == [] and token not in str(_run("list"))
 
 
+# --- sharing with people -----------------------------------------------------
+
+
+BOB, FAMILY = store.Reader("user", "bob"), store.Reader("group", "family")
+
+
+@pytest.fixture
+def people(asking, key):
+    """Bob and the family, which both are in, and Carol, who is another member."""
+    asking.users["alice"].display_name = "Alice"
+    asking.users["bob"].display_name = "Bob Karlsson"
+    asking.users["carol"] = UserConfig(display_name="Carol")
+    for user in asking.users:
+        user_profiles.ensure_profile(asking.db_path, user)
+    with db.get_db(asking.db_path) as conn:
+        db.create_group(conn, "family", kind="group", display_name="Family", created_by="alice")
+        for user in ("alice", "bob"):
+            db.add_group_member(conn, "family", user, added_by="alice")
+    return asking
+
+
+def _with(cfg, relic, *readers, by_link=False, together=False, content=PAGE):
+    return share(cfg.db_path, relic, content=content.encode(), readers=readers, by_link=by_link, together=together)[0]
+
+
+def _held(cfg):
+    held = store.share_of(cfg.db_path, "alice", store.list_for_user(cfg.db_path, "alice")[0].id)
+    return held and set(held.readers)
+
+
+def _params(cfg):
+    return [json.loads(link["params"]) for link in _links(cfg)]
+
+
+def test_naming_people_shares_nothing_and_sends_whom_was_named(people, monkeypatch):
+    relic = _made(people)
+    model = _as_a_task_runs_it(people, monkeypatch)
+    assert "ISTOTA_SECRET_KEY" not in os.environ
+    answer = _run("share", "trip", "--with", "BOB karlsson", "--with", "family", "--with", "user:bob")
+    assert (answer["status"], answer["shared"], answer["with"]) == ("ok", False, ["Bob Karlsson", "Family"])
+    [params] = _params(people)
+    assert params["readers"] == [["user", "bob"], ["group", "family"]]
+    assert (params["relic_id"], params["digest"]) == (relic.id, relic.digest)
+    assert "Nothing is shared until you do" in _sent(people)[0]
+    assert store.share_of(people.db_path, "alice", relic.id) is None
+    assert "/secret" not in str(answer) and model
+
+
+def test_without_a_name_the_link_proposes_the_public_one(people):
+    _made(people)
+    assert "with" not in _run("share", "trip")
+    assert "readers" not in _params(people)[0]
+
+
+@pytest.mark.parametrize("names, reason, named", [
+    (["erin"], "unknown_recipient", "erin"), (["bob", ""], "unknown_recipient", ""),
+    ([""], "unknown_recipient", ""),
+    (["Alice"], "not_needed", "Alice"), (["bob", "ALICE"], "not_needed", "ALICE"),
+    (["bob"], "ambiguous", "bob"),
+])
+@pytest.mark.parametrize("verb", ["share", "unshare"])
+def test_a_name_that_is_not_one_person_or_group_does_nothing(people, verb, names, reason, named):
+    relic = _made(people)
+    if reason == "ambiguous":
+        people.users["carol"].display_name = "Bob"
+    if verb == "unshare":
+        _with(people, relic, BOB, FAMILY, store.Reader("user", "carol"))
+        reason = "unknown_recipient" if reason == "not_needed" else reason
+    before = _held(people)
+    answer = _run(verb, "trip", *(part for name in names for part in ("--with", name)))
+    assert (answer["reason"], answer["name"]) == (reason, named)
+    assert _links(people) == [] and _held(people) == before
+    if reason == "ambiguous":
+        assert answer["candidates"] == [
+            {"with": "user:bob", "name": "Bob Karlsson"}, {"with": "user:carol", "name": "Bob (carol)"},
+        ]
+        assert _run(verb, "trip", "--with", "user:carol")["status"] == "ok"
+    else:
+        # Nobody the user did not name is told of.
+        said = json.dumps({**answer, "name": ""})
+        assert "Carol" not in said and "Karlsson" not in said and "Family" not in said
+
+
+def test_another_choice_of_people_is_another_link(people):
+    _made(people)
+    for argv, said in (
+        ((), "ok"), (("--with", "bob"), "ok"), (("--with", "bob", "--with", "family"), "ok"),
+        (("--with", "family", "--with", "Bob Karlsson"), "link_already_sent"), ((), "link_already_sent"),
+        (("--with", "carol"), "too_many_links"),
+    ):
+        answer = _run("share", "trip", *argv)
+        assert (answer.get("reason") or answer["status"]) == said
+
+
+def test_no_link_is_sent_for_more_people_than_a_share_takes(people, monkeypatch):
+    relic = _made(people)
+    _with(people, relic, BOB)
+    monkeypatch.setattr(store, "MAX_READERS", 1)
+    assert _run("share", "trip", "--with", "carol")["reason"] == "too_many_readers"
+    assert _links(people) == []
+    # Whoever has it already counts once.
+    assert _run("share", "trip", "--with", "bob")["status"] == "ok"
+
+
+def test_a_scheduled_job_names_nobody_either(people, monkeypatch):
+    _made(people)
+    _scheduled(people, monkeypatch)
+    assert _run("share", "trip", "--with", "erin")["reason"] == "scheduled_turn"
+    assert _links(people) == []
+
+
+def test_taking_somebody_out_needs_no_approval(people, monkeypatch):
+    relic = _made(people)
+    made = _with(people, relic, BOB, store.Reader("user", "carol"), together=True)
+    _as_a_task_runs_it(people, monkeypatch)
+    answer = _run("unshare", "trip", "--with", "bob karlsson")
+    assert answer == {"status": "ok", "name": "trip", "shared": True, "removed": ["Bob Karlsson"],
+                      "with": ["Carol"], "public_link": False}
+    held = store.share_of(people.db_path, "alice", relic.id)
+    assert (held.id, held.readers, held.together) == (made.id, (store.Reader("user", "carol"),), True)
+    assert _sent(people) == []
+
+
+def test_taking_the_last_one_out_ends_a_share_with_no_link(people):
+    relic = _made(people)
+    _with(people, relic, BOB, FAMILY)
+    copies = list(store.relics_dir(people.db_path).glob("*.shared.html"))
+    assert copies
+    answer = _run("unshare", "trip", "--with", "bob", "--with", "family")
+    assert (answer["shared"], answer["with"]) == (False, [])
+    assert store.share_of(people.db_path, "alice", relic.id) is None
+    assert [path for path in copies if path.exists()] == []
+
+
+def test_the_link_stays_when_the_last_one_is_out(people):
+    relic = _made(people)
+    token = _shared(people, relic, readers=(BOB,), together=True)
+    answer = _run("unshare", "trip", "--with", "bob")
+    assert (answer["shared"], answer["with"], answer["public_link"]) == (True, [], True)
+    held = store.share_for_token(people.db_path, token)
+    assert held is not None and not held.together
+
+
+def test_somebody_a_group_lets_in_is_said_to_be_in_still(people):
+    relic = _made(people)
+    _with(people, relic, BOB, FAMILY)
+    answer = _run("unshare", "trip", "--with", "bob")
+    assert (answer["removed"], answer["still_in_a_group"]) == (["Bob Karlsson"], ["Bob Karlsson"])
+    assert store.share_for_reader(people.db_path, relic.id, "bob") is not None
+
+
+def test_nobody_is_taken_out_of_a_relic_that_is_not_shared(people):
+    _made(people)
+    assert _run("unshare", "trip", "--with", "bob")["reason"] == "not_shared"
+
+
+def test_a_name_beside_none_takes_nobody_out(people):
+    """A share with others in it, so that ending it all would show."""
+    relic = _made(people)
+    _with(people, relic, FAMILY)
+    assert _run("unshare", "trip", "--with", "bob")["reason"] == "unknown_recipient"
+    assert _held(people) == {FAMILY}
+
+
+def test_the_list_says_whom_it_is_shared_with(people, monkeypatch):
+    relic = _made(people)
+    _with(people, relic, BOB, FAMILY, together=True)
+    _as_a_task_runs_it(people, monkeypatch)
+    [listed] = _run("list")["relics"]
+    listed["shared"].pop("until")
+    assert listed["shared"] == {"versions": "one", "public_link": False, "with": ["Bob Karlsson", "Family"],
+                                "entries": "together"}
+    assert "/r/" not in str(listed)
+
+
+def test_the_list_has_the_address_beside_the_people(people, monkeypatch):
+    relic = _made(people)
+    token = _shared(people, relic, readers=(BOB,))
+    _as_a_task_runs_it(people, monkeypatch)
+    shared = _run("list")["relics"][0]["shared"]
+    assert shared["address"].endswith(f"/r/{token}")
+    assert (shared["with"], shared["entries"], shared["public_link"]) == (["Bob Karlsson"], "kept apart", True)
+
+
+def test_a_group_that_lets_nobody_in_is_listed_apart(people):
+    relic = _made(people)
+    _with(people, relic, BOB, FAMILY)
+    with db.get_db(people.db_path) as conn:
+        assert db.archive_group(conn, "family")
+    shared = _run("list")["relics"][0]["shared"]
+    assert shared["with"] == ["Bob Karlsson"] and shared["no_access"] == ["Family: the group is archived"]
+
+
+@pytest.mark.parametrize("by_link", [False, True])
+def test_a_newer_version_is_not_offered_to_the_public_by_mistake(people, by_link):
+    """With no link on, `relics share` alone would propose one."""
+    relic = _made(people)
+    _with(people, relic, BOB, by_link=by_link)
+    store.save(people.db_path, "alice", slug="trip", title="Trip", source_path="x", content=b"<p>new</p>",
+               max_per_user=50)
+    note = _run("list")["relics"][0]["shared"]["note"]
+    assert "older" in note and ("--with" in note) is not by_link
+
+
+def test_the_address_of_a_link_turned_off_and_on_is_not_the_old_one(people, monkeypatch):
+    relic = _made(people)
+    _shared(people, relic, readers=(BOB,))
+    _as_a_task_runs_it(people, monkeypatch)
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "a" * 64)
+    _with(people, relic, BOB)
+    assert "address" not in str(_run("list")["relics"][0]["shared"])
+    _shared(people, relic, readers=(BOB,))
+    shared = _run("list")["relics"][0]["shared"]
+    assert "address" not in shared and "address_missing" in shared
+
+
 # --- the skill's text --------------------------------------------------------
 
 
@@ -643,6 +860,12 @@ def test_the_text_names_only_what_the_program_has():
     text = (Path(skill.__file__).parent / "skill.md").read_text()
     verbs = set(re.findall(r"istota-skill relics ([a-z]+)", text))
     assert verbs == {"starter", "save", "list", "link", "share", "unshare", "remove"}
+
+
+def test_the_text_says_how_to_share_with_people():
+    text = (Path(skill.__file__).parent / "skill.md").read_text()
+    assert "relics share trip-plan --with" in text and "relics unshare trip-plan --with" in text
+    assert "is never shared" not in text
 
 
 def test_the_starter_is_a_page_that_saves(config, capsys):
