@@ -57,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A development task's scratch directory (`scratch-<task id>` beside the repositories) is removed within half an hour after the task is finished.
 - KeePass files are read and written by Istota's own code in place of `pykeepass`, whose licence (GPL-3.0) clashes with the ledger library's. An import no longer reads a file encrypted with Twofish, and asks for it to be saved again with AES or ChaCha20.
 - The libraries Istota is built on are updated, in the server, the web UI and the browser. That closes the security advisories published for the old versions which could reach an install. Stored credentials, sessions and calendars carry over as they are.
+- The list of actions in a chat answer shows each action in full, on a phone too, and marks the one that is running. The header stays in view while you scroll a long list, so you can close it from anywhere. The moving highlight stays smooth with hundreds of actions.
 
 ### Removed
 
