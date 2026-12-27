@@ -16,8 +16,6 @@ import sqlite3
 import struct
 import sys
 
-import sqlite_vec
-
 DIMENSIONS = 384
 VEC_TABLE = (
     "CREATE VIRTUAL TABLE memory_chunks_vec "
@@ -26,6 +24,8 @@ VEC_TABLE = (
 
 
 def connect(path):
+    import sqlite_vec
+
     conn = sqlite3.connect(path)
     conn.enable_load_extension(True)
     sqlite_vec.load(conn)
