@@ -16,6 +16,8 @@ is shared by the skill proxy's ``vault_link_request`` and the host-side
 ``google_workspace connect-link`` and ``relics link`` verbs, so all three links
 pass the same gates and reach the user by the same private-room delivery. A
 ``relic_device`` link lets the browser it is opened in open one relic from then on.
+The owner's own click on the Relics page makes one too (`relics/owner_routes.py`),
+with ``issue`` directly and ``NO_TASK``: the page shows it, and no room gets it.
 
 A ``draft_review`` link is the daemon's own: it shows one held outbound draft
 and sends or discards it once. It is issued with ``issue`` directly, never
@@ -54,6 +56,8 @@ _CAPPED_INTENTS = ("credential", "google_connect", "relic_device")
 # Intents the daemon issues on its own, which no tool call of a task asked for.
 _DAEMON_INTENTS = ("draft_review", "job_approval")
 MAX_LIVE_PER_USER = 5
+# The `task_id` of a link its owner made in the web UI. Task ids start at 1.
+NO_TASK = 0
 _SET_DIGEST_RE = re.compile(r"[0-9a-f]{64}")
 _RELIC_ID_RE = re.compile(r"[0-9a-f]{16}")
 MAX_FAILURES = 5
@@ -471,7 +475,8 @@ def turn_refusal(config, user_id: str, task_id: int) -> LinkRefused | None:
 
 def link_origin(config) -> str | None:
     """The origin a daemon-issued link points at, or None when none may be issued:
-    the web UI off, or no external origin. `draft_review` and `job_approval` links."""
+    the web UI off, or no external origin. `draft_review` and `job_approval` links,
+    and the one the Relics page makes."""
     from istota.webui.origin import external_origin
 
     if not config.web.enabled:

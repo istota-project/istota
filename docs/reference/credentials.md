@@ -244,16 +244,19 @@ A link that can no longer be used shows the same page whatever the reason.
 
 ### A link that opens a relic
 
-`istota-skill relics link NAME` sends the same kind of link to the page named, one of the user's own [relics](configuration/core.md#relics). "Open on this device" lets that browser open the page from then on without a sign-in. It opens that page and nothing else.
+"Add a device" on the Relics page shows the same kind of link to one of the user's own [relics](configuration/core.md#relics), as a QR code and as text. `istota-skill relics link NAME` sends one to a private chat. "Open on this device" lets that browser open the page from then on without a sign-in. It opens that page and nothing else.
 
 | | |
 |---|---|
 | Works | Once, for one browser. Opened again there, it goes to the page |
-| Devices | Ten for each relic. A further one is refused, and the link stays usable |
+| Devices | Ten for each relic. A further one is refused, and the link stays usable. The Relics page lists them and removes one at once |
+| Reaches | Other devices, on an install with a public address. On one at `localhost` alone, this computer only |
 | Ends | When the relic is removed, when the user changes their password or signs out everywhere, or after 400 days in which the browser did not open it |
 | In one task | One link for each relic |
 
 ### Where a link is sent
+
+A link made on the Relics page is shown there and sent nowhere.
 
 | You asked in | It goes to |
 |---|---|

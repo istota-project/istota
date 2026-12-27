@@ -182,7 +182,7 @@ Relics are pages, documents, dashboards and small apps Istota makes for a user, 
 
 | Setting | Default | Description |
 |---|---|---|
-| `enabled` | `true` | Off: no relic opens and none is made. Those already there are kept |
+| `enabled` | `true` | Off: no relic opens and none is made. Those already there are kept. The Relics page and its link in the bar go too |
 | `max_per_user` | `50` | Relics one user can have. Saving an existing one again is never refused for this |
 
 ## `[private_hosts]`

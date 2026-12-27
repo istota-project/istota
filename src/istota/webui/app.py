@@ -4065,6 +4065,7 @@ async def api_me(request: Request, response: Response, user: dict = Depends(_req
         "sharing": False,
         "sharing_ocm": False,
         "assignments": False,
+        "relics": False,
     }
     if _config:
         from istota.webui.assignment_routes import can_use as _can_use_assignments
@@ -4073,6 +4074,7 @@ async def api_me(request: Request, response: Response, user: dict = Depends(_req
         # Calendar feeds have no switch of their own; the card needs the database.
         features["sharing"] = bool(_config.db_path)
         features["sharing_ocm"] = bool(_config.db_path) and bool(_config.sharing.ocm.enabled)
+        features["relics"] = bool(_config.db_path) and _config.relics.enabled
         features["feeds"] = _user_has_feeds(username)
         features["location"] = _user_has_location(username)
         features["money"] = _user_has_money(username)
@@ -23706,6 +23708,13 @@ app.dependency_overrides[_relic_routes.current_config] = lambda: _config
 app.dependency_overrides[_relic_routes.signed_in_user] = _relic_user
 app.dependency_overrides[_relic_routes.page_origin] = _page_origin
 app.dependency_overrides[_relic_routes.cookies_are_secure] = _cookies_are_secure
+
+# The Relics page's own API, on the shared stubs overridden above.
+from istota.relics import owner_routes as _relic_owner_routes
+
+app.include_router(_relic_owner_routes.router, prefix="/istota/api", tags=["relics"])
+app.dependency_overrides[_relic_owner_routes.link_would_be_dead] = (
+    lambda: functools.partial(_secret_link_account_refusal, vault=False))
 
 # Serve SvelteKit build as static files (catch-all for SPA routing)
 if _STATIC_DIR.is_dir():
