@@ -356,6 +356,13 @@ class TestTheServicesThatSendNewsletters:
         assert "Our mailing address is new." in self._text("<p>words</p><p>Our mailing address is new.</p>")
 
 
+def test_an_ad_slot_is_not_the_hero():
+    picture = "https://harbour.example.com/tide.jpg"
+    post = _stored(
+        f'<img src="https://sli.harbour.example.com/imp?s=1&amp;li=2"><p>words</p><img src="{picture}">')
+    assert post.image_urls == [picture] and "/imp" not in post.content_html
+
+
 def test_the_senders_photo_of_buy_me_a_coffee_is_not_the_hero():
     photo = "https://cdn.buymeacoffee.com/uploads/profile_pictures/2026/01/a.jpg@300w_0e.jpg"
     picture = "https://cdn.buymeacoffee.com/uploads/project_updates/2026/01/b.jpg"

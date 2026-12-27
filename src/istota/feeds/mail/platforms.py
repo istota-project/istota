@@ -24,6 +24,8 @@ _CHROME_PICTURES = (
     # Buy Me a Coffee puts the sender's photo above every mail.
     "https://cdn.buymeacoffee.com/uploads/profile_pictures/",
 )
+# LiveIntent's ad slots, on a host name of each sender's own.
+_AD_RE = re.compile(r"https?://sli\.[a-z0-9.-]{1,200}/imp\?")
 
 # How far down a title or a "view in browser" line is looked for.
 _TOP_SEGMENTS = 8
@@ -61,7 +63,8 @@ _COPYRIGHT_RE = re.compile(r"(?:copyright\b|©)", re.IGNORECASE)
 
 
 def is_chrome_picture(src: str) -> bool:
-    return src.strip().startswith(_CHROME_PICTURES)
+    src = src.strip()
+    return src.startswith(_CHROME_PICTURES) or bool(_AD_RE.match(src))
 
 
 def drop_chrome(out: list[str], subject: str) -> None:
