@@ -83,7 +83,8 @@ The responsive SvelteKit web app is a primary interface. Use chat to delegate wo
 | Area | What is included |
 | --- | --- |
 | Chat | Rooms, streamed replies, attachments, voice notes, message replies, and task progress. |
-| Feeds and briefings | An RSS/Atom reader with Tumblr and Are.na support, plus saved briefings assembled from sources such as feeds, newsletters, calendars, and the web. |
+| Feeds | One reader for RSS and Atom feeds, Tumblr blogs, Are.na channels, and the mail under a Gmail label, such as newsletters. All posts are in one list by date, with shared categories, stars, and search, and OPML import and export. |
+| Briefings | Saved briefings assembled from sources such as feeds, newsletters, calendars, and the web. |
 | Health | Measurements, bloodwork, biomarker trends, encounters, immunizations, source documents, and Garmin data. |
 | Location | Maps, GPS history, detected visits, and saved places. |
 | Money | A Beancount ledger with transaction and account views, financial reports, portfolio history, invoices, and work records. |

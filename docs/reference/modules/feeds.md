@@ -4,7 +4,7 @@ sidebar_label: Feeds
 
 # Feeds
 
-What the feed reader can read, how often it asks, and how long it keeps posts. The module is on for everyone, and each user can turn it off in Settings > Preferences. Each has their own subscriptions. The operator can turn it off for a user with `disabled_modules` in [`[users]`](../configuration/modules-and-users.md).
+What the feed reader can read, how often it asks, and how long it keeps posts. All kinds of feeds are read in one list, with the same categories, stars and search. [About feeds](../../explanation/feeds.md) has the reasons. The module is on for everyone, and each user can turn it off in Settings > Preferences. Each has their own subscriptions. The operator can turn it off for a user with `disabled_modules` in [`[users]`](../configuration/modules-and-users.md).
 
 ## Kinds of feeds
 

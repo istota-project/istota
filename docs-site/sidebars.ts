@@ -645,6 +645,7 @@ const sidebars: SidebarsConfig = {
         'explanation/network-access',
         'explanation/money',
         'explanation/location',
+        'explanation/feeds',
         'explanation/contributions',
       ],
     },
