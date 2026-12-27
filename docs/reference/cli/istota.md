@@ -551,6 +551,7 @@ For every Talk room, or one with `-t`, it copies the messages that Istota still 
 ```bash
 istota memory purge-program-output [--samples N]           # count, and show a few
 istota memory purge-program-output --apply                 # delete
+istota memory compact [--apply]                            # show the database's empty space; give it back
 ```
 
 Older releases put the output of skill and command jobs into the memory search. This finds it. Read the counts and the samples before `--apply`, which cannot be undone. Output that is older than the kept tasks and does not come from the feeds job is not found.

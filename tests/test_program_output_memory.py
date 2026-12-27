@@ -249,7 +249,8 @@ class TestThePurge:
 
         assert cli.cmd_memory_purge_program_output(
             Namespace(config=None, apply=True, samples=2)) == 0
-        assert "deleted" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "deleted" in out and "istota memory compact --apply" in out
         assert len(index["idx"].chunk_ids()) < len(before)
 
 

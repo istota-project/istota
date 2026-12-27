@@ -335,16 +335,19 @@ def vector_search_status() -> tuple[str, str]:
     return "loaded", str(version)
 
 
+VEC_TABLE_DDL = (
+    "CREATE VIRTUAL TABLE IF NOT EXISTS memory_chunks_vec "
+    "USING vec0(chunk_id INTEGER PRIMARY KEY, embedding FLOAT[384])"
+)
+
+
 def ensure_vec_table(conn: sqlite3.Connection) -> bool:
     """Create vec0 virtual table if missing. Returns True if table exists after call."""
     if not enable_vec_extension(conn):
         return False
 
     try:
-        conn.execute(
-            "CREATE VIRTUAL TABLE IF NOT EXISTS memory_chunks_vec "
-            "USING vec0(chunk_id INTEGER PRIMARY KEY, embedding FLOAT[384])"
-        )
+        conn.execute(VEC_TABLE_DDL)
         conn.commit()
         return True
     except Exception as e:
