@@ -9960,6 +9960,27 @@ class TestCompact:
         assert "started" in fx.docker_calls()
         assert "the stack did not start" not in output
 
+    def test_a_reader_that_went_away_does_not_stop_the_start(self, fx):
+        """`compact --apply 2>&1 | tee log`, then Ctrl-C: tee goes too, and
+        compose ends on the first progress line it cannot write."""
+        self._break(fx, '*" up -d "*) echo up >&2 || exit 255; echo up || exit 255; '
+                        'echo started >> "$STUB_CALLS"; exit 0 ;;')
+        compacting = Path(f"{fx.calls}.at-work")
+        proc = subprocess.Popen(
+            ["bash", str(SCRIPT), "compact", "--apply"], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env={**fx.env, "STUB_COMPACTING": f'touch "{compacting}"; exec sleep 30'},
+        )
+        began = time.monotonic()
+        while not compacting.exists():
+            assert proc.poll() is None and time.monotonic() - began < 60, "never compacted"
+            time.sleep(0.05)
+        proc.stdout.close()
+        proc.stderr.close()
+        proc.send_signal(signal.SIGINT)
+        assert proc.wait(timeout=60) == 130
+        assert "started" in fx.docker_calls()
+
     def test_a_stack_that_was_down_stays_down(self, fx):
         result = fx.run("compact", "--apply", STUB_STACK_DOWN="1", STUB_COMPACT_RC="2")
         assert result.returncode == 2, result.stdout + result.stderr

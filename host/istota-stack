@@ -4884,11 +4884,20 @@ interrupted() {
 
 # cmd_up, its status in the caller's up_rc. Called bare: set -e is ignored on
 # the left of || and in an if, and cmd_up relies on it.
+# Through a reader that outlives a closed pipe: compose ends on the first
+# progress line it cannot write, and the stack would stay down.
 up_from_exit_handler() {
     set +e
-    ( set -e; cmd_up )
-    up_rc=$?
+    ( set -e; cmd_up ) 2>&1 | relay_output
+    up_rc=${PIPESTATUS[0]}
     set -e
+}
+
+relay_output() {
+    local line
+    while IFS= read -r line || [ -n "$line" ]; do
+        printf '%s\n' "$line" 2>/dev/null || true
+    done
 }
 
 # --- setup --web --------------------------------------------------------------
