@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sqlite3
 import tempfile
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
@@ -21,6 +20,7 @@ from typing import Callable
 
 from istota import apply
 from istota.lib.file_lock import exclusive_lock
+from istota.lib.sqlite_util import is_locked_error
 from istota.memory.curation.file_lock import deferred_lock_dir, lock_path_for
 from istota.settings_plan.schema import Plan, Sidecar, select_users
 
@@ -332,8 +332,7 @@ def execute_plan(operations: list[Operation], context: Context) -> ApplyResult:
                 error = {"code": exc.code, "path": exc.path or _unit_path(unit)}
             else:
                 code = "execution_failed"
-                if isinstance(exc, sqlite3.OperationalError) and getattr(exc, "sqlite_errorcode", None) in (
-                        sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                if is_locked_error(exc):
                     code = "db_busy"
                 error = {"code": code, "path": _unit_path(unit)}
             # Preserve the shipped config-only contract: a failed marker does

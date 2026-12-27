@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Iterator
 from urllib.parse import quote
 
-__all__ = ["add_columns", "connect", "connect_read_only", "open_db", "schema_is_current"]
+__all__ = ["add_columns", "connect", "connect_read_only", "is_locked_error", "open_db", "schema_is_current"]
 
 
 def connect(
@@ -275,6 +275,17 @@ def open_db(
         raise
     finally:
         conn.close()
+
+
+def is_locked_error(exc: BaseException) -> bool:
+    """Whether ``exc`` says another connection holds the lock.
+
+    Masked to the primary code, so ``SQLITE_BUSY_SNAPSHOT`` and the other
+    extended codes count too.
+    """
+    code = getattr(exc, "sqlite_errorcode", None) or 0
+    return isinstance(exc, sqlite3.OperationalError) and (code & 0xFF) in (
+        sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
 
 
 def schema_is_current(path: Path | str, version: int) -> bool:

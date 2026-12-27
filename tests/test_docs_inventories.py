@@ -869,8 +869,8 @@ def migrate_commands() -> CommandOptions:
     def stop(parser, *_args, **_kwargs):
         raise _Parsed(parser)
 
-    names = re.findall(r'argv\[:2\] == \["migrate", "([\w-]+)"\]', source_of(cli.main))
-    assert names, "no peeled migrate verbs found: did cli.main change shape?"
+    names = re.findall(r'argv\[:2\] == \["migrate", "([\w-]+)"\]', source_of(cli._main))
+    assert names, "no peeled migrate verbs found: did cli._main change shape?"
     found: CommandOptions = {}
     for name in names:
         with (

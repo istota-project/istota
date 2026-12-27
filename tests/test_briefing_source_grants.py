@@ -13,7 +13,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from istota import db
+from istota import db, user_profiles
 from istota.briefings import group_store as store
 from istota.config import Config, UserConfig
 from istota.groups.policy import GroupError
@@ -374,6 +374,33 @@ def test_rewording_the_approval_text_keeps_a_stored_approval(env, monkeypatch):
         assert "OTHER WORDS" in state["warning"] and state["approved"]
         source_grants.reconcile_source_grants(conn, env, registry_complete=True)
         assert source_grants.resolve_source_grant(conn, env, definition, "selected")["id"] == grant["id"]
+
+
+@pytest.mark.parametrize("lapse", ["disabled", "account_gone"])
+def test_a_registry_refresh_revokes_an_approval_whose_owner_left(env, lapse):
+    # All users holds the same members before and after, so only the approval
+    # says there is something to write (ISSUE-1532).
+    from istota.groups.system import refresh_all_users
+    from istota.webui import auth
+    env._user_registry_complete = True
+    user_profiles.ensure_profile(env.db_path, "bob")
+    auth.upsert_identity(env.db_path, "bob", "bob@example.com")
+    with db.get_db(env.db_path) as conn:
+        approve(conn, env, define(conn, env))
+    refresh_all_users(env, provision=True)
+    with db.get_db(env.db_path) as conn:
+        assert conn.execute("SELECT revoked_at FROM group_briefing_source_grants").fetchone()[0] is None
+        if lapse == "disabled":
+            conn.execute("UPDATE web_auth_identities SET disabled = 1 WHERE user_id = 'bob'")
+        else:
+            del env.users["bob"]
+            conn.execute("DELETE FROM user_profiles WHERE user_id = 'bob'")
+        conn.execute("UPDATE group_members SET ended_at = datetime('now') WHERE user_id = 'bob' AND group_id != 'team'")
+
+    refresh_all_users(env)
+
+    with db.get_db(env.db_path) as conn:
+        assert conn.execute("SELECT revoked_at FROM group_briefing_source_grants").fetchone()[0] is not None
 
 
 def test_other_calendar_cannot_be_approved_or_fetched(env, monkeypatch):

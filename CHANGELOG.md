@@ -77,6 +77,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `istota` commands no longer wait for a minute and then fail while another process holds the database's write lock. Loading the settings asked for that lock each time, even with nothing to write. A command that does need it says in one line that the database is locked.
 - The warning sign on a briefing block says which sources could not be read and why. A source that was read and had nothing new, such as no newsletters in the last 12 hours, no longer gives the warning or a group edition's "Incomplete sources" line.
 - On a phone, the fields of a row being edited in Health are as tall as every other field.
 - The menu button at the end of a table row is level with the row, where it sat a little above it. In a briefing's settings on a phone it is beside the title, no longer alone on a line below.

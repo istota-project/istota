@@ -58,8 +58,24 @@ def _schedule(briefing):
                 "enabled": getattr(briefing, "enabled", True)}
 
 
+def _preservation_pending(conn):
+    """Whether a load has anything left to capture, record or materialize."""
+    registry = _record(conn, "registry:v1") or {"capture": False}
+    if registry["capture"]:
+        return True
+    if any(_record(conn, "default:" + raw["name"]) is None for raw in registry.get("defaults", [])):
+        return True
+    return conn.execute("SELECT 1 FROM group_briefing_migrations WHERE state='preserving'").fetchone() is not None
+
+
 def preserve_legacy_defaults(config):
-    """Freeze existing effective defaults before the retired overlay disappears."""
+    """Freeze existing effective defaults before the retired overlay disappears.
+
+    Runs on every config load, so the plain read comes first: `BEGIN IMMEDIATE`
+    waits out the busy timeout while another process holds the write lock, even
+    with nothing to do (ISSUE-1532). Each transaction below reads its record
+    again, since two processes can load at once.
+    """
     if not config.db_path or not config.db_path.exists():
         return
     with db.get_db(config.db_path) as conn:
@@ -67,6 +83,8 @@ def preserve_legacy_defaults(config):
             # Refuse a pre-init upgrade rather than silently dropping its defaults.
             if config.default_briefings:
                 raise ValueError("default_briefings migration requires istota init")
+            return
+        if not _preservation_pending(conn):
             return
         with _transaction(conn):
             registry = _record(conn, "registry:v1") or {"capture": False, "users": []}
