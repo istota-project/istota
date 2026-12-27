@@ -169,6 +169,70 @@ def test_relics_page_with_the_last_saved_first(ctx):
     assert [h.id[-1] for h in rest.hits] == ["a"] and not rest.has_more
 
 
+@pytest.fixture
+def lent(ctx):
+    """Bob shares one frozen version with alice, saves another, and shares two more that follow their relic."""
+    from istota.config import UserConfig
+    from istota.relics import store
+    ctx.config.users = {"alice": UserConfig(), "bob": UserConfig(display_name="Robert"), "carol": UserConfig()}
+    path = ctx.config.db_path
+
+    def save(slug, title):
+        return store.save(path, "bob", slug=slug, title=title, source_path=f"{slug}.html",
+                          content=title.encode(), max_per_user=50)
+
+    def share(relic, reader, *, follows):
+        with db.get_db(path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            store.share(conn, path, "bob", relic.id, digest=relic.digest, follows=follows, days=30, via="web",
+                        readers=[store.Reader("user", reader)], by_link=False, together=False)
+        return relic
+
+    frozen = share(save("ferry-times", "Trip to Łódź"), "alice", follows=False)
+    live = share(save("notes", "Draft"), "alice", follows=True)
+    share(save("trip-secret", "Trip for carol"), "carol", follows=False)
+    save("trip-own", "Trip of bob alone")
+    with db.get_db(path) as conn:
+        conn.execute("UPDATE relic_shares SET created_at = '2026-12-05 10:00:00' WHERE relic_id = ?", (frozen.id,))
+        conn.execute("UPDATE relic_shares SET created_at = '2026-12-03 10:00:00' WHERE relic_id = ?", (live.id,))
+    save("ferry-times", "Surprise party")
+    save("notes", "Trip notes")
+    return frozen, live
+
+
+def test_relics_shared_with_the_user_match_by_the_title_they_are_served(ctx, lent):
+    from istota.search.framework import relics
+    frozen, live = lent
+    [hit] = relics(ctx, parse_query("lodz"), "strict", 5, 0).hits
+    assert (hit.id, hit.title, hit.subtitle, hit.snippet, hit.date) == (
+        f"relics:{frozen.id}", "Trip to Łódź", "Shared by Robert", "Trip to Łódź", "2026-12-05T10:00:00Z")
+    assert hit.link == {"type": "relic", "id": frozen.id}
+    # One that follows its relic has the title it has now.
+    [hit] = relics(ctx, parse_query("notes"), "strict", 5, 0).hits
+    assert (hit.title, hit.date) == ("Trip notes", "2026-12-03T10:00:00Z")
+    assert hit.link == {"type": "relic", "id": live.id}
+
+
+@pytest.mark.parametrize("query", ["surprise", "ferry", "secret", "alone", "bob"])
+def test_a_search_tells_nothing_of_what_was_not_shared(ctx, lent, query):
+    """A newer version of a frozen share, the name its owner's agent gave it, and other people's relics."""
+    from istota.search.framework import relics
+    for mode in ("strict", "relaxed"):
+        assert relics(ctx, parse_query(query), mode, 5, 0).hits == []
+
+
+def test_own_and_shared_relics_page_as_one_list(ctx, lent):
+    from istota.search.framework import relics
+    frozen, live = lent
+    with db.get_db(ctx.config.db_path) as conn:
+        relic(conn, "a", "alice", "my-trip", "My trip", "2026-12-04 10:00:00")
+    pages = [relics(ctx, parse_query("trip"), "strict", 1, offset) for offset in range(3)]
+    assert [hit.id for page in pages for hit in page.hits] == [
+        f"relics:{frozen.id}", "relics:" + "a" * 16, f"relics:{live.id}"]
+    assert [page.has_more for page in pages] == [True, True, False]
+    assert pages[1].hits[0].subtitle is None
+
+
 def test_relics_switched_off_are_not_found(ctx):
     from istota.search.framework import relics
     with db.get_db(ctx.config.db_path) as conn:
