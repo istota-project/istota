@@ -129,7 +129,11 @@ class ContextManagementEvent:
 
 @dataclass
 class TaskNotificationEvent:
-    """A background-task notification started a new main-agent turn."""
+    """A new main-agent turn began after one that had answered.
+
+    Parsed from a background task's notification, and sent to ``on_progress`` by
+    ClaudeCodeBrain when a late `!steer` note gets a turn of its own.
+    """
     pass
 
 

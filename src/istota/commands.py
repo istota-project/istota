@@ -146,10 +146,10 @@ _COMMAND_ALIASES: dict[str, str] = {
     "limits": "usage",
 }
 
-# Brain kinds that can actually be steered mid-flight today (`!steer`). A brain
-# may *declare* `supports_steering` before its live wiring lands, so the
-# command layer gates on this explicit v1 allowlist as well.
-_STEERABLE_KINDS: frozenset[str] = frozenset({"native"})
+# Brain kinds that can be steered mid-flight (`!steer`). A brain may *declare*
+# `supports_steering` before its live wiring lands, so the command layer gates
+# on this explicit set.
+_STEERABLE_KINDS: frozenset[str] = frozenset({"native", "claude_code"})
 
 
 # What a command does on a weak surface (#1127): ``allowed`` runs as anywhere,
@@ -1179,17 +1179,22 @@ _MAX_PENDING_STEERS = 10
 
 
 def _steer_refusal(kind: str) -> str:
-    """The graceful refusal for a task whose brain can't be steered in v1."""
-    if kind == "claude_code":
-        return (
-            "This task is running under the headless Claude Code brain, which "
-            "can't be steered mid-flight. Use `!stop` to cancel, or wait for it "
-            "to finish and reply normally."
-        )
+    """The refusal for a task whose brain can't be steered."""
     return (
         f"This task's brain (`{kind}`) can't be steered mid-flight. Use `!stop` "
         "to cancel, or wait for it to finish and reply normally."
     )
+
+
+def _is_single_cli_request(conn: sqlite3.Connection, task_id: int, kind: str) -> bool:
+    """Whether the task is one text-only request to the `claude` CLI, which
+    never reads the steer feed. Native reads it on a run without tools too."""
+    if kind != "claude_code":
+        return False
+    from .executor import task_is_tool_less
+
+    task = db.get_task(conn, task_id)
+    return task is not None and task_is_tool_less(task)
 
 
 @command(
@@ -1231,26 +1236,24 @@ async def cmd_steer(ctx: CommandContext):
         return "No running task in this room to steer."
     task_id, source_type = row["id"], row["source_type"]
 
-    # Steerability. Resolve the brain this task actually runs under — its own
-    # pinned kind first (`tasks.brain`, filled from the room when the task was
-    # created), then `source_type_overrides` — and gate on the v1 allowlist, since
-    # a brain may declare `supports_steering` before its live wiring exists.
-    # Reading the task's column rather than the deployment default is
-    # what makes the refusal name the brain this room actually runs.
+    # Resolve the brain as the executor does: the task's own pinned kind first
+    # (`tasks.brain`), then `source_type_overrides`, then the deployment's.
     #
-    # Not a one-way improvement, and the residue is recorded rather than implied.
-    # Three states leave the row disagreeing with what is actually running: the
-    # availability breaker skipped the primary, a reroute replaced it
-    # mid-attempt, or the operator *widened* `room_selectable` after the task
-    # started, so this resolution admits a pin the executor refused at dispatch.
-    # The first two are reachable without this column — nothing today records the
-    # brain that actually ran on a *live* task row — and the third is the price
-    # of resolving a stored value at read time rather than freezing the answer.
+    # The row can still disagree with what runs: the breaker skipped the
+    # primary, a reroute replaced it, or the operator widened `room_selectable`
+    # after the task started. Both kinds read the feed, so this is wrong only
+    # for a task without tools: rerouted to the CLI, it takes a note nobody
+    # reads, which is dropped when it ends.
     resolved_kind = resolve_brain_kind(
         source_type, config.brain, override=row["brain"],
     ).kind
     if resolved_kind not in _STEERABLE_KINDS:
         return _steer_refusal(resolved_kind)
+    if _is_single_cli_request(conn, task_id, resolved_kind):
+        return (
+            "This task is a single step and can't be steered. "
+            "Wait for it to finish and reply normally."
+        )
 
     # Depth cap (not a rate limit).
     pending = db.count_pending_steers(conn, task_id)

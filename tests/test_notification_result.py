@@ -118,3 +118,29 @@ def test_pre_notification_context_recovery_keeps_complete_answer():
     trace = [_text(ANSWER), {"type": "cm_boundary"}, _text("Tail."),
              {"type": "notification"}, _text(NOTE)]
     assert _compose_full_result(NOTE, trace) == ANSWER + "\n\n" + NOTE
+
+
+KEPT_NOTE = "(The follow-up could not run.)"
+
+
+def test_a_kept_answer_is_delivered_once():
+    """What the CLI brain returns when the follow-up fails: the earlier result
+    again, with a line after it, and no text after the boundary."""
+    trace = [_text("Yes."), {"type": "notification"}, {"type": "tool"}]
+    kept = f"Yes.\n\n{KEPT_NOTE}"
+    assert _compose_full_result(kept, trace) == kept
+
+
+def test_a_kept_answer_written_in_two_blocks_is_delivered_once():
+    """The result frame holds the last block alone; the trace holds both."""
+    trace = [{"type": "tool"}, _text(ANSWER), _text("In short, yes."), {"type": "notification"}]
+    assert _compose_full_result(f"In short, yes.\n\n{KEPT_NOTE}", trace) == (
+        f"{ANSWER}\n\nIn short, yes.\n\n{KEPT_NOTE}"
+    )
+
+
+def test_a_kept_answer_keeps_its_line_after_context_management():
+    trace = [_text("Early."), {"type": "cm_boundary"}, _text(ANSWER), {"type": "notification"}]
+    kept = f"{ANSWER}\n\n{KEPT_NOTE}"
+    for source_type in ("web", "scheduled"):
+        assert _compose_full_result(kept, trace, SimpleNamespace(source_type=source_type)) == kept

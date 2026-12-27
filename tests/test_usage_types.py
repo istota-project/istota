@@ -21,6 +21,7 @@ from istota.usage.telemetry import (
     cost_basis_from_api_key_source,
     from_cli_result,
     from_task_usage,
+    merge_result_frames,
     total_prompt_tokens,
 )
 
@@ -568,3 +569,37 @@ def test_model_usage_defaults():
     m = ModelUsage(model="m")
     assert m.billed_input_tokens == 0
     assert m.cost_usd == 0.0
+
+
+# --- several result frames from one CLI process -----------------------------
+
+
+def test_no_result_frame_merges_to_none():
+    assert merge_result_frames([]) is None
+    assert merge_result_frames([None, "result", 3]) is None
+
+
+def test_one_result_frame_comes_back_unchanged():
+    frame = {"num_turns": "2", "duration_ms": 1.5, "usage": {}}
+    assert merge_result_frames([frame]) is frame
+
+
+def test_a_second_result_frame_adds_its_turns_and_wall_time():
+    """`modelUsage`, `total_cost_usd` and `duration_api_ms` are cumulative in
+    the process, so the last frame's stand."""
+    first = {"num_turns": 3, "duration_ms": 1000, "duration_api_ms": 700,
+             "total_cost_usd": 0.01, "modelUsage": {"m": {"costUSD": 0.01}}, "result": "a"}
+    last = {"num_turns": 2, "duration_ms": 500, "duration_api_ms": 900,
+            "total_cost_usd": 0.03, "modelUsage": {"m": {"costUSD": 0.03}}, "result": "b"}
+    before = dict(last)
+
+    assert merge_result_frames([first, last]) == {**last, "num_turns": 5, "duration_ms": 1500}
+    assert last == before
+
+
+def test_a_malformed_frame_adds_nothing_to_the_merge():
+    merged = merge_result_frames([
+        {"num_turns": "3", "duration_ms": None}, None, {"num_turns": 2, "total_cost_usd": 0.03},
+    ])
+
+    assert merged == {"num_turns": 2, "duration_ms": 0, "total_cost_usd": 0.03}

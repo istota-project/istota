@@ -7,8 +7,10 @@ the session layer rather than inside a specific brain. Extracted verbatim from
 every public symbol for backward compatibility.
 
 Notification turns (ISSUE-551) are composed separately: preserve each completed
-answer before the notification, then append the final follow-up. This is the
-only joining exception for non-empty answers and excludes automated output.
+answer before the notification, then append the final follow-up. The same entry
+marks the turn the Claude CLI runs for a `!steer` note that arrived with the
+answer. This is the only joining exception for non-empty answers and excludes
+automated output.
 
 Two recovery mechanisms share one ``_last_substantial_region()`` walker. Both
 **replace** ``result_text`` outright within each turn. The empty-answer path,
@@ -305,6 +307,17 @@ def _log_compose_override(
     )
 
 
+def _without_repeated_block(answer: str, last_block: str, followup: str) -> str:
+    """``answer`` without its last text block where ``followup`` opens with it.
+
+    A CLI ``result`` holds only the last block of its turn, and the brain
+    returns that text again, with a line after it, when the next turn fails.
+    """
+    if answer.endswith(last_block) and followup.startswith(f"{last_block}\n\n"):
+        return answer.removesuffix(last_block).rstrip()
+    return answer
+
+
 def _compose_full_result(
     result_text: str,
     execution_trace: list[dict],
@@ -353,13 +366,20 @@ def _compose_full_result(
                 trace[start:i], {"cm_boundary"}, 1, trailing_only=True,
             )
             if answer:
-                answers.append(_compose_full_result(answer, trace[start:i], task))
+                last_block = next(
+                    e["text"].strip() for e in reversed(trace[start:i])
+                    if e.get("type") == "text" and e.get("text", "").strip()
+                )
+                answers.append((_compose_full_result(answer, trace[start:i], task), last_block))
             start = i + 1
         if start:
             followup = _compose_full_result(result_text, trace[start:], task)
             # Recovery can replace the result, so deduplicate against what
             # will actually be delivered, not the incoming result frame.
-            answers = [answer for answer in answers if answer not in followup]
+            answers = [
+                _without_repeated_block(answer, last_block, followup)
+                for answer, last_block in answers if answer not in followup
+            ]
             if answers:
                 composed = "\n\n".join([*answers, followup.strip()])
                 _log_compose_override(task, "notification", result_text, composed)
@@ -376,7 +396,8 @@ def _compose_full_result(
             trace, {"cm_boundary"}, _CM_SEGMENT_MIN_CHARS,
             trailing_only=not reach_back,
         )
-        if recovered is not None and recovered.strip() != result_text.strip():
+        # A result that holds the whole region was not cut short.
+        if recovered is not None and recovered.strip() not in result_text:
             _log_compose_override(task, "cm_aware", result_text, recovered)
             return recovered
         return _ensure_final_answer(result_text, trace, task)

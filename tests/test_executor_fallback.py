@@ -13,6 +13,7 @@ import re
 
 import pytest
 
+from istota import db
 from istota.brain._fallback import get_availability_breaker, reset_availability_breaker
 from istota.brain._events import TextDeltaEvent
 from istota.brain._types import BrainResult
@@ -1356,3 +1357,65 @@ class TestTheCrossingRuleAtTheRequestBuild:
             task_brain="native",
         )
         assert req.model == "", "a native id survived into an anthropic brain"
+
+
+class TestARerouteReplaysSteers:
+    """The fallback brain starts from the original prompt, so a note the primary
+    was already given has to be handed out again."""
+
+    def _brain(self, kind, result, seen, *, before=None):
+        class _Steerable(_FakeBrain):
+            supports_steering = True
+
+            def execute(self, req):
+                if before is not None:
+                    before()
+                seen.append(req.poll_steers())
+                seen.append(req.poll_steers())
+                return super().execute(req)
+
+        return _Steerable(kind, result)
+
+    def test_the_fallback_gets_the_consumed_note_then_the_new_one(self, tmp_path):
+        config = _make_config(tmp_path)
+        config.brain = BrainConfig(kind="native", fallback="claude_code")
+        config.security.sandbox_enabled = False
+        with db.get_db(config.db_path) as conn:
+            task_id = db.create_task(
+                conn, prompt="test prompt", user_id="testuser", source_type="cli",
+            )
+            db.add_task_steer(conn, task_id, "first note", "testuser", "web")
+
+        def _second_note():
+            with db.get_db(config.db_path) as conn:
+                statuses = [
+                    r["status"] for r in conn.execute(
+                        "SELECT status FROM task_steers WHERE task_id = ?", (task_id,)
+                    )
+                ]
+                db.add_task_steer(conn, task_id, "second note", "testuser", "web")
+            assert statuses == ["consumed"]
+
+        primary_seen, fallback_seen = [], []
+        primary = self._brain(
+            "native",
+            BrainResult(False, "usage limit reached", stop_reason="usage_limit"),
+            primary_seen,
+        )
+        fb = self._brain(
+            "claude_code",
+            BrainResult(True, "fallback answer", stop_reason="completed"),
+            fallback_seen,
+            before=_second_note,
+        )
+        with contextmanager_chain(_patch_executor() + [
+            patch("istota.executor.make_brain",
+                  side_effect=lambda bc: primary if bc.kind == "native" else fb),
+            patch("istota.executor._with_user_provider_key", side_effect=lambda bc, *a, **k: bc),
+            patch("istota.notifications.delivery.send_notification"),
+        ]):
+            success, answer, *_ = execute_task(_make_task(id=task_id), config, [])
+
+        assert (success, answer) == (True, "fallback answer")
+        assert primary_seen == [["first note"], []]
+        assert fallback_seen == [["first note", "second note"], []]

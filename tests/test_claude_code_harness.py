@@ -578,7 +578,9 @@ class TestTheHarnessArgv:
         req = self._req(["Read"])
         req.streaming = False
         cmd = ClaudeCodeBrain._build_command(req, mcp_config_path=Path("/h/m.json"))
-        assert cmd[:3] == ["claude", "-p", "-"]
+        assert cmd[:4] == ["claude", "-p", "--input-format", "stream-json"]
+        # `-` names stdin as the text prompt; here the prompt is a message.
+        assert "-" not in cmd
         assert "--dangerously-skip-permissions" in cmd
         assert _flag_values(cmd, "--output-format") == ["stream-json"]
 
@@ -714,6 +716,23 @@ class TestTheHarnessRun:
         # `on_pid` saw the tool server and then its reap, never the CLI.
         assert len(h.pids) == 2 and h.pids[1] == 0
         assert seen["pid"] not in h.pids
+
+    def test_the_prompt_is_one_stream_json_message_and_stdin_then_closes(self, tmp_path):
+        """The fake exits only at the end of stdin, so a result before the
+        timeout is the close. The text would break a line format or the pipe's
+        encoding, and is larger than the pipe buffer."""
+        received = tmp_path / "input.jsonl"
+        prompt = 'two\nlines, a "quote", \ud83d alone\n' + "x" * 100_000
+        h = _Harnessed(tmp_path, plan={"record_input": str(received)}, prompt=prompt)
+
+        result = h.run()
+
+        assert result.success, result.result_text
+        messages = [json.loads(line) for line in received.read_text().splitlines()]
+        assert [m["text"] for m in messages] == [prompt]
+        assert messages[0]["at"] == "before_result"
+        assert messages[0]["pid"] == h.recorded()["pid"]
+        assert _flag_values(h.recorded()["argv"], "--input-format") == ["stream-json"]
 
     def test_the_stub_git_is_first_on_the_cli_path_and_absent_from_bash(self, tmp_path):
         """The CLI finds the harness's stub `git` first; the model's Bash runs
