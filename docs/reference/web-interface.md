@@ -21,6 +21,8 @@ At 1,024 pixels or wider, the bar at the top has a link for each area. Below tha
 
 At the right are your name, which opens Settings, [Search](search.md), the [bell](notifications.md#the-bell), the switch between light and dark, and Log out, which asks first. The theme is remembered for each browser.
 
+The sections of a sidebar that fold, such as feed categories, accounts and places, stay as you left them. Each browser remembers its own.
+
 When a new version of the app is on the server, a message offers to reload the page. It does not reload by itself.
 
 ## Addresses

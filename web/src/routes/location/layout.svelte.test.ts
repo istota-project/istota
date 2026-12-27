@@ -84,6 +84,7 @@ function rowNames(container: HTMLElement): string[] {
 const searchBox = () => screen.getByRole('searchbox', { name: 'Search places' });
 
 beforeEach(() => {
+  localStorage.clear();
   locationPlaces.set([]);
   placesAnchor.set(null);
   placesQuery.set('');
@@ -144,6 +145,30 @@ describe('a place that cannot be changed', () => {
     await open();
     await get(onPlaceMove)?.(1, 5, 5);
     await waitFor(() => expect(get(currentNotice)?.message).toBe("Couldn't move the place."));
+  });
+});
+
+describe('category groups', () => {
+  const cafes = () => screen.findByRole('button', { name: /^cafe/ });
+
+  it('stay collapsed on the next visit, though a place picked on the map opened one', async () => {
+    const first = await open();
+    await fireEvent.click(await cafes());
+    expect(rowNames(first.container)).toEqual(['Harbour Bakery']);
+    cleanup();
+
+    const second = await open();
+    expect(rowNames(second.container)).toEqual(['Harbour Bakery']);
+    get(onPlaceSelect)?.(PLACES[0]);
+    await waitFor(() =>
+      expect(rowNames(second.container)).toEqual(['Harbour Bakery', 'Corner Cafe']),
+    );
+    cleanup();
+    selectedPlaceId.set(null);
+
+    const third = await open();
+    expect(await cafes()).toHaveAttribute('aria-expanded', 'false');
+    expect(rowNames(third.container)).toEqual(['Harbour Bakery']);
   });
 });
 
