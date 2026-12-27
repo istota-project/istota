@@ -447,9 +447,7 @@
           <td class="modified muted"><Timestamp value={iso} empty="—" /></td>
           <td class="col-actions">
             {#if actions.length}
-              <div class="entry-actions">
-                <KebabMenu items={actions} ariaLabel={`Actions for ${entry.name}`} />
-              </div>
+              <KebabMenu items={actions} ariaLabel={`Actions for ${entry.name}`} />
             {/if}
           </td>
         </tr>
@@ -563,12 +561,6 @@
     align-items: center;
     gap: var(--space-3);
     min-width: 0;
-  }
-  /* A flex box, or the menu sits on the cell's text baseline, above the name's line. */
-  .entry-actions {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
   }
   .entry-icon {
     display: flex;
