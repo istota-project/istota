@@ -1,5 +1,6 @@
 """The page behind the one-use link a chat gets for sharing a relic, on the real app, and the message it leads to."""
 
+import json
 import logging
 
 import pytest
@@ -8,7 +9,7 @@ from tests.test_web_app import _needs_web_deps
 
 pytestmark = _needs_web_deps
 
-from istota import context, db
+from istota import context, db, user_profiles
 from istota.i18n import registry
 from istota.relay import requests
 from istota.relics import store
@@ -16,9 +17,14 @@ from istota.rooms import private_replies
 from istota.webui import secret_links
 from tests import test_relics_routes as routes
 from tests.test_relics_routes import FRAMED, OPENED, ORIGIN, PAGE, _get, _login
+from tests.test_relics_readers import disable, leave
+from tests.test_relics_shares import share
 from tests.test_relics_share_routes import quiet  # noqa: F401 - the key, the profiles and the limits, for every test
 
 config, relic, client, bundle = routes.config, routes.relic, routes.client, routes.bundle
+members = routes.members
+
+BOB, CAROL, FAMILY = store.Reader("user", "bob"), store.Reader("user", "carol"), store.Reader("group", "family")
 
 API = "/istota/public/api/relic-share"
 NEW = b"<!doctype html><h1>Saved later</h1>"
@@ -96,6 +102,7 @@ async def test_opening_it_shows_what_would_be_shared_and_shares_nothing(client, 
         assert shown["relic"] == {
             "title": "Words", "preview": f"/istota/relics/preview/{key}/",
             "source": f"/istota/relics/preview/{key}/source", "shared": False,
+            "with": [], "has": [], "has_link": False, "together": False,
         }
         assert token not in view.text
     assert _spent(config, made) is None and _shared(config, relic) is None
@@ -243,6 +250,128 @@ async def test_no_log_line_has_either_link(client, config, relic, link, caplog):
     assert link[0] not in ours and address.rsplit("/", 1)[1] not in ours
 
 
+# --- a link that names people --------------------------------------------------------
+
+
+def _call(config, user, name):
+    config.users[user].display_name = name
+    user_profiles.update_profile(config.db_path, user, display_name=name)
+
+
+def _named(*readers):
+    return [[reader.kind, reader.name] for reader in readers]
+
+
+def _before(config, relic, *readers, by_link=False, together=False, days=7):
+    return share(config.db_path, relic, content=PAGE.encode(), readers=readers, by_link=by_link, together=together,
+                 days=days)
+
+
+async def test_the_page_names_whom_it_would_add_and_who_has_it(client, config, relic, room, task, members):
+    config.users["dora"] = type(config.users["bob"])(display_name="Dora")
+    token, _made = _link(config, relic, room, task, readers=_named(CAROL, FAMILY))
+    shown = (await _look(client, token)).json()["relic"]
+    carol, family = {"kind": "user", "name": "Carol"}, {"kind": "group", "name": "Family"}
+    assert (shown["shared"], shown["with"], shown["has"], shown["has_link"]) == (False, [carol, family], [], False)
+    assert _shared(config, relic) is None
+    _before(config, relic, BOB, FAMILY, by_link=True, together=True)
+    answer = await _look(client, token)
+    shown = answer.json()["relic"]
+    # Somebody named who has it already is asked about, and not listed twice.
+    assert (shown["with"], shown["has"]) == ([carol, family], [{"kind": "user", "name": "Bob"}])
+    assert (shown["shared"], shown["has_link"], shown["together"]) == (True, True, True)
+    # The page opens without signing in, and lists nobody the user did not name or share with.
+    assert "Dora" not in answer.text
+
+
+async def test_the_page_lists_nobody_who_has_no_access_now(client, config, relic, link, members):
+    _before(config, relic, BOB, FAMILY)
+    leave(config.db_path, "alice")
+    assert (await _look(client, link[0])).json()["relic"]["has"] == [{"kind": "user", "name": "Bob"}]
+
+
+@pytest.mark.parametrize("by_link, together", [(False, False), (False, True), (True, False), (True, True)])
+@pytest.mark.parametrize("names", [(CAROL,), (CAROL, BOB), None], ids=["another", "one of them too", "the public link"])
+async def test_the_tap_adds_to_the_audience_there_is(client, config, relic, room, task, members, names, by_link, together):
+    held, old_token = _before(config, relic, BOB, FAMILY, by_link=by_link, together=together)
+    token, _made = _link(config, relic, room, task, **({"readers": _named(*names)} if names else {}))
+    answer = await _tap(client, token, version="later", days="none")
+    assert answer.json()["state"] == "shared"
+    made = _shared(config, relic)
+    assert (made.id, made.together, made.follows, made.expires_at) == (held.id, together, True, None)
+    assert set(made.readers) == {BOB, FAMILY, *(names or ())}
+    assert made.by_link is (by_link or names is None)
+    if by_link:
+        assert store.share_token(config.db_path, made) == old_token
+
+
+async def test_the_first_people_named_get_no_public_link(client, config, relic, room, task, members):
+    token, made = _link(config, relic, room, task, readers=_named(BOB))
+    answer = await _tap(client, token)
+    share_made = _shared(config, relic)
+    assert (share_made.readers, share_made.by_link, share_made.together) == ((BOB,), False, False)
+    body = answer.json()
+    assert (body["state"], body["sent"], body["with"]) == ("shared", True, [{"kind": "user", "name": "Bob"}])
+    assert body["address"] == f"https://example.com/istota/relics/{relic.id}/" and "/r/" not in answer.text
+    assert _spent(config, made) == "shared"
+
+
+async def test_a_server_with_no_key_can_still_share_with_people(client, config, relic, room, task, members, monkeypatch):
+    token, _made = _link(config, relic, room, task, readers=_named(BOB))
+    monkeypatch.delenv("ISTOTA_SECRET_KEY")
+    assert (await _tap(client, token)).json()["state"] == "shared"
+
+
+async def test_who_can_be_given_access_is_asked_again_at_the_tap(client, config, relic, room, task, members):
+    token, _made = _link(config, relic, room, task, readers=_named(BOB, CAROL, FAMILY))
+    disable(config.db_path, "bob")
+    leave(config.db_path, "alice")
+    assert (await _look(client, token)).json()["relic"]["with"] == [{"kind": "user", "name": "Carol"}]
+    answer = await _tap(client, token)
+    assert answer.json()["with"] == [{"kind": "user", "name": "Carol"}]
+    assert _shared(config, relic).readers == (CAROL,)
+
+
+@pytest.mark.parametrize("before", [False, True], ids=["not shared", "shared already"])
+async def test_a_link_whose_names_are_all_gone_shares_nothing(
+    client, config, relic, room, task, members, monkeypatch, before,
+):
+    """And never the public link instead."""
+    if before:
+        _before(config, relic, CAROL)
+    held = _shared(config, relic)
+    token, made = _link(config, relic, room, task, readers=_named(BOB))
+    view = await _look(client, token)
+    session, csrf = dict(view.cookies), view.json()["csrf"]
+    disable(config.db_path, "bob")
+    # The press of a page read before that, which finds it out inside the transaction.
+    client.cookies.clear()
+    answer = await client.post(API, json={"token": token, "action": "share", "version": "later", "days": "none"},
+                               cookies=session, headers={**ORIGIN, "X-CSRF-Token": csrf})
+    assert (answer.status_code, answer.json()["state"]) == (409, "nobody")
+    look = await _look(client, token)
+    assert (look.status_code, look.json()["state"]) == (200, "nobody") and "relic" not in look.json()
+    assert _shared(config, relic) == held and _spent(config, made) is None
+    with db.get_db(config.db_path) as conn:
+        conn.execute("UPDATE web_auth_identities SET disabled = 0")
+    assert (await _tap(client, token)).json()["state"] == "shared"
+
+
+async def test_a_saved_page_is_said_to_have_changed_before_anything_else(client, config, relic, room, task, members):
+    token, _made = _link(config, relic, room, task, readers=_named(BOB))
+    disable(config.db_path, "bob")
+    (store.relics_dir(config.db_path) / f"{relic.id}.html").write_bytes(NEW)
+    assert (await _look(client, token)).json()["state"] == "changed"
+
+
+async def test_two_with_one_name_are_told_apart(client, config, relic, room, task, members):
+    _call(config, "carol", "Bob")
+    token, _made = _link(config, relic, room, task, readers=_named(BOB))
+    _before(config, relic, CAROL)
+    shown = (await _look(client, token)).json()["relic"]
+    assert [entry["name"] for entry in (*shown["with"], *shown["has"])] == ["Bob (bob)", "Bob (carol)"]
+
+
 # --- the message with the address ----------------------------------------------------
 
 
@@ -274,6 +403,75 @@ async def test_the_address_of_a_share_that_was_stopped_is_not_sent(client, confi
     assert _messages(config) == []
     with db.get_db(config.db_path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM notifications").fetchone()[0] == 0
+
+
+def _said(config):
+    with db.get_db(config.db_path) as conn:
+        return [row["body"] for row in conn.execute("SELECT body FROM messages WHERE role = 'system'")]
+
+
+async def test_the_message_names_whom_it_was_shared_with(client, config, relic, room, task, members):
+    _call(config, "bob", "Bob\n\u202e*x*")
+    _before(config, relic, CAROL, by_link=True)
+    token, _made = _link(config, relic, room, task, readers=_named(BOB, FAMILY))
+    assert (await _tap(client, token)).json()["sent"] is True
+    await _drain(config)
+    [body] = _said(config)
+    assert "“Words”" in body and "Bob" in body and "Family" in body and "Carol" not in body
+    assert f"https://example.com/istota/relics/{relic.id}/" in body and "/r/" not in body
+    assert "\u202e" not in body and "*" not in body
+
+
+async def test_a_share_with_people_stopped_before_the_message_sends_none(client, config, relic, room, task, members):
+    token, _made = _link(config, relic, room, task, readers=_named(BOB))
+    await _tap(client, token)
+    store.unshare(config.db_path, "alice", relic.id)
+    await _drain(config)
+    assert _said(config) == []
+
+
+@pytest.mark.parametrize("still", [False, True])
+async def test_a_message_naming_people_goes_out_while_one_of_them_has_it(
+    client, config, relic, room, task, members, still,
+):
+    _before(config, relic, FAMILY)
+    token, _made = _link(config, relic, room, task, readers=_named(BOB, CAROL))
+    await _tap(client, token)
+    with db.get_db(config.db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        store.remove_readers(conn, relic.id, [BOB] if still else [BOB, CAROL])
+    assert FAMILY in _shared(config, relic).readers
+    await _drain(config)
+    assert len(_said(config)) == (1 if still else 0)
+
+
+@pytest.mark.parametrize("now", ["off", "another", "the same"])
+async def test_a_public_link_turned_off_before_the_message_is_not_sent(client, config, relic, link, members, now):
+    """The share goes on with its people, and its old address opens nothing."""
+    _before(config, relic, BOB)
+    address = (await _tap(client, link[0])).json()["address"]
+    if now != "the same":
+        _before(config, relic, BOB)
+    if now == "another":
+        _before(config, relic, BOB, by_link=True)
+    await _drain(config)
+    assert [address in body for body in _said(config)] == ([True] if now == "the same" else [])
+
+
+@pytest.mark.parametrize("by_link", [False, True])
+async def test_a_message_queued_before_this_version_goes_out_while_there_is_a_link(
+    client, config, relic, link, members, by_link,
+):
+    _before(config, relic, BOB)
+    await _tap(client, link[0])
+    with db.get_db(config.db_path) as conn:
+        row = conn.execute("SELECT destination FROM whatsapp_skill_requests").fetchone()
+        destination = {key: value for key, value in json.loads(row[0]).items()
+                       if key in ("kind", "about", "user", "relic_share_id")}
+        conn.execute("UPDATE whatsapp_skill_requests SET destination = ?", (json.dumps(destination),))
+    _before(config, relic, BOB, by_link=by_link)
+    await _drain(config)
+    assert len(_said(config)) == int(by_link)
 
 
 async def test_with_no_chat_to_send_it_to_the_page_says_so(client, config, relic, task):

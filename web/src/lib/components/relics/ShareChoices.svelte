@@ -23,8 +23,10 @@
     /** What the choice of a version means for the one others have now. */
     versionNote?: string;
     days: ShareDays;
-    /** The choice of who can open it. Without one it is anyone with the link, and that is said. */
+    /** The choice of who can open it, where the caller asks that. */
     audience?: Snippet;
+    /** Without that choice, what sharing means. It is anyone with the link unless said otherwise. */
+    meaning?: string;
     t?: T;
   }
 
@@ -36,6 +38,7 @@
     versionNote,
     days = $bindable(),
     audience,
+    meaning,
     t = english,
   }: Props = $props();
 
@@ -46,10 +49,11 @@
 <div class="share-choices">
   {#if !audience}
     <p>
-      {t(
-        'page.relic_choices.anyone',
-        'Anyone with the link can open it. What you saved in the page is not shared.',
-      )}
+      {meaning ??
+        t(
+          'page.relic_choices.anyone',
+          'Anyone with the link can open it. What you saved in the page is not shared.',
+        )}
     </p>
   {/if}
   <div class="look">

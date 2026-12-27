@@ -30,8 +30,8 @@ def quiet(config, monkeypatch):
     from istota.relics import share_routes
 
     monkeypatch.setenv("ISTOTA_SECRET_KEY", "a" * 64)
-    for user in config.users:
-        user_profiles.ensure_profile(config.db_path, user)
+    for user, held in config.users.items():
+        user_profiles.ensure_profile(config.db_path, user, display_name=held.display_name)
     share_routes.reset_limits()
 
 

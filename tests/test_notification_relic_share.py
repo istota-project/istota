@@ -23,7 +23,7 @@ from istota.notifications import sources, store as notifications
 from istota.notifications.resolvers import relic_share
 from istota.push import dispatch
 from istota.push.preferences import notification_categories
-from istota.relics import audience, store
+from istota.relics import audience, sharing, store
 from istota.webui import secret_links
 from tests import test_relics_routes as routes, test_relics_share_link as chat
 from tests.test_relics_owner_routes import _disable, _group, _leave, _send, _share
@@ -362,8 +362,7 @@ async def test_a_share_that_is_refused_tells_nobody(client, config, relic):
     assert answer.status_code == 409 and _rows(config) == []
 
 
-async def test_the_page_behind_a_chat_s_link_tells_people_too(client, config, relic, monkeypatch):
-    """That page names nobody yet, so the reader is put in where it shares."""
+async def test_the_page_behind_a_chat_s_link_tells_people_too(client, config, relic):
     with db.get_db(config.db_path) as conn:
         room = db.create_web_chat_room(conn, "alice", "Mine").token
         task = db.create_task(conn, prompt="share it", user_id="alice", source_type="web", conversation_token=room)
@@ -371,10 +370,42 @@ async def test_the_page_behind_a_chat_s_link_tells_people_too(client, config, re
         conn.execute("BEGIN IMMEDIATE")
         token, _link = secret_links.issue(
             conn, user_id="alice", intent="relic_share", task_id=task, room_token=room, ttl_seconds=900,
-            params={"relic_id": relic.id, "digest": relic.digest, "clean": True})
-    share = store.share
-    monkeypatch.setattr(store, "share", lambda *args, **how: share(
-        *args, **{**how, "readers": [store.Reader("user", "bob")]}))
+            params={"relic_id": relic.id, "digest": relic.digest, "clean": True, "readers": [["user", "bob"]]})
     answer = await chat._tap(client, token)
     assert answer.json()["state"] == "shared"
     assert _told(config) == {"bob"}
+
+
+def _take_out(config, relic, *readers):
+    with db.get_db(config.db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        return sharing.take_out(conn, config, store.share_of(config.db_path, "alice", relic.id), readers)
+
+
+async def test_somebody_taken_out_of_a_share_that_goes_on_loses_the_row(config, relic, press):
+    """Bob is let in by the family still, so the group has to go too."""
+    bob, carol, family = store.Reader("user", "bob"), store.Reader("user", "carol"), store.Reader("group", "family")
+    await press(users=["bob", "carol"], groups=["family"])
+    assert _take_out(config, relic, bob) == (carol, family)
+    assert _told(config) == {"bob", "carol"}
+    assert _take_out(config, relic, family) == (carol,)
+    assert {row["user_id"] for row in _rows(config, state="open")} == {"carol"}
+    assert _take_out(config, relic, carol) == ()
+    assert _rows(config, state="open") == [] and store.share_of(config.db_path, "alice", relic.id) is None
+
+
+async def test_the_link_left_alone_leaves_no_row(config, relic, press):
+    await press(users=["bob"], link=True)
+    assert _take_out(config, relic, store.Reader("user", "bob")) == ()
+    assert store.share_of(config.db_path, "alice", relic.id).by_link
+    assert _rows(config, state="open") == []
+
+
+async def test_a_bell_that_fails_keeps_nobody_in(config, relic, press, monkeypatch):
+    def fails(*_args, **_kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    await press(users=["bob", "carol"])
+    monkeypatch.setattr(audience, "people", fails)
+    _take_out(config, relic, store.Reader("user", "bob"))
+    assert store.share_of(config.db_path, "alice", relic.id).readers == (store.Reader("user", "carol"),)

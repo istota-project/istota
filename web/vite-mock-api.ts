@@ -9418,17 +9418,44 @@ const relicDeviceHandler: MockHandler = ({ url, method, body }) => {
 // Open `/istota/secret?token=mock-share` (with the caution), `mock-share-again`
 // (shared already, and no chat to send the address to), `mock-share-changed`
 // (saved again since), `mock-share-late` (saved again before the tap) or
-// `mock-share-other` (another account's). The preview and the public address
-// they lead to are `relicPageHandler`'s.
+// `mock-share-other` (another account's). These name people:
+// `mock-share-people` (a person and a group, for a relic not shared yet),
+// `mock-share-add` (the same two for one that has people and a public link),
+// `mock-share-together` (a person, where the entries are used together),
+// `mock-share-nobody` (none of them can be given access any more) and
+// `mock-share-nobody-late` (that, found out at the tap). `mock-share-public`
+// adds the public link to a relic that people have. The preview and the public
+// address they lead to are `relicPageHandler`'s.
+const MOCK_SHARE_BOB = { kind: 'user', name: 'Bob' };
+const MOCK_SHARE_FAMILY = { kind: 'group', name: 'Family' };
 const MOCK_SHARE_LINKS: Record<string, Record<string, unknown>> = {
   'mock-share': {
     caution:
       'This link was requested partway through other work. Only continue if you want other people to be able to open the page it names.',
   },
-  'mock-share-again': { shared: true },
+  'mock-share-again': { shared: true, has_link: true },
   'mock-share-changed': { changed: true },
   'mock-share-late': { late: true },
   'mock-share-other': { other_account: true },
+  'mock-share-people': { with: [MOCK_SHARE_BOB, MOCK_SHARE_FAMILY] },
+  'mock-share-add': {
+    shared: true,
+    with: [MOCK_SHARE_BOB, MOCK_SHARE_FAMILY],
+    has: [
+      { kind: 'user', name: 'Carol' },
+      { kind: 'group', name: 'Allotment neighbours and friends' },
+    ],
+    has_link: true,
+  },
+  'mock-share-together': {
+    shared: true,
+    with: [MOCK_SHARE_BOB],
+    has: [{ kind: 'user', name: 'Carol' }],
+    together: true,
+  },
+  'mock-share-public': { shared: true, has: [MOCK_SHARE_BOB, MOCK_SHARE_FAMILY] },
+  'mock-share-nobody': { nobody: true },
+  'mock-share-nobody-late': { with: [MOCK_SHARE_BOB], nobody_late: true },
 };
 const mockShareSpent = new Set<string>();
 
@@ -9446,6 +9473,7 @@ const relicShareHandler: MockHandler = ({ url, method, body }) => {
   if (link.other_account) return { __status: 403, state: 'other_account', ...view };
   if (method === 'GET') {
     if (link.changed) return { state: 'changed', ...view };
+    if (link.nobody) return { state: 'nobody', ...view };
     return {
       state: 'pending',
       ...view,
@@ -9454,6 +9482,10 @@ const relicShareHandler: MockHandler = ({ url, method, body }) => {
         preview: `/istota/relics/preview/${token}/`,
         source: `/istota/relics/preview/${token}/source`,
         shared: !!link.shared,
+        with: link.with ?? [],
+        has: link.has ?? [],
+        has_link: !!link.has_link,
+        together: !!link.together,
       },
       expires: '11:14 UTC',
       caution: link.caution ?? null,
@@ -9464,12 +9496,16 @@ const relicShareHandler: MockHandler = ({ url, method, body }) => {
     return { state: 'cancelled', ...common };
   }
   if (link.late) return { __status: 409, state: 'changed', ...common };
+  if (link.nobody_late) return { __status: 409, state: 'nobody', ...common };
   mockShareSpent.add(token);
   return {
     state: 'shared',
     ...common,
-    address: `https://istota.example.com/r/${mockToken()}`,
-    sent: !link.shared,
+    address: link.with
+      ? `https://istota.example.com${MOCK_RELIC_ADDRESS}`
+      : `https://istota.example.com/r/${mockToken()}`,
+    with: link.with ?? [],
+    sent: token !== 'mock-share-again' && token !== 'mock-share-add',
   };
 };
 
