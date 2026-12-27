@@ -30,6 +30,7 @@
 #              rollback-without-reprovision (istota-stack rollback)
 #              config-apply-not-triggered (the web config editor's host applier)
 #              apply-restart-on-any-change, apply-sidecar-not-passed (istota-stack apply)
+#              compact-leaves-the-stack-up (istota-stack compact)
 #   direct:    certbot-disabled (row 19),
 #              security-updates-local-only (ISSUE-1439)
 #   any:       no-host-bounds (row 15)
@@ -204,6 +205,10 @@ control apply-restart-on-any-change \
 control apply-sidecar-not-passed \
     "istota-stack apply: the sidecar is staged and its path never reaches istota apply" \
     "$S::TestASidecarReachesTheContainer::test_the_credential_changed_and_the_result_says_no_restart"
+
+control compact-leaves-the-stack-up \
+    "istota-stack compact --apply: the database is compacted with the daemon and web still running" \
+    "$VM/test_compact.py::TestCompact::test_the_stack_was_stopped_and_is_back"
 
 L="$VM/test_localize.py::TestAMountedVmMovesToALocalWorkspace"
 control localize-without-config \

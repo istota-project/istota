@@ -38,6 +38,7 @@ Run it as root on the machine. On a Mac, [the Mac's own `istota-stack`](istota-s
 | `host-env` | Prints or sets a value of `host.env` |
 | `browser-grant-addresses` | Prints which private addresses the browser may reach. The firewall uses it |
 | `reclaim` | Lists what the stack left on the disk, or deletes it |
+| `compact` | Prints how much of the database is empty space, or gives that space back with the stack stopped |
 | `import-bare-metal` | Brings in a bare-metal install. See [Moving an install in](#moving-an-install-in) |
 | `retire-bare-metal` | Deletes what the old Ansible role installed |
 | `restore` | Puts back a backup on a stack that was never set up |
@@ -324,6 +325,8 @@ When a secret file cannot be read, it prints nothing and exits 78. **A credentia
 ```bash
 istota-stack reclaim                         # list, with sizes
 istota-stack reclaim --apply NAME …          # delete these; cannot be undone
+istota-stack compact                         # how much of the database is empty space
+istota-stack compact --apply                 # stop the stack, give it back, start the stack
 ```
 
 ### What reclaim lists

@@ -61,6 +61,13 @@
 #                               remove what the old Ansible role installed, once the stack runs
 #   istota-stack reclaim [--apply NAME...]
 #                               list what the stack left behind on this disk, or remove the named items
+#   istota-stack compact [--apply]
+#                               print how much of the database is empty space; with
+#                               --apply, stop the stack, give that space back to the disk
+#                               and start the stack again. That can take a few minutes and
+#                               needs about twice the database's size free. Exits 2 when
+#                               it was refused, with nothing written, and 1 when it failed,
+#                               or was done and the stack did not start again
 #   istota-stack logs [--since DURATION]
 #                               print the containers' logs and the journal of istota's units
 #                               over the last DURATION (N and s, m, h or d; default 24h),
@@ -277,9 +284,9 @@ staging=""
 images_loaded=""
 # The SSH signature namespace of an images manifest, beside git's for tags.
 IMAGES_NAMESPACE=istota-images
-# Exit codes: 1 a failure, 2 `apply` or `plugins sync` changed something, 3 the older image
-# refused the database (rollback), 64 usage, 65 a tag refused, 78 a secret
-# file `logs` cannot read, or a public address refused with nothing changed.
+# Exit codes: 1 a failure, 2 `apply` or `plugins sync` changed something or `compact` was
+# refused, 3 the older image refused the database (rollback), 64 usage, 65 a tag refused,
+# 78 a secret file `logs` cannot read, or a public address refused with nothing changed.
 EXIT_REFUSED_TAG=65
 LATEST_BRANCH=main
 
@@ -4834,6 +4841,56 @@ cmd_setup() {
     log "written. Re-run provision.sh to pick up host.env, then \`systemctl enable --now istota-stack\`."
 }
 
+# --- stopping the stack for a verb -------------------------------------------------
+
+# What has the framework database and the workspace open, and the WhatsApp
+# sidecar, which drops the messages it holds when the daemon stays away.
+STACK_WRITERS="daemon web whatsapp-baileys"
+
+# Set before anything is stopped, for an exit handler to read.
+writers_stopped=""
+
+stop_stack_writers() {
+    local service services stop=()
+    # Captured, not piped into `grep -q`: under pipefail an early match
+    # closed the pipe and read as "no daemon" (ISSUE-736).
+    services="$(compose config --services)" \
+        || die "compose could not list the stack's services (above); nothing was stopped."
+    for service in $STACK_WRITERS; do
+        if grep -qxF -- "$service" <<<"$services"; then stop+=("$service"); fi
+    done
+    [ "${#stop[@]}" -gt 0 ] || return 0
+    log "stopping ${stop[*]}"
+    writers_stopped=1
+    compose stop "${stop[@]}"
+}
+
+# trap_every_exit <handler> <verb>: the handler on a return, a die and a signal
+# alike.
+# shellcheck disable=SC2064
+trap_every_exit() {
+    trap "$1" EXIT
+    trap "interrupted '$2' 129" HUP
+    trap "interrupted '$2' 130" INT
+    trap "interrupted '$2' 143" TERM
+    trap "interrupted '$2' 141" PIPE
+}
+
+interrupted() {
+    trap '' HUP INT TERM PIPE
+    log "$1 was interrupted."
+    exit "$2"
+}
+
+# cmd_up, its status in the caller's up_rc. Called bare: set -e is ignored on
+# the left of || and in an if, and cmd_up relies on it.
+up_from_exit_handler() {
+    set +e
+    ( set -e; cmd_up )
+    up_rc=$?
+    set -e
+}
+
 # --- setup --web --------------------------------------------------------------
 
 refuse_if_set_up() {
@@ -4910,11 +4967,7 @@ put_previous_setup_back() {
         return 0
     fi
     log "the previous setup is back${STACK_ENV_BACKUP:+; .env, host.env and rclone.conf as they were are also in ${STACK_ENV_BACKUP}}."
-    # set -e is ignored on the left of || and in an if, and cmd_up relies on it.
-    set +e
-    ( set -e; cmd_up )
-    up_rc=$?
-    set -e
+    up_from_exit_handler
     if [ "$up_rc" -eq 0 ]; then
         resume_watchdog
         log "the stack is starting on the previous setup."
@@ -4944,12 +4997,6 @@ setup_web_exit() {
     fi
     rm -rf "${staging:-}" "$SETUP_DIR"
     exit "$rc"
-}
-
-setup_web_signal() {
-    trap '' HUP INT TERM PIPE
-    log "setup --web was interrupted."
-    exit "$1"
 }
 
 # The setup lock is what `setup-code` asks, so its question never touches the
@@ -5217,11 +5264,7 @@ cmd_setup_web() {
     install -d -m 0700 "$SETUP_DIR"
     exec 8>>"${SETUP_DIR}/lock"
     setup_lock take || die "could not take ${SETUP_DIR}/lock; nothing was done."
-    trap setup_web_exit EXIT
-    trap 'setup_web_signal 129' HUP
-    trap 'setup_web_signal 130' INT
-    trap 'setup_web_signal 143' TERM
-    trap 'setup_web_signal 141' PIPE
+    trap_every_exit setup_web_exit "setup --web"
     rm -f "${SETUP_DIR}/code" "${SETUP_DIR}/cert.pem" "${SETUP_DIR}/key.pem" "${SETUP_DIR}/instructions"
 
     prepare_setup
@@ -5928,8 +5971,6 @@ restart_for_config() {
 # Where the workspace lives inside the containers, before and after the move.
 CONTAINER_MOUNT=/mnt/shared
 LOCAL_WORKSPACE=/data/workspace
-# What writes the workspace: the room-relocation set.
-LOCALIZE_WRITERS="daemon web whatsapp-baileys"
 
 # The offline move from the rclone mount to /data/workspace on the state volume
 # (docs/how-to/install/move-to-a-local-workspace.md). The copy, the config edit
@@ -5940,7 +5981,7 @@ LOCALIZE_WRITERS="daemon web whatsapp-baileys"
 # --copy-only run here. MOVED.md goes onto the mount only once the config no
 # longer names it, and never under --copy-only.
 cmd_localize_workspace() {
-    local copy_only="" dry_run="" accept="" note=1 rc=0 pass=() resume=() service services stop=() answer=""
+    local copy_only="" dry_run="" accept="" note=1 rc=0 pass=() resume=() answer=""
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --copy-only) copy_only=1 ;;
@@ -5963,17 +6004,7 @@ cmd_localize_workspace() {
         oneshot "$(main_service)" istota workspace localize --check \
             --from "$CONTAINER_MOUNT" --to "$LOCAL_WORKSPACE" "${resume[@]}" \
             || die "the copy cannot start (above); nothing was stopped."
-        # Captured, not piped into `grep -q`: under pipefail an early match
-        # closed the pipe and read as "no daemon" (ISSUE-736).
-        services="$(compose config --services)" \
-            || die "compose could not list the stack's services (above); nothing was stopped."
-        for service in $LOCALIZE_WRITERS; do
-            if grep -qxF -- "$service" <<<"$services"; then stop+=("$service"); fi
-        done
-        if [ "${#stop[@]}" -gt 0 ]; then
-            log "stopping ${stop[*]}"
-            compose stop "${stop[@]}"
-        fi
+        stop_stack_writers
         pass+=(--scheduler-stopped)
     fi
     oneshot "$(main_service)" istota workspace localize \
@@ -6021,6 +6052,65 @@ cmd_localize_workspace() {
     stack_exec istota workspace reindex --forget-root "$CONTAINER_MOUNT" \
         || log "WARNING: the memory reindex failed; run \`istota-stack exec istota workspace reindex --forget-root ${CONTAINER_MOUNT}\` again."
     log "the workspace is now ${LOCAL_WORKSPACE}. To go back, follow \"Going back\" in docs/how-to/install/move-to-a-local-workspace.md: it restores config/config.toml.pre-localize, removes the MOVED.md notes and the index rows under ${LOCAL_WORKSPACE}."
+}
+
+# --- compacting the database -------------------------------------------------------
+
+# Named, so an interrupted run can remove it: a signal can end docker's client
+# and leave the container, which would go on under the stack started again.
+COMPACT_CONTAINER=istota-memory-compact
+compact_pid=""
+compact_stack_ran=""
+
+compact_exit() {
+    local rc=$? up_rc=0
+    # Ignored, not reset: a second Ctrl-C must not cut the start short.
+    trap - EXIT
+    trap '' HUP INT TERM PIPE
+    if [ -n "$compact_pid" ]; then
+        docker rm -f "$COMPACT_CONTAINER" >/dev/null 2>&1 || true
+        wait "$compact_pid" 2>/dev/null || true
+    fi
+    if [ -n "$writers_stopped" ] && [ -n "$compact_stack_ran" ]; then
+        log "starting the stack again"
+        up_from_exit_handler
+        if [ "$up_rc" -ne 0 ]; then
+            log "the stack did not start (above); run \`istota-stack up\`." >&2
+            [ "$rc" -ne 0 ] || rc=1
+        fi
+    elif [ -n "$writers_stopped" ]; then
+        log "the stack was not running before, so it was not started."
+    fi
+    exit "$rc"
+}
+
+# `istota memory compact` in a one-shot container. It takes an exclusive lock on
+# the database, and its own check for a running daemon cannot see one in another
+# container, so --apply stops what has the database open. The stack starts again
+# whatever the run came to, as a crash or a refusal leaves a usable database.
+cmd_compact() {
+    local rc=0
+    case "$#:${1:-}" in
+        0:|1:--apply) ;;
+        *) usage >&2; exit 64 ;;
+    esac
+    [ -f "${CONFIG_DIR}/config.toml" ] || die "no ${CONFIG_DIR}/config.toml: nothing to compact."
+    if [ "$#" -eq 0 ]; then
+        oneshot "$(main_service)" istota memory compact
+        return
+    fi
+    compact_stack_ran="$(compose ps -q "$(main_service)" web)" \
+        || die "compose could not say whether the stack is running (above); nothing was stopped."
+    trap_every_exit compact_exit compact
+    stop_stack_writers
+    docker rm -f "$COMPACT_CONTAINER" >/dev/null 2>&1 || true
+    # In the background, then `wait`, as setup --web does: bash runs a trap only
+    # between foreground commands.
+    oneshot --name "$COMPACT_CONTAINER" "$(main_service)" istota memory compact --apply &
+    compact_pid=$!
+    wait "$compact_pid" || rc=$?
+    compact_pid=""
+    exit "$rc"
 }
 
 # Read-only: origin is asked, not fetched, so the checkout and its refs stay as
@@ -7406,6 +7496,9 @@ main() {
         # So is listing what reclaim would remove.
         reclaim)
             [ "$#" -eq 0 ] || take_stack_lock reclaim ;;
+        # And saying what compact would give back.
+        compact)
+            [ "$#" -eq 0 ] || take_stack_lock compact ;;
         # Setting a key writes host.env, which setup and restore write too;
         # reading one is a read. stage and unstage take none: each makes or
         # removes a directory of its own, which only the verb it is handed
@@ -7438,6 +7531,7 @@ main() {
         import-standalone) cmd_import_standalone "$@" ;;
         retire-bare-metal) cmd_retire_bare_metal "$@" ;;
         reclaim) cmd_reclaim "$@" ;;
+        compact) cmd_compact "$@" ;;
         logs) cmd_logs "$@" ;;
         localize-workspace) cmd_localize_workspace "$@" ;;
         put-files) cmd_put_files "$@" ;;
