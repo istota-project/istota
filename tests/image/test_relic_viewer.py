@@ -91,7 +91,7 @@ def report(browser_image, render_bundles, tmp_path_factory):  # noqa: F811
                 message = await receive()
                 body, more = body + message.get("body", b""), message.get("more_body", False)
             slug = scope["query_string"].decode()
-            made = store.save(config.db_path, "alice", slug=slug, title=slug, source_path=slug, content=body, max_per_user=50)
+            made = store.save(config.db_path, "alice", slug=slug, title=slug, source_path=slug, content=body, max_per_user=500)
             await send({"type": "http.response.start", "status": 200, "headers": []})
             await send({"type": "http.response.body", "body": made.id.encode()})
             return
