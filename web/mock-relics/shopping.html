@@ -46,34 +46,54 @@
     </main>
     <script>
       'use strict';
-      const first = ['Bread', 'Olive oil', 'Lemons', 'Coffee'].map((name) => ({
+      // Every item is saved under a key of its own, `item:<id>`, and only the one
+      // that changed is written. So an item added on another device stays.
+      const first = ['Bread', 'Olive oil', 'Lemons', 'Coffee'].map((name, added) => ({
+        id: `first-${added}`,
         name,
+        added,
         done: false,
       }));
-      let items = first;
+      const items = new Map(first.map((item) => [item.id, item]));
       let removed = null;
-      try {
-        const saved = JSON.parse(localStorage.getItem('items'));
-        if (Array.isArray(saved)) items = saved;
-      } catch {
-        /* start with the first list */
+      for (const key of Object.keys(localStorage)) {
+        if (!key.startsWith('item:')) continue;
+        try {
+          const item = JSON.parse(localStorage.getItem(key));
+          items.set(item.id, item);
+        } catch {
+          /* what is there is not ours */
+        }
       }
       const byId = (id) => document.getElementById(id);
+      const list = () =>
+        [...items.values()].filter((item) => !item.gone).sort((a, b) => a.added - b.added);
 
-      function change(next) {
-        items = next;
-        localStorage.setItem('items', JSON.stringify(items));
-        show();
+      function save(item) {
+        items.set(item.id, item);
+        localStorage.setItem(`item:${item.id}`, JSON.stringify(item));
+      }
+
+      function remove(item) {
+        // The first list is in the file, so what is taken off it has to be remembered.
+        if (item.id.startsWith('first-')) return save({ ...item, gone: true });
+        items.delete(item.id);
+        localStorage.removeItem(`item:${item.id}`);
+      }
+
+      function count() {
+        const all = list();
+        const open = all.filter((item) => !item.done).length;
+        byId('count').textContent = `${open} to buy, ${all.length - open} in the basket`;
+        byId('empty').hidden = all.length > 0;
+        byId('clear').disabled = open === all.length;
+        byId('undo').hidden = removed === null;
       }
 
       function show() {
-        const open = items.filter((item) => !item.done).length;
-        byId('count').textContent = `${open} to buy, ${items.length - open} in the basket`;
-        byId('empty').hidden = items.length > 0;
-        byId('clear').disabled = open === items.length;
-        byId('undo').hidden = removed === null;
+        count();
         byId('items').replaceChildren(
-          ...items.map((item) => {
+          ...list().map((item) => {
             const row = document.createElement('li');
             const label = document.createElement('label');
             label.className = 'check';
@@ -83,10 +103,8 @@
             // Not drawn again, or the box would lose the focus.
             box.addEventListener('change', () => {
               item.done = box.checked;
-              localStorage.setItem('items', JSON.stringify(items));
-              const left = items.filter((other) => !other.done).length;
-              byId('count').textContent = `${left} to buy, ${items.length - left} in the basket`;
-              byId('clear').disabled = left === items.length;
+              save(item);
+              count();
             });
             const name = document.createElement('span');
             name.textContent = item.name;
@@ -102,16 +120,21 @@
         const name = byId('what').value.trim();
         byId('what').value = '';
         byId('what').focus();
-        if (name) change([...items, { name, done: false }]);
+        if (!name) return;
+        const added = Date.now();
+        const id = `${added}-${Math.random().toString(36).slice(2, 8)}`;
+        save({ id, name, added, done: false });
+        show();
       });
       byId('clear').addEventListener('click', () => {
-        removed = items;
-        change(items.filter((item) => !item.done));
+        removed = list().filter((item) => item.done);
+        removed.forEach(remove);
+        show();
       });
       byId('undo').addEventListener('click', () => {
-        const before = removed;
+        removed.forEach(save);
         removed = null;
-        change(before);
+        show();
       });
       show();
     </script>

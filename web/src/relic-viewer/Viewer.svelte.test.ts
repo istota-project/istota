@@ -9,6 +9,7 @@ const VIEW: OpenView = {
   title: 'Words',
   sandbox: 'allow-scripts allow-modals',
   version: 'v1',
+  data_version: 7,
   document: '/istota/relics/0123456789abcdef/document',
   data: '/istota/relics/0123456789abcdef/data',
   check: '/istota/relics/0123456789abcdef/version',
@@ -16,11 +17,18 @@ const VIEW: OpenView = {
   device: false,
 };
 
-let status = { data: 204, check: 200 };
+let status = { data: 200, check: 200 };
 let version = 'v1';
+/** The server's counter. Every save here changes something. */
+let entries = 7;
 const requests = vi.fn(async (address: string, _init?: RequestInit) => {
-  if (address === VIEW.data) return new Response(null, { status: status.data });
-  return new Response(JSON.stringify({ version }), { status: status.check });
+  if (address !== VIEW.data)
+    return new Response(JSON.stringify({ version, data_version: entries }), {
+      status: status.check,
+    });
+  if (status.data !== 200) return new Response('{}', { status: status.data });
+  const before = entries++;
+  return new Response(JSON.stringify({ before, after: entries }));
 });
 const saves = () =>
   requests.mock.calls
@@ -47,8 +55,9 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal('fetch', requests);
   requests.mockClear();
-  status = { data: 204, check: 200 };
+  status = { data: 200, check: 200 };
   version = 'v1';
+  entries = 7;
 });
 
 afterEach(() => {
@@ -187,7 +196,7 @@ describe('saving', () => {
     expect(screen.queryByText('Not saved')).toBeNull();
     await vi.advanceTimersByTimeAsync(500);
     expect(screen.getByText('Not saved')).toBeInTheDocument();
-    status.data = 204;
+    status.data = 200;
     await vi.advanceTimersByTimeAsync(2000);
     expect(screen.queryByText('Not saved')).toBeNull();
     expect(saves()).toEqual([{ set: { a: '1' } }, { set: { a: '1' } }]);
@@ -203,7 +212,7 @@ describe('saving', () => {
     expect(link).toHaveAttribute('target', '_blank');
     expect(frame.isConnected).toBe(true);
     // Back from signing in, in the other tab.
-    status.data = 204;
+    status.data = 200;
     visibility('visible');
     await vi.advanceTimersByTimeAsync(0);
     expect(saves()).toHaveLength(2);
@@ -219,7 +228,7 @@ describe('saving', () => {
     expect(screen.queryByRole('link')).toBeNull();
     expect(frame.isConnected).toBe(true);
     // Back from the new link, in the other tab.
-    status.data = 204;
+    status.data = 200;
     visibility('visible');
     await vi.advanceTimersByTimeAsync(0);
     expect(saves()).toEqual([{ set: { a: '1' } }, { set: { a: '1' } }]);
@@ -264,17 +273,6 @@ describe('a newer version', () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  it('reloads though the save never ends', async () => {
-    const { frame, reload } = open();
-    version = 'v2';
-    await vi.advanceTimersByTimeAsync(300_000);
-    requests.mockImplementationOnce(() => new Promise(() => {}));
-    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
-    await fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
-    await vi.advanceTimersByTimeAsync(3000);
-    expect(reload).toHaveBeenCalledTimes(1);
-  });
-
   it('is not offered twice after it was put off, until there is another', async () => {
     open();
     version = 'v2';
@@ -298,6 +296,188 @@ describe('a newer version', () => {
     status.check = 200;
     await vi.advanceTimersByTimeAsync(300_000);
     expect(screen.queryByRole('link', { name: 'Sign in' })).toBeNull();
+  });
+});
+
+describe('entries changed on another device', () => {
+  const CHANGED = 'Changed on another device';
+  const set = (frame: HTMLIFrameElement, key = 'a') =>
+    say({ type: 'set', key, value: '1' }, frame.contentWindow);
+
+  it('are noticed at the next check, and offered but not loaded', async () => {
+    const { reload } = open();
+    // Lower than before, as after a restored database.
+    entries = 3;
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.getByText(CHANGED)).toBeInTheDocument();
+    expect(reload).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('are noticed at the next save', async () => {
+    const { frame } = open();
+    entries = 8;
+    await set(frame);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(screen.getByText(CHANGED)).toBeInTheDocument();
+  });
+
+  it('are not this page’s own', async () => {
+    const { frame } = open();
+    for (const key of ['a', 'b', 'c']) {
+      await set(frame, key);
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(entries).toBe(10);
+    expect(requests).toHaveBeenCalledTimes(4);
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it.each(['before', 'during'])(
+    'are not read off a check that began %s this page’s own save',
+    async (began) => {
+      const { frame } = open();
+      let answerCheck = (_: Response) => {};
+      const check = () => {
+        requests.mockImplementationOnce(() => new Promise((resolve) => (answerCheck = resolve)));
+        visibility('hidden');
+        visibility('visible');
+      };
+      let answerSave = (_: Response) => {};
+      if (began === 'before') check();
+      await set(frame);
+      requests.mockImplementationOnce(() => new Promise((resolve) => (answerSave = resolve)));
+      await vi.advanceTimersByTimeAsync(500);
+      if (began === 'during') check();
+      answerSave(new Response('{"before":7,"after":8}'));
+      await vi.advanceTimersByTimeAsync(0);
+      const seen = began === 'before' ? 7 : 8;
+      answerCheck(
+        new Response(JSON.stringify({ version: 'v2', data_version: seen === 7 ? 7 : 9 })),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(screen.queryByText(CHANGED)).toBeNull();
+      // What it says of the page itself still counts.
+      expect(screen.getByText('Updated')).toBeInTheDocument();
+    },
+  );
+
+  it('are not offered twice after they were put off, until there are more', async () => {
+    open();
+    entries = 8;
+    await vi.advanceTimersByTimeAsync(300_000);
+    await fireEvent.click(screen.getByRole('button', { name: 'Later' }));
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.queryByText(CHANGED)).toBeNull();
+    entries = 9;
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.getByText(CHANGED)).toBeInTheDocument();
+  });
+
+  it('share one notice with a newer version of the page', async () => {
+    open();
+    entries = 8;
+    version = 'v2';
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(screen.getAllByRole('status')).toHaveLength(1);
+    expect(screen.getByText('Updated')).toBeInTheDocument();
+    expect(screen.getByText(/changed on another device/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Later' }));
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+});
+
+describe('what is not saved', () => {
+  /** Whether the browser would ask before it closes the page. */
+  const asks = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  const set = (frame: HTMLIFrameElement, key = 'a') =>
+    say({ type: 'set', key, value: '1' }, frame.contentWindow);
+
+  it('is asked about before the page closes, once a save has failed', async () => {
+    const { frame } = open();
+    expect(asks()).toBe(false);
+    status.data = 500;
+    await set(frame);
+    // The half second before a save is not a failure.
+    expect(asks()).toBe(false);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(asks()).toBe(true);
+    expect(screen.getByText(/If you close it/)).toBeInTheDocument();
+    status.data = 200;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(asks()).toBe(false);
+  });
+
+  it.each([
+    ['fails', 0, () => void (status.data = 500)],
+    ['never ends', 2000, () => requests.mockImplementationOnce(() => new Promise(() => {}))],
+  ])('is not dropped by a reload when the save %s', async (_how, wait, breakIt) => {
+    const { frame, reload } = open();
+    version = 'v2';
+    await vi.advanceTimersByTimeAsync(300_000);
+    breakIt();
+    await set(frame);
+    await fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    await vi.advanceTimersByTimeAsync(wait);
+    expect(reload).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull();
+    expect(screen.getByText(/isn’t saved yet/)).toBeInTheDocument();
+
+    // A second tap on Reload must not land on it.
+    expect(screen.getByRole('button', { name: 'Reload anyway' })).toBeDisabled();
+    await vi.advanceTimersByTimeAsync(600);
+    // Somebody who says so is not asked a second time by the browser.
+    reload.mockImplementation(() => expect(asks()).toBe(false));
+    await fireEvent.click(screen.getByRole('button', { name: 'Reload anyway' }));
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('is waited for with neither button, so that no reload follows a Later', async () => {
+    const { frame } = open();
+    version = 'v2';
+    await vi.advanceTimersByTimeAsync(300_000);
+    requests.mockImplementationOnce(() => new Promise(() => {}));
+    await set(frame);
+    await fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Later' })).toBeDisabled();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(screen.getByRole('button', { name: 'Later' })).toBeEnabled();
+  });
+
+  it('can be reloaded as before once it is saved after all', async () => {
+    const { frame, reload } = open();
+    version = 'v2';
+    await vi.advanceTimersByTimeAsync(300_000);
+    status.data = 500;
+    await set(frame);
+    await fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByRole('button', { name: 'Reload anyway' })).toBeInTheDocument();
+    status.data = 200;
+    await vi.advanceTimersByTimeAsync(2000);
+    await fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('includes what is written while the reload waits', async () => {
+    const { frame, reload } = open();
+    version = 'v2';
+    await vi.advanceTimersByTimeAsync(300_000);
+    let answer = (_: Response) => {};
+    requests.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await set(frame, 'a');
+    await fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    await set(frame, 'b');
+    answer(new Response('{"before":7,"after":8}'));
+    entries = 8;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(saves()).toEqual([{ set: { a: '1' } }, { set: { b: '1' } }]);
   });
 });
 
@@ -352,6 +532,7 @@ describe('a relic somebody shared', () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(screen.getByText('Not saved')).toBeInTheDocument();
     expect(screen.getByText(/gone when you close the page/)).toBeInTheDocument();
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
   });
 
   it('is in the owner’s preview a page that keeps nothing anywhere', async () => {

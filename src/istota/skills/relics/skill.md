@@ -39,6 +39,7 @@ What the user saved in the page is never shared. A page that shows only saved en
 - Everything goes inline: styles, scripts, pictures and fonts as `data:` addresses. The page can load nothing from outside. `save` refuses with `will_not_load` and a list when something points outside. At most 10 MB.
 - Ordinary links to other sites work. The user sees the address and confirms before one opens.
 - Keep what the user enters in `localStorage`. It is saved with the relic and follows them between devices. You cannot read it.
+- Give each entry in a list a key of its own (`item:<id>`) and write only the one that changed. A list under one key loses what another device added. A page has 500 keys at most, so group many small entries, for example one key for each day.
 - Do not call `location.reload()`: it breaks the page until the user opens it again. Redraw instead.
 - No microphone, camera or downloads. `window.print()` works, so give a document a print stylesheet.
 - Make it work by touch at phone size, inside the safe-area insets. A dashboard says when its data is from.
